@@ -28,7 +28,6 @@ use crate::services::discord::outbound::{
 
 #[cfg(test)]
 mod discord_units_tests;
-mod headless_nonce;
 mod resolved;
 mod routine_incident_nonce;
 pub(super) use resolved::{
@@ -231,14 +230,14 @@ async fn deliver_manual_notification<C: DiscordOutboundClient>(
         source,
         summary,
         delivery_id,
-        headless_nonce_enabled,
+        routine_nonce_enabled,
     } = notification;
     let reservation = match reserve_manual_delivery(dedup, notification).await {
         Continue(reservation) => reservation,
         Break(outcome) => return outcome,
     };
     let create_nonce = delivery_id.and_then(|delivery_id| {
-        headless_nonce::headless_delivery_nonce(headless_nonce_enabled, source, delivery_id)
+        routine_incident_nonce::nonce(routine_nonce_enabled, source, delivery_id)
     });
     let content_len = crate::services::discord::formatting::discord_message_units(content);
     let result = if content_len > DISCORD_HARD_LIMIT_CHARS {
@@ -274,7 +273,7 @@ async fn reserve_manual_delivery(
         source,
         summary,
         delivery_id,
-        headless_nonce_enabled,
+        routine_nonce_enabled,
     } = notification;
     let Some(id) = delivery_id else {
         return Continue(None);
@@ -289,7 +288,7 @@ async fn reserve_manual_delivery(
             content,
             source,
             summary,
-            headless_nonce_enabled,
+            routine_nonce_enabled,
             serde_json::Value::Null
         ])
         .to_string(),
@@ -497,7 +496,7 @@ impl SerenityManualOutboundClient {
         ]);
         let visible = &handoff.summary;
         let units = visible.encode_utf16().count();
-        let preview = crate::services::discord::formatting::truncate_chars(visible, 200);
+        let preview: String = visible.chars().take(200).collect();
         let mut files = Vec::new();
         let body = if units > 2000 {
             files.push(serenity::CreateAttachment::bytes(
@@ -508,14 +507,15 @@ impl SerenityManualOutboundClient {
         } else {
             json!({"type":10,"content":visible})
         };
-        let mut card = json!(DiscordMessage::container(vec![body], json!({"parse":[]})));
-        let mut panel = card["components"][0].take();
-        card["components"] = if units > 400 {
-            panel["spoiler"] = true.into();
-            json!([{"type":10,"content":format!("{preview}\n-# 아래를 눌러 전문 보기")},panel,row])
+        let parts = if units > 400 {
+            let front = json!({"type":10,"content":preview});
+            let item = json!({"label":"전문 보기","expanded":false,"components":[body]});
+            vec![front, json!({"type":24,"items":[item]})]
         } else {
-            json!([panel, row])
+            vec![body]
         };
+        let mut card = json!(DiscordMessage::container(parts, json!({"parse":[]})));
+        card["components"] = json!([card["components"][0].take(), row]);
         card["nonce"] = json!(nonce);
         card["enforce_nonce"] = true.into();
         card["attachments"] = json!(files);

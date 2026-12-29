@@ -1,3 +1,4 @@
+use crate::services::discord::outbound::bot_http;
 use std::sync::Arc;
 
 use adk_runtime::services::discord_http::admitted;
@@ -18,7 +19,7 @@ use crate::services::discord::shared_state::PortFuture;
 use crate::services::discord::{SharedData, safety_refusal_card, settings, thread_api};
 
 fn bot(cache: &RuntimeHttpCache) -> Result<Arc<Http>, String> {
-    cache.bot().ok_or_else(|| "no http".to_string())
+    bot_http::bot(cache).ok_or_else(|| "no http".to_string())
 }
 
 pub fn outbound(
@@ -30,7 +31,7 @@ pub fn outbound(
             let token = settings::resolve_discord_token_by_hash(hash)?;
             Arc::new(build_serenity_http(&token))
         }
-        None => shared.http.bot()?,
+        None => bot_http::bot(&shared.http)?,
     };
     Some(Arc::new(SerenityOutboundClient::new(
         http,
@@ -54,9 +55,9 @@ pub fn channel(
     gateway_only: bool,
 ) -> Option<crate::services::discord::shared_state::TurnIo> {
     if gateway_only {
-        cache.cached_serenity_ctx.get().map(Into::into)
+        bot_http::context(cache).map(Into::into)
     } else {
-        cache.bot().as_ref().map(Into::into)
+        bot_http::bot(cache).as_ref().map(Into::into)
     }
 }
 
@@ -134,11 +135,11 @@ pub fn user_name(cache: &RuntimeHttpCache, user: UserId) -> PortFuture<'_, Optio
 }
 
 pub fn safety_refused(cache: &RuntimeHttpCache, channel: u64, key: &str) {
-    safety_refusal_card::refused(channel, key, cache.bot());
+    safety_refusal_card::refused(channel, key, bot_http::bot(cache));
 }
 
 pub fn archive_threads(cache: &RuntimeHttpCache, source: ChannelId) {
-    if let Some(http) = cache.bot() {
+    if let Some(http) = bot_http::bot(cache) {
         thread_api::archive_threads(http, source);
     }
 }
@@ -184,37 +185,6 @@ pub fn close_thread(
     })
 }
 
-impl SharedData {
-    pub fn provider_http(&self, ctx: &serenity::Context) -> Arc<serenity::Http> {
-        self.http.bot().unwrap_or_else(|| ctx.http.clone())
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct IdleClear<'a>(
-    pub &'a crate::services::discord::shared_state::TurnIo,
-    pub &'a Arc<SharedData>,
-);
-
-pub async fn check_idle(
-    mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
-    fence: Option<&crate::services::turn_orchestrator::native_settlement::ClearFence>,
-) -> Result<(), &'static str> {
-    let current = mailbox.try_snapshot().await.map_err(|_| "mailbox")?;
-    Err(match fence {
-        _ if current.cancel_token.is_some() => "cancel_token",
-        _ if current.v2_queue != Some((0, false)) => "v2_queue",
-        Some(f) if f.episode.is_some() => "episode",
-        Some(f) if !f.targets.markers.is_empty() => "markers",
-        Some(f) if !f.targets.reservations.is_empty() => "reservations",
-        _ => return Ok(()),
-    })
-}
-
+pub use crate::services::discord::commands::control::{IdleClear, check_idle};
 #[cfg(windows)]
-pub struct WindowsRelay {
-    pub ready: for<'a> fn(&'a str) -> PortFuture<'a, bool>,
-}
-
-#[cfg(windows)]
-pub static WINDOWS_RELAY: std::sync::OnceLock<WindowsRelay> = std::sync::OnceLock::new();
+pub use crate::services::discord::commands::control::{WINDOWS_RELAY, WindowsRelay};

@@ -6,14 +6,7 @@ use super::Context;
 use crate::services::discord::http::dispatch_channel_message;
 use crate::services::discord::id_bridge::channel_id;
 
-pub(in crate::services::discord) fn command_reason(error: impl std::fmt::Display) -> String {
-    let detail = error.to_string();
-    if detail.chars().any(|ch| ('가'..='힣').contains(&ch)) {
-        return detail;
-    }
-    tracing::warn!(%detail, "Discord command refused");
-    "내부 오류가 발생했어요. 잠시 뒤 다시 시도해 주세요".into()
-}
+pub(in crate::services::discord) use super::tool_markdown::command_reason;
 
 pub fn response() -> discord::CreateInteractionResponseMessage {
     discord::CreateInteractionResponseMessage::new()

@@ -46,14 +46,21 @@ async fn recorded_discord_input(
     channel: ChannelId,
 ) -> bool {
     use crate::services::tui_input::human_frame::history::v2::native::frame_hashes;
+    use crate::services::tui_prompt_dedupe::take_discord_frame;
+    if prompt.provider != "codex" {
+        return false;
+    }
+    let hashes = frame_hashes(&prompt.prompt);
+    if take_discord_frame(prompt, channel.get(), &hashes).is_some() {
+        return true;
+    }
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return false;
     };
     let owner = match owners.existing(channel.get()).await {
-        Ok(Some(owner)) if prompt.provider == "codex" => owner,
+        Ok(Some(owner)) => owner,
         _ => return false,
     };
-    let hashes = frame_hashes(&prompt.prompt);
     let registrations = owner.lock().await.native_evidence_registrations();
     registrations.iter().any(|sent| {
         !sent.not_sent
@@ -83,7 +90,7 @@ pub(super) async fn post_passive_prompt_notice(
         )
         .await;
     }
-    let Some(post) = notice_gateway::notify_sender(shared, prompt, channel).await else {
+    let Some(post) = notify_sender(shared, prompt, channel).await else {
         return;
     };
     if injected_prompt_suppresses_user_turn_lifecycle(
@@ -158,7 +165,7 @@ pub(super) async fn post_steer_echo(
         return;
     }
     let Some(result) =
-        notice_gateway::channel_provider_sender(shared, &prompt.provider, channel_id).await
+        (shared.runtime_ports.provider_sender)(shared, &prompt.provider, channel_id).await
     else {
         return;
     };
@@ -176,5 +183,30 @@ pub(super) async fn post_steer_echo(
     );
     if let Err(error) = post(channel_id, content).await {
         tracing::warn!(channel_id = channel_id.get(), %error, "failed to send steer echo");
+    }
+}
+
+async fn notify_sender(
+    shared: &Arc<SharedData>,
+    prompt: &ObservedTuiPrompt,
+    channel_id: ChannelId,
+) -> Option<NoticeSender> {
+    let Some(result) =
+        (shared.runtime_ports.provider_sender)(shared, &prompt.provider, channel_id).await
+    else {
+        tracing::warn!(
+            provider = %prompt.provider,
+            channel_id = channel_id.get(),
+            "skipping SSH-direct TUI prompt notify; health registry unavailable"
+        );
+        return None;
+    };
+    match result {
+        Ok(post) => Some(post),
+        Err(error) => {
+            tracing::warn!(provider = %prompt.provider, channel_id = channel_id.get(), %error,
+                "skipping input status notice; channel provider unavailable");
+            None
+        }
     }
 }

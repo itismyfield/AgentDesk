@@ -5,9 +5,12 @@ use std::path::Path;
 async fn utility_bot_user_id_cache_rejects_stale_http_after_reload() {
     let registry = HealthRegistry::new();
     let role = UtilityBotRole::Command;
-    let runtime = registry.bots.utility_bot(role);
+    let runtime =
+        crate::services::discord::outbound::bot_http::clients(&registry).utility_bot(role);
     assert_eq!(
-        registry.bots.utility_bot_user_id_resolution(role).await,
+        crate::services::discord::outbound::bot_http::clients(&registry)
+            .utility_bot_user_id_resolution(role)
+            .await,
         UtilityBotUserIdResolution::Unconfigured
     );
     registry
@@ -81,9 +84,18 @@ async fn accept_card_uses_the_requesting_channels_bot() {
         .await;
         let shared = make_shared_data_for_tests();
         shared.settings.write().await.allowed_channel_ids = vec![allowed_channel];
-        shared.http.cached_serenity_ctx.set(ctx).unwrap();
+        shared
+            .http
+            .gateway
+            .set(crate::services::discord::outbound::bot_http::connection(
+                ctx,
+            ))
+            .ok()
+            .unwrap();
         registry.register(provider.to_owned(), shared).await;
-        registry.bots.register_http(provider.to_owned(), http).await;
+        crate::services::discord::outbound::bot_http::clients(&registry)
+            .register_http(provider.to_owned(), http)
+            .await;
     }
     server.abort();
 

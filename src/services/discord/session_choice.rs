@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::http::{dispatch_channel_card, dispatch_channel_edit};
-use super::{Data, Error, SharedData, pg_wakeup, session_runtime, text_reply};
+use super::{Data, Error, SharedData, formatting::text_reply, pg_wakeup, session_runtime};
 use crate::config::session_hosts::local_node;
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::db::postgres::shared_config;
@@ -508,7 +508,18 @@ fn send<W: FnOnce()>(
         };
         let keys = [key, HostKey::Enter];
         let keys = &keys[..1 + usize::from(window.question.is_some())];
-        match core.press_in(record.clone(), keys, text, current) {
+        use crate::services::tui_prompt_dedupe as inputs;
+        let session = (card.provider.as_str(), window.owner.logical_key.as_str());
+        let nonce = card.opened.to_string();
+        let at = (card.channel, window.nonce.as_str());
+        if text.is_some_and(|label| !inputs::register_discord_frame(session, at, &nonce, label)) {
+            return Err(Sent::Refused);
+        }
+        let sent = core.press_in(record.clone(), keys, text, current);
+        if text.is_some() && !matches!(sent, Some(Ok(HostMutation::Confirmed))) {
+            inputs::withdraw_injected_steer(session.0, session.1, &nonce);
+        }
+        match sent {
             None => Err(Sent::Changed),
             Some(Ok(HostMutation::Refused(_))) => Err(Sent::Refused),
             Some(sent) => Ok((core, sent == Ok(HostMutation::Confirmed))),
@@ -619,7 +630,7 @@ impl Worker {
         }
         let prompt = window.as_ref().and_then(|w| describe(w, project));
         let now = window.zip(prompt);
-        let http = self.shared.http.bot();
+        let http = crate::services::discord::outbound::bot_http::bot(&self.shared.http);
         let http = http.ok_or("discord client unavailable")?;
         if let Some(mut row) = row {
             self.nonce = Some(row.card.nonce.clone());

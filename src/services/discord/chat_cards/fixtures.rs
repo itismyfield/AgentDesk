@@ -30,12 +30,33 @@ pub(super) fn message() -> Value {
 #[cfg(unix)]
 pub async fn pressed(pool: &PgPool, provider: &str, channel: u64, parent: u64) -> Value {
     let token = uuid::Uuid::new_v4().simple().to_string();
-    sqlx::query("INSERT INTO discord_chat_cards(card_token,agent_id,channel_id,provider,card_message_id,snapshot,expires_at,parent_channel_id)
-        VALUES($1,'agent',$2,$3,8,$4,now()+interval '1 hour',$5)")
-        .bind(&token).bind(channel as i64).bind(provider).bind(sample().snapshot()).bind((parent!=channel).then_some(parent as i64)).execute(pool).await.unwrap();
-    let mut button = click(&token, 0, 0);
+    let mut snapshot = sample().snapshot();
+    snapshot["createSurface"]["oneShot"] = json!(true);
+    let at = (channel, (parent != channel).then_some(parent), 8);
+    let published = cards::publish(pool, &token, at, ("agent", provider), snapshot);
+    assert!(published.await.unwrap());
+    press(pool, provider, channel, &token, 0).await
+}
+
+#[cfg(unix)]
+pub async fn press_again(pool: &PgPool, provider: &str, channel: u64, token: &str) {
+    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    let discord = MockDiscord::start().await;
+    resume(pool, &discord.http, token).await.unwrap();
+    let revision =
+        sqlx::query_scalar("SELECT displayed_revision FROM discord_chat_cards WHERE card_token=$1")
+            .bind(token)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    press(pool, provider, channel, token, revision).await;
+}
+
+#[cfg(unix)]
+async fn press(pool: &PgPool, provider: &str, channel: u64, token: &str, revision: i64) -> Value {
+    let mut button = click(token, revision, 0);
     button.channel_id = poise::serenity_prelude::ChannelId::new(channel);
-    press(pool, button, provider).await
+    press_button(pool, button, provider).await
 }
 
 #[cfg(unix)]
@@ -51,11 +72,11 @@ pub async fn press_continue(pool: &PgPool, child: u64, parent: u64, message: u64
         }))
         .unwrap(),
     );
-    press(pool, button, "claude").await
+    press_button(pool, button, "claude").await
 }
 
 #[cfg(unix)]
-async fn press(pool: &PgPool, mut button: ComponentInteraction, provider: &str) -> Value {
+async fn press_button(pool: &PgPool, mut button: ComponentInteraction, provider: &str) -> Value {
     button.user.id = 200.into();
     let token = accept(pool, &button, provider, |_, _| true)
         .await
@@ -169,6 +190,12 @@ mod desk {
                 .set_token_hash_for_test(&format!("desk-{id}"));
             Arc::get_mut(&mut rig.shared).unwrap().provider = provider.clone();
             rig.shared.settings.write().await.provider = provider.clone();
+            let registry = Arc::new(HealthRegistry::new());
+            if provider == ProviderKind::Codex {
+                Arc::get_mut(&mut rig.shared).unwrap().health_registry = Arc::downgrade(&registry);
+                rig.shared.settings.write().await.allowed_channel_ids = vec![id];
+                registry.register("codex".into(), rig.shared.clone()).await;
+            }
             let agent = &mut rig.config.agents[0];
             agent.provider = provider.as_str().to_owned();
             let mut channel = agent.channels.get("claude").unwrap().clone();

@@ -186,7 +186,13 @@ impl Rig {
 
     #[cfg(unix)]
     async fn invoke_cancel(&self, data: &Data, id: Option<&str>) -> Value {
-        let _ = data.shared.http.cached_serenity_ctx.set(self.ctx.clone());
+        let _ =
+            data.shared
+                .http
+                .gateway
+                .set(crate::services::discord::outbound::bot_http::connection(
+                    self.ctx.clone(),
+                ));
         self.invoke_inner(
             data,
             "cancel-queued",
@@ -1702,6 +1708,14 @@ fn command_bot_follows_the_node_that_takes_the_channel_text_pg() {
                 None => None,
             };
             for (node, reply) in ["desk-A", "desk-B"].into_iter().zip(replies) {
+                let _hosts = (node == "desk-A"
+                    && matches!(input, Input::OChannel { home: "desk-B" }))
+                .then(|| {
+                    crate::config::session_hosts::force_for_test(
+                        Some(node),
+                        &[(COMMAND_CHANNEL, node)],
+                    )
+                });
                 let _view = match input {
                     Input::OChannel { home } => Some(o_channel_as_seen_by(node, home)),
                     _ => None,

@@ -177,15 +177,6 @@ impl Artifact {
     }
 }
 
-pub async fn enqueue_on_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    message: crate::services::message_outbox::OutboxMessage<'_>,
-    origin: &Artifact,
-) -> Result<i64, crate::services::message_outbox::OutboxEnqueueError> {
-    crate::services::message_outbox::enqueue_outbox_with_origin_on_tx(tx, message, Some(origin))
-        .await
-}
-
 impl EffectGuard {
     pub async fn run<T>(self, request: impl Future<Output = T>) -> Result<T, String> {
         if self.0.is_none() {
@@ -231,28 +222,6 @@ pub async fn source_origin(
         return Err("ambiguous original output admission".into());
     }
     Ok(rows.into_iter().next())
-}
-
-pub async fn acquire_unstamped(pool: &PgPool, channel: &str) -> Result<EffectGuard, AcquireError> {
-    use crate::domain::provider::ProviderKind;
-    let mut tx = begin(pool).await?;
-    let mut identities = [
-        ProviderKind::Claude,
-        ProviderKind::Codex,
-        ProviderKind::Antigravity,
-    ]
-    .map(|provider| OwnerIdentity::new(provider.as_str(), channel));
-    identities.sort_unstable_by_key(OwnerIdentity::advisory_key);
-    for identity in &identities {
-        channel_custody_lock::lock(&mut tx, identity).await?;
-    }
-    let managed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE channel_id=$1 AND routing_receipt_id IS NOT NULL)")
-        .bind(channel).fetch_one(&mut *tx).await?;
-    if managed {
-        Err(AcquireError::Withheld(MISSING_STAMP))
-    } else {
-        Ok(EffectGuard(Some(tx)))
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

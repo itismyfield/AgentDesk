@@ -1,6 +1,5 @@
 use sqlx::PgPool;
 
-use crate::db::dispatched_sessions::termination::release_failed_delivery_pg;
 use crate::db::message_outbox::{self, routine_incident::Lease};
 
 #[derive(Clone, Debug)]
@@ -90,43 +89,4 @@ pub(in crate::server) async fn settle_outbox_lease_pg(
         );
     }
     held
-}
-
-pub(in crate::server) async fn release_session(
-    pg_pool: &PgPool,
-    row: &PendingMessageOutboxRow,
-    error_text: &str,
-) {
-    if !is_terminal_turn_delivery_outbox_source(&row.source) {
-        return;
-    }
-    let Some(channel_id_str) = row.target.strip_prefix("channel:") else {
-        return;
-    };
-    let released_sessions = match release_failed_delivery_pg(pg_pool, channel_id_str, row.id).await
-    {
-        Ok(count) => count,
-        Err(error) => {
-            tracing::warn!(
-                target: "agentdesk::server",
-                "[outbox] failed to release session for channel {} after msg {} failure: {}",
-                channel_id_str,
-                row.id,
-                error,
-            );
-            0
-        }
-    };
-    tracing::warn!(
-        target: "agentdesk::server",
-        "[outbox] ❌ permanent delivery failure for channel {} (msg {}, released_sessions={}): {}",
-        channel_id_str,
-        row.id,
-        released_sessions,
-        error_text,
-    );
-}
-
-pub(in crate::server) fn is_terminal_turn_delivery_outbox_source(source: &str) -> bool {
-    matches!(source, "headless_turn" | "turn_bridge_tmux_handoff")
 }

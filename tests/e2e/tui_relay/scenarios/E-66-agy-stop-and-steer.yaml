@@ -17,7 +17,12 @@ notes: |
   send a Discord prompt and check that it follows without a direct-input notice.
   Repeat on a freshly bound external window before sending the first Discord message.
   Let the original window work silently for over 30 seconds before the reply.
-  Ask the original session to run agentdesk unbind. Check that the final reply
+  In the original window press Esc while writing, then during a tool call.
+  Check for the partial reply and one stopped footer within ten seconds of each
+  stop, without a provider error. Repeat with an immediate next prompt.
+  Ask the original session to run agentdesk unbind. Type a private marker as
+  soon as the command succeeds. Neither that prompt nor its reply may appear
+  in the thread, including after a restart. Check that the final shared reply
   arrives before the disconnect notice and that neither reports a missing prompt.
   Repeat with a background command finishing after the first response to the prompt.
   Verify that the initial answer and a later answer after task completion each

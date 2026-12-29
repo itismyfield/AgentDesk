@@ -88,22 +88,7 @@ impl UtilityBotRuntime {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UtilityBotUserIdResolution {
-    Resolved(u64),
-    Unconfigured,
-    Unavailable,
-}
-
-impl UtilityBotUserIdResolution {
-    pub fn user_id(self) -> Option<u64> {
-        match self {
-            Self::Resolved(user_id) => Some(user_id),
-            Self::Unconfigured | Self::Unavailable => None,
-        }
-    }
-}
-
+pub use crate::services::discord::health::UtilityBotUserIdResolution;
 impl BotHandles {
     pub async fn register_http(&self, provider: String, http: Arc<Http>) {
         self.discord_http.lock().await.push((provider, http));
@@ -214,37 +199,49 @@ fn bot_names_match(registered: &str, requested: &str) -> bool {
     }
 }
 
-#[derive(Default)]
-pub struct RuntimeHttpCache {
-    pub cached_serenity_ctx: tokio::sync::OnceCell<serenity::Context>,
-    pub cached_bot_token: tokio::sync::OnceCell<String>,
+use crate::services::discord::shared_state::Connection;
+pub use crate::services::discord::shared_state::RuntimeHttpCache;
+
+pub fn connection(ctx: serenity::Context) -> Connection {
+    Connection {
+        channels: (&ctx.cache).into(),
+        client: Box::new(ctx),
+    }
 }
 
-impl RuntimeHttpCache {
-    pub fn channel_cache(&self) -> Option<crate::services::discord::shared_state::ChannelCache> {
-        self.cached_serenity_ctx
-            .get()
-            .map(|ctx| (&ctx.cache).into())
-    }
+pub fn context(cache: &RuntimeHttpCache) -> Option<&serenity::Context> {
+    cache.gateway.get()?.client.downcast_ref()
+}
 
-    pub fn bot(&self) -> Option<Arc<serenity::http::Http>> {
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(http) = crate::services::discord::shared_state::test_rest::current() {
-            return Some(http);
-        }
-        if let Some(ctx) = self.cached_serenity_ctx.get() {
-            return Some(ctx.http.clone());
-        }
-        if let Some(token) = self.cached_bot_token.get() {
-            return Some(Arc::new(
-                crate::services::discord::outbound::rest::build_serenity_http(token),
-            ));
-        }
-        None
+pub fn bot(cache: &RuntimeHttpCache) -> Option<Arc<serenity::http::Http>> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(http) = crate::services::discord::shared_state::test_rest::current() {
+        return Some(http);
     }
+    if let Some(ctx) = context(cache) {
+        return Some(ctx.http.clone());
+    }
+    if let Some(token) = cache.cached_bot_token.get() {
+        return Some(Arc::new(
+            crate::services::discord::outbound::rest::build_serenity_http(token),
+        ));
+    }
+    None
+}
 
-    pub fn owner_bot(&self) -> Result<Arc<serenity::http::Http>, String> {
-        self.bot()
-            .ok_or_else(|| "channel owner Discord REST credentials unavailable".to_string())
-    }
+pub fn owner_bot(cache: &RuntimeHttpCache) -> Result<Arc<serenity::http::Http>, String> {
+    bot(cache).ok_or_else(|| "channel owner Discord REST credentials unavailable".to_string())
+}
+
+pub fn provider_http(cache: &RuntimeHttpCache, ctx: &serenity::Context) -> Arc<Http> {
+    bot(cache).unwrap_or_else(|| ctx.http.clone())
+}
+use crate::services::discord::health::HealthRegistry;
+
+pub fn clients(registry: &HealthRegistry) -> &Arc<BotHandles> {
+    registry
+        .bots
+        .clients
+        .downcast_ref()
+        .expect("bot client type differs from registry binding") // agentdesk-audit: allow-unwrap — outbound::registry::new_registry is the sole constructor and always boxes Arc<BotHandles>
 }

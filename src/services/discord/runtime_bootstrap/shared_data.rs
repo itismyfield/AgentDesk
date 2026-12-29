@@ -1,3 +1,6 @@
+use super::super::*;
+use super::restored_state::restore_model_overrides;
+#[cfg(any(test, feature = "test-support"))]
 use super::*;
 
 pub(super) struct RuntimeServices {
@@ -119,7 +122,7 @@ pub(super) fn run_bot_build_shared_data(
         owner_wake: SharedData::wake_owner_drive,
         #[cfg(all(unix, any(test, feature = "test-support")))]
         attach_restarted_hosted_source: None,
-        runtime_ports: crate::services::discord::catch_up::RUNTIME_PORTS,
+        runtime_ports: health_registry.bots.runtime,
     })
 }
 

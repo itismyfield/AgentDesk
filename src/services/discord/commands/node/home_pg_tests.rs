@@ -400,6 +400,175 @@ mod movement_tests {
         .unwrap();
     }
 
+    enum OldThread {
+        Archived,
+        StalledChild,
+        StalledParent,
+        Engine,
+        Broken,
+    }
+
+    async fn move_with_old_thread(parent: u64, case: OldThread) {
+        use OldThread::*;
+        let archived = matches!(case, Archived);
+        let direct = !matches!(case, StalledChild);
+        use crate::services::session_host::{
+            terminal_choice::Mode,
+            terminal_switch::{Switch, restore_mode},
+        };
+        use discord::runtime_store::channel_prefs::{change_surface, surfaces, terminal_moves};
+        let child = parent + 1;
+        let _root = RuntimeRoot::new();
+        let _id = local(NODE);
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let core = FakeCore::start(HerdrCore);
+        let mut config = boot_config((NODE, &parent.to_string(), &Claude), HerdrCore, &[&core]);
+        config.cluster.enabled = true;
+        config.cluster.gateway_preferred_instance_id = Some(NODE.into());
+        config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
+        crate::config_live_reload::install(config.clone());
+        let _hosts = force_config_for_test(&config);
+        let _boot = force_boot(BootChannels::validate(&config).unwrap());
+        let mut thread = crate::domain::channel::ChannelInfo::thread_for_test(child, parent);
+        thread.closed = archived;
+        assert!(record_discord_channel_read(child, Ok(Some(thread))).unwrap());
+        let (http, shared, _runtime) = runtime(&pool, &Claude);
+        acquire(&pool, parent, NODE).await;
+        if matches!(case, Archived | Engine | Broken) {
+            for (id, mode) in [(parent, Mode::Stream), (child, Mode::Tui)] {
+                change_surface(&pool, id, |s| s.mode = Some(mode))
+                    .await
+                    .unwrap();
+            }
+        } else {
+            let id = if direct { parent } else { child };
+            let at = (Some(&pool), &Claude, id);
+            let open: crate::services::session_host::terminal_switch::Opener =
+                Box::new(|| Box::pin(async { Err("interrupted".into()) }));
+            let start = Switch::admit_mode(at, (Mode::Stream, false), None, open);
+            let switch = start.await.unwrap_or_else(|why| panic!("{why}"));
+            switch.begin(None).await.unwrap().settle(true).await;
+            restore_mode(&pool, id).await.unwrap();
+        }
+        let pick = NodePickerPending {
+            owner: 42.into(),
+            target_channel_id: parent.into(),
+            revision: 0,
+            operation: Uuid::new_v4(),
+            provider: Claude.as_str().into(),
+            updated_at: Instant::now(),
+        };
+        let runtime = IdleClear(&(&http).into(), &shared);
+        if matches!(case, Engine) {
+            use discord::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
+            let engine = TerminalMove {
+                host: HerdrCore.as_str().into(),
+                resume: None,
+                mode: None,
+            };
+            begin_terminal_move(&pool, child, &engine).await.unwrap();
+        }
+        if matches!(case, Broken) {
+            crate::db::postgres::shared_config::Setting("channel_pref:tuimode", &child.to_string())
+                .put(&pool, "{", false)
+                .await
+                .unwrap();
+        }
+        let mut cleared = false;
+        let result = movement::apply(runtime, &pick, Some(B), direct, &mut cleared).await;
+        if matches!(case, Engine | Broken) {
+            let expected = if matches!(case, Engine) {
+                "transition"
+            } else {
+                "unread"
+            };
+            let block = result.unwrap_err().downcast::<IdleBlock>().unwrap();
+            assert_eq!(
+                (block.channel, block.reason.as_str(), cleared),
+                (child, expected, false)
+            );
+        } else {
+            assert!(matches!(result, Ok(WriteOutcome::Applied(_))), "{result:?}");
+            placement(&pool, &pick, child, B).await;
+        }
+        if archived {
+            let saved = surfaces(&pool).await.unwrap();
+            assert_eq!(saved[&child].as_ref().unwrap().mode, Some(Mode::Tui));
+            restore_mode(&pool, child).await.unwrap();
+            let next = crate::services::session_host::surface_policy::mode(&Claude, child);
+            assert_eq!(next, Ok(Mode::Stream));
+        } else if matches!(case, StalledParent | StalledChild) {
+            assert!(terminal_moves(&pool).await.unwrap().is_empty());
+            if direct {
+                let saved = surfaces(&pool).await.unwrap();
+                assert_eq!(saved[&parent].as_ref().unwrap().mode, Some(Mode::Stream));
+            }
+        }
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn archived_thread_keeps_its_screen_preference_when_parent_moves_pg() {
+        move_with_old_thread(7_583_830, OldThread::Archived).await;
+    }
+
+    #[tokio::test]
+    async fn node_move_resolves_a_thread_mode_switch_left_without_a_window_pg() {
+        move_with_old_thread(7_583_840, OldThread::StalledChild).await;
+    }
+
+    #[tokio::test]
+    async fn direct_move_finishes_pending_stream_before_departure_pg() {
+        move_with_old_thread(7_583_860, OldThread::StalledParent).await;
+    }
+
+    #[tokio::test]
+    async fn direct_move_checks_empty_thread_engine_before_clearing_pg() {
+        move_with_old_thread(7_583_870, OldThread::Engine).await;
+    }
+
+    #[tokio::test]
+    async fn direct_move_checks_empty_thread_preferences_before_clearing_pg() {
+        move_with_old_thread(7_583_880, OldThread::Broken).await;
+    }
+
+    #[tokio::test]
+    async fn direct_boot_and_home_reset_inherit_without_losing_thread_mode_pg() {
+        use crate::services::session_host::{
+            surface_policy::mode,
+            thread_host::{Mode, observe_home},
+        };
+        use discord::runtime_store::channel_prefs::{
+            change_surface, restore_direct_choices, surfaces,
+        };
+        let (parent, child) = (7_583_890, 7_583_891);
+        let _root = RuntimeRoot::new();
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let _hosts = crate::config::session_hosts::force_for_test(Some(B), &[]);
+        let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[(
+            parent,
+            RuntimeHandoffKind::ClaudeTui,
+        )]);
+        register_thread(parent, child);
+        for (id, chosen) in [(parent, Mode::Stream), (child, Mode::Tui)] {
+            change_surface(&pool, id, |s| s.mode = Some(chosen))
+                .await
+                .unwrap();
+        }
+        restore_direct_choices(&pool).await.unwrap();
+        let boot = mode(&Claude, child);
+        observe_home(parent, 2, None);
+        let reset = mode(&Claude, child);
+        let saved = surfaces(&pool).await.unwrap();
+        pool.close().await;
+        db.drop().await;
+        assert_eq!((boot, reset), (Ok(Mode::Stream), Ok(Mode::Stream)));
+        assert_eq!(saved[&child].as_ref().unwrap().mode, Some(Mode::Tui));
+    }
+
     #[test]
     fn windows_node_picker_requires_stream_before_leaving_a_screen_host() {
         use crate::services::session_host::thread_host::{Mode, begin_move, end_switch};
@@ -1199,7 +1368,15 @@ mod movement_tests {
         let api = discord_mock::DiscordMockState::new();
         let (proxy, gateway, socket) = discord_mock::start(api.clone()).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
-        assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+        assert!(
+            shared
+                .http
+                .gateway
+                .set(crate::services::discord::outbound::bot_http::connection(
+                    ctx
+                ))
+                .is_ok()
+        );
         let mailbox = shared.mailbox(child.into());
         let cancel = Arc::new(discord::CancelToken::new());
         assert!(mailbox.try_start_turn(cancel, pick.owner, 88.into()).await);
@@ -1208,7 +1385,7 @@ mod movement_tests {
             api.delete_thread(&shared, id, parent_id).await;
         }
         socket.abort();
-        external_adopt::settle_ended(&shared, &pool, &Claude).await;
+        external_adopt::settle_ended(&shared, &pool, &Claude, None).await;
         let list = external_adopt::list(&pool).await.unwrap();
         let bindings = list["bindings"].as_array().unwrap();
         assert_eq!(bindings.len(), 3);
@@ -1225,7 +1402,7 @@ mod movement_tests {
         let persistence = shared.queue_persistence_context(&Claude);
         mailbox.finish_turn(persistence).await;
         assert_eq!(refused().await, registered);
-        external_adopt::settle_ended(&shared, &pool, &Claude).await;
+        external_adopt::settle_ended(&shared, &pool, &Claude, None).await;
         assert!(movement::verify_family(idle, &[other], B).await.is_ok());
         let mut cleared = false;
         let moved = movement::apply(idle, &pick, Some(B), false, &mut cleared).await;

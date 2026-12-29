@@ -39,6 +39,88 @@ async fn fixture() -> Fixture {
     fixture_for(sample().snapshot()).await
 }
 
+#[test]
+fn card_fold_routes_only_authorized_current_menu_item_once_pg() {
+    crate::config::snapshot_reader_support::isolated(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(menu_roundtrip());
+    });
+}
+
+async fn menu_roundtrip() {
+    let mut config = crate::config::Config::default();
+    config.agents = serde_yaml::from_str(
+        "[{id: relay, name: Relay, provider: claude, channels: {claude: {id: '41'}}}]",
+    )
+    .unwrap();
+    crate::config_live_reload::install(config);
+    let mut card = sample().snapshot();
+    let nodes = &mut card["createSurface"]["components"];
+    nodes[0]["children"] = json!(["details", "row"]);
+    nodes.as_array_mut().unwrap().extend([
+        json!({"component":"Details","id":"details","summary":"정보","children":["h","ctx"]}),
+        json!({"component":"Row","id":"row","children":["item","menu"]}),
+        json!({"component":"Overflow","id":"menu","options":["a","b","docs"]}),
+        json!({"component":"LinkButton","id":"docs","label":"문서","url":"https://example.org"}),
+    ]);
+    let danger = nodes
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|n| n["id"] == "b")
+        .unwrap();
+    danger["variant"] = json!("danger");
+    let f = fixture_for(card).await;
+    let posted = f.mock.lock().unwrap().sent[0].clone();
+    let parts = &posted["components"][0]["components"];
+    assert_eq!(parts[0]["type"], 24);
+    assert_eq!(parts[0]["items"][0]["expanded"], false);
+    assert_eq!(
+        parts[0]["items"][0]["components"][2]["content"],
+        "-# details"
+    );
+    let menu = &parts[1]["components"][1];
+    assert_eq!(menu["type"], 25);
+    let options = &menu["groups"][0]["components"];
+    assert_eq!(options[1]["type"], 26);
+    assert_eq!(options[1]["style"], 2);
+    assert_eq!(options[2]["style"], 3);
+    assert!(options[2].get("custom_id").is_none());
+    let mut click = f.click(0, 0);
+    click.data =
+        serde_json::from_value(json!({"custom_id":options[1]["custom_id"],"component_type":26}))
+            .unwrap();
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
+    shared.settings.write().await.owner_user_id = Some(9);
+    let data = Data {
+        shared,
+        token: String::new(),
+        provider: ProviderKind::Claude,
+    };
+    super::super::internal_api::with_scoped_for_tests(f.port, Some(f.pool.clone()), async {
+        let mut other = click.clone();
+        other.user.id = 10.into();
+        assert!(!select(&f.http, &other, &data).await.unwrap());
+        let press = || select(&f.http, &click, &data);
+        let (a, b) = tokio::join!(press(), press());
+        assert_ne!(a.unwrap(), b.unwrap());
+        assert!(!press().await.unwrap());
+    })
+    .await;
+    drop(data);
+    assert_eq!(f.parts()[0], parts[0]);
+    let delivered = f.mock.lock().unwrap().inputs.clone();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0]["channel_id"], "42");
+    let action: Value = serde_json::from_str(delivered[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(action["action"]["name"], "b");
+    f.finish().await;
+}
+
 async fn fixture_for(card: Value) -> Fixture {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -1057,9 +1139,12 @@ fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
 #[cfg(unix)]
 #[test]
 fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
+    use super::super::adk_session::build_namespaced_session_key;
+    use super::super::tui_prompt_relay::relay_observed_prompt;
     use super::super::turn_presence::activity::tests::settled_reason;
     use super::super::turn_presence::supervisor::tests::LiveSupervisor;
-    use crate::services::session_host::HostKind;
+    use crate::services::session_host::{HostKind, thread_host};
+    use crate::services::{tui_prompt_dedupe as dedupe, turn_host};
     use std::io::Write;
     for (id, kind) in [
         (86_031_414, HostKind::HerdrCore),
@@ -1073,6 +1158,24 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
             async |desk| {
                 let core = desk.core;
                 let shared = desk.rig.shared.clone();
+                let provider = &shared.provider;
+                let name = provider.build_tmux_session_name(&format!("s1e-{id}"));
+                let key = build_namespaced_session_key(&shared.token_hash, provider, &name);
+                turn_host::for_turn(Some(desk.rig.pool()), provider, id, Some(&key)).await;
+                dedupe::register_tmux_channel(&name, id);
+                let observed = |event: &str, steer_echo| dedupe::ObservedTuiPrompt {
+                    provider: "codex".into(),
+                    tmux_session_name: name.clone(),
+                    prompt: core.world().sessions[0].typed.last().unwrap().clone(),
+                    source_event_id: Some(event.into()),
+                    observed_at: chrono::Utc::now(),
+                    ssh_direct_observation_generation:
+                        dedupe::SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
+                    hook_prompt_id: None,
+                    native_turn_id: Some(event.into()),
+                    steer_echo,
+                    hosted_source: None,
+                };
                 let path = desk.rig.root.path().join("parent.jsonl");
                 let append = |record: Value| {
                     writeln!(
@@ -1157,6 +1260,9 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
                         let (a, b) = tokio::join!(desk.press(n, &card, 1), desk.press(n, &card, 1));
                         assert_ne!(a, b);
                         desk.closed_with(n, "<@77>: ‘Blue’ 답을 접수했어요.").await;
+                        let before = desk.posts();
+                        relay_observed_prompt(&shared, observed(turn, working)).await;
+                        assert_eq!(desk.posts(), before, "Discord answer echoed for {kind:?}");
                         sent.push("Blue");
                         text();
                     }
@@ -1168,7 +1274,9 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
                 }
                 assert_eq!(desk.keys(), ["enter"; 4]);
                 append(json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"c"}}));
-                let args = json!({"questions":[{"question":"Choose one","options":[{"label":"Red"},{"label":"Blue"}]}]});
+                let options = ["Red", "Blue", "Green", "Gold", "Pink", "Gray"]
+                    .map(|label| json!({"label":label}));
+                let args = json!({"questions":[{"question":"Choose one","options":options}]});
                 append(
                     json!({"type":"response_item","payload":{"type":"function_call","call_id":"c",
                 "name":"request_user_input","arguments":args.to_string()}}),
@@ -1177,9 +1285,29 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
                 tick().await;
                 let sync = desk.card(Method::PATCH, 7, "Choose one").await;
                 desk.answerable(7).await;
-                assert!(desk.press(7, &sync, 1).await);
+                let labels: Vec<_> = buttons(&sync).into_iter().map(|b| b.0).collect();
+                let expected = [
+                    "1. Red", "2. Blue", "3. Green", "4. Gold", "5. Pink", "6. Gray",
+                ];
+                assert_eq!(labels, expected);
+                assert!(desk.press(7, &sync, 5).await);
                 desk.disabled(7).await;
-                assert!(desk.keys().ends_with(&["2".into(), "enter".into()]));
+                assert!(desk.keys().ends_with(&["6".into(), "enter".into()]));
+                let before = desk.posts();
+                relay_observed_prompt(&shared, observed("typed", false)).await;
+                thread_host::record_judged(id, provider, None);
+                assert_eq!(desk.posts(), before + 1);
+                let calls = desk.sent.borrow();
+                let post = calls
+                    .iter()
+                    .rev()
+                    .find(|(how, ..)| *how == Method::POST)
+                    .unwrap();
+                let body = post.2["content"].as_str().unwrap();
+                assert!(
+                    body.contains("tui direct input") && body.contains("Blue"),
+                    "{body}"
+                );
             },
         );
     }

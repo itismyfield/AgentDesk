@@ -1,5 +1,7 @@
 use super::catch_up::boot_catch_up;
-use super::startup_doctor::StartupDoctorEffects;
+use crate::services::discord::outbound::bot_http;
+use poise::serenity_prelude as serenity;
+
 use super::{health, *};
 use crate::services::cluster::node_registry::GatewayWaiterGuard;
 
@@ -79,21 +81,20 @@ mod framework_setup {
         shared
             .bot_connected
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        let _ = shared.http.cached_serenity_ctx.set(ctx.clone());
+        let _ = shared.http.gateway.set(bot_http::connection(ctx.clone()));
         let health_registry_for_setup = &reconcile.health_registry;
         super::super::chat_cards::recover(&shared, health_registry_for_setup);
         super::super::decisions::worker::spawn(
             &shared,
             health_registry_for_setup.clone(),
-            health_registry_for_setup.bots.clone(),
+            bot_http::clients(health_registry_for_setup).clone(),
         );
         super::super::user_pairing::spawn(&shared);
         super::spawn_turn_completion_idle_queue_listener(
             shared.clone(),
             provider_for_setup.clone(),
         );
-        health_registry_for_setup
-            .bots
+        bot_http::clients(health_registry_for_setup)
             .register_http(provider_for_setup.as_str().to_string(), ctx.http.clone())
             .await;
 
@@ -124,13 +125,7 @@ mod framework_setup {
     }
 }
 
-pub struct ReconcileBarrier {
-    remaining: std::sync::atomic::AtomicUsize,
-    started: std::sync::atomic::AtomicBool,
-    health_registry: Arc<health::HealthRegistry>,
-    api_port: u16,
-    effects: Arc<dyn StartupDoctorEffects>,
-}
+pub use self::startup_doctor::ReconcileBarrier;
 
 pub struct GatewayLeaseTask {
     pub join: tokio::task::JoinHandle<()>,
@@ -198,10 +193,14 @@ fn bot_boot_settings() -> crate::config::Config {
 }
 
 #[cfg(unix)]
-pub fn agy_imessage_writer(
+pub fn install_agy_imessage_writer() {
+    crate::services::imsg_reply::agy_input::install_writer_lookup(agy_imessage_writer);
+}
+
+#[cfg(unix)]
+fn agy_imessage_writer(
     provider: &ProviderKind,
     destination: u64,
-    logical_channel: u64,
 ) -> Option<crate::services::imsg_reply::agy_input::WriterGate> {
     use crate::services::imsg_reply::agy_input::{WriterGate, WriterSelection};
     use crate::services::{
@@ -212,7 +211,6 @@ pub fn agy_imessage_writer(
     if !crate::services::agy_acp::plan::allows_input(enabled, provider) {
         return None;
     }
-    crate::services::turn_host::recorded_seat(destination, logical_channel)?;
     let ready = || {
         let target = cutover::boot_snapshot()?.agy_target(destination)?;
         let root = crate::config::runtime_root()?;
@@ -234,7 +232,7 @@ pub fn agy_imessage_writer(
 pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext) {
     #[cfg(unix)]
     if provider == ProviderKind::Antigravity {
-        crate::services::imsg_reply::agy_input::install_writer_lookup(agy_imessage_writer);
+        install_agy_imessage_writer();
     }
     let RunBotContext {
         replay_restart,
@@ -246,7 +244,7 @@ pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext
     } = context;
 
     let health_registry = &reconcile.health_registry;
-    let api_port = reconcile.api_port;
+    let api_port = reconcile.api_port();
 
     if let Some(bot_name) = should_skip_agent_runtime_launch(token) {
         reconcile.arrive(None).await;

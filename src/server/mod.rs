@@ -532,7 +532,6 @@ where
             let settled =
                 settle::settle_outbox_lease_pg(pg_pool, row, Some((&error_text, action))).await;
             if settled && matches!(action, MessageOutboxFailureAction::Fail { .. }) {
-                settle::release_session(pg_pool, row, &error_text).await;
                 outbox_delivery_alert::note_terminal_outbox_delivery_failure(row, &error_text);
                 if row.reason_code.as_deref() == Some("remote_agent.publish") {
                     continue;

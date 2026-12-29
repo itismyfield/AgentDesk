@@ -93,11 +93,7 @@ async fn writer_boot_ready_before_last_recovery_part_releases_original_pg() {
                     (id, RestartWork::Owner),
                     (id, RestartWork::History),
                 ]);
-                let _http = f
-                    .shared
-                    .http
-                    .cached_serenity_ctx
-                    .get()
+                let _http = crate::services::discord::outbound::bot_http::context(&f.shared.http)
                     .unwrap()
                     .http
                     .clone();

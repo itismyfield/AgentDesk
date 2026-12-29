@@ -40,8 +40,8 @@ async fn identity(provider: &str, http: &serenity::Http) -> Result<u64, String> 
     result
 }
 
-pub(in crate::services::discord::runtime_bootstrap) async fn prepare(shared: &SharedData) -> bool {
-    let Some(http) = shared.http.bot() else {
+pub(in crate::services::discord) async fn prepare(shared: &SharedData) -> bool {
+    let Some(http) = crate::services::discord::outbound::bot_http::bot(&shared.http) else {
         return false;
     };
     identity(shared.provider.as_str(), &http).await.is_ok()
@@ -67,7 +67,7 @@ pub(super) async fn open(
         if runtime.shared.provider != host.shared.provider {
             return Err("channel REST runtime provider changed".into());
         }
-        runtime.shared.http.owner_bot()
+        crate::services::discord::outbound::bot_http::owner_bot(&runtime.shared.http)
     };
     let http = tokio::time::timeout(Duration::from_secs(5), Box::pin(prepare))
         .await
@@ -84,7 +84,7 @@ pub(super) async fn open(
 }
 
 pub(super) async fn facts(permit: &OwnerPermit) -> Result<FencedFacts, String> {
-    let (hold, rows, queued_bodies) = crate::db::o_channel_activation::owner::facts(
+    let (hold, rows) = crate::db::o_channel_activation::owner::facts(
         &permit.pool,
         permit.identity.provider(),
         permit.identity.raw_channel_id(),
@@ -100,6 +100,5 @@ pub(super) async fn facts(permit: &OwnerPermit) -> Result<FencedFacts, String> {
             runner_sessions: rows.foreign_sessions,
             node_override: None,
         },
-        queued_bodies,
     })
 }

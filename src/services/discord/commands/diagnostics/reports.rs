@@ -6,7 +6,7 @@ use crate::domain::ids::ChannelId;
 
 use super::super::super::adk_session::build_namespaced_session_key;
 use super::super::super::admin_host_guard::diagnostic_pane;
-use super::super::super::formatting::truncate_chars;
+use super::super::super::formatting::tool_markdown::truncate_chars;
 use super::super::super::session_locator::current_row;
 use super::super::super::{
     Intervention, SharedData,
@@ -145,11 +145,16 @@ pub async fn build_health_report(shared: &Arc<SharedData>, provider: &ProviderKi
     )
 }
 
+pub struct StatusSummary {
+    pub state: String,
+    pub environment: String,
+}
+
 pub async fn build_status_report(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
-) -> (String, String) {
+) -> (StatusSummary, String) {
     let channel_snapshot = mailbox_snapshot(shared, channel_id).await;
     let (session_path, session_id, pending_uploads, history_len, cleared, session_channel_name) = {
         let data = shared.core.lock().await;
@@ -249,8 +254,8 @@ pub async fn build_status_report(
     } else {
         format!("{queued_count}개")
     };
-    let front = format!(
-        "## 채널 상태\n**{state}{duration}**\n실행 컴퓨터 {}\nAI {} {}\n대기 중인 글 {waiting}\n작업 폴더 {}",
+    let environment = format!(
+        "실행 컴퓨터 {}\nAI {} {}\n작업 폴더 {}",
         truncate_chars(&computer, 36),
         provider.display_name(),
         truncate_chars(&format!("{display}{effort}"), 50),
@@ -291,14 +296,15 @@ pub async fn build_status_report(
         history_len,
         if cleared { "yes" } else { "no" }
     );
-    (front, full)
+    let state = format!("## 채널 상태\n**{state}{duration}**\n대기 중인 글 {waiting}");
+    (StatusSummary { state, environment }, full)
 }
 
 pub async fn build_queue_report(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     current: ChannelId,
-    visible: Option<&std::collections::HashMap<String, poise::serenity_prelude::Permissions>>,
+    visible: Option<&std::collections::HashSet<String>>,
     guild: &str,
 ) -> (String, Option<String>) {
     let mut queues = mailbox_queue_snapshots(shared).await;
@@ -309,11 +315,7 @@ pub async fn build_queue_report(
                 .entry(id)
                 .or_insert_with(|| restored(snapshot.into_items()));
         }
-        queues.retain(|id, _| {
-            channels
-                .get(&id.to_string())
-                .is_some_and(|p| p.read_message_history())
-        });
+        queues.retain(|id, _| channels.contains(&id.to_string()));
     } else {
         queues.retain(|id, _| *id == current);
         if queues.is_empty() {

@@ -129,6 +129,14 @@ mod tests;
 #[path = "requeue_tests.rs"]
 mod requeue_tests;
 
+enum ClaimEnd {
+    Terminal(TerminalOutcome),
+    BindingMismatch(String),
+    HandOff,
+}
+
+use ClaimEnd::Terminal;
+
 #[cfg(all(any(test, feature = "test-support"), unix))]
 impl Owner {
     pub fn cancel_fault_for_tests(&mut self, before: bool) {
@@ -228,7 +236,7 @@ impl Owner {
         claimed: (&Front, u64),
         followers: usize,
     ) -> Result<(), BeforeEffect> {
-        self.take_claimed(claimed, followers, Some(TerminalOutcome::Completed))
+        self.take_claimed(claimed, followers, Terminal(TerminalOutcome::Completed))
     }
 
     pub fn fail_claimed_locally(
@@ -236,7 +244,15 @@ impl Owner {
         claimed: (&Front, u64),
         followers: usize,
     ) -> Result<(), BeforeEffect> {
-        self.take_claimed(claimed, followers, Some(TerminalOutcome::Failed))
+        self.take_claimed(claimed, followers, Terminal(TerminalOutcome::Failed))
+    }
+
+    pub fn reject_bound(
+        &mut self,
+        claimed: (&Front, u64),
+        origin: String,
+    ) -> Result<(), BeforeEffect> {
+        self.take_claimed(claimed, 0, ClaimEnd::BindingMismatch(origin))
     }
 
     pub fn cancel_claimed_locally(
@@ -244,7 +260,7 @@ impl Owner {
         claimed: (&Front, u64),
         followers: usize,
     ) -> Result<(), BeforeEffect> {
-        self.take_claimed(claimed, followers, Some(TerminalOutcome::Cancelled))
+        self.take_claimed(claimed, followers, Terminal(TerminalOutcome::Cancelled))
     }
 
     pub fn hand_off_claimed(
@@ -252,14 +268,14 @@ impl Owner {
         claimed: (&Front, u64),
         followers: usize,
     ) -> Result<(), BeforeEffect> {
-        self.take_claimed(claimed, followers, None)
+        self.take_claimed(claimed, followers, ClaimEnd::HandOff)
     }
 
     fn take_claimed(
         &mut self,
         (front, number): (&Front, u64),
         followers: usize,
-        outcome: Option<TerminalOutcome>,
+        end: ClaimEnd,
     ) -> Result<(), BeforeEffect> {
         if !self.owns_claim(front, number) {
             return Err(BeforeEffect::FrontChanged);
@@ -267,12 +283,20 @@ impl Owner {
         let mut next = self.snapshot.clone();
         let taken = (1 + followers).min(next.items.len());
         let at = super::origin::now_ms();
-        if let Some(outcome) = outcome {
-            next.owe_queued(0..taken, outcome, at);
-        } else {
-            source_admission::settle_handed_off(&mut next, taken, at);
-            let members: Vec<_> = next.items[..taken].iter().map(sources::identity).collect();
-            next.deliver_hold_notices(&members);
+        match end {
+            ClaimEnd::BindingMismatch(origin) => next.owe(
+                front.1.message_id,
+                vec![origin],
+                TerminalOutcome::Failed,
+                at,
+                Some(crate::services::imsg_reply::agy_input::MISMATCH),
+            ),
+            Terminal(outcome) => next.owe_queued(0..taken, outcome, at),
+            ClaimEnd::HandOff => {
+                source_admission::settle_handed_off(&mut next, taken, at);
+                let members: Vec<_> = next.items[..taken].iter().map(sources::identity).collect();
+                next.deliver_hold_notices(&members);
+            }
         }
         next.items.drain(..taken);
         self.commit(next)?;

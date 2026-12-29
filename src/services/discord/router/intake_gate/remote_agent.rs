@@ -52,11 +52,11 @@ pub async fn consumes(
             .shared
             .health_registry()
             .ok_or("remote mailbox bot registry unavailable")?;
-        let Some(reply_bot_identity) = registry
-            .bots
-            .reply_bot_identity(binding.reply_bot.as_deref())
-            .await?
-            .filter(|&id| id != author)
+        let Some(reply_bot_identity) =
+            crate::services::discord::outbound::bot_http::clients(&registry)
+                .reply_bot_identity(binding.reply_bot.as_deref())
+                .await?
+                .filter(|&id| id != author)
         else {
             return Ok(true);
         };
@@ -64,8 +64,12 @@ pub async fn consumes(
             .read_completed()
             .map_err(|_| "remote mailbox channel verification unavailable")?;
         let serenity::Channel::Guild(verified) =
-            session_runtime::timed_channel_read(&ctx.http, channel, "remote_mailbox_channel")
-                .await?
+            crate::services::discord::outbound::channel::timed_channel_read(
+                &ctx.http,
+                channel,
+                "remote_mailbox_channel",
+            )
+            .await?
         else {
             return Ok(true);
         };

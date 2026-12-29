@@ -2,7 +2,10 @@ use super::DiscordMessage;
 use crate::domain::message_split::byte_index_at_discord_message_units;
 use crate::services::discord::shared_state::CommandReport;
 use crate::services::discord::{
-    Context, Data, Error, check_auth, id_bridge, picker_components::ephemeral_reply, text_reply,
+    Data, Error, check_auth,
+    formatting::{Context, text_reply},
+    id_bridge,
+    picker_components::ephemeral_reply,
 };
 use poise::serenity_prelude as discord;
 use serde_json::json;
@@ -22,6 +25,16 @@ const TTL: Duration = Duration::from_secs(1800);
 pub(crate) async fn reply(
     ctx: Context<'_>,
     text: &str,
+    details: Option<String>,
+    rows: Vec<discord::CreateActionRow>,
+) -> Result<discord::MessageId, Error> {
+    report(ctx, text, None, details, rows).await
+}
+
+pub(crate) async fn report(
+    ctx: Context<'_>,
+    text: &str,
+    environment: Option<&str>,
     mut details: Option<String>,
     mut rows: Vec<discord::CreateActionRow>,
 ) -> Result<discord::MessageId, Error> {
@@ -46,6 +59,10 @@ pub(crate) async fn reply(
         ]));
     }
     let mut parts = vec![json!({"type":10,"content":front})];
+    if let Some(environment) = environment {
+        let item = json!({"label":"실행 환경","expanded":false,"components":[{"type":10,"content":environment}]});
+        parts.push(json!({"type":24,"items":[item]}));
+    }
     parts.extend(rows.iter().map(|row| json!(row)));
     let card = DiscordMessage::container(parts, json!({"parse":[]}));
     let id = if let poise::Context::Application(app) = ctx
@@ -59,7 +76,9 @@ pub(crate) async fn reply(
         let private = matches!(ctx, poise::Context::Application(app) if app.args.iter().any(|arg| arg.name == "all" && matches!(arg.value, discord::ResolvedValue::Boolean(true))));
         let plain = poise::CreateReply::default()
             .ephemeral(private)
-            .content(front)
+            .content(
+                environment.map_or_else(|| front.to_owned(), |body| format!("{front}\n{body}")),
+            )
             .components(rows)
             .allowed_mentions(discord::CreateAllowedMentions::new());
         text_reply::send(ctx, plain).await?.id().await?

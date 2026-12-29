@@ -3,6 +3,7 @@ use super::*;
 use crate::services::discord::dl_turn_finalizer_unix_test_host::native_root_tests::{
     bound_thread_exchange, reserve_bound_input,
 };
+use crate::services::discord::outbound::bot_http;
 use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_retiring_pg;
 use crate::services::session_host::SessionPresence;
 use crate::services::tui_o::store::thread_children::ChildStore;
@@ -75,7 +76,13 @@ async fn thread_child_store_retires_only_after_its_rows_gc_delete_and_its_next_i
     state.allow_channel(child);
     let (proxy, gateway, _server) = discord_mock::start(state).await;
     let context = discord_mock::serenity_context(proxy, gateway).await;
-    assert!(shared.http.cached_serenity_ctx.set(context).is_ok());
+    assert!(
+        shared
+            .http
+            .gateway
+            .set(bot_http::connection(context))
+            .is_ok()
+    );
     crate::services::tui_o::ownership::gate("claude").acquired();
     super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
     assert!(hosted(&shared, child).await);
@@ -273,7 +280,13 @@ async fn thread_child_writer_owing_output_refuses_retirement_and_keeps_writer_an
     state.allow_channel(child);
     let (proxy, gateway, _server) = discord_mock::start(state).await;
     let context = discord_mock::serenity_context(proxy, gateway).await;
-    assert!(shared.http.cached_serenity_ctx.set(context).is_ok());
+    assert!(
+        shared
+            .http
+            .gateway
+            .set(bot_http::connection(context))
+            .is_ok()
+    );
     crate::services::tui_o::ownership::gate("claude").acquired();
     super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
     assert!(hosted(&shared, child).await);
@@ -351,7 +364,7 @@ async fn thread_without_a_session_row_is_not_rewatched_until_its_first_input_pg(
     api.allow_channel(child);
     let (proxy, gateway, _server) = discord_mock::start(api).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
-    assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+    assert!(shared.http.gateway.set(bot_http::connection(ctx)).is_ok());
     crate::services::tui_o::ownership::gate("claude").acquired();
     super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
     assert!(hosted(&shared, child).await);
@@ -476,7 +489,7 @@ async fn rowless_thread_start(retired: bool) {
     api.add_thread(child, parent);
     let (proxy, gateway, _server) = discord_mock::start(api).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
-    assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+    assert!(shared.http.gateway.set(bot_http::connection(ctx)).is_ok());
     crate::services::tui_o::ownership::gate("claude").acquired();
     let prepare =
         || super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool));
@@ -568,7 +581,7 @@ async fn routine_gc_reply(thread_suffix: bool, moved: bool) {
     let (proxy, gateway, _server) = discord_mock::start(api.clone()).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
     let port = GatewayPort::new(ctx.http.clone(), discord_mock::BOT_ID);
-    assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+    assert!(shared.http.gateway.set(bot_http::connection(ctx)).is_ok());
     crate::services::tui_o::ownership::gate("claude").acquired();
     super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
     assert!(hosted(&shared, child).await);
@@ -763,7 +776,7 @@ async fn mock_bound_child(
     api.add_thread(child + 10, parent);
     let (proxy, gateway, _server) = discord_mock::start(api.clone()).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
-    assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+    assert!(shared.http.gateway.set(bot_http::connection(ctx)).is_ok());
     api
 }
 
@@ -842,7 +855,7 @@ async fn bound_child(
 
 async fn settled_bind_state(pool: &sqlx::PgPool, shared: &Arc<SharedData>) -> Value {
     use crate::services::discord::external_adopt;
-    external_adopt::settle_ended(shared, pool, &shared.provider).await;
+    external_adopt::settle_ended(shared, pool, &shared.provider, None).await;
     external_adopt::list(pool).await.unwrap()["bindings"][0]["bind_state"].clone()
 }
 
@@ -1213,10 +1226,10 @@ async fn release_during_answer(case: Release) {
     }
     assert_eq!(settled_bind_state(&pool, &shared).await, "managed");
 
-    let ctx = shared.http.cached_serenity_ctx.get().unwrap().clone();
+    let ctx = bot_http::context(&shared.http).unwrap().clone();
     stop_shared(shared).await;
     let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
-    assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+    assert!(shared.http.gateway.set(bot_http::connection(ctx)).is_ok());
     native_boot(&shared);
     start_child_writer(&shared, child).await;
     if delete_in_window {
@@ -1278,7 +1291,7 @@ async fn release_during_answer(case: Release) {
         axum::http::StatusCode::ACCEPTED,
         "the released window's hook leaves the conversation's queue"
     );
-    let http = shared.http.bot().unwrap();
+    let http = bot_http::bot(&shared.http).unwrap();
     let deps = IntakeDeps {
         io: (&http).into(),
         cache: None,

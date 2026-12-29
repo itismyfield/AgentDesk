@@ -1,15 +1,15 @@
-use crate::services::discord::text_reply::command_reason;
+use crate::services::discord::formatting::tool_markdown::command_reason;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::domain::ids::ChannelId;
 
 use super::super::config::provider_settings::{inherited_launch_role, resume_channel_labels};
-use super::SharedData;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedRecord, HostedState,
 };
 use crate::domain::provider::ProviderKind;
+use crate::services::discord::SharedData;
 use crate::services::discord::previous_provider_session::canonical_lookup;
 use crate::services::session_host::{
     HostPresence, LiveSetting, SettingApplied, SettingError, SettingRequest, hosted_run, registry,

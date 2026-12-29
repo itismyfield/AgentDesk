@@ -1,5 +1,5 @@
 use crate::services::agy_acp::{CLAUDE_CLI, dialect::Dialect};
-use crate::services::discord::{SharedData, outbound::o_writer_io, serenity::Http};
+use crate::services::discord::{SharedData, outbound::o_writer_io};
 use crate::services::discord::{
     agy_delivery::recovery_ports::ChannelLeases, shared_state::ReplayIo,
 };
@@ -14,6 +14,7 @@ use crate::services::{
 };
 use adk_runtime::services::claude_command::ClaudeBinary;
 use futures::FutureExt;
+use poise::serenity_prelude::Http;
 use std::sync::Arc;
 
 impl o_writer_io::GatewayPort {
@@ -113,7 +114,7 @@ pub async fn adopt_restarted_turns(
     };
     let mut adopted = Vec::new();
     let owner = UserId::new(shared.settings.read().await.owner_user_id.unwrap_or(1));
-    for (channel, execution) in executions {
+    for (channel, execution, record, raw) in executions {
         let turn = match observe_turn(shared, channel).await {
             Ok(Some(turn)) if turn.restarted && turn.execution == execution => turn,
             Ok(_) => continue,
@@ -122,6 +123,10 @@ pub async fn adopt_restarted_turns(
                 continue;
             }
         };
+        if turn.recorded_end(&scope, record, raw).await {
+            adopted.push(channel);
+            continue;
+        }
         let key = turn.lease.key;
         let cancel = CancelToken::from_persisted_turn_nonce(Some(key.nonce.to_string()));
         let channel = ChannelId::from(key.destination);

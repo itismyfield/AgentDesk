@@ -413,6 +413,15 @@ impl Rig {
     }
 
     fn turn_with(&self, cancel: Arc<CancelToken>, session_id: Option<&str>) -> Result<(), String> {
+        self.turn_at(cancel, session_id, self.home.to_str().unwrap())
+    }
+
+    pub fn turn_at(
+        &self,
+        cancel: Arc<CancelToken>,
+        session_id: Option<&str>,
+        working_dir: &str,
+    ) -> Result<(), String> {
         let key = self.session_key();
         let (provider, mode) = (&self.provider, ExecutionMode::Interactive);
         let judge =
@@ -444,7 +453,6 @@ impl Rig {
         });
         let (sender, received) = mpsc::channel();
         let (pool, owner, channel_id) = (&self.pool, self.owner.clone(), self.channel);
-        let working_dir = self.home.to_str().unwrap();
         let claude_turn = HostedTurn {
             pool,
             owner: owner.clone(),
@@ -847,7 +855,7 @@ fn creates(world: &World) -> usize {
     world.calls.iter().filter(create).count()
 }
 
-fn everywhere(first: u64) -> impl Iterator<Item = (HostKind, ProviderKind, u64)> {
+pub fn everywhere(first: u64) -> impl Iterator<Item = (HostKind, ProviderKind, u64)> {
     let on = |provider: ProviderKind| CORES.map(|kind| (kind, provider.clone()));
     let all = on(ProviderKind::Claude)
         .into_iter()
@@ -1786,7 +1794,7 @@ async fn the_queue_owner_submits_the_first_prompt_of_the_session_its_turn_create
     }
 }
 
-mod bind_resume {
+pub mod bind_resume {
     use super::*;
     use crate::services::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
     use crate::services::session_host::hosted::external_probe;
@@ -1802,7 +1810,7 @@ mod bind_resume {
     use crate::services::tui_o::writer::host::{self, HostIo, HostParts};
     use crate::services::tui_o::writer::{ProducerObservation, ProducerPresence};
 
-    const ID: &str = "019e660d-4859-7522-9cee-114140000001";
+    pub const ID: &str = "019e660d-4859-7522-9cee-114140000001";
 
     struct WindowHost(Arc<TestHost>);
 
@@ -1857,7 +1865,7 @@ mod bind_resume {
         }
     }
 
-    struct Writer {
+    pub struct Writer {
         stop: Option<tokio::sync::oneshot::Sender<()>>,
         thread: Option<std::thread::JoinHandle<()>>,
         _channels: ChannelsGuard,
@@ -1913,7 +1921,39 @@ mod bind_resume {
         }
     }
 
-    async fn outside(
+    pub async fn attach_conversation(
+        (pool, provider, hash): (&PgPool, &ProviderKind, &str),
+        channel: u64,
+        folder: &Path,
+    ) {
+        use crate::db::dispatched_sessions::hosted_execution::{derive, external};
+        use crate::services::platform::{
+            resolve_self_instance_id_without_config, session_host_label,
+        };
+        use crate::services::runtime_store::channel_prefs::end_terminal_move;
+        let mut owner = owner(&channel.to_string());
+        owner.provider = provider.as_str().into();
+        owner.discord_token_hash = hash.into();
+        owner.logical_key = provider.build_tmux_session_name(&format!("s1e-{channel}"));
+        owner.owner_node = resolve_self_instance_id_without_config();
+        let key = derive::build_namespaced_session_key(
+            hash,
+            provider,
+            &session_host_label(),
+            &owner.logical_key,
+        );
+        let mut tx = pool.begin().await.unwrap();
+        let cwd = folder.to_str().unwrap();
+        let native = uuid::Uuid::new_v4().to_string();
+        external::register(&mut tx, &owner, &key, cwd, &native, async { Ok(()) })
+            .await
+            .unwrap()
+            .unwrap();
+        tx.commit().await.unwrap();
+        end_terminal_move(pool, channel, Some("rex")).await.unwrap();
+    }
+
+    pub async fn outside(
         provider: ProviderKind,
         kind: HostKind,
         channel: u64,
