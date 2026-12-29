@@ -53,6 +53,14 @@ class ToolCardRelayTests(unittest.TestCase):
         mixed = f"An example:\n{card}\nThe answer follows."
         self.assertEqual(assertions.relay_body(message(mixed)), mixed)
 
+    def test_parallel_shell_card_requires_three_visible_calls(self):
+        cards = importlib.import_module("tui_relay.tool_cards")
+        batch = "-# ▸ Bash  Bash · printf one · Bash · Bash  ·"
+        self.assertEqual(cards.tool_card_body(message(batch), min_calls=3), batch)
+        for incomplete in ("-# ▸ Bash  Bash · printf one · Bash  ·",
+                           "-# ▸ Bash  printf one ×3  ✓", batch + "\nanswer"):
+            self.assertIsNone(cards.tool_card_body(message(incomplete), min_calls=3))
+
     def test_card_leaks_are_checked_even_when_status_words_hide_the_relay_body(self):
         for chrome in ("No response requested.", "Continue from where you left off."):
             window = assertions.Window("0")
