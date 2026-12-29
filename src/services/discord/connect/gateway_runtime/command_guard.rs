@@ -5,7 +5,8 @@ use crate::services::channel_roles::config_projection::{
 use crate::services::chat::actions::autocomplete::{mark_routed, query_deadline, routed_name};
 use crate::services::chat::formatting::{Context, text_reply};
 use crate::services::chat::ids;
-use crate::services::chat::outbound::channel::is_actual_thread_kind as is_thread;
+use crate::services::chat::ids::is_actual_thread_kind as is_thread;
+use crate::services::chat::outbound::channel::turn_io;
 use crate::services::chat::outbound::rest::channel as fetch_channel;
 
 struct ChannelPolicy {
@@ -33,7 +34,7 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
     let poise::Context::Application(app) = ctx else {
         let settings = ctx.data().shared.settings.read().await.clone();
         return Ok(provider_handles_channel(
-            &ctx.serenity_context().into(),
+            &turn_io(&ctx.serenity_context().http),
             &ctx.data().provider,
             &settings,
             ids::channel_id(ctx.channel_id()),

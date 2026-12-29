@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use crate::services::chat::{local_api, status::HealthRegistry};
+use crate::services::chat::local_api;
 
 pub(crate) async fn serve_api(pool: &sqlx::PgPool) {
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let tx = crate::eventbus::new_broadcast();
     let buffer = crate::eventbus::spawn_batch_flusher(tx.clone());
     let api = crate::server::routes::api_router_with_pg(

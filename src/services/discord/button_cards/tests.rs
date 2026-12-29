@@ -239,7 +239,7 @@ fn cards_post_for_mapped_channel_and_verified_thread_only() {
             .build()
             .unwrap()
             .block_on(async {
-                use crate::services::chat::{status::HealthRegistry, make_shared_data_for_tests_with_storage, shared_state::test_rest};
+                use crate::services::chat::{make_shared_data_for_tests_with_storage, outbound::test_rest};
 
                 let mut config = crate::config::Config::default();
                 config.agents = serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channel: '860301'}]").unwrap();
@@ -250,7 +250,7 @@ fn cards_post_for_mapped_channel_and_verified_thread_only() {
                     .ratelimiter_disabled(true)
                     .build());
                 let _rest = test_rest::install(http);
-                let registry = HealthRegistry::new();
+                let registry = crate::services::chat::outbound::registry::new_registry();
                 let shared = make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
                 shared.settings.write().await.allowed_channel_ids = vec![860301];
                 registry.register("claude".into(), shared).await;

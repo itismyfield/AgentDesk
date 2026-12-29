@@ -55,8 +55,8 @@ pub use submission::{
 mod submission {
     use super::super::start::{IntakeRequest, provider_dispatch::OwnerTurn};
     use super::{AttachmentDescriptor, IntakeBlockedReason, TransientIntake, replay_admission};
-    use crate::domain::provider::ProviderKind;
-    use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
+    use crate::domain::provider::{Feature, ProviderDescriptor, ProviderKind};
+    use crate::services::cluster::attachment_transfer::uploads::{PendingUploads, Upload};
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum IntakeOrigin {
         LiveMessage,
@@ -103,6 +103,14 @@ mod submission {
     }
 
     impl LocalAdmissionPermit {
+        pub fn attachment_input(
+            &self,
+            describe: fn(&ProviderKind) -> Feature<&'static ProviderDescriptor>,
+        ) -> Feature<(&'static ProviderDescriptor, &[Upload])> {
+            let provider = describe(&self.provider)?;
+            Ok((provider, &self.prepared_uploads))
+        }
+
         pub(super) fn for_submission(submission: &IntakeSubmission) -> Self {
             Self {
                 delivery: None,

@@ -157,7 +157,7 @@ async fn scenario(cleanup_first: bool) {
     )
     .await;
     let server = gateway_context(&shared, channel).await;
-    let _rest = crate::services::chat::shared_state::test_rest::install(
+    let _rest = crate::services::chat::outbound::test_rest::install(
         crate::services::chat::outbound::bot_http::context(&shared.http)
             .unwrap()
             .http
@@ -318,7 +318,7 @@ async fn restarted_rowless_claude_thread_without_its_transcript_takes_input_pg()
     state.add_thread(child, parent);
     let (proxy, gateway, _server) = discord_mock::start(state).await;
     let context = discord_mock::serenity_context(proxy, gateway).await;
-    let _rest = crate::services::chat::shared_state::test_rest::install(context.http.clone());
+    let _rest = crate::services::chat::outbound::test_rest::install(context.http.clone());
     assert!(
         shared
             .http

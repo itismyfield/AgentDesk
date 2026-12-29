@@ -1018,7 +1018,7 @@ async fn compact_replaces_only_changed_discord_guide_once_pg() {
     let boot = async || {
         let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
         shared.http.cached_bot_token.set("fixture".into()).unwrap();
-        let registry = Arc::new(status::HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         registry.register("claude".into(), shared.clone()).await;
         (shared, session_guide(Some(registry)))
     };

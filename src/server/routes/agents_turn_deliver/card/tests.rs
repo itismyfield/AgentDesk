@@ -166,7 +166,7 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
     for id in ["a", "b"] {
         config.cluster.nodes.insert(id.into(), node.clone());
     }
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let shared = register_inject_runtime_for_provider(
         &registry,
         &[channel],
@@ -229,7 +229,9 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let gateway = AppState {
         cluster_instance_id: Some("a".into()),
-        health_registry: Some(Arc::new(HealthRegistry::new())),
+        health_registry: Some(Arc::new(
+            crate::services::chat::outbound::registry::new_registry(),
+        )),
         ..state
     };
     if available {

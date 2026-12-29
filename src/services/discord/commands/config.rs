@@ -2,6 +2,7 @@ use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
 use crate::services::chat::outbound::bot_http::provider_http;
+use crate::services::chat::outbound::channel::turn_io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -33,7 +34,7 @@ pub(super) async fn feature_target(ctx: Context<'_>) -> (ProviderKind, Option<St
     let (data, channel) = (ctx.data(), ids::channel_id(ctx.channel_id()));
     if name.is_none() {
         let http = provider_http(&data.shared.http, ctx.serenity_context());
-        name = super::super::session_runtime::fallback_channel_name(&(&http).into(), channel)
+        name = super::super::session_runtime::fallback_channel_name(&turn_io(&http), channel)
             .await
             .ok()
             .flatten();
@@ -90,12 +91,12 @@ mod provider_settings_host {
                 let discord =
                     crate::services::chat::admin_host_guard::tests::Recorder::start().await;
                 let _rest =
-                    crate::services::chat::shared_state::test_rest::install(discord.http.clone());
+                    crate::services::chat::outbound::test_rest::install(discord.http.clone());
                 let reset =
                     crate::services::chat::actions::control::reset_provider_session_if_pending;
                 for id in [fast, channel] {
                     assert!(
-                        reset((&discord.http).into(), &shared, &provider, id, id, None)
+                        reset(turn_io(&discord.http), &shared, &provider, id, id, None)
                             .await
                             .is_none()
                     );

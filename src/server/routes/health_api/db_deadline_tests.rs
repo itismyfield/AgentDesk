@@ -128,7 +128,7 @@ async fn http_get(addr: SocketAddr, path: &str) -> (u16, Value, Duration) {
 }
 
 async fn registry_with_mailboxes(channels: &[u64]) -> Arc<HealthRegistry> {
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let shared = crate::services::chat::make_shared_data_for_tests();
     registry
         .register("claude".to_string(), shared.clone())
@@ -205,7 +205,7 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
     crate::config_live_reload::install(config.clone());
     remember_thread_parent_for_tests(ChannelId::new(CELL_THREAD), ChannelId::new(CELL));
     let _channels = test_override::force_channels(&[]);
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let shared = crate::services::chat::make_shared_data_for_tests();
     shared
         .restart
@@ -372,7 +372,7 @@ async fn empty_registry_requires_a_configured_runner_and_fresh_worker_heartbeat_
     }
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let db = Db::start(Duration::ZERO, 4).await;
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let mut config = standby_config();
     config.cluster.role = Runner;
     register_boot_for_tests(&db.seed, &config, Runner)
@@ -524,7 +524,9 @@ async fn health_handler_db_deadline_covers_late_queries() {
     db.proxy.stall("FROM worker_nodes");
     let standby = state(
         &db.pool,
-        Some(Arc::new(HealthRegistry::new())),
+        Some(Arc::new(
+            crate::services::chat::outbound::registry::new_registry(),
+        )),
         standby_config(),
     );
     let (_, body, elapsed) =
@@ -588,7 +590,9 @@ async fn health_handler_select1_timeout_is_unhealthy() {
         serde_json::json!({"status": "healthy", "degraded_reasons": [], "fully_recovered": true});
     let registry = state(
         &db.pool,
-        Some(Arc::new(HealthRegistry::new())),
+        Some(Arc::new(
+            crate::services::chat::outbound::registry::new_registry(),
+        )),
         Default::default(),
     );
     let (status, body, elapsed) =

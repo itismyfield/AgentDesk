@@ -78,8 +78,10 @@ mod held_once_tests {
             .user_agent(PORT_DISCOVERY_AGENT)
             .build()
             .unwrap();
-        let _rest = crate::services::chat::shared_state::test_rest::install(http.clone());
-        shared.turn_view_reconciler.record_test_reactions(http);
+        let _rest = crate::services::chat::outbound::test_rest::install(http.clone());
+        shared.turn_view_reconciler.record_test_reactions(
+            crate::services::chat::outbound::bot_http::test_outbound(http),
+        );
         let mailbox = shared.mailbox(ChannelId::new(channel));
         let dir = crate::services::chat::runtime_store::discord_pending_queue_root().unwrap();
         let path = dir.join(format!("codex/held-once/{channel}.json"));
@@ -204,9 +206,9 @@ mod held_once_tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn dialog_posts_once_before_its_front_is_delivered_once() {
+        use crate::services::chat::outbound::test_rest::recording_mock;
         use crate::services::chat::queue::input_owner::drive::claim_turn;
         use crate::services::chat::queue::input_owner::ingress::Hold;
-        use crate::services::chat::shared_state::test_rest::recording_mock;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         let shared = crate::services::chat::make_shared_data_for_tests();
@@ -341,8 +343,10 @@ mod held_once_tests {
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let shared = crate::services::chat::make_shared_data_for_tests();
         let (_, http) = failing_rest(|| {}).await;
-        let _rest = crate::services::chat::shared_state::test_rest::install(http.clone());
-        shared.turn_view_reconciler.record_test_reactions(http);
+        let _rest = crate::services::chat::outbound::test_rest::install(http.clone());
+        shared.turn_view_reconciler.record_test_reactions(
+            crate::services::chat::outbound::bot_http::test_outbound(http),
+        );
         let dir = crate::services::chat::runtime_store::discord_pending_queue_root()
             .unwrap()
             .join("claude/typed-hold");

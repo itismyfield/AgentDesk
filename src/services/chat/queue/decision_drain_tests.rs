@@ -26,7 +26,7 @@ const CLOSED: &str = "NotSent(\"decision_closed\")";
 #[tokio::test]
 async fn decision_handoff_service_entry_refuses_before_any_backend() {
     use crate::services::chat::handoff::start_agent_handoff_turn;
-    let registry = crate::services::chat::status::HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://decision-handoff@127.0.0.1:1/none")
         .unwrap();

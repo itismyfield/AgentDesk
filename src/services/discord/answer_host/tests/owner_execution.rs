@@ -105,7 +105,7 @@ async fn runtime(
     channel: u64,
     role: &str,
 ) -> (Arc<status::HealthRegistry>, Arc<SharedData>) {
-    let registry = Arc::new(status::HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let mut shared =
         crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let data = Arc::get_mut(&mut shared).unwrap();

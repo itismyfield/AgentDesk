@@ -6,6 +6,7 @@ use crate::db::{
 use crate::domain::{agent_handoff::InterruptPolicy, ids::ChannelId, provider::ProviderKind};
 use crate::services::agents::input_result::imessage_answer;
 use forwarding::ForwardResolution;
+use futures::future::BoxFuture;
 use sha2::{Digest, Sha256};
 use std::{process::Stdio, time::Duration};
 use tokio::{
@@ -14,6 +15,7 @@ use tokio::{
 };
 
 const TICK: Duration = Duration::from_secs(1);
+const INITIAL_RETRY: Duration = Duration::from_secs(2);
 
 pub(crate) fn start(path: Option<std::ffi::OsString>, state: impl FnOnce() -> AppState) {
     let Some(path) = path.filter(|p| !p.is_empty()) else {
@@ -35,16 +37,76 @@ pub(crate) fn start(path: Option<std::ffi::OsString>, state: impl FnOnce() -> Ap
         if cfg["people"].as_array().is_none_or(Vec::is_empty) {
             return;
         }
-        loop {
-            let _ = connection(&state, &cfg).await;
-            tracing::warn!("imessage connection closed");
-            sleep(TICK * 2).await;
-        }
+        reconnect((state, cfg), |(state, cfg), reader| {
+            Box::pin(connection(state, cfg, reader))
+        })
+        .await;
     });
 }
 
-async fn connection(state: &AppState, cfg: &Value) -> Option<()> {
-    let pool = state.pg_pool_ref()?;
+struct ReaderStatus {
+    retry: Duration,
+    issue: Option<&'static str>,
+    received: bool,
+}
+
+impl ReaderStatus {
+    fn report(&mut self, issue: Option<&'static str>) {
+        if self.issue != issue {
+            self.issue = issue;
+            tracing::warn!("imessage {}", issue.unwrap_or("reader ready"));
+        }
+    }
+
+    fn reply(&mut self, reply: &Value) -> Result<(), &'static str> {
+        let issue = match reply["error"].as_str() {
+            Some("disabled") => return Err("reader disabled"),
+            Some("locked") => return Err("reader locked"),
+            Some("invalid") => return Err("cursor or input invalid"),
+            Some("storage") => return Err("reader storage unavailable"),
+            Some("database") => return Err("message database unavailable"),
+            _ if !reply["sent"].is_boolean() => return Err("invalid reader response"),
+            Some("unregistered_cursor") => Some("registration needs start position"),
+            Some("cursor") => Some("cursor mismatch"),
+            _ => None,
+        };
+        if self.received {
+            self.retry = INITIAL_RETRY;
+            self.report(issue);
+        }
+        self.received = true;
+        Ok(())
+    }
+}
+
+async fn reconnect<C>(
+    mut context: C,
+    mut connect: impl for<'a> FnMut(
+        &'a mut C,
+        &'a mut ReaderStatus,
+    ) -> BoxFuture<'a, Result<(), &'static str>>,
+) {
+    let mut reader = ReaderStatus {
+        retry: INITIAL_RETRY,
+        issue: None,
+        received: false,
+    };
+    while let Err(reason) = connect(&mut context, &mut reader).await {
+        reader.received = false;
+        reader.report(Some(reason));
+        sleep(reader.retry).await;
+        reader.retry = (reader.retry * 2).min(TICK * 60);
+    }
+}
+
+async fn connection(
+    state: &AppState,
+    cfg: &Value,
+    reader: &mut ReaderStatus,
+) -> Result<(), &'static str> {
+    const CLOSED: &str = "connection closed";
+    const STORE: &str = "journal unavailable";
+    let pool = state.pg_pool_ref().ok_or(STORE)?;
     let script = include_str!("../../../../scripts/imessage_channel.py");
     let mut child = tokio::process::Command::new("ssh")
         .args([
@@ -54,7 +116,7 @@ async fn connection(state: &AppState, cfg: &Value) -> Option<()> {
             "-o",
             "ConnectTimeout=5",
             "--",
-            cfg["ssh"].as_str()?,
+            cfg["ssh"].as_str().ok_or("missing ssh target")?,
             "python3 -u -c 'import json,sys;exec(json.loads(sys.stdin.readline()))'",
         ])
         .kill_on_drop(true)
@@ -62,59 +124,52 @@ async fn connection(state: &AppState, cfg: &Value) -> Option<()> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
-    let mut stdin = child.stdin.take()?;
-    let mut lines = BufReader::new(child.stdout.take()?).lines();
+        .map_err(|_| "ssh unavailable")?;
+    let mut stdin = child.stdin.take().ok_or(CLOSED)?;
+    let mut lines = BufReader::new(child.stdout.take().ok_or(CLOSED)?).lines();
     stdin
         .write_all(format!("{}\n{cfg}\n", json!(script)).as_bytes())
         .await
-        .ok()?;
+        .map_err(|_| CLOSED)?;
     let mut ack = Value::Null;
-    let mut last_error = Value::Null;
+    let mut pending = false;
     loop {
-        for row in journal::pending(pool).await.ok()? {
+        for row in journal::pending(pool).await.map_err(|_| STORE)? {
             if let Some(body) = imessage_answer(pool, &row).await {
-                journal::answer(pool, &row.origin_id, &body).await.ok()?;
+                journal::answer(pool, &row.origin_id, &body)
+                    .await
+                    .map_err(|_| STORE)?;
             }
         }
-        let job = journal::next_send(pool).await.ok()?;
+        let job = journal::next_send(pool).await.map_err(|_| STORE)?;
         let command = json!({"ack":ack,"send":job});
         let reply: Value = timeout(TICK * 8, async {
-            stdin
-                .write_all(format!("{command}\n").as_bytes())
-                .await
-                .ok()?;
-            serde_json::from_str(&lines.next_line().await.ok()??).ok()
+            let written = stdin.write_all(format!("{command}\n").as_bytes()).await;
+            let line = lines.next_line().await.map_err(|_| CLOSED)?.ok_or(CLOSED)?;
+            let reply: Value =
+                serde_json::from_str(&line).map_err(|_| "invalid reader response")?;
+            if reply["sent"].is_boolean() {
+                written.map_err(|_| CLOSED)?;
+            }
+            Ok::<_, &str>(reply)
         })
         .await
-        .ok()??;
-        if reply["error"] != last_error {
-            last_error = reply["error"].clone();
-            match last_error.as_str() {
-                Some("unregistered_cursor") => {
-                    tracing::warn!("imessage registration needs start position")
-                }
-                Some("locked") => tracing::warn!("imessage reader locked"),
-                Some(_) => tracing::warn!("imessage cursor or input invalid"),
-                None => {}
-            }
-        }
+        .map_err(|_| "connection timed out")??;
         if reply["sent"] == true {
-            journal::sent(
-                pool,
-                serde_json::from_value(command["send"]["id"].clone()).ok()?,
-            )
-            .await
-            .ok()?;
+            let id = serde_json::from_value(command["send"]["id"].clone()).map_err(|_| STORE)?;
+            journal::sent(pool, id).await.map_err(|_| STORE)?;
         }
+        reader.reply(&reply)?;
         let event = &reply["event"];
         ack = Value::Null;
         if event.is_object()
             && let Ok(Some(())) = timeout(TICK * 8, accept(state, cfg, event)).await
         {
             ack = event["guid"].clone();
+            pending = false;
         } else {
-            if event.is_object() {
+            if event.is_object() && !pending {
+                pending = true;
                 tracing::warn!("imessage admission pending");
             }
             sleep(TICK).await
@@ -155,17 +210,22 @@ pub(super) async fn accept(state: &AppState, cfg: &Value, event: &Value) -> Opti
         }
         return Some(());
     }
-    let mut personal = user["target"].clone();
-    if let Some(channel) = personal["channel_id"]
-        .as_str()
-        .and_then(|id| id.parse().ok())
-        && let Some((selected, _)) = crate::db::agents::channel_selection(pool, channel)
-            .await
-            .ok()?
-    {
-        personal["provider"] = selected.as_str().into();
-    }
-    let default = &personal;
+    let mut personal;
+    let default = if event["target"].get("probe_parent").is_some() {
+        &event["target"]
+    } else {
+        personal = user["target"].clone();
+        if let Some(channel) = personal["channel_id"]
+            .as_str()
+            .and_then(|id| id.parse().ok())
+            && let Some((selected, _)) = crate::db::agents::channel_selection(pool, channel)
+                .await
+                .ok()?
+        {
+            personal["provider"] = selected.as_str().into();
+        }
+        &personal
+    };
     if !request["target"].is_object()
         || previous
             .trim_start_matches('!')
@@ -306,6 +366,15 @@ pub(super) async fn receive(state: &AppState, request: &Value) -> Option<StatusC
     };
     let channel_id = target.channel_id;
     let logical = target.logical_channel();
+    if let Some(parent) = dest.get("probe_parent") {
+        let parent = parent.as_str()?;
+        if target.thread.is_none()
+            || parent.starts_with(['+', '0'])
+            || parent.parse::<u64>().ok()? != logical
+        {
+            return None;
+        }
+    }
     let canonical = channel_id.to_string();
     if target.thread.is_some()
         && let Some((selected, _)) = crate::db::agents::channel_selection(pool, channel_id)
@@ -377,4 +446,44 @@ pub(super) async fn receive(state: &AppState, request: &Value) -> Option<StatusC
     )
     .await;
     Some(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imessage_retries_slow_until_a_live_reply_and_warn_only_on_transitions() {
+        let mut attempts = Vec::new();
+        let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let start = tokio::time::Instant::now();
+                    let worker = reconnect(&mut attempts, |attempts, reader| {
+                        let now = start.elapsed().as_secs();
+                        attempts.push(now);
+                        Box::pin(async move {
+                            match now {
+                                0..=6 => reader.reply(&json!({"sent":false}))?,
+                                7..=61 => reader.reply(&json!({"error":"disabled"}))?,
+                                62..=181 => reader.reply(&json!({"error":"storage"}))?,
+                                182 => {
+                                    reader.reply(&json!({"sent":false}))?;
+                                    reader.reply(&json!({"sent":false}))?;
+                                }
+                                _ => return Ok(()),
+                            }
+                            Err("connection closed")
+                        })
+                    });
+                    crate::test_support::wait::await_within(worker, TICK * 250).await;
+                });
+        });
+        assert_eq!(attempts, [0, 2, 6, 14, 30, 62, 122, 182, 184]);
+        assert_eq!(logs.lines().count(), 5, "{logs}");
+    }
 }

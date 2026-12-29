@@ -1,12 +1,14 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::chat::finish::active_supply::port;
+use crate::services::chat::outbound::bot_http::test_outbound;
 use crate::services::chat::stop::codex_stop_delivery_test_support::Switch;
 use crate::services::chat::stop::{CommandStop, begin_user_stop};
 use crate::services::tui_o::writer::actor::Owing;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, Disposition as ResultKind, EffectStep,
 };
+use poise::serenity_prelude::Http;
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::Write;
@@ -243,7 +245,7 @@ async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
     let shared = r3_boot(&root, &authority, &pool, 1);
     shared
         .turn_view_reconciler
-        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+        .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
 
     for (channel, expected, settled) in [
         (
@@ -450,7 +452,7 @@ async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg()
     let shared = r3_boot(&root, &authority, &pool, 1);
     shared
         .turn_view_reconciler
-        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+        .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
     let channel = 940_000_000_008_300;
     let origin = "dlg:8289:joined";
     let (f, id, owner) = registered_primary(&shared, &root, channel, origin).await;
@@ -758,7 +760,7 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
     let shared = r3_boot(&root, &authority, &pool, 1);
     shared
         .turn_view_reconciler
-        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+        .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
     let rig = SessionFixture::start();
     let _registry = rig.register();
     let channel = 940_000_000_009_054;
@@ -925,7 +927,7 @@ async fn an_input_that_arrives_while_an_exit_waits_for_output_is_not_ended_with_
     let shared = r3_boot(&root, &authority, &pool, 1);
     shared
         .turn_view_reconciler
-        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+        .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
     let rig = SessionFixture::start();
     let _registry = rig.register();
     let channel = 940_000_000_009_055;
@@ -1003,7 +1005,7 @@ async fn an_exit_with_an_unbound_input_beside_the_cut_transcript_ends_its_turn_p
     let shared = r3_boot(&root, &authority, &pool, 1);
     shared
         .turn_view_reconciler
-        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+        .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
     let rig = SessionFixture::start();
     let _registry = rig.register();
     let channel = 940_000_000_009_056;
@@ -1062,7 +1064,7 @@ async fn a_mark_discord_refuses_is_not_asked_for_every_second_pg() {
     let pool = db.connect_and_migrate().await;
     let shared = r3_boot(&root, &authority, &pool, 1);
     let view = &shared.turn_view_reconciler;
-    view.record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+    view.record_test_reactions(test_outbound(Arc::new(Http::new(""))));
     view.queue_test_deliveries(vec![TurnViewDelivery::Failed]);
     let channel = crate::test_support::synthetic_channel_id();
     let owners = shared.restart.native_channel_owners.get().unwrap();
@@ -1138,7 +1140,7 @@ async fn a_failed_agy_reaction_is_retried_and_a_deleted_message_is_not_pg() {
         Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
         shared
             .turn_view_reconciler
-            .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+            .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
         shared
     };
     let requests = |shared: &SharedData, message: u64| {
@@ -1752,7 +1754,7 @@ async fn codex_rollout_completes_and_marks_the_original_input_pg() {
     let (shared, f, _id, owner) = codex_primary(&pool, &root, channel).await;
     shared
         .turn_view_reconciler
-        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+        .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
     let (turn, _actor) = b2b_active(&f, &shared).await;
     codex_rollout(&f);
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
@@ -1918,10 +1920,10 @@ async fn an_interrupted_claude_turn_marks_every_original_stopped_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut shared = r3_boot(&root, &authority, &pool, 1);
-    let http = Arc::new(poise::serenity_prelude::Http::new(""));
+    let http = Arc::new(Http::new(""));
     shared
         .turn_view_reconciler
-        .record_test_reactions(http.clone());
+        .record_test_reactions(test_outbound(http.clone()));
 
     for (channel, restarted) in [(940_000_000_007_651, false), (940_000_000_007_661, true)] {
         let originals = [channel + 1, channel + 2];
@@ -2000,7 +2002,7 @@ async fn an_interrupted_claude_turn_marks_every_original_stopped_pg() {
             shared = r3_boot(&root, &authority, &pool, 2);
             shared
                 .turn_view_reconciler
-                .record_test_reactions(http.clone());
+                .record_test_reactions(test_outbound(http.clone()));
             capture = SupplyCapture::new(&f, &root.join(format!("writer-{channel}-2")), true);
         }
         let interrupt = user("interrupt", "[Request interrupted by user]");
@@ -2026,7 +2028,7 @@ async fn an_interrupted_codex_turn_marks_its_original_stopped_pg() {
     let (shared, f, id, owner) = codex_primary(&pool, &root, channel).await;
     shared
         .turn_view_reconciler
-        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+        .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
     note_accepted(&shared, channel, channel + 1).await;
     let (_turn, _actor) = b2b_active(&f, &shared).await;
     codex_rollout(&f);
@@ -2606,7 +2608,7 @@ async fn switch_after_the_turn_ended(codex: bool, end: &str, received: bool) {
     };
     shared
         .turn_view_reconciler
-        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+        .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
     b2b_active(&f, &shared).await;
     let mut source = f.ticket.source.clone().unwrap();
     if codex {
@@ -2745,12 +2747,14 @@ async fn gate_returned_markers(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    shared.turn_view_reconciler.use_test_reaction_http(Arc::new(
-        poise::serenity_prelude::HttpBuilder::new("marker-fixture")
-            .proxy(proxy)
-            .ratelimiter_disabled(true)
-            .build(),
-    ));
+    shared
+        .turn_view_reconciler
+        .use_test_reaction_http(test_outbound(Arc::new(
+            poise::serenity_prelude::HttpBuilder::new("marker-fixture")
+                .proxy(proxy)
+                .ratelimiter_disabled(true)
+                .build(),
+        )));
     (gate, server)
 }
 
@@ -2785,7 +2789,7 @@ async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
     } else {
         shared
             .turn_view_reconciler
-            .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+            .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
         None
     };
     let _active = b2b_active(&f, &shared).await;
@@ -2863,7 +2867,7 @@ async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
         shared = r3_boot(&root, authority.as_ref().unwrap(), &pool, 2);
         shared
             .turn_view_reconciler
-            .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+            .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
         owner = active_owner(&shared, channel).await;
         mailbox = shared.mailbox(cid);
         let persistence = shared.queue_persistence_context(&shared.provider);
@@ -2980,7 +2984,7 @@ async fn busy_discord_paste_and_direct_input_have_distinct_notices_pg() {
     let shared = r3_boot(&root, &authority, &pool, 1);
     shared
         .turn_view_reconciler
-        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+        .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
     let mut counts = Vec::new();
     for (host, channel) in ["herdr_core", "rex"]
         .into_iter()

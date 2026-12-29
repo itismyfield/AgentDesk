@@ -1,6 +1,7 @@
 use super::*;
 use crate::config::TestRuntimeRootGuard;
 use crate::services::chat::finish::native_effects::capture_evidence;
+use crate::services::chat::outbound::channel::turn_io;
 use crate::services::tui_input::human_frame::history::v2::native::Disposition;
 
 const T2_CHANNEL: u64 = 1_430_000_000_008_691_000;
@@ -170,7 +171,7 @@ async fn restarted_unresolved_clear(
         let http = Arc::new(poise::serenity_prelude::Http::new(""));
         let report = await_within(
             clear_channel_session_state(
-                (&http).into(),
+                turn_io(&http),
                 shared,
                 &ProviderKind::Claude,
                 ChannelId::new(channel),
@@ -417,7 +418,7 @@ async fn restarted_unresolved_clear(
         let clear = async |command: ClearCommand| {
             command
                 .run(
-                    &(&http).into(),
+                    &turn_io(&http),
                     &shared,
                     &ProviderKind::Claude,
                     key.channel_id,
@@ -464,8 +465,8 @@ async fn restarted_unresolved_clear(
                     assert!(report.confirmed(), "{report:?}");
                 }
                 _ => {
-                    use crate::services::chat::status::HealthRegistry;
-                    let registry = Arc::new(HealthRegistry::new());
+                    let registry =
+                        Arc::new(crate::services::chat::outbound::registry::new_registry());
                     crate::services::chat::host_teardown_gate::test_support::allow_channels(
                         &shared,
                         &[channel],
@@ -483,10 +484,8 @@ async fn restarted_unresolved_clear(
                         hosted::NODE,
                     );
                     let (_, _rest) =
-                        crate::services::chat::shared_state::test_rest::recording_mock(
-                            7000, channel,
-                        )
-                        .await;
+                        crate::services::chat::outbound::test_rest::recording_mock(7000, channel)
+                            .await;
                     let (uri, payload) = if variant == 15 {
                         (
                             format!("/channels/{channel}/clear"),
@@ -695,7 +694,7 @@ async fn restarted_unresolved_clear(
     let http = Arc::new(poise::serenity_prelude::Http::new(""));
     let report = await_within(
         clear_channel_session_state(
-            (&http).into(),
+            turn_io(&http),
             &shared,
             &ProviderKind::Claude,
             ChannelId::new(channel),
@@ -781,9 +780,11 @@ async fn queued_t2_clear(
     std::fs::create_dir_all(&fixture.root).unwrap();
     let runtime = fixture._runtime.path().canonicalize().unwrap();
     let shared = r3_boot(&runtime, &fixture.singleton, &fixture.pool, 1);
-    shared
-        .turn_view_reconciler
-        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+    shared.turn_view_reconciler.record_test_reactions(
+        crate::services::chat::outbound::bot_http::test_outbound(Arc::new(
+            poise::serenity_prelude::Http::new(""),
+        )),
+    );
     let readiness = crate::services::tui_o::writer::host::process_readiness();
     let _hosted = readiness.claim_for_test(channel);
     let channel_id = ChannelId::new(channel);
@@ -1047,7 +1048,7 @@ async fn queued_t2_clear(
         async move {
             let http = Arc::new(poise::serenity_prelude::Http::new(""));
             clear_channel_session_state(
-                (&http).into(),
+                turn_io(&http),
                 &shared,
                 &ProviderKind::Claude,
                 channel_id,

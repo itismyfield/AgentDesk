@@ -302,10 +302,10 @@ mod truthful_tests {
         )
         .await;
         let response = serde_json::to_value(model_picker_save_result_response(result)).unwrap();
-        let _rest = crate::services::chat::shared_state::test_rest::install(discord.http.clone());
+        let _rest = crate::services::chat::outbound::test_rest::install(discord.http.clone());
         for _ in 0..3 {
             reset_provider_session_if_pending(
-                (&discord.http).into(),
+                crate::services::chat::outbound::channel::turn_io(&discord.http),
                 &shared,
                 &provider,
                 channel,

@@ -96,7 +96,7 @@ async fn call_queued_inputs(
 #[tokio::test]
 async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
     use crate::domain::ids::{ChannelId, MessageId};
-    use crate::services::chat::status::{HealthRegistry, register_inject_runtime};
+    use crate::services::chat::status::register_inject_runtime;
     use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
 
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -111,7 +111,7 @@ async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    let owner = Arc::new(HealthRegistry::new());
+    let owner = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let shared = register_inject_runtime(&owner, &[channel.get()], Some(pool.clone())).await;
     let pending = serde_json::from_value(serde_json::json!({
         "author_id": 7, "message_id": message.get(), "source_message_ids": [message.get()],
@@ -141,7 +141,9 @@ async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
     let other = app_with(
         crate::config::Config::default(),
         Some(pool.clone()),
-        Some(Arc::new(HealthRegistry::new())),
+        Some(Arc::new(
+            crate::services::chat::outbound::registry::new_registry(),
+        )),
         "holder-a",
     );
     let path = format!("/channels/{}/queued-inputs/cancel", channel.get());
@@ -378,7 +380,7 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
     .await
     .unwrap();
 
-    let registry = Arc::new(crate::services::chat::status::HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let shared = crate::services::chat::status::register_inject_runtime_for_provider(
         &registry,
         &[channel.get()],

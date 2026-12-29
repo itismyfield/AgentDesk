@@ -330,7 +330,7 @@ async fn an_owner_channel_http_start_is_admitted_by_the_owner_pg() {
     use crate::services::chat::queue::input_owner::ingress;
     use crate::services::chat::queue::input_owner::routine::synthetic_original;
     use crate::services::chat::status::{
-        HealthRegistry, HostedReadyChannel, hold_busy_channel, inject_hook, register_inject_runtime,
+        HostedReadyChannel, hold_busy_channel, inject_hook, register_inject_runtime,
     };
     use axum::body::{Body, to_bytes};
     use axum::http::{Method, Request};
@@ -349,7 +349,7 @@ async fn an_owner_channel_http_start_is_admitted_by_the_owner_pg() {
         "claude",
     )
     .await;
-    let registry = std::sync::Arc::new(HealthRegistry::new());
+    let registry = std::sync::Arc::new(crate::services::chat::outbound::registry::new_registry());
     let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
     crate::services::chat::host_defer_gate::tests::map_channel(&shared, channel_id, "owner-start")
         .await;

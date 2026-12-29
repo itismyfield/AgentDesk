@@ -5,8 +5,8 @@ use crate::services::chat::admin_host_guard::tests::Recorder;
 async fn codex_steer_echo_stops_when_the_channel_registry_expires() {
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let api = Recorder::start().await;
-    let _rest = crate::services::chat::shared_state::test_rest::install(api.http.clone());
-    let registry = Arc::new(crate::services::chat::status::HealthRegistry::new());
+    let _rest = crate::services::chat::outbound::test_rest::install(api.http.clone());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let mut shared = crate::services::chat::make_shared_data_for_tests_with_storage(None);
     let runtime = Arc::get_mut(&mut shared).unwrap();
     runtime.provider = crate::domain::provider::ProviderKind::Codex;
@@ -35,13 +35,13 @@ async fn codex_notice_after_admission_creates_no_second_turn() {
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let _writer = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let api = Recorder::start().await;
-    let registry = Arc::new(crate::services::chat::status::HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let mut shared = crate::services::chat::make_shared_data_for_tests_with_storage(None);
     Arc::get_mut(&mut shared).unwrap().health_registry = std::sync::Arc::downgrade(&registry);
     let channel = ChannelId::new(5_704_111);
     shared.settings.write().await.allowed_channel_ids = vec![channel.get()];
     registry.register("codex".into(), shared.clone()).await;
-    let _rest = crate::services::chat::shared_state::test_rest::install(api.http.clone());
+    let _rest = crate::services::chat::outbound::test_rest::install(api.http.clone());
     let mut prompt = local_control_prompt("codex-5704-notice", "notice-only prompt", "row-5704");
     prompt.provider = "codex".into();
     let decision = relay_observed_prompt_injected_prompt_decision(&prompt.prompt);
@@ -89,7 +89,7 @@ async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
     let pool = db.connect_and_migrate().await;
     let api = Recorder::start().await;
     let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool));
-    let _rest = crate::services::chat::shared_state::test_rest::install(api.http.clone());
+    let _rest = crate::services::chat::outbound::test_rest::install(api.http.clone());
 
     let now = chrono::Utc::now().timestamp_millis();
     let turn = |kind: &str| json!({"type":"event_msg","payload":{"type":kind,"turn_id":"one"}});
@@ -256,8 +256,8 @@ async fn a_restarted_codex_channel_announces_typed_input_but_not_its_recorded_di
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let _writer = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let api = Recorder::start().await;
-    let _rest = crate::services::chat::shared_state::test_rest::install(api.http.clone());
-    let registry = Arc::new(crate::services::chat::status::HealthRegistry::new());
+    let _rest = crate::services::chat::outbound::test_rest::install(api.http.clone());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let channel = ChannelId::new(7_651_000_100);
     let pane = "codex-7651-restarted";
     let sent = plain_inject("discord", "7", "ann", "abcdef12", "continue");

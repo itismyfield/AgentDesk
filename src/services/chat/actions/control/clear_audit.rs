@@ -11,7 +11,7 @@ pub(in crate::services::chat) const SESSION_CLEAR_FAILED_RESPONSE: &str =
 #[error("세션을 초기화하지 않았어요. {0}")]
 struct ClearOwnerRefused(String);
 
-pub(in crate::services::chat) fn failure_reply(error: &anyhow::Error) -> String {
+pub fn failure_reply(error: &anyhow::Error) -> String {
     error
         .downcast_ref::<ClearOwnerRefused>()
         .map(ToString::to_string)

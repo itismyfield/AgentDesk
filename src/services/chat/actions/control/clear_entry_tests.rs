@@ -2554,7 +2554,7 @@ async fn fresh_thread(
 #[tokio::test]
 async fn first_thread_command_clears_on_the_moved_parent_worker_pg() {
     let (rig, thread, _guards) = fresh_thread(7_583_810, ProviderKind::Claude, true).await;
-    let registry = crate::services::chat::status::HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     registry
         .register_worker("claude".into(), rig.shared().clone())
         .await;

@@ -17,7 +17,7 @@ use crate::services::turn_lifecycle::{
 
 async fn runtime() -> (Arc<SharedData>, Arc<HealthRegistry>) {
     let shared = crate::services::chat::make_shared_data_for_tests();
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     registry
         .register("claude".to_string(), shared.clone())
         .await;

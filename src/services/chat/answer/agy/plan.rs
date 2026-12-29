@@ -54,6 +54,11 @@ fn shows_stop(footer: &str) -> bool {
 }
 
 impl Plan {
+    #[cfg(all(unix, any(test, feature = "test-support")))]
+    pub fn derive(seal: Seal, output_origin: Option<&Origin>) -> Result<Self, &'static str> {
+        Self::record(seal, output_origin, None, None)
+    }
+
     pub(super) fn restore(state: &State) -> Result<Self, StoreError> {
         let (seal, recorded) = state.recorded_source()?;
         let plan = Plan::record(

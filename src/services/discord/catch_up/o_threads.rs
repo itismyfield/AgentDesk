@@ -6,6 +6,7 @@ use poise::serenity_prelude::{GuildId, GuildPagination, Message};
 
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::chat::queue_dispatch::MailboxEnqueueOutcome;
 use crate::services::session_host::surface_policy::VerifiedSurface;
 use crate::services::tui_o::cutover::{self, intake_route};
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;

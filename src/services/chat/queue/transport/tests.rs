@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::chat::outbound::channel::turn_io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Default)]
@@ -107,7 +108,7 @@ async fn rest_queue_routing_preserves_thread_parent_and_dm_policy() {
         settings: &DiscordBotSettings,
     ) -> Result<(), settings::BotChannelRoutingGuardFailure> {
         session_runtime::validate_rest_channel_routing_with_parent(
-            &http.into(),
+            &turn_io(http),
             provider,
             settings,
             ChannelId::new(channel),
@@ -141,7 +142,7 @@ async fn rest_queue_routing_preserves_thread_parent_and_dm_policy() {
     );
     assert_eq!(
         session_runtime::validate_rest_channel_routing_with_parent(
-            &(&http).into(),
+            &turn_io(&http),
             &ProviderKind::Codex,
             &settings,
             ChannelId::new(42003),
@@ -152,7 +153,7 @@ async fn rest_queue_routing_preserves_thread_parent_and_dm_policy() {
     );
     assert_eq!(
         session_runtime::resolve_runtime_channel_binding_status(
-            &(&http).into(),
+            &turn_io(&http),
             &ProviderKind::Codex,
             ChannelId::new(42003),
         )
@@ -281,7 +282,7 @@ async fn rest_queue_routing_reads_each_channel_once_without_category_fetches() {
         let parent_before = count.for_channel(42002);
         assert_eq!(
             session_runtime::validate_rest_channel_routing_with_parent(
-                &(&http).into(),
+                &turn_io(&http),
                 &ProviderKind::Claude,
                 &settings,
                 ChannelId::new(channel),
@@ -330,7 +331,7 @@ async fn rest_queue_routing_failed_lookup_uses_one_consistent_failure_snapshot()
         let (failed_http, failed_count, failed_server) =
             mock_discord_with_failures(usize::MAX).await;
         let partial = session_runtime::validate_rest_channel_routing_with_parent(
-            &(&partial_http).into(),
+            &turn_io(&partial_http),
             &ProviderKind::Claude,
             &settings,
             ChannelId::new(42002),
@@ -339,7 +340,7 @@ async fn rest_queue_routing_failed_lookup_uses_one_consistent_failure_snapshot()
         .await
         .map(|_| ());
         let failed = session_runtime::validate_rest_channel_routing_with_parent(
-            &(&failed_http).into(),
+            &turn_io(&failed_http),
             &ProviderKind::Claude,
             &settings,
             ChannelId::new(42002),
@@ -373,7 +374,7 @@ async fn rest_queue_routing_failed_lookup_uses_one_consistent_failure_snapshot()
         if hint.is_none() {
             let (http, count, server) = mock_discord_with_failures(1).await;
             let queued = session_runtime::validate_queued_channel_routing(
-                &(&http).into(),
+                &turn_io(&http),
                 &ProviderKind::Claude,
                 &settings,
                 ChannelId::new(42002),
@@ -416,7 +417,7 @@ async fn rest_queue_routing_uses_fresh_policy_with_empty_or_stale_gateway_cache(
             let before = count.total.load(Ordering::SeqCst);
             assert_eq!(
                 session_runtime::validate_rest_channel_routing_with_parent(
-                    &(&http).into(),
+                    &turn_io(&http),
                     &ProviderKind::Claude,
                     &settings,
                     ChannelId::new(channel),
@@ -431,7 +432,7 @@ async fn rest_queue_routing_uses_fresh_policy_with_empty_or_stale_gateway_cache(
         }
         assert_eq!(
             session_runtime::validate_rest_channel_routing_with_parent(
-                &(&http).into(),
+                &turn_io(&http),
                 &ProviderKind::Codex,
                 &settings,
                 ChannelId::new(42001),

@@ -343,7 +343,7 @@ impl RequesterWaker for HealthRegistry {
         worker: u64,
         details: &serde_json::Value,
     ) -> Result<(), String> {
-        crate::services::chat::delegation_card::edit(self, origin, worker, details).await
+        (self.bots.edit_delegation)(self, origin, worker, details).await
     }
     async fn wake(&self, pool: &sqlx::PgPool, wake: RequesterWake) -> Result<(), String> {
         let refused = |(status, error): (StatusCode, String)| format!("{status}: {error}");

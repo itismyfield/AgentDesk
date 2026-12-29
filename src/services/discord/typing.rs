@@ -5,7 +5,7 @@ use adk_runtime::services::agy_acp::relay::launch::TYPING_CHANGED;
 use std::sync::Arc;
 use tokio::time::Instant;
 
-pub(in crate::services::chat) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
+pub fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
     let effects = Arc::new(LiveEffects {
         shared: shared.clone(),
         provider: provider.clone(),

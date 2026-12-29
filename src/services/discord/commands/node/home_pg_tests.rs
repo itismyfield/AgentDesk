@@ -206,6 +206,7 @@ mod movement_tests {
         HostedState, external, record::HostedOwnership, test_support, test_support::TOKEN,
     };
     use crate::domain::host_observation::HostKind::{self, HerdrCore, Rex};
+    use crate::services::chat::outbound::channel::turn_io;
     use crate::services::session_host::{HostKindMarker, read_host_kind_marker, session_temp_path};
     use crate::services::turn_orchestrator::native_settlement::IdleBlock;
     use crate::services::{
@@ -458,7 +459,7 @@ mod movement_tests {
             provider: Claude.as_str().into(),
             updated_at: Instant::now(),
         };
-        let runtime = IdleClear(&(&http).into(), &shared);
+        let runtime = IdleClear(&turn_io(&http), &shared);
         if matches!(case, Engine) {
             use chat::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
             let engine = TerminalMove {
@@ -812,7 +813,7 @@ mod movement_tests {
                 };
                 assert_eq!(login(&shared).await, Some(false));
                 if interrupt {
-                    let io = (&http).into();
+                    let io = turn_io(&http);
                     let idle = IdleClear(&io, &shared);
                     let switch =
                         async || movement::apply(idle, &pick, None, false, &mut false).await;
@@ -882,7 +883,7 @@ mod movement_tests {
                 }
                 if matches!(mode, Handback::Forwarded) {
                     let _rest =
-                        adk_chat::services::chat::shared_state::test_rest::install(http.clone());
+                        adk_chat::services::chat::outbound::test_rest::install(http.clone());
                     forwarded_handback(config.clone(), &shared, &pick, child, delivery).await;
                     pool.close().await;
                     db.drop().await;
@@ -894,13 +895,13 @@ mod movement_tests {
             if here == NODE {
                 drop(core.take_over_stored(&pool, &mut bound(), &[]).await);
                 core.world().refuse_destroy = true;
-                let io = (&http).into();
+                let io = turn_io(&http);
                 let refused =
                     movement::apply(IdleClear(&io, &shared), &pick, next, false, &mut cleared);
                 assert!(refused.await.is_err());
                 core.world().refuse_destroy = false;
                 let report = chat::actions::control::clear_channel_session_state(
-                    (&http).into(),
+                    turn_io(&http),
                     &shared,
                     &provider,
                     parent.into(),
@@ -910,7 +911,7 @@ mod movement_tests {
                 drop(core.take_over_stored(&pool, &mut bound(), &[]).await);
             }
             let result = movement::apply(
-                IdleClear(&(&http).into(), &shared),
+                IdleClear(&turn_io(&http), &shared),
                 &pick,
                 next,
                 false,
@@ -1155,7 +1156,7 @@ mod movement_tests {
             let before = boundaries().await.unwrap();
             let mut cleared = false;
             let error = movement::apply(
-                IdleClear(&(&http).into(), shared),
+                IdleClear(&turn_io(&http), shared),
                 pick,
                 Some(B),
                 false,
@@ -1216,7 +1217,7 @@ mod movement_tests {
             let clear = async || {
                 ClearCommand::Text
                     .run(
-                        &(&http).into(),
+                        &turn_io(&http),
                         &shared,
                         &provider,
                         channel.into(),
@@ -1317,7 +1318,7 @@ mod movement_tests {
             }
             let mut cleared = false;
             let moved = movement::apply(
-                IdleClear(&(&http).into(), &shared),
+                IdleClear(&turn_io(&http), &shared),
                 &pick,
                 Some(B),
                 false,
@@ -1376,7 +1377,7 @@ mod movement_tests {
         {
             let mut cleared = false;
             let outbound = pick.clone();
-            let io = (&http).into();
+            let io = turn_io(&http);
             let moving = movement::apply(
                 IdleClear(&io, &shared),
                 &outbound,
@@ -1444,7 +1445,7 @@ mod movement_tests {
             }
             let mut cleared = false;
             let result = movement::apply(
-                IdleClear(&(&http).into(), &shared),
+                IdleClear(&turn_io(&http), &shared),
                 &pick,
                 Some(NODE),
                 false,
@@ -1568,7 +1569,7 @@ mod movement_tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let (unused_http, shared, _runtime) = runtime(&pool, &Claude);
         assert_eq!(relation(child), Relation::NotChild);
-        let idle = IdleClear(&(&http).into(), &shared);
+        let idle = IdleClear(&turn_io(&http), &shared);
         let error = movement::verify_family(idle, &[parent], NODE)
             .await
             .err()
@@ -1615,12 +1616,12 @@ mod movement_tests {
             .unwrap();
         assert_eq!(refused().await, registered);
         let read: serenity::Channel = serde_json::from_value(payload).unwrap();
-        let read = adk_chat::services::chat::shared_state::channel::ChannelRead::from(&read)
-            .checked(child.into());
+        let read =
+            crate::services::chat::outbound::channel::channel_read(&read).checked(child.into());
         assert!(record_discord_channel_read(child, read).unwrap());
         assert_eq!(relation(child), Relation::Child { parent });
         let error =
-            movement::verify_family(IdleClear(&(&unused_http).into(), &shared), &[parent], NODE)
+            movement::verify_family(IdleClear(&turn_io(&unused_http), &shared), &[parent], NODE)
                 .await
                 .err()
                 .unwrap();
@@ -1708,7 +1709,7 @@ mod movement_tests {
         let mut cleared = false;
         register_thread(parent, empty);
         acquire(pool, parent, "mac-a").await;
-        let runtime = IdleClear(&(&http).into(), &shared);
+        let runtime = IdleClear(&turn_io(&http), &shared);
         assert!(
             movement::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
                 .await
@@ -1805,7 +1806,7 @@ mod movement_tests {
         let _boot = force_boot(BootChannels::validate(&config).unwrap());
         crate::config_live_reload::install(config);
         let (http, shared, _runtime) = runtime(&pool, &Claude);
-        let runtime = IdleClear(&(&http).into(), &shared);
+        let runtime = IdleClear(&turn_io(&http), &shared);
         acquire(&pool, parent, B).await;
         let id = OwnerIdentity::new("claude", &parent.to_string());
         homes::write(&pool, &id, 0, Uuid::new_v4(), Some(B))
@@ -1863,7 +1864,6 @@ mod movement_tests {
         shared: &Arc<SharedData>,
         parent: u64,
     ) -> axum::Router {
-        use crate::services::chat::status::HealthRegistry;
         let pool = shared.pg_pool.as_ref().unwrap();
         peer(&mut config, pool, NODE, "http://100.64.0.5:8791").await;
         shared
@@ -1872,7 +1872,7 @@ mod movement_tests {
             .await
             .allowed_channel_ids
             .push(parent);
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         registry
             .register_worker(shared.provider.as_str().into(), shared.clone())
             .await;
@@ -1987,7 +1987,7 @@ mod movement_tests {
         let _boot = force_boot(BootChannels::validate(&config).unwrap());
         let _lookups = cutover::test_override::force_channel_lookups();
         let (http, shared, _runtime) = runtime(&pool, &Claude);
-        let _rest = adk_chat::services::chat::shared_state::test_rest::install(http);
+        let _rest = adk_chat::services::chat::outbound::test_rest::install(http);
         let mailbox = shared.mailbox(child.into());
         let persistence = shared.queue_persistence_context(&Claude);
         let app = receiver(config, &shared, parent).await;

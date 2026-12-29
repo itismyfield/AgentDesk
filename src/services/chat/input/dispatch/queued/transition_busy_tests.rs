@@ -176,7 +176,7 @@ impl Fixture {
     }
     fn deps(&self) -> IntakeDeps<'_> {
         IntakeDeps {
-            io: (&self.http).into(),
+            io: crate::services::chat::outbound::channel::turn_io(&self.http),
             cache: None,
             ctx_for_chained_dispatch: None,
             shared: &self.shared,
@@ -225,8 +225,8 @@ impl Fixture {
 async fn t1_a_busy_restores_original_uploads_and_new_lease_pg() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let mut f = Fixture::new(8_001_000).await;
-    let registry = Arc::new(chat::status::HealthRegistry::new());
-    registry
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+    crate::services::chat::outbound::bot_http::clients(&registry)
         .set_utility_bot_user_id_for_tests(crate::domain::bot_role::UtilityBotRole::Command, 1)
         .await;
     Arc::get_mut(&mut f.shared).unwrap().health_registry = std::sync::Arc::downgrade(&registry);
@@ -550,7 +550,7 @@ async fn run_worker(
 ) -> IntakeExecution {
     use crate::services::cluster::intake_worker::test_executor::request;
     chat::input::start::execute_intake_turn_core(
-        (&f.http).into(),
+        crate::services::chat::outbound::channel::turn_io(&f.http),
         &f.shared,
         "fixture",
         request(row),
@@ -618,7 +618,7 @@ async fn missing_workspace_notifies_once_then_starts_the_next_message_pg() {
     }))
     .await;
     f.http = api.http.clone();
-    let _rest = chat::shared_state::test_rest::install(api.http.clone());
+    let _rest = chat::outbound::test_rest::install(api.http.clone());
     let mut starts = chat::input::boot_probe::observe_turn_starts();
     f.enqueue(item(8_093_301)).await;
     drain_one(&f).await;
@@ -754,7 +754,7 @@ async fn recovered_and_forwarded_inputs_start_in_the_attached_folder_pg() {
                 "channel":{"id":"8093310","workspace":f.root.path(),"thread_inherit":true}
             }]),
         );
-        let _rest = chat::shared_state::test_rest::install(f.http.clone());
+        let _rest = chat::outbound::test_rest::install(f.http.clone());
         let context = (&pool, &f.provider, f.shared.token_hash.as_str());
         attach_conversation(context, id, &folder).await;
         let channel = f.channel;

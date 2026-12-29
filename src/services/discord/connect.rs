@@ -109,7 +109,7 @@ mod framework_setup {
             .bot_connected
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = shared.http.gateway.set(bot_http::connection(ctx.clone()));
-        let health_registry_for_setup = &reconcile.health_registry;
+        let health_registry_for_setup = reconcile.registry();
         super::super::button_cards::recover(&shared, health_registry_for_setup);
         super::super::decisions::worker::spawn(
             &shared,
@@ -267,7 +267,7 @@ pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext
         pg_pool,
     } = context;
 
-    let health_registry = &reconcile.health_registry;
+    let health_registry = reconcile.registry();
     let api_port = reconcile.api_port();
 
     if let Some(bot_name) = should_skip_agent_runtime_launch(token) {
@@ -342,18 +342,8 @@ pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext
     let shared = run_bot_build_shared_data(
         bot_settings,
         &provider,
-        RuntimeServices {
-            initial_skills,
-            token_hash: token_hash.clone(),
-            api_port,
-            health_registry: health_registry.clone(),
-            pg_pool,
-        },
-        ProcessLifecycleCounters {
-            global_active,
-            global_finalizing,
-            shutdown_remaining: shutdown_remaining.clone(),
-        },
+        RuntimeServices::new(initial_skills, token_hash.clone(), &reconcile, pg_pool),
+        ProcessLifecycleCounters::new(global_active, global_finalizing, shutdown_remaining.clone()),
         &restored_model_overrides,
     );
     if let Some(root) = replay_restart {
@@ -364,7 +354,7 @@ pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext
     if !reconcile
         .native_boot(
             &shared,
-            queued_recovery::prepare_native_boot(&shared, &provider),
+            native_input::prepare_native_boot(&shared, &provider),
         )
         .await
     {
@@ -501,7 +491,7 @@ mod bootstrap_tests {
     #[tokio::test]
     pub(super) async fn standby_registration_settles_the_reconcile_obligation() {
         let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-        let registry = Arc::new(status::HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let shared = crate::services::chat::make_shared_data_for_tests();
         shared
             .restart
@@ -548,7 +538,7 @@ mod restart_lifecycle_characterization_tests {
     fn build_shared_with_injected_shutdown_remaining(
         shutdown_remaining: &Arc<AtomicUsize>,
     ) -> Arc<SharedData> {
-        let health_registry = Arc::new(status::HealthRegistry::new());
+        let health_registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         run_bot_build_shared_data(
             DiscordBotSettings::default(),
             &ProviderKind::Claude,

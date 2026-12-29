@@ -224,11 +224,7 @@ impl PromptInputProbe {
 impl RoutineBotHttpPort for PromptInputProbe {
     fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
         Box::pin(async {
-            Ok(
-                crate::services::chat::status::routine_delivery::routine_http_target(
-                    self.http.clone(),
-                ),
-            )
+            Ok(crate::services::chat::routine_delivery::routine_http_target(self.http.clone()))
         })
     }
     fn input_target<'a>(
@@ -239,11 +235,7 @@ impl RoutineBotHttpPort for PromptInputProbe {
     ) -> BoxFuture<'a, anyhow::Result<RoutineInputTarget>> {
         Box::pin(async move {
             assert_eq!((provider, parent, thread), self.route);
-            Ok(
-                crate::services::chat::status::routine_delivery::routine_http_target(
-                    self.http.clone(),
-                ),
-            )
+            Ok(crate::services::chat::routine_delivery::routine_http_target(self.http.clone()))
         })
     }
     fn post_notice<'a>(
@@ -313,14 +305,14 @@ async fn prompt_request(app: &Router, body: &Value) -> (StatusCode, Value) {
 #[tokio::test]
 async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg() {
     use crate::services::channel_roles::config_projection::remember_thread_parent;
-    use crate::services::chat::{make_shared_data_for_tests, status::HealthRegistry};
+    use crate::services::chat::make_shared_data_for_tests;
     use crate::services::provider::CancelToken;
     let dir = tempfile::tempdir().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     prompt_agent(&pool).await;
     let mut state = conditional_state(pool.clone(), dir.path());
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     let shared = make_shared_data_for_tests();
     shared.settings.write().await.allowed_bot_ids.push(8484188);
     registry.register("claude".into(), shared.clone()).await;
@@ -435,7 +427,7 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
 async fn another_user_cannot_pause_or_detach_a_reminder_in_the_same_thread_pg() {
     use crate::domain::provider::ProviderKind;
     use crate::services::channel_roles::config_projection::remember_thread_parent;
-    use crate::services::chat::{make_shared_data_for_tests, status::HealthRegistry};
+    use crate::services::chat::make_shared_data_for_tests;
     use crate::services::provider::CancelToken;
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     let dir = tempfile::tempdir().unwrap();
@@ -444,7 +436,7 @@ async fn another_user_cannot_pause_or_detach_a_reminder_in_the_same_thread_pg() 
     prompt_agent(&pool).await;
     let mut state = conditional_state(pool.clone(), dir.path());
     let shared = make_shared_data_for_tests();
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     registry.register("claude".into(), shared.clone()).await;
     state.health_registry = Some(Arc::new(registry));
     let app = conditional_router(state);
@@ -1776,7 +1768,7 @@ async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
 mod placement {
     use super::*;
     use crate::server::routine_runtime::is_local_routine;
-    use crate::services::chat::status::{HealthRegistry, register_inject_runtime};
+    use crate::services::chat::status::register_inject_runtime;
     use crate::services::cluster::intake_router_hook::owner_record::snapshot::tests::Fixture;
     use crate::services::cluster::node_registry::ClusterRuntime;
     use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override};
@@ -1788,7 +1780,7 @@ mod placement {
         );
         let f = Fixture::new("8484031").await;
         let scripts = tempfile::tempdir().unwrap();
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let bot = register_inject_runtime(&registry, &[8484031], None).await;
         let mut state = conditional_state(f.pool.clone(), scripts.path());
         state.health_registry = Some(registry.clone());
@@ -1908,7 +1900,7 @@ mod placement {
         sqlx::raw_sql("UPDATE agents SET discord_channel_id='8484053', default_execution_node_id=NULL WHERE id='custody-agent';
              INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('ready-agent', 'ready', 'claude', '8484052')")
             .execute(&f.pool).await.unwrap();
-        let registry = HealthRegistry::new();
+        let registry = crate::services::chat::outbound::registry::new_registry();
         register_inject_runtime(&registry, &[8484052], None).await;
         let owner = register_inject_runtime(&registry, &[8484051], None).await;
         let alternate = crate::services::chat::status::register_inject_runtime_for_provider(
@@ -1990,7 +1982,7 @@ mod placement {
 async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
     use crate::domain::ids::{ChannelId, MessageId, UserId};
     use crate::domain::provider::ProviderKind;
-    use crate::services::chat::{make_shared_data_for_tests, status::HealthRegistry};
+    use crate::services::chat::make_shared_data_for_tests;
     use crate::services::provider::CancelToken;
     use crate::services::turn_orchestrator::{
         Intervention, InterventionMode, QueuePersistenceContext,
@@ -2007,7 +1999,7 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
     .await
     .unwrap();
     let shared = make_shared_data_for_tests();
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     registry.register("claude".into(), shared.clone()).await;
     let mut state = conditional_state(pool.clone(), &root);
     state.health_registry = Some(Arc::new(registry));
@@ -2308,7 +2300,6 @@ impl StopNode {
         use crate::domain::ids::{ChannelId, MessageId, UserId};
         use crate::domain::provider::ProviderKind;
         use crate::services::chat::local_api::with_scoped_for_tests;
-        use crate::services::chat::status::HealthRegistry;
         use crate::services::turn_orchestrator::QueuePersistenceContext;
         use crate::services::turn_orchestrator::queued_head::root_test_support::human;
         use adk_chat::services::chat::global_stop::follow;
@@ -2321,7 +2312,7 @@ impl StopNode {
             Arc::get_mut(&mut shared).unwrap().token_hash = "global-stop-second-node".into();
         }
         shared.restart.reconcile_done.store(true, SeqCst);
-        let registry = HealthRegistry::new();
+        let registry = crate::services::chat::outbound::registry::new_registry();
         registry.register("claude".into(), shared.clone()).await;
         let mut state = f.state.clone();
         state.health_registry = Some(Arc::new(registry));
@@ -2656,7 +2647,7 @@ async fn a_repeated_stop_still_waits_for_an_open_input_admission_pg() {
 async fn a_requester_stop_cancels_an_input_kept_only_on_disk_pg() {
     use crate::domain::ids::{ChannelId, MessageId, UserId};
     use crate::domain::provider::ProviderKind;
-    use crate::services::chat::{make_shared_data_for_tests, status::HealthRegistry};
+    use crate::services::chat::make_shared_data_for_tests;
     use crate::services::turn_orchestrator::{
         ChannelMailboxRegistry, Intervention, InterventionMode, QueuePersistenceContext,
         read_channel_queue,
@@ -2664,7 +2655,7 @@ async fn a_requester_stop_cancels_an_input_kept_only_on_disk_pg() {
 
     let mut f = StopFixture::new().await;
     let shared = make_shared_data_for_tests();
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     registry.register("claude".into(), shared.clone()).await;
     f.state.health_registry = Some(Arc::new(registry));
     let app = conditional_router(f.state.clone());

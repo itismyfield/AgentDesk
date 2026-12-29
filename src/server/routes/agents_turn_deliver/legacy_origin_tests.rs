@@ -44,7 +44,7 @@ impl Fixture {
             "claude",
         )
         .await;
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let shared =
             register_inject_runtime(&registry, &[channel, channel + 100], Some(pool.clone())).await;
         let app = router(Some(pool.clone()), Some(registry.clone()));
@@ -112,7 +112,7 @@ async fn legacy_http_saved_replay_and_authorization_precede_new_start_readiness_
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
     drop(busy);
     let _hosted = HostedReadyChannel::claude(f.channel);
-    let unready = Arc::new(HealthRegistry::new());
+    let unready = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let channels = [f.channel, f.channel + 100];
     let next = register_inject_runtime(&unready, &channels, Some(f.pool.clone())).await;
     map_channel(&next, ChannelId::new(f.channel), "unready").await;
@@ -237,7 +237,7 @@ async fn restart_child() {
         .await
         .unwrap();
     let channel = 9_727_407;
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
     let busy = hold_busy_channel(&shared, channel).await;
     let app = router(Some(pool.clone()), Some(registry));

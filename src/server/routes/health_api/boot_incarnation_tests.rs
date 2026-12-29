@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use super::super::tests::health_body;
-use crate::services::chat::status::HealthRegistry;
 
 #[test]
 fn detail_health_carries_one_boot_incarnation_per_process() {
@@ -16,7 +15,12 @@ fn detail_health_carries_one_boot_incarnation_per_process() {
         .build()
         .unwrap()
         .block_on(async {
-            for registry in [Some(Arc::new(HealthRegistry::new())), None] {
+            for registry in [
+                Some(Arc::new(
+                    crate::services::chat::outbound::registry::new_registry(),
+                )),
+                None,
+            ] {
                 let first = health_body("/health/detail", registry.clone()).await;
                 let again = health_body("/health/detail", registry.clone()).await;
                 let incarnation = first["boot_incarnation"]
@@ -109,7 +113,12 @@ fn m9_running_health_reports_a_verified_release_pair() {
         .build()
         .unwrap()
         .block_on(async {
-            for registry in [Some(Arc::new(HealthRegistry::new())), None] {
+            for registry in [
+                Some(Arc::new(
+                    crate::services::chat::outbound::registry::new_registry(),
+                )),
+                None,
+            ] {
                 let detail = health_body("/health/detail", registry.clone()).await;
                 let public = health_body("/health", registry).await;
                 let record = &detail["running_binary"];

@@ -5,14 +5,13 @@ use super::super::*;
 use super::*;
 use crate::services::chat::shared_state::RestartWork;
 use std::collections::HashSet;
+#[cfg(all(test, unix))]
 #[path = "."]
 mod native_input {
     pub(in crate::services::chat) use super::super::native_input::*;
-    #[cfg(all(test, unix))]
     #[path = "../../input/boot_native_tests.rs"]
     mod tests;
 }
-pub(super) use native_input::prepare_native_boot;
 
 #[cfg(test)]
 #[path = "queued_s2a_tests.rs"]
@@ -52,7 +51,7 @@ fn disk_candidates(
     candidates
 }
 
-pub(in crate::services::chat) fn register_candidates(
+pub fn register_candidates(
     shared: &SharedData,
     provider: &ProviderKind,
     mut history: std::collections::HashMap<ChannelId, bool>,
@@ -75,7 +74,7 @@ pub(in crate::services::chat) fn register_candidates(
     shared.register_restart_recovery(candidates);
 }
 
-pub(super) async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &ProviderKind) {
+pub async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &ProviderKind) {
     let Some(_io) = shared.turn_io() else {
         tracing::error!(
             provider = provider.as_str(),
@@ -87,7 +86,7 @@ pub(super) async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &P
     complete_active_reconcile(shared).await;
 }
 
-pub(super) async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &ProviderKind) {
+pub async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &ProviderKind) {
     use crate::services::turn_orchestrator::read_channel_queue;
     let candidates = disk_candidates(shared, provider, std::convert::identity);
     let channels: HashSet<_> = candidates.iter().map(|(id, _)| *id).collect();
@@ -178,7 +177,7 @@ pub async fn restore_queued_work(shared: &Arc<SharedData>, provider: &ProviderKi
     }
 }
 
-pub(in crate::services::chat) async fn complete_active_reconcile(shared: &Arc<SharedData>) {
+pub async fn complete_active_reconcile(shared: &Arc<SharedData>) {
     mark_reconcile_complete(shared);
     shared.resume_switches(None).await;
     for channel in

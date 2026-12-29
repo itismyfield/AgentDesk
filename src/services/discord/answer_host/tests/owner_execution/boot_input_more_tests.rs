@@ -49,11 +49,10 @@ impl Fixture {
         }
     }
     async fn live(&self, provider: ProviderKind) -> Result<(), crate::services::chat::Error> {
-        let _rest =
-            crate::services::chat::shared_state::test_rest::install(self.discord.http.clone());
+        let _rest = crate::services::chat::outbound::test_rest::install(self.discord.http.clone());
         let checkpoint = self.checkpoints.clone();
         let deps = crate::services::chat::input::IntakeDeps {
-            io: (&self.discord.http).into(),
+            io: crate::services::chat::outbound::channel::turn_io(&self.discord.http),
             cache: None,
             ctx_for_chained_dispatch: None,
             shared: &self.shared,

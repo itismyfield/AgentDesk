@@ -303,9 +303,11 @@ impl CommandBot {
                 _ => Run,
             });
         }
-        let nodes = actions::node::choice::registry_nodes(data.shared.pg_pool.as_ref())
-            .await
-            .map_err(|_| ())?;
+        let nodes = crate::services::chat::actions::node::choice::registry_nodes(
+            data.shared.pg_pool.as_ref(),
+        )
+        .await
+        .map_err(|_| ())?;
         let app = serde_json::Value::String(event.application_id().to_string());
         let receivers = nodes
             .iter()

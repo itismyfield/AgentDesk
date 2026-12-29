@@ -1,14 +1,14 @@
 use crate::domain::ids::MessageId;
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
+use crate::services::chat::mailbox_probe::channel_runs_turn;
+use crate::services::chat::outbound::channel::turn_io;
 use poise::serenity_prelude as serenity;
 
 use super::super::input::{SourceDisposition, dispatch::dispatch_skill_intake};
+use super::super::outbound::channel::command_transport;
 use super::super::outbound::confirmation::send_command_confirmation_message;
-use super::super::queue::transport::QueueTransport;
-use super::super::{
-    Error, auto_restore_session, channel_runs_turn, check_auth, formatting::Context,
-};
+use super::super::{Error, auto_restore_session, check_auth, formatting::Context};
 use crate::domain::provider::ProviderKind;
 
 fn slash_input(skill: &str, args: &str) -> String {
@@ -126,7 +126,7 @@ async fn run_skill_slash_command(
     let workspace = auto_restore_session(
         &ctx.data().shared,
         ids::channel_id(ctx.channel_id()),
-        &ctx.serenity_context().into(),
+        &turn_io(&ctx.serenity_context().http),
     )
     .await;
 
@@ -157,7 +157,7 @@ async fn run_skill_slash_command(
             ),
         )
         .await?;
-        auto_restore_session(&ctx.data().shared, channel_id, &serenity_ctx.into()).await;
+        auto_restore_session(&ctx.data().shared, channel_id, &turn_io(&serenity_ctx.http)).await;
         return dispatch_confirmed_skill(ctx, confirm_id, skill_prompt).await;
     }
 
@@ -198,7 +198,7 @@ async fn dispatch_confirmed_skill(
     prompt: String,
 ) -> Result<(), Error> {
     let data = ctx.data();
-    let transport = QueueTransport::for_command(data, ctx.serenity_context());
+    let transport = command_transport(data, ctx.serenity_context());
     let deps = transport.intake_deps(&data.shared);
     let disposition = dispatch_skill_intake(
         &deps,

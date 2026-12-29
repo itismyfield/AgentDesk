@@ -2,6 +2,7 @@ use crate::domain::ids::ChannelId;
 use crate::services::chat::formatting::{Context, text_reply};
 use crate::services::chat::ids;
 use crate::services::chat::outbound::bot_http::provider_http;
+use crate::services::chat::outbound::channel::turn_io;
 #[path = "text_commands/native_stop.rs"]
 mod native_stop;
 use poise::serenity_prelude as serenity;
@@ -94,7 +95,7 @@ pub(in crate::services::chat) async fn cmd_clear(ctx: Context<'_>) -> Result<(),
     log_command_received!(channel.get(), user_name, "/clear");
     let http = provider_http(&data.shared.http, ctx.serenity_context());
     let report = match ClearCommand::Slash
-        .clear_all(&(&http).into(), data, channel, ctx.author())
+        .clear_all(&turn_io(&http), data, channel, ctx.author())
         .await
     {
         Ok(report) => report,
@@ -122,7 +123,7 @@ pub(in crate::services::chat) async fn clear_from_component(
 ) -> String {
     match ClearCommand::Slash
         .clear_all(
-            &(&ctx.http).into(),
+            &turn_io(&ctx.http),
             data,
             ids::channel_id(component.channel_id),
             &component.user,
@@ -200,7 +201,7 @@ pub async fn handle_text_command(
         }
         Some(Kept(TextCommand::Clear)) => {
             match ClearCommand::Text
-                .clear_all(&(&ctx.http).into(), data, channel_id, &msg.author)
+                .clear_all(&turn_io(&ctx.http), data, channel_id, &msg.author)
                 .await
             {
                 Ok(report) => report.excluding(ids::message_id(msg.id)).reply(),

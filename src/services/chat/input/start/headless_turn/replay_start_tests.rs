@@ -111,11 +111,11 @@ impl Host {
         }
         let (proxy, gateway, discord) = discord_mock::start(mock.clone()).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
-        let registry = Arc::new(status::HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         crate::services::chat::outbound::bot_http::clients(&registry)
             .register_http(provider.as_str().into(), ctx.http.clone())
             .await;
-        registry
+        crate::services::chat::outbound::bot_http::clients(&registry)
             .set_utility_bot_http_for_tests(
                 crate::domain::bot_role::UtilityBotRole::Notify,
                 ctx.http.clone(),
@@ -622,7 +622,11 @@ fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
             .http
             .clone();
         let mut session = Selection::settle(
-            (&(&http).into(), shared, &provider),
+            (
+                &crate::services::chat::outbound::channel::turn_io(&http),
+                shared,
+                &provider,
+            ),
             (channel, None),
             Default::default(),
             (None, false, host._workspace.path().display().to_string()),

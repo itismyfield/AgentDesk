@@ -412,7 +412,7 @@ async fn unplaced_retired_first_discord_input_starts_on_hc_pg() {
     shared.provider = ProviderKind::Codex;
     shared.owner_wake = chat::SharedData::wake_owner_drive;
     shared.http.cached_bot_token.set("fixture".into()).unwrap();
-    let (_, _http) = chat::shared_state::test_rest::recording_mock(900, id).await;
+    let (_, _http) = chat::outbound::test_rest::recording_mock(900, id).await;
     let _generation = chat::runtime_store::allocate_and_publish_process_generation_for_tests(true);
     shared.settings.write().await.provider = ProviderKind::Codex;
     shared
@@ -538,7 +538,7 @@ async fn repeated_clear_before_first_input_accepts_an_unplaced_retired_execution
     let http = Arc::new(poise::serenity_prelude::Http::new(""));
     for _ in 0..2 {
         let report = chat::actions::clear_channel_session_state(
-            (&http).into(),
+            crate::services::chat::outbound::channel::turn_io(&http),
             &rig.shared,
             &ProviderKind::Codex,
             rig.channel,

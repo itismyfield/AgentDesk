@@ -204,7 +204,7 @@ impl Rig {
 
     async fn command_bot(&self, data: &Data) -> CommandBot {
         let node = self.node.unwrap();
-        let registry = Arc::new(status::HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let _ = data.shared.http.cached_bot_token.set(data.token.clone());
         registry
             .register_standby("claude".into(), data.shared.clone())
@@ -2092,7 +2092,7 @@ fn command_runtime_with_registry(
 }
 
 async fn receiver_with_codex(pool: &sqlx::PgPool) -> (Data, Arc<status::HealthRegistry>) {
-    let registry = Arc::new(status::HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let mut receiver = command_data(pool.clone());
     Arc::get_mut(&mut receiver.shared).unwrap().health_registry = Arc::downgrade(&registry);
     let codex = command_runtime_with_registry(pool.clone(), &registry, ProviderKind::Codex);
@@ -2200,7 +2200,7 @@ fn split_gateway_receiver_completes_remote_provider_switch_pg() {
         const WORKER: &str = "ADK_TEST_SPLIT_SWITCH_DB";
         let id = COMMAND_CHANNEL + 132;
         let channel = ChannelId::new(id);
-        let registry = Arc::new(status::HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         bind_command_channel(json!({"id": COMMAND_CHANNEL.to_string(), "tui_hosting":false}));
         let cap = Duration::from_secs(2);
         if let Ok(url) = std::env::var(WORKER) {

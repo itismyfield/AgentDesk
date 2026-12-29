@@ -1,5 +1,5 @@
+use super::super::MailboxHolder;
 use super::super::decision_ports::deliver_once;
-use super::super::{HealthRegistry, MailboxHolder};
 use super::*;
 use crate::db::decisions::EventKind;
 use crate::db::test_postgres_db::TestPostgresDb;
@@ -378,7 +378,7 @@ async fn thread_starts_once(
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
     chat::ready_gateway_for_test(&shared, ctx);
     shared.bot_connected.store(true, SeqCst);
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     registry.register("claude".into(), shared).await;
     let provider = ProviderKind::Claude;
     let (observed, thread) = ThreadTurnRuntime::read(&registry, parent, &provider, child)
