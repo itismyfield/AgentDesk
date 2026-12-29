@@ -421,7 +421,10 @@ pub fn parts(
     provider: &ProviderKind,
     config: Option<&TuiOConfig>,
 ) -> host::HostParts<GatewayHost> {
-    let alarms = Arc::new(AlarmRouter::for_process(config, shared.pg_pool.clone()));
+    let alarms = Arc::new(
+        AlarmRouter::for_process(config, shared.pg_pool.clone())
+            .with_execution_check(crate::services::tui_o::channel_policy::execution_is_remote),
+    );
     let boot = crate::services::tui_o::cutover::boot_snapshot();
     let configured_id = boot
         .as_ref()

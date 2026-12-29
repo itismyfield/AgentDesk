@@ -590,6 +590,19 @@ pub fn with_boot_channels<R>(evaluate: impl FnOnce(Option<&BootChannels>) -> R) 
     access(evaluate)
 }
 
+pub fn execution_is_remote(channel: u64) -> bool {
+    with_boot_channels(|snapshot| {
+        let Some(boot) = snapshot else { return false };
+        let _install = boot
+            .execution_install
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        boot.executions()
+            .get(&channel)
+            .is_some_and(|view| view.remote_owner.is_some())
+    })
+}
+
 pub(crate) fn owns_output(
     channels: &BTreeSet<u64>,
     channel: u64,

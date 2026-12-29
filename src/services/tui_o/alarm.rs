@@ -217,7 +217,7 @@ fn alarm_kind(alarm: &WriterAlarm) -> Option<&'static str> {
         WriterAlarm::Unresolved { .. } => "unresolved",
         WriterAlarm::SpoolFull => "spool_full",
         WriterAlarm::BindingGap { .. } => "binding_gap",
-        WriterAlarm::BindingPending { .. } => "binding_pending",
+        WriterAlarm::BindingPending { .. } => BINDING_PENDING,
         WriterAlarm::BoundaryPending { .. } => "boundary_pending",
         WriterAlarm::SourceStillGrowing { .. } => "source_still_growing",
         WriterAlarm::TooManyReaders { .. } => "too_many_readers",
@@ -245,7 +245,7 @@ pub fn user_alarm(kind: &str) -> bool {
             | "spool_full"
             | "binding_gap"
             | "binding_log_unavailable"
-            | "binding_pending"
+            | BINDING_PENDING
             | "boundary_pending"
             | "rotation_stalled"
             | WAITING_TOO_LONG
@@ -267,12 +267,14 @@ const NOT_FOUND_FREQUENT: &str = "not_found_frequent";
 const RESUME_PENDING: &str = "resume_pending";
 const PAUSED_NO_GATEWAY: &str = "paused_no_gateway";
 const WAITING_TOO_LONG: &str = "waiting_too_long";
+const BINDING_PENDING: &str = "binding_pending";
 
 #[derive(Clone)]
 pub struct AlarmRouter {
     alert_channel: Option<u64>,
     notifier: Option<Arc<dyn AlarmNotifier>>,
     health: Arc<AlarmHealth>,
+    execution_is_remote: fn(u64) -> bool,
     provider: Option<ProviderKind>,
     verified_input: Option<(u64, u64)>,
     retained_post_source: bool,
@@ -288,10 +290,16 @@ impl AlarmRouter {
             alert_channel,
             notifier,
             health,
+            execution_is_remote: |_| false,
             provider: None,
             verified_input: None,
             retained_post_source: false,
         }
+    }
+
+    pub fn with_execution_check(mut self, is_remote: fn(u64) -> bool) -> Self {
+        self.execution_is_remote = is_remote;
+        self
     }
 
     pub fn with_provider(mut self, provider: Option<ProviderKind>) -> Self {
@@ -328,17 +336,37 @@ impl AlarmRouter {
         let Some(kind) = alarm_kind(alarm) else {
             return;
         };
+        let gateway_loss = matches!(alarm, WriterAlarm::PausedNoGateway);
+        let local_notice = self.notifier.is_some()
+            && self.alert_channel.is_none()
+            && channel != 0
+            && user_alarm(kind)
+            && !matches!(
+                alarm,
+                WriterAlarm::HaltedMissingSource { .. }
+                    | WriterAlarm::Unresolved {
+                        stalls_output: false,
+                        ..
+                    }
+            );
+        let remote = (gateway_loss || local_notice) && (self.execution_is_remote)(channel);
+        if remote && gateway_loss {
+            return;
+        }
         let reason = format!("tui_o:{kind}:{channel}");
         let activate = |id| Some(self.health.activate(&reason, id));
+        let track = |id: String| {
+            locked(&self.health.active).insert(reason.clone(), id.clone());
+            Some(id)
+        };
         let halt =
             |key: String| activate(position.map(|(serial, seq)| format!("{key}:{serial}:{seq}")));
         let incident = match alarm {
             WriterAlarm::ResumeChromeSkipped { .. } => None,
-            WriterAlarm::BoundaryPending { source } => {
-                let id = source_key(source);
-                locked(&self.health.active).insert(reason.clone(), id.clone());
-                Some(id)
+            WriterAlarm::BindingPending { seq, committed_at } => {
+                track(format!("binding:{seq}:{}", committed_at.to_rfc3339()))
             }
+            WriterAlarm::BoundaryPending { source } => track(source_key(source)),
             WriterAlarm::NotFound { .. } => {
                 let Some(id) = self.health.record_not_found(channel, now) else {
                     return;
@@ -387,19 +415,7 @@ impl AlarmRouter {
         let alert_channel = match self.alert_channel {
             Some(target) if target == channel => return,
             Some(target) => target,
-            None if channel != 0
-                && user_alarm(kind)
-                && !matches!(
-                    alarm,
-                    WriterAlarm::HaltedMissingSource { .. }
-                        | WriterAlarm::Unresolved {
-                            stalls_output: false,
-                            ..
-                        }
-                ) =>
-            {
-                channel
-            }
+            None if local_notice && !remote => channel,
             None => return,
         };
         let notification_key = match &incident {
@@ -467,7 +483,7 @@ impl AlarmNotifier for OutboxNotifier {
                     reason_code: Some(&reason_code),
                     session_key: Some(&session_key),
                 };
-                if matches!(alarm.kind, AGY_POST | "boundary_pending" | "halted" | "missed_output") {
+                if matches!(alarm.kind, AGY_POST | BINDING_PENDING | "boundary_pending" | "halted" | "missed_output") {
                     return crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe(&pool, message)
                         .await.map(|_| true).map_err(|error| error.to_string());
                 }
@@ -1164,6 +1180,76 @@ mod postgres_tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn transferred_writer_does_not_announce_a_stall_but_the_new_owner_can_pg() {
+        use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
+        use crate::services::cluster::intake_router_hook::owner_record::{
+            TransferOutcome, transfer_owner_in_tx,
+        };
+        use crate::services::tui_o::{
+            channel_policy, cutover,
+            ownership::execution,
+            writer::{
+                deliver::{ChannelWriter, Step},
+                test_support::{CHANNEL, Harness, piece},
+            },
+        };
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _channels = cutover::test_override::force_channels(&[(CHANNEL, CodexTui)]);
+        let boot = cutover::boot_snapshot().unwrap();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        execution::tests::admission(&pool, "codex", CHANNEL, "old").await;
+        let h = Harness::new();
+        let (router, recorder, _) = super::tests::router(None);
+        let router = router.with_execution_check(channel_policy::execution_is_remote);
+        let writer = |permit: &execution::OwnerPermit| {
+            ChannelWriter::new(
+                h.channel(),
+                permit.gate(),
+                h.port.clone(),
+                h.lease.clone(),
+                router.clone(),
+            )
+        };
+        let read = |local| execution::read(&pool, "codex", CHANNEL, local);
+        let old = read("old").await.unwrap().unwrap();
+        boot.install_execution(CHANNEL, Some(Ok(old.clone())));
+        let mut prior = writer(&old);
+        let mut tx = pool.begin().await.unwrap();
+        let moved = transfer_owner_in_tx(&mut tx, &old.identity, "old", old.generation, "new")
+            .await
+            .unwrap();
+        assert!(matches!(moved, TransferOutcome::Transferred { .. }));
+        tx.commit().await.unwrap();
+        let remote = execution::read_observation(&pool, "codex", CHANNEL, "old")
+            .await
+            .unwrap_err();
+        boot.suspend_execution_observation(CHANNEL, remote);
+        let reply = piece("m1", "reply");
+        assert_eq!(prior.deliver(&reply).await, Step::NoGateway);
+        let stale = super::tests::sent(&recorder);
+        drop(prior);
+
+        let new = read("new").await.unwrap().unwrap();
+        boot.install_execution(CHANNEL, Some(Ok(new.clone())));
+        let mut current = writer(&new);
+        boot.suspend_execution_observation(CHANNEL, execution::ReadError::temporary("read failed"));
+        for _ in 0..2 {
+            assert_eq!(current.deliver(&reply).await, Step::NoGateway);
+        }
+        pool.close().await;
+        db.drop().await;
+        assert!(h.port.posts().is_empty());
+        assert!(stale.is_empty(), "{stale:?}");
+        assert!(matches!(
+            super::tests::sent(&recorder).as_slice(),
+            [(CHANNEL, _)]
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn live_pending_restarts_then_delivers_once_and_announces_the_next_source_pg() {
         use crate::services::tui_o::shadow::ShadowProvider::Claude;
         use crate::services::tui_o::writer::{
@@ -1194,9 +1280,19 @@ mod postgres_tests {
                 None,
             ))
         };
-        bind(2, &first, second.clone(), BindingCause::Unknown);
+        let wait = |seq| {
+            let target = BindingTarget::Pending {
+                payload_session_id: format!("session-{seq}"),
+                payload_transcript_path: path.with_file_name(format!("{seq}.jsonl")),
+            };
+            let mut event = bound(seq, Some(&first), target, BindingCause::Unknown, None);
+            event.committed_at -= chrono::TimeDelta::seconds(61);
+            bindings.commit(event);
+        };
+        wait(2);
         let mut rows = Vec::new();
-        for boot in 0..3 {
+        let mut waits = Vec::new();
+        for boot in 0..4 {
             let health = Arc::new(AlarmHealth::default());
             let mut writer = ChannelWriter::new(
                 h.channel(),
@@ -1212,14 +1308,31 @@ mod postgres_tests {
                 .resume(&mut writer, &mut deriver, &mut owed)
                 .unwrap();
             sources.follow(&mut writer).unwrap();
+            if boot < 2 {
+                let pending = format!("tui_o:binding_pending:{CHANNEL}");
+                sources.follow(&mut writer).unwrap();
+                assert_eq!(health.current_at(Instant::now()), [pending.clone()]);
+                settled(&health).await;
+                waits.push(row_count(&pool).await);
+                if boot == 0 {
+                    continue;
+                }
+                wait(3);
+                sources.follow(&mut writer).unwrap();
+                settled(&health).await;
+                waits.push(row_count(&pool).await);
+                bind(4, &first, second.clone(), BindingCause::Unknown);
+                sources.follow(&mut writer).unwrap();
+                assert!(!health.current_at(Instant::now()).contains(&pending));
+            }
             sources
                 .capture(&mut writer, &mut deriver, &mut owed)
                 .unwrap();
             assert!(owed.is_empty());
             settled(&health).await;
             rows.push(row_count(&pool).await);
-            if boot == 1 {
-                bind(3, &second, second.clone(), BindingCause::Startup);
+            if boot == 2 {
+                bind(5, &second, second.clone(), BindingCause::Startup);
                 sources.follow(&mut writer).unwrap();
                 sources
                     .capture(&mut writer, &mut deriver, &mut owed)
@@ -1228,7 +1341,7 @@ mod postgres_tests {
                     assert_eq!(writer.deliver(&work).await, Step::Done);
                 }
                 assert_eq!(h.port.posts(), ["held reply"]);
-                bind(4, &second, third.clone(), BindingCause::Unknown);
+                bind(6, &second, third.clone(), BindingCause::Unknown);
                 sources.follow(&mut writer).unwrap();
                 settled(&health).await;
                 rows.push(row_count(&pool).await);
@@ -1237,7 +1350,8 @@ mod postgres_tests {
         pool.close().await;
         db.drop().await;
         assert_eq!(h.port.posts(), ["held reply"]);
-        assert_eq!(rows, [1, 1, 2, 2]);
+        assert_eq!(waits, [1, 1, 2]);
+        assert_eq!(rows, [3, 3, 4, 4]);
     }
 
     #[cfg(unix)]

@@ -477,7 +477,10 @@ impl<B: BindingEvents> Sources<B> {
         let limit = TimeDelta::seconds(PENDING_BIND_ALARM_SECS);
         if waited > limit && self.pending_alarmed != Some(event.seq) {
             self.pending_alarmed = Some(event.seq);
-            writer.alarm(WriterAlarm::BindingPending { seq: event.seq });
+            writer.alarm(WriterAlarm::BindingPending {
+                seq: event.seq,
+                committed_at: event.committed_at,
+            });
         }
     }
 
