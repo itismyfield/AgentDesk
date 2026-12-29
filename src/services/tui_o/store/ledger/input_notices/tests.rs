@@ -376,6 +376,7 @@ fn settled_ownership_never_overrides_prepared_or_uncertain_send() {
                 epoch: 1,
                 nonce: None,
                 local_retry: None,
+                summary: None,
                 notice_origin: input.origin.clone(),
             },
         );
@@ -607,6 +608,7 @@ fn retention_closes_a_notice_by_record_whether_or_not_it_has_a_key_or_a_send() {
                 epoch: 1,
                 nonce: None,
                 local_retry: Some(LocalRetryMark::Budget),
+                summary: None,
                 notice_origin: full.origin.clone(),
             });
             entries.extend(answered.then_some(LedgerEntry::NotFound { serial: 0 }));

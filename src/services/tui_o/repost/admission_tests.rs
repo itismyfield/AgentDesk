@@ -42,6 +42,7 @@ fn record(native_key: &str, payload: &str, outcome: Option<PieceOutcome>) -> Pie
             tool_card_members: Vec::new(),
             nonce: None,
             local_retry: None,
+            summary: None,
             notice_origin: None,
             reply_to: None,
         },

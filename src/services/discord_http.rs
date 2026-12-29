@@ -3,7 +3,6 @@ use std::future::Future;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 use crate::domain::outbound::{DeliveryResult, OutboundDelivery, OutboundIntent};
 
 pub mod rest_admission;
@@ -144,25 +143,16 @@ pub struct HttpOutbound {
 
 pub(crate) type Deliver = fn(HttpOutbound, OutboundIntent) -> BoxFuture<'static, DeliveryResult>;
 
-pub type Edit = for<'a> fn(
-    HttpOutbound,
-    &'a str,
-    &'a str,
-    &'a str,
-) -> BoxFuture<'a, Result<String, DispatchMessagePostError>>;
-
 struct HttpOutboundPort {
     deliver: Deliver,
-    edit: Edit,
     guild_channels: GuildChannels,
 }
 
 static PORT: OnceLock<HttpOutboundPort> = OnceLock::new();
 
-pub fn install(deliver: Deliver, edit: Edit, guild_channels: GuildChannels) {
+pub fn install(deliver: Deliver, guild_channels: GuildChannels) {
     let _ = PORT.set(HttpOutboundPort {
         deliver,
-        edit,
         guild_channels,
     });
 }
@@ -178,22 +168,6 @@ impl HttpOutbound {
             token: token.into(),
             discord_api_base: discord_api_base.into(),
         }
-    }
-
-    pub async fn edit_message(
-        self,
-        channel_id: &str,
-        message_id: &str,
-        content: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        let port = PORT.get().ok_or_else(|| {
-            DispatchMessagePostError::new(
-                DispatchMessagePostErrorKind::Other,
-                "discord http outbound not installed".to_string(),
-            )
-            .with_unsent(true)
-        })?;
-        (port.edit)(self, channel_id, message_id, content).await
     }
 }
 

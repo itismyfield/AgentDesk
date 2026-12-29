@@ -859,7 +859,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             t.mock.stall_message_read.store(THREAD_ID, Ordering::SeqCst);
             let first = t.send("thread9379");
             t.until("thread reply", || {
-                t.count("thread-ok9379") > 0 || t.count("이 입력은 전달되지 않은 것을 확인해") > 0
+                t.count("thread-ok9379") > 0 || t.count("글을 전달하지 못해 원문을 보관했어요") > 0
             })
             .await;
             assert_eq!(
@@ -998,7 +998,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             t.mock.stall_message_read.store(THREAD_ID, Ordering::SeqCst);
             let event = t.send("thread9379");
             t.until("thread reply", || {
-                t.count("thread-ok9379") > 0 || t.count("이 입력은 전달되지 않은 것을 확인해") > 0
+                t.count("thread-ok9379") > 0 || t.count("글을 전달하지 못해 원문을 보관했어요") > 0
             })
             .await;
             assert_eq!(
@@ -1206,7 +1206,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             message["author"] = discord_user_json(BOT_ID + 2, "announce", true);
             message["mentions"] = json!([discord_user_json(BOT_ID, "provider", true)]);
             t.dispatch_input(t.channel, message);
-            let refusal = "이 입력은 전달되지 않은 것을 확인해";
+            let refusal = "글을 전달하지 못해 원문을 보관했어요";
             t.until("ACP reply after restart or retained-input notice", || {
                 t.count("relay9901") > 0 || t.count(refusal) > 0
             })
@@ -1490,8 +1490,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     assert!(
                         ![
                             "이 입력은",
-                            "큐에 들어갔습니다",
-                            "입력을 보관했어요",
+                            "글을 보관했어요. 준비되면 자동으로 전달해요.",
+                            "연결이 불안정해 글을 보관했어요",
                             "입력을 보류하고 있습니다"
                         ]
                         .iter()
@@ -1658,7 +1658,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 }),
             )
             .await;
-            let notice = "이 입력은 전달되지 않은 것을 확인해";
+            let notice = "글을 전달하지 못해 원문을 보관했어요";
             let refused = t.send("refused8118");
             t.visible(notice).await;
             fs::create_dir(t.root.path().join("offline")).unwrap();

@@ -510,6 +510,7 @@ async fn scenario(wake: Wake) {
                 anchor_id,
                 epoch: 1,
                 reply_to: None,
+                summary: None,
                 notice_origin: None,
                 nonce: None,
                 local_retry: None,

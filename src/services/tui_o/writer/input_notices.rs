@@ -181,6 +181,7 @@ impl Projection {
             unit_key,
             index: 0,
             payload,
+            summary: None,
             notice_origin: Some(Box::new(origin)),
             reply: None,
         }))

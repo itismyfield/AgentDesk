@@ -13,6 +13,7 @@ pub struct ObservedMessage {
     pub author_id: u64,
     pub content: String,
     pub rich_embeds: usize,
+    pub notice: Option<String>,
     pub footers: Vec<String>,
     pub nonce: Option<String>,
 }
@@ -113,6 +114,7 @@ pub fn match_observations<'m>(
         AttributionSnapshot::Unknown(_) => (None, &[][..]),
     };
     let channel = scope.key.unit().channel_id;
+    let unit = scope.key.unit();
     for message in seen {
         if message.channel_id != channel || message.author_id != scope.sender_id {
             continue;
@@ -128,6 +130,13 @@ pub fn match_observations<'m>(
         let content = echo_text(&message.content);
         let exact = !content.is_empty() && payload_sha256(content) == scope.echo_sha256;
         let own_nonce = message.nonce.is_some() && message.nonce.as_deref() == nonce;
+        let decorated = own_nonce
+            && exact
+            && message.rich_embeds == 1
+            && message.notice.as_deref() == Some("답변 확인")
+            && unit.kind == crate::services::tui_o::shadow::UnitKind::Body
+            && (unit.native_key.ends_with("#terminal_error")
+                || unit.native_key.ends_with("#safety_classifier"));
         let found = |method, recovery, slot| ValidatedReceipt {
             receipt: Receipt {
                 key: scope.key.clone(),
@@ -141,7 +150,7 @@ pub fn match_observations<'m>(
         };
         let attributed = if carried(message, ids.as_ref()) {
             Some(found(ReceiptMethod::Marker, RecoveryKind::Reposted, None))
-        } else if message.rich_embeds > 0 || !message.footers.is_empty() {
+        } else if (message.rich_embeds > 0 && !decorated) || !message.footers.is_empty() {
             let elsewhere = rivals
                 .iter()
                 .any(|rival| carried(message, RepostIds::for_piece(&marker(rival)).as_ref()));

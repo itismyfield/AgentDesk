@@ -89,6 +89,7 @@ impl Writer {
             .append_ledger(LedgerEntry::Prepared {
                 tool_card_members: Vec::new(),
                 reply_to: None,
+                summary: None,
                 notice_origin: None,
                 nonce: None,
                 local_retry: None,
@@ -168,6 +169,7 @@ impl Io {
             author_id: BOT,
             content: payload.into(),
             rich_embeds: 0,
+            notice: None,
             footers: Vec::new(),
             nonce: None,
         };
