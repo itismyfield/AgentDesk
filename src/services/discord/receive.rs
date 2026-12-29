@@ -60,10 +60,12 @@ async fn report_queue_save_failure(
         return Ok(());
     }
     rate_limit_wait(&data.shared.api_timestamps, commit.channel_id).await;
-    let _ = crate::services::chat::http::send_channel_message(
+    let _ = crate::services::chat::http::send_notice(
         &ctx.http,
         commit.channel_id,
-        "⚠️ 메시지 큐 저장 중 오류가 감지되어 접수 표시를 생략했어.",
+        "접수 여부를 확인하지 못했어요. 잠시 뒤에도 답이 없으면 다시 보내 주세요.",
+        "접수 확인",
+        None,
     )
     .await;
     Err(format!(

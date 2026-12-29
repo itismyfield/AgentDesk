@@ -38,6 +38,7 @@ pub struct PieceWork {
     pub unit_key: UnitKey,
     pub index: u32,
     pub payload: String,
+    pub summary: Option<crate::services::turn_summary_line::Outcome>,
     pub notice_origin: Option<Box<super::input_notices::NoticeOrigin>>,
     pub reply: Option<super::reply_anchor::ReplyRef>,
 }
@@ -681,16 +682,22 @@ impl UnitDeriver {
         let notice = if version < SAFETY_REFUSAL_VERSION {
             "Claude의 응답이 안전 분류기에 의해 중단되었습니다."
         } else {
-            "⚠️ Claude 안전 검토로 응답이 중단되었습니다. 막힌 메시지는 다음 요청에 포함되지 않으니 표현을 바꿔 이어서 입력해 주세요."
+            "안전 검토로 답변이 멈췄어요. 이 글은 다음 요청에 포함되지 않으니 표현을 바꿔 다시 보내 주세요."
         };
-        self.unit(
+        let mut items = self.unit(
             self.unit_key(format!("{target}#safety_classifier"), UnitKind::Body),
             UnitContent::Payload(notice.into()),
             None,
             None,
             UnitProjection::Record(version),
             None,
-        )
+        );
+        for item in &mut items {
+            if let Derived::Piece(p) = item {
+                p.summary = Some(crate::services::turn_summary_line::Outcome::Failed);
+            }
+        }
+        items
     }
 
     pub fn knows(&self, native_key: &str, kind: UnitKind) -> bool {
@@ -891,6 +898,7 @@ impl UnitDeriver {
                 unit_key: unit_key.clone(),
                 index: u32::try_from(index).unwrap_or(u32::MAX),
                 payload,
+                summary: None,
                 notice_origin: None,
                 reply: match &content {
                     UnitContent::Thinking(_) => {
@@ -956,6 +964,7 @@ fn image_work(result: &UnitKey, body: ImageBody, summary: Option<&str>) -> Optio
         },
         index: 0,
         payload,
+        summary: None,
         notice_origin: None,
         reply: None,
     };

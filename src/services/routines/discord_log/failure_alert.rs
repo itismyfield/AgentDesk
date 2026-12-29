@@ -91,7 +91,7 @@ impl RoutineDiscordLogger {
         );
         let message = presentation::attention_message(
             &routine,
-            &format!("{threshold}회 연속 실패 · 점검이 필요합니다"),
+            &format!("{threshold}번 연속으로 실행에 실패했어요."),
         );
         let posted = self
             .log_to_routine_target(

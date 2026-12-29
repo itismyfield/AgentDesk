@@ -63,21 +63,26 @@ class Channel:
 
     def relation(self, person, guid, selecting=False):
         reserved = {}
+        latest = None
         with contextlib.suppress(FileNotFoundError):
             with (self.root / "threads.jsonl").open() as f:
                 for line in f:
                     with contextlib.suppress(json.JSONDecodeError):
                         entry = json.loads(line)
-                        if entry.get("person") != person:
+                        if not isinstance(entry, dict) or entry.get("person") != person:
                             continue
                         if entry.get("guid") == guid:
-                            return entry
-                        if selecting and "probe_digest" in entry:
+                            if not selecting:
+                                return entry
+                            latest = entry
+                        elif selecting and latest is None and "probe_digest" in entry:
                             digest = entry["probe_digest"]
                             if entry.get("guid") or entry.get("cancelled"):
                                 reserved.pop(digest, None)
                             else:
                                 reserved[digest] = entry
+        if latest is not None:
+            return latest
         if reserved:
             params = self.people[person]
             sent = self.db.execute("SELECT m.ROWID,m.text" + SCOPE +

@@ -463,12 +463,12 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
     let notices = posts.lock().unwrap().clone();
     let held: Vec<_> = notices
         .iter()
-        .filter(|t| t.contains("보관했고 준비되면 실행합니다"))
+        .filter(|t| t.contains("준비되면 자동으로 전달해요."))
         .collect();
     assert_eq!(held.len(), 1, "{notices:?}");
-    assert!(notices.iter().all(|t| !t.starts_with("⛔")), "{notices:?}");
+    assert_eq!(notices.len(), 1, "{notices:?}");
     assert!(
-        held[0].contains("다시 보내지 않으셔도 됩니다"),
+        held[0].contains("/clear로 지운 글만 다시 보내 주세요."),
         "the server runs this input itself: {notices:?}"
     );
 
@@ -885,8 +885,7 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
         fx.seed_checkpoint(channel, old);
     }
     let mut history = Vec::new();
-    let unbound_notice =
-        "연결이 끊겨 글을 전달하지 못했어요. 채널에 다시 쓰거나 세션을 새 스레드에 연결";
+    let unbound_notice = "대화 연결이 끊겼어요. 채널에 다시 쓰거나 연결을 복구해 주세요.";
     for (channel, message, refusal) in [
         (unbound, id(2, 40), unbound_notice),
         (unbound, id(3, 30), unbound_notice),
@@ -894,7 +893,7 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
         (
             attachment,
             id(5, 30),
-            "첨부파일을 완전하게 준비할 수 없습니다",
+            "파일 크기와 보관 기한을 확인하고 원본을 다시 첨부해 주세요.",
         ),
     ] {
         let input = human(channel, message);
@@ -925,10 +924,7 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
             );
         }
         assert_eq!(notices.len(), 1, "{notices:?}");
-        assert!(
-            notices[0].starts_with("⛔") && notices[0].contains(refusal),
-            "{notices:?}"
-        );
+        assert_eq!(notices[0], refusal, "{notices:?}");
         history.push(input);
     }
     let lost = human(unbound, id(6, 20));

@@ -1,3 +1,4 @@
+use crate::services::platform::private_file::create_private;
 use crate::services::process::reaping::CommandReapExt;
 use crate::services::tui_prompt_dedupe::binding_context::{BINDING_HEADER, HookBindingEnvelope};
 use std::io::{Read, Write};
@@ -11,8 +12,8 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::services::claude_tui::hook_server::relay_receipts::{
-    RELAY_DEADLINE_HEADER, RELAY_PUBLISHED_AT_HEADER, RELAY_REQUEST_ID_HEADER,
-    RELAY_RESPOND_BY_HEADER,
+    LIFETIME, QUESTION, RELAY_DEADLINE_HEADER, RELAY_PUBLISHED_AT_HEADER, RELAY_REQUEST_ID_HEADER,
+    RELAY_RESPOND_BY_HEADER, decision, identity, proof,
 };
 use crate::services::claude_tui::memento_feedback;
 
@@ -143,41 +144,7 @@ where
         && std::env::var(crate::services::agent_protocol::choice::CLAUDE_RM_WAIT).as_deref()
             == Ok("1")
     {
-        let now = Utc::now();
-        let request = OrderedHookRelayRequest {
-            request_id: uuid::Uuid::new_v4().to_string(),
-            published_at: now,
-            delivery_deadline: now + chrono::Duration::seconds(5),
-            endpoint: endpoint.into(),
-            provider: provider.into(),
-            event: event.into(),
-            session_id: id.clone(),
-            payload,
-            binding: Some(HookBindingEnvelope::capture(provider)),
-            marker_dir: PathBuf::new(),
-            response: None,
-        };
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let mut refusals = 0;
-        let body = loop {
-            match post_hook_event(&request, None, Duration::from_secs(86390), true) {
-                Ok(response) => break Some(response),
-                Err(RelayFailure::Status(425 | 502..=504) | RelayFailure::Transport(_)) => {
-                    refusals += 1;
-                    let delay = too_early::delay(refusals);
-                    if std::time::Instant::now() + delay >= deadline
-                        || Utc::now() >= request.delivery_deadline
-                    {
-                        break None;
-                    }
-                    std::thread::sleep(delay);
-                }
-                Err(_) => break None,
-            }
-        }
-        .and_then(|r| r.into_json::<Value>().ok())
-        .filter(|v| v["hookSpecificOutput"]["hookEventName"] == "PermissionRequest")
-        .unwrap_or_else(|| json!({}));
+        let body = live_permission(endpoint, id, payload).unwrap_or_else(|| json!({}));
         return write_hook_stdout(output, &body.to_string());
     }
     let guide = super::hook_bundle::guide_event(provider, event, &payload);
@@ -315,11 +282,81 @@ struct OrderedHookRelayResponseTarget {
     timeout_millis: u64,
 }
 
+fn live_permission(endpoint: &str, session: &str, payload: Value) -> Option<Value> {
+    use std::time::Instant;
+    let start = Instant::now();
+    let end = start + Duration::from_secs(LIFETIME);
+    let started = Utc::now();
+    let uuid = uuid::Uuid::new_v4();
+    let wire = format!("{uuid}/{}", started.to_rfc3339());
+    let binding = HookBindingEnvelope::capture("claude");
+    let id = identity(&wire, session, &binding.encode().ok()?, &payload);
+    let path = PathBuf::from(std::env::var_os("AGENTDESK_BINDING_CONTEXT")?)
+        .with_extension(format!("{uuid}.key"));
+    let key = rand::random::<[u8; 32]>();
+    let mut file = create_private(&path, false).ok()?;
+    let _guard = tempfile::TempPath::try_from_path(path).ok()?;
+    file.write_all(&key).ok()?;
+    drop(file);
+    let mut request = OrderedHookRelayRequest {
+        request_id: String::new(),
+        published_at: started,
+        delivery_deadline: started,
+        endpoint: endpoint.into(),
+        provider: "claude".into(),
+        event: "PermissionRequest".into(),
+        session_id: session.into(),
+        payload,
+        binding: Some(binding),
+        marker_dir: PathBuf::new(),
+        response: None,
+    };
+    let mut lost = start;
+    let mut refusals = 0;
+    loop {
+        let sent = Instant::now();
+        let timeout = end.checked_duration_since(sent)?;
+        request.request_id = uuid::Uuid::new_v4().to_string();
+        request.published_at = Utc::now();
+        request.delivery_deadline = request.published_at
+            + chrono::Duration::from_std(timeout.min(Duration::from_secs(5))).ok()?;
+        let response = post_hook_event(&request, None, timeout, Some(&wire));
+        let refused = matches!(response, Err(RelayFailure::Status(_)));
+        match response {
+            Ok(response) => {
+                match serde_json::from_reader::<_, Value>(response.into_reader().take(4096)) {
+                    Ok(body) => {
+                        let signed = blake3::Hash::from_hex(body.as_str()?).ok()?;
+                        return [true, false]
+                            .into_iter()
+                            .find(|&allow| proof(&key, &id, &request.request_id, allow) == signed)
+                            .map(decision);
+                    }
+                    Err(error) if error.is_io() || error.is_eof() => {}
+                    Err(_) => return None,
+                }
+            }
+            Err(RelayFailure::Status(425 | 502..=504) | RelayFailure::Transport(_)) => {}
+            Err(_) => return None,
+        }
+        if !refused && sent.elapsed() >= Duration::from_secs(5) {
+            lost = Instant::now();
+            refusals = 0;
+        }
+        refusals += 1;
+        let delay = too_early::delay(refusals);
+        if Instant::now() + delay >= end.min(lost + Duration::from_secs(90)) {
+            return None;
+        }
+        std::thread::sleep(delay);
+    }
+}
+
 fn post_hook_event(
     request: &OrderedHookRelayRequest,
     respond_by: Option<DateTime<Utc>>,
     timeout: Duration,
-    live: bool,
+    live: Option<&str>,
 ) -> Result<ureq::Response, RelayFailure> {
     let url = hook_url(
         &request.endpoint,
@@ -327,7 +364,11 @@ fn post_hook_event(
         &request.event,
         &request.session_id,
     )?;
-    let agent = ureq::AgentBuilder::new().timeout(timeout).build();
+    let mut agent = ureq::AgentBuilder::new().timeout(timeout);
+    if live.is_some() {
+        agent = agent.redirects(0);
+    }
+    let agent = agent.build();
     let header = request
         .binding
         .as_ref()
@@ -346,8 +387,10 @@ fn post_hook_event(
             RELAY_DEADLINE_HEADER,
             &request.delivery_deadline.to_rfc3339(),
         );
-    if live {
-        request_builder = request_builder.set("x-agentdesk-permission", "live");
+    if let Some(id) = live {
+        request_builder = request_builder
+            .set("x-agentdesk-permission", "live")
+            .set(QUESTION, id);
     }
     if let Some(respond_by) = respond_by {
         request_builder = request_builder.set(RELAY_RESPOND_BY_HEADER, &respond_by.to_rfc3339());

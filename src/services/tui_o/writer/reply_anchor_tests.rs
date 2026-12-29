@@ -99,6 +99,7 @@ fn piece(f: &Fixture, key: &str, range: std::ops::Range<u64>) -> Derived {
         unit_key: unit(key),
         index: 0,
         payload: key.into(),
+        summary: None,
         notice_origin: None,
         reply: Some(ReplyRef::At(Coord {
             source: f.binding.source.clone(),

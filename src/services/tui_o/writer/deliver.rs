@@ -19,13 +19,27 @@ use crate::services::tui_o::repost::dispatch::{DispatchPermit, RepostWriter, ids
 use crate::services::tui_o::repost::o_piece_delivery::PieceKey;
 use crate::services::tui_o::repost::projection::ReceiptOverlay;
 use crate::services::tui_o::repost::runner::{RepostHook, TurnWriter};
-use crate::services::tui_o::repost::send::{DispatchReport, WireOutcome};
+use crate::services::tui_o::repost::send::{DispatchReport, RepostEnvelope, WireOutcome};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKey, UnitKind};
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::{
     LedgerEntry, LedgerState, LocalRetryMark, PieceDisposition, PieceOutcome, PieceRecord,
     SettledCoord, Unsent,
 };
+
+use crate::services::turn_summary_line::Outcome;
+
+fn presentation(key: &UnitKey, end: Option<Outcome>) -> (bool, Option<&'static str>) {
+    let body = key.kind == UnitKind::Body;
+    let title = match end.filter(|_| body || key.is_turn_summary()) {
+        Some(Outcome::ModelUnavailable) => Some("모델 확인"),
+        Some(Outcome::Cancelled) => Some("답변 중단"),
+        Some(Outcome::Completed) => Some("새 대화"),
+        Some(_) => Some("답변 확인"),
+        None => None,
+    };
+    (body, title)
+}
 
 mod card_edits;
 #[path = "input_notices/migration.rs"]
@@ -643,6 +657,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 super::input_notices::admission::admit_notice(piece, store, native, settled_coord.as_ref(), |store| {
                     let prepared = || LedgerEntry::Prepared {
                         tool_card_members: piece.tool_card_members.clone(),
+                        summary: piece.summary,
                         notice_origin: piece.notice_origin.clone(),
                         serial,
                         unit_key: piece.unit_key.clone(),
@@ -682,7 +697,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                         )),
                         None => Box::pin(port.post_origin_reply(
                             channel, piece.payload.clone(), origin.clone(),
-                            reply_to, nonce.clone(), piece.unit_key.kind == UnitKind::Body,
+                            reply_to, nonce.clone(),presentation(&piece.unit_key, piece.summary),
                         )),
                     };
                     boot.first_post(serial, epoch);
@@ -896,7 +911,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                             origin.clone(),
                             reply,
                             Some(nonce.clone()),
-                            open.unit_key.kind == UnitKind::Body,
+                            presentation(&open.unit_key, open.summary),
                         );
                         Ok(Started::poll(
                             Box::pin(request),
@@ -993,12 +1008,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWriter<P, L, A> {
     type Lease = L::Held;
 
-    fn output_origin(&self, key: &PieceKey) -> Option<prepared::Artifact> {
-        self.piece_origins(key).0
-    }
-
-    fn reply_to(&self, key: &PieceKey) -> Option<u64> {
-        self.piece_origins(key).1
+    fn restore_metadata(&self, key: &PieceKey, envelope: &mut RepostEnvelope) {
+        let (origin, reply, end) = self.piece_origins(key);
+        envelope.output_origin = origin;
+        envelope.reply_to = reply;
+        envelope.title = presentation(key.unit(), end).1;
     }
 
     async fn settle_open(&mut self) -> bool {
@@ -1047,7 +1061,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
         }
         let ledger = self.store.ledger();
         let (serial, anchor_id) = (ledger.next_serial(), ledger.anchor());
-        let (origin, reply) = self.piece_origins(permit.key());
+        let (origin, reply, summary) = self.piece_origins(permit.key());
         let tool_card_members = ledger
             .latest_piece(permit.key().unit(), permit.key().piece_index())
             .map(|(_, piece)| piece.tool_card_members.clone())
@@ -1055,6 +1069,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
         prepared::append_origins(&mut self.store, serial, origin, reply)?;
         let prepared = || LedgerEntry::Prepared {
             tool_card_members: tool_card_members.clone(),
+            summary,
             notice_origin: None,
             serial,
             unit_key: permit.key().unit().clone(),

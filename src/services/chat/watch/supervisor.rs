@@ -337,7 +337,7 @@ pub enum Action {
     Kickoff,
     WakeOwner,
     CheckHeld(u64),
-    Notice(String),
+    Notice(String, bool),
     UnknownDrive,
 }
 
@@ -365,7 +365,7 @@ pub trait Effects: Send + Sync + 'static {
     fn kickoff(&self, channel: u64);
     fn wake_owner(&self, channel: u64);
     async fn legacy_gate_blocked(&self, channel: u64) -> bool;
-    async fn notice(&self, channel: u64, text: String) -> Result<(), String>;
+    async fn notice(&self, channel: u64, text: String, progress: bool) -> Result<(), String>;
     async fn inject_target(&self, session: &str) -> Option<(String, String)>;
 }
 
@@ -540,7 +540,7 @@ impl<E: Effects> Supervisor<E> {
                     {
                         presence.compact_through = offset;
                         presence.compact.remove(index);
-                        actions.push(Action::Notice(end.into()));
+                        actions.push(Action::Notice(end.into(), false));
                     }
                 }
                 actions.extend(apply(
@@ -657,18 +657,16 @@ impl<E: Effects> Supervisor<E> {
                 let presence = presence.clone();
                 tokio::spawn(async move {
                     owner
-                        .drive(move |reason| async move {
+                        .drive(move |_| async move {
                             lock(&presence).last_notice_at = Some(Instant::now());
-                            effects
-                                .notice(channel, notices::unknown_notice(&reason))
-                                .await
+                            effects.notice(channel, notices::progress(None), true).await
                         })
                         .await;
                 });
             }
-            Action::Notice(text) => {
+            Action::Notice(text, progress) => {
                 tracing::info!(channel, "[turn_presence] notice channel={channel}");
-                if let Err(error) = self.effects.notice(channel, text).await {
+                if let Err(error) = self.effects.notice(channel, text, progress).await {
                     tracing::warn!(channel, %error, "[turn_presence] notice failed");
                 }
             }
@@ -798,7 +796,7 @@ fn wake(
     {
         presence.held_noticed = true;
         presence.last_notice_at = Some(now);
-        actions.push(Action::Notice(notices::held_notice(reason)));
+        actions.push(Action::Notice(notices::progress(Some(reason)), true));
     }
 }
 
@@ -968,8 +966,15 @@ impl Effects for LiveEffects {
         blocked(&self.shared, &self.provider, ChannelId::new(channel)).await
     }
 
-    async fn notice(&self, channel: u64, text: String) -> Result<(), String> {
-        self.shared.say(ChannelId::new(channel), &text, false).await
+    async fn notice(&self, channel: u64, text: String, progress: bool) -> Result<(), String> {
+        let channel = ChannelId::new(channel);
+        if progress {
+            self.shared
+                .say_notice(channel, &text, false, "진행 확인")
+                .await
+        } else {
+            self.shared.say(channel, &text, false).await
+        }
     }
 
     async fn inject_target(&self, session: &str) -> Option<(String, String)> {

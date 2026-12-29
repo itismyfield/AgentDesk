@@ -531,6 +531,7 @@ fn foreign_store_health_distinguishes_confirmed_pending_and_unreadable_delivery(
                 reply_to: None,
                 nonce: None,
                 local_retry: None,
+                summary: None,
                 notice_origin: None,
             })
             .unwrap();

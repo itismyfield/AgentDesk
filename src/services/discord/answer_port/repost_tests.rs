@@ -662,6 +662,7 @@ mod settle_over_http {
             let prepared = LedgerEntry::Prepared {
                 tool_card_members: Vec::new(),
                 reply_to: None,
+                summary: None,
                 notice_origin: None,
                 nonce: None,
                 local_retry: None,
@@ -704,6 +705,7 @@ mod settle_over_http {
             unit_key: unit_key.clone(),
             index: 0,
             payload,
+            summary: None,
             notice_origin: None,
             reply: None,
         });

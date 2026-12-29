@@ -799,7 +799,7 @@ fn verify_save_failure(
             outcome.original, outcome.after,
             "{branch:?}: the whole gateway Message stays original"
         );
-        let notice = "큐에 넣지 못해";
+        let notice = "몇 분 뒤에도 시작되지 않으면 다시 보내 주세요";
         assert_eq!(
             outcome
                 .notices
@@ -913,7 +913,7 @@ fn unrelated_recovery_allows_timed_live_intake_with_and_without_one_upload() {
             assert_eq!(rows[1].0.get(), second.get());
             assert_eq!(rows[1].1.len(),1);
             assert!(rows[1].1[0].history_record().contains("one.txt"));
-            assert!(!transport.notices.lock().unwrap().iter().any(|text|text.contains("큐에 들어갔습니다")));
+            assert!(!transport.notices.lock().unwrap().iter().any(|text|text.contains("글을 보관했어요. 준비되면 자동으로 전달해요. 따로 하실 일은 없어요.")));
         });
         },
     );

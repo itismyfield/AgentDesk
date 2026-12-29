@@ -162,27 +162,44 @@ pub(in crate::services::chat) fn discord_content_or_zwsp(
     Ok(content)
 }
 
+pub(super) fn outbound_text(
+    content: &str,
+    flags: MessageFlags,
+    reference: Option<(ChannelId, MessageId)>,
+    required: bool,
+    nonce: Option<&str>,
+) -> CreateMessage {
+    let mut message = CreateMessage::new()
+        .flags(flags)
+        .content(content)
+        .allowed_mentions(relay_allowed_mentions());
+    if let Some((channel, id)) = reference {
+        message = message.reference_message(
+            serenity::MessageReference::from((sdk_channel(channel), sdk_message(id)))
+                .fail_if_not_exists(required),
+        );
+    }
+    if let Some(nonce) = nonce {
+        message = message
+            .nonce(serenity::Nonce::String(nonce.into()))
+            .enforce_nonce(true);
+    }
+    message
+}
+
 fn channel_message_builder(
     agent_channel: Option<ChannelId>,
     content: &str,
     reference: Option<(ChannelId, MessageId)>,
     nonce: Option<&str>,
 ) -> Result<CreateMessage, &'static str> {
-    let mut message = text_message(agent_channel)
-        .content(discord_content_or_zwsp(content)?)
-        .allowed_mentions(relay_allowed_mentions());
-    if let Some((reference_channel_id, reference_message_id)) = reference {
-        message = message.reference_message((
-            sdk_channel(reference_channel_id),
-            sdk_message(reference_message_id),
-        ));
-    }
-    if let Some(nonce) = nonce {
-        message = message
-            .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
-            .enforce_nonce(true);
-    }
-    Ok(message)
+    Ok(outbound_text(
+        discord_content_or_zwsp(content)?,
+        link_preview_flags(agent_channel),
+        reference,
+        true,
+        nonce,
+    ))
 }
 
 pub async fn send_channel_message(
@@ -193,6 +210,22 @@ pub async fn send_channel_message(
     let message =
         channel_message_builder(None, content, None, None).map_err(serenity::Error::Other)?;
     dispatch_channel_message(http, channel_id, message).await
+}
+
+pub async fn send_notice(
+    http: &serenity::Http,
+    channel: ChannelId,
+    content: &str,
+    title: &str,
+    reply: Option<&Message>,
+) -> serenity::Result<Message> {
+    let mut message =
+        channel_message_builder(None, content, None, None).map_err(serenity::Error::Other)?;
+    if let Some(original) = reply {
+        message = message.reference_message(original);
+    }
+    let embed = crate::domain::outbound::intent::notice_embed(title);
+    post_embedded(http, channel, message, Some(&embed)).await
 }
 
 pub async fn send_channel_message_reply(
@@ -213,12 +246,14 @@ pub async fn send_channel_message_pinging_only(
     content: &str,
     reply_to: Option<MessageId>,
     pinged: Option<crate::domain::ids::UserId>,
+    title: Option<&str>,
 ) -> serenity::Result<Message> {
     let reference = reply_to.map(|id| (channel_id, id));
     let message = channel_message_builder(Some(channel_id), content, reference, None)
         .map_err(serenity::Error::Other)?
         .allowed_mentions(serenity::CreateAllowedMentions::new().users(pinged.map(sdk_user)));
-    post_message(http, channel_id, message).await
+    let embed = title.map(crate::domain::outbound::intent::notice_embed);
+    post_embedded(http, channel_id, message, embed.as_ref()).await
 }
 
 pub async fn dispatch_channel_message(
@@ -444,19 +479,76 @@ pub async fn dispatch_channel_card(
     post_message(http, channel_id, without_link_previews(card)?).await
 }
 
+pub(super) fn post_request(channel_id: ChannelId) -> Request<'static> {
+    Request::new(
+        Route::ChannelMessages {
+            channel_id: sdk_channel(channel_id),
+        },
+        LightMethod::Post,
+    )
+}
+
+pub(super) fn notice_bytes(
+    message: CreateMessage,
+    title: Option<&str>,
+) -> serde_json::Result<Vec<u8>> {
+    let embed = title.map(crate::domain::outbound::intent::notice_embed);
+    serde_json::to_vec(&with_embed(serde_json::to_value(message)?, embed.as_ref()))
+}
+pub(super) fn with_embed(
+    mut payload: serde_json::Value,
+    embed: Option<&serde_json::Value>,
+) -> serde_json::Value {
+    if let Some(embed) = embed {
+        let flags = payload["flags"].as_u64().unwrap_or_default();
+        payload["flags"] = (flags & !NO_LINK_PREVIEWS.bits()).into();
+        payload["embeds"] = serde_json::json!([embed]);
+        payload["allowed_mentions"] = serde_json::json!({"parse":[],"replied_user":false});
+    }
+    payload
+}
+
+pub(super) async fn post_embedded(
+    http: &serenity::Http,
+    channel: ChannelId,
+    message: CreateMessage,
+    embed: Option<&serde_json::Value>,
+) -> serenity::Result<Message> {
+    let Some(embed) = embed else {
+        return post_message(http, channel, message).await;
+    };
+    let mut payload = with_embed(serde_json::to_value(message)?, Some(embed));
+    match post_message(http, channel, &payload).await {
+        Err(serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(ref e)))
+            if e.status_code.as_u16() == 400
+                && e.error.code == 50035
+                && !e.error.errors.is_empty()
+                && e.error
+                    .errors
+                    .iter()
+                    .all(|err| err.path.split('.').next() == Some("embeds"))
+                && embed.get("footer").is_none()
+                && payload["components"].as_array().is_none_or(Vec::is_empty)
+                && payload["content"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty()) =>
+        {
+            payload["embeds"] = serde_json::json!([]);
+            payload["flags"] =
+                (payload["flags"].as_u64().unwrap_or_default() | NO_LINK_PREVIEWS.bits()).into();
+            post_message(http, channel, payload).await
+        }
+        result => result,
+    }
+}
+
 pub(super) fn post_message<'a>(
     http: &'a serenity::Http,
     channel_id: ChannelId,
     message: impl serde::Serialize,
 ) -> BoxFuture<'a, serenity::Result<Message>> {
-    let request = Request::new(
-        Route::ChannelMessages {
-            channel_id: sdk_channel(channel_id),
-        },
-        LightMethod::Post,
-    );
     let payload = serde_json::to_value(message);
-    Box::pin(async move { write_message(http, request, payload?).await })
+    Box::pin(async move { write_message(http, post_request(channel_id), payload?).await })
 }
 
 fn text_flags(
@@ -538,6 +630,43 @@ mod tests {
     use crate::domain::message_split::DISCORD_MSG_LIMIT;
     use crate::services::chat::formatting::discord_message_units;
     use poise::serenity_prelude::{CreateActionRow, CreateButton, EditMessage, HttpBuilder};
+
+    #[tokio::test]
+    async fn notice_keeps_body_button_and_nonce_on_unrelated_form_rejection() {
+        let (address, request) = recording_error_server();
+        let http = HttpBuilder::new("test-token")
+            .proxy(format!("http://{address}"))
+            .ratelimiter_disabled(true)
+            .build();
+        let channel = ChannelId::new(4055);
+        let message = super::channel_message_builder(
+            None,
+            "확인해 주세요.",
+            Some((channel, MessageId::new(71))),
+            Some("notice-5"),
+        )
+        .unwrap()
+        .button(CreateButton::new("a2c:continue").label("이어서 하기"));
+        let embed = serde_json::json!({"title":"진행 확인","color": 0x3498DB});
+        let error = super::post_embedded(&http, channel, message, Some(&embed))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, super::serenity::Error::Http(super::serenity::http::HttpError::UnsuccessfulRequest(e)) if e.error.code == 50035)
+        );
+        let (_, body) = request.join().unwrap();
+        assert_eq!(body["content"], "확인해 주세요.");
+        assert_eq!(body["embeds"][0], embed);
+        assert_eq!(body["nonce"], "notice-5");
+        assert_eq!(body["enforce_nonce"], true);
+        assert_eq!(
+            body["components"][0]["components"][0]["custom_id"],
+            "a2c:continue"
+        );
+        assert_eq!(body["message_reference"]["message_id"], "71");
+        assert_eq!(body["flags"], 0);
+        assert_eq!(body["allowed_mentions"]["parse"], serde_json::json!([]));
+    }
 
     #[tokio::test]
     async fn discord_send_and_edit_reject_oversized_content_before_network() {
@@ -953,7 +1082,7 @@ mod tests {
                             .await
                             .unwrap();
                             super::send_channel_message_pinging_only(
-                                &mock.http, channel, text, None, None,
+                                &mock.http, channel, text, None, None, None,
                             )
                             .await
                             .unwrap();

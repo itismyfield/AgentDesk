@@ -112,7 +112,11 @@ async fn unknown_for_a_minute_notices_once_per_cause_spell() {
     wait(10 * 60).await;
     run.abort();
     assert_eq!(fake.notice_secs(), [60, 132]);
-    assert!(fake.notices()[0].1.contains(r"(사유: facts\_halted)"));
+    assert!(
+        fake.notices()[0]
+            .1
+            .contains("멈춘 게 확인되면 다시 보내 주세요")
+    );
     assert!(status(channel).unwrap()["unknown_notice"]["posted_at"].is_string());
 }
 
@@ -228,8 +232,8 @@ async fn an_idle_queue_is_woken_only_on_the_transition() {
 #[tokio::test(start_paused = true)]
 async fn an_unchanged_head_is_noticed_without_a_second_wake() {
     for (channel, blocked, words) in [
-        (6_200_007, true, "Legacy TUI 판정에 막혀"),
-        (6_200_008, false, "확인이 필요합니다"),
+        (6_200_007, true, "이전 작업이 끝났는지"),
+        (6_200_008, false, "대기 중인 글을 전달하지 못하고 있어요."),
     ] {
         let _confirmed = TestConfirmation::new(channel);
         let fake = Fake::new(&[channel], IDLE);
@@ -250,12 +254,7 @@ async fn an_unchanged_head_is_noticed_without_a_second_wake() {
         let notices = fake.notices();
         assert_eq!(notices.len(), 1, "{reason}");
         assert!(notices[0].1.contains(words), "{}", notices[0].1);
-        assert!(
-            notices[0].1.starts_with("-# ⚠️ ")
-                && crate::services::chat::session_notice::is_inline(&notices[0].1),
-            "the held notice must reach the provider effect as one subtext line: {}",
-            notices[0].1
-        );
+        assert!(notices[0].1.contains("작업 창을 확인해 주세요."));
     }
 }
 

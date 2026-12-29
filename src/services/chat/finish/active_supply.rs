@@ -217,7 +217,7 @@ pub async fn recover_head(
         && (!attr.followers.is_empty()
             || !super::native_effects::ops_episode(attr.owning_episode.as_ref()))
     {
-        let body = "이 글이 전달되지 않았을 수 있으니 다시 보내 주세요.";
+        let body = "글을 전달했는지 확인하지 못했어요. 전달되지 않았다면 다시 보내 주세요.";
         let provider = shared.provider.as_str();
         for msg in attr.originals() {
             enqueue(pool, provider, channel, msg.into(), msg, body).await?;
@@ -251,9 +251,10 @@ pub async fn restart_ended(
             .lifecycle_notice(
                 channel,
                 Some(crate::domain::ids::MessageId::new(message)),
-                "세션을 옮기느라 이 글의 답을 받지 못했어요. 필요하면 다시 보내 주세요",
+                "대화를 옮기느라 답을 받지 못했어요. 필요하면 다시 보내 주세요.",
                 format!("restart-{nonce}"),
                 format!("restart-{message}"),
+                Some("전달 실패"),
             )
             .await
             .map(drop)

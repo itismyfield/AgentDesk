@@ -6,6 +6,7 @@ fn prepared(serial: u64, mark: Option<LocalRetryMark>) -> LedgerEntry {
     LedgerEntry::Prepared {
         tool_card_members: Vec::new(),
         reply_to: None,
+        summary: None,
         notice_origin: None,
         serial,
         unit_key: UnitKey {
