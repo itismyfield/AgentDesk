@@ -62,6 +62,13 @@ pub async fn handoff(
             let _transition = transition
                 .transpose()
                 .map_err(|_| veto(Cause::SessionSwitch, "session_transition_busy"))?;
+            if origin == InputOrigin::Discord
+                && let Some(shared) = runtime
+                && !shared.ready_for_input(id, false).await
+            {
+                hold_start(mailbox, id, &front).await;
+                return Err(veto(Cause::SessionSwitch, "channel_ai_transition"));
+            }
             let at = (mailbox.clone(), pool, provider.clone(), runtime.cloned());
             hand_running(at, row, (front, origin)).await
         }

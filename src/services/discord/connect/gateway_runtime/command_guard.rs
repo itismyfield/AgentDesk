@@ -500,7 +500,7 @@ impl Data {
             settings::direct_role_binding(ChannelId::new(parent), channel_name(parent).as_deref())
                 .and_then(|binding| binding.provider)
                 .unwrap_or_else(|| self.provider.clone());
-        let (current, state) = resolve_channel_ai(pool, id, parent, &receiver, None)
+        let (current, _) = resolve_channel_ai(pool, id, parent, &receiver, None)
             .await
             .map_err(|_| "채널 담당을 확인하지 못했어요.")?;
         if self.provider != receiver && current != self.provider {
@@ -516,9 +516,10 @@ impl Data {
         };
         let guard = source
             .session_transition_locks
-            .lock(channel)
-            .try_lock_owned()
+            .acquire(channel)
+            .await
             .map_err(|_| "대화 전환이 진행 중이에요. 잠시 후 다시 시도해 주세요.")?;
+        let state = crate::db::agents::channel_snapshot(pool, id).await?;
         check_channel_choice(pool, &id.to_string(), &state, &current, target).await?;
         let result = prepare.await?;
         channel_ai(pool, id, parent, &current, Some(target))
