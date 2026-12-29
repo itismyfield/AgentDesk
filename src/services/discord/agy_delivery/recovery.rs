@@ -694,9 +694,7 @@ pub fn settled_input(
 ) -> Result<Option<SettledInput>, StoreError> {
     Ok(survey(root, channel)?
         .iter()
-        .find(|state| {
-            state.lease().key.id == id && state.is_terminal() && !state.retryable_unsent()
-        })
+        .find(|state| state.lease().key.id == id && state.is_terminal() && !state.unsent_failure())
         .map(|state| {
             if state.cleared() {
                 SettledInput::Cleared

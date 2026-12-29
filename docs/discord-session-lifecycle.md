@@ -13,27 +13,25 @@ Current contract:
 - Idle cleanup closes a session after `session_idle.close_minutes` (90 by default) without checking the terminal composer, so text typed there but not sent can be lost. The conversation is kept.
 - Repeated lifecycle alerts are deduped in `message_outbox` by `(target, reason_code, session_key)` within a short TTL.
 
-## Official mode before the first reply
+## Starting a conversation
 
-Claude, Codex and agy use the [same placement rules](operations/agent-execution-node.md).
-A login refusal before prompt delivery leaves the original message in Discord. After signing
-in on the selected computer, send it again. Restarting the server does not resubmit that input.
+Claude, Codex and agy use [the agent’s default computer](operations/agent-execution-node.md)
+for new official-mode conversations. A thread can inherit its parent's mode and placement
+policy. The server checks ownership and tracks delivery separately for each thread.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Preparing
-    Preparing --> Waiting: Temporary transport failure before send
-    Waiting --> Preparing: Retry the same input
-    Preparing --> Answering: Prompt accepted
-    Preparing --> Reporting: Login required before send
-    Reporting --> Idle: Notice delivered and input settled
-    Idle --> Idle: /node blocked by queued input or unconfirmed shutdown
-    Idle --> Moved: /node verifies the family and confirms relay exit
+    [*] --> Received
+    Received --> Continuing: Existing execution owner
+    Received --> NeedsOfficialMode: Screen mode with a Windows default
+    Received --> Assigned: New official conversation with a /node choice or agent default
+    Assigned --> Waiting: Target unavailable or incompatible
+    Waiting --> Assigned: Recheck the same target
+    Assigned --> Running: Worker verifies ownership and generation
 ```
 
-A handback can close a quiet direct relay before its first prompt. The owner still checks
-the queue, delivery records and process exit before releasing the session. A remote request
-failure and a relay that has yet to stop produce different messages.
+Changing the agent default leaves running conversations on their current computer.
+After a screen-mode refusal, select official mode in `/tuimode` and resend the message.
 
 ## Turn state signals (Refs #8081, #8603)
 

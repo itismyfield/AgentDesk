@@ -4755,7 +4755,11 @@ IFS= read -r stop
             .await
             .unwrap();
         };
-        let input = |launch: Arc<RelayLaunch>, selector: Option<String>, reattach, budget| {
+        let deliver = async |launch: Arc<RelayLaunch>,
+                             lease: TurnLease,
+                             selector: Option<String>,
+                             reattach: bool,
+                             budget: Duration| {
             let request = for_discord_turn(
                 (ProviderKind::Antigravity, Some(channel)),
                 if selector.is_some() {
@@ -4798,10 +4802,6 @@ IFS= read -r stop
                 numbers: false,
                 numbered: false,
             };
-            (request, transcript, placement)
-        };
-        let deliver = async |launch, lease: TurnLease, selector, reattach, budget| {
-            let (request, transcript, placement) = input(launch, selector, reattach, budget);
             Box::pin(produce_recorded(
                 ApprovedTurn {
                     cancel: None,
@@ -4935,128 +4935,27 @@ IFS= read -r stop
             return;
         }
         if case == 11 {
-            use crate::services::discord::{
-                self,
-                commands::{control::IdleClear, node::movement},
-                router::message_handler::{
-                    recorded_admission::ReadyChannel,
-                    test_support::{
-                        Candidate, Handoff, RestartHold, Start, owner_input::OwnerTurn,
-                    },
-                },
-                shared_state::TurnIo,
-                turn_finalizer::execution_context::ExecutionContext,
-            };
-            use crate::services::tui_o::channel_policy::BootChannels;
             let (launch, running) = start(prepare());
             record_custody_scan(root, [channel]);
-            let (request, transcript, placement) = input(launch, None, false, WAIT_CAP);
-            let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-            let data = Arc::get_mut(&mut shared).unwrap();
-            data.token_hash = owner.discord_token_hash.clone();
-            data.provider = ProviderKind::Antigravity;
-            data.owner_wake = |_, _| {};
-            let at = ChannelId::new(channel);
-            let message = first.key.id.get();
-            let mailbox = shared.mailbox(at);
-            mailbox
-                .v2_ensure_channel(&shared.queue_persistence_context(&shared.provider), at)
-                .await
-                .unwrap();
-            let queued = crate::services::turn_orchestrator::test_support::queue_item(
-                channel,
-                message,
-                7,
-                5,
-                &request.prompt,
-            );
-            mailbox
-                .v2_admit_ticket(queued, "login".into())
-                .await
-                .unwrap();
-            let (claim, result) = OwnerTurn::claimed_for_test(&shared, at).await;
-            let cancel = Arc::new(
-                crate::services::provider::CancelToken::from_persisted_turn_nonce(Some(
-                    first.key.nonce.to_string(),
-                )),
-            );
-            let front = Some(claim.claim().front().clone());
+            let plan = deliver(launch, first, None, false, WAIT_CAP).await.unwrap();
+            let effects = Effects::default();
             assert!(
-                discord::queue_io::mailbox_try_start_turn_behind_queue(
-                    &shared,
-                    at,
-                    cancel.clone(),
-                    7.into(),
-                    message.into(),
-                    front
-                )
-                .await
+                finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &effects)
+                    .await
+                    .unwrap()
             );
-            discord::increment_global_active(&shared, "login");
-            let config = serde_json::from_value(serde_json::json!({
-                "server": {}, "agents":[{"id":"fixture","name":"Fixture","channels":{"antigravity":{"id":channel.to_string(),"runtime":"tui"}}}],
-                "tui_o":{"writer":{"channels":[channel]}}
-            })).unwrap();
-            let target = BootChannels::validate(&config)
-                .unwrap()
-                .agy_target(channel)
-                .unwrap();
-            let io = TurnIo::from(&Arc::new(poise::serenity_prelude::Http::new("fixture")));
-            let handoff = Handoff {
-                candidate: Candidate {
-                    restart: RestartHold::new(&shared),
-                    planned_resume: None,
-                    channel: ReadyChannel {
-                        root: root.to_owned(),
-                        gate: gate.clone(),
-                        epoch: id(epoch),
-                        target,
-                    },
-                    destination: at,
-                    message: message.into(),
-                },
-                state: Box::new(ExecutionContext::new(
-                    shared.provider.clone(),
-                    channel,
-                    7,
-                    message,
-                    request.prompt.clone(),
-                )),
-                replay: io.replay.clone(),
-                placement,
-                request,
-                cancel,
-                lease: first,
-                port: wire.late_port(),
-                origin: None,
-                inputs: vec![],
-                transcript,
-            };
-            Box::pin(handoff.run(shared.clone(), Start::Discord, Some(claim)))
-                .await
-                .unwrap();
             {
                 let messages = wire.messages.lock().unwrap();
                 let [notice] = messages.as_slice() else {
                     panic!("expected one notice, got {} messages", messages.len());
                 };
                 assert!(
-                    notice.content.contains("계정에 다시 로그인한 뒤")
-                        && notice.content.contains("자동으로 다시 보내지 않아요"),
+                    notice.content.contains("계정에 다시 로그인한 뒤"),
                     "{}",
                     notice.content
                 );
             }
             await_within(running, WAIT_CAP).await.unwrap().unwrap();
-            let reset =
-                movement::verify_family(IdleClear(&io, &shared), &[channel], &owner.owner_node)
-                    .await;
-            assert!(reset.is_ok(), "node reset blocked: {:?}", reset.err());
-            result.await.unwrap().unwrap();
-            assert_eq!(
-                settled_input(root, channel, first.key.id).unwrap(),
-                Some(SettledInput::Reported)
-            );
             return;
         }
         if case == 1 {

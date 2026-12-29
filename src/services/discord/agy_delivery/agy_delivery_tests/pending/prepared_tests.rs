@@ -50,11 +50,6 @@ done_with() {
 IFS= read -r line
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}'
 IFS= read -r line
-if test -f "${0%/*}/login"; then
-  printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}'
-  IFS= read -r line
-  exit 0
-fi
 if test -f "${0%/*}/resume-id"; then
   sid=$(cat "${0%/*}/resume-id")
   exec 3<"${0%/*}/.gemini/antigravity-cli/brain/$sid"
@@ -521,9 +516,6 @@ fn settled_on(
         );
         agy_acp::CLAUDE_CLI.get_or_init(|| || ClaudeBinary::resolve().map(|(_, found)| found));
     }
-    if first == "login" {
-        std::fs::write(root.join("login"), "").unwrap();
-    }
     let _cli = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
         cli,
         &program(root.join("agy"), script),
@@ -638,11 +630,7 @@ fn settled_on(
             } else {
                 "initial"
             };
-            if first == "login" {
-                assert_eq!(posts_of(&rig, "인증"), 1);
-            } else {
-                assert_eq!(rig.texts(), [answer]);
-            }
+            assert_eq!(rig.texts(), [answer]);
             record_custody_scan(&root, [channel]);
             Box::pin(check(&mut rig, log)).await;
             running.abort();
@@ -693,31 +681,6 @@ async fn kill_direct(record: &HostedExecution) {
         .status();
     assert!(killed.unwrap().success());
     registry::wait_ended(record).await;
-}
-
-#[test]
-fn direct_handback_after_login_refusal_before_the_first_prompt_pg() {
-    settled_on(
-        Dialect::Agy,
-        true,
-        None,
-        None,
-        "login",
-        async |rig: &mut Rig, _: Log| {
-            use crate::services::discord::commands::control::clear_idle_direct;
-            let mut shared = make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
-            let data = Arc::get_mut(&mut shared).unwrap();
-            data.token_hash = rig.owner.discord_token_hash.clone();
-            data.provider = rig.dialect.provider();
-            let proofs = clear_idle_direct(&shared, &[rig.channel], "owner")
-                .await
-                .unwrap();
-            assert!(
-                matches!(proofs.as_slice(), [Some(target)] if target.execution.state == HostedState::Retired)
-            );
-            assert_eq!(rig.selector().await, None);
-        },
-    );
 }
 
 #[test]

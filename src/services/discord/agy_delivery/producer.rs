@@ -986,7 +986,7 @@ pub async fn produce_recorded<'a>(
     }
     tracing::warn!(channel, ?failure, "agy recorded prompt failed before send");
     let plan = match &failure {
-        ProduceFailure::Refused(notice) => live.seal_refused(notice, super::plan::Terminal::Failed),
+        ProduceFailure::Refused(notice) => live.seal_refused(notice),
         ProduceFailure::Unsent(reason) if agy_acp::login_required(reason) => {
             live.seal_unsent(FailureCause::Authentication)
         }

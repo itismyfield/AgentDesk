@@ -7,7 +7,7 @@ mod child_record;
 pub mod dialect;
 mod idle;
 pub mod retention;
-pub use idle::{IdleRelay, Retirement, close_relay, end_relay, leave_quiet};
+pub use idle::{IdleRelay, close_relay, end_relay, leave_quiet};
 mod model;
 pub use model::{ModelOptions, Settings, effort_suffix};
 pub mod plan;

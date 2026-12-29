@@ -15,11 +15,7 @@ use anyhow::{Context as _, Result, ensure};
 pub fn message(reason: &str) -> &'static str {
     match reason {
         "answering" | "cancel_token" | "active attempt" | "episode" => ANSWERING,
-        "native clear cannot prove the exact primary" | "turn" => ANSWERING,
-        "busy" | "host_owner" => "이 대화가 현재 컴퓨터에서 쉬고 있는지 확인하지 못했어요.",
-        "host_lookup" | "host_state" | "provider_session" => {
-            "현재 컴퓨터에서 AI 세션의 실행 상태를 확인하지 못했어요."
-        }
+        "native clear cannot prove the exact primary" => ANSWERING,
         "queued" | "v2_queue" | "reservations" => QUEUED,
         "external" => ATTACHED_SESSION,
         "transition" | "native clear transition busy" | "host busy" => SWITCHING,
@@ -28,21 +24,6 @@ pub fn message(reason: &str) -> &'static str {
         "agy_registration" => "agy 채널의 ACP 등록을 확인해 주세요.",
         "home" => "이 채널의 실행 엔진과 기본 컴퓨터를 확인해 주세요.",
         "stream" => STREAM_REQUIRED,
-        "custody" => {
-            "이전 글의 전송 결과를 아직 확인하지 못했어요. 답변이 정리된 뒤 다시 시도해 주세요."
-        }
-        "relay_busy" => {
-            "AI 연결에 아직 끝나지 않은 작업이 있어요. 작업이 끝난 뒤 다시 골라 주세요."
-        }
-        "relay_read" => "현재 컴퓨터에서 AI 연결의 종료 기록을 읽지 못했어요.",
-        "relay_timeout" => "AI 연결이 시간 안에 끝나지 않았어요. 잠시 뒤 다시 골라 주세요.",
-        "remote_target" => "대화를 실행 중인 컴퓨터의 정리 요청 주소를 확인하지 못했어요.",
-        "remote_send" => "대화를 실행 중인 컴퓨터에 정리 요청을 보내지 못했어요.",
-        "remote_timeout" => "대화를 실행 중인 컴퓨터에서 정리 결과가 제때 오지 않았어요.",
-        "remote_reply" => {
-            "대화를 실행 중인 컴퓨터가 정리 요청을 거절했거나 결과를 확인할 수 없어요."
-        }
-        "clear_refused" => "현재 컴퓨터에서 대화 종료를 확인하지 못해 옮기지 않았어요.",
         _ => UNCLEAR,
     }
 }
@@ -59,8 +40,9 @@ pub(super) fn thread_action(reason: &str) -> &'static str {
         "stream" => "`/tuimode off`로 공식 통신 방식을 선택한 뒤 다시 옮겨 주세요.",
         "external" => "외부 세션 연결을 푼 뒤 다시 옮겨 주세요.",
         "queued" | "v2_queue" | "reservations" => "대기 글을 취소하거나 답변을 기다려 주세요.",
+        "answering" | "cancel_token" | "active attempt" | "episode" => ANSWERING,
         "unresolved" => "상위 채널을 확인한 뒤 다시 옮겨 주세요.",
-        _ => message(reason),
+        _ => "진행 중인 작업을 확인한 뒤 다시 옮겨 주세요.",
     }
 }
 
@@ -256,11 +238,7 @@ async fn clear(
 ) -> IdleResult {
     let shared = runtime.1;
     let state = ForwardCallerContext::from_live_globals(shared.pg_pool.clone());
-    let blocked = |why| IdleFailure::Blocked(IdleBlock::new(targets.rows[0].0, why));
-    let pool = shared
-        .pg_pool
-        .as_ref()
-        .ok_or_else(|| blocked("remote_target"))?;
+    let pool = shared.pg_pool.as_ref().ok_or(false)?;
     match forward::resolve_forward_target(&state, Some(old), pool).await {
         ForwardResolution::Local if state.cluster_instance_id.as_deref() == Some(old) => {
             targets.run(runtime, &actor.to_string()).await
@@ -269,24 +247,16 @@ async fn clear(
             let channels: Vec<_> = targets.rows.iter().map(|row| row.0).collect();
             let path = format!("/api/channels/{}/clear", channels[0]);
             let request = forward::trusted_request(&state, &target, reqwest::Method::POST, &path)
-                .map_err(|_| blocked("remote_target"))?;
+                .map_err(|_| false)?;
             let response = request.json(&serde_json::json!({"reason":"/node","provider":shared.provider.as_str(),"idle_family":channels}))
-                .send().await.map_err(|e| blocked(if e.is_timeout() { "remote_timeout" } else { "remote_send" }))?;
-            let invalid = |e: reqwest::Error| {
-                tracing::warn!(channel_id = channels[0], status = ?e.status(), "idle clear response rejected");
-                blocked("remote_reply")
-            };
+                .send().await.map_err(|_|false)?;
             if response.status() == reqwest::StatusCode::CONFLICT {
-                return Err(response.json::<IdleFailure>().await.map_err(invalid)?);
+                return Err(response.json::<IdleFailure>().await.map_err(|_| false)?);
             }
-            response
-                .error_for_status()
-                .map_err(invalid)?
-                .json()
-                .await
-                .map_err(invalid)?
+            let response = response.error_for_status().map_err(|_| false)?;
+            response.json().await.map_err(|_| false)?
         }
-        _ => Err(blocked("remote_target")),
+        _ => Err(false.into()),
     }
 }
 
@@ -371,7 +341,7 @@ pub async fn apply(
         Err(IdleFailure::Blocked(at)) => anyhow::bail!(at),
         Err(IdleFailure::Partial(partial)) => {
             *cleared = partial;
-            anyhow::bail!(IdleBlock::new(parent, "clear_refused"))
+            anyhow::bail!("idle clear refused")
         }
     };
     *cleared = true;

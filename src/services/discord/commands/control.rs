@@ -445,15 +445,9 @@ pub async fn clear_idle_direct(
             && let HostedRecord::Known(record) = &row.record
         {
             if let Some(setup_only) = setup {
-                match idle::end_agy_relay(record, *setup_only, true).await {
-                    Ok(IdleRelay::Pending) if !partial => return Err(blocked(id, "relay_busy")),
-                    Err(_) if !partial => return Err(blocked(id, "relay_read")),
-                    Ok(IdleRelay::Retiring) if !partial => {
-                        return Err(blocked(id, "relay_timeout"));
-                    }
-                    Ok(IdleRelay::Pending | IdleRelay::Retiring) | Err(_) => {
-                        return Err(true.into());
-                    }
+                match idle::end_agy_relay(record, *setup_only).await {
+                    Ok(IdleRelay::Pending) | Err(_) => return Err(partial.into()),
+                    Ok(IdleRelay::Retiring) => return Err(true.into()),
                     Ok(IdleRelay::Sealed) => {}
                 }
                 if !idle::agy_delivery_idle(shared, channel)

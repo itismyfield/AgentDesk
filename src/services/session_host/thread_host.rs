@@ -160,7 +160,7 @@ fn policy_for(channel: u64, relation: impl FnOnce() -> Relation, selected: bool)
     let home = selected
         .then(|| {
             selected_home(policy)
-                .or_else(|| crate::services::tui_o::cutover::intake_route::relay_executor(channel))
+                .or_else(|| super::surface_policy::EXECUTOR.get()?(channel))
                 .or_else(|| terminal_home(policy).0)
         })
         .flatten();

@@ -50,57 +50,39 @@ fn inspect(record: &HostedExecution) -> io::Result<Option<(PathBuf, Header, Pref
     Ok(Some((dir, header, prefix, end)))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Retirement {
-    Expired,
-    Quiet,
-    Close,
-}
-
-async fn poll(record: &HostedExecution, mode: Retirement) -> io::Result<IdleRelay> {
+async fn poll(record: &HostedExecution, idle: bool) -> io::Result<IdleRelay> {
     let scope = record.clone();
-    let (read, exited) = tokio::task::spawn_blocking(move || {
-        let exited = mode == Retirement::Quiet
-            && scope.direct
-            && crate::services::session_host::registry::agy_process_ended(&scope);
-        inspect(&scope).map(|read| (read, exited))
-    })
-    .await??;
+    let read = tokio::task::spawn_blocking(move || inspect(&scope)).await??;
     let Some((dir, header, mut prefix, end)) = read else {
-        return Ok(if mode == Retirement::Close {
-            IdleRelay::Sealed
-        } else {
-            IdleRelay::Pending
+        return Ok(match idle {
+            true => IdleRelay::Pending,
+            false => IdleRelay::Sealed,
         });
     };
     let channel = header.destination;
-    let asked = match mode {
-        Retirement::Quiet if exited => Ok(false),
-        Retirement::Quiet => relay::retire_quiet(&dir, header, end).await,
-        Retirement::Expired => relay::retire_idle(&dir, header, end).await,
-        Retirement::Close => relay::close(&dir, header).await,
+    let asked = match idle {
+        true => relay::retire_idle(&dir, header, end).await,
+        false => relay::close(&dir, header).await,
     };
     let ended = match asked {
         Ok(true) => return Ok(IdleRelay::Retiring),
+        Ok(false) => false,
         Err(error)
-            if !matches!(
+            if matches!(
                 error.kind(),
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
             ) =>
         {
-            return Err(error);
-        }
-        Ok(false) if !exited => false,
-        _ => {
             tokio::task::spawn_blocking(move || {
                 let end = prefix.durable_end()?;
-                match mode {
-                    Retirement::Close => relay::ended((&dir, channel), prefix, end),
-                    _ => relay::sealed_quiet(prefix, end),
+                match idle {
+                    true => relay::sealed_quiet(prefix, end),
+                    false => relay::ended((&dir, channel), prefix, end),
                 }
             })
             .await??
         }
+        Err(error) => return Err(error),
     };
     Ok(match ended {
         true => IdleRelay::Sealed,
@@ -108,20 +90,17 @@ async fn poll(record: &HostedExecution, mode: Retirement) -> io::Result<IdleRela
     })
 }
 
-pub async fn end_relay(record: &HostedExecution, mut mode: Retirement) -> io::Result<IdleRelay> {
+pub async fn end_relay(record: &HostedExecution, idle: bool) -> io::Result<IdleRelay> {
     loop {
-        let relay = match poll(record, mode).await {
+        let relay = match poll(record, idle).await {
             Err(error) if error.kind() != io::ErrorKind::TimedOut => {
                 tokio::time::sleep(POLL).await;
-                poll(record, mode).await?
+                poll(record, idle).await?
             }
             relay => relay?,
         };
         if relay != IdleRelay::Retiring {
             return Ok(relay);
-        }
-        if mode == Retirement::Quiet {
-            mode = Retirement::Expired;
         }
         tokio::time::sleep(POLL).await;
     }
@@ -136,7 +115,7 @@ pub async fn leave_quiet(record: &HostedExecution) -> io::Result<bool> {
 }
 
 pub async fn close_relay(record: &HostedExecution) -> io::Result<bool> {
-    match tokio::time::timeout(CLOSE_LIMIT, end_relay(record, Retirement::Close)).await {
+    match tokio::time::timeout(CLOSE_LIMIT, end_relay(record, false)).await {
         Ok(relay) => Ok(relay? == IdleRelay::Sealed),
         Err(_) => Ok(false),
     }

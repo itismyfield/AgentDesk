@@ -619,11 +619,6 @@ impl<P: LatePort> Handoff<P> {
                 "agy terminal delivery awaits custody recovery".into(),
             ));
         }
-        if plan.login_required()
-            && let Some(owner) = owned()
-        {
-            owner.settle(OwnedEnd::HandOff).await;
-        }
         Ok(IntakeExecution::Executed)
     }
 }
