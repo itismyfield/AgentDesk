@@ -56,6 +56,10 @@ fn watches() -> MutexGuard<'static, HashMap<u64, Watch>> {
     WATCHES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+pub(crate) fn watching_screen(channel: u64) -> bool {
+    watches().get(&channel).is_some_and(|w| w.typed.is_some())
+}
+
 pub fn watched(channel: u64, execution: Uuid) -> bool {
     watches()
         .get(&channel)
