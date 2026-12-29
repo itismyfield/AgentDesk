@@ -160,17 +160,9 @@ pub fn capture_evidence(
         )
         .map_err(|e| e.to_string())?;
         if disposition.ran() {
-            let ids: Vec<_> = attribution
-                .original_group()
-                .1
-                .iter()
-                .flat_map(|item| &item.sources)
-                .map(|s| s.message_id)
-                .collect();
             origins.extend(receipt_settle::delivery_origins(
                 evidence.ticket.channel_id,
-                episode.user_message_id,
-                &ids,
+                attribution,
             ));
         }
     }
