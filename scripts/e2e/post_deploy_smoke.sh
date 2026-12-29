@@ -388,11 +388,27 @@ _post_deploy_smoke_cell_result() {
     fi
 }
 
+_post_deploy_smoke_pair_lease() (
+    cd "$REPO" || exit 1
+    python3 - "$@" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE" <<'PYTHON'
+import sys
+from scripts.e2e.continuous import channel_lock, runner
+
+config = runner.channel_config()
+fd = int(sys.argv[2]) if len(sys.argv) > 2 else None
+if fd is None and not config.is_file():
+    sys.exit(0)
+try:
+    with runner.channel_lease(config, channel_id=sys.argv[1], fd=fd) as lease:
+        print(lease.path)
+except channel_lock.LeaseBusy:
+    sys.exit(3)
+PYTHON
+)
+
 _post_deploy_smoke_check_relay_round_trip() {
     local cluster_standby gateway channel_id relay_output relay_log campaign_relay
-    local resolve_rc cell_busy cell_guard_rc rc=0
-    local run_id
-    local config_path
+    local cell_busy cell_guard_rc rc=0 run_id config_path lock_path
     if [ -z "$POST_DEPLOY_SMOKE_HEALTH_BODY" ] || [ ! -s "$POST_DEPLOY_SMOKE_HEALTH_BODY" ]; then
         _post_deploy_smoke_fail "relay E-1 NOT VERIFIED: /api/health body unavailable for standby gate; round-trip did not run (smoke coverage gap, not a relay failure)" || true
         return 1
@@ -425,20 +441,24 @@ _post_deploy_smoke_check_relay_round_trip() {
         return 0
     fi
 
+    local cell="$POST_DEPLOY_SMOKE_RELAY_CELL" occupied="채널 점유"
     config_path="$(_release_config_path)" || return 1
-    # Resolve machine-local channel ids through the existing E2E config resolver.
-    if channel_id=$(post_deploy_smoke_resolve_cell "$config_path" "$POST_DEPLOY_SMOKE_RELAY_CELL" E-1); then
-        :
-    else
-        resolve_rc=$?
-        if [ "$resolve_rc" -eq 2 ]; then
-            _post_deploy_smoke_note "relay E-1=skipped: no E2E cell configured" || return 1
-            return 0
-        fi
-        _post_deploy_smoke_fail "relay E-1: could not resolve ${POST_DEPLOY_SMOKE_RELAY_CELL} channel from ${config_path}" || true
-        return 1
+    channel_id=$(post_deploy_smoke_resolve_cell "$config_path" "$cell" E-1) || rc=$?
+    case "$rc" in
+        0) lock_path=$(_post_deploy_smoke_pair_lease "$channel_id") || rc=$? ;;
+        2) _post_deploy_smoke_note "relay E-1=skipped: no E2E cell configured"; return $? ;;
+        *) _post_deploy_smoke_fail "relay E-1: could not resolve $cell channel from $config_path"; return 1 ;;
+    esac
+    if [ -n "$lock_path" ]; then
+        exec 7<"$lock_path" || return 1
+        _post_deploy_smoke_pair_lease "$channel_id" 7 >/dev/null || rc=$?
     fi
-
+    case "$rc" in
+        0) ;;
+        3) _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" skipped "foreign driver lease ($occupied)" "" "$occupied"
+           return $? ;;
+        *) _post_deploy_smoke_fail "relay E-1: could not lock test channels"; return 1 ;;
+    esac
     POST_DEPLOY_SMOKE_RELAY_PATH=$(python3 "$REPO/scripts/e2e/post_deploy_turn_smoke.py" cell-path --config "$config_path" --sessions "$POST_DEPLOY_SMOKE_SESSIONS_BODY" --health-detail "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" --cell "$POST_DEPLOY_SMOKE_RELAY_CELL" --channel-id "$channel_id" 2>&1) || rc=$?
     if [ "$rc" -eq 3 ]; then
         _post_deploy_smoke_note "relay E-1=skipped: $POST_DEPLOY_SMOKE_RELAY_PATH" || return 1
@@ -456,8 +476,7 @@ _post_deploy_smoke_check_relay_round_trip() {
     fi
 
     POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID="$channel_id"
-    local cell="$POST_DEPLOY_SMOKE_RELAY_CELL" base_url="http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}"
-    local smoke="$REPO/scripts/e2e/post_deploy_turn_smoke.py"
+    local base_url="http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" smoke="$REPO/scripts/e2e/post_deploy_turn_smoke.py"
     rc=0
     python3 "$smoke" cell-reset --base-url "$base_url" --config "$config_path" --cell "$cell" \
         --cell "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" --cell "$POST_DEPLOY_SMOKE_AGY_TURNS_CELL" \
@@ -795,11 +814,13 @@ _run_post_deploy_functional_smoke() {
         POST_DEPLOY_SMOKE_TURN_COVERAGE="not evaluated: operator selected API smoke scope"
         _post_deploy_smoke_note "relay E-1/E-35/E-50/E-51/E-65=not evaluated: API smoke scope; no provider turns or Discord test messages" || failed=1
     elif [ "$POST_DEPLOY_SMOKE_READY" = "true" ]; then
-        local relay_failure=""
-        _post_deploy_smoke_check_relay_round_trip || { failed=1; relay_failure=" E-1=FAIL"; }
-        _post_deploy_smoke_check_durable_record || failed=1
-        _post_deploy_smoke_check_turn_scenarios || failed=1
-        POST_DEPLOY_SMOKE_TURN_COVERAGE+="$relay_failure"
+        local relay_failure="" skip_reasons=""
+        {
+            _post_deploy_smoke_check_relay_round_trip || { failed=1; relay_failure=" E-1=FAIL"; }
+            _post_deploy_smoke_check_durable_record || failed=1
+            _post_deploy_smoke_check_turn_scenarios || failed=1
+        } 7</dev/null
+        POST_DEPLOY_SMOKE_TURN_COVERAGE+="$relay_failure$skip_reasons"
     else
         _post_deploy_smoke_note "relay E-1/E-35/E-50/E-51/E-65=not evaluated: startup recovery unconfirmed for this smoke run" || failed=1
     fi

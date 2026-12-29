@@ -11,7 +11,7 @@ from . import channel_lock, inbox, runner, publication, summary
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="python3 -m scripts.e2e.continuous")
-    parser.add_argument("--config", required=True)
+    parser.add_argument("--config")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("tick")
     inspect = commands.add_parser("inspect")
@@ -22,6 +22,8 @@ def main(argv=None):
     submit.add_argument("--request-id", required=True)
     submit.add_argument("--deploy-sha", required=True)
     args = parser.parse_args(argv)
+    if args.config is None and args.command != "hold":
+        parser.error("--config is required")
     try:
         if args.command == "tick":
             result = runner.tick(args.config)
