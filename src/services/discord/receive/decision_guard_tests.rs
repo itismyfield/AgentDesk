@@ -482,12 +482,21 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             assert_eq!(posts.len(),5);
             let bodies:Vec<_>=posts.iter().map(|post|post["content"].as_str().unwrap()).collect();
             assert_eq!(bodies.iter().filter(|s|s.contains("/clear @everyone https://example.test/")).count(),3);
-            assert_eq!(bodies.iter().filter(|s|s.contains("다시 보내지 않습니다")).count(),1);
-            assert_eq!(bodies.iter().filter(|s|s.contains("등록하지 못했습니다")).count(),1);
+            assert_eq!(bodies.iter().filter(|s|s.contains("다시 보내지 않아요")).count(),1);
+            assert_eq!(bodies.iter().filter(|s|s.contains("요청을 전달하지 못했어요")).count(),1);
             for post in posts.iter() {
                 assert_eq!(post["allowed_mentions"]["parse"],json!([]));
                 assert_eq!(post["allowed_mentions"]["replied_user"],json!(false));
-                assert_eq!(post["flags"],json!(4));
+                let content = post["content"].as_str().unwrap();
+                let expected = if content.contains("다시 보내지 않아요") {
+                    Some("접수 확인")
+                } else if content.contains("요청을 전달하지 못했어요") {
+                    Some("접수 실패")
+                } else {
+                    None
+                };
+                assert_eq!(post["embeds"][0]["title"].as_str(), expected);
+                assert_eq!(post["flags"], if expected.is_some() {json!(0)} else {json!(4)});
                 assert!(post["nonce"].as_str().is_some_and(|value|!value.is_empty()));
                 assert_eq!(post["enforce_nonce"],json!(true));
             }

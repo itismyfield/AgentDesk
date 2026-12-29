@@ -263,10 +263,12 @@ mod turn {
                             channel,
                         )
                         .await;
-                        let _ = crate::services::chat::http::dispatch_channel_message(
+                        let _ = crate::services::chat::http::send_notice(
                             &http,
                             channel,
-                            serenity::CreateMessage::new().content(text),
+                            &text,
+                            "첨부 파일",
+                            None,
                         )
                         .await;
                     })

@@ -161,6 +161,7 @@ impl Fixture {
 
 #[derive(Default)]
 pub(crate) struct Wire {
+    titles: Mutex<Vec<Option<&'static str>>>,
     attachments: Mutex<Vec<Vec<u8>>>,
     replies: Mutex<Vec<(String, u64)>>,
     alarms: Option<crate::services::tui_o::alarm::AlarmRouter>,
@@ -233,6 +234,7 @@ impl Transport for Wire {
     }
 
     async fn post(&self, channel: u64, piece: &Piece) -> Post {
+        self.titles.lock().unwrap().push(piece.title);
         self.calls.fetch_add(1, Ordering::Relaxed);
         if let Some((_, bytes)) = &piece.attachment {
             self.attachments.lock().unwrap().push(bytes.clone());
@@ -1149,6 +1151,7 @@ async fn unconfirmed_activity_does_not_block_the_reply_or_reopen_after_restart()
             };
             live.queue(
                 output::RenderedActivity {
+                    notice: false,
                     ordinal: 0,
                     piece: 0,
                     body_offset: 0,
@@ -1284,6 +1287,7 @@ async fn agy_restart_settles_tool_edits_and_delivers_the_remaining_reply_once() 
         let mut live =
             LiveReplay::reserve_recorded(root, &f.gate, f.epoch(), f.lease, turn, None).unwrap();
         let running = output::RenderedActivity {
+            notice: false,
             ordinal: 0,
             piece: 0,
             tool_end: None,
@@ -1342,6 +1346,49 @@ async fn agy_restart_settles_tool_edits_and_delivers_the_remaining_reply_once() 
 }
 
 #[tokio::test]
+async fn recovered_question_and_identical_reply_keep_their_own_titles() {
+    use crate::services::agy_acp::relay::output::RenderedActivity;
+    use crate::services::tui_o::store::agy_delivery::SPEECH_PIECE;
+
+    let root = tempfile::tempdir().unwrap();
+    let lease = turn_lease(7, 100);
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let execution = Uuid::new_v4();
+    let port = Wire::default();
+    let mut live = LiveReplay::reserve_recorded(
+        root.path(),
+        &gate,
+        epoch,
+        lease,
+        (execution, &[], None),
+        None,
+    )
+    .unwrap();
+    let text = crate::services::session_host::model::agy_question(None);
+    for (ordinal, notice) in [false, true].into_iter().enumerate() {
+        live.queue(
+            RenderedActivity {
+                notice,
+                ordinal,
+                piece: SPEECH_PIECE,
+                tool_end: None,
+                body_offset: (ordinal + 1) * text.len(),
+                payload: text.clone(),
+            },
+            true,
+            None,
+        )
+        .unwrap();
+    }
+    drop(live);
+    let mut live =
+        LiveReplay::open_recorded(root.path(), &gate, epoch, lease, execution, None).unwrap();
+    live.drain_all(&port, &Delivery).await.unwrap();
+    assert_eq!(*port.titles.lock().unwrap(), [None, Some("응답 대기")]);
+}
+
+#[tokio::test]
 async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     use crate::services::agy_acp::relay::output::RenderedActivity;
     use crate::services::tui_o::store::agy_delivery::{Journal, holds_recorded};
@@ -1354,6 +1401,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     let port = Wire::default();
     let effects = Effects::default();
     let revision = |text: &str| RenderedActivity {
+        notice: false,
         tool_end: None,
         ordinal: 0,
         piece: 0,
@@ -1521,6 +1569,7 @@ async fn clear_discards_only_unposted_changes_of_the_retired_execution() {
     let execution = Uuid::new_v4();
     let successor = Uuid::new_v4();
     let card = |ordinal, text: &str| RenderedActivity {
+        notice: false,
         tool_end: None,
         ordinal,
         piece: 0,
@@ -1774,6 +1823,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         .unwrap();
         live.queue(
             crate::services::agy_acp::relay::output::RenderedActivity {
+                notice: false,
                 tool_end: None,
                 ordinal: 0,
                 piece: 0,
@@ -1799,6 +1849,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         .unwrap();
         live.queue(
             crate::services::agy_acp::relay::output::RenderedActivity {
+                notice: false,
                 tool_end: None,
                 ordinal: 0,
                 piece: 0,
@@ -2052,6 +2103,7 @@ async fn one_boot_pass_closes_an_orphan_before_the_pool_takes_back_its_connectio
     .unwrap()
     .queue(
         crate::services::agy_acp::relay::output::RenderedActivity {
+            notice: false,
             tool_end: None,
             ordinal: 0,
             piece: 0,
@@ -2138,7 +2190,7 @@ async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_i
     assert!(recovery::sealed_plans(root.path(), 7).unwrap().is_empty());
     assert_eq!(
         wire.messages.lock().unwrap()[0].content,
-        "-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."
+        "-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."
     );
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
     assert!(effects.session.get().is_none());
@@ -2217,7 +2269,7 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
             assert_eq!(port.calls.load(Ordering::Relaxed), 1);
             assert_eq!(
                 port.messages.lock().unwrap()[0].content,
-                "-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."
+                "-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."
             );
             assert!(effects.session.get().is_none());
             assert_eq!(effects.releases.get(), 1);
@@ -2377,7 +2429,7 @@ async fn recorded_seal_without_prompt_response_replays_failed_once_and_releases(
             assert_eq!(port.calls.load(Ordering::Relaxed), 1);
             assert_eq!(
                 port.messages.lock().unwrap()[0].content,
-                "-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."
+                "-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."
             );
             assert!(matches!(
                 effects.calls.borrow().as_slice(),
@@ -3790,9 +3842,28 @@ async fn restart_after_long_send_debt_clear_before_terminal_mirror_does_not_repo
 
 #[tokio::test]
 async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
+    for (footer, title) in [
+        ("-# 완료 · Gemini · 5h 27%", None),
+        (
+            "-# 답변 실행 실패\n작업 창이 닫혀 답을 끝까지 받지 못했어요. 같은 대화를 이어가려면 다시 보내 주세요.",
+            Some("답변 중단"),
+        ),
+        (
+            "-# 완료\n-# 전달됐는지 확인하지 못했어요.",
+            Some("전달 확인"),
+        ),
+        (
+            "-# 완료\n-# 최근 대화 3개를 불러왔어요. 따로 하실 일은 없어요.",
+            Some("새 대화"),
+        ),
+    ] {
+        replay_footer(footer, title).await;
+    }
+}
+
+async fn replay_footer(footer: &str, title: Option<&str>) {
     let fixture = Fixture::new();
     let output = "one recorded Antigravity answer";
-    let footer = "-# 완료 · Gemini · 5h 27%";
     let plan = Plan::record(
         Seal {
             steered: vec![101],
@@ -3842,6 +3913,7 @@ async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0].content, output);
     assert_eq!(messages[1].content, footer);
+    assert_eq!(*wire.titles.lock().unwrap(), [None, title]);
 }
 
 #[tokio::test]
@@ -4270,6 +4342,7 @@ async fn lost_activity_card_is_posted_again_once_after_history_proves_it_absent(
     let mut live =
         LiveReplay::reserve_recorded(root.path(), &gate, epoch, lease, source, None).unwrap();
     let card = |ordinal, payload: &str| RenderedActivity {
+        notice: false,
         tool_end: None,
         ordinal,
         piece: 0,

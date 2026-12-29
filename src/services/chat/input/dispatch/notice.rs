@@ -7,18 +7,18 @@ use super::{IntakeDeps, IntakeSubmission, SourceDisposition};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::intent::direct_intent;
 use crate::domain::outbound::result::{DeliveryResult, delivery_message_id};
-use crate::domain::provider::ProviderKind;
+use crate::domain::provider::{ProviderInput, ProviderKind};
 use crate::services::chat::SharedData;
 use crate::services::chat::outbound::completed_turn_ledger::{read_ledger, settle_without_turn};
 use crate::services::cluster::intake_router_hook::IntakeBlockedReason;
 
 pub(super) const UNBOUND: (&str, &str) = (
     "external_session_unbound",
-    "⛔ 이 스레드와 세션의 연결이 끊겨 글을 전달하지 못했어요. 채널에 다시 쓰거나 세션을 새 스레드에 연결한 뒤 그곳에 써 주세요.",
+    "대화 연결이 끊겼어요. 채널에 다시 쓰거나 연결을 복구해 주세요.",
 );
 pub(super) const START_FAILED: (&str, &str) = (
     "startup_failed",
-    "⛔ 세션을 준비하지 못해 보관해 둔 글을 처리하지 못했어요.",
+    "대화를 준비하지 못했어요. 보관한 글을 확인해 주세요.",
 );
 const BLOCK_NOTICE_INTERVAL: Duration = Duration::from_secs(60);
 static BLOCK_NOTICE_AT: LazyLock<DashMap<(String, u64), Instant>> = LazyLock::new(DashMap::new);
@@ -63,80 +63,67 @@ pub(super) async fn notify_blocked_intake(
         BlockedNotice::Held => (None, replays),
         BlockedNotice::Refused(cause) => (cause, false),
     };
-    let owner = |detail: String| {
-        if held {
-            return format!(
-                "⏳ 입력을 보관했고 준비되면 실행합니다. 다시 보내지 않으셔도 됩니다. {detail} clear로 이 입력을 지웠을 때만 다시 보내 주세요."
-            );
-        }
-        let guidance = if replays {
-            "조건이 풀리면 서버가 자동으로 실행하니 다시 보내지 않으셔도 됩니다. clear로 이 입력을 지웠을 때만 다시 보내 주세요."
+    let owner = |detail: &str| {
+        let guidance = if held || replays {
+            "준비되면 자동으로 전달해요. /clear로 지운 글만 다시 보내 주세요."
         } else {
             "확인한 뒤 다시 보내 주세요."
         };
-        format!("⛔ {detail} 기존 세션을 stop/clear하면 풀립니다. {guidance}")
+        format!("{detail} {guidance}")
     };
     let content = match reason {
         IntakeBlockedReason::Transient(_) | IntakeBlockedReason::RemoteOWriter { .. } => {
             return SourceDisposition::LeaveUnread;
         }
-        IntakeBlockedReason::NonPortableAttachmentForeignOwner {
-            owner_instance_id: target,
+        IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. }
+        | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. } => {
+            "원본 파일을 새 글에 다시 첨부해 주세요. 다른 컴퓨터로 보낼 수 없어요.".into()
         }
-        | IntakeBlockedReason::NonPortableAttachmentRoutedTarget {
-            target_instance_id: target,
-        } => format!(
-            "⛔ 서버 `{target}`로 이 첨부파일을 보낼 수 없습니다. 원본 파일을 새 메시지로 다시 첨부하세요."
-        ),
         IntakeBlockedReason::StreamRequired => {
             crate::services::chat::actions::node::choice::STREAM_REQUIRED.to_owned()
         }
         IntakeBlockedReason::ExternalSessionUnbound => UNBOUND.1.to_owned(),
         IntakeBlockedReason::WriterStartupFailed => {
-            "⛔ 세션을 시작할 수 없어 이 글을 처리하지 못했어요.".to_owned()
+            "대화를 시작하지 못했어요. 잠시 뒤 다시 보내 주세요.".to_owned()
         }
         IntakeBlockedReason::AttachmentPending { detail } => {
             tracing::warn!(provider, channel_id = channel.get(), %detail, "attachment preparation deferred");
-            "⏳ 지금은 첨부파일을 가져올 수 없어 이 글의 처리를 보류했어요.".to_owned()
+            "파일을 기다리고 있어요. 따로 하실 일은 없어요.".to_owned()
         }
-        IntakeBlockedReason::AttachmentUnavailable { detail }
-            if deps
+        IntakeBlockedReason::AttachmentUnavailable { detail } => {
+            match deps
                 .shared
-                .require_input(
-                    &submission.provider,
-                    crate::domain::provider::ProviderInput::Attachment,
-                )
-                .is_err() =>
-        {
-            format!("⛔ {detail}")
+                .require_input(&submission.provider, ProviderInput::Attachment)
+            {
+                Err(reason) => reason.to_string(),
+                Ok(()) => {
+                    tracing::warn!(provider, channel_id = channel.get(), %detail, "attachment unavailable");
+                    "파일 크기와 보관 기한을 확인하고 원본을 다시 첨부해 주세요.".into()
+                }
+            }
         }
-        IntakeBlockedReason::AttachmentUnavailable { detail } => format!(
-            "⛔ 첨부파일을 완전하게 준비할 수 없습니다. {detail} 보관 기한과 파일 크기를 확인하고 원본 파일을 새 메시지로 다시 첨부하세요."
-        ),
-        IntakeBlockedReason::StaleSessionOwners { instance_ids } => owner(format!(
-            "기존 세션 owner 상태를 확인할 수 없습니다. `{}`",
-            instance_ids.join(", ")
-        )),
-        IntakeBlockedReason::ConflictingLiveSessionOwners { instance_ids } => owner(format!(
-            "여러 live 세션 owner가 충돌합니다. `{}`",
-            instance_ids.join(", ")
-        )),
-        IntakeBlockedReason::OwnerProtocolIncompatible { instance_id } => owner(format!(
-            "기존 세션 owner `{instance_id}`가 이 turn의 intake protocol을 지원하지 않습니다."
-        )),
-        IntakeBlockedReason::OverrideUnavailable { target_instance_id } => owner(format!(
-            "선택한 `/node` 대상 `{target_instance_id}`가 현재 이 provider의 intake를 받을 수 없습니다."
-        )),
+        IntakeBlockedReason::StaleSessionOwners { .. } => {
+            owner("이전 대화 상태를 확인할 수 없어요.")
+        }
+        IntakeBlockedReason::ConflictingLiveSessionOwners { .. } => {
+            owner("같은 대화가 여러 곳에 열려 있어요. 쓰지 않는 쪽에서 /stop을 실행해 주세요.")
+        }
+        IntakeBlockedReason::OwnerProtocolIncompatible { .. } => {
+            owner("이전 대화에서 새 글을 받을 수 없어요.")
+        }
+        IntakeBlockedReason::OverrideUnavailable { .. } => {
+            owner("/node에서 다른 컴퓨터를 골라 주세요.")
+        }
         IntakeBlockedReason::RoutingDependencyFailed { detail } => {
             tracing::warn!(provider, channel_id = channel.get(), %detail, "intake routing dependency failed");
             if held {
-                "⏳ 이미 처리한 글인지 확인할 수 없어 처리를 잠시 보류했어요.".to_owned()
+                "이미 처리한 글인지 확인하고 있어요. 따로 하실 일은 없어요.".to_owned()
             } else {
-                "⛔ 지금은 세션을 시작할 수 없어 이 글의 처리를 보류했어요.".to_owned()
+                "아직 대화를 시작할 수 없어요. 따로 하실 일은 없어요.".to_owned()
             }
         }
         IntakeBlockedReason::OwnerLookupFailed { .. } => {
-            owner("세션 owner를 안전하게 확인하지 못했습니다.".into())
+            owner("글을 받을 컴퓨터를 확인하지 못했어요.")
         }
     };
     let code = crate::services::cluster::intake_routing_telemetry::blocked_reason_code(reason);
@@ -158,7 +145,7 @@ pub(super) async fn notify_blocked_intake(
         return SourceDisposition::Refused;
     }
     if claim_blocked_notice_slot((provider.to_owned(), channel.get()), Instant::now()) {
-        let notice = direct_intent(channel, &content, false);
+        let notice = direct_intent(channel, &content, false).notice("입력 보류");
         match deps.shared.deliver(notice).await {
             Ok(posted) => tracing::info!(
                 provider,
@@ -193,7 +180,7 @@ pub(super) async fn notify_refusal(
     }) {
         return Ok(());
     }
-    let mut notice = direct_intent(channel, text, false);
+    let mut notice = direct_intent(channel, text, false).notice("입력 실패");
     notice.nonce = Some(format!("fail-{input}"));
     let result = shared.outbound()?.deliver(notice).await;
     if matches!(result, DeliveryResult::ConfirmedMissing { .. }) {

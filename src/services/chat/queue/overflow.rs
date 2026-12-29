@@ -11,7 +11,7 @@ fn overflow_events<'a>(queue_exit_events: &[&'a QueueExitEvent]) -> Vec<&'a Queu
         .collect()
 }
 
-const OVERFLOW_NOTICE: &str = "⏏ **큐에서 제거됨** — 대기열 용량을 초과해 이 메시지를 처리하지 못했습니다. 처리가 필요하면 대기열이 줄어든 뒤 다시 보내 주세요.";
+const OVERFLOW_NOTICE: &str = "대기열이 가득 차 먼저 받은 글을 처리하지 못했어요. 빠진 글을 확인하고 대기열이 줄면 다시 보내 주세요.";
 
 pub(super) fn handle_queue_overflow(
     shared: &SharedData,

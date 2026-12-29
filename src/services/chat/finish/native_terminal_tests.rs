@@ -720,7 +720,7 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     }
     assert_eq!(posts, ["output before the exit"]);
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("공급자 프로세스가 종료되어"));
+    assert!(notices[0].contains("작업이 끝나 답변이 멈췄어요"));
     for recovery in ["재시작", "restart", "끝까지 전달하지 못했습니다"] {
         assert!(!notices[0].contains(recovery), "{}", notices[0]);
     }

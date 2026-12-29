@@ -1859,7 +1859,7 @@ async fn codex_exit_after_replacement(received: bool) {
     let notices = notices().await;
     assert_eq!(notices.len(), usize::from(received), "{notices:?}");
     if received {
-        assert!(notices[0].contains("공급자 프로세스가 종료되어"));
+        assert!(notices[0].contains("작업이 끝나 답변이 멈췄어요"));
     }
     retired(&owner, &id, ResultKind::Cancelled).await;
     pool.close().await;

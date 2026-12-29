@@ -45,6 +45,7 @@ pub async fn deliver(
                 content,
                 correlation.into(),
                 event,
+                Some("전달 확인"),
             )
             .await?
             .ok_or_else(|| "refusal notice has no delivery proof".to_string())

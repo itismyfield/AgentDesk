@@ -57,6 +57,28 @@ fn view(author_id: u64, author_is_bot: bool, age_secs: i64, text: &str) -> Catch
 
 #[test]
 fn catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected() {
+    for content in [
+        "⚠️ 24시간 안에 처리하지 못한 agy 요청 1건을 실행하지 않았습니다. 필요하면 다시 보내주세요.",
+        "하루가 지나 글 1건을 처리하지 못했어요. 필요하면 다시 보내 주세요.",
+    ] {
+        for (id, bot, want) in [
+            (HUMAN_ID, false, CatchUpClassification::Recover),
+            (ANNOUNCE_BOT_ID, true, CatchUpClassification::SelfAuthored),
+        ] {
+            assert_eq!(
+                classify_catch_up_message(
+                    &view(id, bot, 60, content),
+                    &HashSet::new(),
+                    &HashSet::new(),
+                    300,
+                    &[ANNOUNCE_BOT_ID],
+                    Some(ANNOUNCE_BOT_ID),
+                    None
+                ),
+                want
+            );
+        }
+    }
     let visible_marker = "[origin=operational_alert]please resume my work";
     let human = view(HUMAN_ID, false, 60, visible_marker);
     let bot = view(ANNOUNCE_BOT_ID, true, 60, visible_marker);
@@ -1265,7 +1287,7 @@ async fn agy_handback_recovers_only_unanswered_and_notifies_expiry_once_pg() {
     for _ in 0..2 {
         run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
         assert_eq!(queued_sources(&shared, channel).await, [pending]);
-        let notice = "⚠️ 24시간 안에 처리하지 못한 agy 요청 1건을 실행하지 않았습니다. 필요하면 다시 보내주세요.";
+        let notice = "하루가 지나 글 1건을 처리하지 못했어요. 필요하면 다시 보내 주세요.";
         assert_eq!(
             *api.expired.lock().unwrap(),
             [
