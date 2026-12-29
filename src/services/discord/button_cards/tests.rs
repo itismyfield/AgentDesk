@@ -1529,6 +1529,44 @@ fn permission_reconnect(forged: bool) {
 
 #[cfg(unix)]
 #[test]
+fn answered_hook_leaves_one_card_until_the_next_permission_pg() {
+    use crate::services::session_host::HostKind;
+    use std::time::Duration;
+    for (kind, id, parent, pick) in [
+        (HostKind::HerdrCore, 86_030_077, None, 0),
+        (HostKind::Rex, 86_030_078, Some(86_030_079), 1),
+    ] {
+        on_desk(kind, (id, parent), async |desk| {
+            let input = json!({"tool_input":{"command":"rm build.out"}});
+            let hook = desk.permission("Bash", input);
+            let card = desk.shown(1).await;
+            desk.ask("permission", "approve Bash: rm build.out").await;
+            assert!(desk.press(1, &card, pick).await);
+            let reply = await_within(hook, WAIT_CAP).await.unwrap();
+            assert_eq!(
+                reply["hookSpecificOutput"]["decision"]["behavior"],
+                ["allow", "deny"][pick]
+            );
+            desk.closed_with(1, "접수").await;
+            if parent.is_some() {
+                desk.restart(|_| {}).await;
+            } else {
+                desk.tick().await;
+            }
+            let extra =
+                tokio::time::timeout(Duration::from_secs(1), desk.card(Method::POST, 2, ""));
+            let _ = await_within(extra, WAIT_CAP).await;
+            assert_eq!(desk.posts(), 1);
+            desk.ask("permission", "approve Bash: printf next").await;
+            assert!(buttons(&desk.shown(2).await).is_empty());
+            assert_eq!(desk.posts(), 2);
+            assert!(desk.keys().is_empty());
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
     use crate::services::session_host::HostKind;
     for (kind, id) in [

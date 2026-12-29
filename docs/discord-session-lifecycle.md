@@ -123,6 +123,10 @@ click is checked against the current user permissions and request before dispatc
 hook reconnecting during an interrupted send requires a fresh click. If the message was
 deleted, one worker may replace it after Discord confirms the deletion.
 
+After a Claude hook accepts an answer, the same permission window can remain visible.
+AgentDesk keeps the answered card while the session host reports that window, including
+after a restart. A different request gets its own card.
+
 A normal systemd service stop also ends AI processes in the service control group. If the
 relay has ended, continue the conversation with a new request. If the server cannot verify
 the execution, check the conversation before continuing.
@@ -140,7 +144,7 @@ stateDiagram-v2
     Open --> Closed: Answered elsewhere, source changed or permission card unavailable
     Clicked --> Closed: Source or access changed before dispatch
     Sending --> Closed: Submitted, uncertain or no surviving hook
-    Closed --> Closed: Same async question or uncertain delivery
+    Closed --> Closed: Same answered permission window, async question or uncertain delivery
     Closed --> Absent: Source retires or changes
 ```
 
@@ -155,7 +159,7 @@ stateDiagram-v2
 | Explicit refusal before input | Stay absent | Wait | Wait | Reopen with new revision | Stay closed |
 | Submitted or uncertain outcome | Stay absent | Wait | Wait | Close | Stay closed |
 | Recover stored card | Stay absent | Revalidate or retire | Recheck live request and human access | Reopen the same live hook for a new click or mark delivery unknown | Keep closed while the same question is pending |
-| Disable buttons and retire | Stay absent | Wait | Wait | Wait | Retain the closed card for the same async question or uncertain delivery |
+| Disable buttons and retire | Stay absent | Wait | Wait | Wait | Keep the closed card for the same answered permission window, async question or uncertain delivery |
 
 ### What the live check covered
 

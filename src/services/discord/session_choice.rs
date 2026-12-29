@@ -100,6 +100,7 @@ struct Card {
     bot: String,
     nonce: String,
     opened: Uuid,
+    permission_window: Option<(Uuid, i64)>,
     guild: Option<u64>,
     channel: u64,
     message: u64,
@@ -122,6 +123,33 @@ fn asked_in(window: &ChoiceWindow, asked: &ChoiceRequest) -> bool {
     let labels: Vec<_> = options.iter().map(|(label, _)| label.as_str()).collect();
     let answer = format!("answer: {title} ({})", labels.join(" · "));
     record.kind == Some(BlockedKind::Question) && record.says(&collapsed(&answer))
+}
+
+fn permission_window(channel: u64, live: &ChoiceWindow) -> Option<(Uuid, i64)> {
+    let (_, id, request) = &live.question.as_ref()?.request;
+    let ChoiceRequest::Approval {
+        detail, private, ..
+    } = request
+    else {
+        return None;
+    };
+    let windows = CHOICE_WINDOWS.borrow();
+    let window = windows.get(&channel)?.as_ref()?;
+    let record = window.record.as_ref()?;
+    let same = if let Some(source) = &record.status_id {
+        source == id
+    } else {
+        let (tool, command) = detail.split_once('\n')?;
+        !private && record.says(&format!("approve {tool}: {command}"))
+    };
+    (same
+        && live.location.is_some()
+        && window.nonce == live.nonce
+        && window.owner == live.owner
+        && window.location == live.location
+        && !window.first_screen
+        && record.kind == Some(BlockedKind::Permission))
+    .then_some((window.opened, record.window_stamp()?))
 }
 
 fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool) -> Option<Prompt> {
@@ -375,6 +403,14 @@ impl Card {
     fn shows(&self, boot: Uuid, window: &ChoiceWindow, prompt: &Prompt) -> bool {
         if self.nonce != window.nonce {
             return false;
+        }
+        if let Some((opened, stamp)) = self.permission_window
+            && let Some(record) = &window.record
+        {
+            return (self.boot != boot || opened == window.opened)
+                && prompt.reported_at == Some(stamp)
+                && record.kind == Some(BlockedKind::Permission)
+                && !window.folder_trust();
         }
         if self.boot != boot || self.opened != window.opened {
             return matches!(self.state, State::Sending | State::Closed)
@@ -850,9 +886,10 @@ impl Worker {
                 .as_ref()
                 .filter(|(w, p)| row.card.shows(self.boot, w, p));
             let wait = self.advance(&mut row, same, now.is_none()).await?;
-            let uncertain = row.card.result.as_deref() == Some(DELIVERY_UNKNOWN);
-            let retain = same.is_some_and(|(window, _)| window.answers_by_text() || uncertain)
-                || (uncertain && seen.is_none());
+            let keep = row.card.permission_window.is_some()
+                || row.card.result.as_deref() == Some(DELIVERY_UNKNOWN);
+            let retain = same.is_some_and(|(window, _)| window.answers_by_text() || keep)
+                || (keep && seen.is_none());
             if !row.settle(&self.pool, &http, retain).await? {
                 if let Some((w, _)) = same
                     && w.location.is_none()
@@ -1016,6 +1053,7 @@ impl Worker {
             bot: self.shared.token_hash.clone(),
             nonce: window.nonce,
             opened: window.opened,
+            permission_window: None,
             guild: Some(server),
             channel: self.channel,
             message: 0,
@@ -1174,15 +1212,20 @@ impl Worker {
                     runtime.block_on(current)
                 }
             };
+            let mut permission = None;
             let claim = || {
                 if !runtime.block_on(card.authorized(&access, channel, user)) {
                     return false;
                 }
+                permission = permission_window(card.channel, &window);
                 let claim = claimed.change(&pool, |card| card.state = State::Sending);
                 runtime.block_on(claim).unwrap_or(false)
             };
             let wake = || Some(|| (access.io.replay.wake)(shared, channel.get()));
             let sent = send(&window, &card, at, owner, claim, wake);
+            if matches!(sent, Sent::Confirmed(_)) {
+                claimed.card.permission_window = permission;
+            }
             (sent, claimed)
         })
         .await?;
