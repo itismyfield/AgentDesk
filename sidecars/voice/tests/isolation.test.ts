@@ -43,6 +43,50 @@ test('voice_startup_isolated and voice_external_opt_out', async () => {
   assert.deepEqual(f.calls, [])
 })
 
+test('voice_waits_for_the_owner_after_model_startup', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
+  const start = Date.now()
+  t.mock.method(performance, 'now', () => Date.now() - start)
+  const ready: number[] = []
+  t.mock.method(console, 'error', (line: string) => { if (line === '준비됨') ready.push(Date.now()) })
+  for (const arrival of ['later', 'during startup', 'never']) {
+    using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+    const f = lab(dir.path), at = Date.now()
+    let unloaded = false
+    const opening = startAssistant({ ...settings, VOICE_CALL_MINUTES: '0.1' }, f.gateway, f.http, () => ({
+      ...f.models(),
+      transcribe: () => new Promise(resolve => setTimeout(resolve, 25_000, { text: '', confidence: 1 })),
+      close() { unloaded = true },
+    }))
+    await setImmediate()
+    t.mock.timers.tick(24_999)
+    assert.deepEqual([ready, f.calls.includes('join')], [[], false])
+    t.mock.timers.tick(1)
+    const voice = await opening
+    assert.deepEqual(ready.splice(0), [at + 25_000])
+    await f.join(arrival === 'during startup')
+    if (arrival !== 'during startup') {
+      t.mock.timers.tick(arrival === 'never' ? 899_999 : 60_000)
+      await setImmediate()
+      assert.deepEqual([f.closed(), unloaded, f.calls.includes('join'), f.chat.size], [false, false, false, 0])
+      if (arrival === 'never') {
+        t.mock.timers.tick(1)
+        const report = await voice!.finished
+        assert.deepEqual([unloaded, f.closed(), report.failures, report.limitReached, f.notices, report.usage], [true, true, 0, false, [], []])
+        continue
+      }
+      await f.arrive()
+    }
+    assert.equal(f.calls.filter(c => c === 'join').length, 1)
+    t.mock.timers.tick(5999)
+    await setImmediate()
+    assert.equal(f.closed(), false)
+    t.mock.timers.tick(1)
+    assert.equal((await voice!.finished).limitReached, true)
+    assert.ok(unloaded)
+  }
+})
+
 test('voice_limits_end_the_call', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
   const start = Date.now()

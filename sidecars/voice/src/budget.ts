@@ -72,15 +72,17 @@ export function openVoiceDb(dir: string, exclusive = false) {
 export interface VoiceBudgetOptions {
   trial?: boolean
   callMs?: number
+  waitForJoin?: boolean
   monthlyMicros?: number
   experiment?: { approved: true; previousMicros: number }
   onLimit?: () => void
 }
 export class VoiceBudget {
-  readonly deadline: number
+  private deadline = 0
+  private readonly duration: number
   readonly db: DatabaseSync
   readonly callId = randomUUID()
-  private month: string
+  private month?: string
   private monthly: number
   private experiment?: { approved: true; previousMicros: number }
   private blocked = false
@@ -90,7 +92,7 @@ export class VoiceBudget {
   private synthesized: number[] = []
   private now: () => number
   private monotonic: () => number
-  private monotonicEnd: number
+  private monotonicEnd = 0
   constructor(db: DatabaseSync, options: VoiceBudgetOptions = {}, now = Date.now, monotonic = () => performance.now()) {
     this.db = db
     this.trial = !!options.trial
@@ -101,11 +103,16 @@ export class VoiceBudget {
     this.experiment = options.experiment ? { ...options.experiment } : undefined
     if (!validMicros(duration) || !duration || duration > 86_400_000 || !validMicros(this.monthly)
       || (this.experiment && (this.experiment.approved !== true || !validMicros(this.experiment.previousMicros)))) throw new Error('invalid voice budget settings')
-    const start = new Date(now())
-    this.month = start.toISOString().slice(0, 7)
-    this.deadline = Math.min(+start + duration, Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1))
     this.monotonic = monotonic
-    this.monotonicEnd = monotonic() + this.deadline - +start
+    this.duration = duration
+    if (!options.waitForJoin) this.start()
+  }
+  start() {
+    if (this.deadline) return
+    const start = new Date(this.now())
+    this.month = start.toISOString().slice(0, 7)
+    this.deadline = Math.min(+start + this.duration, Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1))
+    this.monotonicEnd = this.monotonic() + this.deadline - +start
   }
   private block() {
     if (this.blocked) return
@@ -134,8 +141,9 @@ export class VoiceBudget {
   }
   get voiceModel() { return this.selected }
   totals() {
+    const month = this.month ?? new Date(this.now()).toISOString().slice(0, 7)
     const row = this.db.prepare(`SELECT coalesce(sum(micros) FILTER (WHERE month=?),0) AS monthly,
-      coalesce(sum(micros) FILTER (WHERE experiment=1),0) AS experiments FROM voice_usage`).get(this.month)!
+      coalesce(sum(micros) FILTER (WHERE experiment=1),0) AS experiments FROM voice_usage`).get(month)!
     return { monthly: Number(row.monthly), experiments: Number(row.experiments) + (this.experiment?.previousMicros ?? 0) }
   }
   usage() {

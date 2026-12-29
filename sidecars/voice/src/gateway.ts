@@ -97,7 +97,8 @@ export function startVoice(
   let adapter: DiscordGatewayAdapterLibraryMethods | undefined
   let generation = 0
   let attempts = 0, decodeStalled = false
-  let closed = false, preparing = false
+  let closed = false
+  let entry: 'waiting' | 'joining' | undefined
   let leaving = false
   let sequence: number | null = null
   let acknowledged = true
@@ -157,6 +158,21 @@ export function startVoice(
     leaving = true
     recovering()
     disconnect()
+  }
+
+  function beginEntry() {
+    if (owner && bots.has(owner)) return fail(stage())
+    if (owner && !present.has(owner)) {
+      if (!prepare || entry === 'joining') return fail(stage())
+      entry = 'waiting'
+      clearTimeout(deadline)
+      return
+    }
+    if (entry === 'joining') return
+    if (entry === 'waiting') armDeadline()
+    entry = 'joining'
+    if (!prepare) return enter()
+    void prepare(self).then(() => { if (!closed) enter() }).catch(() => fail(stage()))
   }
 
   function enter() {
@@ -250,15 +266,14 @@ export function startVoice(
         }
         if (packet.d.id !== guildId) return
         if (link || !self) return fail(stage())
+        if (prepare && !packet.d.channels?.some(c => c.id === channelId && c.type === 2)) return fail(stage())
+        present.clear()
         for (const member of packet.d.members ?? []) if (member.user?.bot) bots.add(member.user.id)
-        for (const state of packet.d.voice_states ?? []) if (state.channel_id === channelId) present.add(state.user_id)
-        if (owner && (!present.has(owner) || bots.has(owner))) return fail(stage())
-        if (prepare) {
-          if (!packet.d.channels?.some(c => c.id === channelId && c.type === 2)) return fail(stage())
-          if (preparing) return
-          preparing = true
-          void prepare(self).then(() => { if (!closed) enter() }).catch(() => fail(stage()))
-        } else enter()
+        for (const state of packet.d.voice_states ?? []) {
+          if (state.member?.user?.bot) bots.add(state.user_id)
+          if (state.channel_id === channelId) present.add(state.user_id)
+        }
+        beginEntry()
       } else if (packet.t === 'GUILD_DELETE' && packet.d.id === guildId) return fail(stage())
       else if (packet.t === 'VOICE_SERVER_UPDATE' && packet.d.guild_id === guildId) {
         adapter?.onVoiceServerUpdate(packet.d)
@@ -275,11 +290,11 @@ export function startVoice(
         if (state.member?.user?.bot) bots.add(state.user_id)
         if (state.user_id !== self) {
           const here = state.channel_id === channelId
-          if (owner === state.user_id && !here && !audio) return fail(stage())
           if (audio && !bots.has(state.user_id) && present.has(state.user_id) !== here)
             emit({ type: 'participant', generation, userId: state.user_id, present: here })
           if (here) present.add(state.user_id)
           else present.delete(state.user_id)
+          if (entry && !audio && owner === state.user_id) beginEntry()
           return
         }
         if (leaving && state.channel_id === null) { session = undefined; enter() }

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
+import childProcess from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import { test, type TestContext } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import { listen, prepareModels, type Transcript } from '../src/listen.ts'
+import { listen, localModels, prepareModels, type Transcript } from '../src/listen.ts'
 
 const draft = (text: string) => ({ text, confidence: 0.95 })
 
@@ -41,6 +44,23 @@ async function room(t: TestContext, overrides: {
     },
   }
 }
+
+test('voice_only_initial_model_preparation_accepts_a_25_second_response', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.method(childProcess, 'spawn', (_: string, args: string[]) => {
+    const stdin = new PassThrough(), stdout = new PassThrough()
+    const reply = args.at(-1) === 'vad' ? [] : args.at(-1) === 'end' ? true : draft('')
+    stdin.on('data', () => setTimeout(() => stdout.write(JSON.stringify(reply) + '\n'), 25_000))
+    return Object.assign(new EventEmitter(), { stdin, stdout, exitCode: null, kill() { stdout.destroy() } })
+  })
+  const { local, ready } = prepareModels(localModels())
+  t.after(local.close)
+  t.mock.timers.tick(25_000)
+  await assert.doesNotReject(ready)
+  const turn = local.transcribe(Buffer.alloc(640, 12))
+  t.mock.timers.tick(25_000)
+  await assert.rejects(turn, /voice model unavailable/)
+})
 
 test('voice_model_readiness', async t => {
   const unavailable = async (): Promise<never> => { throw new Error() }
