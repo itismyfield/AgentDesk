@@ -198,7 +198,9 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     let mut prompt = Prompt {
         first_screen: window.first_screen,
         title: format!("{provider} {kind_name}"),
-        reported_at: record.and_then(|r| r.reported_at),
+        reported_at: record
+            .filter(|_| !window.answers_by_text())
+            .and_then(|r| r.reported_at),
         ..Default::default()
     };
     if window.first_screen || (kind == Some(Permission) && choice.is_none()) {
@@ -776,14 +778,10 @@ impl Worker {
                 }),
             }));
         }
-        if let Some(window) = recorded(
-            &self.pool,
-            &self.shared.token_hash,
-            &self.provider,
-            self.channel,
-        )
-        .await
-        .filter(ours)
+        let bot = &self.shared.token_hash;
+        if let Some(window) = recorded(&self.pool, bot, &self.provider, self.channel)
+            .await
+            .filter(ours)
         {
             return Some(Some(window));
         }
@@ -885,9 +883,7 @@ impl Worker {
         project: bool,
     ) -> Result<Option<Prompt>, Error> {
         let prompt = if let Some(w) = window
-            && w.record
-                .as_ref()
-                .is_some_and(|r| r.kind == Some(BlockedKind::Permission))
+            && w.record.as_ref().and_then(|r| r.kind) == Some(BlockedKind::Permission)
             && w.question.is_none()
             && let Some(run) =
                 admitted_execution(&self.shared, &self.provider, self.channel.into(), Some(w)).await
@@ -1015,7 +1011,10 @@ impl Worker {
             return Ok(RETRY);
         };
         match row.card.state {
-            State::Open if row.card.prompt != *prompt => {
+            State::Open
+                if row.card.prompt != *prompt
+                    && !row.card.prompt.choices.contains(&Answer::Trust) =>
+            {
                 let prompt = prompt.clone();
                 row.change(&self.pool, |card| {
                     (card.prompt, card.result) = (prompt, None);

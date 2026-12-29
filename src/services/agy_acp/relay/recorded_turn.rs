@@ -242,13 +242,12 @@ pub fn recorded_channels() -> Vec<u64> {
 }
 
 pub fn recorded_state(channel: u64) -> Option<TurnDisplay> {
-    let current = DISPLAYS.lock().ok()?.get(&channel)?.clone();
+    let mut current = DISPLAYS.lock().ok()?.get(&channel)?.clone();
     current.gateway.has_changed().ok()?;
     let owned = current.gateway.borrow().epoch() == Some(current.epoch);
     let kept = current.log.as_os_str().is_empty() || current.log.is_file();
     let closing =
         crate::services::session_host::execution_closing(&current.execution.simple().to_string());
-    let mut current = current;
     current.permission_pending |= matches!(
         current.question,
         Some((_, _, ChoiceRequest::Approval { .. }))
@@ -2143,7 +2142,7 @@ impl Controller {
     pub async fn answer(
         self,
         (dir, header): (&Path, &Header),
-        segments: &mut output::Segments,
+        segments: &output::Segments,
         authority: Authority<'_>,
     ) -> Result<Self, String> {
         if recorded_state(header.destination).is_none()
@@ -2164,8 +2163,9 @@ impl Controller {
             cancel: None,
             authority,
         };
+        let mut pending = segments.unanswered.clone();
         driver
-            .reply_pending(segments.last_input, &mut segments.unanswered)
+            .reply_pending(segments.last_input, &mut pending)
             .await?;
         Ok(driver.controller)
     }
@@ -2474,8 +2474,9 @@ impl Driver<'_> {
             t.picked = None;
             CHOICE_REQUESTS.send_modify(|_| {});
         }
-        for (cause, (id, method, params)) in pending.clone() {
-            if self.reply(cause, &id, &method, &params, after).await? {
+        for cause in pending.keys().copied().collect::<Vec<_>>() {
+            let (id, method, params) = &pending[&cause];
+            if self.reply(cause, id, method, params, after).await? {
                 pending.remove(&cause);
             }
         }
