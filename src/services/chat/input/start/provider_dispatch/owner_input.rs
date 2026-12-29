@@ -1,9 +1,10 @@
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::queue::input_owner::drive::{
-    Drive, Front, FrontClaim, Handoff, Settled as Owed, claim_turn,
+    Drive, Front, FrontClaim, Handoff, Settled as Owed, claim_turn, prefer_idle_imessage,
 };
 use crate::services::chat::queue::input_owner::refusal::{Attempt, Cause, Failure, NoKey};
+use crate::services::chat::queue::input_owner::target::front_context;
 use crate::services::chat::queue::input_owner::{
     delay_notice, ingress, origin::InputOrigin, start,
 };
@@ -208,6 +209,17 @@ pub fn owner_drive(
                 return settled;
             }
             let kept = front_context(&mailbox, &front).await?;
+            if let Some(data) = kept
+                .as_ref()
+                .and_then(|ctx| ctx.pointer("/metadata/imessage_channel"))
+            {
+                let store = pool
+                    .as_ref()
+                    .ok_or_else(|| Failure::before_key("imessage store unavailable"))?;
+                crate::db::imsg_reply::channel::confirm(store, data)
+                    .await
+                    .map_err(|e| Failure::before_key(e.to_string()))?;
+            }
             if crate::services::chat::input::dispatch::writer_boot_held(
                 runtime.as_ref(),
                 &provider,
@@ -240,14 +252,13 @@ pub fn owner_drive(
             let synthetic = !channel_input(origin, kept.as_ref());
             let relayed = uses_relay(&provider, channel);
             let shared = runtime.as_ref();
-            let handed = |front| {
-                let hand = |front| async {
-                    if relayed && let Some(shared) = shared {
-                        acp_input::wait_for_turn(shared, &mailbox, channel, &front).await?;
-                    }
-                    idle(front).await
-                };
-                decision_drain::hand_front(pool.as_ref(), &mailbox, kept.as_ref(), front, hand)
+            let handed = async |front| {
+                if relayed && let Some(shared) = shared {
+                    acp_input::wait_for_turn(shared, &mailbox, channel, &front).await?;
+                }
+                prefer_idle_imessage(&mailbox, &front).await?;
+                decision_drain::hand_front(pool.as_ref(), &mailbox, kept.as_ref(), front, &*idle)
+                    .await
             };
             let result = if !synthetic
                 && shared.is_some_and(|data| {
@@ -262,6 +273,7 @@ pub fn owner_drive(
             } else {
                 match mailbox.try_snapshot().await {
                     Ok(snapshot) => {
+                        let mut active = snapshot.active_user_message_id.map(|id| id.get());
                         let running = if let Some(token) = snapshot.cancel_token {
                             Some(
                                 busy_target(
@@ -278,11 +290,10 @@ pub fn owner_drive(
                         } else if synthetic {
                             None
                         } else {
-                            busy_source::survived_restart(shared, &provider, channel)
+                            busy_source::survived_restart(shared, &provider, channel, &mut active)
                                 .await
                                 .map(Ok)
                         };
-                        let active = snapshot.active_user_message_id.map(|id| id.get());
                         let exclusive =
                             target::exclusive(pool.as_ref(), channel, active, kept.as_ref());
                         match running {
@@ -383,20 +394,6 @@ pub fn owner_drive(
         notice,
     }
     .into()
-}
-
-async fn front_context(
-    mailbox: &ChannelMailboxHandle,
-    (ticket, original): &Front,
-) -> Result<Option<serde_json::Value>, String> {
-    match ticket {
-        Some(ticket) => {
-            mailbox
-                .v2_admission_context(original.clone(), ticket.clone())
-                .await
-        }
-        None => Ok(None),
-    }
 }
 
 #[cfg(unix)]

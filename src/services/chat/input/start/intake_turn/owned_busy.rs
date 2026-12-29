@@ -1,3 +1,4 @@
+use super::acp_input::recheck_join;
 use super::*;
 use crate::services::chat::grant_fence::GrantFence;
 use crate::services::chat::queue::input_owner::{claude_handoff, held_watch, restart_gate};
@@ -198,21 +199,6 @@ pub(in crate::services::chat::input::start::provider_dispatch) async fn running(
         }
     }
     Err(error)
-}
-
-async fn recheck_join(
-    pool: Option<&sqlx::PgPool>,
-    channel: u64,
-    mailbox: &ChannelMailboxHandle,
-    claim: &FrontClaim,
-) -> Attempt {
-    let front = claim.front();
-    if let Ok(context) = front_context(mailbox, front).await
-        && !target::exclusive(pool, channel, None, context.as_ref()).await
-    {
-        return Ok(());
-    }
-    acp_input::hold(mailbox, front.clone(), Some(claim.number()), true).await
 }
 
 impl OwnerTurn {
