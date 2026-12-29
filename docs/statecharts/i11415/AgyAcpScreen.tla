@@ -113,20 +113,28 @@ LateReply == /\ phase = "settled" /\ ~exited /\ ~releasing /\ "job/1" \in tool
              /\ tool' = tool \ {"job/1"}
              /\ UNCHANGED <<pending,taken,recovered,exited,owned>>
 ReplySettles == (phase = "awaiting" /\ fresh) ~> (phase = "settled")
+OwnJobs == {"job/1","job/2","child","reply"}
 Delegated == /\ phase = "assigned" /\ phase' \in {"working","stopped","failed"}
-             /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
+             /\ tool' = {}
+             /\ UNCHANGED <<pending,taken,ack,fresh,quiet,recovered,exited,owned>>
+AfterJobs == phase' = IF tool' \cap OwnJobs = {} THEN "done" ELSE "waiting"
 FirstReply == /\ phase = "working"
-              /\ phase' = IF "job/1" \in tool THEN "waiting" ELSE "done"
-              /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
-FinishJob == /\ phase = "waiting" /\ \E id \in {"job/1","job/10"} : tool' = tool \ {id}
-             /\ phase' = IF "job/1" \in tool' THEN "waiting" ELSE "done"
+              /\ tool' \in SUBSET {"job/1","job/10","child"}
+              /\ AfterJobs
+              /\ UNCHANGED <<pending,taken,ack,fresh,quiet,recovered,exited,owned>>
+Followups(id) == CASE id = "child" -> {{},{"reply"}}
+                   [] id \in {"job/1","reply"} -> {{},{"job/2"},{"child"}}
+                   [] OTHER -> {{}}
+FinishJob == /\ phase = "waiting"
+             /\ \E id \in tool : \E more \in Followups(id) : tool' = (tool \ {id}) \cup more
+             /\ AfterJobs
              /\ UNCHANGED <<pending,taken,ack,fresh,quiet,recovered,exited,owned>>
 Submit == /\ phase \in {"done","failed","stopped"} /\ phase' \in {"sent","silent"}
           /\ UNCHANGED <<pending,taken,tool,ack,fresh,quiet,recovered,exited,owned>>
 Confirm == /\ phase = "sent" /\ ack' \in {"none","recorded"}
            /\ phase' = IF ack' = "recorded" THEN "woken" ELSE "sent"
            /\ UNCHANGED <<pending,taken,tool,fresh,quiet,recovered,exited,owned>>
-WaitForOwnJob == phase = "done" => "job/1" \notin tool
+WaitForOwnJob == phase \in {"done","sent","woken","silent"} => tool \cap OwnJobs = {}
 RecordedOnce == /\ (phase = "woken" <=> ack = "recorded")
                 /\ (phase \in {"woken","silent"} => ~ENABLED Submit)
 Advance == Delegated \/ FirstReply \/ FinishJob \/ Submit \/ Confirm

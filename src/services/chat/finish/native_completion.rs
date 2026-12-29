@@ -160,6 +160,19 @@ fn read_run(
             ..SessionTranscriptEvent::new(Kind::Task)
         });
     }
+    if let Some(nonce) = source.target["execution_nonce"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+    {
+        for event in &mut fold.tools.transcript_events {
+            if event.kind == Kind::Task {
+                event.execution_id =
+                    Some(crate::domain::outbound::key::outbound_full_fingerprint(&[
+                        nonce,
+                    ]));
+            }
+        }
+    }
     Ok(CompletionPayload {
         body: fold.body,
         local_command_parent: terminal.as_ref().and_then(native::local_command_parent),
@@ -293,6 +306,20 @@ impl RunFold {
         &self.tools.transcript_events
     }
 
+    pub(in crate::services::chat::finish) fn progress_text(&self) -> String {
+        let rows: Vec<_> = self
+            .events()
+            .iter()
+            .filter(|e| e.kind == Kind::Assistant && !e.is_error)
+            .map(|e| e.content.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        if rows.len() < 2 {
+            return self.answer();
+        }
+        extract_api_friction_reports(&rows.join("\n")).cleaned_response
+    }
+
     pub(in crate::services::chat::finish) fn answer(&self) -> String {
         extract_api_friction_reports(&self.body).cleaned_response
     }
@@ -326,7 +353,7 @@ pub(in crate::services::chat::finish) async fn persist_ticketless(
     let id = &origin.record.source;
     let source = Source {
         origin: Source::origin(
-            serde_json::Value::Null,
+            serde_json::json!({"execution_nonce":origin.execution_nonce}),
             shared.provider.as_str().into(),
             id.session_id.clone(),
             id.path.clone(),

@@ -920,3 +920,423 @@ fn ticketed_claude_turn_marks_first_mid_turn_input_after_opener() {
         ));
     }
 }
+
+#[cfg(unix)]
+mod delegation_runs {
+    use super::{native_claude_events, native_claude_row};
+    use crate::db::session_transcripts::{
+        PersistSessionTranscript as Row, RecentContextBoundary, RecentContextBoundaryKind,
+        SessionTranscriptEvent as Event, SessionTranscriptEventKind as Kind,
+        persist_ticketless_run_pg, persist_turn_db, record_recent_context_boundary,
+    };
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+    use crate::services::agents::delegation::*;
+    use serde_json::{Value, json};
+    use sqlx::PgPool;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Replies(Mutex<Vec<RequesterWake>>);
+
+    #[async_trait::async_trait]
+    impl RequesterWaker for Replies {
+        async fn edit(&self, _: &DelegationOrigin, _: u64, _: &Value) -> Result<(), String> {
+            Ok(())
+        }
+        async fn wake(&self, _: &PgPool, wake: RequesterWake) -> Result<WakeOutcome, String> {
+            self.0.lock().unwrap().push(wake);
+            Ok(WakeOutcome::Submitted)
+        }
+    }
+
+    async fn assign(pool: &PgPool, child: bool, parent: Option<&str>, target: u64) -> String {
+        let (from, to, channel) = if child {
+            ("worker-a", "worker-b", 7340901)
+        } else {
+            ("requester", "worker-a", 7000001)
+        };
+        let h = handoff_origin(pool, from, to, true, None, None, None)
+            .await
+            .unwrap();
+        let terms = DelegationTerms {
+            requester_agent: Some(from.into()),
+            requester_channel: channel,
+            requester_provider: "claude".into(),
+            ..Default::default()
+        }
+        .with_parent(parent);
+        record_target(pool, h.metadata.as_ref(), target, &terms, None)
+            .await
+            .unwrap();
+        h.delegation.unwrap().origin.id()
+    }
+
+    async fn save(
+        pool: &PgPool,
+        turn: &str,
+        provider: &str,
+        origin: Option<&str>,
+        mut events: Vec<Event>,
+        text: &str,
+    ) {
+        let worker = if turn.contains(":7340902:") {
+            "worker-b"
+        } else {
+            "worker-a"
+        };
+        let channel = turn.split(':').nth(1).unwrap();
+        events.push(Event {
+            content: text.into(),
+            status: Some("success".into()),
+            ..Event::new(Kind::Assistant)
+        });
+        let session = format!("{provider}/discord_0123456789abcdef/test-node:fixture-{channel}");
+        let row = Row {
+            turn_id: turn,
+            session_key: Some(&session),
+            channel_id: Some(channel),
+            agent_id: Some(worker),
+            provider: Some(provider),
+            user_message: if turn.starts_with("discord:") {
+                "input"
+            } else {
+                ""
+            },
+            assistant_message: text,
+            events: &events,
+            duration_ms: Some(60000),
+            turn_started_at_millis: None,
+        };
+        if turn.starts_with("claude-run:") {
+            persist_ticketless_run_pg(pool, row, turn, chrono::Utc::now(), Default::default())
+                .await
+                .unwrap();
+        } else {
+            persist_turn_db(Some(pool), row).await.unwrap();
+        }
+        if let Some(id) = origin {
+            record_turn_receipt(
+                pool,
+                &TurnReceipt {
+                    turn_id: turn,
+                    channel_id: channel,
+                    agent_id: Some(worker),
+                    provider,
+                    session_key: Some(&session),
+                    started_at: None,
+                    consumed_origin_ids: &[id.to_owned()],
+                    outcome: TerminalOutcome::Completed,
+                    confirmed_at: chrono::Utc::now(),
+                },
+            )
+            .await
+            .unwrap();
+        }
+    }
+
+    fn start(id: &str, result: Value, refused: bool) -> Vec<Event> {
+        let call = json!({"type":"tool_use","id":id,"name":"Agent","input":if refused {json!({"run_in_background":true})}else{json!({})}});
+        let reply =
+            json!({"type":"tool_result","tool_use_id":id,"content":"result","is_error":refused});
+        let mut response = native_claude_row("user", 200, reply);
+        response["toolUseResult"] = result;
+        native_claude_events(&[native_claude_row("assistant", 100, call), response])
+    }
+
+    fn close(id: &str) -> Vec<Event> {
+        native_claude_events(&[
+            json!({"type":"user","uuid":"notice","origin":{"kind":"task-notification"},"message":{"content":format!("<task-notification><tool-use-id>{id}</tool-use-id><status>completed</status><summary>done</summary></task-notification>")}}),
+        ])
+    }
+
+    async fn scenario(case: &str) {
+        use crate::db::agents::insert_agent_channels_for_tests as seed;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        seed(&pool, "requester", Some("7000001"), None).await;
+        seed(&pool, "worker-a", Some("7340901"), Some("7340903")).await;
+        seed(&pool, "worker-b", Some("7340902"), None).await;
+        let replies = Replies::default();
+        let check = || wake_overdue_delegations(&pool, Some(&replies));
+        let codex = case == "codex";
+        let origin = assign(&pool, false, None, if codex { 7340903 } else { 7340901 }).await;
+        let root = if codex {
+            "discord:7340903:10"
+        } else {
+            "discord:7340901:10"
+        };
+        let mut first = match case {
+            "codex" => vec![Event {
+                span_id: Some("A".into()),
+                tool_name: Some("CommandExecution".into()),
+                status: Some("running".into()),
+                ..Event::new(Kind::Task)
+            }],
+            "parent" => Vec::new(),
+            "failed" | "same" => start("A", json!({"backgroundTaskId":"a"}), false),
+            _ => start(
+                "A",
+                json!({"isAsync":true,"agentId":"a"}),
+                case == "refused",
+            ),
+        };
+        let failed = || {
+            native_claude_events(&[
+                json!({"type":"user","uuid":"notice","origin":{"kind":"task-notification"},
+            "message":{"content":"<task-notification><task-id>a</task-id><tool-use-id>A</tool-use-id><status>failed</status><summary>Background command failed with exit code 1</summary></task-notification>"}}),
+            ])
+        };
+        if case == "same" {
+            first.extend(failed());
+        }
+        if case == "retired" {
+            use crate::db::dispatched_sessions::hosted_execution::{
+                HostedState, test_support as rows,
+            };
+            let owner = rows::owner("7340901");
+            rows::insert_session(&pool, &rows::record(&owner, "n1", HostedState::Bound)).await;
+            for event in first.iter_mut().filter(|e| e.kind == Kind::Task) {
+                event.execution_id =
+                    Some(crate::domain::outbound::key::outbound_full_fingerprint(&[
+                        "n1",
+                    ]));
+            }
+        }
+        if matches!(case, "stop" | "human") {
+            first.extend(start(
+                "B",
+                json!({"status":"async_launched","agentId":"ab"}),
+                false,
+            ));
+        }
+        let nested = matches!(case, "parent" | "followup");
+        let child = if nested {
+            let _other = assign(&pool, true, Some("discord:7340901:99"), 7340902).await;
+            Some(assign(&pool, true, (case == "parent").then_some(root), 7340902).await)
+        } else {
+            None
+        };
+        save(
+            &pool,
+            root,
+            if codex { "codex" } else { "claude" },
+            Some(&origin),
+            first,
+            if matches!(case, "refused" | "same") {
+                "fixed and passed"
+            } else {
+                "intermediate"
+            },
+        )
+        .await;
+        if !matches!(case, "refused" | "same") {
+            check().await.unwrap();
+            assert!(replies.0.lock().unwrap().is_empty());
+        }
+        let expected = match case {
+            "chain" => {
+                let mut next = close("A");
+                next.extend(start("B", json!({"backgroundTaskId":"b"}), false));
+                save(
+                    &pool,
+                    "claude-run:7340901:next",
+                    "claude",
+                    None,
+                    next,
+                    "second job",
+                )
+                .await;
+                check().await.unwrap();
+                assert!(replies.0.lock().unwrap().is_empty());
+                save(
+                    &pool,
+                    "claude-run:7340901:done",
+                    "claude",
+                    None,
+                    close("B"),
+                    "last reply",
+                )
+                .await;
+                "last reply"
+            }
+            "human" => {
+                let mut next = close("A");
+                next.extend(start("foreign", json!({"isAsync":true}), false));
+                save(&pool, "discord:7340901:11", "claude", None, next, "private").await;
+                check().await.unwrap();
+                assert!(replies.0.lock().unwrap().is_empty());
+                save(
+                    &pool,
+                    "claude-run:7340901:done",
+                    "claude",
+                    None,
+                    close("B"),
+                    "also private",
+                )
+                .await;
+                "7340901"
+            }
+            "retired" => {
+                use crate::db::dispatched_sessions::hosted_execution::{
+                    HostedLookup, HostedLookupKey, load_hosted_execution_pg, retire_pg,
+                    test_support as rows,
+                };
+                let key = HostedLookupKey::SessionKey(
+                    "claude/discord_0123456789abcdef/test-node:fixture-7340901",
+                );
+                let HostedLookup::Found(row) = load_hosted_execution_pg(&pool, key).await else {
+                    panic!("missing execution")
+                };
+                retire_pg(&pool, &row, &rows::owner("7340901"), "n1")
+                    .await
+                    .unwrap();
+                "partial"
+            }
+            "codex" | "claude" => {
+                let channel = root.split(':').nth(1).unwrap();
+                record_recent_context_boundary(
+                    Some(&pool),
+                    channel,
+                    &RecentContextBoundary {
+                        kind: RecentContextBoundaryKind::Cleared,
+                        previous_session: None,
+                    },
+                )
+                .await
+                .unwrap();
+                "partial"
+            }
+            "stop" => {
+                let events = start("stop", json!({"task_type":"agent","task_id":"a"}), false);
+                save(
+                    &pool,
+                    "claude-run:7340901:stop",
+                    "claude",
+                    None,
+                    events,
+                    "stopped",
+                )
+                .await;
+                check().await.unwrap();
+                assert!(replies.0.lock().unwrap().is_empty());
+                save(
+                    &pool,
+                    "claude-run:7340901:done",
+                    "claude",
+                    None,
+                    close("B"),
+                    "sibling",
+                )
+                .await;
+                "sibling"
+            }
+            "failed" => {
+                save(
+                    &pool,
+                    "claude-run:7340901:done",
+                    "claude",
+                    None,
+                    failed(),
+                    "fixed and passed",
+                )
+                .await;
+                "fixed and passed"
+            }
+            "refused" | "same" => "fixed and passed",
+            _ => {
+                if case == "followup" {
+                    save(
+                        &pool,
+                        "claude-run:7340901:next",
+                        "claude",
+                        None,
+                        close("A"),
+                        "delegated again",
+                    )
+                    .await;
+                    check().await.unwrap();
+                    assert!(replies.0.lock().unwrap().is_empty());
+                }
+                save(
+                    &pool,
+                    "discord:7340902:12",
+                    "claude",
+                    child.as_deref(),
+                    vec![],
+                    if case == "parent" {
+                        r#"{"status":"failed","summary":"private"}"#
+                    } else {
+                        "private"
+                    },
+                )
+                .await;
+                check().await.unwrap();
+                let wake = replies.0.lock().unwrap().pop().unwrap();
+                assert_eq!(wake.channel, 7340901);
+                assert!(replies.0.lock().unwrap().is_empty());
+                save(
+                    &pool,
+                    "discord:7340901:13",
+                    "claude",
+                    Some(&wake.origin_id),
+                    start("D", json!({"isAsync":true}), false),
+                    "intermediate",
+                )
+                .await;
+                check().await.unwrap();
+                assert!(replies.0.lock().unwrap().is_empty());
+                save(
+                    &pool,
+                    "claude-run:7340901:reply",
+                    "claude",
+                    None,
+                    close("D"),
+                    "last reply",
+                )
+                .await;
+                "last reply"
+            }
+        };
+        check().await.unwrap();
+        let reply = replies.0.lock().unwrap().pop().unwrap();
+        assert_eq!(reply.channel, 7000001);
+        assert!(reply.prompt.contains(expected), "{}", reply.prompt);
+        assert!(!reply.prompt.contains("private") && !reply.prompt.contains("intermediate"));
+        assert!(replies.0.lock().unwrap().is_empty());
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn claude_delegation_waits_for_background_started_by_followup_pg() {
+        scenario("chain").await;
+    }
+    #[tokio::test]
+    async fn discord_turn_closes_only_its_own_delegated_task_pg() {
+        scenario("human").await;
+    }
+    #[tokio::test]
+    async fn cleared_or_retired_execution_releases_waiting_delegation_pg() {
+        scenario("codex").await;
+        scenario("claude").await;
+        scenario("retired").await;
+    }
+    #[tokio::test]
+    async fn failed_background_job_keeps_the_workers_final_answer_pg() {
+        scenario("failed").await;
+        scenario("same").await;
+    }
+    #[tokio::test]
+    async fn refused_background_start_keeps_the_workers_final_answer_pg() {
+        scenario("refused").await;
+    }
+    #[tokio::test]
+    async fn direct_task_stop_closes_only_the_matched_delegation_pg() {
+        scenario("stop").await;
+    }
+    #[tokio::test]
+    async fn parent_delegation_waits_for_the_workers_reply_to_its_child_pg() {
+        scenario("parent").await;
+        scenario("followup").await;
+    }
+}
