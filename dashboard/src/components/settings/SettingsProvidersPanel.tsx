@@ -1,5 +1,6 @@
 import { Check, Plus, RefreshCw } from "lucide-react";
 import { useMemo, useState } from "react";
+import { useProviderCatalog } from "../../api/providers";
 import { ActionMenu } from "../common/ActionMenu";
 import { Cap, CardSkeleton, MeterBar, type DotTone } from "../common/KitPrimitives";
 import { ClaudeAccountList, useClaudeAccounts } from "../stats/StatsAccountLimits";
@@ -30,6 +31,7 @@ const HEALTH_TONE: Record<ProviderHealth, DotTone> = { operational: "ok", degrad
 
 export function SettingsProvidersPanel({ accounts, warningPct, dangerPct, tr }: SettingsProvidersPanelProps) {
   const { providers, loading, error, pendingLogin } = accounts;
+  const { entries, loading: loadingCatalog } = useProviderCatalog();
   const [open, setOpen] = useState<string | null>(null);
   const cswap = useClaudeAccounts(({ ko, en }) => tr(ko, en), "settings", providers.some((p) => p.id === "claude"));
   const summaries = useMemo(() => summarizeProviders(providers, warningPct, dangerPct, tr), [providers, warningPct, dangerPct, tr]);
@@ -86,6 +88,42 @@ export function SettingsProvidersPanel({ accounts, warningPct, dangerPct, tr }: 
           </SettingsDisclosure>
         );
       })}
+      <ProviderFeatures entries={entries} pending={loadingCatalog} accounts={providers} tr={tr} />
+    </section>
+  );
+}
+
+function ProviderFeatures({ entries, pending, accounts, tr }: {
+  entries: ReturnType<typeof useProviderCatalog>["entries"];
+  pending: boolean;
+  accounts: ProviderAuthProvider[];
+  tr: Tr;
+}) {
+  const catalog = new Map(entries.map((entry) => [entry.id, entry]));
+  const ids = new Set([...catalog.keys(), ...accounts.map((provider) => provider.id)]);
+  if (!ids.size && !pending) return null;
+  const status = (supported?: boolean, reason?: string) => {
+    if (supported === true) return tr("지원", "Supported");
+    if (supported !== false) return tr("확인 불가", "Unknown");
+    return [tr("미지원", "Unsupported"), reason].filter(Boolean).join(" · ");
+  };
+  return (
+    <section className="mt-6 border-t border-[var(--line-soft)] pt-4">
+      <h3 className="m-0 text-sm font-semibold">{tr("대화 기능", "Conversation features")}</h3>
+      {pending ? <Cap>{tr("지원 기능을 확인하는 중…", "Checking features…")}</Cap> : (
+        <dl className="m-0 divide-y divide-[var(--line-soft)]">
+          {[...ids].map((id) => {
+            const entry = catalog.get(id);
+            return (
+              <div key={id} className="grid gap-1 py-3 text-[13px] leading-5 break-words sm:grid-cols-[1fr_2fr_2fr] sm:gap-4">
+                <dt className="font-medium">{entry?.display_name || providerDisplayName(id)}</dt>
+                <dd className="m-0">{tr("대화 재개", "Resume")} · {status(entry?.supports_resume, entry?.resume_unavailable_reason)}</dd>
+                <dd className="m-0">{tr("파일 첨부", "Attachments")} · {status(entry?.supports_attachments, entry?.attachments_unavailable_reason)}</dd>
+              </div>
+            );
+          })}
+        </dl>
+      )}
     </section>
   );
 }
