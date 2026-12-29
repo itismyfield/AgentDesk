@@ -208,7 +208,7 @@ pub(super) fn run_bot_spawn_upload_cleanup(provider: &ProviderKind) {
     });
 }
 
-async fn periodic_recovery_pass(
+pub(in crate::services::discord) async fn periodic_recovery_pass(
     is_utility_bot: bool,
     catch_up: impl AsyncFnOnce(),
     agy: impl AsyncFnOnce(),

@@ -169,11 +169,32 @@ async fn start_channel_name(
         let session = data.sessions.get(&channel);
         session.and_then(|session| session.channel_name.clone())
     };
-    let cached = || (shared.http.channel_cache()?.name)(channel);
-    if let Some(name) = named.or(hint).or_else(cached) {
-        return Ok(Some(name));
+    let stream = matches!(shared.provider, ProviderKind::Claude | ProviderKind::Codex);
+    let given = if stream {
+        hint.or(named)
+    } else {
+        named.or(hint)
+    };
+    if given.is_some() {
+        return Ok(given);
+    }
+    if let Some(cache) = shared.http.channel_cache()
+        && let Some(info) = (cache.info)(channel)
+    {
+        if stream && info.kind == crate::domain::channel::ChannelKind::Thread {
+            let id = info.parent_id.ok_or(Unnamed)?;
+            let parent = (cache.category)(info.guild_id, id).unwrap_or_else(|| id.to_string());
+            return Ok(Some(session_runtime::synthetic_thread_channel_name(
+                &parent, channel,
+            )));
+        }
+        return Ok(Some(info.name));
     }
     let looked_up = match shared.gateway_io() {
+        Some(io) if stream => session_runtime::fallback_channel_name(&io, channel)
+            .await
+            .map(Some)
+            .ok_or(Unnamed),
         Some(io) => {
             use crate::services::discord::shared_state::channel::{ChannelRead, ReadMode};
             match (io.read)(channel, ReadMode::Direct).await {

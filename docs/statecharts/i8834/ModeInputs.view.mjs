@@ -10,5 +10,9 @@ export function state(v) {
     return mode + " 다음 글 대기"
 }
 export function step(action, from, to) {
-    return { Accept: "글 도착", Switch: "전환 시작", Resolve: to.phase === "new" ? "성공" : "거절 또는 열기 실패", Handoff: "맨 앞 글 전달", Start: "실행 시작", Finish: "답변 완료", Done: "종료" }[action]
+    if (action === "Resolve") {
+        if (from.phase === "checking") return "명령 거절"
+        return to.phase === "new" ? "열기 성공 및 모드 확정" : "열기 실패 및 전환 취소"
+    }
+    return { Accept: "글 도착", Switch: "전환 시작", Handoff: "맨 앞 글 전달", Start: "실행 시작", Finish: "답변 완료", Done: "종료" }[action]
 }

@@ -131,7 +131,10 @@ pub async fn recover_custody(
     let source = Recovery::Relay(dir, header, host);
     let at = (root, channel);
     let authority = (gate, epoch);
-    recover(at, source, authority, cancel, port, delivery, projection).await
+    Box::pin(recover(
+        at, source, authority, cancel, port, delivery, projection,
+    ))
+    .await
 }
 
 #[derive(Clone, Copy)]
@@ -214,7 +217,7 @@ pub(super) async fn recover(
                 };
                 let authority = (gate, epoch);
                 let notices = screen.map(|screen| (screen, activity.screen_notices()));
-                let read = async move {
+                let mut read = Box::pin(async move {
                     if let Some((screen, notices)) = notices {
                         let transcript = live.transcript.as_ref();
                         screen
@@ -226,11 +229,10 @@ pub(super) async fn recover(
                     } else {
                         Ok(None)
                     }
-                };
+                });
                 let typing = follow.is_some()
                     && crate::services::tui_input::input_key::is_discord_key(key.id.get());
                 let read = async move {
-                    tokio::pin!(read);
                     tokio::select! {
                         biased;
                         result = &mut read => result,
@@ -859,7 +861,7 @@ pub async fn finish_recorded(
     let Some(replay) = try_custody(open, "replay custody held")? else {
         return Ok(false);
     };
-    finish_replay(replay, port, delivery, projection).await
+    Box::pin(finish_replay(replay, port, delivery, projection)).await
 }
 
 pub async fn finish_live_recorded(
@@ -869,7 +871,8 @@ pub async fn finish_live_recorded(
     delivery: &impl DeliveryLease,
     projection: &impl Projection,
 ) -> Result<bool, StoreError> {
-    finish_replay(live.into_replay(plan)?, port, delivery, projection).await
+    let replay = live.into_replay(plan)?;
+    Box::pin(finish_replay(replay, port, delivery, projection)).await
 }
 
 async fn finish_replay(

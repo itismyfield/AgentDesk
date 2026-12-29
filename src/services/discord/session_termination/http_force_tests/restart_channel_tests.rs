@@ -605,6 +605,10 @@ fn switch_interrupts_answer_and_keeps_two_waiting_inputs() {
             told[0],
             "진행 중인 답변은 여기서 멈춰요. 이미 나온 글은 남아요."
         );
+        assert!(
+            told.iter().any(|line| line.contains("열지 못했어요")),
+            "{told:?}"
+        );
         let opened = opened.await.unwrap();
         assert_eq!(opened, (Some(Mode::Stream), 0), "{told:?}");
         assert!(!cores[0].world().sessions[0].live);

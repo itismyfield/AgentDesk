@@ -139,8 +139,12 @@ struct Stream {
 
 impl Stream {
     async fn start(dialect: Dialect) -> Self {
-        let root = tempfile::tempdir_in("/tmp").unwrap();
-        let (relay, peer) = Peer::start_as(root.path(), dialect.id()).await;
+        Self::start_on(dialect, CHANNEL, Path::new("/tmp")).await
+    }
+
+    async fn start_on(dialect: Dialect, channel: u64, base: &Path) -> Self {
+        let root = tempfile::tempdir_in(base).unwrap();
+        let (relay, peer) = Peer::start_as(root.path(), dialect.id(), channel).await;
         let gate = ownership::gate(dialect.id());
         Self {
             root,
@@ -960,6 +964,244 @@ async fn output_after_the_terminal_is_published_once_across_restart() {
         }
     })
     .await;
+}
+
+#[test]
+fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        ExpectedExecution, HostedState, ProcessStamp, test_support,
+    };
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
+    use crate::services::discord::{
+        agy_delivery::{LiveReplay, TranscriptSource, record_custody_scan, unfinished},
+        make_shared_data_for_tests_with_storage,
+        outbound::o_writer_io::agy::recovery::recover_pending,
+        runtime_bootstrap::spawns::periodic_recovery_pass,
+        shared_state::ChannelOwners,
+        task_supervisor::spawn_observed,
+        test_fixtures::{
+            discord_http::{MockDiscord, message_json},
+            discord_user_json,
+        },
+    };
+    use crate::services::tui_o::cutover::test_override;
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+    use crate::utils::process_image::provenance::{StartIdentity, process_start_for_test};
+    use tokio::sync::Barrier;
+
+    async fn run(
+        dialect: Dialect,
+        channel: u64,
+        both: &Barrier,
+        root: &Path,
+        pool: &sqlx::PgPool,
+        owners: ChannelOwners,
+    ) {
+        let mut stream = Stream::start_on(dialect, channel, root).await;
+        let (dir, header) = stream.source();
+        let mut owner = stream.relay.launch.plan().owner.clone();
+        owner.runtime_root = root.display().to_string();
+        owner.logical_key = format!("AgentDesk-{}-hosted", dialect.id());
+        let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let inner = Arc::get_mut(&mut shared).unwrap();
+        inner.provider = dialect.provider();
+        inner.set_token_hash_for_test(&owner.discord_token_hash);
+        assert!(shared.restart.native_channel_owners.set(owners).is_ok());
+        let pid = std::process::id();
+        let start = match process_start_for_test(pid).unwrap().identity {
+            StartIdentity::LinuxTicks(n) => format!("linux-ticks:{n}"),
+            StartIdentity::Darwin { seconds, micros } => format!("darwin:{seconds}.{micros:06}"),
+        };
+        let nonce = header.execution_nonce.simple().to_string();
+        let mut record = test_support::record(&owner, &nonce, HostedState::Bound);
+        record.direct = true;
+        record.location = None;
+        record.expected = Some(ExpectedExecution::created(
+            &owner,
+            &nonce,
+            ProcessStamp { pid, start },
+        ));
+        record.source_ref.initial_source = Some(format!("{}:{}", header.log_id, dir.display()));
+        let session_key = format!(
+            "{}/{}/{}:{}",
+            owner.provider, owner.discord_token_hash, owner.owner_node, owner.logical_key
+        );
+        let key = stream.relay.key;
+        let lease = TurnLease {
+            key,
+            revision: NonZeroU64::MIN,
+        };
+        let gate = stream.gate.clone();
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, identity_kind,
+            discord_token_hash,channel_id,instance_id,hosted_execution,active_turn_nonce)
+            VALUES ($1,$2,'turn_active','discord_channel',$3,$4,$5,$6,$7)",
+        )
+        .bind(&session_key)
+        .bind(&owner.provider)
+        .bind(&owner.discord_token_hash)
+        .bind(&owner.channel_id)
+        .bind(&owner.owner_node)
+        .bind(test_support::wire(&record))
+        .bind(key.nonce.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+        let source = TranscriptSource {
+            session_key,
+            logical_channel: channel,
+            channel_name: None,
+            dispatch_id: None,
+            user_text: "original".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            channel_context: false,
+            prompt_context: None,
+            default_usage_profile: false,
+        };
+        LiveReplay::reserve_for_test(
+            root,
+            &gate,
+            stream.epoch,
+            lease,
+            (header.execution_nonce, &[], Some(&source)),
+        );
+        let running = Notify::new();
+        let mut seen = Seen(|prompt: &output::RecordedPrompt| {
+            if prompt.output.tools.contains_key("t") {
+                running.notify_one();
+            }
+        });
+        let request = stream.relay.request(None);
+        let authority = (gate.as_ref(), stream.epoch);
+        let drive = prompt_recorded(&stream.relay.launch, request, authority, &mut seen);
+        let (done, id) = tokio::join!(Box::pin(drive), async {
+            let id = stream.agent.open().await;
+            let mut call = tool();
+            call["status"] = json!("in_progress");
+            stream.agent.update(call).await;
+            running.notified().await;
+            both.wait().await;
+            gate.lost();
+            id
+        });
+        assert!(matches!(done, Err(PromptFailure::Held(_))), "{done:?}");
+        stream.epoch = gate.acquired();
+        stream.relay.reattach();
+        both.wait().await;
+        if channel == 88341 {
+            record_custody_scan(root, [88341, 88342]);
+        }
+        both.wait().await;
+        let issued = Arc::new(std::sync::atomic::AtomicU64::new(1000));
+        let mock = MockDiscord::start_with_request(move |method, uri, body| {
+            let path = uri.path();
+            let message =
+                |id, text: &str| message_json(id, channel, 9, text, "2026-10-02T00:00:00+00:00");
+            let result = if path.ends_with("/users/@me") {
+                discord_user_json(9, "fixture", true)
+            } else if method == axum::http::Method::GET && path.ends_with("/messages") {
+                json!([message(99, "earlier")])
+            } else {
+                let body = serde_json::from_slice::<Value>(body).unwrap_or_default();
+                let id = path
+                    .rsplit('/')
+                    .next()
+                    .and_then(|last| last.parse().ok())
+                    .unwrap_or_else(|| issued.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+                message(id, body["content"].as_str().unwrap_or_default())
+            };
+            std::future::ready(Some((200, result)))
+        })
+        .await;
+        let http = mock.http.clone();
+        let recovery = spawn_observed("periodic_catch_up", async move {
+            for _ in 0..2 {
+                periodic_recovery_pass(
+                    false,
+                    async || {},
+                    async || {
+                        recover_pending(&http, &shared, None).await;
+                    },
+                )
+                .await;
+            }
+        });
+        until(|| {
+            active(channel)
+                .and_then(|s| s.recovered(stream.relay.launch.header(), key))
+                .is_some()
+        })
+        .await;
+        both.wait().await;
+        stream
+            .agent
+            .update(
+                json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed"}),
+            )
+            .await;
+        stream.agent.say("tool answer").await;
+        stream.agent.end(id).await;
+        recovery.await.unwrap();
+        let posted = mock.successful_requests_for(channel);
+        assert_eq!(
+            posted
+                .iter()
+                .filter(|request| request.starts_with("POST ") && request.contains("tool answer"))
+                .count(),
+            1,
+            "{dialect:?} {posted:?}"
+        );
+        assert!(unfinished(root, channel).unwrap().is_empty(), "{dialect:?}");
+        let (done, seen) = stream
+            .turn(stream.next(), async |agent: &mut Agent| {
+                let frame = agent.frame().await;
+                assert_eq!(frame["method"], "session/prompt");
+                assert_eq!(frame["params"]["sessionId"], agent.session());
+                agent.say("continued").await;
+                agent.end(frame["id"].as_u64().unwrap()).await;
+            })
+            .await;
+        done.unwrap();
+        assert_eq!(seen.terminal.as_deref(), Some("continued"));
+        gate.lost();
+        until(|| !autonomous::watched(channel, stream.execution())).await;
+    }
+
+    let runtime = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let base = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+    let owners = |d: Dialect| {
+        let ns = format!("{}/{}", d.id(), test_support::TOKEN);
+        ChannelOwners::new(ActivationRoot::activate(&authority, &base, &ns).unwrap()).unwrap()
+    };
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_stack_size(2 * 1024 * 1024)
+        .on_thread_start(|| {
+            std::mem::forget(crate::config::session_hosts::force_for_test(
+                Some("test-node"),
+                &[],
+            ));
+            std::mem::forget(test_override::force_channels(&[
+                (88341, ClaudeTui),
+                (88342, CodexTui),
+            ]));
+        })
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let db = TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            let both = Barrier::new(2);
+            let turn = |d, c| Box::pin(run(d, c, &both, &base, &pool, owners(d)));
+            within(async {
+                tokio::join!(turn(Dialect::Claude, 88341), turn(Dialect::Codex, 88342));
+            })
+            .await;
+            pool.close().await;
+            db.drop().await;
+        });
 }
 
 #[tokio::test]

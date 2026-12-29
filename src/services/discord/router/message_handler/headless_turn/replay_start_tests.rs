@@ -460,6 +460,98 @@ async fn i10742_turn_start_names_a_cached_channel_or_thread_while_discord_blocks
 }
 
 #[test]
+fn opening_same_title_threads_registers_distinct_sessions_pg() {
+    if !child(concat!(
+        module_path!(),
+        "::opening_same_title_threads_registers_distinct_sessions_pg"
+    )) {
+        return;
+    }
+    intake_replay_rt().block_on(async {
+        use crate::db::dispatched_sessions::load_provider_session_ids_pg;
+        use crate::domain::host_observation::HostKind;
+        use crate::services::discord::{
+            agy_delivery::record_custody_scan, internal_api, session_locator,
+        };
+        use crate::services::session_host::thread_host::{Mode, begin_move};
+        use crate::services::tui_o::{cutover::test_override, ownership};
+
+        let [parent, first, second, legacy] = [883400, 883401, 883402, 883403].map(ChannelId::new);
+        let provider = ProviderKind::Claude;
+        let mut host = Host::with_thread(parent, first, provider.clone()).await;
+        for channel in [second, legacy] {
+            host.mock.add_thread(channel.get(), parent.get());
+            host.channels.push(channel);
+        }
+        let kind = crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+        let _boot = test_override::force_channels(&[(parent.get(), kind)]);
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some("test-node"),
+            &[(parent.get(), "test-node")],
+        );
+        let shared = &host.shared;
+        let hash = &shared.token_hash;
+        let title = provider.build_tmux_session_name("busy-thread");
+        let previous = build_namespaced_session_key(hash, &provider, &title);
+        let saved = uuid::Uuid::new_v4().to_string();
+        internal_api::hook_session(
+            serde_json::from_value(serde_json::json!({
+                "session_key":previous, "provider":"claude", "channel_id":legacy.to_string(),
+                "identity_kind":"discord_channel", "discord_token_hash":hash,
+                "status":"idle", "claude_session_id":saved
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        ownership::gate(provider.as_str()).acquired();
+        record_custody_scan(host.root.path(), []);
+        shared
+            .restart
+            .reconcile_done
+            .store(true, std::sync::atomic::Ordering::Release);
+        let open = async |channel: ChannelId| {
+            begin_move(channel.get(), HostKind::HerdrCore, None, Some(Mode::Stream));
+            let result = start_reserved_headless_turn_with_owner(
+                &shared.gateway_io().unwrap(),
+                channel,
+                "",
+                "caller",
+                UserId::new(7),
+                shared,
+                "test-token",
+                None,
+                None,
+                None,
+                None,
+                HeadlessTurnReservation::opening(),
+            )
+            .await;
+            let row = session_locator::current_row(&host.pool, hash, &provider, channel.get())
+                .await
+                .unwrap();
+            let (_, key) =
+                row.unwrap_or_else(|| panic!("thread {channel} not registered: {result:?}"));
+            let ids = load_provider_session_ids_pg(&host.pool, &key, Some("claude"))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                ids.cwd.as_deref().map(std::path::Path::new),
+                Some(host._workspace.path().canonicalize().unwrap().as_path()),
+                "{result:?}"
+            );
+            ids
+        };
+        let a = open(first).await;
+        let b = open(second).await;
+        assert_ne!(a.resolved_session_key, b.resolved_session_key);
+        assert_eq!(open(legacy).await.claude_session_id, Some(saved));
+        host.close().await;
+    });
+}
+
+#[test]
 fn moved_terminal_resumes_one_session_and_fences_the_previous_turn_pg() {
     if !child(concat!(
         module_path!(),

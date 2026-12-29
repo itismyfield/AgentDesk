@@ -201,12 +201,12 @@ impl From<&Arc<serenity::Cache>> for ChannelCache {
                     .get(&id_bridge::sdk_channel(parent))
                     .map(|c| c.name.clone())
             }),
-            name: Arc::new(move |id| {
+            info: Arc::new(move |id| {
                 let id = id_bridge::sdk_channel(id);
                 cache.guilds().into_iter().find_map(|guild| {
                     let guild = cache.guild(guild)?;
                     let thread = || guild.threads.iter().find(|t| t.id == id);
-                    Some(guild.channels.get(&id).or_else(thread)?.name.clone())
+                    guild.channels.get(&id).or_else(thread).map(channel_info)
                 })
             }),
         }
