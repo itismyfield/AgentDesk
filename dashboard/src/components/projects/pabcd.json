@@ -45,6 +45,7 @@
       "id": "c",
       "name": "C 검증 결과",
       "judges": "land",
+      "needs": ["b"],
       "run": {"tool": "ci_status"},
       "pass": [
         {"measure": "required_failed", "op": "==", "value": 0},
