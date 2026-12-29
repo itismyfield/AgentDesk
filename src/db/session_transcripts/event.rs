@@ -190,21 +190,6 @@ pub fn headless_final_message<'a>(
     if is_no_reply_only(answer) {
         return Err(NoReply);
     }
-    if answer != text.trim() {
-        let turn_start = before_result
-            .iter()
-            .rposition(|event| is(event, "user"))
-            .map_or(0, |i| i + 1);
-        let remaining = before_result[turn_start..]
-            .iter()
-            .filter(|event| is(event, "assistant"))
-            .try_fold(text, |rest, event| {
-                rest.strip_prefix(successful_assistant_text(event)?)
-            });
-        if remaining != Some("") {
-            return Err(ResultUnverified);
-        }
-    }
     Ok(FinalMessage {
         text: answer,
         result_event_index: Some(index),
