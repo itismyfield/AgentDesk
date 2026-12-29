@@ -5,6 +5,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use super::health::{self, HealthRegistry};
 use super::router::{HeadlessTurnStartError, HeadlessTurnStartOutcome};
+pub use super::shared_state::{ManualDeliveryAttempt, ManualSend};
 use crate::db::agents::AgentChannelBindings;
 use crate::domain::agent_handoff::{AgentHandoffChannelKind, HandoffMessageKind, InterruptPolicy};
 use crate::domain::bot_role::UtilityBotRole;
@@ -12,35 +13,6 @@ use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::domain::provider::ProviderKind;
 use crate::services::agents::delegation::DelegationTerms;
 use crate::services::discord::command_audit::CommandActor;
-pub type ManualDeliveryAttempt = Result<(&'static str, String), (&'static str, String)>;
-
-pub enum ManualSend {
-    BeforePost(&'static str, String),
-    BotUnavailable(&'static str, String),
-    Answered(&'static str, String),
-    DiscordFailed(&'static str, String),
-}
-
-impl ManualSend {
-    pub fn attempt(self) -> ManualDeliveryAttempt {
-        match self {
-            Self::BeforePost(status, body) | Self::BotUnavailable(status, body) => {
-                Err((status, body))
-            }
-            Self::Answered(status, body) => Ok((status, body)),
-            Self::DiscordFailed(status, detail) => {
-                let error = format!("Discord send failed: {detail}");
-                let body = serde_json::json!({"ok": false, "error": error});
-                Ok((status, body.to_string()))
-            }
-        }
-    }
-
-    pub fn reply(self) -> (&'static str, String) {
-        self.attempt().unwrap_or_else(std::convert::identity)
-    }
-}
-
 mod thread_worker;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

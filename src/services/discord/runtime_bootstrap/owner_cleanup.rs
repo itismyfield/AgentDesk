@@ -1,7 +1,7 @@
 use super::super::*;
 use super::instance;
 use super::owner_execution::Settled;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::*;
 use crate::logging::pg_census;
 use crate::services::claude_tui::hook_relay::failure_sweep;

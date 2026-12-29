@@ -1,6 +1,6 @@
 use super::super::*;
 use super::instance;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::*;
 use crate::logging::pg_census;
 use crate::services::agent_protocol::RuntimeHandoffKind;

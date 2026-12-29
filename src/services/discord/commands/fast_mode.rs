@@ -2,7 +2,7 @@ use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::formatting::text_reply;
 use crate::services::discord::id_bridge;
-use crate::services::discord::outbound::ports::provider_http;
+use crate::services::discord::outbound::bot_http::provider_http;
 use crate::services::session_host::surface_policy::uses_relay;
 
 use super::super::{
@@ -56,7 +56,7 @@ pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(
         channel_id,
         &effective_provider,
         ctx.data().shared.feature_command_channel_id(
-            &(&provider_http(&ctx.data().shared, ctx.serenity_context())).into(),
+            &(&provider_http(&ctx.data().shared.http, ctx.serenity_context())).into(),
             channel_id,
         ),
     )

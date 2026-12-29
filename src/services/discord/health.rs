@@ -13,22 +13,7 @@ use poise::serenity_prelude as serenity;
 use super::SharedData;
 #[cfg(any(test, feature = "test-support"))]
 use super::outbound::bot_http::UtilityBotClient;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UtilityBotUserIdResolution {
-    Resolved(u64),
-    Unconfigured,
-    Unavailable,
-}
-
-impl UtilityBotUserIdResolution {
-    pub fn user_id(self) -> Option<u64> {
-        match self {
-            Self::Resolved(user_id) => Some(user_id),
-            Self::Unconfigured | Self::Unavailable => None,
-        }
-    }
-}
-
+pub use super::shared_state::UtilityBotUserIdResolution;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::provider::ProviderKind;
 
@@ -129,7 +114,6 @@ pub use snapshot::{
 
 pub(super) mod registry {
     use super::Instant;
-    use crate::services::discord::shared_state::health_ports::RegistryPorts;
     use serde::Serialize;
     use std::sync::{Arc, atomic::AtomicU64};
     #[derive(Clone)]
@@ -153,11 +137,11 @@ pub(super) mod registry {
         }
     }
 
-    pub struct HealthRegistry<T> {
+    pub struct HealthRegistry<T, B> {
         pub(super) providers: Arc<tokio::sync::Mutex<Vec<ProviderEntry<T>>>>,
         pub(super) registrations: AtomicU64,
         pub(super) started_at: Instant,
-        pub(in crate::services::discord) bots: RegistryPorts,
+        pub(in crate::services::discord) bots: B,
         #[cfg(any(test, feature = "test-support"))]
         pub decision_deliveries: std::sync::OnceLock<std::sync::Mutex<Vec<String>>>,
     }
@@ -192,13 +176,19 @@ fn agy_gateway_restarting(shared: &SharedData) -> bool {
         || shared.restart.restart_pending.load(Ordering::Acquire)
 }
 
+pub(super) static REGISTRY_FACTORY: std::sync::OnceLock<fn() -> HealthRegistry> =
+    std::sync::OnceLock::new();
+
 impl HealthRegistry {
-    #[cfg(any(test, feature = "test-support"))]
     pub fn new() -> Self {
-        super::outbound::bot_http::new_registry()
+        #[cfg(any(test, feature = "test-support"))]
+        super::outbound::registry::install();
+        REGISTRY_FACTORY
+            .get()
+            .expect("registry ports not installed")()
     }
 
-    pub(super) fn with_ports(bots: super::shared_state::health_ports::RegistryPorts) -> Self {
+    pub(super) fn with_ports(bots: super::shared_state::RegistryPorts) -> Self {
         super::tui_prompt_relay::install_observer_publication();
         Self {
             providers: Arc::default(),

@@ -4,7 +4,7 @@ use crate::db::provider_session_prompts;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::formatting::text_reply;
 use crate::services::discord::id_bridge;
-use crate::services::discord::outbound::ports::provider_http;
+use crate::services::discord::outbound::bot_http::provider_http;
 
 pub mod reconstruct;
 
@@ -146,7 +146,7 @@ pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) ->
             let parent = if is_dm {
                 None
             } else {
-                let http = provider_http(&data.shared, ctx.serenity_context());
+                let http = provider_http(&data.shared.http, ctx.serenity_context());
                 super::super::resolve_thread_parent(&(&http).into(), channel).await
             };
             let author = (

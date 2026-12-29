@@ -701,7 +701,7 @@ mod legacy_busy_tests {
     }
 }
 
-pub(super) fn spawn_execution(
+pub(in crate::services::discord) fn spawn_execution(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     config: Option<&TuiOConfig>,
@@ -723,7 +723,7 @@ pub(super) fn spawn_execution(
 pub use super::owner_execution::execution_candidates;
 use super::owner_execution::gateway_candidates;
 
-pub(super) async fn resume_gateway(
+pub(in crate::services::discord) async fn resume_gateway(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     config: Option<&TuiOConfig>,

@@ -1,6 +1,6 @@
 use super::super::*;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::*;
 use crate::services::cluster::intake_worker::{IntakeTurnPort, IntakeWorkerConfig, WorkerTurn};
 use crate::services::cluster::node_registry::register_intake_worker_provider;

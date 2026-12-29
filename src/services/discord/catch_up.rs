@@ -424,10 +424,18 @@ async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
     restore.await
 }
 
+use super::runtime_bootstrap::o_writer_host;
 use super::tui_prompt_relay::notice_gateway;
 pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
-    refresh_writers: |s, p, c| Box::pin(super::runtime_bootstrap::refresh_writers(s, p, c)),
-    prepare_owner: |s| Box::pin(super::runtime_bootstrap::prepare_owner_rest(s)),
+    refresh_writers: |shared, provider, config| {
+        Box::pin(async move {
+            o_writer_host::resume_gateway(shared, provider, config).await;
+            if config.is_some() {
+                o_writer_host::spawn_execution(shared, provider, config);
+            }
+        })
+    },
+    prepare_owner: |s| Box::pin(o_writer_host::prepare_owner_rest(s)),
     prepare_attachments: |pool, id, items| {
         Box::pin(
             super::router::message_handler::attachments::prepare_portable_attachments(

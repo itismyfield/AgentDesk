@@ -381,8 +381,4 @@ mod enqueue {
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AttachmentDescriptor {
-    pub filename: String,
-    pub url: String,
-}
+pub use crate::services::discord::shared_state::AttachmentDescriptor;

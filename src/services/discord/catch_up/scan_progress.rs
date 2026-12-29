@@ -1,5 +1,5 @@
 use super::super::runtime_store;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) use super::super::shared_state::catch_up_retry::scan::clear_channel_discarding_catch_up_backlog;
 use super::super::shared_state::catch_up_retry::scan::path;
 pub(super) use super::super::shared_state::catch_up_retry::scan::{

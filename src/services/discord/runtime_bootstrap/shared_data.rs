@@ -1,6 +1,6 @@
 use super::super::*;
 use super::restored_state::restore_model_overrides;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::*;
 
 pub(super) struct RuntimeServices {

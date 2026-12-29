@@ -2,7 +2,7 @@ use crate::domain::ids::ChannelId;
 use crate::logging::intake_stage::Span;
 use crate::services::channel_roles::config_projection::remember_channel_identity;
 use crate::services::discord::id_bridge::{self, channel_info};
-use crate::services::discord::outbound::ports::provider_http;
+use crate::services::discord::outbound::bot_http::provider_http;
 use crate::services::discord::outbound::rest::channel as fetch_channel;
 use crate::services::discord::session_runtime::known_thread_parent;
 use crate::services::discord::shared_state::ChannelCache;
@@ -298,7 +298,7 @@ mod turn {
 
     impl<'a> QueueTransport<'a> {
         pub fn for_command(data: &'a Data, ctx: &'a serenity::Context) -> Self {
-            let http = provider_http(&data.shared, ctx);
+            let http = provider_http(&data.shared.http, ctx);
             let ctx = crate::services::discord::outbound::bot_http::context(&data.shared.http)
                 .or_else(|| Arc::ptr_eq(&http, &ctx.http).then_some(ctx));
             Self {

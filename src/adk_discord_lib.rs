@@ -223,7 +223,7 @@ pub mod services {
         };
         #[cfg(unix)]
         pub use commands::stop::run_hosted_agent_stop;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         use formatting::Context;
         use formatting::tool_markdown::truncate_str;
         #[cfg(any(test, feature = "test-support"))]
@@ -460,7 +460,7 @@ pub mod services {
         pub use session_owner_port::SESSION_OWNER_PORT;
 
         use crate::domain::ids::{ChannelId, MessageId, UserId};
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         use poise::serenity_prelude as serenity;
         pub use prompt_builder::DispatchProfile;
         pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;

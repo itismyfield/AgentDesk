@@ -51,16 +51,7 @@ use self::codex_idle_rollout::spawn_codex_idle_rollout_relay;
 
 mod synthetic_start_wiring;
 
-pub type NoticeSender = Box<
-    dyn Fn(
-            ChannelId,
-            String,
-        )
-            -> futures::future::BoxFuture<'static, Result<crate::domain::ids::MessageId, String>>
-        + Send
-        + Sync,
->;
-
+pub use super::shared_state::NoticeSender;
 #[cfg(unix)]
 mod claude_idle_runtime;
 #[cfg(unix)]

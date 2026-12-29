@@ -1,7 +1,7 @@
 use crate::domain::ids::ChannelId;
 use crate::services::discord::formatting::{Context, text_reply};
 use crate::services::discord::id_bridge;
-use crate::services::discord::outbound::ports::provider_http;
+use crate::services::discord::outbound::bot_http::provider_http;
 mod native_stop;
 use poise::serenity_prelude as serenity;
 
@@ -90,7 +90,7 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
     }
 
     log_command_received!(channel.get(), user_name, "/clear");
-    let http = provider_http(&data.shared, ctx.serenity_context());
+    let http = provider_http(&data.shared.http, ctx.serenity_context());
     let report = match ClearCommand::Slash
         .run(
             &(&http).into(),

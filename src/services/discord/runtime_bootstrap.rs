@@ -22,17 +22,6 @@ mod intake;
 pub mod intake_delivery_sweep;
 pub mod native_input;
 pub mod o_writer_host;
-pub(super) async fn refresh_writers(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    config: Option<&crate::services::tui_o::shadow::tap::TuiOConfig>,
-) {
-    o_writer_host::resume_gateway(shared, provider, config).await;
-    if config.is_some() {
-        o_writer_host::spawn_execution(shared, provider, config);
-    }
-}
-pub(super) use o_writer_host::prepare_owner_rest;
 pub mod orphan_recovery;
 pub mod owner_cleanup;
 pub mod owner_execution;

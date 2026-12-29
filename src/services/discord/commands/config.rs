@@ -1,7 +1,7 @@
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::services::discord::formatting::text_reply;
 use crate::services::discord::id_bridge;
-use crate::services::discord::outbound::ports::provider_http;
+use crate::services::discord::outbound::bot_http::provider_http;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -35,7 +35,7 @@ pub(super) async fn feature_target(ctx: Context<'_>) -> (ProviderKind, Option<St
     let mut name = super::autocomplete::routed_name(ctx).await;
     let (data, channel) = (ctx.data(), id_bridge::channel_id(ctx.channel_id()));
     if name.is_none() {
-        let http = provider_http(&data.shared, ctx.serenity_context());
+        let http = provider_http(&data.shared.http, ctx.serenity_context());
         name = super::super::session_runtime::fallback_channel_name(&(&http).into(), channel).await;
     }
     channel_target(&data.shared, channel, &data.provider, name).await
@@ -155,7 +155,7 @@ mod provider_settings_host {
 }
 pub(in crate::services::discord) use channel::{channel_target, session_toggle_reset_line};
 pub(in crate::services::discord) use effort::effort_entry_choices;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use effort::validate_effort_entry;
 #[cfg(any(test, feature = "test-support"))]
 pub use effort::{channel_model_and_effort, update_channel_effort};

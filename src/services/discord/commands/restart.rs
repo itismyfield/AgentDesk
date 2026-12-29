@@ -1,7 +1,7 @@
 use crate::domain::ids::ChannelId;
 use crate::services::discord::formatting::text_reply;
 use crate::services::discord::id_bridge;
-use crate::services::discord::outbound::ports::provider_http;
+use crate::services::discord::outbound::bot_http::provider_http;
 use poise::serenity_prelude as serenity;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 use std::sync::Arc;
@@ -71,7 +71,7 @@ pub(in crate::services::discord) async fn cmd_restart(ctx: Context<'_>) -> Resul
     let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
     let serenity_ctx = ctx.serenity_context();
     restart_channel(
-        &provider_http(&ctx.data().shared, serenity_ctx),
+        &provider_http(&ctx.data().shared.http, serenity_ctx),
         ctx.data(),
         id_bridge::channel_id(ctx.channel_id()),
         (user_name, command_name, ctx.id()),

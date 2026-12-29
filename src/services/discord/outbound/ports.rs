@@ -185,10 +185,6 @@ pub fn close_thread(
     })
 }
 
-pub fn provider_http(shared: &SharedData, ctx: &serenity::Context) -> Arc<serenity::Http> {
-    bot_http::bot(&shared.http).unwrap_or_else(|| ctx.http.clone())
-}
-
 pub use crate::services::discord::commands::control::{IdleClear, check_idle};
 #[cfg(windows)]
 pub use crate::services::discord::commands::control::{WINDOWS_RELAY, WindowsRelay};

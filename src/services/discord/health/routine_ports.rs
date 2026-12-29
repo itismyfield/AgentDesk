@@ -2,6 +2,7 @@ use std::sync::{Arc, atomic::Ordering};
 
 use sqlx::PgPool;
 
+pub use super::super::shared_state::RoutineOwner;
 use super::{HealthRegistry, SharedData};
 use super::{HttpStart, ThreadTurnRuntime};
 use crate::db::postgres::PooledAdvisoryLock;
@@ -11,11 +12,6 @@ use crate::services::cluster::node_registry::ClusterRuntime;
 use crate::services::discord::adk_session::registered_channel_fallback_name;
 use crate::services::discord::agentdesk_config::thread_inheritance_enabled;
 use crate::services::discord::router::HeadlessTurnStartError;
-pub struct RoutineOwner {
-    pub io: crate::services::discord::shared_state::TurnIo,
-    pub owner: Arc<dyn Send + Sync>,
-    pub target: Box<dyn FnOnce() -> RoutineInputTarget + Send + Sync>,
-}
 impl RoutineOwner {
     fn owns(self, target: &RoutineInputTarget) -> bool {
         target.owns(self.owner)

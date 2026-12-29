@@ -1,6 +1,6 @@
 use crate::services::discord::formatting::text_reply;
 use crate::services::discord::id_bridge;
-use crate::services::discord::outbound::ports::provider_http;
+use crate::services::discord::outbound::bot_http::provider_http;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -247,7 +247,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     let mut cleared = false;
     let result = movement::apply(
         crate::services::discord::outbound::ports::IdleClear(
-            &(&provider_http(&data.shared, ctx)).into(),
+            &(&provider_http(&data.shared.http, ctx)).into(),
             &data.shared,
         ),
         &pending,

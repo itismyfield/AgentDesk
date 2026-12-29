@@ -15,8 +15,104 @@ use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use super::shared_data::HealthRegistry;
 use super::task_notification_delivery::{CardEnsureError, TaskCardEvent};
-use super::tui_prompt_relay::NoticeSender;
+use crate::services::routines::discord_port::RoutineInputTarget;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UtilityBotUserIdResolution {
+    Resolved(u64),
+    Unconfigured,
+    Unavailable,
+}
+
+impl UtilityBotUserIdResolution {
+    pub fn user_id(self) -> Option<u64> {
+        match self {
+            Self::Resolved(user_id) => Some(user_id),
+            Self::Unconfigured | Self::Unavailable => None,
+        }
+    }
+}
+
+pub type ManualDeliveryAttempt = Result<(&'static str, String), (&'static str, String)>;
+
+pub enum ManualSend {
+    BeforePost(&'static str, String),
+    BotUnavailable(&'static str, String),
+    Answered(&'static str, String),
+    DiscordFailed(&'static str, String),
+}
+
+impl ManualSend {
+    pub fn attempt(self) -> ManualDeliveryAttempt {
+        match self {
+            Self::BeforePost(status, body) | Self::BotUnavailable(status, body) => {
+                Err((status, body))
+            }
+            Self::Answered(status, body) => Ok((status, body)),
+            Self::DiscordFailed(status, detail) => {
+                let error = format!("Discord send failed: {detail}");
+                let body = serde_json::json!({"ok": false, "error": error});
+                Ok((status, body.to_string()))
+            }
+        }
+    }
+
+    pub fn reply(self) -> (&'static str, String) {
+        self.attempt().unwrap_or_else(std::convert::identity)
+    }
+}
+
+use crate::domain::{bot_role::UtilityBotRole, outbound::key::ManualOutboundDeliveryId};
+use crate::services::discord::command_audit::CommandActor;
+use crate::services::routines::discord_port::RoutineBotHttpResult;
+
+pub struct RegistryPorts {
+    pub(in crate::services::discord) clients: Box<dyn std::any::Any + Send + Sync>,
+    pub(in crate::services::discord) runtime: RuntimePorts,
+    pub(in crate::services::discord) init: fn(&HealthRegistry),
+    pub(in crate::services::discord) reply: fn(&HealthRegistry, &crate::config::Config),
+    pub(in crate::services::discord) identity:
+        fn(&HealthRegistry, UtilityBotRole) -> PortFuture<'_, UtilityBotUserIdResolution>,
+    pub(in crate::services::discord) routine:
+        for<'a> fn(&'a HealthRegistry, &'a str) -> PortFuture<'a, RoutineBotHttpResult>,
+    pub(in crate::services::discord) channel:
+        for<'a> fn(&'a HealthRegistry, &'a str) -> PortFuture<'a, Result<TurnIo, String>>,
+    pub(in crate::services::discord) delete: for<'a> fn(
+        &'a HealthRegistry,
+        &'a str,
+        ChannelId,
+        MessageId,
+    ) -> PortFuture<'a, Result<(), String>>,
+    pub(in crate::services::discord) handoff: for<'a> fn(
+        &'a HealthRegistry,
+        &'a sqlx::PgPool,
+        (&'a str, &'a str, &'a str, &'a str),
+        Option<ManualOutboundDeliveryId<'a>>,
+        CommandActor,
+    ) -> PortFuture<'a, ManualSend>,
+}
+pub struct RoutineOwner {
+    pub io: crate::services::discord::shared_state::TurnIo,
+    pub owner: Arc<dyn Send + Sync>,
+    pub target: Box<dyn FnOnce() -> RoutineInputTarget + Send + Sync>,
+}
+pub type NoticeSender = Box<
+    dyn Fn(
+            ChannelId,
+            String,
+        )
+            -> futures::future::BoxFuture<'static, Result<crate::domain::ids::MessageId, String>>
+        + Send
+        + Sync,
+>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentDescriptor {
+    pub filename: String,
+    pub url: String,
+}
+
 use crate::domain::channel::{ChannelMessage, MarkedMessage};
 use crate::domain::ids::{ChannelId, MessageId, UserId};
 use crate::domain::outbound::OutboundDelivery;
@@ -63,9 +159,9 @@ pub struct RuntimePorts {
     pub prepare_attachments: for<'a> fn(
         Option<&'a sqlx::PgPool>,
         AttachmentMessageIdentity,
-        &'a [super::router::intake_dispatch::AttachmentDescriptor],
+        &'a [AttachmentDescriptor],
     ) -> PortFuture<'a, Result<PendingUploads, ReadError>>,
-    pub routine_owner: fn(&RuntimeHttpCache) -> Option<super::health::routine_ports::RoutineOwner>,
+    pub routine_owner: fn(&RuntimeHttpCache) -> Option<RoutineOwner>,
     pub fallback_notice: fn(&RuntimeHttpCache) -> Option<NoticeSender>,
     pub deliver_card: for<'a> fn(
         &'a Arc<SharedData>,
