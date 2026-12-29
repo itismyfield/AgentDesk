@@ -1,3 +1,4 @@
+pub mod channel;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{FromRow, PgExecutor, PgPool};

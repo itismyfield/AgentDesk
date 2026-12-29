@@ -49,8 +49,14 @@ impl ThreadTurnRuntime {
         if shared.provider != *provider {
             return Err("Discord runtime provider differs from the binding".into());
         }
+        use crate::services::chat::shared_state::channel::ReadMode;
         use crate::services::session_host::surface_policy::VerifiedSurface;
-        let read = shared.channel(channel).await?;
+        let io = shared.turn_io().ok_or("no http")?;
+        let read = match (io.read)(channel, ReadMode::Direct).await {
+            Ok(read) => read.checked(channel)?,
+            Err(error) if error.missing => None,
+            Err(error) => return Err(error.detail),
+        };
         let private = read.as_ref().is_some_and(|info| info.private);
         let mut archived_or_locked = false;
         let observed = match read {

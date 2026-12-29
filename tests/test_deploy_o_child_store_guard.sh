@@ -67,7 +67,7 @@ PY
         : > "$TEST_ROOT/calls"
         out="$(_rollback_release_binary 2>&1)"
         if [ "$floor" != absent ] && [ "$kind" != true ]; then
-            printf '%s' "$out" | grep -q 'ROLLBACK REFUSED.*child store'
+            grep -q 'ROLLBACK REFUSED.*child store' <<< "$out"
             test ! -s "$TEST_ROOT/calls"
         else
             test "$(cat "$TEST_ROOT/calls")" = downstream
