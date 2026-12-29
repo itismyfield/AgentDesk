@@ -100,10 +100,9 @@ async fn clear_with_audit(
     let _order = {
         use super::super::queue::input_owner::restart_gate::held;
         let changing = || held(shared, channel_id).is_some_and(|(_, mode)| mode);
-        let refusal = "전환 중이에요. 전환이 끝난 뒤 다시 시도해 주세요.";
-        anyhow::ensure!(!changing(), refusal);
+        anyhow::ensure!(!changing(), clear_audit::SwitchInProgress);
         let order = crate::services::session_host::thread_host::order(channel_id.get()).await;
-        anyhow::ensure!(!changing(), refusal);
+        anyhow::ensure!(!changing(), clear_audit::SwitchInProgress);
         order
     };
     #[cfg(unix)]

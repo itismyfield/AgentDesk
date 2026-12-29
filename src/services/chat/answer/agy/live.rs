@@ -591,10 +591,9 @@ impl<'a> LiveReplay<'a> {
         };
         let dialect = prompt.output.dialect;
         let unconfirmed = dialect.streams() && prompt.unconfirmed;
-        let with_notice = |mut footer: String, done: bool| {
+        let with_notice = |mut footer: String, restored: bool| {
             let lost = prompt.context_lost.then(|| LOST_NOTICE.to_owned());
-            let restored = (prompt.recovery_pairs > 0 && (done || !prompt.context_lost))
-                .then(|| recovery::notice(prompt.recovery_pairs));
+            let restored = restored.then(|| recovery::notice(prompt.recovery_pairs));
             for (mark, notice) in ["\n-# ", " "]
                 .into_iter()
                 .zip(lost.into_iter().chain(restored))
@@ -740,21 +739,26 @@ impl<'a> LiveReplay<'a> {
             Terminal::Failed
         };
         let done = matches!(&terminal, Terminal::Done { .. });
+        let restored = !silent && prompt.recovery_pairs > 0 && (done || !prompt.context_lost);
         let mut members = steering.joined;
         if cancelled && let Some(pending) = &prompt.screen_pending {
             members.extend(pending);
         }
-        self.save_seal(
+        let plan = self.save_seal(
             *last_seq,
             terminal,
             if silent {
                 String::new()
             } else {
-                with_notice(footer, done)
+                with_notice(footer, restored)
             },
             members.into_iter().collect(),
             Some(&prompt.output),
-        )
+        )?;
+        if restored && dialect.streams() {
+            recovery::publish(dialect.id(), self.lease.key.destination.get(), 0);
+        }
+        Ok(plan)
     }
 
     pub(super) fn discard_unsent(self) -> Result<(), Error> {
