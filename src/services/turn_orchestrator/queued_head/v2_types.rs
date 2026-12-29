@@ -59,6 +59,8 @@ pub struct SnapshotV2 {
     pub(crate) unbound_admission_members: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub(crate) admission_sequence: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) login_wait: Option<(u64, u64)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[serde(getter = "SnapshotV2::stored_binds")]
     pub(crate) admission_binds: Vec<AdmissionBind>,

@@ -415,7 +415,8 @@ fn idle_host(host: &HostedExecution, channel: u64) -> bool {
     let mode = crate::services::session_host::terminal_choice::switch_mode(channel);
     if host.state == HostedState::Bound {
         return HostedRun::rests(&run)
-            || mode.is_some() && run.liveness() == HostLiveness::DeadOrAbsent;
+            || (mode.is_some() || host.is_recorded())
+                && run.liveness() == HostLiveness::DeadOrAbsent;
     }
     let nonce = host.execution_nonce.as_str();
     if !pending_window(host) || launch_in_flight(nonce) || not_held(nonce).is_err() {
@@ -455,7 +456,7 @@ pub(in super::super) async fn prepare<'a>(
     );
     if boot.overlapped_startup() {
         if idle_only {
-            return Err("host busy".into());
+            return Err("transition".into());
         }
         let wait = crate::services::chat::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT;
         tokio::time::timeout(wait, boot.wait_idle())
@@ -644,7 +645,7 @@ pub(in super::super) async fn prepare<'a>(
             return Err("native clear recovery pending".into());
         }
         state = owner.lock().await;
-        let (queue, settled) = {
+        let (mut queue, settled) = {
             let live: Vec<_> = state
                 .settlement()
                 .attempts()
@@ -664,6 +665,12 @@ pub(in super::super) async fn prepare<'a>(
                 .await
                 .map_err(failure_at("queue_capture"))?
         };
+        if idle_only {
+            if !settled.is_empty() {
+                return Err("v2_queue".into());
+            }
+            queue.preserve_waiting()?;
+        }
         let reservations = state
             .settlement()
             .attempts()
