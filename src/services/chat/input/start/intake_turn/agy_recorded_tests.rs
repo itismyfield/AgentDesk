@@ -363,6 +363,266 @@ async fn recover_live(
     }
 }
 
+#[tokio::test]
+async fn agy_unlaunched_boot_runs_front_and_next_once_pg() {
+    Box::pin(unlaunched_front(false)).await;
+}
+
+#[tokio::test]
+async fn agy_unlaunched_cancel_skips_front_and_releases_home_pg() {
+    Box::pin(unlaunched_front(true)).await;
+}
+
+async fn unlaunched_front(cancel_first: bool) {
+    use super::super::super::receive::busy_inject::payload_tests::AcpSink;
+    use crate::db::dispatched_session_canonical_identity::{
+        CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
+    };
+    use crate::db::dispatched_sessions::{HookSessionUpsert, hosted_execution::test_support};
+    use crate::db::intake_outbox as outbox;
+    use crate::server::routes::{cancel_route_test_app, cancel_route_test_post};
+    use crate::services::agy_acp::{
+        lifecycle_tests::fake_launch, plan::RecordedStdio, relay::launch::RelayLaunch,
+    };
+    use crate::services::chat::{
+        actions::control::clear_idle_direct,
+        agy_delivery::{
+            LiveReplay, SettledInput, boot_recovery::scan_journal_custody, settled_input,
+        },
+        input::replay_admission::discord_input,
+        make_shared_data_for_tests_with_storage,
+        outbound::registry::new_registry,
+        queue::input_owner::drive,
+    };
+    use crate::services::cluster::intake_router_hook::owner_record::{
+        custody, input_start::admit_source,
+    };
+    use crate::services::cluster::node_registry::resolve_self_instance_id_without_config;
+    use crate::services::tui_o::channel_policy::BootChannels;
+    use crate::services::tui_o::writer::host::test_io::ready_delivery_writer;
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let _enabled = crate::services::agy_acp::relay::steering_tests::enable();
+    let home_id = 833_900_001;
+    let channel = ChannelId::new(home_id);
+    let [front, next] = [21, 22].map(|n| MessageId::new(100_000_833_900_000 + n));
+    let mut owner = test_support::owner(&channel.to_string());
+    owner.owner_node = resolve_self_instance_id_without_config();
+    owner.provider = "antigravity".into();
+    owner.logical_key = "AgentDesk-antigravity-hosted".into();
+    owner.runtime_root = root.path().display().to_string();
+    let node = owner.owner_node.as_str();
+    let _hosts = crate::config::session_hosts::force_for_test(Some(node), &[]);
+    let mut config: crate::config::Config = serde_json::from_value(json!({
+        "server": {}, "agents":[{"id":"custody-agent","name":"Fixture","provider":"antigravity",
+            "channel":{"id":channel.to_string(),"runtime":"tui"}}],
+        "tui_o":{"writer":{"channels":[home_id],"all_tui":false}}
+    }))
+    .unwrap();
+    let _selection = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    crate::config_live_reload::install(config.clone());
+    let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let data = Arc::get_mut(&mut shared).unwrap();
+    data.provider = ProviderKind::Antigravity;
+    data.set_token_hash_for_test(&owner.discord_token_hash);
+    shared.restart.reconcile_done.store(true, Ordering::Release);
+    let key = TurnKey {
+        destination: channel.into(),
+        id: front.into(),
+        nonce: Uuid::new_v4(),
+    };
+    let identity = SessionIdentityKind::DiscordChannel;
+    let session = format!(
+        "antigravity/{}/{node}:{}",
+        owner.discord_token_hash, owner.logical_key
+    );
+    let mut payload = output::tests::payload(&owner.channel_id, &front.to_string(), "gateway");
+    payload.provider.clone_from(&owner.provider);
+    payload.user_text = format!("input {front}");
+    payload.request_owner_id = "7".into();
+    sqlx::query("INSERT INTO agents(id,name,provider,discord_channel_id) VALUES('custody-agent','Fixture','antigravity',$1)")
+        .bind(&owner.channel_id).execute(&pool).await.unwrap();
+    let delivery = custody::stage(
+        &pool,
+        custody::StageRequest {
+            payload: &payload,
+            home_revision: 0,
+            wait_generation: None,
+            grace_seconds: 0,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        custody::promote(&pool, delivery, node, None, custody::SwitchReadiness::Wait)
+            .await
+            .unwrap()
+    );
+    let row = outbox::claim_pending_for_target(&pool, node, &owner.provider, "worker")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        outbox::mark_accepted(&pool, row.id, "worker")
+            .await
+            .unwrap()
+    );
+    assert!(outbox::mark_spawned(&pool, row.id, "worker").await.unwrap());
+    let _writer = ready_delivery_writer(&pool, &row).await;
+    admit_fixture(&shared, channel, front, &payload.user_text).await;
+    let input = discord_input(&row.provider, home_id, front.get(), [], &row.user_text);
+    let start = || {
+        admit_source(
+            &pool,
+            &input,
+            None,
+            Some((json!([owner.discord_token_hash, 5, null]), false)),
+            cutover::intake_route::input_writer,
+        )
+    };
+    assert!(start().await.unwrap().unwrap().local);
+    upsert_hook_session_with_identity_pg(
+        &pool,
+        HookSessionUpsert {
+            session_key: &session,
+            instance_id: Some(node),
+            provider: &owner.provider,
+            status: "turn_active",
+            channel_id: Some(&owner.channel_id),
+            turn_start_nonce: Some(&key.nonce.to_string()),
+            agent_id: None,
+            session_info: None,
+            model: None,
+            tokens: None,
+            cwd: None,
+            thread_channel_id: None,
+            claude_session_id: None,
+            raw_provider_session_id: None,
+            dispatched_origin: false,
+        },
+        Some(CanonicalSessionIdentity {
+            kind: identity,
+            discord_token_hash: &owner.discord_token_hash,
+            channel_id: &owner.channel_id,
+        }),
+    )
+    .await
+    .unwrap();
+    let execution = Uuid::new_v4();
+    let plan = RecordedStdio {
+        logical_channel: home_id,
+        core: None,
+        owner: owner.clone(),
+        identity,
+        execution_nonce: execution,
+    };
+    let launch = RelayLaunch::prepare(
+        &root.path().join("ar"),
+        plan,
+        &fake_launch(root.path(), "uuid"),
+        "fixture".into(),
+        std::path::Path::new("/bin/false"),
+    )
+    .unwrap();
+    let lease = TurnLease {
+        key,
+        revision: NonZeroU64::MIN,
+    };
+    let snapshot = cutover::boot_snapshot().unwrap();
+    let gate = cutover::intake_route::relay_gate(&snapshot, &owner.provider, home_id).unwrap();
+    let epoch = gate.current().epoch().unwrap();
+    LiveReplay::reserve_for_test(root.path(), &gate, epoch, lease, (execution, &[], None));
+    drop(launch);
+    gate.lost();
+    gate.acquired();
+    scan_journal_custody(&shared.provider).unwrap();
+    let home = [home_id];
+    let _ready =
+        crate::services::chat::status::test_support::gateway_ready_for_tests(&shared, &home).await;
+    {
+        let mut settings = shared.settings.write().await;
+        settings.provider = ProviderKind::Antigravity;
+        settings.owner_user_id = Some(7);
+        settings.allowed_channel_ids = home.to_vec();
+    }
+    assert!(clear_idle_direct(&shared, &home, "owner").await.is_err());
+    let sink = AcpSink::default();
+    let recover = || recover_channels(&shared, None, std::future::ready(Some(sink.clone())));
+    if cancel_first {
+        let registry = Arc::new(new_registry());
+        registry
+            .register(owner.provider.clone(), shared.clone())
+            .await;
+        config.server.auth_token = Some("fixture".into());
+        let app = cancel_route_test_app(config, Some(pool.clone()), Some(registry), node);
+        let uri = format!("/turns/{channel}/cancel");
+        let (status, answer) =
+            cancel_route_test_post(&app, &uri, &[("authorization", "Bearer fixture")], "{}").await;
+        assert!(
+            status.is_success() && answer["ok"] == true && answer["effect_started"] == true,
+            "{status} {answer}"
+        );
+        assert!(matches!(
+            settled_input(root.path(), home_id, key.id),
+            Ok(Some(SettledInput::Cleared))
+        ));
+        Box::pin(reenter(
+            &shared,
+            root.path(),
+            &gate,
+            (channel, front),
+            home_id,
+        ))
+        .await;
+    }
+    admit_fixture(&shared, channel, next, "following-input").await;
+    let _launch = super::super::install_root_recovery_launch(
+        channel,
+        acp_launch(channel, root.path().to_owned()),
+    );
+    Box::pin(recover()).await;
+    assert!(
+        !custody_open(home_id),
+        "boot left the unlaunched input waiting"
+    );
+    if !cancel_first {
+        assert!(start().await.unwrap().unwrap().local);
+        assert_eq!(settled_input(root.path(), home_id, key.id).unwrap(), None);
+    }
+    shared.wake_owner_drive(channel);
+    poll_within(
+        async || {
+            let waiting = owned_inputs(&shared, channel).await;
+            (waiting.is_empty() && !drive::running_for_test(home_id))
+                .then_some(())
+                .ok_or_else(|| format!("waiting {waiting:?}"))
+        },
+        WAIT_CAP,
+        "the next input reaches ACP",
+    )
+    .await
+    .unwrap();
+    Box::pin(recover()).await;
+    let receipt = std::fs::read_to_string(root.path().join("acp-received")).unwrap();
+    let prompts: Vec<_> = receipt
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|frame| frame["method"] == "session/prompt")
+        .map(|frame| frame["params"]["prompt"][0]["text"].clone())
+        .collect();
+    let expected = [json!(payload.user_text), json!("following-input")];
+    assert_eq!(prompts, &expected[usize::from(cancel_first)..]);
+    clear_idle_direct(&shared, &home, "owner").await.unwrap();
+    pool.close().await;
+    db.drop().await;
+}
+
 fn received_by_acp(root: &std::path::Path, text: &str) -> usize {
     let frames = std::fs::read_to_string(root.join("acp-received")).unwrap();
     frames.lines().filter(|line| line.contains(text)).count()

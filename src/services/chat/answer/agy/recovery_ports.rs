@@ -1,3 +1,4 @@
+use super::boot_recovery::RecoveryTurn;
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
@@ -9,6 +10,7 @@ use crate::services::chat::{
 };
 use crate::services::tui_o::writer::DeliveryLease;
 use futures::Future;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -245,6 +247,30 @@ impl SharedData {
         if stopped.is_some() {
             return Ok(stopped);
         }
+        if self.provider == ProviderKind::Antigravity
+            && super::idle_scan_complete(&root)
+            && let Some(snapshot) = crate::services::tui_o::cutover::boot_snapshot()
+        {
+            let scope = boot_recovery::RecoveryScope {
+                root: &root,
+                pool,
+                provider: &self.provider,
+                token_hash: &self.token_hash,
+            };
+            if boot_recovery::finish_unbound(
+                &scope,
+                &snapshot,
+                (channel, &node),
+                (&|id| observe_turn(self, id), &|id| {
+                    self.try_agy_boot_host(id).map(Some)
+                }),
+                Some(&turn),
+            )
+            .await?
+            {
+                return Ok(Some(true));
+            }
+        }
         adk_runtime::services::session_forwarding::acp_cancel::cancel_recovered_local(
             pool,
             (&self.token_hash, &node, &root),
@@ -258,7 +284,66 @@ impl SharedData {
     }
 }
 
-impl boot_recovery::RecoveryTurn {
+impl RecoveryTurn {
+    pub(super) fn same(&self, current: &Self) -> bool {
+        current.restarted && current.lease == self.lease && current.execution == self.execution
+    }
+
+    pub(super) async fn unadmitted(
+        &self,
+        root: &Path,
+        record: &HostedExecution,
+    ) -> Result<bool, String> {
+        if record.source_ref.initial_source.is_none() {
+            return self.no_local_launch(root);
+        }
+        if crate::services::hosted_launch::unplaced::launch_in_flight(&record.execution_nonce) {
+            return Ok(false);
+        }
+        let (record, key) = (record.clone(), self.lease.key);
+        tokio::task::spawn_blocking(move || {
+            crate::services::agy_acp::relay::launch::RelayLaunch::unadmitted_for_recovery(
+                (
+                    &record.owner.runtime_root,
+                    &record.execution_nonce,
+                    &record.owner.owner_node,
+                ),
+                record.source_ref.initial_source.as_deref(),
+                (key.destination, key.nonce),
+            )
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+    }
+
+    pub(super) fn no_local_launch(&self, root: &Path) -> Result<bool, String> {
+        let execution = self.execution;
+        let nonce = execution.simple().to_string();
+        if execution.is_nil() || crate::services::hosted_launch::unplaced::launch_in_flight(&nonce)
+        {
+            return Ok(false);
+        }
+        let mut dir = root.to_owned();
+        for part in ["ar", &nonce] {
+            dir.push(part);
+            match std::fs::symlink_metadata(&dir) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+                Err(error) => return Err(error.to_string()),
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => return Ok(false),
+            }
+        }
+        for entry in ["process.json", "relay"] {
+            match std::fs::symlink_metadata(dir.join(entry)) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.to_string()),
+                Ok(_) => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+
     pub async fn recorded_end(
         &self,
         scope: &boot_recovery::RecoveryScope<'_>,
@@ -310,7 +395,7 @@ impl boot_recovery::RecoveryTurn {
 pub async fn observe_turn(
     shared: &SharedData,
     channel: u64,
-) -> Result<Option<boot_recovery::RecoveryTurn>, String> {
+) -> Result<Option<RecoveryTurn>, String> {
     use crate::services::chat::agy_delivery::pending_for;
     use uuid::Uuid;
 
@@ -346,7 +431,7 @@ pub async fn observe_turn(
             .into_iter()
             .find(|turn| turn.lease.key.id.get() == id && turn.lease.key.nonce == nonce)
             .ok_or("agy active mailbox has no recorded custody")?;
-        return Ok(Some(boot_recovery::RecoveryTurn {
+        return Ok(Some(RecoveryTurn {
             lease: turn.lease,
             execution: turn.execution,
             cancel: Some(token),
@@ -362,7 +447,7 @@ pub async fn observe_turn(
     if unsealed.next().is_some() {
         return Err("agy recorded custody names more than one unsealed turn".into());
     }
-    Ok(Some(boot_recovery::RecoveryTurn {
+    Ok(Some(RecoveryTurn {
         lease: turn.lease,
         execution: turn.execution,
         cancel: None,

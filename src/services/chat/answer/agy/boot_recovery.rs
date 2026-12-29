@@ -165,12 +165,6 @@ pub struct RecoveryTurn {
     pub restarted: bool,
 }
 
-impl RecoveryTurn {
-    fn same(&self, current: &Self) -> bool {
-        current.restarted && current.lease == self.lease && current.execution == self.execution
-    }
-}
-
 pub(super) async fn selected_destination(snapshot: &BootChannels, channel: u64) -> bool {
     if snapshot.relay_target(channel).is_some() {
         return true;
@@ -459,8 +453,14 @@ where
             .filter(|channel| !streams || journals.contains(channel))
             .collect();
         for &channel in &owned {
-            if let Err(error) =
-                finish_unbound(&scope, &snapshot, (channel, node), (&observe, &permit)).await
+            if let Err(error) = finish_unbound(
+                &scope,
+                &snapshot,
+                (channel, node),
+                (&observe, &permit),
+                None,
+            )
+            .await
             {
                 tracing::warn!(channel, %error, "agy pre-prompt custody could not be settled");
             }
@@ -710,7 +710,12 @@ where
             if token.as_deref() == Some(scope.token_hash)
                 && owner.as_deref().is_none_or(|owner| Some(owner) == node) =>
         {
-            let awaiting_unbound = !explicit_clear && active.is_none() && turn.empty_reservation;
+            let awaiting_unbound = !explicit_clear
+                && turn.empty_reservation
+                && active.as_ref().is_none_or(|nonce| {
+                    *scope.provider == ProviderKind::Antigravity
+                        && nonce == &turn.lease.key.nonce.to_string()
+                });
             match HostedRecord::decode(raw.as_ref()) {
                 HostedRecord::Legacy => active.is_none() && !awaiting_unbound,
                 HostedRecord::Known(record)
@@ -829,7 +834,13 @@ where
     Ok(())
 }
 
-async fn finish_unbound<O>(
+enum Unbound {
+    Done,
+    Pending(Box<HostedExecution>),
+    Cancelled,
+}
+
+pub(super) async fn finish_unbound<O>(
     scope: &RecoveryScope<'_>,
     snapshot: &BootChannels,
     (channel, node): (u64, &str),
@@ -837,7 +848,8 @@ async fn finish_unbound<O>(
         &(impl Fn(u64) -> O + Sync),
         &(impl Fn(u64) -> Result<Option<BootHost>, String> + Sync),
     ),
-) -> Result<(), String>
+    cancel: Option<&RecoveryTurn>,
+) -> Result<bool, String>
 where
     O: Future<Output = Result<Option<RecoveryTurn>, String>> + Send,
 {
@@ -845,15 +857,18 @@ where
         .await?
         .filter(|turn| turn.restarted && turn.lease.key.destination.get() == channel)
     else {
-        return Ok(());
+        return Ok(false);
     };
+    if cancel.is_some_and(|expected| !expected.same(&turn)) {
+        return Ok(false);
+    }
     if *scope.provider == ProviderKind::Antigravity
         && !selected_destination(snapshot, channel).await
     {
-        return Ok(());
+        return Ok(false);
     }
     let Some((gate, epoch)) = fence(snapshot, scope.provider, channel) else {
-        return Ok(());
+        return Ok(false);
     };
     let mut resolved_source = None;
     loop {
@@ -865,29 +880,42 @@ where
         let pending = settle_unbound_locked(
             scope,
             (&gate, epoch),
-            (&turn, node),
+            (&turn, node, cancel.is_some()),
             resolved_source.as_ref(),
             observe,
             &mut tx,
         )
         .await;
         tx.rollback().await.map_err(|error| error.to_string())?;
-        let Some(record) = pending? else {
-            return Ok(());
+        let record = match pending? {
+            Unbound::Done => return Ok(false),
+            Unbound::Cancelled => {
+                let settle = turn.lease.settle_session(
+                    scope.pool,
+                    scope.token_hash,
+                    Some(turn.execution),
+                    None,
+                );
+                super::replay::guarded(&gate, epoch, settle, || Ok(()))
+                    .await
+                    .map_err(|error| format!("{error:?}"))??;
+                return Ok(true);
+            }
+            Unbound::Pending(record) => record,
         };
         let source = record.source_ref.clone();
-        if !unadmitted(scope.root, &turn, &record).await?
+        if !turn.unadmitted(scope.root, &record).await?
             || !observe(channel).await?.is_some_and(|now| turn.same(&now))
         {
-            return Ok(());
+            return Ok(false);
         }
         let Some(host) = permit(channel)? else {
-            return Ok(());
+            return Ok(false);
         };
         let resolved =
             super::producer::recover_execution(scope.pool, *record, (&gate, epoch), host);
         if resolved.await? != HostedState::Retired {
-            return Ok(());
+            return Ok(false);
         }
         resolved_source = Some(source);
     }
@@ -896,11 +924,11 @@ where
 async fn settle_unbound_locked<O>(
     scope: &RecoveryScope<'_>,
     (gate, epoch): (&OwnershipGate, u64),
-    (turn, node): (&RecoveryTurn, &str),
+    (turn, node, cancel): (&RecoveryTurn, &str, bool),
     resolved_source: Option<&SourceRef>,
     observe: &(impl Fn(u64) -> O + Sync),
     tx: &mut sqlx::PgConnection,
-) -> Result<Option<Box<HostedExecution>>, String>
+) -> Result<Unbound, String>
 where
     O: Future<Output = Result<Option<RecoveryTurn>, String>> + Send,
 {
@@ -909,7 +937,12 @@ where
         "SELECT s.hosted_execution FROM sessions s
           WHERE s.provider=$1 AND s.identity_kind='discord_channel' AND s.channel_id=$2
             AND s.discord_token_hash=$3 AND (s.instance_id IS NULL OR s.instance_id=$4)
-            AND s.active_turn_nonce IS NULL
+            AND (NOT $6 AND s.active_turn_nonce IS NULL OR
+                (s.provider='antigravity' AND s.active_turn_nonce=$5 AND s.instance_id=$4 AND s.closed_at IS NULL
+                 AND s.status IN ('turn_active','working') AND s.active_dispatch_id IS NULL
+                 AND s.active_turn_delivery_outbox_id IS NULL
+                 AND NOT replay_session_held(s.current_replay_receipt_id,s.active_dispatch_id)
+                 AND (s.hosted_execution IS NULL OR NOT $6 AND s.hosted_execution->>'execution_nonce'=$7)))
             AND NOT EXISTS (SELECT 1 FROM sessions other WHERE other.id <> s.id
               AND other.provider=s.provider AND other.identity_kind=s.identity_kind
               AND other.channel_id=s.channel_id)
@@ -919,20 +952,21 @@ where
     .bind(channel.to_string())
     .bind(scope.token_hash)
     .bind(node)
+    .bind(turn.lease.key.nonce.to_string())
+    .bind(cancel)
+    .bind(turn.execution.simple().to_string())
     .fetch_all(tx)
     .await
     .map_err(|error| error.to_string())?;
     let [raw] = rows.as_slice() else {
-        return Ok(None);
+        return Ok(Unbound::Done);
     };
     let nonce = turn.execution.simple().to_string();
     if !observe(channel).await?.is_some_and(|now| turn.same(&now)) {
-        return Ok(None);
+        return Ok(Unbound::Done);
     }
-    let unlaunched =
-        || no_local_launch(scope.root, turn.execution).map_err(|error| error.to_string());
     let unbound = match HostedRecord::decode(raw.as_ref()) {
-        HostedRecord::Legacy => resolved_source.is_none() && unlaunched()?,
+        HostedRecord::Legacy => resolved_source.is_none() && turn.no_local_launch(scope.root)?,
         HostedRecord::Known(record)
             if resolved_source.is_none()
                 && record.state == HostedState::Pending
@@ -940,69 +974,37 @@ where
                 && record.execution_nonce == nonce
                 && record.source_ref.initial_source.is_some() =>
         {
-            return Ok(Some(record));
+            return Ok(Unbound::Pending(record));
         }
         HostedRecord::Known(record)
             if record.state == HostedState::Retired && scope.owns(&record, channel, Some(node)) =>
         {
             if record.execution_nonce == nonce {
                 resolved_source.is_none_or(|source| source == &record.source_ref)
-                    && unadmitted(scope.root, turn, &record).await?
+                    && turn.unadmitted(scope.root, &record).await?
             } else {
-                resolved_source.is_none() && unlaunched()?
+                resolved_source.is_none() && turn.no_local_launch(scope.root)?
             }
         }
         HostedRecord::Known(_) | HostedRecord::Unknown(_) => false,
     };
     if unbound && observe(channel).await?.is_some_and(|now| turn.same(&now)) {
+        if cancel {
+            let turns = super::pending_for(scope.root, channel, scope.provider.as_str(), false)
+                .map_err(|e| format!("{e:?}"))?;
+            if let [open] = turns.as_slice()
+                && open.lease == turn.lease
+                && open.execution == turn.execution
+                && open.empty_reservation
+                && super::recovery::close_turn(scope.root, gate, epoch, *open, true)
+                    .map_err(|e| format!("{e:?}"))?
+            {
+                return Ok(Unbound::Cancelled);
+            }
+            return Ok(Unbound::Done);
+        }
         super::recovery::seal_unbound(scope.root, gate, epoch, turn.lease, turn.execution)
             .map_err(|error| format!("{error:?}"))?;
     }
-    Ok(None)
-}
-
-async fn unadmitted(
-    root: &Path,
-    turn: &RecoveryTurn,
-    record: &HostedExecution,
-) -> Result<bool, String> {
-    if record.source_ref.initial_source.is_none() {
-        return no_local_launch(root, turn.execution).map_err(|error| error.to_string());
-    }
-    if crate::services::hosted_launch::unplaced::launch_in_flight(&record.execution_nonce) {
-        return Ok(false);
-    }
-    let (record, key) = (record.clone(), turn.lease.key);
-    tokio::task::spawn_blocking(move || {
-        crate::services::agy_acp::relay::launch::RelayLaunch::unadmitted_for_recovery(
-            (
-                &record.owner.runtime_root,
-                &record.execution_nonce,
-                &record.owner.owner_node,
-            ),
-            record.source_ref.initial_source.as_deref(),
-            (key.destination, key.nonce),
-        )
-    })
-    .await
-    .map_err(|error| error.to_string())?
-    .map_err(|error| error.to_string())
-}
-
-fn no_local_launch(root: &Path, execution: uuid::Uuid) -> std::io::Result<bool> {
-    let nonce = execution.simple().to_string();
-    if execution.is_nil() || crate::services::hosted_launch::unplaced::launch_in_flight(&nonce) {
-        return Ok(false);
-    }
-    let mut dir = root.to_owned();
-    for part in ["ar", &nonce, "relay"] {
-        dir.push(part);
-        match std::fs::symlink_metadata(&dir) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-            Err(error) => return Err(error),
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => return Ok(false),
-        }
-    }
-    Ok(false)
+    Ok(Unbound::Done)
 }
