@@ -76,7 +76,10 @@ export function voiceTransport(post: Post): VoiceTransport {
     },
     async *interaction(_path, body, signal) {
       signal.throwIfAborted()
-      yield* events(await post('/v1beta/interactions?alt=sse', body, signal))
+      const { style, ...request } = body
+      const input = style ? [{ type: 'user_input', content: [{ type: 'text', text: body.input,
+        annotations: [{ type: 'speech_metadata', style }] }] }] : body.input
+      yield* events(await post('/v1beta/interactions?alt=sse', { ...request, input }, signal))
     },
   }
 }

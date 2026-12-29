@@ -40,7 +40,7 @@ export type Intent = 'status' | 'research' | 'stop' | 'work' | 'chat' | 'approva
 type Choice = Intent | 'side_talk' | 'backchannel'
 export type Classified = { intent: Intent; route: 'direct' | 'approval-draft' | 'conversation' | 'none'; uncertain?: Intent | 'unknown' }
 export type Said = { role: 'user' | 'assistant'; text: string }
-export type Scene = { recent: Said[]; speaking: boolean; assistant_asked: boolean; waiting_decision: boolean }
+export type Scene = { opening?: boolean; recent: Said[]; speaking: boolean; assistant_asked: boolean; waiting_decision: boolean }
 const options = [['status', '이 방에서 도는 작업의 진행을 묻는 말'], ['research', '저장소·이슈·파일·서버를 새로 읽거나 조사하거나 초안을 쓰라는 요청'], ['stop', '도는 작업을 멈추라는 요청'],
   ['stop_speaking', '비서가 지금 하는 말만 그만하라는 요청. 작업은 그대로 둔다'],
   ['work', '저장소·이슈·파일·서버의 변경·착지·삭제·강제 정리, 외부 전송·결제 등 실행 요청'], ['approval', '기다리는 결정을 승인하거나 거절하는 말'],
@@ -68,6 +68,7 @@ export async function classify(scope: VoiceScope, u: Utterance, io: VoiceTranspo
     const intent = choice === 'side_talk' || choice === 'backchannel' ? 'not_for_me' : choice
     const { confidence, probabilities: p } = value
     if (typeof confidence !== 'number' || !(confidence >= 0 && confidence <= 1)) return fallback(intent)
+    if (scene?.opening && intent === 'not_for_me' && !(choice === 'side_talk' && confidence >= minimum.side_talk)) return fallback(intent)
     const quiet = intent === 'not_for_me' && !scene?.assistant_asked && p && p.backchannel + p.side_talk + p.not_for_me >= minimum[choice]
     if (confidence < minimum[choice] && !quiet) return fallback(intent)
     return { intent, route: routes[intent] ?? 'direct' }
