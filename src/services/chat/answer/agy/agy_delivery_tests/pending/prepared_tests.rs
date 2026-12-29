@@ -882,7 +882,10 @@ fn an_input_lost_with_its_relay_is_not_sent_again_and_the_next_one_runs_pg() {
         let hold = interrupted(rig, &log).await;
         kill_direct(&lost).await;
         restarted(rig).await;
-        assert_eq!(posts_of(rig, "provider가 응답을 완료하지 못했어요."), 1);
+        assert_eq!(
+            posts_of(rig, "답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."),
+            1
+        );
         assert_eq!(log.sent().1, 2);
         assert_eq!(posts_of(rig, "after the pause"), 0);
         let settled = settled_input(&rig.root, rig.channel, id(rig.channel + 11)).unwrap();
@@ -1200,7 +1203,7 @@ fn official_resume_without_its_file_opens_a_new_conversation_pg() {
             }
             let sent = rig.produce_with(&request, placement, rig.channel + 11, &projection);
             let plan = sent.await.unwrap();
-            let told = plan.footer.payload.contains("새 세션을 시작했습니다");
+            let told = plan.footer.payload.contains("이전 대화를 잇지 못했어요");
             assert_eq!(told, !opens, "{}", plan.footer.payload);
             assert!(rig.finish(&plan).await);
             let opened = rig.selector().await;
@@ -1243,7 +1246,7 @@ fn official_resume_keeps_selector_until_absence_pg() {
         std::fs::write(&refuse, gone.to_string()).unwrap();
         let (relay, reopened) = rig.send("three", rig.channel + 12).await;
         let footer = &reopened.unwrap().footer.payload;
-        assert!(footer.contains("새 세션을 시작했습니다"), "{footer}");
+        assert!(footer.contains("이전 대화를 잇지 못했어요"), "{footer}");
         std::fs::remove_file(&refuse).unwrap();
         let second = rig.selector().await;
         assert!(second.is_some() && second != known);
@@ -1749,7 +1752,13 @@ async fn agy_typed_screen_settles_with_or_without_a_task_result() {
     }
 }
 
+#[test]
+fn agy_typed_screen_prompts_once_per_blocked_period_pg() {
+    typed_screen(TypedCase::Question);
+}
+
 enum TypedCase {
+    Question,
     History,
     BeforeFile(bool),
     Legacy(bool),
@@ -1845,6 +1854,17 @@ fn typed_screen(case: TypedCase) {
             gate.acquired();
             let connect = std::future::ready(Some(recovery_tests::share(&rig.wire)));
             Box::pin(recovery_ports::recover_channels(&shared, None, connect)).await;
+        };
+        let mock = if matches!(case, TypedCase::Question) {
+            use crate::services::chat::{terminal::relay_e2e::discord_mock, test_fixtures};
+            let api = test_fixtures::discord_http::MockDiscord::start().await;
+            let (_, gateway, server) =
+                discord_mock::start(discord_mock::DiscordMockState::new()).await;
+            let context = test_fixtures::gateway_context_for_test(api.http.clone(), gateway).await;
+            test_fixtures::ready_gateway_for_test(&shared, context);
+            Some((api, server))
+        } else {
+            None
         };
         if !boundary && !matches!(case, TypedCase::Offline | TypedCase::Remote) {
             resume().await;
@@ -1955,6 +1975,55 @@ fn typed_screen(case: TypedCase) {
             switch_window(&rig.pool, channel, true).await.unwrap();
         }
         writeln!(file, "{input}").unwrap();
+        if let Some((api, server)) = mock {
+            expect("from terminal").await;
+            let report = |state| {
+                rig.world
+                    .lock()
+                    .unwrap()
+                    .sessions
+                    .last_mut()
+                    .unwrap()
+                    .report(state)
+            };
+            let until = async |want: usize| {
+                poll_within(
+                    async || {
+                        let requests = api.successful_requests_for(channel);
+                        let asked = requests
+                            .iter()
+                            .filter(|r| {
+                                r.contains("작업 창에서 권한을 확인하거나 질문에 답해 주세요.")
+                                    && r.contains("응답 대기")
+                            })
+                            .count();
+                        (asked == want)
+                            .then_some(())
+                            .ok_or_else(|| format!("asked {asked}, expected {want}: {requests:?}"))
+                    },
+                    Duration::from_secs(5),
+                    "question notice",
+                )
+                .await
+                .unwrap();
+            };
+            let step = |i, text| serde_json::json!({"type":"PLANNER_RESPONSE","step_index":i,"status":"DONE","content":text,"tool_calls":[{"name":"run_command","args":{}}]});
+            report("blocked");
+            writeln!(file, "{{}}").unwrap();
+            until(1).await;
+            writeln!(file, "{}", step(3, "still waiting")).unwrap();
+            expect("still waiting").await;
+            report("working");
+            writeln!(file, "{}", step(4, "between questions")).unwrap();
+            expect("between questions").await;
+            until(1).await;
+            report("blocked");
+            writeln!(file, "{{}}").unwrap();
+            until(2).await;
+            gate.lost();
+            server.abort();
+            return;
+        }
         if matches!(case, TypedCase::History) {
             expect("from terminal").await;
             rig.wire.fail_next_history.store(true, Ordering::SeqCst);
@@ -2042,13 +2111,13 @@ fn typed_screen(case: TypedCase) {
                 let failure =
                     serde_json::json!({"type":"ERROR_MESSAGE","step_index":5,"status":"ERROR"});
                 writeln!(file, "{part}\n{}\n{failure}", typed(4, "next request")).unwrap();
-                expect("provider가 응답을 완료하지 못했어요.").await;
+                expect("답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요.").await;
                 let rows = screen_rows("QZHA");
                 writeln!(file, "{}", typed(60, "tool request")).unwrap();
                 file.write_all(rows[5..].concat().as_bytes()).unwrap();
                 poll_within(
                     async || {
-                        (posts_of(rig, "⏹ 중단") == 2)
+                        (posts_of(rig, "중단했습니다") == 2)
                             .then_some(())
                             .ok_or("missing stop".into())
                     },
@@ -2068,11 +2137,11 @@ fn typed_screen(case: TypedCase) {
                     "partial paragraph",
                     "next request",
                     "tool request",
-                    "⚠️ 오류",
+                    "답변 실행 실패",
                 ] {
                     assert_eq!(posts_of(rig, word), 1, "{word}");
                 }
-                assert_eq!(posts_of(rig, "⏹ 중단"), 2);
+                assert_eq!(posts_of(rig, "중단했습니다"), 2);
                 gate.lost();
                 end_switch(channel, false);
                 return;
@@ -3152,7 +3221,7 @@ fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
                 vec!["start", "alpha", second]
             };
             assert_eq!(typed, expected);
-            let counts = ["answer A", "answer B", "자동으로 다시 보내지 않았습니다."]
+            let counts = ["answer A", "answer B", "빠진 글만 다시 보내 주세요"]
                 .map(|text| posts_of(rig, text));
             assert_eq!(counts, expected_posts, "{:?}", contents(&rig.wire));
         });

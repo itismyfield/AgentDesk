@@ -698,7 +698,7 @@ fn process_ordered_hook_relay_request(
     } else {
         super::worker_relay_timeout()
     };
-    let result = post_hook_event(&request, respond_by, timeout, false);
+    let result = post_hook_event(&request, respond_by, timeout, None);
     if matches!(result, Err(RelayFailure::Status(425))) {
         return Ok(OrderedHookRelayProcessOutcome::TooEarly);
     }

@@ -194,10 +194,12 @@ pub fn turn_io(http: &Arc<serenity::Http>) -> TurnIo {
             Box::pin(async move {
                 crate::services::chat::discord_io::rate_limit_wait(&shared.api_timestamps, channel)
                     .await;
-                let _ = crate::services::chat::http::dispatch_channel_message(
+                let _ = crate::services::chat::http::send_notice(
                     &http,
                     channel,
-                    serenity::CreateMessage::new().content(text),
+                    &text,
+                    "첨부 파일",
+                    None,
                 )
                 .await;
             })

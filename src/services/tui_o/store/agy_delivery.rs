@@ -196,8 +196,8 @@ pub struct Card {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<CardImage>,
     pub ordinal: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_end: Option<usize>,
+    #[serde(rename = "tool_end", default, skip_serializing_if = "Option::is_none")]
+    pub activity_end: Option<usize>,
     pub piece: usize,
     pub body_offset: usize,
     pub payload: String,
@@ -753,7 +753,7 @@ impl<'a> Journal<'a> {
             } else if live
                 .cards
                 .iter()
-                .any(|card| card.tool_end.is_some() || card.image.is_some())
+                .any(|card| card.activity_end.is_some() || card.image.is_some())
             {
                 next.version = 10;
             }

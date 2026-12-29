@@ -497,7 +497,12 @@ async fn edit_projection(
     let boxed = parts[0]["content"].as_str();
     let start = if boxed.is_some() { "\n-# " } else { "**" };
     let text = boxed.or(raw["content"].as_str()).unwrap_or_default();
-    let label = |status| format!("{start}백그라운드 서브에이전트 · {status}");
+    let name = if text.contains(&format!("{start}하위 작업 · ")) {
+        "하위 작업"
+    } else {
+        "백그라운드 서브에이전트"
+    };
+    let label = |status| format!("{start}{name} · {status}");
     let mut states = ["진행 중", SUBAGENT_WAITING, "완료", "실패", "멈춤"].into_iter();
     let Some((status, (header, detail))) =
         states.find_map(|s| Some((s, text.split_once(&label(s))?)))

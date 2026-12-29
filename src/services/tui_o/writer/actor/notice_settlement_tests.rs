@@ -218,6 +218,7 @@ async fn closed_non_posted_notice_outcome_clears_boot_debt_while_body_keeps_debt
             epoch: 1,
             nonce: None,
             local_retry,
+            summary: None,
             notice_origin: ev.origin.clone(),
             reply_to: None,
         }
@@ -367,6 +368,7 @@ async fn closed_non_posted_notice_outcome_clears_boot_debt_while_body_keeps_debt
                 epoch: 1,
                 nonce: None,
                 local_retry: None,
+                summary: None,
                 notice_origin: None,
                 reply_to: None,
             },

@@ -198,14 +198,19 @@ impl Failure {
         }
         if let Some(detail) = notice.as_deref() {
             let shared = shared.ok_or("recovery refusal notice runtime unavailable")?;
-            let message = crate::services::chat::session_notice::subtext(
-                "⚠️",
-                &format!("실행을 복구하지 못해 이 입력을 폐기했습니다. 사유: {detail}"),
-            );
+            tracing::warn!(%detail,"recovery refused");
+            let message = "이전 대화를 이어가지 못해 글을 처리하지 못했어요. 다시 보내 주세요.";
             let correlation = recovery_refusal::CORRELATION.into();
             let event = format!("claim-{number}");
             let sent = shared
-                .lifecycle_notice(channel, Some(anchor), &message, correlation, event)
+                .lifecycle_notice(
+                    channel,
+                    Some(anchor),
+                    &message,
+                    correlation,
+                    event,
+                    Some("시작 실패"),
+                )
                 .await;
             if !sent.is_ok_and(|message| message.is_some()) {
                 let pool = shared

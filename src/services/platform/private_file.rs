@@ -3,8 +3,41 @@ use std::io;
 use std::path::Path;
 
 #[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
+#[cfg(unix)]
+pub(crate) fn private(meta: &std::fs::Metadata, mode: u32) -> io::Result<()> {
+    if meta.permissions().mode() & 0o777 != mode || meta.uid() != unsafe { libc::geteuid() } {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "invalid relay ownership or mode",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn open_private(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    let file = windows::open(path)?;
+    #[cfg(unix)]
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    #[cfg(unix)]
+    private(&meta, 0o600)?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid relay file",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
 pub(crate) fn create_private(path: &Path, append: bool) -> io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .mode(0o600)
         .write(!append)

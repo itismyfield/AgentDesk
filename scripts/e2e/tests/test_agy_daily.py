@@ -257,7 +257,7 @@ class AgyChannel:
             self.post("중지하고 있어요...")
             if self.fault == "stop_ignored":
                 self.post("1 1\n" + self.active[1])
-            self.post("-# ⏹ 중단 · 3초 (12:33)")
+            self.post("-# 중단했습니다\n답변을 멈췄어요. 따로 하실 일은 없어요. · 3초 (12:33)")
             self.active = None
             return row
         marker = content[content.index("[E2E:"):content.index("]") + 1]

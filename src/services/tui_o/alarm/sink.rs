@@ -145,7 +145,7 @@ impl AlarmSink for AlarmRouter {
                 channel,
                 kind: "missed_output",
                 incident: Some(incident),
-                text: format!("{} 무렵의 답을 이 채널에 올리지 못했습니다. 이전 실행이 끝나 그 답은 다시 올리지 않습니다.", when.format("%m월 %d일 %H:%M")),
+                text: format!("{} 무렵의 답을 올리지 못했어요. 이전 작업이 끝났으니 필요한 내용은 다시 요청해 주세요.", when.format("%m월 %d일 %H:%M")),
             }, attempt);
         }
         matches!(

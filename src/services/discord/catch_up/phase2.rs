@@ -25,7 +25,7 @@ pub(super) fn phase2_pre_gate(
 ) -> Phase2PreGate {
     let text = message.content.trim();
     if (text.is_empty() && !super::o_threads::has_attachments(message))
-        || is_restart_gap_notice(text)
+        || (message.author.bot && is_restart_gap_notice(text))
     {
         return Phase2PreGate::Skip;
     }

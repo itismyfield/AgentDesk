@@ -13,6 +13,23 @@ pub const RELAY_RESPOND_BY_HEADER: &str = "x-agentdesk-relay-respond-by";
 pub(crate) const DELIVERY_TTL: Duration = Duration::from_secs(60 * 60);
 pub(crate) const LEDGER_RETENTION: Duration = Duration::from_secs(2 * 60 * 60);
 
+pub(crate) const QUESTION: &str = "x-agentdesk-permission-id";
+pub(crate) const LIFETIME: u64 = 86390;
+
+pub(crate) fn decision(allow: bool) -> Value {
+    let behavior = if allow { "allow" } else { "deny" };
+    json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":behavior}}})
+}
+
+pub(crate) fn identity(wire: &str, session: &str, binding: &str, payload: &Value) -> String {
+    let bytes = serde_json::to_vec(&(wire, session, binding, payload)).expect("JSON payload");
+    format!("hook-v1/{}", blake3::hash(&bytes))
+}
+
+pub(crate) fn proof(key: &[u8; 32], id: &str, attempt: &str, allow: bool) -> blake3::Hash {
+    blake3::keyed_hash(key, format!("{id}:{attempt}:{allow}").as_bytes())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RelayReceiptPin {
     provider: String,

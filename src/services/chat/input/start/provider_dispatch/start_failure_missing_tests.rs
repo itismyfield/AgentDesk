@@ -54,7 +54,7 @@ async fn a_discarded_claims_failed_reason_is_retried_once_by_the_existing_outbox
         async move {
             let value:serde_json::Value=serde_json::from_slice(&body).unwrap_or_default();
             let failed=post_fails.load(Ordering::SeqCst);
-            if value["content"].as_str().is_some_and(|s| s.contains("이 입력을 폐기했습니다")) {recorded.lock().unwrap().push((!failed,value));}
+            if value["content"].as_str().is_some_and(|s| s.contains("이전 대화를 이어가지 못해 글을 처리하지 못했어요")) {recorded.lock().unwrap().push((!failed,value));}
             if failed {return (axum::http::StatusCode::FORBIDDEN,axum::Json(json!({"code":50013,"message":"fixture transport unavailable"})));}
             (axum::http::StatusCode::OK,axum::Json(json!({"id":"900002","channel_id":"8212202","content":"reason","author":{"id":"42","username":"fixture","discriminator":"0001","avatar":null},"timestamp":"2026-11-17T00:00:00+00:00","edited_timestamp":null,"tts":false,"mention_everyone":false,"mentions":[],"mention_roles":[],"attachments":[],"embeds":[],"pinned":false,"type":0})))
         }
@@ -439,10 +439,10 @@ async fn live_host_change_preserves_input_and_explains_recovery_once_after_resta
                 .unwrap();
         assert_eq!(posted.len(), 1);
         for instruction in [
-            "호스트",
+            "컴퓨터",
             "보관",
-            "세션을 종료",
-            "설정을 변경",
+            "대화를 끝낸",
+            "설정을 확인",
             "재시작",
             "다시 보내",
         ] {
@@ -511,7 +511,7 @@ fn missing_attached_folder_keeps_each_input_and_releases_the_queue_pg() {
         }
         let posts: Vec<String> = sqlx::query_scalar("SELECT content FROM message_outbox WHERE target = $1")
             .bind(format!("channel:{channel}")).fetch_all(&host.pool).await.unwrap();
-        assert_eq!(posts.iter().filter(|p| p.contains("원문을 보관했습니다")).count(), 2);
+        assert_eq!(posts.iter().filter(|p| p.contains("원문을 보관했어요")).count(), 2);
         drop((ready,mailbox));
         host.close().await;
     });
@@ -616,7 +616,7 @@ fn queued_start_after_a_host_change_is_kept_with_instructions_pg() {
                     .unwrap();
             let told = posted
                 .iter()
-                .map(|text| text.contains("세션을 종료") && text.contains("다시 보내"))
+                .map(|text| text.contains("대화를 끝낸") && text.contains("다시 보내"))
                 .collect::<Vec<_>>();
             seen.push((provider, kept, told));
             drop((hosts, boot, mailbox));

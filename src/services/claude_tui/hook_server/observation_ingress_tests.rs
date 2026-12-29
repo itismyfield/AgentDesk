@@ -718,7 +718,7 @@ fn claude_stop_failure_closes_current_turn_once() {
             Some("model_not_found"),
             "API Error: model unavailable",
             "모델을 찾지 못했어요.",
-            "`/model`에서 모델을 확인해 주세요.",
+            "`/model`에서 모델을 고른 뒤 다시 보내 주세요.",
             false,
         ),
         (
@@ -821,7 +821,7 @@ fn claude_stop_failure_closes_current_turn_once() {
         let posts = settle();
         assert_eq!(posts.len(), posted.len() + 1, "{error:?}: {posts:?}");
         let footer = posts.last().unwrap();
-        assert!(footer.starts_with("-# ⚠️ 오류"), "{footer}");
+        assert!(footer.starts_with("-# 답변 실행 실패"), "{footer}");
         assert!(
             footer.contains(cause) && footer.contains(action),
             "{footer}"
@@ -832,7 +832,7 @@ fn claude_stop_failure_closes_current_turn_once() {
                 .filter(|line| line.starts_with("재설정 시각은"))
                 .collect::<Vec<_>>(),
             reset
-                .then_some("재설정 시각은 2100-01-01 09:00:37 KST입니다.")
+                .then_some("재설정 시각은 2100-01-01 09:00:37 KST이에요.")
                 .as_slice(),
         );
         assert_eq!(

@@ -132,14 +132,11 @@ pub(crate) mod recovery_tests {
             assert!(
                 footer
                     .content
-                    .contains(&format!("(최근 대화 {pairs}개를 읽어들였습니다)"))
+                    .contains(&format!("최근 대화 {pairs}개를 불러왔어요."))
             );
         }
         assert_eq!(
-            footer
-                .content
-                .matches("이전 Antigravity 세션을 이어갈 수 없어")
-                .count(),
+            footer.content.matches("이전 대화를 잇지 못했어요.").count(),
             usize::from(context_lost)
         );
     }

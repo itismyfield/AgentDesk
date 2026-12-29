@@ -188,7 +188,9 @@ fn completed_command_shows_its_description_or_only_its_program() {
         let shown = title(tool, command, named);
         let expected = [
             format!("-# ✅ 끝남 · {expected}"),
-            format!("### ✅ 끝남 · {expected}\n> done"),
+            format!(
+                "### 작업 집계 · 끝남 · {expected}\n> done\n작업을 마쳤어요. 따로 하실 일은 없어요."
+            ),
         ];
         if shown != expected {
             wrong.push((command.to_owned(), shown));
