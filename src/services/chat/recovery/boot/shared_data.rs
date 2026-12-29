@@ -111,7 +111,6 @@ pub(super) fn run_bot_build_shared_data(
         token_hash,
         health_registry: std::sync::Arc::downgrade(&health_registry),
         known_slash_commands: tokio::sync::OnceCell::new(),
-        recorded_prompt_ends: tokio::sync::broadcast::channel(256).0,
         turn_completion_events: tokio::sync::broadcast::channel(
             crate::services::chat::turn_completion_events::TURN_COMPLETION_EVENT_BUS_CAPACITY,
         )
