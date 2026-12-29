@@ -629,13 +629,14 @@ agents:
   - id: project-agentdesk
     name: AgentDesk
     provider: claude
-    channels:
-      claude:
+    channel:
         id: "123"
         prompt_file: "/tmp/project-agentdesk.md"
         workspace: "/tmp"
-        provider: claude
-      codex: "routine-parent"
+  - id: routine-agent
+    name: Routine
+    provider: codex
+    channel: "routine-parent"
 "#,
         )
         .unwrap(); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod

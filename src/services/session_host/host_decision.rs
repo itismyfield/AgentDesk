@@ -144,7 +144,9 @@ async fn decide(
     let (key, row) = observe_thread(pool, source, provider, channel)
         .await
         .unwrap_or_else(|detail| (None, Err(detail)));
-    facts.with_observation(key.as_deref(), &row).judge(provider)
+    facts
+        .with_observation(provider, key.as_deref(), &row)
+        .judge(provider)
 }
 
 async fn canonical_key(

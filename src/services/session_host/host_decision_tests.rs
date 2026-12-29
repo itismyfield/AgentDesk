@@ -157,7 +157,7 @@ async fn thread_launch_decision_table_pg() {
             pool.close().await;
         }
         let row = turn_host::read_row(Some(&pool), Some(&key)).await;
-        let facts = ThreadLaunchFacts::new(channel).with_observation(Some(&key), &row);
+        let facts = ThreadLaunchFacts::new(channel).with_observation(&provider, Some(&key), &row);
         let assert_same_host = async || {
             let actual = match facts.judge(&provider) {
                 ThreadLaunch::Hosted { endpoint, .. } => HostDecision::hosted(endpoint),
@@ -216,7 +216,8 @@ async fn thread_launch_decision_table_pg() {
             assert!(!admits_thread_bootstrap(Some(&pool), TOKEN, &provider, channel).await);
         }
         if entry == "Unread" {
-            let facts = ThreadLaunchFacts::new(hosted_parent).with_observation(Some(&key), &row);
+            let facts =
+                ThreadLaunchFacts::new(hosted_parent).with_observation(&provider, Some(&key), &row);
             assert_eq!(
                 classify(hosted_parent, facts.judge(&provider)),
                 Fresh,
@@ -328,7 +329,7 @@ async fn codex_fresh_thread_denies_tmux_and_own_pending_stays_on_hosted_pg() {
     let decide = async || {
         let row = turn_host::read_row(Some(&pool), Some(key)).await;
         ThreadLaunchFacts::new(child)
-            .with_observation(Some(key), &row)
+            .with_observation(&provider, Some(key), &row)
             .judge(&provider)
     };
     let fresh = decide().await;

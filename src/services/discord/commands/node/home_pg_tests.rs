@@ -180,7 +180,7 @@ async fn a_thread_shows_the_node_it_inherits_from_its_parent_pg() {
     let mut config = crate::config::Config::default();
     config.agents = serde_json::from_value(serde_json::json!([{
         "id": "parent-agent", "name": "Parent", "provider": "claude",
-        "channels": {"claude": {"id": parent.to_string(), "thread_inherit": false}}
+        "channel":{"id": parent.to_string(), "thread_inherit": false}
     }]))
     .unwrap();
     crate::config_live_reload::install(config);
@@ -636,7 +636,7 @@ mod movement_tests {
         let mut config: crate::config::Config = serde_json::from_value(json!({
             "server": {},
             "cluster":{"enabled":true,"instance_id":NODE,"gateway_preferred_instance_id":NODE},
-            "agents":[{"id":"one","name":"One","channels":{"antigravity":parent.to_string()}}],
+            "agents":[{"id":"one","name":"One","provider":"antigravity","channel":parent.to_string()}],
             "agy_acp":{"enabled":true},
             "session_hosts":{"herdr_core":{
                 "default_endpoint":"core",
@@ -1578,7 +1578,7 @@ mod movement_tests {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let mut config = boot_config((NODE, &parent.to_string(), &Claude), HerdrCore, &[]);
-        config.agents.push(serde_json::from_value(json!({"id":"other", "name":"Other", "channels":{"claude":{"id":other.to_string(),"runtime":"tui"}}})).unwrap());
+        config.agents.push(serde_json::from_value(json!({"id":"other", "name":"Other", "channel":{"id":other.to_string(),"runtime":"tui"}})).unwrap());
         config.tui_o =
             serde_json::from_value(json!({"writer":{"channels":[parent,other]}})).unwrap();
         let _hosts = force_config_for_test(&config);

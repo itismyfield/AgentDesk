@@ -23,6 +23,7 @@ pub fn failure_reply(error: &anyhow::Error) -> String {
         .unwrap_or_else(|| SESSION_CLEAR_FAILED_RESPONSE.to_owned())
 }
 
+#[derive(Clone)]
 pub enum ClearCommand {
     Slash(u64),
     Text(u64),
@@ -216,9 +217,7 @@ impl<'a> ClearAudit<'a> {
 
 mod command {
     use super::super::clear_report::{ClearReport, RemoteClear};
-    use super::super::{
-        clear_channel_session_state, clear_channel_session_state_with_audit as clear,
-    };
+    use super::super::{clear_channel_session_state, clear_with_audit as clear};
     use super::{ClearAudit, ClearCommand, ClearOwnerRefused};
     use crate::domain::{ids::ChannelId, provider::ProviderKind};
     use crate::services::chat::{
@@ -227,6 +226,80 @@ mod command {
     };
     use std::sync::Arc;
     impl ClearCommand {
+        fn history_floor(&self, floor: u64, last: u64) -> u64 {
+            floor.max(match self {
+                Self::Slash(id) | Self::Text(id) => *id,
+                Self::Http { .. } | Self::Forwarded(_) => last,
+            })
+        }
+
+        pub(in crate::services::chat) async fn clear_all(
+            self,
+            io: &TurnIo,
+            data: &crate::services::chat::Data,
+            channel: ChannelId,
+            user: &poise::serenity_prelude::User,
+        ) -> anyhow::Result<ClearReport> {
+            let (shared, provider) = (&data.shared, &data.provider);
+            let actor = user.id.get();
+            let Some(pool) = &shared.pg_pool else {
+                return self.run(io, shared, provider, channel, actor).await;
+            };
+            use crate::db::agents::{has_open_session, update_channel};
+            let mut targets = Vec::new();
+            for p in super::super::super::session::PROVIDERS {
+                if p == *provider {
+                    continue;
+                }
+                let target = shared.channel_runtime(channel, &p).await.ok();
+                let Some((target, port)) =
+                    target.and_then(|t| t.shared.turn_io().map(|io| (t, io)))
+                else {
+                    anyhow::ensure!(
+                        !has_open_session(pool, channel.get(), p.as_str()).await?,
+                        "대화가 있는 AI의 연결을 확인해 주세요."
+                    );
+                    continue;
+                };
+                anyhow::ensure!(
+                    target.shared.accepts_command(user).await,
+                    "다른 AI 대화를 초기화할 권한이 없습니다."
+                );
+                targets.push((target, port));
+            }
+            let report = self
+                .clone()
+                .run(io, shared, provider, channel, &actor)
+                .await?;
+            if !report.selector_cleared() {
+                return Ok(report);
+            }
+            for (target, io) in targets {
+                let result = self
+                    .clone()
+                    .run(&io, &target.shared, &target.provider, channel, &actor)
+                    .await?;
+                if !result.selector_cleared() {
+                    return Ok(result);
+                }
+            }
+            if update_channel(pool, channel.get(), |s| {
+                let floor = s["floor"].as_u64().unwrap_or_default();
+                let last = s["last"].as_u64().unwrap_or_default();
+                s["floor"] = self.history_floor(floor, last).into();
+                s["read"] = serde_json::Value::Null;
+                !s["previous"].is_null()
+            })
+            .await?
+            {
+                shared
+                    .transfer_waiting(channel)
+                    .await
+                    .map_err(anyhow::Error::from_boxed)?;
+            }
+            Ok(report)
+        }
+
         pub async fn run(
             self,
             io: &TurnIo,
@@ -278,7 +351,7 @@ mod command {
                         channel,
                         body,
                         None,
-                        &event.to_string(),
+                        &format!("{event}:{}", provider.as_str()),
                     )
                     .await
                     .map_err(refused)?;
@@ -302,7 +375,15 @@ mod command {
             }
             let mut audit = ClearAudit::new(pool, channel, actor, command);
             audit.reason = reason;
-            let report = clear(io, shared, provider, channel, command, Some(&mut audit)).await?;
+            let result = clear(
+                io,
+                shared,
+                provider,
+                channel,
+                Some(command),
+                Some(&mut audit),
+            );
+            let report = result.await?;
             audit.finish(&report).await;
             Ok(report)
         }

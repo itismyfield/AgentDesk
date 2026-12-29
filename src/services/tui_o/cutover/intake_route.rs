@@ -42,10 +42,25 @@ pub fn remote_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
     super::with_boot_channels(|snapshot| remote_in(snapshot?, provider, channel))
 }
 
-pub(crate) fn relay_executor(channel: u64) -> Option<String> {
-    let permit = super::with_boot_channels(|boot| boot?.execution(channel)?.permit.ok())?;
+pub(super) fn relay_executor(channel: u64, provider: Option<&str>) -> Option<String> {
+    let permit = super::with_boot_channels(|boot| {
+        let boot = boot?;
+        match provider {
+            Some(p) => boot.execution_for(channel, p),
+            None => boot.execution(channel),
+        }?
+        .permit
+        .ok()
+    })?;
     permit.gate().current().epoch()?;
-    super::relayed(channel).then(|| permit.executor.clone())
+    let relay = match provider {
+        Some(p) => crate::services::session_host::surface_policy::uses_relay(
+            &crate::domain::provider::ProviderKind::from_str(p)?,
+            channel,
+        ),
+        None => super::relayed(channel),
+    };
+    relay.then(|| permit.executor.clone())
 }
 
 pub fn configured_home(provider: &str, channel: u64) -> Option<(u64, String, bool)> {
@@ -65,7 +80,7 @@ fn read_home(provider: &str, channel: u64, site_only: bool) -> Option<(u64, Stri
         if site_only {
             return boot.site_home(channel);
         }
-        let (policy, home, routed) = boot.configured_home(channel)?;
+        let (policy, home, routed) = boot.home_for(channel, provider)?;
         Some(
             match crate::services::session_host::thread_host::selected_home(policy) {
                 Some(selected) => (policy, selected, true),
@@ -102,7 +117,9 @@ pub async fn routed_home_ready(
         return false;
     }
     if !configured_home(provider, channel).is_some_and(|(policy, home, _)| {
-        parent == policy && (home == target || relay_executor(channel).as_deref() == Some(target))
+        parent == policy
+            && (home == target
+                || relay_executor(channel, Some(provider)).as_deref() == Some(target))
     }) {
         return false;
     }
@@ -140,7 +157,8 @@ fn execution_writer(
     raw: &str,
     target: &str,
 ) -> Option<(i64, WriterState)> {
-    let permit = super::with_boot_channels(|boot| boot?.execution(channel)?.permit.ok())?;
+    let permit =
+        super::with_boot_channels(|boot| boot?.execution_for(channel, provider)?.permit.ok())?;
     if permit.executor != target
         || permit.identity.provider() != provider
         || permit.identity.raw_channel_id() != raw
@@ -149,7 +167,10 @@ fn execution_writer(
     }
     let gate = permit.gate();
     gate.current().epoch()?;
-    let state = match provider == "antigravity" || super::relayed(channel) {
+    let state = match crate::services::session_host::surface_policy::uses_relay(
+        &crate::domain::provider::ProviderKind::from_str(provider)?,
+        channel,
+    ) {
         true => WriterState::Ready,
         false => host::process_readiness().writer_state_for(channel, Some(&gate)),
     };
@@ -159,12 +180,15 @@ fn execution_writer(
 pub fn worker_required(provider: &str) -> bool {
     super::with_boot_channels(|snapshot| {
         snapshot.is_some_and(|boot| {
-            boot.channels().iter().any(|&channel| {
-                boot.kind(channel)
-                    .is_some_and(|kind| Some(kind) == provider_kind(provider))
-                    && boot.configured_id().is_some()
-                    && boot.site(channel) == &super::Site::Home
-            })
+            boot.configured_id().is_some()
+                && (provider != "antigravity" || boot.agy_acp_enabled())
+                && boot
+                    .channels()
+                    .iter()
+                    .chain(boot.agy_channels())
+                    .any(|&id| {
+                        boot.pane(id, provider).is_some() && boot.site(id) == &super::Site::Home
+                    })
         })
     })
 }
@@ -176,9 +200,9 @@ pub(crate) fn agy_home_instance(provider: &str, channel: &str, leader: &str) -> 
     super::with_boot_channels(|boot| {
         let boot = boot.filter(|b| b.agy_acp_enabled())?;
         let channel = channel.parse().ok()?;
-        boot.agy_target(channel)?;
+        boot.relay_target(channel)?;
         if boot
-            .configured_home(channel)
+            .home_for(channel, provider)
             .is_some_and(|(policy, _, routed)| {
                 routed
                     || crate::services::session_host::thread_host::selected_home(policy).is_some()
@@ -203,15 +227,14 @@ pub fn unread_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
 }
 
 fn matches_provider(boot: &super::BootChannels, provider: &str, channel: u64) -> bool {
-    match boot.kind(channel) {
-        Some(kind) => provider_kind(provider) == Some(kind),
-        None => provider == "antigravity" && boot.agy_acp_enabled(),
+    if provider == "antigravity" && boot.kind(channel).is_none() {
+        return boot.agy_acp_enabled();
     }
+    boot.pane(channel, provider).is_some()
 }
 
 pub(super) fn matches_target(boot: &super::BootChannels, provider: &str, channel: u64) -> bool {
-    matches_provider(boot, provider, channel)
-        && (provider != "antigravity" || boot.agy_target(channel).is_some())
+    matches_provider(boot, provider, channel) && boot.relay_target(channel).is_some()
 }
 
 pub(super) fn remote_in(
@@ -222,11 +245,19 @@ pub(super) fn remote_in(
     if !matches_provider(snapshot, provider, channel) {
         return None;
     }
-    if let Some(view) = snapshot.execution(channel) {
+    if let Some(view) = snapshot.execution_for(channel, provider) {
         return Some(RemoteWriter {
             owner: view.remote_owner?.0,
             detail: view.permit.err()?,
         });
+    }
+    if snapshot.kind(channel).is_none()
+        && provider != "antigravity"
+        && !snapshot
+            .site_home(channel)
+            .is_some_and(|(_, _, routed)| routed)
+    {
+        return None;
     }
     let super::Site::Foreign { home } = snapshot.site(channel) else {
         return None;
@@ -285,8 +316,8 @@ fn held_with(
     judge: fn(&str, u64, RuntimeHandoffKind) -> IntakeRoute,
 ) -> Vec<String> {
     let owned = super::owned_channels();
-    let held = |&(channel, kind): &(u64, RuntimeHandoffKind)| {
-        let held = judge(provider, channel, kind) != IntakeRoute::Gateway;
+    let held = |&(channel, _): &(u64, RuntimeHandoffKind)| {
+        let held = route_parsed_with(provider, Some(channel), judge) != IntakeRoute::Gateway;
         held.then_some(channel)
     };
     let mut channels: std::collections::BTreeSet<_> = owned.iter().filter_map(held).collect();
@@ -324,12 +355,9 @@ fn route_parsed_with(
             "O thread {channel} store is retired until its next input is placed"
         )),
         Some(channel)
-            if provider == "antigravity"
-                && agy_parent(channel).is_some()
-                && (routed_home(provider, channel).is_some()
-                    || super::with_boot_channels(|b| {
-                        b.is_some_and(|b| b.execution(channel).is_some())
-                    })) =>
+            if super::with_boot_channels(|b| {
+                b.is_some_and(|b| b.pane(channel, provider) == Some(false))
+            }) =>
         {
             if relay_admits(provider, channel) {
                 IntakeRoute::Gateway
@@ -375,7 +403,7 @@ fn initial_child_host_is_local(provider: &str, channel: u64) -> bool {
     }
     super::with_boot_channels(|boot| {
         let Some(boot) = boot else { return false };
-        match boot.execution(channel) {
+        match boot.execution_for(channel, provider) {
             Some(view) => view.permits_fresh_writer(provider, channel, &executor),
             None => {
                 matches!(boot.site(channel), super::Site::Home)
@@ -459,19 +487,18 @@ pub fn relay_gate(
     provider: &str,
     channel: u64,
 ) -> Option<std::sync::Arc<ownership::OwnershipGate>> {
-    match boot.execution(channel) {
-        Some(view) => view.permit.ok().map(|permit| permit.gate()),
+    boot.relay_target(channel)?;
+    match boot.execution_for(channel, provider) {
+        Some(view) => view
+            .permit
+            .ok()
+            .filter(|permit| permit.identity == OwnerIdentity::new(provider, &channel.to_string()))
+            .map(|permit| permit.gate()),
         None => (*boot.site(channel) == super::Site::Home).then(|| ownership::gate(provider)),
     }
 }
 
-pub fn provider_kind(provider: &str) -> Option<RuntimeHandoffKind> {
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "claude" => Some(RuntimeHandoffKind::ClaudeTui),
-        "codex" => Some(RuntimeHandoffKind::CodexTui),
-        _ => None,
-    }
-}
+pub use super::super::channel_policy::provider_kind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Claim {
@@ -506,7 +533,7 @@ impl Observed {
             if prelaunch_in(snapshot, channel) {
                 return Claim::Prelaunch;
             }
-            let Some(view) = snapshot.execution(channel) else {
+            let Some(view) = snapshot.execution_for(channel, provider) else {
                 return if home { Claim::Home } else { Claim::Foreign };
             };
             let reading = view.temporary && view.remote_owner.is_none();

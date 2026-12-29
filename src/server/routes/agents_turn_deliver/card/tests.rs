@@ -138,7 +138,7 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
                 .execute(&pool).await.unwrap();
         }
         HandoffOwner::Reassigned => {
-            crate::db::agents::insert_agent_channels_for_tests(&pool, "old-agent", None, None)
+            crate::db::agents::insert_agent_channels_for_tests(&pool, "old-agent", None, "claude")
                 .await;
             sqlx::query(
                 "INSERT INTO sessions(session_key,provider,status,channel_id,instance_id,agent_id)

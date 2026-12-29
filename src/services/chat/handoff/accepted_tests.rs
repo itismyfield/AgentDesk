@@ -20,7 +20,6 @@ fn headless_status_and_turn_identity_pass_through_the_handoff_response() {
             to_agent_id: "adk-dashboard".into(),
             channel_id: "111".into(),
             channel_id_num: 111,
-            channel_kind: AgentHandoffChannelKind::Cc,
             provider: ProviderKind::Claude,
             content: "envelope".into(),
         };
@@ -33,7 +32,6 @@ fn headless_status_and_turn_identity_pass_through_the_handoff_response() {
                 "ok": true,
                 "to_agent_id": "adk-dashboard",
                 "channel_id": "111",
-                "channel_kind": "cc",
                 "turn_id": "discord:111:222",
                 "status": status,
             })
@@ -77,8 +75,9 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     let kind = crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     let tui = admit_child_thread(parent, thread, kind);
     let bound = parent.to_string();
-    crate::db::agents::insert_agent_channels_for_tests(&host.pool, AGENT, Some(&bound), None).await;
-    crate::db::agents::insert_agent_channels_for_tests(&host.pool, "expert", None, None).await;
+    crate::db::agents::insert_agent_channels_for_tests(&host.pool, AGENT, Some(&bound), "claude")
+        .await;
+    crate::db::agents::insert_agent_channels_for_tests(&host.pool, "expert", None, "claude").await;
     let outbox = tokio::spawn(crate::server::outbox_worker::message_outbox_loop(
         Arc::new(host.pool.clone()),
         Some(host.registry.clone()),

@@ -1,5 +1,6 @@
 use crate::domain::provider::ProviderCompactionAdapter;
 use crate::domain::provider::ProviderInput;
+#[cfg(unix)]
 use crate::services::provider::runtime::ProviderRuntimeExt;
 use std::collections::HashSet;
 
@@ -130,53 +131,24 @@ fn provider_exec_registry_conformance_invariant() {
         );
     }
 
-    let channels_yaml = concat!(
-        "claude: ch-cc\n",
-        "codex: ch-cdx\n",
-        "gemini: ch-gm\n",
-        "opencode: ch-oc\n",
-        "future-cli: ch-future\n",
+    let yaml = "id: sample\nname: Sample\nchannel: {id: '101', providers: {codex: {model: code}, future-cli: {model: future}}}";
+    let agent: crate::config::AgentDef = serde_yaml::from_str(yaml).unwrap();
+    let saved = serde_yaml::to_string(&agent).unwrap();
+    let loaded: crate::config::AgentDef = serde_yaml::from_str(&saved).unwrap();
+    let binding = loaded.channel.unwrap();
+    assert_eq!(binding.target().as_deref(), Some("101"));
+    assert_eq!(binding.model("codex").as_deref(), Some("code"));
+    assert_eq!(binding.model("future-cli").as_deref(), Some("future"));
+    assert_eq!(binding.model("claude"), None);
+    let old = "id: sample\nname: Sample\nchannels: {claude: '101', codex: '102'}";
+    assert!(
+        serde_yaml::from_str::<crate::config::AgentDef>(old)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown field")
     );
-    let channels: crate::config::AgentChannels =
-        serde_yaml::from_str(channels_yaml).expect("provider-keyed channels should deserialize");
-    assert_eq!(
-        channels
-            .get("codex")
-            .and_then(crate::config::AgentChannelConfig::target)
-            .as_deref(),
-        Some("ch-cdx")
-    );
-    assert_eq!(
-        channels
-            .get("future-cli")
-            .and_then(crate::config::AgentChannelConfig::target)
-            .as_deref(),
-        Some("ch-future"),
-        "unknown provider keys must survive rolling upgrades"
-    );
-    let encoded_channels =
-        serde_yaml::to_string(&channels).expect("provider-keyed channels should serialize");
-    let reloaded_channels: crate::config::AgentChannels =
-        serde_yaml::from_str(&encoded_channels).expect("saved channels should deserialize");
-    assert_eq!(
-        reloaded_channels
-            .get("future-cli")
-            .and_then(crate::config::AgentChannelConfig::target)
-            .as_deref(),
-        Some("ch-future"),
-        "saving must keep unknown provider keys"
-    );
-
-    let mut normalized_channels = crate::config::AgentChannels::new();
-    normalized_channels.insert(
-        " CoDeX ",
-        crate::config::AgentChannelConfig::from("ch-normalized"),
-    );
-    assert!(normalized_channels.contains_key("codex"));
-    assert_eq!(
-        normalized_channels.keys().collect::<Vec<_>>(),
-        vec!["codex"]
-    );
+    let typo = yaml.replace("providers:", "provdier:");
+    assert!(serde_yaml::from_str::<crate::config::AgentDef>(&typo).is_err());
     let catalog = public_provider_catalog();
     assert_eq!(
         catalog
@@ -215,25 +187,9 @@ fn provider_exec_registry_conformance_invariant() {
         assert!(!encoded_catalog.contains(secret_field));
     }
 
-    let expected_counterparts = [
-        (ProviderKind::Claude, vec![ProviderKind::Codex]),
-        (ProviderKind::Codex, vec![ProviderKind::Claude]),
-    ];
-    for (provider, mut expected) in expected_counterparts {
-        expected.insert(1, ProviderKind::Antigravity);
-        assert_eq!(provider.preferred_counterparts(), expected);
-    }
     assert_eq!(
         ProviderKind::from_str(" AGY "),
         Some(ProviderKind::Antigravity)
-    );
-    assert_eq!(
-        ProviderKind::from_channel_suffix("dev-ag"),
-        Some(ProviderKind::Antigravity)
-    );
-    assert_eq!(
-        ProviderKind::Antigravity.preferred_counterparts(),
-        vec![ProviderKind::Codex, ProviderKind::Claude,]
     );
     let agy = catalog
         .iter()

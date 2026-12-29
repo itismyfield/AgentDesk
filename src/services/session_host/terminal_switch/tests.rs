@@ -5,7 +5,7 @@ use tokio::task::block_in_place;
 use super::super::hosted_turn_launch::tests::Rig;
 use super::super::model::CreateSpec;
 use super::super::surface_policy::{Relation, force_relation_for_test};
-use super::super::terminal_choice::saved_mode;
+use super::super::terminal_choice::{note_live, saved_mode};
 use super::super::thread_host::end_switch;
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
@@ -352,6 +352,35 @@ async fn a_live_thread_stays_on_its_core_when_its_parent_moves_and_follows_once_
     assert_eq!(rig.turn(), Ok(()));
     assert_eq!(sessions(&rig), [vec![(false, 2)], vec![(true, 1)]]);
     install_choices(HashMap::new());
+}
+
+#[test]
+fn switching_ai_and_ending_the_relay_preserve_the_original_screen() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
+    use crate::services::session_host::thread_host::saved_mode_for_test;
+    use crate::services::tui_o::cutover::test_override::force_channels;
+    use ProviderKind::{Claude, Codex};
+
+    for (channel, kind, owner, other) in [
+        (12_551_171, ClaudeTui, Claude, Codex),
+        (12_551_172, CodexTui, Codex, Claude),
+    ] {
+        let _channels = force_channels(&[(channel, kind)]);
+        saved_mode_for_test(channel, Some(Mode::Stream));
+        note_provider_live(
+            channel,
+            owner.as_str(),
+            Some((HostKind::HerdrCore, Mode::Tui)),
+        );
+        note_provider_live(channel, other.as_str(), Some((HostKind::Rex, Mode::Stream)));
+        assert_eq!(mode(&other, channel), Ok(Mode::Stream));
+        assert_eq!(mode(&owner, channel), Ok(Mode::Tui));
+        note_provider_live(channel, other.as_str(), None);
+        assert_eq!(mode(&owner, channel), Ok(Mode::Tui));
+        note_provider_live(channel, owner.as_str(), None);
+        assert_eq!(mode(&owner, channel), Ok(Mode::Stream));
+        saved_mode_for_test(channel, None);
+    }
 }
 
 #[test]

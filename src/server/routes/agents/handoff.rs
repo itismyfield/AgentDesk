@@ -16,12 +16,11 @@ use sqlx::PgPool;
 type Reply = (StatusCode, Json<Value>);
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentHandoffBody {
     pub from_channel_id: Option<u64>,
     pub from_agent_id: String,
     pub prompt: String,
-    #[serde(default)]
-    pub channel_kind: Option<String>,
     #[serde(default)]
     pub prefix: Option<bool>,
     #[serde(default)]

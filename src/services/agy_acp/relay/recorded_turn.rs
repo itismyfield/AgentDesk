@@ -24,7 +24,7 @@ use crate::services::agy_acp::{
     dialect::Dialect,
     model::ModelOptions,
     protocol,
-    recorded_steering::{SteeringSeat, active},
+    recorded_steering::{SteeringSeat, active_key},
     relay::{
         idle::{self, Activity, OPENED},
         journal::{LOG, exited},
@@ -1820,7 +1820,7 @@ async fn reattach_prompt(
         .await
         .map_err(error)?
     else {
-        return match active(key.destination.get()).and_then(|seat| seat.recovered(header, key)) {
+        return match active_key(key).and_then(|seat| seat.recovered(header, key)) {
             Some(progress) => {
                 observe_recovered(relay, progress, authority.1, observer, ready).await
             }

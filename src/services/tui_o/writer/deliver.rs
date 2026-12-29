@@ -756,6 +756,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         let (outcome, held) = Self::finish_post(started, held, POST_TIMEOUT).await;
         let step = if attachment.is_some() {
             self.record_image_outcome(serial, outcome, settled_coord)
+                .await
         } else {
             self.record_outcome(serial, &piece.payload, outcome, settled_coord)
                 .await
@@ -791,6 +792,25 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 (outcome, returned.await.ok())
             }
         }
+    }
+
+    async fn record_post(&mut self, entry: LedgerEntry) -> Result<(), Step> {
+        if let LedgerEntry::Posted { msg_id, .. } = &entry
+            && let Some(scope) = self.port.output_scope()
+            && let Err(error) = crate::db::agents::visible(
+                &scope.pool,
+                self.channel,
+                &scope.provider,
+                &[*msg_id],
+                Some(self.port.bot_id()),
+            )
+            .await
+        {
+            return Err(self.stop(WriterAlarm::Halted {
+                detail: error.to_string(),
+            }));
+        }
+        self.record(entry)
     }
 
     pub(super) async fn settle_open(&mut self) -> Result<(), Step> {
@@ -968,7 +988,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 (LedgerEntry::Unresolved { serial, reason }, Some(alarm))
             }
         };
-        self.record(entry)?;
+        self.record_post(entry).await?;
         self.confirmation_released |= blocked;
         if let Some(alarm) = alarm {
             if display {

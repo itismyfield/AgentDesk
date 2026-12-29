@@ -155,7 +155,17 @@ pub fn owner_drive(
                         .and_then(|owner| owner.grant_number_of(&granted)))
                 })
                 .await?;
-            let result = acp_input::dispatch(&shared, &mailbox, channel, &front, idle).await;
+            let switching =
+                crate::services::tui_input::input_key::is_discord_key(front.1.message_id)
+                    && !shared.ready_for_input(ChannelId::new(channel), true).await;
+            let result = if switching {
+                Err(Failure::veto(NoKey::new(
+                    Cause::SessionSwitch,
+                    "channel_ai_transition",
+                )))
+            } else {
+                acp_input::dispatch(&shared, &mailbox, channel, &front, idle).await
+            };
             if let Some(grant) = grant.filter(|_| result.is_err()) {
                 mailbox
                     .v2_request(move |slot| {
@@ -164,6 +174,9 @@ pub fn owner_drive(
                             .hold_unclaimed_front(&front, grant)
                     })
                     .await?;
+            }
+            if switching {
+                let _ = shared.transfer_waiting(ChannelId::new(channel)).await;
             }
             result
         })
@@ -273,6 +286,17 @@ pub fn owner_drive(
             }
             let origin = InputOrigin::from_context(kept.as_ref());
             let synthetic = !channel_input(origin, kept.as_ref());
+            if origin == InputOrigin::Discord
+                && let Some(source) = runtime.as_ref()
+                && !source.ready_for_input(ChannelId::new(channel), true).await
+            {
+                hold_start(&mailbox, ChannelId::new(channel), &front).await;
+                let _ = source.transfer_waiting(ChannelId::new(channel)).await;
+                return Err(Failure::veto(NoKey::new(
+                    Cause::SessionSwitch,
+                    "channel_ai_transition",
+                )));
+            }
             let relayed = uses_relay(&provider, channel);
             let shared = runtime.as_ref();
             let handed = async |front| {
@@ -1060,7 +1084,6 @@ pub async fn start_granted_front(shared: Shared, channel: ChannelId, front: Fron
     let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
     let claim =
         claim.ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
-    #[cfg(windows)]
     let number = claim.number();
     #[cfg(unix)]
     if let Some(reason) = refusal_reason {
@@ -1194,8 +1217,8 @@ pub async fn start_granted_front(shared: Shared, channel: ChannelId, front: Fron
         owner.hold_before_submit("headless_not_submitted").await;
     }
     let answered = answer.await;
-    #[cfg(windows)]
     if !matches!(answered, Ok(Ok(()))) {
+        let held = held.clone();
         holder
             .v2_request(move |slot| {
                 let owner = slot.as_mut().ok_or("V2 not adopted")?;

@@ -133,7 +133,7 @@ cat >&2 <<NEXT
 
 Next steps:
   1. Open ~/.adk/release/config/agentdesk.yaml.
-  2. Under \`agents:\`, replace each \`PLACEHOLDER_ADK_*\` id with the matching
+  2. Under \`agents:\`, replace each E2E worker’s \`channel.id\` with the matching
      channel id printed above. (See agentdesk.example.yaml for the entry
      shape.)
   3. \`agentdesk restart-dcserver\` so the workers come online.

@@ -126,7 +126,11 @@ pub(super) fn candidate_allowed(
     }
     let channel = candidate.channel_id.get();
     let parent = policy_channel(provider, channel);
-    if crate::config::remote_agents::binding(channel).is_some()
+    if !settings::receives(
+        ChannelId::new(parent),
+        candidate.fallback_name.as_deref(),
+        provider,
+    ) || crate::config::remote_agents::binding(channel).is_some()
         || crate::config::remote_agents::binding(parent).is_some()
         || super::super::session_runtime::known_thread_parent(candidate.channel_id)
             .is_some_and(|id| crate::config::remote_agents::binding(id).is_some())
@@ -184,7 +188,7 @@ pub(super) fn classification_text(text: &str, message: &Message) -> String {
 
 pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
     context: &SweepContext<'_, A>,
-    (channel_id, observed): (ChannelId, ClaimObservation),
+    (channel_id, observed, target): (ChannelId, ClaimObservation, Option<&Data>),
     msg: &Message,
     intervention_text: &str,
     already_noticed: bool,
@@ -227,23 +231,30 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         ids::channel_id(msg.channel_id) == channel_id && prompt_origin(msg).verified_human(),
     );
     let enqueue = async move {
+        let refuse = |error: String| MailboxEnqueueOutcome {
+            persistence_error: Some(error),
+            ..Default::default()
+        };
+        let (shared, provider) = if let Some(target) = target {
+            if !target.shared.accepts_input(&intervention).await {
+                return refuse("선택한 AI에 대한 권한이 없습니다.".into());
+            }
+            (&target.shared, &target.provider)
+        } else {
+            (shared, provider)
+        };
         if has_attachments(msg) {
             match input::dispatch::attachment::prepare_catch_up_uploads(shared, provider, msg).await
             {
                 Ok(uploads) => intervention.pending_uploads = uploads,
-                Err(error) => {
-                    return MailboxEnqueueOutcome {
-                        persistence_error: Some(error),
-                        ..Default::default()
-                    };
-                }
+                Err(error) => return refuse(error),
             }
         }
         if intake_route::unread_writer(provider.as_str(), channel_id.get()).is_some() {
-            return MailboxEnqueueOutcome {
-                persistence_error: Some("O execution moved to another node".into()),
-                ..Default::default()
-            };
+            return refuse("O execution moved to another node".into());
+        }
+        if !shared.ready_for_input(channel_id, false).await {
+            return refuse("채널 담당 전환 중".into());
         }
         api.enqueue_intervention(shared, provider, channel_id, intervention, observed)
             .await

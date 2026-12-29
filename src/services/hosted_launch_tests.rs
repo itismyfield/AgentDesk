@@ -200,9 +200,7 @@ fn a_late_reserved_channel_is_not_o_owned_for_a_hosted_turn() {
     let config: crate::config::Config = serde_json::from_value(serde_json::json!({
         "server": {},
         "tui_o": {"writer": {"channels": [LATE], "late_adopt": true}},
-        "agents": [{"id": "late", "name": "Late", "channels": {
-            "claude": {"id": LATE.to_string(), "runtime": "tui"}
-        }}]
+        "agents": [{"id": "late", "name": "Late", "channel":{"id": LATE.to_string(), "runtime": "tui"}}]
     }))
     .unwrap();
     let snapshot = BootChannels::validate(&config)

@@ -7,7 +7,7 @@ use super::input::{HeadlessTurnStartError, HeadlessTurnStartOutcome};
 pub use super::shared_state::{ManualDeliveryAttempt, ManualSend};
 use super::status::{self, HealthRegistry};
 use crate::db::agents::AgentChannelBindings;
-use crate::domain::agent_handoff::{AgentHandoffChannelKind, HandoffMessageKind, InterruptPolicy};
+use crate::domain::agent_handoff::{HandoffMessageKind, InterruptPolicy};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::channel::ChannelInfo;
 use crate::domain::outbound::key::ManualOutboundDeliveryId;
@@ -22,7 +22,6 @@ mod thread_worker;
 pub struct AgentHandoffResponse {
     pub to_agent_id: String,
     pub channel_id: String,
-    pub channel_kind: &'static str,
     pub message_id: String,
     pub bot: &'static str,
     pub prefixed: bool,
@@ -55,18 +54,12 @@ impl AgentHandoffError {
         }
     }
 
-    fn channel_kind_unset(
-        to_agent_id: &str,
-        channel_kind: AgentHandoffChannelKind,
-        available_kinds: Vec<&'static str>,
-    ) -> Self {
+    fn channel_unset(to_agent_id: &str) -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,
             body: json!({
-                "error": "channel_kind unset",
+                "error": "channel unset",
                 "to_agent_id": to_agent_id,
-                "channel_kind": channel_kind.as_str(),
-                "available_kinds": available_kinds,
             }),
         }
     }
@@ -139,15 +132,9 @@ impl AgentHandoffError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplyRoute {
     Mailbox,
-    Bound(AgentHandoffChannelKind),
+    Bound,
     ChannelOnly,
     Requester(u64),
-}
-
-fn bound_route(bindings: &AgentChannelBindings, id: u64) -> Option<ReplyRoute> {
-    channels(bindings)
-        .find(|(_, value)| crate::config::channel_snowflake(value) == Some(id))
-        .map(|(kind, _)| ReplyRoute::Bound(kind))
 }
 
 async fn origin_channel(registry: &HealthRegistry, from: Option<u64>) -> Option<ChannelInfo> {
@@ -175,21 +162,22 @@ async fn resolve_reply_route(
         .await
         .map_err(|e| AgentHandoffError::internal(format!("query reply-target channels: {e}")))?
         .unwrap_or_default();
-    let channels = b.all_channels();
-    if channels.is_empty() {
+    let Some(address) = b.primary_channel() else {
         return Ok(ReplyRoute::ChannelOnly);
-    }
+    };
     let Some(id) = from else {
         return Ok(ReplyRoute::Mailbox);
     };
-    if let Some(route) = bound_route(&b, id) {
-        return Ok(route);
-    }
-    let parent = origin.and_then(VerifiedSurface::checked_parent);
-    let mut ids = channels
-        .iter()
-        .filter_map(|c| crate::config::channel_snowflake(c));
-    Ok(if ids.any(|bound| bound == id || Some(bound) == parent) {
+    let Some(bound) = crate::config::channel_snowflake(&address) else {
+        return Ok(ReplyRoute::ChannelOnly);
+    };
+    Ok(if bound == id {
+        ReplyRoute::Bound
+    } else if origin
+        .filter(|surface| surface.id.get() == id)
+        .and_then(VerifiedSurface::checked_parent)
+        == Some(bound)
+    {
         ReplyRoute::Requester(id)
     } else {
         ReplyRoute::ChannelOnly
@@ -201,16 +189,17 @@ fn reply_expectation_contract(
     expect_reply: bool,
     reply_route: ReplyRoute,
 ) -> String {
-    let (note, selector) = match reply_route {
-        ReplyRoute::Bound(kind) => ("", format!(" --channel-kind {}", kind.as_str())),
-        _ => ("(요청 채널 미상) ", String::new()),
+    let note = if reply_route == ReplyRoute::Bound {
+        ""
+    } else {
+        "(요청 채널 미상) "
     };
     match (expect_reply, reply_route) {
         (true, ReplyRoute::Requester(channel)) => format!(
             "──────────\n📨 **회신 필수 계약**: 작업 결과와 상세 결론을 원 요청 채널 <#{channel}>에 `agentdesk send --target channel:{channel} --content \"...\"`로 직접 게시하세요."
         ),
-        (true, ReplyRoute::Mailbox | ReplyRoute::Bound(_)) => format!(
-            "──────────\n📨 **회신 필수 계약**: 이 핸드오프는 회신을 요구합니다. 작업/검토를 마치면 결과·결론을 요청자 `{from_agent_id}`에게 반드시 회신하세요. {note}회신은 `agentdesk send-to-agent --from <self> --to {from_agent_id}{selector} --message \"...\" --expect-reply false` 로 보냅니다(현재 요청의 callback 정보·채널 규칙 우선)."
+        (true, ReplyRoute::Mailbox | ReplyRoute::Bound) => format!(
+            "──────────\n📨 **회신 필수 계약**: 이 핸드오프는 회신을 요구합니다. 작업/검토를 마치면 결과·결론을 요청자 `{from_agent_id}`에게 반드시 회신하세요. {note}회신은 `agentdesk send-to-agent --from <self> --to {from_agent_id} --message \"...\" --expect-reply false` 로 보냅니다(현재 요청의 callback 정보·채널 규칙 우선)."
         ),
         (true, ReplyRoute::ChannelOnly) => format!(
             "──────────\n📨 **회신 필수 계약**: 이 핸드오프는 회신을 요구합니다. 작업/검토를 마치면 결과·결론을 반드시 보고하세요. {note}요청자 `{from_agent_id}`의 회신 채널을 확인할 수 없어 `send-to-agent`로 회신할 수 없습니다 — 이 핸드오프가 도착한 채널에 결과를 보고하세요."
@@ -266,7 +255,6 @@ pub struct AgentHandoffTurnResponse {
     pub channel_id_num: u64,
     pub to_agent_id: String,
     pub channel_id: String,
-    pub channel_kind: &'static str,
     pub turn_id: String,
     pub status: &'static str,
 }
@@ -281,19 +269,11 @@ impl AgentHandoffTurnResponse {
     }
 }
 
-fn provider_for_channel_kind(channel_kind: AgentHandoffChannelKind) -> ProviderKind {
-    match channel_kind {
-        AgentHandoffChannelKind::Cc => ProviderKind::Claude,
-        AgentHandoffChannelKind::Cdx => ProviderKind::Codex,
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentHandoffTurnTarget {
     pub to_agent_id: String,
     pub channel_id: String,
     pub channel_id_num: u64,
-    pub channel_kind: AgentHandoffChannelKind,
     pub provider: ProviderKind,
     pub content: String,
 }
@@ -301,42 +281,27 @@ pub struct AgentHandoffTurnTarget {
 pub fn handoff_channel(
     bindings: &AgentChannelBindings,
     to_agent_id: &str,
-    channel_kind: AgentHandoffChannelKind,
 ) -> Result<(String, ProviderKind, u64), AgentHandoffError> {
-    let (channel_id, provider) = match channel_for_kind(bindings, channel_kind) {
-        Some(channel_id) => (channel_id, provider_for_channel_kind(channel_kind)),
-        None => {
-            let Some(channel_id) = bindings.primary_channel() else {
-                return Err(AgentHandoffError::channel_kind_unset(
-                    to_agent_id,
-                    channel_kind,
-                    available_channel_kinds(bindings),
-                ));
-            };
-            let provider = bindings
-                .resolved_primary_provider_kind()
-                .unwrap_or_else(|| provider_for_channel_kind(channel_kind));
-            (channel_id, provider)
-        }
-    };
-
+    let channel_id = bindings
+        .primary_channel()
+        .ok_or_else(|| AgentHandoffError::channel_unset(to_agent_id))?;
+    let provider = bindings
+        .resolved_primary_provider_kind()
+        .ok_or_else(|| AgentHandoffError::channel_unset(to_agent_id))?;
     let Some(channel_id_num) = crate::config::channel_snowflake(&channel_id) else {
         return Err(AgentHandoffError::internal(format!(
-            "agent {to_agent_id} {} channel is invalid: {channel_id}",
-            channel_kind.as_str()
+            "agent {to_agent_id} channel is invalid: {channel_id}"
         )));
     };
 
     Ok((channel_id, provider, channel_id_num))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn resolve_agent_handoff_turn_target(
     bindings: &AgentChannelBindings,
     from_agent_id: &str,
     to_agent_id: &str,
     prompt: &str,
-    channel_kind: AgentHandoffChannelKind,
     header: Option<HandoffMessageKind>,
     expect_reply: Option<bool>,
     reply_route: ReplyRoute,
@@ -353,8 +318,7 @@ fn resolve_agent_handoff_turn_target(
         return Err(AgentHandoffError::bad_request("prompt is required"));
     }
 
-    let (channel_id, provider, channel_id_num) =
-        handoff_channel(bindings, to_agent_id, channel_kind)?;
+    let (channel_id, provider, channel_id_num) = handoff_channel(bindings, to_agent_id)?;
     let content = build_agent_handoff_content(
         from_agent_id,
         to_agent_id,
@@ -368,7 +332,6 @@ fn resolve_agent_handoff_turn_target(
         to_agent_id: to_agent_id.to_string(),
         channel_id,
         channel_id_num,
-        channel_kind,
         provider,
         content,
     })
@@ -383,7 +346,6 @@ pub fn map_turn_start_result(
             channel_id_num: target.channel_id_num,
             to_agent_id: target.to_agent_id.clone(),
             channel_id: target.channel_id.clone(),
-            channel_kind: target.channel_kind.as_str(),
             turn_id: outcome.turn_id,
             status: outcome.status.as_str(),
         }),
@@ -436,7 +398,6 @@ pub async fn start_agent_handoff_turn(
     to_agent_id: &str,
     bindings: Option<AgentChannelBindings>,
     prompt: &str,
-    channel_kind: AgentHandoffChannelKind,
     header: Option<HandoffMessageKind>,
     expect_reply: Option<bool>,
     source: Option<String>,
@@ -469,7 +430,6 @@ pub async fn start_agent_handoff_turn(
         from_agent_id,
         to_agent_id,
         prompt,
-        channel_kind,
         header,
         expect_reply,
         reply_route,
@@ -521,7 +481,6 @@ pub struct AgentCommandRequest<'a> {
     pub from_agent_id: &'a str,
     pub to_agent_id: &'a str,
     pub message: &'a str,
-    pub channel_kind: AgentHandoffChannelKind,
     pub prefix: bool,
     pub expect_reply: Option<bool>,
     pub delivery_id: Option<ManualOutboundDeliveryId<'a>>,
@@ -538,7 +497,6 @@ pub async fn send_agent_handoff(
         from_agent_id,
         to_agent_id,
         message,
-        channel_kind,
         prefix,
         expect_reply,
         delivery_id,
@@ -560,15 +518,9 @@ pub async fn send_agent_handoff(
         .map_err(|error| AgentHandoffError::internal(format!("query agent channels: {error}")))?
         .ok_or_else(|| AgentHandoffError::agent_not_found(to_agent_id))?;
 
-    let Some(channel_id) =
-        channel_for_kind(&bindings, channel_kind).or_else(|| bindings.primary_channel())
-    else {
-        return Err(AgentHandoffError::channel_kind_unset(
-            to_agent_id,
-            channel_kind,
-            available_channel_kinds(&bindings),
-        ));
-    };
+    let channel_id = bindings
+        .primary_channel()
+        .ok_or_else(|| AgentHandoffError::channel_unset(to_agent_id))?;
 
     let origin = origin_channel(registry, from_channel_id).await;
     let reply_route = if expect_reply == Some(true) {
@@ -602,7 +554,6 @@ pub async fn send_agent_handoff(
     Ok(AgentHandoffResponse {
         to_agent_id: to_agent_id.to_string(),
         channel_id,
-        channel_kind: channel_kind.as_str(),
         message_id: response_json
             .get("message_id")
             .and_then(Value::as_str)
@@ -611,26 +562,6 @@ pub async fn send_agent_handoff(
         bot: UtilityBotRole::Command.alias(),
         prefixed: prefix,
     })
-}
-
-fn channels(
-    b: &AgentChannelBindings,
-) -> impl Iterator<Item = (AgentHandoffChannelKind, String)> + '_ {
-    use AgentHandoffChannelKind::{Cc, Cdx};
-    [Cc, Cdx]
-        .into_iter()
-        .filter_map(|kind| Some((kind, channel_for_kind(b, kind)?)))
-}
-
-fn channel_for_kind(b: &AgentChannelBindings, kind: AgentHandoffChannelKind) -> Option<String> {
-    let provider = provider_for_channel_kind(kind);
-    let id = b.provider_specific_channel(&provider)?;
-    let owner = b.provider_for_channel(|c| c == id.as_str());
-    owner.is_none_or(|owner| owner == provider).then_some(id)
-}
-
-fn available_channel_kinds(b: &AgentChannelBindings) -> Vec<&'static str> {
-    channels(b).map(|(kind, _)| kind.as_str()).collect()
 }
 
 fn sent_response(sent: ManualSend) -> Result<Value, AgentHandoffError> {
@@ -675,14 +606,6 @@ fn extract_discord_status(detail: &str) -> Option<u16> {
 mod tests {
     use super::*;
 
-    fn bindings(cc: Option<&str>, cdx: Option<&str>) -> AgentChannelBindings {
-        AgentChannelBindings {
-            discord_channel_cc: cc.map(str::to_string),
-            discord_channel_cdx: cdx.map(str::to_string),
-            ..AgentChannelBindings::default()
-        }
-    }
-
     #[test]
     fn required_reply_to_unroutable_requester_avoids_send_to_agent() {
         let contract = build_agent_handoff_content(
@@ -712,22 +635,9 @@ mod tests {
         );
         assert!(contract.contains("--to project-agentdesk"));
         assert!(contract.contains("--expect-reply false"));
-        let channels = bindings(Some("11"), Some("12"));
-        for (id, kind) in [(12, "cdx"), (11, "cc")] {
-            let request = build_agent_handoff_content(
-                "alice",
-                "bob",
-                "확인",
-                Some(HandoffMessageKind::Request),
-                Some(true),
-                bound_route(&channels, id).unwrap(),
-            );
-            assert!(
-                request.contains(&format!("--to alice --channel-kind {kind} ")),
-                "{request}"
-            );
-            assert!(request.contains("--expect-reply false"));
-        }
+        let request = reply_expectation_contract("alice", true, ReplyRoute::Bound);
+        assert!(request.contains("--to alice --message"));
+        assert!(request.contains("--expect-reply false"));
         assert!(contract.contains("요청 채널 미상") && !contract.contains("--channel-kind"));
         assert!(
             reply_expectation_contract("alice", true, ReplyRoute::Requester(13))
@@ -770,10 +680,10 @@ mod tests {
             (
                 ManualSend::BeforePost(
                     "422 Unprocessable Entity",
-                    r#"{"error":"channel_kind unset","available_kinds":["cc"]}"#.into(),
+                    r#"{"error":"channel unset"}"#.into(),
                 ),
                 StatusCode::UNPROCESSABLE_ENTITY,
-                json!({"error":"channel_kind unset","available_kinds":["cc"]}),
+                json!({"error":"channel unset"}),
             ),
         ] {
             let error = sent_response(sent).unwrap_err();
@@ -789,20 +699,21 @@ mod tests {
     #[test]
     fn handoff_turn_target_resolves_channel_provider_and_envelope() {
         let target = resolve_agent_handoff_turn_target(
-            &bindings(Some("111"), Some("222")),
+            &AgentChannelBindings {
+                provider: Some("codex".into()),
+                discord_channel_id: Some("222".into()),
+            },
             "project-agentdesk",
             "adk-dashboard",
             "리뷰 반영해줘",
-            AgentHandoffChannelKind::Cdx,
             Some(HandoffMessageKind::Proposal),
             None,
             ReplyRoute::Mailbox,
         )
-        .expect("cdx binding resolves");
+        .expect("shared channel resolves");
         assert_eq!(target.to_agent_id, "adk-dashboard");
         assert_eq!(target.channel_id, "222");
         assert_eq!(target.channel_id_num, 222);
-        assert_eq!(target.channel_kind, AgentHandoffChannelKind::Cdx);
         assert_eq!(target.provider, ProviderKind::Codex);
         assert_eq!(
             target.content,
@@ -815,18 +726,12 @@ mod tests {
         let codex = AgentChannelBindings {
             provider: Some("codex".to_string()),
             discord_channel_id: Some("1496250000080000001".to_string()),
-            ..AgentChannelBindings::default()
         };
-        assert_eq!(
-            bound_route(&codex, 1496250000080000001),
-            Some(ReplyRoute::Bound(AgentHandoffChannelKind::Cdx))
-        );
         let target = resolve_agent_handoff_turn_target(
             &codex,
             "from",
             "to",
             "prompt",
-            AgentHandoffChannelKind::Cc,
             Some(HandoffMessageKind::Request),
             None,
             ReplyRoute::Mailbox,
@@ -837,41 +742,16 @@ mod tests {
     }
 
     #[test]
-    fn handoff_turn_target_keeps_codex_cc_only_binding_on_claude() {
-        let codex_cc_only = AgentChannelBindings {
-            provider: Some("codex".to_string()),
-            discord_channel_id: Some("1496250000080000002".to_string()),
-            discord_channel_cc: Some("1496250000080000002".to_string()),
-            ..AgentChannelBindings::default()
-        };
-        let target = resolve_agent_handoff_turn_target(
-            &codex_cc_only,
-            "from",
-            "to",
-            "prompt",
-            AgentHandoffChannelKind::Cdx,
-            Some(HandoffMessageKind::Request),
-            None,
-            ReplyRoute::Mailbox,
-        )
-        .expect("explicit cc-only fallback resolves via Claude");
-        assert_eq!(target.channel_id, "1496250000080000002");
-        assert_eq!(target.provider, ProviderKind::Claude);
-    }
-
-    #[test]
     fn handoff_turn_target_reaches_antigravity_mailbox() {
         let antigravity = AgentChannelBindings {
             provider: Some("antigravity".to_string()),
             discord_channel_id: Some("1496250000080000000".to_string()),
-            ..AgentChannelBindings::default()
         };
         let target = resolve_agent_handoff_turn_target(
             &antigravity,
             "from",
             "monitoring",
             "prompt",
-            AgentHandoffChannelKind::Cdx,
             Some(HandoffMessageKind::Request),
             None,
             ReplyRoute::Mailbox,
@@ -887,8 +767,14 @@ mod tests {
         use crate::services::agents::delegation::{HandoffOrigin, handoff_origin};
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        seed_agent(&pool, "sec", Some("7100001"), None).await;
-        seed_agent(&pool, "worker", Some("7100011"), Some("7100012")).await;
+        seed_agent(&pool, "sec", Some("7100001"), "claude").await;
+        seed_agent(&pool, "worker", Some("7100012"), "claude").await;
+        assert_eq!(
+            resolve_reply_route(&pool, "worker", Some(7100012), None)
+                .await
+                .unwrap(),
+            ReplyRoute::Bound
+        );
         let thread = ChannelInfo::thread_for_test(7100100, 7100001);
         for (sender, route) in [
             ("sec", ReplyRoute::Requester(7100100)),
@@ -911,7 +797,6 @@ mod tests {
             .unwrap();
         let origin = delegation.unwrap().origin.id();
         let registry = crate::services::chat::outbound::registry::new_registry();
-        let cdx = AgentHandoffChannelKind::Cdx;
         let terms = DelegationTerms::default().with_parent(Some("discord:7100001:31"));
         let start = start_agent_handoff_turn(
             &registry,
@@ -921,7 +806,6 @@ mod tests {
             "worker",
             None,
             "prompt",
-            cdx,
             Some(HandoffMessageKind::Request),
             None,
             None,

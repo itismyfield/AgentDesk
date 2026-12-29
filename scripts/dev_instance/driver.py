@@ -20,7 +20,7 @@ from .files import InstanceError, safe_absolute, save_attempt_text, _open_parent
 from .identity import redact_log, request_json
 from .manifest import child_environment
 from .resources import live_terminals
-from .profile import PROFILE_NAME, channel_agent, snowflake
+from .profile import PROFILE_NAME, snowflake
 
 MAX_OBSERVE_SECONDS = 600
 
@@ -210,8 +210,7 @@ def inject_wake(manifest, provider, thread, marker, deadline):
                            origin_id=marker, prompt='Reply with exactly '+marker))
     conn = http.client.HTTPConnection('127.0.0.1', manifest['api']['port'], timeout=max(0, deadline-time.monotonic()))
     try:
-        agent = channel_agent(manifest['profile'], provider)
-        conn.request('POST', f'/api/agents/{agent}/turn/start', body, {'Content-Type':'application/json'})
+        conn.request('POST', f'/api/agents/{provider}/turn/start', body, {'Content-Type':'application/json'})
         reply = conn.getresponse()
         if reply.status != 200:
             raise InstanceError('wake-watch refused')
@@ -265,10 +264,9 @@ def api_turn_witness(manifest, provider, target, message, marker, deadline):
     url = manifest['api']['self_url']
     if url != f"http://127.0.0.1:{manifest['api']['port']}":
         return None
-    agent = channel_agent(manifest['profile'], provider)
-    page = request_json(url + f'/api/agents/{agent}/transcripts?limit=10', deadline, max_body_bytes=2*1024*1024)
+    page = request_json(url + f'/api/agents/{provider}/transcripts?limit=10', deadline, max_body_bytes=2*1024*1024)
     rows = page.get('transcripts')
-    if page.get('agent_id') != agent or type(rows) is not list or len(rows) > 10:
+    if page.get('agent_id') != provider or type(rows) is not list or len(rows) > 10:
         return None
     turn_id = f'discord:{target}:{message}'
     exact = [row for row in rows if type(row) is dict and row.get('turn_id') == turn_id]

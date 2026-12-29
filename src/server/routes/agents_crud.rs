@@ -26,6 +26,7 @@ use crate::services::onboarding::secretary;
 use crate::utils::input_validation::validate_agent_id;
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct CreateAgentBody {
     id: String,
     name: String,
@@ -33,22 +34,17 @@ pub(super) struct CreateAgentBody {
     provider: Option<String>,
     avatar_emoji: Option<String>,
     discord_channel_id: Option<String>,
-    discord_channel_alt: Option<String>,
-    discord_channel_cc: Option<String>,
-    discord_channel_cdx: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
+#[serde(deny_unknown_fields)]
 pub(super) struct UpdateAgentBody {
     name: Option<String>,
     name_ko: Option<String>,
     provider: Option<String>,
     avatar_emoji: Option<String>,
     discord_channel_id: Option<String>,
-    discord_channel_alt: Option<String>,
-    discord_channel_cc: Option<String>,
-    discord_channel_cdx: Option<String>,
     cli_provider: Option<String>,
     sprite_number: Option<i64>,
     status: Option<String>,
@@ -153,7 +149,6 @@ fn agent_row(row: &PgRow, request_id: Option<&str>) -> AgentListItem {
         turn_busy(text("runtime_channel_id").as_deref()),
         row.try_get("current_active_children").unwrap_or(0),
     );
-    let discord_channel_cdx = text("discord_channel_cdx");
     AgentListItem {
         id: id.to_owned(),
         name: name.to_owned(),
@@ -163,10 +158,6 @@ fn agent_row(row: &PgRow, request_id: Option<&str>) -> AgentListItem {
         provider,
         avatar_emoji: text("avatar_emoji"),
         discord_channel_id: text("discord_channel_id"),
-        discord_channel_alt: text("discord_channel_alt"),
-        discord_channel_cc: text("discord_channel_cc"),
-        discord_channel_id_codex: discord_channel_cdx.clone(),
-        discord_channel_cdx,
         status,
         visual_status: visual.display(),
         visual_status_emoji: visual.emoji().into(),
@@ -283,13 +274,7 @@ pub(super) async fn create_agent(
     let mut edit = AgentDefinitionEdit::created(id)
         .map_err(config_error)?
         .ok_or_else(|| agent_taken(id))?;
-    let channels = [
-        body.discord_channel_id.as_deref(),
-        body.discord_channel_alt.as_deref(),
-        body.discord_channel_cc.as_deref(),
-        body.discord_channel_cdx.as_deref(),
-    ];
-    edit.rebind(body.provider.as_deref(), channels)
+    edit.rebind(body.provider.as_deref(), body.discord_channel_id.as_deref())
         .map_err(AppError::bad_request)?;
     let agent = edit.agent();
     agent.name = body.name;
@@ -315,12 +300,6 @@ pub(super) async fn update_agent(
 ) -> AppResult<(StatusCode, Json<AgentUpdateResponse>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
     let provider = body.provider.or(body.cli_provider);
-    let channels = [
-        body.discord_channel_id,
-        body.discord_channel_alt,
-        body.discord_channel_cc,
-        body.discord_channel_cdx,
-    ];
     let patch = AgentPatch {
         sprite_number: body.sprite_number,
         status: body.status,
@@ -331,7 +310,7 @@ pub(super) async fn update_agent(
         || body.name_ko.is_some()
         || body.avatar_emoji.is_some()
         || provider.is_some()
-        || channels.iter().any(Option::is_some);
+        || body.discord_channel_id.is_some();
     if !defines
         && patch == AgentPatch::default()
         && body.prompt_content.is_none()
@@ -352,11 +331,8 @@ pub(super) async fn update_agent(
         let mut edit = AgentDefinitionEdit::existing(&id)
             .map_err(config_error)?
             .ok_or_else(|| AppError::not_found("agent is not defined in agentdesk.yaml"))?;
-        edit.rebind(
-            provider.as_deref(),
-            channels.each_ref().map(Option::as_deref),
-        )
-        .map_err(AppError::bad_request)?;
+        edit.rebind(provider.as_deref(), body.discord_channel_id.as_deref())
+            .map_err(AppError::bad_request)?;
         let agent = edit.agent();
         agent.name = body.name.unwrap_or_else(|| std::mem::take(&mut agent.name));
         agent.name_ko = body.name_ko.or_else(|| agent.name_ko.take());

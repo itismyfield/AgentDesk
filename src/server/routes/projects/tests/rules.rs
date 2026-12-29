@@ -494,7 +494,7 @@ async fn self_rule_brief_samples_one_judge_from_long_mixed_history_pg() {
 
 async fn compare_with_one_seat(mut world: World) {
     let other = json!({"agent":"lab-agent","provider":"codex"});
-    world.channels(json!({"codex":"4343"})).await;
+    world.channel("4343").await;
     setup_with_writers(&world, false, true, &[other]).await;
     for (id, choice) in [("bad", "no"), ("good", "yes")] {
         world.add("code", id, id).await;

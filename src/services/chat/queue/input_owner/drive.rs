@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::future::{Future, pending};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until};
@@ -122,9 +122,13 @@ impl Lane {
     }
 }
 
-fn lane(channel: u64) -> Arc<Lane> {
-    static LANES: OnceLock<Mutex<HashMap<u64, Weak<Lane>>>> = OnceLock::new();
-    lane_for(LANES.get_or_init(Default::default), channel)
+type Lanes = Mutex<HashMap<(u64, usize), Weak<Lane>>>;
+static LANES: LazyLock<Lanes> = LazyLock::new(Default::default);
+fn lane(channel: u64, mailbox: &ChannelMailboxHandle) -> Arc<Lane> {
+    lane_for(
+        &LANES,
+        (channel, Arc::as_ptr(mailbox.recovery_done()) as usize),
+    )
 }
 
 pub(super) fn lane_for<K: Eq + std::hash::Hash, T: Default>(
@@ -143,7 +147,11 @@ pub(super) fn lane_for<K: Eq + std::hash::Hash, T: Default>(
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn running_for_test(channel: u64) -> bool {
-    lane(channel).passing.load(Ordering::Relaxed)
+    LANES.lock().unwrap().iter().any(|(&(id, _), l)| {
+        id == channel
+            && l.upgrade()
+                .is_some_and(|l| l.passing.load(Ordering::Relaxed))
+    })
 }
 
 pub fn wake(drive: Arc<Drive>) {
@@ -156,7 +164,7 @@ pub(crate) fn arm_deadline(drive: Arc<Drive>) {
 }
 
 pub(super) fn notify_follower(channel: u64, mailbox: &ChannelMailboxHandle) -> bool {
-    let lane = lane(channel);
+    let lane = lane(channel, mailbox);
     let mut slot = lane.request();
     let Some(active) = slot
         .as_mut()
@@ -176,23 +184,13 @@ pub(super) fn notify_follower(channel: u64, mailbox: &ChannelMailboxHandle) -> b
 }
 
 fn request(drive: Arc<Drive>, wake: bool) {
-    let lane = lane(drive.channel);
+    let lane = lane(drive.channel, &drive.mailbox);
     let mut slot = lane.request();
     if drive.mailbox.is_closed() || drive.mailbox.recovery_done().is_retired() {
         return;
     }
     if let Some(active) = slot.as_mut() {
-        if !active.drive.mailbox.same_actor(&drive.mailbox) {
-            if !wake
-                && !active.drive.mailbox.recovery_done().is_retired()
-                && !active.drive.mailbox.is_closed()
-            {
-                return;
-            }
-            active.drive = drive;
-            active.pass = None;
-            active.arm = false;
-        } else if wake && !lane.passing.load(Ordering::Relaxed) {
+        if wake && !lane.passing.load(Ordering::Relaxed) {
             active.drive = drive;
         }
         if wake {

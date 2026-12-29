@@ -156,7 +156,11 @@ impl HealthRegistry {
         let (cleared, refused, turn_stopped, discarded_count, failed, notice, reason) = match result
         {
             Ok(report) => {
-                let cleared = report.confirmed();
+                let cleared = if forwarded.is_some() {
+                    report.selector_cleared()
+                } else {
+                    report.confirmed()
+                };
                 let reason = report
                     .warning()
                     .or_else(|| (!cleared).then(|| report.reply()));

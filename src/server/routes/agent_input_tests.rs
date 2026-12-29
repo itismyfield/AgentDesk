@@ -164,7 +164,7 @@ impl ManagedPromptFixture {
         config.agents.push(
             serde_json::from_value(serde_json::json!({
                 "id": "x", "name": "Source", "provider": "claude", "department": department,
-                "channels": {"claude": {"id": "101", "prompt_file": prompt.display().to_string()}}
+                "channel":{"id": "101", "prompt_file": prompt.display().to_string()}
             }))
             .unwrap(),
         );
@@ -845,7 +845,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             &pool,
             "handoff-agent",
             Some("7896451"),
-            None,
+            "claude",
         )
         .await;
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
@@ -873,7 +873,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             &pool,
             "handoff-agent",
             Some(&destination),
-            None,
+            "claude",
         )
         .await;
         let tree = |elements: Value| json!({"structuredContent":{"elements_complete":false,"truncated":false,"elements":elements}});
@@ -1105,7 +1105,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 &pool,
                 "handoff-agent",
                 Some("7896451"),
-                None,
+                "claude",
             )
             .await;
             let app = handoff_app(root, Some(pool.clone()), None, SERVING, Fake::default());
@@ -1587,8 +1587,8 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         crate::db::agents::insert_agent_channels_for_tests(
             &pool,
             "handoff-agent",
-            None,
             Some(&destination),
+            "codex",
         )
         .await;
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());

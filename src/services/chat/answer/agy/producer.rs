@@ -970,7 +970,15 @@ pub async fn produce_recorded<'a>(
     }
     let streams = Dialect::named(&plan.owner.provider).is_some_and(Dialect::streams);
     let source = (plan.execution_nonce, turn.inputs, Some(turn.transcript));
-    let reserve = || Journal::live_recorded(turn.root, turn.lease, source, turn.origin, true);
+    let reserve = || {
+        Journal::live_for(
+            turn.root,
+            turn.lease,
+            source,
+            turn.origin,
+            Some(&plan.owner.provider),
+        )
+    };
     let mut live = LiveReplay::start(
         (turn.gate, turn.epoch.get()),
         (turn.lease, plan.execution_nonce),

@@ -285,8 +285,9 @@ pub fn writer_policy_channel(channel: u64) -> u64 {
 }
 
 pub(crate) fn install_relation() {
-    use crate::services::session_host::surface_policy::{AGY, EXECUTOR, HOME, RELATION};
-    let _ = EXECUTOR.set(intake_route::relay_executor);
+    use crate::services::session_host::surface_policy::{AGY, EXECUTOR, HOME, PANE, RELATION};
+    let _ = PANE.set(|id, p| with_boot_channels(|boot| boot?.pane(id, p)));
+    let _ = EXECUTOR.set(|id| intake_route::relay_executor(id, None));
     let _ = AGY.set(|id| with_boot_channels(|b| b.is_some_and(|b| b.agy_target(id).is_some())));
     let _ = HOME.set(|id| {
         with_boot_channels(|boot| {
@@ -342,7 +343,7 @@ fn claim_for_placement(
                 .map_err(PlacementHold::Blocked)?;
         }
         if let Some(channel) = channel
-            && let Some(view) = snapshot.execution(channel)
+            && let Some(view) = snapshot.execution_for(channel, provider)
         {
             return view.permit.map(|_| ()).map_err(PlacementHold::Blocked);
         }
@@ -419,9 +420,7 @@ pub mod test_override {
                     RuntimeHandoffKind::CodexTui => "codex",
                     _ => panic!("test writer channel must be TUI"),
                 };
-                serde_json::json!({"id": format!("writer-{id}"), "name": "Writer", "channels": {
-                    provider: {"id": id.to_string(), "runtime": "tui"}
-                }})
+                serde_json::json!({"id": format!("writer-{id}"), "name": "Writer", "provider":provider,"channel":{"id": id.to_string(), "runtime": "tui"}})
             })
             .collect();
         let ids: Vec<_> = channels.iter().map(|(id, _)| *id).collect();

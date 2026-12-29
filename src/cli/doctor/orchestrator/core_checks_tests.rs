@@ -9,14 +9,14 @@ fn doctor_config_file_reports_malformed_and_valid_candidates_without_server() {
         std::fs::create_dir_all(fixture.path.parent().unwrap()).unwrap();
         for (contents, expected, channel_type) in [
             (
-                "agents:\n  - id: fixture\n    name: Fixture\n    channels: 314159265\n",
-                "agents[0].channels",
+                "agents:\n  - id: fixture\n    name: Fixture\nproviders: 314159265\n",
+                "providers",
                 Some("invalid type: integer"),
             ),
             ("agents: [\n", "Failed to parse config", None),
             (
-                "agents:\n  - id: fixture\n    name: Fixture\n    channels: fixture-hidden-value\n",
-                "agents[0].channels",
+                "agents:\n  - id: fixture\n    name: Fixture\nproviders: fixture-hidden-value\n",
+                "providers",
                 Some("invalid type: string"),
             ),
         ] {
@@ -30,7 +30,7 @@ fn doctor_config_file_reports_malformed_and_valid_candidates_without_server() {
                 assert!(check.detail.contains(actual), "{}", check.detail);
                 assert!(check.detail.contains("expected a map"), "{}", check.detail);
                 assert!(
-                    check.detail.contains("line 4 column 15"),
+                    check.detail.contains("line 4 column 12"),
                     "{}",
                     check.detail
                 );
@@ -72,7 +72,7 @@ fn doctor_config_file_reports_malformed_and_valid_candidates_without_server() {
         assert_eq!(check.evidence.as_ref().unwrap()["warnings_count"], 0);
         assert!(doctor_profile_includes_check(DoctorProfile::Quick, &check));
 
-        fixture.write("database: {enabled: false}\nagents:\n  - id: fixture\n    name: Fixture\n    channels:\n      claude: {id: '42', runtime: tui}\n");
+        fixture.write("database: {enabled: false}\nagents:\n  - id: fixture\n    name: Fixture\n    channel: {id: '42', runtime: tui}\n");
         let check = check_config_file();
         if cfg!(windows) {
             assert_eq!(check.status, CheckStatus::Pass, "{}", check.detail);

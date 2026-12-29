@@ -137,13 +137,6 @@ pub(crate) enum DoctorProfileArg {
     Security,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum AgentHandoffChannelKindArg {
-    Cc,
-    Cdx,
-}
-
 #[derive(Args, Clone, Debug)]
 pub(crate) struct EmitLaunchdPlistArgs {
     /// Runtime flavor to render
@@ -957,8 +950,8 @@ echo '{"structuredContent":{"windows":[{"pid":41,"window_id":93,"title":"Editor 
                 "agent not found: b",
             ),
             (
-                r#"{"error":"channel_kind unset","channel_kind":"cc","available_kinds":["cdx"]}"#,
-                "channel_kind unset: cc; available_kinds=[cdx]",
+                r#"{"error":"channel unset","to_agent_id":"b"}"#,
+                "channel unset: b",
             ),
             (
                 r#"{"error":"Discord send failed","detail":"403 Missing Permissions","token":"secret"}"#,
@@ -1534,14 +1527,14 @@ echo '{"structuredContent":{"windows":[{"pid":41,"window_id":93,"title":"Editor 
                     "",
                     "/api/agents/b%2Fc/message",
                     serde_json::json!({
-                        "from_agent_id":"a","message":"hi","channel_kind":"cc","prefix":true,"expect_reply":reply
+                        "from_agent_id":"a","message":"hi","prefix":true,"expect_reply":reply
                     }),
                 ),
                 (
-                    "--start-turn --no-prefix --channel-kind cdx",
+                    "--start-turn --no-prefix",
                     "/api/agents/b%2Fc/handoff",
                     serde_json::json!({
-                        "from_agent_id":"a","prompt":"hi","channel_kind":"cdx","prefix":false,
+                        "from_agent_id":"a","prompt":"hi","prefix":false,
                         "expect_reply":reply,"source":"cli:send-to-agent","delegation":true
                     }),
                 ),

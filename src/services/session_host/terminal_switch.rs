@@ -10,12 +10,12 @@ use tokio::time::{Instant, sleep, timeout};
 
 use super::model::is_agy_question;
 use super::registry::{CoreExecution, core_host, hosted_kinds};
-use super::surface_policy::{current_mode, mode};
+use super::surface_policy::{current_mode, mode, note_provider_live};
 use super::terminal_choice::{
     Mode, Moving as Pending, Restored, SwitchInProgress, changing, choices, switch_mode,
 };
 use super::thread_host::{
-    PolicyHost, begin_move, install_choices, local_child_executor, note_live, order, parent_policy,
+    PolicyHost, begin_move, install_choices, local_child_executor, order, parent_policy,
     registration, switch_resume, switching,
 };
 use super::thread_launch::{host_of, running_mode};
@@ -123,7 +123,13 @@ async fn live_sessions(
             && let Some(host) = host_of(&record)
             && let Ok(channel) = record.owner.channel_id.parse()
         {
-            note_live(channel, Some((host, running_mode(&record))));
+            if !note_provider_live(
+                channel,
+                &record.owner.provider,
+                Some((host, running_mode(&record))),
+            ) {
+                continue;
+            }
             live.push((channel, host, record));
         }
     }

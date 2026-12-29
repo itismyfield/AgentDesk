@@ -169,9 +169,9 @@ class InstanceDeclarationTests(unittest.TestCase):
         default = build_config(root, profile(), manifest["api"]["port"], manifest["postgres"]["port"], self.instance_id)
         expected = copy.deepcopy(default)
         expected["agents"][0]["kind"] = "secretary"
-        expected["agents"][0]["channels"]["claude"]["model"] = "sonnet"
+        expected["agents"][0]["channel"]["providers"]["claude"]["model"] = "sonnet"
         for agent in expected["agents"]:
-            agent["peer_directory"] = agent["channels"][agent["id"]]["peer_agents"] = True
+            agent["peer_directory"] = agent["channel"]["peer_agents"] = True
         self.assertEqual(config, expected)
         org = read_json(root / "config/org.yaml")
         expected_org = build_org(root, profile())
@@ -187,7 +187,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         with self.assertRaises(InstanceError):
             validate(self.base, self.instance_id, {})
         prompt.write_text(fixture.read_text())
-        config["agents"][0]["channels"]["claude"]["model"] = "haiku"
+        config["agents"][0]["channel"]["providers"]["claude"]["model"] = "haiku"
         (root / "config/agentdesk.yaml").write_text(json.dumps(config))
         with self.assertRaisesRegex(InstanceError, "explicit config differs"):
             validate(self.base, self.instance_id, {})
@@ -272,7 +272,7 @@ allowed_bot_ids: [900003]
                 current = validate(self.base, instance, {})["profile"]
                 self.assertIs(current["features"].get("project_goals", False), name != "goal-short-more-other")
 
-    def test_project_goal_review_uses_both_bound_channels_and_measures_finished_pages(self):
+    def test_project_goal_review_uses_both_providers_on_one_channel_and_measures_finished_pages(self):
         from scripts.dev_instance.config import build_config, build_org
 
         self.install_page_counter()
@@ -284,12 +284,16 @@ allowed_bot_ids: [900003]
         config = build_config(root, current, prepared["api"]["port"], prepared["postgres"]["port"], self.instance_id)
         self.assertIn("goalcheck", config["workspaces"])
         workspace = config["workspaces"]["goalcheck"]
-        owner = next(a for a in config["agents"] if a["id"] == workspace["decision_agent"])
-        routes = build_org(root, current)["channels"]["by_id"]
+        agents = {agent["id"]: agent["channel"] for agent in config["agents"]}
+        owner = agents[workspace["decision_agent"]]
+        self.assertEqual(owner["id"], selected["channels"][0])
+        self.assertEqual(set(owner["providers"]), {"claude", "codex"})
+        org = build_org(root, current)
         for provider, channel in zip(("claude", "codex"), selected["channels"]):
-            self.assertEqual(owner["channels"][provider]["id"], channel)
-            self.assertEqual(routes[channel]["agent"], owner["id"])
-            self.assertEqual(routes[channel]["provider"], provider)
+            route = org["channels"]["by_id"][channel]
+            self.assertEqual(agents[route["agent"]]["id"], channel)
+            self.assertEqual(route["provider"], provider)
+            self.assertEqual(org["provider_auth_primary_profiles"][provider], f"test-{provider}")
 
         def invoke(tool, **fields):
             program, *args = workspace["tools"][tool]["argv"]
@@ -324,13 +328,13 @@ allowed_bot_ids: [900003]
         path = root / "config/agentdesk.yaml"
         declared = read_json(path)
         self.assertEqual({agent["provider"]: {key: channel.get(key) for key in ("model", "reasoning_effort")}
-                          for agent in declared["agents"] for channel in agent["channels"].values()},
+                          for agent in declared["agents"] for channel in agent["channel"]["providers"].values()},
                          {"claude": {"model": "haiku", "reasoning_effort": "low"},
                           "codex": {"model": "gpt-6-luna", "reasoning_effort": "low"}})
         self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
         legacy = copy.deepcopy(declared)
         for agent in legacy["agents"]:
-            for channel in agent["channels"].values():
+            for channel in agent["channel"]["providers"].values():
                 channel.pop("model", None)
                 channel.pop("reasoning_effort", None)
         path.write_text(json.dumps(legacy))
@@ -558,7 +562,7 @@ for name in ('claude-agent-acp', 'codex-acp'):
         self.assertEqual(receipt["features"], profile()["features"])
         self.assertNotIn(SENTINEL, json.dumps(receipt))
         for agent in config["agents"]:
-            binding = agent["channels"][agent["provider"]]
+            binding = agent["channel"]
             for key in ("workspace", "prompt_file"):
                 self.assertTrue(Path(binding[key]).is_relative_to(root))
                 self.assertTrue(Path(binding[key]).exists())
@@ -877,7 +881,7 @@ for name in ('claude-agent-acp', 'codex-acp'):
             ("manifest.json", lambda d: d["hosts"]["tmux"].update(socket=str(self.home / "foreign.sock"))),
             ("manifest.json", lambda d: d["hosts"]["hc"].update(home=str(self.home / "foreign-hc"))),
             ("config/agentdesk.yaml", lambda d: d["database"].update(port=5432)),
-            ("config/agentdesk.yaml", lambda d: d["agents"][0]["channels"]["claude"].update(id="999999999999999999")),
+            ("config/agentdesk.yaml", lambda d: d["agents"][0]["channel"].update(id="999999999999999999")),
             ("config/agentdesk.yaml", lambda d: d["server"].update(allow_insecure_nonloopback_bind=0)),
             ("config/agentdesk.yaml", lambda d: d["data"].update(dir=str(self.home / "outside"))),
             ("config/agentdesk.yaml", lambda d: d["discord"]["bots"]["claude"].update(token=SENTINEL)),
@@ -947,8 +951,9 @@ for name in ('claude-agent-acp', 'codex-acp'):
             self.assertEqual(org["agents"][provider]["auth_profile"], named)
             self.assertEqual(org["channels"]["by_id"][channel]["auth_profile"], named)
             agent = next(item for item in config["agents"] if item["provider"] == provider)
-            self.assertEqual(agent["auth_profile"], named)
-            self.assertEqual(agent["channels"][provider]["auth_profile"], named)
+            self.assertEqual(org["agents"][agent["id"]]["auth_profile"], named)
+            self.assertEqual(agent["channel"]["id"], channel)
+            self.assertEqual(org["channels"]["by_id"][agent["channel"]["id"]]["auth_profile"], named)
             self.assertEqual(list(Path(home).iterdir()), [], "independent auth remains unprepared")
         self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
 

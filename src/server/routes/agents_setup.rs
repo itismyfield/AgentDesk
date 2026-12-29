@@ -665,7 +665,7 @@ async fn db_planned_status(
         return Ok(PlannedStatus::Planned);
     };
     let provider_matches = bindings.provider.as_deref().unwrap_or("claude") == ctx.provider;
-    let channel = bindings.channel_for_provider(Some(&ctx.provider));
+    let channel = bindings.selected_channel(Some(&ctx.provider));
     Ok(
         if provider_matches && channel.as_deref() == Some(ctx.channel_id.as_str()) {
             PlannedStatus::Skipped

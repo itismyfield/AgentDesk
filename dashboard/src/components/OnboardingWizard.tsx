@@ -11,7 +11,6 @@ import {
   type OnboardingResumeState,
   type ProviderStatus,
 } from "./onboardingDraft";
-import { providerSuffix } from "./onboarding/providerConfig";
 import type { CompletionChecklistItem } from "./onboarding/OnboardingWizardSections";
 import { useEngineSetup } from "./onboarding/EngineSetup";
 import { useOnboardingWizardActions } from "./onboarding/OnboardingWizardActions";
@@ -252,16 +251,13 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
 
   useEffect(() => {
     if (agents.length > 0) {
-      const suffix = providerSuffix(primaryProvider);
       setChannelAssignments((prev) => {
-        if (selectedTemplate === "solo" && agents.length === 1 && prev.length > 1 &&
-          prev.every((entry) => entry.agentId === agents[0].id)) return prev;
         const previousByAgent = new Map(
           prev.map((assignment) => [assignment.agentId, assignment]),
         );
         return agents.map((agent) => {
           const existing = previousByAgent.get(agent.id);
-          const recommendedName = discordChannelName(`${agent.id}-${suffix}`);
+          const recommendedName = discordChannelName(agent.id);
           return {
             agentId: agent.id,
             agentName: agent.name,
@@ -275,7 +271,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     } else {
       setChannelAssignments([]);
     }
-  }, [agents, primaryProvider, selectedTemplate]);
+  }, [agents]);
 
   const {
     applySummary,
