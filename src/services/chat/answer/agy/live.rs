@@ -17,7 +17,6 @@ use super::replay::{
     guarded, post_recorded,
 };
 use super::translate::{ThoughtPiece, Translations};
-use crate::domain::provider::ProviderKind;
 use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::relay::output::{
     Activity, RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason, TurnOutput,
@@ -1234,13 +1233,12 @@ pub(super) fn visible_cards(
             )
         ))
     );
-    let visible = |display: Display| {
+    let level = |display: Display| {
         tool_card_switch::effective(display.global_enabled(), &display.status(root, channel))
-            != Level::Off
     };
-    let tools = visible(Display::Tool);
-    let summarized = output.dialect.provider() == ProviderKind::Codex;
-    let thoughts = !summarized && visible(Display::Thinking);
+    let tool_level = level(Display::Tool);
+    let tools = tool_level != Level::Off;
+    let thoughts = level(Display::Thinking) != Level::Off;
     let join = |first, next| {
         known.tool_ends.get(&first).is_some_and(|end| next <= *end)
             || (tools
@@ -1248,9 +1246,14 @@ pub(super) fn visible_cards(
                 && known.seen.get(&(first, 0)) != Some(&None)
                 && !known.seen.contains_key(&(next, 0)))
     };
-    let cards = output.render_with_speech(finished, &known.posted, join, |ordinal, end, text| {
-        speech_cards(ordinal, end, &render_speech(output, text).0)
-    });
+    let display = |ordinal| (tool_level, known.seen.contains_key(&(ordinal, 0)));
+    let cards = output.render_with_speech(
+        finished,
+        &known.posted,
+        display,
+        join,
+        |ordinal, end, text| speech_cards(ordinal, end, &render_speech(output, text).0),
+    );
     if cards.is_empty() {
         return Vec::new();
     }

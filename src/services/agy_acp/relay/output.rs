@@ -30,6 +30,7 @@ use crate::services::agy_acp::{
     wire::{self, SessionUpdate},
 };
 pub use crate::services::agy_acp::{model::SelectedModel, wire::StopReason};
+use crate::services::tui_o::store::tool_card_switch::Level;
 use crate::services::tui_o::writer::{ActivityTools, render_activity_thought};
 use crate::services::turn_summary_line::{self, Footer, Model, Outcome, quota::Quota};
 
@@ -313,7 +314,10 @@ impl Tool {
 
     fn card(&self, cards: &mut ActivityTools, dialect: Dialect, id: &str) {
         let codex = dialect == Dialect::Codex;
-        let script = codex && is_script_command(id) && self.kind.as_deref() == Some("execute");
+        let script = codex
+            && is_script_command(id)
+            && (self.kind.as_deref() == Some("execute")
+                || self.name.as_deref() == Some("exec_command"));
         let fallback_title = self.title.as_deref().filter(|_| {
             codex
                 && self.name.as_deref() == Some("exec_command")
@@ -328,19 +332,49 @@ impl Tool {
             Some("cancelled" | "canceled") => '·',
             _ => '?',
         };
+        let listing = fallback_title.and_then(listing_summary);
+        let input = listing.as_deref().map_or_else(
+            || self.summary_input(),
+            |command| json!({"command": command}).to_string(),
+        );
         cards.push(
             if script {
                 "exec"
             } else {
                 self.card_name().unwrap_or_default()
             },
-            &self.summary_input(),
+            &input,
             self.cwd.as_deref(),
             status,
             self.exit_code,
-            fallback_title,
+            fallback_title.filter(|_| listing.is_none()),
         );
     }
+}
+
+fn listing_summary(title: &str) -> Option<String> {
+    if title == "List files" {
+        return Some("ls".into());
+    }
+    let path = title.strip_prefix("List files in '")?.strip_suffix('\'')?;
+    if path.is_empty()
+        || !path
+            .chars()
+            .all(|c| c.is_alphanumeric() || "-_.~/".contains(c))
+    {
+        return None;
+    }
+    description_text(title, true)?;
+    let prefix = if path.starts_with(['/', '~'])
+        || matches!(path, "." | "..")
+        || path.starts_with("./")
+        || path.starts_with("../")
+    {
+        ""
+    } else {
+        "./"
+    };
+    Some(format!("ls {prefix}{path}"))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -378,6 +412,8 @@ pub struct TurnOutput {
     pub tools: BTreeMap<String, Tool>,
     pub usage: Option<ContextUsage>,
     claude_quota: Quota,
+    claude_fast: bool,
+    claude_ultracode: bool,
     pub responses: BTreeMap<u64, (StopReason, Option<TokenUsage>)>,
     pub model: Option<SelectedModel>,
     pub(super) progress: u64,
@@ -512,12 +548,11 @@ impl TurnOutput {
         total
     }
 
-    fn reset(&mut self, model: Option<SelectedModel>) {
+    fn reset(&mut self) {
         self.tools.retain(|id, _| self.open_tools.contains(id));
         *self = Self {
             tools: std::mem::take(&mut self.tools),
             open_tools: std::mem::take(&mut self.open_tools),
-            model,
             claude_quota: self.claude_quota,
             dialect: self.dialect,
             ..Default::default()
@@ -566,6 +601,7 @@ impl TurnOutput {
         &self,
         finished: bool,
         posted: &BTreeSet<usize>,
+        display: impl Fn(usize) -> (Level, bool),
         join: impl Fn(usize, usize) -> bool,
         speech: impl Fn(usize, usize, &str) -> Vec<RenderedActivity>,
     ) -> Vec<RenderedActivity> {
@@ -617,7 +653,7 @@ impl TurnOutput {
                         block.push_str(chunk);
                         activity.next();
                     }
-                    render_activity_thought(&block)
+                    render_activity_thought(&block, self.dialect.streams())
                 }
                 Activity::Message => Vec::new(),
                 Activity::Plan => vec![self.plan.clone()],
@@ -633,7 +669,8 @@ impl TurnOutput {
                     if pending(tool) {
                         return rendered;
                     }
-                    let mut cards = ActivityTools::default();
+                    let (level, posted) = display(ordinal);
+                    let mut cards = ActivityTools::new(self.dialect == Dialect::Claude, level);
                     let mut may_still_run = tool.may_still_run;
                     tool.card(&mut cards, self.dialect, id);
                     while self.dialect == Dialect::Agy
@@ -651,7 +688,10 @@ impl TurnOutput {
                         }
                         activity.next();
                     }
-                    let mut payload = cards.render();
+                    let mut payload = cards.render(posted);
+                    if payload.is_empty() {
+                        continue;
+                    }
                     if may_still_run {
                         payload.push_str("\n-# 답은 멈췄고 이 명령은 뒤에서 계속 돌 수 있어요.");
                     }
@@ -680,12 +720,20 @@ impl TurnOutput {
         channel: u64,
         now: DateTime<Utc>,
     ) -> Option<Quota> {
-        if provider == Dialect::Claude.id()
-            && let Some(quota) = self.claude_quota.current(now)
-        {
-            return Some(quota);
+        use turn_summary_line::quota;
+        if provider == Dialect::Claude.id() {
+            quota::claude_footer(
+                channel,
+                Some(quota::Selected::Before(now)),
+                profile,
+                self.claude_quota.current(now),
+                now,
+            )
+        } else if provider == Dialect::Codex.id() {
+            quota::verified_codex_quota(profile?, now)
+        } else {
+            None
         }
-        turn_summary_line::quota::for_profile((provider, profile?), channel, now)
     }
 
     pub fn summary_footer(
@@ -697,10 +745,17 @@ impl TurnOutput {
         quota: Option<Quota>,
     ) -> String {
         let model = self.model.as_ref();
-        let name = model.map(|model| match model.name.as_deref() {
-            Some(name) if self.dialect != Dialect::Codex && !name.trim().is_empty() => name,
-            _ => model.id.as_str(),
+        let claude = self.dialect == Dialect::Claude;
+        let claude_name = model
+            .filter(|m| claude && m.id.starts_with("claude-"))
+            .map(|m| turn_summary_line::claude_model_name(&m.id));
+        let name = claude_name.as_deref().or_else(|| {
+            model.map(|model| match model.name.as_deref() {
+                Some(name) if self.dialect != Dialect::Codex && !name.trim().is_empty() => name,
+                _ => model.id.as_str(),
+            })
         });
+        let effort = model.and_then(|model| model.effort.as_deref());
         let context_pct = self.usage.as_ref().and_then(|usage| {
             (u128::from(usage.used) * 100)
                 .checked_div(u128::from(usage.size))
@@ -714,8 +769,13 @@ impl TurnOutput {
                 ended,
                 model: Model {
                     name,
-                    effort: model.and_then(|model| model.effort.as_deref()),
-                    ..Model::default()
+                    effort: if claude {
+                        effort.and_then(turn_summary_line::quota::claude_effort)
+                    } else {
+                        effort
+                    },
+                    fast: self.claude_fast,
+                    ultracode_requested: self.claude_ultracode,
                 },
                 context_pct,
                 quota,
@@ -863,20 +923,29 @@ impl<'a> SessionOutput<'a> {
     }
 
     fn begin_autonomous(&mut self) {
-        self.turn.reset(self.selected_model());
+        self.reset_turn();
         self.autonomous = true;
     }
 
-    fn selected_model(&self) -> Option<SelectedModel> {
-        self.options.selected(
+    fn reset_turn(&mut self) {
+        self.turn.reset();
+        self.select_model();
+    }
+
+    fn select_model(&mut self) {
+        self.turn.model = self.options.selected(
             self.turn.dialect.effort_config(),
             self.requested_model.as_deref(),
-        )
+        );
+        if self.turn.dialect == Dialect::Claude {
+            self.turn.claude_fast = self.options.runs("fast", &json!("on"));
+            self.turn.claude_ultracode = self.options.runs("ultracode", &json!("on"));
+        }
     }
 
     fn configure(&mut self, data: &Value) {
         if self.options.update(data) && self.prompting() {
-            self.turn.model = self.selected_model();
+            self.select_model();
         }
     }
 
@@ -911,7 +980,7 @@ impl<'a> SessionOutput<'a> {
                     _ if config_only => return,
                     "session/prompt" => {
                         if !self.prompting() {
-                            self.turn.reset(self.selected_model());
+                            self.reset_turn();
                         }
                         self.turn.step = Step::Fresh;
                     }
