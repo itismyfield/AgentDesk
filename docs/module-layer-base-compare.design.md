@@ -148,9 +148,16 @@ base는 **항상 main 이력 위의 commit**이다. 결정 규칙은 다음 순�
 | 레인 로컬 `audit_maintainability.py --check` | 측정 1회 | 같은 main SHA면 캐시로 측정 1회 |
 
 맥 실측은 한 트리 44~50초다. CI 러너(3.11)의 값은 구현 조각에서 잰다([U3]).
-로컬 캐시 키는 (base commit의 `src`·`Cargo.toml` tree hash, base 매핑 blob, 측정 코드 blob hash)이고
-`$(git rev-parse --git-common-dir)/adk-module-layer-cache/`에 둔다. **CI는 캐시를 읽지 않는다**
-(캐시 오염이 필수 판정에 닿지 않게).
+로컬에서는 base 커밋, 측정 코드, 스냅샷 버전과 Python 버전으로 base 측정값을 구분해
+`$(git rev-parse --git-common-dir)/adk-module-layer-cache/`에 둔다.
+**CI는 캐시를 읽거나 쓰지 않는다**(캐시 오염이 필수 판정에 닿지 않게).
+
+하위 `production/`은 파일 원본 바이트, 상대 경로, `scripts/` 아래 모든 Python 소스의 해시,
+결과 종류와 `sys.version`이 같을 때만 재사용한다. 운영 토큰(값·줄·종류·시작 위치) 또는
+시험 전용 파일 표시와 진단을 함께 보관하고, 설정 읽기 검사의 운영 텍스트는 따로 구분한다.
+후보 코드로 base를 잴 때만 임시 트리에 캐시 위치를 전달한다. 손상된 값은 다시 계산하고
+임시 파일을 원자적으로 교체한다. 하루가 지난 항목은 적중 시 수정 시각을 갱신한다.
+하루 한 번 이 하위 폴더 안에서만 14일 넘게 쓰이지 않은 항목을 지운다.
 
 ## 5. 승인 파일
 
