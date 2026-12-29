@@ -69,6 +69,6 @@ REPO="$root" POST_DEPLOY_SMOKE_CREATE_ISSUE=off _report_post_deploy_smoke_failur
 test -s "$scratch/alert"
 draft="$ADK_REL/logs/post-deploy-smoke-issue-draft-fixture.md"
 grep -Fxq '## 완료 기준' "$draft"
-sed -n '/^<details>$/,/^<\/details>$/p' "$draft" | grep -q 'Commit:'
+sed -n '/^<details>$/,/^<\/details>$/p' "$draft" | grep 'Commit:' >/dev/null
 test "$(tail -1 "$draft")" = '</details>'
 echo 'PASS: nounset handles an empty findings array'
