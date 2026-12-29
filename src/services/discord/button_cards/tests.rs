@@ -521,6 +521,7 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
     };
     let sent = f.mock.lock().unwrap().sent.last().unwrap().clone();
     assert!(sent["content"].as_str().unwrap().contains("/model"));
+    assert_eq!(sent["embeds"][0]["title"], "모델 확인");
     let buttons = sent["components"][0]["components"].as_array().unwrap();
     assert_eq!(buttons.len(), 1);
     assert_eq!(buttons[0]["label"], "이어서 하기");
