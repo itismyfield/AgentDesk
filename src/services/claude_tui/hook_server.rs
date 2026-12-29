@@ -17,6 +17,7 @@ pub use hook_event::{
     CHOICE_REQUESTS, ChoiceRequest, KeptChoice, choice_answer, choice_request, keep_choice_request,
     note_choice_hook, restore_choice_request, settle_choice_request,
 };
+pub use hook_event::{decide, permission, permission_channels, permission_open};
 pub mod adoption_retry;
 pub mod observation_ingress;
 #[cfg(all(test, unix))]
@@ -212,7 +213,9 @@ pub(super) fn note_claude_activity(
     else {
         return;
     };
-    note_choice_hook(&ctx.execution_nonce, kind, payload);
+    if headers.get("x-agentdesk-permission").is_none() {
+        note_choice_hook(&ctx.execution_nonce, kind, payload);
+    }
     let (Some(native), Some(path), Some(channel)) = (
         payload["session_id"].as_str(),
         payload["transcript_path"]
@@ -533,6 +536,20 @@ async fn receive_hook(
     {
         body["additionalContext"] = text.into();
     }
+    let approval = event.original_context.as_ref().and_then(|ctx| {
+        let channel = ctx.channel_id.filter(|id| *id != 0)?;
+        (activity_accepted
+            && provider == "claude"
+            && event.kind == HookEventKind::PermissionRequest
+            && headers
+                .get("x-agentdesk-permission")
+                .is_some_and(|h| h == "live")
+            && relay_published.is_some_and(|at| {
+                at >= ctx.created_at && at <= Utc::now() + chrono::Duration::seconds(1)
+            })
+            && receipt_ticket.is_some())
+        .then(|| (ctx.clone(), channel, event.payload.clone()))
+    });
     let should_drop_broadcast = payload_is_noise
         && !matches!(
             event.kind,
@@ -573,7 +590,20 @@ async fn receive_hook(
         }
     }
 
-    finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true)
+    let receipt = finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true);
+    if let Some((ctx, channel, payload)) = approval {
+        let nonce = &ctx.execution_nonce;
+        let current = || {
+            !crate::services::session_host::execution_detached(nonce)
+                && !crate::services::session_host::execution_closing(nonce)
+                && observation_ingress::current_context("claude", &ctx)
+        };
+        return (
+            StatusCode::ACCEPTED,
+            Json(hook_event::ask(nonce, channel, payload, current).await),
+        );
+    }
+    receipt
 }
 
 fn finish_hook_receipt(
@@ -664,10 +694,11 @@ pub(crate) mod tests {
     #[test]
     fn choice_requests_keep_subagents_across_root_stop_and_prompt_changes() {
         let nonce = uuid::Uuid::new_v4().to_string();
-        let root = json!({"prompt_id":"root-1","tool_name":"Bash","tool_use_id":"root","tool_input":{"command":"make"}});
-        let child = json!({"agent_id":"child-a","agent_type":"Explore","tool_name":"Bash","tool_use_id":"child","tool_input":{"command":"make"}});
+        let question = json!({"questions":[{"question":"Proceed?","options":[{"label":"Yes"},{"label":"No"}]}]});
+        let root = json!({"prompt_id":"root-1","tool_name":"AskUserQuestion","tool_use_id":"root","tool_input":question});
+        let child = json!({"agent_id":"child-a","agent_type":"Explore","tool_name":"AskUserQuestion","tool_use_id":"child","tool_input":question});
         let hook = |kind, payload: &Value| note_choice_hook(&nonce, &kind, payload);
-        let matching = |request: &ChoiceRequest| matches!(request, ChoiceRequest::Permission(tool, target) if tool == "Bash" && target == "make");
+        let matching = |request: &ChoiceRequest| matches!(request, ChoiceRequest::Question { title, .. } if title == "Proceed?");
         for payload in [&root, &child] {
             hook(HookEventKind::PreToolUse, payload);
             let mut ask = payload.clone();
@@ -682,12 +713,12 @@ pub(crate) mod tests {
 
         let mut next_root = root.clone();
         next_root["prompt_id"] = json!("root-2");
-        next_root["tool_input"]["command"] = json!("ls");
+        next_root["tool_input"]["questions"][0]["question"] = json!("Other?");
         hook(HookEventKind::PreToolUse, &next_root);
         assert_eq!(choice_request(&nonce, matching).unwrap().0, seq);
         let mut sibling = child.clone();
         sibling["agent_id"] = json!("child-b");
-        sibling["tool_input"]["command"] = json!("ls");
+        sibling["tool_input"]["questions"][0]["question"] = json!("Other?");
         hook(HookEventKind::PreToolUse, &sibling);
         assert!(choice_request(&nonce, matching).is_none());
         hook(HookEventKind::SubagentStop, &json!({"agent_id":"child-b"}));

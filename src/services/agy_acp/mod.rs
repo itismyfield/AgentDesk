@@ -20,9 +20,6 @@ pub mod steering;
 pub mod support;
 pub mod turn_outcome;
 mod wire;
-#[cfg(any(test, feature = "test-support"))]
-pub use wire::permission_outcome;
-
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use relay::lifecycle_tests;
 

@@ -324,11 +324,14 @@ pub fn redact_token_prefixes(input: &str) -> String {
     KNOWN.replace_all(&masked, "${1}***").into_owned()
 }
 
-fn redact_path_segment(segment: &str, opaque: &Regex) -> String {
-    let embeds_known_prefix = segment
+fn embeds_token(segment: &str) -> bool {
+    segment
         .match_indices(['_', '-'])
-        .any(|(at, _)| redact_token_prefixes(&segment[at + 1..]).starts_with("***"));
-    if embeds_known_prefix {
+        .any(|(at, _)| redact_token_prefixes(&segment[at + 1..]).starts_with("***"))
+}
+
+fn redact_path_segment(segment: &str, opaque: &Regex) -> String {
+    if embeds_token(segment) {
         return "***".into();
     }
     opaque.replace_all(segment, "***").into_owned()
@@ -441,6 +444,14 @@ fn anonymize_accounts(input: &str) -> String {
         .into_owned()
 }
 
+fn mask_credentials(raw: &str) -> String {
+    let masked = redact_userpass(raw);
+    let masked = redact_env(&masked);
+    let masked = redact_prose(&masked);
+    let masked = redact_credentials(&masked);
+    redact_urls(&masked)
+}
+
 fn sanitized(raw: &str) -> Option<String> {
     let probe = raw.replace('\\', "");
     let lower = probe.to_ascii_lowercase();
@@ -478,22 +489,13 @@ fn sanitized(raw: &str) -> Option<String> {
     {
         return None;
     }
-    let masked = redact_userpass(raw);
-    let masked = redact_env(&masked);
-    let masked = redact_prose(&masked);
-    let masked = redact_credentials(&masked);
-    let masked = redact_urls(&masked);
-    let masked = redact_tokens(&masked);
+    let masked = redact_tokens(&mask_credentials(raw));
     let masked = crate::domain::tool_text::redact_sensitive_for_placeholder(&masked);
     let masked = crate::utils::redact::redact_known_secrets(&masked);
     let masked = anonymize_accounts(&anonymize_home(&masked));
     let dequoted = masked.replace(['\'', '"'], "");
     if dequoted != masked
-        && (redact_credentials(&dequoted) != dequoted
-            || redact_userpass(&dequoted) != dequoted
-            || redact_env(&dequoted) != dequoted
-            || redact_prose(&dequoted) != dequoted
-            || redact_urls(&dequoted) != dequoted
+        && (mask_credentials(&dequoted) != dequoted
             || redact_tokens(&dequoted) != dequoted
             || anonymize_home(&dequoted) != dequoted
             || anonymize_accounts(&dequoted) != dequoted
@@ -523,6 +525,53 @@ pub fn safe_section(raw: &str) -> Option<String> {
         return None;
     }
     Some(masked.replace('@', "@\u{200b}"))
+}
+
+const SHOWN_CHARS: usize = 900;
+
+fn unseen(c: char) -> bool {
+    (c.is_control() && !matches!(c, '\n' | '\t'))
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0e}'
+            | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+pub fn choice_text(text: &str) -> (String, bool) {
+    let shown: String = crate::utils::redact::redact_known_secrets(text)
+        .chars()
+        .filter(|c| !unseen(*c))
+        .take(SHOWN_CHARS)
+        .collect::<String>()
+        .replace("```", "'''");
+    let whole = shown == text;
+    (shown, whole)
+}
+
+pub fn permission_text(raw: &str) -> Option<String> {
+    static HOME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?i)(^|[\s"'=:;(])(?:[a-z]:[/\\]users[/\\]|/(?:users|home)/)[\p{L}\p{N}_.-]+"#,
+        )
+        .expect("home directory")
+    });
+    let sensitive = |s: &str| {
+        mask_credentials(s) != s
+            || crate::utils::redact::redact_known_secrets(s) != s
+            || crate::domain::tool_text::redact_sensitive_for_placeholder(s) != s
+            || s.to_ascii_lowercase().contains("-----begin")
+            || redact_token_prefixes(s) != s
+            || embeds_token(s)
+            || s.lines().any(credential_executable_line)
+    };
+    if raw.chars().nth(SHOWN_CHARS).is_some()
+        || raw.chars().any(unseen)
+        || raw.contains("```")
+        || sensitive(raw)
+        || sensitive(&raw.replace(['\\', '\'', '"'], ""))
+    {
+        return None;
+    }
+    Some(suppress_links(&HOME.replace_all(raw, "$1~")).replace('@', "@\u{200b}"))
 }
 
 pub fn text(raw: &str, limit: usize) -> Option<String> {
