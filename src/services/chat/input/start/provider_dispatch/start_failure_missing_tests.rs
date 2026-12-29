@@ -474,7 +474,7 @@ fn missing_attached_folder_keeps_each_input_and_releases_the_queue_pg() {
         let id = 8212225;
         let channel = ChannelId::new(id);
         let provider = ProviderKind::Codex;
-        let host = HeadlessHost::with_provider(&[channel], provider.clone()).await;
+        let host = HeadlessHost::with_transport(&[channel], provider.clone(), false).await;
         let ready = HostedReadyChannel::codex(id);
         host.hold_owner_wakes();
         let folder = tempfile::tempdir().unwrap();

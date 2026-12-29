@@ -556,6 +556,18 @@ async fn commit_receipt(
 #[cfg(unix)]
 #[tokio::test]
 async fn worker_without_gateway_receives_one_delegation_result_after_transfer_pg() {
+    remote_delegation(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn delegation_card_cancels_only_the_remote_waiting_input_pg() {
+    remote_delegation(true).await;
+}
+
+#[cfg(unix)]
+async fn remote_delegation(stop: bool) {
+    use super::super::queued_inputs_api::{cancel_queued_inputs, control_automations, node_inputs};
     use crate::db::agents::insert_agent_channels_for_tests as bind;
     use crate::domain::ids::ChannelId;
     use crate::services::agents::delegation::{
@@ -716,6 +728,11 @@ async fn worker_without_gateway_receives_one_delegation_result_after_transfer_pg
         ..receiver.clone()
     };
     let app = Router::new()
+        .route("/api/automations/inputs", axum::routing::get(node_inputs))
+        .route(
+            "/api/channels/{id}/queued-inputs/cancel",
+            axum::routing::post(cancel_queued_inputs),
+        )
         .route(
             "/api/agents/{id}/handoff",
             axum::routing::post(
@@ -775,6 +792,53 @@ async fn worker_without_gateway_receives_one_delegation_result_after_transfer_pg
             .as_str()
             .is_some_and(|id| id.starts_with("dlg:7340822:"))
     );
+    if stop {
+        use crate::services::agents::delegation::{
+            Actor, Click, DelegationOrigin, click_reply, parse_click,
+        };
+        use crate::services::chat::local_api::with_scoped_for_tests;
+        use adk_chat::services::chat::delegation_card::Loopback;
+        let mut caller = gateway.clone();
+        Arc::make_mut(&mut caller.config).cluster.enabled = true;
+        let api = Router::new()
+            .route(
+                "/api/automations/control",
+                axum::routing::post(control_automations),
+            )
+            .with_state(caller);
+        let http = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = http.local_addr().unwrap().port();
+        let control = tokio::spawn(async move { axum::serve(http, api).await.unwrap() });
+        let origin = DelegationOrigin::parse(direct["origin_id"].as_str().unwrap()).unwrap();
+        let (click, route) = parse_click(&Click::Stop.custom_id(&origin)).unwrap();
+        let target = route.resolve(Some(&pool)).await.unwrap();
+        let owner = Actor::for_card_click(None, Some(7), 7, 7_340_822, None);
+        let press = || {
+            with_scoped_for_tests(
+                port,
+                Some(pool.clone()),
+                click_reply(&Loopback, click, &target, &owner),
+            )
+        };
+        let before = queue_texts(&shared, channel).await;
+        assert_eq!(
+            before
+                .iter()
+                .filter(|s| s.contains("another request"))
+                .count(),
+            1
+        );
+        let answer = press().await;
+        assert!(answer.contains("시작 전에 취소"), "{answer}");
+        let _ = press().await;
+        assert!(!_busy.cancelled.load(std::sync::atomic::Ordering::SeqCst));
+        let kept: Vec<_> = before
+            .into_iter()
+            .filter(|s| !s.contains("another request"))
+            .collect();
+        assert_eq!(queue_texts(&shared, channel).await, kept);
+        control.abort();
+    }
     server.abort();
     mock.abort();
     let card = &response["accept_card"]["message_id"];

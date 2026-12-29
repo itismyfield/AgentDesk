@@ -232,7 +232,7 @@ pub(super) async fn component(
     Ok(true)
 }
 
-struct Loopback;
+pub struct Loopback;
 
 #[async_trait::async_trait]
 impl DelegationControl for Loopback {
