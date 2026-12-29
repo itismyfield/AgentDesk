@@ -63,10 +63,7 @@ pub async fn insert_discord_handoff(pool: &PgPool, scope: &str, value: &str) -> 
 pub struct Setting<'a>(pub &'static str, pub &'a str);
 
 impl Setting<'_> {
-    pub(crate) async fn lock_preference(
-        self,
-        db: &mut PgConnection,
-    ) -> sqlx::Result<Option<String>> {
+    pub async fn lock_preference(self, db: &mut PgConnection) -> sqlx::Result<Option<String>> {
         let lock = sqlx::query(
             "SELECT pg_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text, 0))",
         );
