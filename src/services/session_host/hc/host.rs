@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -10,8 +10,8 @@ use crate::services::session_host::call_failure::{CallFailure, found};
 use crate::services::session_host::event_stream::ReconnectingOscStream;
 use crate::services::session_host::model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
-    HostLiveness, HostMutation, HostSessionRef, HostStatusObservation, InterruptOutcome,
-    Osc7501Record, Osc7501State, SubmitAck, TerminateOutcome,
+    HostMutation, HostSessionRef, HostStatusObservation, InterruptOutcome, Osc7501Record,
+    Osc7501State, SubmitAck, TerminateOutcome,
 };
 use crate::services::session_host::traits::{
     HostOscEventStream, InteractiveSessionHost, SessionProcesses,
@@ -190,29 +190,6 @@ impl InteractiveSessionHost for HcHost {
         Ok(TerminateOutcome::Closed)
     }
 
-    fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness {
-        match self.record(session) {
-            Ok(record) => record
-                .is_some_and(|record| record["state"] == "live")
-                .into(),
-            Err(_) => HostLiveness::ProbeError,
-        }
-    }
-
-    fn observe_status(&self, session: HostSessionRef<'_>) -> HostStatusObservation {
-        match self.record(session) {
-            Err(error) => HostStatusObservation::Unavailable(error),
-            Ok(Some(record)) if record["state"] == "live" => {
-                let seen = Osc7501Record::root(&record["status"], record["turn"].as_u64());
-                seen.map_or(HostStatusObservation::Silent, |mut seen| {
-                    seen.reported_at = record["status_ms"].as_i64();
-                    HostStatusObservation::Reported(seen)
-                })
-            }
-            Ok(_) => HostStatusObservation::Exited,
-        }
-    }
-
     fn subscribe_osc_events(
         &self,
         session: HostSessionRef<'_>,
@@ -224,21 +201,22 @@ impl InteractiveSessionHost for HcHost {
         })))
     }
 
-    fn current_working_dir(
+    fn snapshot(
         &self,
         session: HostSessionRef<'_>,
-    ) -> Result<Option<PathBuf>, HostError> {
-        Ok(self.record(session)?.and_then(|record| {
-            let cwd = record["foreground"]["cwd"].as_str();
-            cwd.or(record["cwd"].as_str()).map(PathBuf::from)
-        }))
-    }
-
-    fn processes(
-        &self,
-        session: HostSessionRef<'_>,
+        tick: Option<Instant>,
     ) -> Result<Option<SessionProcesses>, HostError> {
-        let record = self.record(session)?;
-        Ok(record.and_then(|record| SessionProcesses::of(&record, &record["foreground"])))
+        let Some(record) = self.record(session)?.filter(|it| it["state"] == "live") else {
+            return Ok(None);
+        };
+        let mut status = if tick.is_some() {
+            Osc7501Record::root(&record["status"], record["turn"].as_u64())
+        } else {
+            None
+        };
+        if let Some(seen) = &mut status {
+            seen.reported_at = record["status_ms"].as_i64();
+        }
+        SessionProcesses::of(&record, &record["foreground"], status).map(Some)
     }
 }

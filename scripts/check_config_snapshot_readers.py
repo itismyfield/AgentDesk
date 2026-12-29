@@ -241,9 +241,14 @@ def scan_text(path, code, wrappers=None):
         return '::' in target and next(filter(None, (wrapper_target(item, wrappers)
                                                      for item in candidates(target, offset))), None)
 
-    def resolve_at(text, offset):
+    def resolve_at(text, offset, memo=None):
+        if memo is not None and text in memo:
+            return memo[text]
         relative = re.match(r'\s*(?:r#)?(?:self|super)\b', text)
-        return resolve(text, aliases, module_at(offset) if relative else module)
+        target = resolve(text, aliases, module_at(offset) if relative else module)
+        if memo is not None and not relative and not text.startswith('::'):
+            memo[text] = target
+        return target
     if re.search(r'\$\s*\w+\s*::\s*(?:' + '|'.join(sorted(NAMES)) + r')\b', code):
         errors.append(f'{path}: dynamic disk API namespace is unclassified')
     if re.search(r'\bextern\s+crate\s+(?:self|serde_yaml)\b', code):
@@ -302,12 +307,13 @@ def scan_text(path, code, wrappers=None):
         body = body[:use.start()] + ' ' * (use.end() - use.start()) + body[use.end():]
     definition_names = {m.start('name') for m in FN.finditer(body)}
     yaml_parsers, bare_wrappers = [], []
+    resolved = {}
     for match in PATH.finditer(body):
         at = match.start()
         # A single `.` is member access; `..` is a range operator followed by a fresh path.
         if at in definition_names or (at > 0 and body[at - 1] == '.' and body[at - 2:at] != '..'):
             continue
-        target = resolve_at(match.group(), at)
+        target = resolve_at(match.group(), at, resolved)
         wrapper = wrapper_of(target, at)
         if wrapper:
             refs.append((at, 'wrapper:' + wrapper))
@@ -549,12 +555,16 @@ def production_sources(root, files, skipped, entries):
     skipped_targets = {path.resolve() for path in skipped}
     wrapper_files = {(root / row['file']).resolve() for row in entries if row.get('kind') in WRAPPER_KINDS
                      and isinstance(row.get('file'), str)}
+    cache = rust_test_sources.production_cache(root)
     for path in files:
-        parsed = None if path in skipped else RustSource.read(path)
-        raw = parsed.text if parsed is not None else path.read_text('utf-8')
+        if path in skipped:
+            raw = path.read_text('utf-8')
+        else:
+            raw, production = rust_test_sources.production_source(
+                path, root, cache, production_text=lambda source: _production_text(path, parsed=RustSource.read(source)))
+            sources[path.relative_to(root).as_posix()] = production
         errors.extend(lexical_errors(str(path.relative_to(root)), raw))
-        if parsed is not None:
-            production = sources[path.relative_to(root).as_posix()] = _production_text(path, parsed=parsed)
+        if path not in skipped:
             errors.extend(mount_errors(root, path, raw, production, skipped_targets, wrapper_files))
     return sources, errors
 

@@ -14,8 +14,9 @@ use crate::domain::tool_summary::{
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey};
 pub(super) use crate::services::tui_o::store::ledger::tool_cards::ToolMeta;
 use crate::services::tui_o::store::ledger::{
-    LedgerState,
+    CardKey, CardMap, LedgerState, Prefix, ResultKey,
     exclusion_reason::TOOL_CALL_REPL,
+    prefix,
     tool_cards::{CardEntry, CardState, ReplChange, ReplError, Row, card_key},
 };
 use crate::services::tui_o::store::tool_card_level::Level;
@@ -42,7 +43,7 @@ pub(super) struct ToolCardRun {
     observed_at: Option<DateTime<Utc>>,
     first_at: Option<DateTime<Utc>>,
     deadline: Option<Instant>,
-    recorded: HashMap<Arc<UnitKey>, bool>,
+    recorded: CardMap<bool>,
     unpublished: HashMap<UnitKey, (String, Vec<String>)>,
     repl_calls: ReplCalls,
     scripts: Scripts,
@@ -60,7 +61,7 @@ impl ToolCardRun {
             observed_at: None,
             first_at: None,
             deadline: None,
-            recorded: HashMap::new(),
+            recorded: CardMap::new(),
             unpublished: HashMap::new(),
             repl_calls: ReplCalls::default(),
             scripts: Scripts::default(),
@@ -73,18 +74,27 @@ impl ToolCardRun {
         usize::from(!self.rows.is_empty()) + self.entries.len() + self.edits.dirty()
     }
 
-    fn record_member(&mut self, member: Arc<UnitKey>, unpublished: bool) {
-        self.inputs.recorded_cards.remove(member.as_ref());
-        self.inputs.known.remove(member.as_ref());
-        self.recorded.insert(member, unpublished);
+    fn record_member(&mut self, scope: Prefix, member: Arc<CardKey>, unpublished: bool) {
+        if !self.inputs.recorded_cards.is_empty() || !self.inputs.known.is_empty() {
+            let key = member.unit(scope);
+            self.inputs.recorded_cards.remove(&key);
+            self.inputs.known.remove(&key);
+        }
+        self.recorded
+            .entry(scope)
+            .or_default()
+            .insert(member, unpublished);
     }
 
     pub(super) fn restore(&mut self, ledger: &LedgerState) {
-        for (key, card) in ledger.tool_cards() {
+        for (scope, count) in ledger.card_call_counts() {
+            self.recorded.entry(scope).or_default().reserve(count);
+        }
+        for (ref key, card) in ledger.tool_cards() {
             let posted = ledger.tool_card_message(key).is_some();
             let unpublished = !posted && ledger.excluded(key).is_none();
-            for member in &card.members {
-                self.record_member(Arc::clone(member), unpublished);
+            for (scope, member) in card.members(prefix(key)) {
+                self.record_member(scope, Arc::clone(member), unpublished);
             }
             let state = card.state.as_deref();
             if unpublished {
@@ -92,7 +102,9 @@ impl ToolCardRun {
                     || state.map_or_else(String::new, |card| payload(&card.original, false)),
                     |(_, piece)| piece.payload.clone(),
                 );
-                let members = card.members.iter().map(|member| member.native_key.clone());
+                let members = card
+                    .members(prefix(key))
+                    .map(|(_, member)| member.native_key());
                 self.unpublished
                     .insert(key.clone(), (content, members.collect()));
             }
@@ -103,8 +115,13 @@ impl ToolCardRun {
         self.inputs.recorded_cards.extend(
             ledger
                 .card_tools()
-                .filter(|key| !self.recorded.contains_key(*key))
-                .cloned(),
+                .filter(|(scope, key)| {
+                    !self
+                        .recorded
+                        .get(scope)
+                        .is_some_and(|calls| calls.contains_key(*key))
+                })
+                .map(|(scope, key)| key.unit(scope)),
         );
     }
 
@@ -279,7 +296,9 @@ impl ToolCardRun {
 
     pub(super) fn tool(&mut self, key: UnitKey, meta: ToolMeta) -> Vec<Derived> {
         let mut out = Vec::new();
-        if let Some(unpublished) = self.recorded.get(&key) {
+        if let Some(calls) = self.recorded.get(&prefix(&key))
+            && let Some(unpublished) = calls.get(&ResultKey::parse(&key.native_key))
+        {
             if *unpublished {
                 let closing = card_key(&key);
                 out.push(Derived::Excluded {
@@ -399,7 +418,11 @@ impl ToolCardRun {
         let key = card_key(&last.key);
         let rows = std::mem::take(&mut self.rows);
         for row in &rows {
-            self.record_member(Arc::new(row.key.clone()), false);
+            self.record_member(
+                prefix(&row.key),
+                ResultKey::parse(&row.key.native_key).shared(),
+                false,
+            );
         }
         let members = rows.iter().map(|row| row.key.native_key.clone()).collect();
         let piece = piece(key.clone(), payload(&rows, false), members);

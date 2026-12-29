@@ -819,9 +819,10 @@ impl Port {
         origin: NoticeOrigin,
     ) -> Result<bool, String> {
         let owner = self.owner().await?;
-        let Some(evidence) = observed.evidence.get(index) else {
-            return Err("native result missing".into());
-        };
+        let evidence = observed
+            .evidence
+            .get(index)
+            .ok_or("native result missing")?;
         let id = attempt(&evidence.namespace, &evidence.ticket)?;
         let source = evidence
             .ticket
@@ -831,7 +832,9 @@ impl Port {
         check_target(&source.target, &origin)?;
         let proof = source_evidence(&observed, &current, index, &source.target)?;
         let mut joined = Vec::new();
-        if proof.run.is_some() && proof.disposition.ran() {
+        use crate::services::tui_input::human_frame::history::v2::native::Disposition::Cancelled;
+        let ran = proof.disposition.ran();
+        if proof.run.is_some() && (ran || proof.disposition == Cancelled) {
             for (position, other) in observed.evidence.iter().enumerate() {
                 if position == index
                     || other.namespace != proof.namespace
@@ -932,41 +935,44 @@ impl Port {
             if state.settlement().attempt(&id) != Some(&captured) {
                 return Err("native effect attempt changed during capture".into());
             }
-            if matches!(capture.reason, EffectReason::Outcome) {
-                for (peer, evidence) in joined {
-                    state
-                        .advance_source(
-                            &peer,
-                            &evidence.ticket,
-                            current.through.max(evidence.range.1),
-                        )
-                        .await
-                        .map_err(store_error)?;
-                    let entry = state
-                        .settlement()
-                        .attempt(&peer)
-                        .ok_or("native joined attempt missing")?;
-                    let (peer_command, peer_capture) =
-                        capture_evidence(entry, &peer, &evidence, None, false)?;
-                    peers.push((peer.clone(), peer_command, peer_capture));
-                    let attr = entry
-                        .attribution
-                        .as_ref()
-                        .ok_or("native joined attribution missing")?;
-                    let sources: Vec<_> = std::iter::once(&attr.key.identity)
-                        .chain(&attr.followers)
-                        .flat_map(|item| &item.sources)
-                        .map(|s| s.message_id)
-                        .collect();
+            use crate::db::{decisions::event_of_origin, turns::discord_turn_id};
+            use crate::services::discord::receipt_settle::delivery_origins;
+            let decision = capture
+                .origins
+                .iter()
+                .any(|id| event_of_origin(id).is_some());
+            for (peer, evidence) in joined {
+                let through = current.through.max(evidence.range.1);
+                state
+                    .advance_source(&peer, &evidence.ticket, through)
+                    .await
+                    .map_err(store_error)?;
+                let entry = state
+                    .settlement()
+                    .attempt(&peer)
+                    .ok_or("native joined attempt missing")?;
+                let (peer_command, peer_capture) =
+                    capture_evidence(entry, &peer, &evidence, None, false)?;
+                if let Some(ids) = evidence.ticket.extra.get("input_origin_ids") {
                     capture.origins.extend(
-                        crate::services::discord::receipt_settle::delivery_origins(
-                            self.channel,
-                            attr.key.identity.primary,
-                            &sources,
-                        ),
+                        serde_json::from_value::<Vec<String>>(ids)
+                            .map_err(|error| error.to_string())?,
                     );
-                    capture.joined.push(peer);
                 }
+                if !ran || capture.reason != EffectReason::Outcome {
+                    continue;
+                }
+                peers.push((peer.clone(), peer_command, peer_capture));
+                let attr = entry
+                    .attribution
+                    .as_ref()
+                    .ok_or("native joined attribution missing")?;
+                capture.origins.extend(delivery_origins(self.channel, attr));
+                let message = attr.key.identity.primary;
+                if decision && !crate::domain::human_input::is_discord_key(message) {
+                    capture.origins.push(discord_turn_id(self.channel, message));
+                }
+                capture.joined.push(peer);
             }
             consumed = capture.joined.clone();
             state

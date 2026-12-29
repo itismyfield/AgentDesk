@@ -181,7 +181,8 @@ fn response(ctx: Context<'_>, display: Display, enabled: Option<Level>) -> Strin
 #[poise::command(slash_command, rename = "tool-call")]
 pub(in crate::services::discord) async fn cmd_tool_call(
     ctx: Context<'_>,
-    #[description = "detail / minimal / off / status"] action: ToolCallAction,
+    #[description = "상세(detail), 간단히(minimal), 숨기기(off), 설정 확인(status)"]
+    action: ToolCallAction,
 ) -> Result<(), Error> {
     let level = match action {
         ToolCallAction::Detail => Some(Level::Detail),
@@ -195,7 +196,7 @@ pub(in crate::services::discord) async fn cmd_tool_call(
 #[poise::command(slash_command, rename = "thinking")]
 pub(in crate::services::discord) async fn cmd_thinking(
     ctx: Context<'_>,
-    #[description = "on / off / status"] action: ThinkingAction,
+    #[description = "표시(on), 숨기기(off), 설정 확인(status)"] action: ThinkingAction,
 ) -> Result<(), Error> {
     let level = match action {
         ThinkingAction::On => Some(Level::Detail),

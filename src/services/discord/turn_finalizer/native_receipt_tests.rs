@@ -859,7 +859,7 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
     for tick in 1..=2 {
         let (rows, reads) = checked().await;
         assert_eq!(rows, 0, "running tick {tick}");
-        assert_eq!(reads, 2, "running tick {tick}");
+        assert_eq!(reads, 1, "running tick {tick}");
     }
 
     let writer = owes_nothing(tracked_writer(channel));

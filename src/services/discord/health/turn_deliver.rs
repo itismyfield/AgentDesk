@@ -1,5 +1,7 @@
 mod decision_ports;
 mod decision_target;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub use decision_target::request_of;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services) mod inject {
     #[cfg(all(test, unix))]

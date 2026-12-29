@@ -15,7 +15,7 @@ use super::rotation::BoundaryEvidence;
 use super::{StoreError, damage};
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::cluster::intake_router_hook::owner_record::output::Artifact;
-use crate::services::tui_o::shadow::{SourceId, UnitKey};
+use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKey, UnitKind};
 
 mod byte_estimates;
 pub(in crate::services::tui_o) use byte_estimates::LedgerBytes;
@@ -194,8 +194,8 @@ pub enum PieceOutcome {
     Rejected(u16),
     NotFound,
     NotSent,
-    Ambiguous(Vec<u64>),
-    Unresolved(String),
+    Ambiguous(Box<Vec<u64>>),
+    Unresolved(Box<String>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,12 +222,42 @@ thread_local! {
     pub static PIECE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+pub(in crate::services::tui_o) type Prefix = (u64, ShadowProvider, UnitKind);
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::services::tui_o) enum CompactKey {
+    Tool([u8; 24]),
+    Message([u8; 24], u16),
+    Uuid(uuid::Uuid, bool),
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(in crate::services::tui_o) enum ResultKey<S> {
+    Compact(CompactKey),
+    Text(S),
+}
+
+pub(in crate::services::tui_o) type CardKey = ResultKey<Box<str>>;
+pub(in crate::services::tui_o) type CardMap<V> =
+    BTreeMap<Prefix, hashbrown::HashMap<Arc<CardKey>, V, RandomState>>;
+
+pub(in crate::services::tui_o) fn prefix(key: &UnitKey) -> Prefix {
+    (key.channel_id, key.provider, key.kind)
+}
+
 type ExclusionReasons = HashMap<Box<str>, exclusion_reason::ExclusionReason>;
 
 #[derive(Clone, Debug, Default, Eq)]
-pub(in crate::services::tui_o) struct NativeExclusions {
+struct TextExclusions {
     initial: Arc<ExclusionReasons>,
     updates: ExclusionReasons,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(in crate::services::tui_o) struct NativeExclusions {
+    initial: Arc<hashbrown::HashTable<exclusions::ResultEntry>>,
+    updates: hashbrown::HashTable<exclusions::ResultEntry>,
+    hasher: RandomState,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -483,7 +513,7 @@ impl LedgerState {
             && self
                 .latest_pieces()
                 .all(|piece| posted(&piece.unit_key, piece.piece_index))
-            && self.tool_cards().all(|(key, _)| posted(key, 0))
+            && self.tool_cards().all(|(key, _)| posted(&key, 0))
             && self.input_notices.unresolved.is_empty()
             && self
                 .input_notices
@@ -701,10 +731,10 @@ impl LedgerState {
                     posted_payload_thinking,
                     anchor_id,
                     epoch,
-                    prepared_at: at,
                     outcome: None,
-                    outcome_at: None,
                     details: Arc::new(PieceDetails {
+                        prepared_at: at,
+                        outcome_at: None,
                         tool_card_members,
                         payload,
                         nonce,
@@ -742,10 +772,10 @@ impl LedgerState {
                 self.resolve(serial, PieceOutcome::NotSent, at);
             }
             LedgerEntry::Ambiguous { serial, candidates } => {
-                self.resolve(serial, PieceOutcome::Ambiguous(candidates), at)
+                self.resolve(serial, PieceOutcome::Ambiguous(Box::new(candidates)), at)
             }
             LedgerEntry::Unresolved { serial, reason } => {
-                self.resolve(serial, PieceOutcome::Unresolved(reason), at)
+                self.resolve(serial, PieceOutcome::Unresolved(Box::new(reason)), at)
             }
             LedgerEntry::Excluded {
                 unit_key,
@@ -789,26 +819,6 @@ impl LedgerState {
             } => {
                 self.resolved.entry(source).or_insert((from, evidence));
             }
-        }
-    }
-
-    fn resolve(&mut self, serial: u64, outcome: PieceOutcome, at: DateTime<Utc>) {
-        let Some(piece) = self.pieces.get_mut(&serial) else {
-            return self.violate(format!("result for unprepared serial {serial}"));
-        };
-        if matches!(piece.outcome, Some(PieceOutcome::Posted(_))) {
-            return self.violate(format!("serial {serial} has a result after Posted"));
-        }
-        if let PieceOutcome::Posted(_) = outcome {
-            piece.posted_payload_nonblank = piece.has_nonblank_payload();
-            piece.posted_payload_thinking = piece.has_thinking_label();
-            piece.release_posted();
-        }
-        piece.outcome = Some(outcome);
-        piece.outcome_at = Some(at);
-        self.index_resolved(serial);
-        if self.open_serial == Some(serial) {
-            self.open_serial = None;
         }
     }
 }

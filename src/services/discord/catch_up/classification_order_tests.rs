@@ -472,8 +472,26 @@ impl CatchUpDiscordApi for TestCatchUpApi {
 
 #[tokio::test(flavor = "current_thread")]
 async fn production_two_scan_retries_unavailable_announce_then_recovers() {
+    two_scans_with_command_outage(scoped_runtime_root(), None).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unavailable_command_id_preserves_handoff_until_resolved_pg() {
     let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+        "handoff_retry",
+        "recover handoff",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    two_scans_with_command_outage(root, Some(pool.clone())).await;
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(test)]
+async fn two_scans_with_command_outage(root: ScopedRuntimeRoot, pool: Option<sqlx::PgPool>) {
+    let shared = super::super::make_shared_data_for_tests_with_storage(pool);
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(4_453_007);
     #[cfg(unix)]
@@ -481,13 +499,22 @@ async fn production_two_scan_retries_unavailable_announce_then_recovers() {
     let announce_message_id = message_id_with_age(1, Duration::from_secs(30));
     let initial_checkpoint = announce_message_id.get() - 1;
     write_checkpoint(root.path(), &provider, channel_id, initial_checkpoint);
-    let message = discord_message(
-        channel_id,
-        announce_message_id,
-        ANNOUNCE_BOT_ID,
-        true,
-        "PM triage: inspect the stalled workflow",
-    );
+    let mut message = discord_message(channel_id, announce_message_id, ANNOUNCE_BOT_ID, true, "");
+    let expected = if let Some(pool) = shared.pg_pool.as_ref() {
+        let input = "↪ alice → bob · 요청\n\n> 확인\n\n──────────\n📨 **회신 필수 계약**";
+        let scope = format!("{}:retry", channel_id.get());
+        super::super::http::handoff_input(pool, &scope, Some(input), None)
+            .await
+            .unwrap();
+        message.components = serde_json::from_value(serde_json::json!([
+            {"type":1, "components":[{"type":2,"style":2,"disabled":true,"label":"에이전트 요청","custom_id":"agentdesk:handoff:retry"}]}
+        ])).unwrap();
+        input
+    } else {
+        let plain = "PM triage: inspect the stalled workflow";
+        message.content = plain.into();
+        plain
+    };
 
     let first_api = TestCatchUpApi::new(vec![message.clone()]);
     let first_api = first_api.with_utility_bot_resolutions(
@@ -501,7 +528,7 @@ async fn production_two_scan_retries_unavailable_announce_then_recovers() {
             .last_message_ids
             .get(&channel_id)
             .is_none_or(|checkpoint| *checkpoint < announce_message_id.get()),
-        "an ambiguous markerless announce message must remain beyond the durable frontier"
+        "the first scan must leave the checkpoint before the unverified request"
     );
     let first_retry = shared
         .catch_up_retry_pending
@@ -537,8 +564,9 @@ async fn production_two_scan_retries_unavailable_announce_then_recovers() {
             .map(|intervention| intervention.message_id)
             .collect::<Vec<_>>(),
         vec![announce_message_id],
-        "the resolved scan must recover the exact markerless announce trigger"
+        "the resolved scan must recover the exact request once"
     );
+    assert_eq!(mailbox[0].text, expected);
     assert_eq!(
         shared.last_message_ids.get(&channel_id).map(|id| *id),
         Some(announce_message_id.get())

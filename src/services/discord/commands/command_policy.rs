@@ -36,29 +36,11 @@ pub(super) const SLASH_COMMAND_RISKS: &[(&str, CommandRisk)] = {
 };
 
 pub(in crate::services::discord) fn risk_tier_summary_for_help() -> String {
-    let tiers = [
-        (CommandRisk::ReadOnly, "read-only", "any authorized user"),
-        (CommandRisk::Mutating, "mutating", "any authorized user"),
-        (
-            CommandRisk::CredentialSystem,
-            "credential/system",
-            "owner-only",
-        ),
-    ];
-    let mut lines = vec!["**Command Risk Tiers** (slash commands)".to_string()];
-    for (risk, label, access) in tiers {
-        let names = SLASH_COMMAND_RISKS
-            .iter()
-            .filter(|(_, tier)| *tier == risk)
-            .map(|(name, _)| *name)
-            .collect::<Vec<_>>()
-            .join(" ");
-        if names.is_empty() {
-            continue;
-        }
-        lines.push(format!("`{label}` ({access}): {names}"));
-    }
-    lines.join("\n")
+    let count = SLASH_COMMAND_RISKS
+        .iter()
+        .filter(|(_, risk)| *risk == CommandRisk::Mutating)
+        .count();
+    format!("설정이나 작업을 바꾸는 명령 {count}개는 허용된 사용자만 실행할 수 있어요.")
 }
 
 #[cfg(test)]

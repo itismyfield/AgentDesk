@@ -281,24 +281,10 @@ fn a_status_rex_reported_before_its_event_stream_began_is_read_again() {
 
 #[test]
 fn a_program_that_ended_before_its_first_rex_status_read_is_told_at_once() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let rex = dir.path().join("rex");
-    let ended = serde_json::json!({"type": "session_event", "payload": {"event": {
-        "type": "block_event", "payload": {"block_id": "block:0", "name": "child_exited",
-            "payload": {"exit_code": 1}}}}});
-    let script = format!(
-        "#!/bin/sh\ncase \"$*\" in\n*events*) echo '{ended}'; exec sleep 8;;\nesac\n\
-         sleep 0.5\necho '{{\"records\": []}}'\n"
-    );
-    std::fs::write(&rex, script).unwrap();
-    std::fs::set_permissions(&rex, PermissionsExt::from_mode(0o755)).unwrap();
-    let host = RexHost::new(rex, dir.path().join("core.sock"));
-    let session = HostSessionRef {
-        kind: host.kind(),
-        name: "session:0|block:0",
-    };
-    let mut stream = host.subscribe_osc_events(session).unwrap();
+    let core = FakeCore::start(HostKind::Rex);
+    let (host, created) = open(&core);
+    core.world().after_status = Some(|world| world.sessions[0].end(Some(1)));
+    let mut stream = host.subscribe_osc_events(at(&*host, &created)).unwrap();
     let exit_code = Some(1);
     let told = next(&mut stream);
     assert_eq!(told, Ok(Some(HostOscEvent::Exited { exit_code })));
@@ -705,27 +691,15 @@ fn osc7501_blocked_windows_survive_root_stream_deduplication() {
 #[test]
 fn rex_root_status_preserves_the_prompt_across_repeated_reports() {
     use super::super::model::BlockedKind;
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let rex = dir.path().join("rex");
-    let reply = dir.path().join("reply");
-    std::fs::write(
-        &rex,
-        format!("#!/bin/sh\ncat >/dev/null\ncat '{}'\n", reply.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&rex, PermissionsExt::from_mode(0o755)).unwrap();
-    let host = RexHost::new(rex, dir.path().join("rex.sock"));
-    let session = HostSessionRef {
-        kind: host.kind(),
-        name: "session:0|block:0",
-    };
+    let core = FakeCore::start(HostKind::Rex);
+    let (host, created) = open(&core);
+    let session = at(&*host, &created);
     let read = |kind: Option<&str>, title: &str, time: u64| {
         let result = serde_json::json!({"records":[
             {"id":"child", "record":{"state":"done"}},
             {"id":"", "record":{"state":"blocked", "kind":kind, "title":title, "msg":"approve Bash: make", "updated_at":time}}
         ]});
-        std::fs::write(&reply, result.to_string()).unwrap();
+        core.world().status_reply = Some(result);
         let HostStatusObservation::Reported(status) = host.observe_status(session) else {
             panic!("no status")
         };
