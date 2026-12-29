@@ -701,9 +701,7 @@ where
         [] => true,
         [(token, executor, active, raw)]
             if token.as_deref() == Some(scope.token_hash)
-                && executor
-                    .as_deref()
-                    .is_none_or(|location| Some(location) == node) =>
+                && executor.as_deref().is_none_or(|id| Some(id) == node) =>
         {
             let awaiting_unbound = !explicit_clear
                 && turn.empty_reservation
