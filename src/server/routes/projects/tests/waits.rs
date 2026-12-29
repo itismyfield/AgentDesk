@@ -2649,6 +2649,7 @@ pub(super) async fn check_waits(world: &World, now: DateTime<Utc>) {
 async fn project_wait_owner_keeps_time_across_full_seats_and_reports_only_actionable_items_pg() {
     use crate::db::projects::runs;
     use crate::domain::pipeline::WaitReason;
+    use crate::services::chat::queue::retained_notice;
     let mut world = ops_world("claude").await;
     world.channels(json!({"codex": "4343"})).await;
     world
@@ -2706,13 +2707,26 @@ async fn project_wait_owner_keeps_time_across_full_seats_and_reports_only_action
     check_waits(&world, start + TimeDelta::seconds(299)).await;
     assert!(world.quiet());
     let mut seen = String::new();
+    let retry_at = Utc::now() + TimeDelta::minutes(6);
     for now in [
         start + TimeDelta::seconds(300),
-        Utc::now() + TimeDelta::minutes(6),
+        retry_at,
         Utc::now() + TimeDelta::minutes(7),
     ] {
         check_waits(&world, now).await;
-        let turn = world.turn().await;
+        let mut turn = world.turn().await;
+        if now == retry_at {
+            world.finish_turn(&turn, TerminalOutcome::Failed).await;
+            for id in [4344, 4345] {
+                retained_notice::provider_exit(&world.site.pool, "claude", id, &id.to_string())
+                    .await
+                    .unwrap();
+            }
+            check_waits(&world, now).await;
+            turn = world.turn().await;
+            assert_eq!(turn.prompt.matches("work-").count(), 24);
+            assert!(turn.prompt.contains("추가 운영 알림 2건"));
+        }
         seen.push_str(&turn.prompt);
         world.leave(&turn).await;
     }
