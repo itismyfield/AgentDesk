@@ -384,6 +384,28 @@ class InstanceLiveFilesTests(unittest.TestCase):
             with self.subTest(mode=mode), self.assertRaises(files.InstanceError):
                 files.validate_tree(self.root)
 
+    def test_claude_output_rejects_other_places_and_targets(self):
+        from tests.test_dev_instance_down import claude_output
+        link, transcript = claude_output(self.root)
+        link.unlink()
+        outside, session = self.base / transcript.name, link.parents[1]
+        for path, target in ((link, outside), (link, transcript.with_name("agent-b2.jsonl")),
+                             (link.with_name("b2.output"), transcript), (session / link.name, transcript),
+                             (self.root / "outputs" / link.name, transcript),
+                             (self.root / "credential" / link.name, transcript),
+                             (self.root / "tmp/claude-0x" / link.relative_to(session.parents[1]), transcript)):
+            with self.subTest(path=path, target=target):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.symlink_to(target)
+                with self.assertRaisesRegex(files.InstanceError, "symlink"):
+                    files.validate_tree(self.root)
+                path.unlink()
+        link.symlink_to(transcript)
+        transcript.unlink()
+        transcript.symlink_to(outside)
+        with self.assertRaisesRegex(files.InstanceError, "symlink"):
+            files.validate_tree(self.root)
+
     def test_publication_pins_original_fd_across_a_path_replacement(self):
         identity = self.publish({"owned": True})
         path = self.root / "runtime/resources-owner.json"

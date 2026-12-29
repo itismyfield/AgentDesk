@@ -619,6 +619,39 @@ async fn a_codex_channel_full_in_mid_sentence_frees_only_settled_ended_sources()
         assert_eq!(harness.port.posts(), posts, "[i10217:restart] once each");
         halt(stop, task).await;
     }
+
+    let (harness, path, old, bindings) = started(b"");
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Codex, bindings.clone());
+    append(
+        &path,
+        &announced(serde_json::json!({"type": "AgentMessage", "id": "msg_last"})),
+    );
+    polls(3).await;
+    halt(stop, task).await;
+    let mut writer = harness.writer();
+    let cap = writer.store().spool_bytes();
+    writer.store().set_limits_for_test(u64::MAX, cap);
+    append(&path, &answer("msg_last", "last part"));
+    let (_, next) = transcript(&path, "next.jsonl", "s2", b"");
+    bindings.commit(rotate(2, &old, &next, BindingCause::Clear));
+    let (_stop, task) = spawn_with(writer, ShadowProvider::Codex, bindings.clone());
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    await_within(task, WAIT_CAP)
+        .await
+        .unwrap()
+        .expect("no space for the old tail");
+    assert_eq!(
+        harness.alarms.taken(),
+        [
+            WriterAlarm::SpoolFull,
+            WriterAlarm::RotationStalled { source: old }
+        ]
+    );
+    assert!(harness.port.posts().is_empty());
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Codex, bindings);
+    polls(3).await;
+    halt(stop, task).await;
+    assert_eq!(harness.port.posts(), ["last part"]);
 }
 
 #[tokio::test(start_paused = true)]

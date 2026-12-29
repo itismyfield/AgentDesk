@@ -1047,7 +1047,7 @@ class ResourceAuthorityTests(ResourceFixture):
 
 class VerifiedSupervisorWiringTests(unittest.TestCase):
     def test_restart_replaces_only_a_verified_exited_gateway(self):
-        from tests.test_dev_instance_down import InstanceDownTests
+        from tests.test_dev_instance_down import InstanceDownTests, claude_output
         from tests.test_dev_instance_identity import ControlProtocolTests
         for case in ('restart', 'refused', 'down', 'down_during_health'):
             with self.subTest(case=case), contextlib.ExitStack() as stack:
@@ -1057,6 +1057,7 @@ class VerifiedSupervisorWiringTests(unittest.TestCase):
                 stack.callback(pool.doCleanups)
                 pool.root, pool.manifest, pool.fixture = server.root, server.manifest, server.base.fixture.fixture
                 root, children = server.root, []
+                claude_output(root)
                 owner = stack.enter_context(lease.acquire(root, root.name, pool.manifest['profile']['channels']))
                 server.nonce = owner.nonce
                 if case == 'refused':

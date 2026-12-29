@@ -2552,7 +2552,7 @@ mod fake_discord {
                 let notice = saved["content"].as_str().unwrap();
                 assert!(
                     notice.contains("sonnet")
-                        && (notice.contains("새 세션") || notice.contains("재기동")),
+                        && notice.contains("다음 글부터 적용됩니다. 대화는 그대로 이어집니다."),
                     "{notice}"
                 );
                 for marker in &markers[1..] {

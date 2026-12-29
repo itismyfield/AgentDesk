@@ -11,8 +11,7 @@ import uuid
 
 from . import discord_rest, host, keeper, lifecycle, resources
 from .files import (
-    InstanceError, _open_dir, codex_arg0_link, codex_arg0_path,
-    credential_alias, instance_root, read_regular_text,
+    InstanceError, _open_dir, approved_link, approved_link_path, instance_root, read_regular_text,
 )
 from .lease import LeaseBusy, acquire, seat_file
 from .manifest import validate
@@ -37,8 +36,7 @@ def _scan(descriptor, sockets=None, prefix=(), root=None):
         if metadata.st_uid != os.geteuid():
             raise InstanceError("cleanup entry has a foreign owner")
         token = (metadata.st_dev, metadata.st_ino)
-        if (credential_alias(root, relative, descriptor, metadata)
-                or codex_arg0_link(root, relative, descriptor, metadata)):
+        if approved_link(root, relative, descriptor, metadata):
             result[relative] = (token, "alias")
         elif stat.S_ISDIR(metadata.st_mode):
             child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
@@ -82,7 +80,7 @@ def _erase(descriptor, entries, prefix=(), root=None):
             raise InstanceError("cleanup tree changed before deletion")
         if kind == "alias":
             # Scan approves the target; erasure only rechecks the witnessed link itself.
-            if ((relative != ('config', 'credential') and not codex_arg0_path(relative))
+            if (not approved_link_path(relative)
                     or not stat.S_ISLNK(metadata.st_mode) or metadata.st_nlink != 1):
                 raise InstanceError("approved cleanup alias changed")
             os.unlink(name, dir_fd=descriptor)

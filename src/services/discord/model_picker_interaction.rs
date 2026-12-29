@@ -227,6 +227,7 @@ mod truthful_tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn hosted_saved_model_defers_once_and_keeps_the_current_session() {
+        use crate::domain::ids::{MessageId, UserId};
         use crate::domain::provider::ProviderKind;
         use crate::services::chat::actions::control::reset_provider_session_if_pending;
         use crate::services::chat::admin_host_guard::tests::Recorder;
@@ -285,13 +286,10 @@ mod truthful_tests {
         assert_eq!(response["type"], 7, "{response}");
         let content = response["data"]["content"].as_str().unwrap();
         assert!(
-            content.contains("`sonnet`") && content.contains("새 세션"),
+            content.contains("`sonnet`") && content.contains("다음 글부터 적용"),
             "{content}"
         );
-        assert!(
-            content.contains("/restart") && content.contains("바로"),
-            "{content}"
-        );
+        assert!(!content.contains("/restart"), "{content}");
         assert_eq!(response["data"]["flags"], 4);
         assert_eq!(
             shared.core.lock().await.sessions[&channel]
@@ -299,6 +297,16 @@ mod truthful_tests {
                 .as_deref(),
             Some("live-session")
         );
+        let token = std::sync::Arc::new(crate::services::provider::CancelToken::new());
+        let (user, message) = (UserId::new(1), MessageId::new(648616));
+        let started =
+            crate::services::chat::mailbox_try_start_turn(&shared, channel, token, user, message);
+        assert!(started.await);
+        let next = Some(Some("haiku".into()));
+        let busy = persist_model_picker_notice(&shared, "test-token", channel, &provider, next);
+        let busy = busy.await.unwrap();
+        assert!(busy.contains("지금 답은 쓰던 모델로 마치고"), "{busy}");
+        assert!(busy.contains("대화는 그대로 이어집니다"), "{busy}");
         let _e2e = super::super::e2e_control::TestControlGuard::set(true, [channel.get()]);
         let change = persist_model_picker_notice(
             &shared,
@@ -310,10 +318,7 @@ mod truthful_tests {
         .await;
         assert!(change.unwrap().contains("E2E"));
         let saved = crate::services::chat::settings::load_bot_settings("test-token");
-        assert_eq!(
-            saved.channel_model_overrides[&channel.to_string()],
-            "sonnet"
-        );
+        assert_eq!(saved.channel_model_overrides[&channel.to_string()], "haiku");
     }
 
     #[test]
