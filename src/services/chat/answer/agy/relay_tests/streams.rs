@@ -1666,6 +1666,7 @@ pub(super) async fn sealed(
     dialect: Dialect,
     updates: &[Value],
     ending: Value,
+    seconds: Option<i64>,
 ) -> (TerminalOutcome, Value, Vec<String>) {
     let work = async {
         let mut stream = Stream::start(dialect).await;
@@ -1697,7 +1698,7 @@ pub(super) async fn sealed(
             .await;
         done.unwrap();
         let prompt = snapshot(&stream.relay, stream.relay.key);
-        seal(stream.root.path(), &prompt)
+        seal(stream.root.path(), &prompt, seconds)
     };
     await_within(work, WAIT_CAP).await
 }
@@ -1729,6 +1730,7 @@ async fn claude_adapter_refusal_reports_the_command_once_without_a_permission_re
         Dialect::Claude,
         &[start, denied.clone(), denied, text("finished")],
         json!({"stopReason":"end_turn"}),
+        None,
     )
     .await;
     let sent = journal["live"]["cards"]
@@ -1756,7 +1758,8 @@ async fn startup_notice_leaves_the_first_reply_to_the_answer() {
         "title": "Remote Control connected"});
     let ended = json!({"stopReason": "end_turn"});
     for updates in [&[notice, text("answer")][..], &[text("answer")]] {
-        let (outcome, journal, to_post) = sealed(Dialect::Claude, updates, ended.clone()).await;
+        let (outcome, journal, to_post) =
+            sealed(Dialect::Claude, updates, ended.clone(), None).await;
         assert_eq!(outcome, TerminalOutcome::Completed);
         assert_eq!(shown(&journal).0, Some("answer"));
         assert_eq!(to_post, ["answer"]);
@@ -1767,7 +1770,7 @@ async fn startup_notice_leaves_the_first_reply_to_the_answer() {
 async fn tool_only_turn_is_not_sealed_as_failed() {
     let ended = json!({"stopReason": "end_turn"});
     for dialect in Dialect::ALL {
-        let (outcome, journal, to_post) = sealed(dialect, &[tool()], ended.clone()).await;
+        let (outcome, journal, to_post) = sealed(dialect, &[tool()], ended.clone(), None).await;
         assert_eq!(outcome, TerminalOutcome::Completed, "{dialect:?}");
         let (body, footer) = shown(&journal);
         assert_eq!(body, Some("NO_REPLY"));
@@ -1837,7 +1840,7 @@ async fn agy_compact_posts_confirmation_after_empty_end_turn() {
                 json!({"sessionId": SESSION, "prompt": [{"type":"text","text":"/compact"}]})
             );
             let prompt = snapshot(&stream.relay, key);
-            let (outcome, _, posts) = seal(stream.root.path(), &prompt);
+            let (outcome, _, posts) = seal(stream.root.path(), &prompt, None);
             answers.push((outcome, posts));
         }
         let confirmed = (
@@ -1874,7 +1877,7 @@ async fn agy_does_not_complete_empty_or_refused_tool_turns() {
             UNKNOWN,
         ),
     ] {
-        let (outcome, journal, to_post) = sealed(Dialect::Agy, updates, ending).await;
+        let (outcome, journal, to_post) = sealed(Dialect::Agy, updates, ending, None).await;
         assert_eq!(outcome, TerminalOutcome::Failed);
         assert_eq!(shown(&journal), (None, footer));
         assert!(to_post.is_empty());
@@ -1885,18 +1888,23 @@ async fn agy_does_not_complete_empty_or_refused_tool_turns() {
 async fn a_user_stop_survives_disconnect_and_finishes_once() {
     let message =
         "Internal error: The Claude Agent process exited unexpectedly. Please start a new session.";
-    for source in [Some("explicit_stop"), Some("other"), None] {
+    for (source, expected, line) in [
+        (Some("/stop"), TerminalOutcome::Cancelled, STOPPED),
+        (Some("other"), TerminalOutcome::Failed, INTERRUPTED),
+        (None, TerminalOutcome::Failed, INTERRUPTED),
+    ] {
         within(async {
             let mut stream = Stream::start(Dialect::Claude).await;
             let key = stream.relay.key;
-            let cancel = CancelToken::from_persisted_turn_nonce(Some(key.nonce.to_string()));
+            let nonce = Some(key.nonce.to_string());
+            let cancel = Arc::new(CancelToken::from_persisted_turn_nonce(nonce));
             let request = stream.relay.request(Some(&cancel));
             let (done, _) = stream
                 .turn(request, async |agent: &mut Agent| {
                     let id = agent.open().await;
                     agent.say("partial").await;
                     if let Some(source) = source {
-                        cancel.publish_cancel(source);
+                        cancel_prompt(key, cancel.clone(), source).await;
                         assert_eq!(agent.frame().await["method"], "session/cancel");
                     }
                     agent
@@ -1906,14 +1914,11 @@ async fn a_user_stop_survives_disconnect_and_finishes_once() {
                 .await;
             done.unwrap();
             let prompt = snapshot(&stream.relay, key);
-            let (outcome, journal, _) = seal(stream.root.path(), &prompt);
-            let expected = if source == Some("explicit_stop") {
-                (TerminalOutcome::Cancelled, STOPPED)
-            } else {
-                (TerminalOutcome::Failed, INTERRUPTED)
-            };
-            assert_eq!((outcome, shown(&journal).1), expected);
-            assert_eq!(shown(&journal).0, Some("partial"));
+            let (outcome, journal, _) = seal(stream.root.path(), &prompt, Some(11));
+            let (body, footer) = shown(&journal);
+            assert_eq!((outcome, footer.lines().next()), (expected, Some(line)));
+            assert!(footer.contains("\n-# 작업 정보 · 11초"), "{footer}");
+            assert_eq!(body, Some("partial"));
             assert_eq!(stream.relay.accepted("session/prompt"), 1);
         })
         .await;
@@ -1936,13 +1941,16 @@ async fn stopped_turn_keeps_its_partial_body() {
             (&[text("before"), tool()], "before", &[]),
             (&[], "NO_REPLY", &[]),
         ] {
-            let (outcome, journal, to_post) = sealed(dialect, updates, stopped.clone()).await;
+            let (outcome, journal, to_post) =
+                sealed(dialect, updates, stopped.clone(), Some(11)).await;
             assert_eq!(outcome, TerminalOutcome::Cancelled);
             let cards = journal["live"]["cards"].to_string();
             assert_eq!(cards.contains("before"), updates.len() > 1, "{cards}");
-            assert_eq!(shown(&journal), (Some(body), STOPPED));
+            let (text, footer) = shown(&journal);
+            assert_eq!((text, footer.lines().next()), (Some(body), Some(STOPPED)));
+            assert!(footer.contains("\n-# 작업 정보 · 11초"), "{footer}");
             assert_eq!(to_post, unposted);
-            let (outcome, journal, to_post) = sealed(dialect, updates, Value::Null).await;
+            let (outcome, journal, to_post) = sealed(dialect, updates, Value::Null, None).await;
             assert_eq!(outcome, TerminalOutcome::Failed);
             assert_eq!(shown(&journal), (Some(body), UNKNOWN));
             assert_eq!(to_post, unposted);
@@ -1952,7 +1960,8 @@ async fn stopped_turn_keeps_its_partial_body() {
         (&[text("partial")][..], "partial", &["partial"][..]),
         (&[][..], "NO_REPLY", &[][..]),
     ] {
-        let (outcome, journal, to_post) = sealed(Dialect::Agy, updates, stopped.clone()).await;
+        let (outcome, journal, to_post) =
+            sealed(Dialect::Agy, updates, stopped.clone(), None).await;
         assert_eq!(outcome, TerminalOutcome::Cancelled);
         assert_eq!(shown(&journal), (Some(body), STOPPED));
         assert_eq!(to_post, unposted);
@@ -1973,7 +1982,7 @@ async fn stream_seals_parse_with_the_previous_schema() {
         (&[text("partial")], json!({"stopReason": "cancelled"})),
         (&[], Value::Null),
     ] {
-        let (_, journal, _) = sealed(Dialect::Claude, updates, ending).await;
+        let (_, journal, _) = sealed(Dialect::Claude, updates, ending, None).await;
         assert!(journal["version"].as_u64().unwrap() <= 5);
         keys(
             &journal,

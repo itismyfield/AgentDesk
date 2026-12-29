@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{SessionOutput, StopReason, TurnOutput};
+use super::{Outcome, SessionOutput, StopReason, TurnOutput};
 pub(in super::super) type PermissionFrames = BTreeMap<u64, (Value, String, Value)>;
 use crate::services::agy_acp::relay::{
     Controller, Direction, Entry, Header, Prefix, Record, invalid, journal,
@@ -113,7 +113,7 @@ pub struct RecordedPrompt {
     pub declined: BTreeMap<u64, String>,
     pub accepted_ms: Option<i64>,
     pub unconfirmed: bool,
-    pub explicit_stop: Option<bool>,
+    explicit_stop: Option<bool>,
     pub context_lost: bool,
     pub recovery_pairs: usize,
     key: TurnKey,
@@ -121,6 +121,19 @@ pub struct RecordedPrompt {
 }
 
 impl RecordedPrompt {
+    pub fn interruption(&self) -> Option<Outcome> {
+        let cancelled = match &self.terminal.as_ref()?.1 {
+            RecordedTerminal::Stop(StopReason::Cancelled) => true,
+            RecordedTerminal::Exited => false,
+            _ => return None,
+        };
+        Some(if self.explicit_stop.unwrap_or(cancelled) {
+            Outcome::Cancelled
+        } else {
+            Outcome::Interrupted
+        })
+    }
+
     pub fn claude_model_missing(&self) -> bool {
         self.output.dialect == Dialect::Claude
             && matches!(&self.rpc_error, Some(e) if e.exact && e.data["errorKind"] == "model_not_found")

@@ -358,19 +358,6 @@ impl RelayLaunch {
         .then_some(spec))
     }
 
-    pub fn reopen(
-        root: &Path,
-        plan: RecordedStdio,
-        source: &str,
-        provider: &Launch,
-    ) -> io::Result<Self> {
-        let (launch, changed) = Self::resident(root, plan, source, provider)?;
-        if changed {
-            return Err(invalid("relay source differs from the launch"));
-        }
-        Ok(launch)
-    }
-
     pub fn resident(
         root: &Path,
         plan: RecordedStdio,
@@ -718,7 +705,9 @@ mod recorded_tests {
                 host.kill().unwrap();
                 host.wait().unwrap();
                 drop(first);
-                let reopened = RelayLaunch::reopen(&root, plan, &source, &provider).unwrap();
+                let (reopened, changed) =
+                    RelayLaunch::resident(&root, plan, &source, &provider).unwrap();
+                assert!(!changed);
                 let mut next = reopened.attach(WAIT_CAP).await.unwrap();
                 let end = next.frontier().await.unwrap();
                 assert!(
@@ -828,7 +817,9 @@ mod recorded_tests {
                 )],
                 ..provider
             };
-            let reopened = RelayLaunch::reopen(&root, plan, &source, &provider).unwrap();
+            let (reopened, changed) =
+                RelayLaunch::resident(&root, plan, &source, &provider).unwrap();
+            assert!(!changed);
             let dir = reopened.dir();
             let mut foreign = reopened.header().clone();
             foreign.execution_nonce = Uuid::new_v4();

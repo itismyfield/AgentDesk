@@ -185,7 +185,7 @@ impl State {
             id: prompt.id,
             key,
             force: false,
-            explicit: false,
+            explicit: true,
         };
         self.stop_prompt(&stop)
             .map(|progress| matches!(progress, PromptStopProgress::Accepted))

@@ -34,8 +34,7 @@ use crate::services::tui_o::store::{StoreError, damage};
 use crate::services::tui_o::writer::translate::warn_failure;
 use crate::services::tui_o::writer::{confirm::bounded, deliver::POST_TIMEOUT};
 use crate::services::turn_summary_line::{
-    CANCELLED_MARK, Footer, INTERRUPTED_MARK, Outcome, failure_notice, quota::Quota, recovery,
-    render,
+    Footer, Outcome, failure_notice, quota::Quota, recovery, render,
 };
 
 pub(super) async fn delegation_progress(
@@ -687,13 +686,18 @@ impl<'a> LiveReplay<'a> {
             body.clear();
         }
         let answered = !body.trim().is_empty();
-        let outcome = match stop {
-            _ if silent => Outcome::Completed,
-            _ if completed && answered => Outcome::Completed,
-            StopReason::Other(_) => {
+        let background =
+            self.lease.key.is_autonomous(self.execution) && prompt.output.screen_inputs.is_empty();
+        let interruption = prompt
+            .interruption()
+            .filter(|_| dialect.streams() && !background && !unconfirmed);
+        let outcome = match (interruption, stop) {
+            (Some(outcome), _) => outcome,
+            _ if silent || completed && answered => Outcome::Completed,
+            (_, StopReason::Other(_)) => {
                 return Err(Error::Unconfirmed("agy stop reason not recognized".into()));
             }
-            StopReason::Cancelled => Outcome::Cancelled,
+            (_, StopReason::Cancelled) => Outcome::Cancelled,
             _ => Outcome::Failed,
         };
         let mut footer = prompt.output.summary_footer(
@@ -703,23 +707,12 @@ impl<'a> LiveReplay<'a> {
             times.map(|(_, ended)| ended),
             quota,
         );
-        let background =
-            self.lease.key.is_autonomous(self.execution) && prompt.output.screen_inputs.is_empty();
         let model = prompt
             .claude_model_missing()
             .then_some(crate::services::turn_summary_line::CLAUDE_MODEL_NOTICE);
-        let interrupted = dialect.streams()
-            && !background
-            && !unconfirmed
-            && (cancelled || matches!(terminal, RecordedTerminal::Exited));
-        if interrupted {
-            footer = if prompt.explicit_stop.unwrap_or(cancelled) {
-                CANCELLED_MARK
-            } else {
-                INTERRUPTED_MARK
-            }
-            .into();
-        } else if let Some(message) = model.or(prompt.output.screen_error) {
+        if interruption.is_none()
+            && let Some(message) = model.or(prompt.output.screen_error)
+        {
             footer.push('\n');
             footer.push_str(message);
         } else if outcome == Outcome::Failed

@@ -24,6 +24,7 @@ pub enum Outcome {
     ModelUnavailable,
     AuthenticationFailed,
     ConnectionFailed,
+    Interrupted,
 }
 
 impl From<FailureEvidence> for Outcome {
@@ -107,7 +108,9 @@ impl Outcome {
             Self::ModelUnavailable => FailureCause::Model,
             Self::AuthenticationFailed => FailureCause::Authentication,
             Self::ConnectionFailed => FailureCause::Connection,
-            Self::Completed | Self::Cancelled | Self::Failed => FailureCause::Other,
+            Self::Completed | Self::Cancelled | Self::Interrupted | Self::Failed => {
+                FailureCause::Other
+            }
         }
     }
 }
@@ -131,6 +134,7 @@ pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
         }
         Outcome::Completed => "-# ✅",
         Outcome::Cancelled => CANCELLED_MARK,
+        Outcome::Interrupted => INTERRUPTED_MARK,
         Outcome::Failed
         | Outcome::AccountLimited
         | Outcome::ModelUnavailable

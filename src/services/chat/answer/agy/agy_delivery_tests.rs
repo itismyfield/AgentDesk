@@ -5324,7 +5324,9 @@ IFS= read -r stop
             assert_eq!(bound.execution_nonce, old.plan().nonce());
             let source = old.cancel_source().unwrap();
             let ar = root.join("ar");
-            let reopen = RelayLaunch::reopen(&ar, old.plan().clone(), &source, &provider).unwrap();
+            let (reopen, changed) =
+                RelayLaunch::resident(&ar, old.plan().clone(), &source, &provider).unwrap();
+            assert!(!changed);
             let retry = key(first.key.id.get());
             let plan = deliver(Arc::new(reopen), retry, None, true, WAIT_CAP)
                 .await
@@ -5378,15 +5380,15 @@ IFS= read -r stop
                 None
             };
             assert!(can_reattach(root, channel, nonce, true, &bound));
-            let reopen = Arc::new(
-                RelayLaunch::reopen(
-                    &root.join("ar"),
-                    old.plan().clone(),
-                    &old.cancel_source().unwrap(),
-                    &provider,
-                )
-                .unwrap(),
-            );
+            let (reopen, changed) = RelayLaunch::resident(
+                &root.join("ar"),
+                old.plan().clone(),
+                &old.cancel_source().unwrap(),
+                &provider,
+            )
+            .unwrap();
+            assert!(!changed);
+            let reopen = Arc::new(reopen);
             let HostedLookup::Found(row) =
                 load_hosted_execution_pg(pool, lookup(owner, identity)).await
             else {
@@ -5467,15 +5469,15 @@ IFS= read -r stop
             .unwrap()
             .raw_provider_session_id
             .unwrap();
-        let reopen = Arc::new(
-            RelayLaunch::reopen(
-                &root.join("ar"),
-                old.plan().clone(),
-                &old.cancel_source().unwrap(),
-                &provider,
-            )
-            .unwrap(),
-        );
+        let (reopen, changed) = RelayLaunch::resident(
+            &root.join("ar"),
+            old.plan().clone(),
+            &old.cancel_source().unwrap(),
+            &provider,
+        )
+        .unwrap();
+        assert!(!changed);
+        let reopen = Arc::new(reopen);
         if mismatch {
             assert!(matches!(
                 deliver(reopen.clone(), next, Some(selector.clone()), true, WAIT_CAP).await,
