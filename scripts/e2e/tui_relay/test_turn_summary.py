@@ -170,7 +170,6 @@ class TurnSummaryTests(unittest.TestCase):
             runtime = Path(temporary) / "runtime"
             channel = Path(temporary) / "o_store" / "99"
             channel.mkdir(parents=True)
-            (channel / "init").write_text("{}", encoding="utf-8")
             prepared = {"type": "prepared", "serial": 0, "piece_index": 0,
                         "payload": self.SUMMARIES[0], "anchor_id": 1, "epoch": 1,
                         "unit_key": {"channel_id": 99, "provider": "claude",

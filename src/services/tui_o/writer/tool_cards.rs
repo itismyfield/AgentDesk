@@ -260,8 +260,6 @@ impl ToolCardRun {
                     Some(value) => value.to_string(),
                     None => String::new(),
                 };
-                let summary = safe_tool_summary(name, &input, self.cwd.as_deref());
-                let (skill, detail) = tool_card_extras(name, &input, summary.as_deref());
                 let id = block
                     .get("call_id")
                     .or_else(|| block.get("id"))
@@ -269,15 +267,11 @@ impl ToolCardRun {
                     .unwrap_or("");
                 ToolMeta {
                     id: id.into(),
-                    label: tool_class(name),
-                    summary,
                     repl_summary,
-                    skill,
-                    detail,
                     claude_poll: claude && name == "Poll",
                     described: !repl && description.is_some_and(|text| !text.trim().is_empty()),
                     repl_parent: self.repl_calls.parent(id),
-                    ..ToolMeta::default()
+                    ..card_meta(name, &input, self.cwd.as_deref())
                 }
             })
             .collect()
@@ -662,18 +656,41 @@ fn piece(unit_key: UnitKey, payload: String, tool_card_members: Vec<String>) -> 
     })
 }
 
-pub fn render_activity_tool(name: &str, input: &str, cwd: Option<&str>, status: char) -> String {
-    let mut tools = ActivityTools::default();
-    tools.push(name, input, cwd, status, None, None);
-    tools.render()
+fn card_meta(name: &str, input: &str, cwd: Option<&str>) -> ToolMeta {
+    let summary = safe_tool_summary(name, input, cwd);
+    let (skill, detail) = tool_card_extras(name, input, summary.as_deref());
+    ToolMeta {
+        label: tool_class(name),
+        summary,
+        skill,
+        detail,
+        ..ToolMeta::default()
+    }
 }
 
-#[derive(Default)]
-pub(crate) struct ActivityTools(Vec<(ToolMeta, char)>);
+pub fn render_activity_tool(name: &str, input: &str, cwd: Option<&str>, status: char) -> String {
+    let mut tools = ActivityTools::new(false, Level::Detail);
+    tools.push(name, input, cwd, status, None, None);
+    tools.render(false)
+}
+
+pub(crate) struct ActivityTools {
+    rows: Vec<(ToolMeta, char)>,
+    claude: bool,
+    level: Level,
+}
 
 impl ActivityTools {
+    pub(crate) fn new(claude: bool, level: Level) -> Self {
+        Self {
+            rows: Vec::new(),
+            claude,
+            level,
+        }
+    }
+
     pub(crate) fn full(&self) -> bool {
-        self.0.len() >= MAX_CALLS
+        self.rows.len() >= MAX_CALLS
     }
 
     pub(crate) fn push(
@@ -685,45 +702,48 @@ impl ActivityTools {
         exit_code: Option<i64>,
         fallback_title: Option<&str>,
     ) {
-        let label = tool_class(name);
-        let summary = safe_tool_summary(name, input, cwd).or_else(|| {
+        let mut meta = card_meta(name, input, cwd);
+        meta.exit_code = exit_code;
+        meta.minimal = self.level == Level::Minimal;
+        meta.claude_poll = self.claude && name == "Poll";
+        meta.summary = meta.summary.or_else(|| {
             let title = fallback_title?.trim();
-            if title.eq_ignore_ascii_case(name) || title.eq_ignore_ascii_case(&label) {
+            if title.eq_ignore_ascii_case(name) || title.eq_ignore_ascii_case(&meta.label) {
                 return None;
             }
-            description_text(title, true).map(|text| format!("{label} · {text}"))
+            description_text(title, true).map(|text| format!("{} · {text}", meta.label))
         });
-        let (skill, detail) = tool_card_extras(name, input, summary.as_deref());
-        let meta = ToolMeta {
-            label,
-            summary,
-            skill,
-            detail,
-            exit_code,
-            ..ToolMeta::default()
-        };
-        self.0.push((meta, status));
+        self.rows.push((meta, status));
     }
 
-    pub(crate) fn render(&self) -> String {
-        let rows = self.0.iter().map(|(meta, status)| Line {
+    pub(crate) fn render(&self, posted: bool) -> String {
+        let rows = self.rows.iter().map(|(meta, status)| Line {
             meta,
             status: *status,
         });
-        render_payload(rows, false)
+        render_payload(rows, posted)
     }
 }
 
-pub(crate) fn render_activity_thought(text: &str) -> Vec<String> {
+pub(crate) fn render_activity_thought(text: &str, stream: bool) -> Vec<String> {
     use crate::domain::message_split::{
         DISCORD_MSG_LIMIT, discord_message_units, split_message_with_limit,
     };
     use crate::domain::tool_summary::safe_section;
-    use crate::services::tui_o::shadow::THINKING_LABEL;
+    use crate::services::tui_o::shadow::{
+        IDENTITY_VERSION, THINKING_LABEL, unit_plan::split_thinking,
+    };
 
     let Some(masked) = safe_section(text) else {
         return Vec::new();
     };
+    if stream {
+        return split_thinking(&masked, IDENTITY_VERSION)
+            .0
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+    }
     let limit = DISCORD_MSG_LIMIT - discord_message_units(THINKING_LABEL);
     split_message_with_limit(masked.trim(), limit)
         .into_iter()

@@ -320,24 +320,14 @@ def _cell_guard(args: argparse.Namespace) -> int:
     return 1
 
 
-def preflight_busy_reasons(
-    *, detail: dict, cell: str, channel_id: str, runtime_root: Path,
-) -> list[str]:
+def preflight_busy_reasons(*, detail: dict, cell: str, channel_id: str) -> list[str]:
     provider = cell_driver.cell_provider(cell)
     target = cell_driver.observed_target_mailbox(detail, channel_id, provider)
-    targets = [target] if target else []
-    busy = [
-        f"mailbox {provider}:{channel_id} {reason}"
-        for mailbox in targets
-        for reason in cell_driver._mailbox_busy_reasons(mailbox)  # noqa: SLF001
-    ]
-    busy.extend(
-        cell_driver._runtime_queue_violations(  # noqa: SLF001
-            runtime_root=runtime_root, provider=provider, channel_id=str(channel_id), mailboxes=targets,
-            persisted_queues=detail.get("persisted_queues"),
-        )
-    )
-    return busy
+    busy = cell_driver.target_busy_reasons(provider=provider, channel_id=channel_id, mailbox=target,
+                                           persisted_queues=detail.get("persisted_queues"))
+    if target is None:
+        return busy
+    return [f"mailbox {provider}:{channel_id} {reason}" for reason in busy]
 
 
 def _preflight_failed(args, rc, text, *, stage, detail=None, http_status=None):
@@ -365,7 +355,7 @@ def mailbox_observation(detail: Any, *, provider: str, channel_id: str) -> str |
 
 
 def cell_reset(*, base_url: str, cell: str, channel_id: str, config_path: Path,
-               runtime_root: Path, deadline_s: float) -> None:
+               deadline_s: float) -> None:
     def log(action: str) -> None:
         print(f"cell-reset cell={cell} channel={channel_id} {action}", flush=True)
 
@@ -374,10 +364,10 @@ def cell_reset(*, base_url: str, cell: str, channel_id: str, config_path: Path,
         raise SmokeConfigError("채널의 엔진이 hc 가 아님")
     log("allowlist accepted: configured E2E cell channel")
     with cell_driver.lease.acquire(f"cell-reset-{os.getpid()}", cell=cell):
-        _reset_cell_turn(base_url=base_url, cell=cell, channel_id=channel_id, runtime_root=runtime_root, log=log, deadline_s=deadline_s)
+        _reset_cell_turn(base_url=base_url, cell=cell, channel_id=channel_id, log=log, deadline_s=deadline_s)
 
 
-def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str, runtime_root: Path,
+def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str,
                      log: Callable[[str], None], deadline_s: float) -> None:
     provider = cell_driver.cell_provider(cell)
     status, detail = cell_driver._read_api_json(base_url, "/api/health/detail")
@@ -394,7 +384,7 @@ def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str, runtime_root:
             or target.get("agent_turn_status") not in mailbox_evidence.IDLE_MAILBOX_STATUSES
             or target.get("queue_depth") != 0 or type(target.get("queue_holds_input")) is not bool):
         raise ValueError("active or unobserved mailbox; !clear refused")
-    reasons = preflight_busy_reasons(detail=detail, cell=cell, channel_id=channel_id, runtime_root=runtime_root)
+    reasons = preflight_busy_reasons(detail=detail, cell=cell, channel_id=channel_id)
     if any(reason != f"mailbox {provider}:{channel_id} queue_holds_input=true" for reason in reasons):
         raise ValueError("live work or unreadable queue; !clear refused")
     if not reasons and not active:
@@ -427,7 +417,7 @@ def _reset_smoke_cells(args: argparse.Namespace) -> int:
             if cell != "antigravity-acp":
                 channel = load_channel_id_from_config(Path(args.config), cell)
                 cell_reset(base_url=args.base_url, cell=cell, channel_id=channel, config_path=Path(args.config),
-                           runtime_root=Path(args.queue_runtime_root), deadline_s=args.deadline_s)
+                           deadline_s=args.deadline_s)
             results[cell] = {"status": "ready", "channel_id": channel, "reason": "reset complete or unnecessary"}
         except StuckTurn as error:
             results[cell] = {"status": "failed", "channel_id": channel, "reason": str(error), "stuck": True}
@@ -598,8 +588,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             busy = []
             if writer is None or not require_writer:
-                busy = preflight_busy_reasons(detail=detail, cell=args.cell, channel_id=args.channel_id,
-                                              runtime_root=Path(args.queue_runtime_root))
+                busy = preflight_busy_reasons(detail=detail, cell=args.cell, channel_id=args.channel_id)
                 if not busy:
                     busy.extend(active)
         except channel_reset.ForeignOwner as error:

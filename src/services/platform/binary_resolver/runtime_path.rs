@@ -34,6 +34,18 @@ pub(super) fn runtime_path_entries() -> Vec<PathBuf> {
     entries
 }
 
+#[cfg(not(windows))]
+pub(super) fn default_git_binary() -> OsString {
+    #[cfg(target_os = "macos")]
+    if let Some(path) = std::env::var_os("PATH") {
+        let mut dirs = std::env::split_paths(&path).take_while(|dir| dir.is_absolute());
+        if let Some(git) = dirs.find_map(|dir| which::which(dir.join("git")).ok()) {
+            return git.into_os_string();
+        }
+    }
+    "git".into()
+}
+
 pub fn runtime_command(program: impl AsRef<OsStr>) -> std::io::Result<Command> {
     let path = merged_runtime_path().map(OsString::from);
     if crate::config::test_instance::requested() && path.is_none() {
@@ -87,10 +99,62 @@ fn spawn_program(program: &OsStr, _path: Option<&OsStr>) -> std::io::Result<OsSt
     Ok(program.to_os_string())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn missing_path_entries_do_not_spawn_extra_git_children() {
+        use std::os::unix::fs::symlink;
+        const CHILD: &str = "ADK_TEST_GIT_SPAWN_DIR";
+        let Some(bin) = std::env::var_os(CHILD) else {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let path =
+                std::env::join_paths([root.join("a"), root.join("b"), root.to_owned()]).unwrap();
+            let thread = std::thread::current();
+            let mut test = Command::new(std::env::current_exe().unwrap());
+            test.args(["--exact", thread.name().unwrap()])
+                .env_remove("AGENTDESK_TEST_GIT")
+                .env_remove("AGENTDESK_GIT")
+                .env(CHILD, root)
+                .env("PATH", path);
+            for _ in 0..2 {
+                let output = test.output().unwrap();
+                let log = String::from_utf8_lossy(&output.stdout);
+                assert!(output.status.success() && log.contains("1 passed"), "{log}");
+            }
+            return;
+        };
+        let bin = PathBuf::from(bin);
+        if bin.join("a").exists() {
+            assert!(git_command().status().unwrap().success());
+            return;
+        }
+        let git = bin.join("git");
+        symlink("/usr/bin/true", &git).unwrap();
+        let mut children = u32::MAX;
+        for _ in 0..5 {
+            let mut marker = Command::new("/usr/bin/true").spawn().unwrap();
+            let mut child = git_command().spawn().unwrap();
+            assert!(marker.wait().unwrap().success());
+            assert!(child.wait().unwrap().success());
+            children = children.min(child.id().wrapping_sub(marker.id()));
+        }
+        assert_eq!(children, 1);
+        std::fs::create_dir(bin.join("a")).unwrap();
+        symlink("/usr/bin/true", bin.join("a/git")).unwrap();
+        std::fs::remove_file(&git).unwrap();
+        assert_eq!(
+            git_command().status().unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        symlink("/usr/bin/false", &git).unwrap();
+        assert_eq!(git_command().status().unwrap().code(), Some(1));
+    }
 
     fn command_path_env(command: &Command) -> Option<&OsStr> {
         command
