@@ -611,7 +611,17 @@ mod movement_tests {
         let interrupt = matches!(mode, Handback::Interrupted);
         let _runtime = RuntimeRoot::new();
         let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let migrated = db.connect_and_migrate().await;
+        let pool = if matches!(mode, Handback::Forwarded) {
+            let options = (*migrated.connect_options())
+                .clone()
+                .options([("lock_timeout", "25ms")]);
+            let pool = sqlx::PgPool::connect_with(options).await.unwrap();
+            migrated.close().await;
+            pool
+        } else {
+            migrated
+        };
         let provider = ProviderKind::Antigravity;
         let (parent, child) = (723410_u64, 723411_u64);
         let core = FakeCore::start(HerdrCore);
@@ -1751,31 +1761,111 @@ mod movement_tests {
         fixture.finish().await;
     }
 
-    async fn receiver(
-        mut config: crate::config::Config,
-        shared: &Arc<SharedData>,
-        parent: u64,
-    ) -> axum::Router {
-        use crate::services::{
-            chat::status::HealthRegistry, cluster::node_registry::force_kill::Authority,
-        };
-        let pool = shared.pg_pool.as_ref().unwrap();
-        let origin = "http://100.64.0.5:8791";
-        Authority::register_for_test(
+    async fn peer(
+        config: &mut crate::config::Config,
+        pool: &sqlx::PgPool,
+        node: &str,
+        origin: &str,
+    ) {
+        crate::services::cluster::node_registry::force_kill::Authority::register_for_test(
             pool,
-            NODE,
+            node,
             false,
             json!({"agentdesk_api":{"base_url":origin,"session_forwarding":true}}),
         )
         .await;
         config.cluster.nodes.insert(
-            NODE.into(),
+            node.into(),
             crate::config::ClusterNodeConfig {
                 trusted_forward_origin: Some(origin.into()),
                 allow_private_forwarding: true,
                 allow_insecure_http_forwarding: true,
             },
         );
+    }
+
+    #[tokio::test]
+    async fn idle_handback_accepts_a_legacy_peer_but_rejects_a_bad_delivery_header_pg() {
+        use crate::services::{
+            cluster::intake_router_hook::owner_record, session_forwarding::loopback_seam,
+        };
+        use axum::{Json, Router, http::HeaderMap, response::IntoResponse, routing::post};
+        let _root = RuntimeRoot::new();
+        let _id = local(NODE);
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let parent = 7930729_u64;
+        let mut config = boot_config((NODE, &parent.to_string(), &Claude), HerdrCore, &[]);
+        config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _allow = loopback_seam::allow_loopback_for_test(address);
+        peer(&mut config, &pool, B, &format!("http://{address}")).await;
+        let _hosts = force_config_for_test(&config);
+        let _boot = force_boot(BootChannels::validate(&config).unwrap());
+        crate::config_live_reload::install(config);
+        let (http, shared, _runtime) = runtime(&pool, &Claude);
+        let runtime = IdleClear(&(&http).into(), &shared);
+        acquire(&pool, parent, B).await;
+        let id = OwnerIdentity::new("claude", &parent.to_string());
+        homes::write(&pool, &id, 0, Uuid::new_v4(), Some(B))
+            .await
+            .unwrap();
+        let mut pick = NodePickerPending {
+            owner: 42.into(),
+            target_channel_id: parent.into(),
+            revision: 1,
+            operation: Uuid::new_v4(),
+            provider: Claude.as_str().into(),
+            updated_at: Instant::now(),
+        };
+        let malformed = pick.operation;
+        let handler = move |headers: HeaderMap, Json(body): Json<serde_json::Value>| async move {
+            assert_eq!(body["idle_family"], json!([parent]));
+            let mut reply = Json(json!({"Ok":[null]})).into_response();
+            if headers["x-agentdesk-node-operation"] == malformed.to_string().as_str() {
+                reply
+                    .headers_mut()
+                    .insert("x-agentdesk-node-deliveries", "invalid".parse().unwrap());
+            }
+            reply
+        };
+        let app = Router::new().route(&format!("/api/channels/{parent}/clear"), post(handler));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut cleared = false;
+        let refused = movement::apply(runtime, &pick, None, false, &mut cleared)
+            .await
+            .unwrap_err();
+        let at = refused.downcast_ref::<IdleBlock>().unwrap();
+        assert!(at.partial && at.reason == "clear_failed", "{at}");
+        placement(&pool, &pick, parent, B).await;
+        pick.operation = Uuid::new_v4();
+        let result = movement::apply(runtime, &pick, None, false, &mut cleared).await;
+        server.abort();
+        let _ = server.await;
+        assert!(
+            matches!(&result, Ok(WriteOutcome::Applied(home)) if home.home_instance_id.is_none()),
+            "{result:?}"
+        );
+        let mut tx = pool.begin().await.unwrap();
+        let owner = owner_record::read_latest_owner_in_tx(&mut tx, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(owner.owner_instance_id, NODE);
+        tx.rollback().await.unwrap();
+        pool.close().await;
+        db.drop().await;
+    }
+
+    async fn receiver(
+        mut config: crate::config::Config,
+        shared: &Arc<SharedData>,
+        parent: u64,
+    ) -> axum::Router {
+        use crate::services::chat::status::HealthRegistry;
+        let pool = shared.pg_pool.as_ref().unwrap();
+        peer(&mut config, pool, NODE, "http://100.64.0.5:8791").await;
         shared
             .settings
             .write()
@@ -1869,6 +1959,7 @@ mod movement_tests {
                 homes::write_on_tx(&mut tx, &id, pick.revision + 1, Uuid::new_v4(), Some(NODE))
                     .await
                     .unwrap();
+                tokio::time::sleep(Duration::from_millis(200)).await;
                 tx.commit().await.unwrap();
             } else {
                 tx.rollback().await.unwrap();

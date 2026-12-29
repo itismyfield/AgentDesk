@@ -209,7 +209,10 @@ impl IdleTargets {
         let revision = prior.map_or(0, |home| home.revision);
         let ended = self.run(runtime, actor).await?;
         tokio::spawn(async move {
-            for attempt in 1..=3 {
+            for (attempt, delay_ms) in [(1, 0), (2, 250), (3, 750)] {
+                if delay_ms > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                }
                 match self.committed(&pool, operation, revision).await {
                     Ok(true) => return self.release().await,
                     Ok(false) => return,
@@ -411,12 +414,14 @@ async fn clear(
                 return Err(response.json::<IdleFailure>().await.map_err(|_| false)?);
             }
             let response = response.error_for_status().map_err(|_| offline())?;
-            let deliveries = response
-                .headers()
-                .get(NODE_DELIVERIES)
-                .and_then(|value| serde_json::from_slice(value.as_bytes()).ok());
+            let mut values = response.headers().get_all(NODE_DELIVERIES).iter();
+            let deliveries = match (values.next(), values.next()) {
+                (None, _) => Ok(BTreeMap::new()),
+                (Some(value), None) => serde_json::from_slice(value.as_bytes()).map_err(|_| true),
+                _ => Err(true),
+            };
             let proofs = response.json::<IdleResult>().await.map_err(|_| false)??;
-            targets.deliveries = deliveries.ok_or(true)?;
+            targets.deliveries = deliveries?;
             Ok(proofs)
         }
         _ => Err(offline()),
