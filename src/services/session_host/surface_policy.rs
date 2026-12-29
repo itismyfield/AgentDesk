@@ -1,33 +1,43 @@
-use crate::config::session_hosts::boot::has_core_assignment;
-use crate::domain::ids::ChannelId;
+use crate::config::session_hosts::boot::{core_on, has_core_assignment};
+use crate::domain::{ids::ChannelId, provider::ProviderKind};
+use std::sync::OnceLock;
 
 use super::terminal_choice::{Mode, choices, saved_mode, switch_mode};
-use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
 pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
+    resolve_mode(channel, *provider == ProviderKind::Antigravity)
+}
+
+fn resolve_mode(channel: u64, agy: bool) -> Result<Mode, String> {
     let relation = relation(channel);
-    let unset = |parent| match provider {
-        ProviderKind::Antigravity => Mode::Stream,
-        _ if cfg!(windows) && !has_core_assignment(channel, parent) => Mode::Stream,
-        _ => Mode::default(),
+    let policy = match relation {
+        Relation::Child { parent } if !has_core_assignment(channel, None) => parent,
+        _ => channel,
+    };
+    let (home, explicit) = terminal_home(policy);
+    let direct = match home.as_ref() {
+        Some(home) => core_on(policy, home).is_none(),
+        None => !has_core_assignment(policy, None),
     };
     let choices = choices();
     if let Some(error) = &choices.unread {
         return Err(error.clone());
     }
-    let saved = |channel| choices.modes.get(&channel).cloned().unwrap_or(Ok(None));
-    let moving = |channel| choices.switching.get(&channel)?.mode;
-    let own = saved(channel)?;
+    let saved = |id| choices.modes.get(&id).cloned().unwrap_or(Ok(None));
+    let moving = |id| choices.switching.get(&id)?.mode;
+    let own = saved(channel)?.filter(|mode| !direct || *mode == Mode::Stream);
     let live = choices.live.get(&channel).map(|(_, mode)| *mode);
+    let automatic = direct && (cfg!(windows) || !explicit && home.is_some());
+    let default = Mode::running(agy || automatic);
     match (moving(channel).or(live).or(own), relation) {
         (Some(mode), _) => Ok(mode),
-        (None, Relation::NotChild) => Ok(unset(None)),
-        (None, Relation::Child { parent }) => match (moving(parent), saved(parent)?) {
-            (Some(mode), _) | (None, Some(mode)) => Ok(mode),
-            (None, None) => Ok(unset(Some(parent))),
-        },
-        (None, Relation::Unresolved) => Err("스레드의 부모 채널을 확인하지 못했어요.".into()),
+        (_, Relation::Unresolved) => Err("스레드의 부모 채널을 확인하지 못했어요.".into()),
+        (_, Relation::Child { parent }) => {
+            let inherited = saved(parent)?.filter(|_| !automatic);
+            Ok(moving(parent).or(inherited).unwrap_or(default))
+        }
+        _ => Ok(default),
     }
 }
 
@@ -43,7 +53,8 @@ pub fn current_mode(
 }
 
 pub fn relayed(channel: u64) -> bool {
-    mode(&ProviderKind::Claude, channel) == Ok(Mode::Stream)
+    let agy = AGY.get().is_some_and(|registered| registered(channel));
+    agy || resolve_mode(channel, false) == Ok(Mode::Stream)
 }
 
 pub fn uses_relay(provider: &ProviderKind, channel: u64) -> bool {
@@ -79,10 +90,26 @@ pub fn known_thread_parent(thread: ChannelId) -> Option<u64> {
     THREAD_PARENTS.get(&thread.get()).map(|parent| *parent)
 }
 
-static RELATION: std::sync::OnceLock<fn(u64) -> Relation> = std::sync::OnceLock::new();
+type HomeLookup = fn(u64) -> Option<(String, bool)>;
 
-pub(crate) fn install_relation(read: fn(u64) -> Relation) {
-    let _ = RELATION.set(read);
+pub(crate) static RELATION: OnceLock<fn(u64) -> Relation> = OnceLock::new();
+pub(crate) static AGY: OnceLock<fn(u64) -> bool> = OnceLock::new();
+pub(crate) static HOME: OnceLock<HomeLookup> = OnceLock::new();
+
+pub(crate) fn selected_home(id: u64) -> Option<String> {
+    choices().homes.get(&id)?.1.clone()
+}
+
+pub(super) fn terminal_home(id: u64) -> (Option<String>, bool) {
+    let chosen = selected_home(id);
+    let explicit = chosen.is_some();
+    let remote = || HOME.get()?(id).filter(|h| h.1).map(|h| h.0);
+    (chosen.or_else(remote), explicit)
+}
+
+pub fn effective_home(channel: u64) -> Option<String> {
+    let id = policy_channel(channel);
+    selected_home(id).or_else(|| Some(HOME.get()?(id)?.0))
 }
 
 pub fn relation(channel: u64) -> Relation {

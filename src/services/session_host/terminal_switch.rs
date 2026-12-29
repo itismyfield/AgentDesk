@@ -11,22 +11,22 @@ use tokio::time::{Instant, sleep, timeout};
 use super::model::is_agy_question;
 use super::registry::{CoreExecution, core_host, hosted_kinds};
 use super::surface_policy::{current_mode, mode};
-use super::terminal_choice::{Mode, Moving as Pending, Restored, choices, switch_mode};
+use super::terminal_choice::{Mode, Moving as Pending, Restored, changing, choices, switch_mode};
 use super::thread_host::{
-    PolicyHost, begin_move, install_choices, note_live, order, parent_policy, registration,
-    switch_resume, switching,
+    PolicyHost, begin_move, install_choices, local_child_executor, note_live, order, parent_policy,
+    registration, switch_resume, switching,
 };
 use super::thread_launch::{host_of, running_mode};
 use super::{HostKind, HostResumeObservation};
 use crate::config::session_hosts::boot::{ChannelEndpoint, local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedRecord, LIVE, list_local_rows_pg, list_local_unplaced_pg,
+    HostedExecution, HostedLookup, HostedRecord, LIVE, list_local_rows_pg, list_local_unplaced_pg,
 };
 use crate::domain::host_observation::EffortResume;
 use crate::domain::provider::ProviderKind;
 use crate::services::runtime_store::channel_prefs::{
-    TerminalMove, begin_terminal_move, end_terminal_move, restore_surfaces, terminal_moves,
-    terminals,
+    TerminalMove, begin_terminal_move, change_surface, end_terminal_move, restore_surfaces,
+    terminal_moves, terminals,
 };
 
 const SETTLE_WAIT: Duration = Duration::from_secs(120);
@@ -224,6 +224,33 @@ impl Moving {
 type At<'a> = (Option<&'a PgPool>, &'a ProviderKind, u64);
 
 impl Switch {
+    pub async fn save_first_mode(
+        pool: &PgPool,
+        channel: u64,
+        wanted: Mode,
+        lookup: impl Future<Output = HostedLookup>,
+    ) -> Result<bool, String> {
+        let _order = order(channel).await;
+        if local_child_executor(channel).is_none() || switching(channel).is_some() {
+            return Ok(false);
+        }
+        match lookup.await {
+            HostedLookup::Missing => {}
+            HostedLookup::Found(_) => return Ok(false),
+            error => {
+                tracing::warn!(channel, ?error, "tuimode execution lookup failed");
+                return Err("현재 대화를 확인하지 못했어요".into());
+            }
+        }
+        let save = change_surface(pool, channel, |surface| surface.mode = Some(wanted));
+        save.await.map_err(|error| {
+            tracing::warn!(channel, error, "could not save the first mode");
+            "모드를 저장하지 못했어요"
+        })?;
+        changing().modes.insert(channel, Ok(Some(wanted)));
+        Ok(true)
+    }
+
     pub fn already_running(engine: &str) -> String {
         format!("이미 {engine}에서 실행해요")
     }
@@ -267,6 +294,9 @@ impl Switch {
         let _order = order(channel).await;
         let now = match parent_policy(channel) {
             PolicyHost::Hosted { endpoint, .. } => endpoint,
+            PolicyHost::Unconfigured if wanted.is_some() => {
+                return Err("이 채널에서 대화할 컴퓨터를 `/node`로 선택해 주세요".into());
+            }
             PolicyHost::Unconfigured => return Err("이 채널에는 세션 호스트가 없어요".into()),
             PolicyHost::Unknown(why) => return Err(format!("현재 호스트를 알 수 없어요({why})")),
         };
@@ -288,7 +318,7 @@ impl Switch {
                 return Err("터미널 엔진 전환이 아직 끝나지 않았어요".into());
             }
             (Some((wanted, old)), _) if current_mode(provider, channel, old)? == wanted => {
-                return Err("이미 그 모드예요".into());
+                return Err(format!("현재 설정은 ‘{}’입니다", wanted.label()));
             }
             _ => {}
         }

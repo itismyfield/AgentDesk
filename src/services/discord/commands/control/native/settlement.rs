@@ -412,20 +412,21 @@ fn idle_host(host: &HostedExecution, channel: u64) -> bool {
     let Some(run) = CoreExecution::of(host) else {
         return false;
     };
+    let mode = crate::services::session_host::terminal_choice::switch_mode(channel);
     if host.state == HostedState::Bound {
-        return HostedRun::rests(&run);
+        return HostedRun::rests(&run)
+            || mode.is_some() && run.liveness() == HostLiveness::DeadOrAbsent;
     }
     let nonce = host.execution_nonce.as_str();
-    if !pending_window(host)
-        || thread_host::switching(channel).is_some()
-        || launch_in_flight(nonce)
-        || not_held(nonce).is_err()
-    {
+    if !pending_window(host) || launch_in_flight(nonce) || not_held(nonce).is_err() {
         return false;
     }
     match run.liveness() {
-        HostLiveness::DeadOrAbsent => return true,
+        HostLiveness::DeadOrAbsent => {
+            return mode.is_some() || thread_host::switching(channel).is_none();
+        }
         HostLiveness::ProbeError => return false,
+        HostLiveness::Live if thread_host::switching(channel).is_some() => return false,
         HostLiveness::Live => {}
     }
     let Ok(Ok(events)) = records_strict(channel) else {
