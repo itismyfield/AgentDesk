@@ -11,12 +11,11 @@ use poise::serenity_prelude as discord;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
-const DETAILS: &str = "agentdesk:report-details";
-const NODE_DETAILS: &str = "agentdesk:node-details";
-pub(crate) fn route(id: &str) -> Option<&'static str> {
-    match id {
-        DETAILS => Some("status"),
-        NODE_DETAILS => Some("node"),
+pub(crate) fn route(id: &str) -> Option<&str> {
+    let name = id.strip_prefix("agentdesk:")?.strip_suffix("-details")?;
+    match name {
+        "report" => Some("status"),
+        "node" | "status" | "queue" | "health" | "usage" | "skill" | "help" => Some(name),
         _ => None,
     }
 }
@@ -49,13 +48,9 @@ pub(crate) async fn report(
     };
     if details.is_some() {
         rows.push(discord::CreateActionRow::Buttons(vec![
-            discord::CreateButton::new(if ctx.command().name == "node" {
-                NODE_DETAILS
-            } else {
-                DETAILS
-            })
-            .label("자세히")
-            .style(discord::ButtonStyle::Secondary),
+            discord::CreateButton::new(format!("agentdesk:{}-details", ctx.command().name))
+                .label("자세히")
+                .style(discord::ButtonStyle::Secondary),
         ]));
     }
     let mut parts = vec![json!({"type":10,"content":front})];

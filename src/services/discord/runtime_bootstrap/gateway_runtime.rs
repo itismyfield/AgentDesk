@@ -2,6 +2,7 @@ use super::*;
 use crate::services::channel_roles::config_projection::{
     inherited_settings_parent, remember_channel_identity,
 };
+use crate::services::cluster::intake_worker_capabilities::GatewayCandidate;
 use crate::services::cluster::{intake_router_hook::command_target, node_registry::ClusterRuntime};
 use crate::services::discord::id_bridge::{self, channel_info};
 use crate::services::discord::{
@@ -170,6 +171,7 @@ pub(super) struct CommandBot {
     guild: serenity::GuildId,
     options: poise::FrameworkOptions<Data, Error>,
     manager: Option<Arc<serenity::ShardManager>>,
+    receiver: std::sync::OnceLock<GatewayCandidate>,
 }
 
 #[async_trait::async_trait]
@@ -183,6 +185,9 @@ impl serenity::Framework for CommandBot {
             serenity::FullEvent::Ready { data_about_bot }
                 if Some(data_about_bot.application.id) == ctx.http.application_id() =>
             {
+                let app = data_about_bot.application.id.to_string();
+                self.receiver
+                    .get_or_init(|| GatewayCandidate::register("command", &app));
                 match admitted(ctx.http.get_channels(self.guild)).await {
                     Ok(channels) => channels
                         .iter()
@@ -206,8 +211,14 @@ impl serenity::Framework for CommandBot {
 }
 
 const UNAVAILABLE: &str =
-    "채널의 에이전트 또는 실행 노드 확인에 실패했습니다. 명령을 실행하지 않았습니다.";
-const DENIED: &str = "이 채널에서 명령을 실행할 권한이 없습니다.";
+    "이 채널의 실행 컴퓨터에 명령을 전달할 수 없어요. 명령을 실행하지 않았어요.";
+const DENIED: &str = "이 채널에서 명령을 실행할 권한이 없어요.";
+
+enum CommandRoute {
+    Run,
+    Skip,
+    Unavailable,
+}
 
 impl CommandBot {
     pub(super) fn new(
@@ -220,6 +231,7 @@ impl CommandBot {
             cluster,
             guild,
             manager: None,
+            receiver: Default::default(),
             options: poise::FrameworkOptions {
                 commands: commands::registration::slash_commands(),
                 ..Default::default()
@@ -260,11 +272,72 @@ impl CommandBot {
             .map_err(|_| ())
     }
 
-    async fn owns(&self, data: &Data, channel: ChannelId, name: &str) -> Result<bool, ()> {
+    async fn route(
+        &self,
+        data: &Data,
+        channel: ChannelId,
+        name: &str,
+        app: serenity::ApplicationId,
+    ) -> Result<CommandRoute, ()> {
+        use CommandRoute::*;
+        let here = self.cluster.instance_id();
         let gateway = self.gateway(data).await?;
-        if matches!(name, "allowall" | "node") && self.cluster.is_clustered() {
-            return Ok(gateway.ok_or(())? == self.cluster.instance_id());
+        if !self.cluster.is_clustered() {
+            return Ok(match self.execution_node(data, channel, gateway).await? {
+                Some(id) if id != here => Unavailable,
+                _ => Run,
+            });
         }
+        let nodes = commands::node::choice::registry_nodes(data.shared.pg_pool.as_ref())
+            .await
+            .map_err(|_| ())?;
+        let app = app.to_string();
+        let receivers = nodes
+            .iter()
+            .filter(|node| {
+                node["status"] == "online"
+                    && node["capabilities"]["discord_gateway_candidates"]["command"]
+                        .as_array()
+                        .is_some_and(|ids| ids.iter().any(|id| id == app.as_str()))
+            })
+            .filter_map(|node| node["instance_id"].as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        let provider = gateway.as_deref().and_then(|id| receivers.get(id)).copied();
+        let primary = provider
+            .or_else(|| receivers.first().copied())
+            .or_else(|| self.leader().then_some(here));
+        let selected = match name {
+            "help" | "status" | "system-prompt" | "sidecar" | "node" | "stop" | "clear"
+            | "resume" | "skill" => primary,
+            "allowall" => provider,
+            "queue" | "health" | "usage" | "cancel-queued" | "model" | "fast" | "tool-call"
+            | "thinking" | "effort" | "compact" | "restart" | "terminal" | "tuimode"
+            | "usage-footer" => {
+                let target = self.execution_node(data, channel, gateway).await;
+                target.ok().and_then(|id| {
+                    let owner = id.and_then(|id| receivers.get(id.as_str()).copied());
+                    if name == "usage-footer" {
+                        owner.or_else(|| receivers.first().copied())
+                    } else {
+                        owner
+                    }
+                })
+            }
+            _ => None,
+        };
+        Ok(match selected {
+            Some(id) if id == here => Run,
+            None if primary == Some(here) => Unavailable,
+            _ => Skip,
+        })
+    }
+
+    async fn execution_node(
+        &self,
+        data: &Data,
+        channel: ChannelId,
+        gateway: Option<String>,
+    ) -> Result<Option<String>, ()> {
         let (shared, provider) = (&data.shared, &data.provider);
         let pool = shared.pg_pool.as_ref().ok_or(())?;
         let policy = inherited_settings_parent(channel).map_or(channel, |(parent, _)| parent);
@@ -280,10 +353,9 @@ impl CommandBot {
                 HostDecision::Hold(reason) => return Err(reason.to_string()),
             })
         };
-        let target =
-            command_target(pool, provider.as_str(), gateway, [channel, policy], nodes).await;
-        let target = target.map_err(|_| ())?;
-        Ok(target.map_or_else(|| self.leader(), |node| node == self.cluster.instance_id()))
+        command_target(pool, provider.as_str(), gateway, [channel, policy], nodes)
+            .await
+            .map_err(|_| ())
     }
 
     async fn authorized(&self, data: &Data, user: &serenity::User, name: &str) -> Result<bool, ()> {
@@ -357,15 +429,16 @@ impl CommandBot {
                 name,
             )
             .await?;
-            if !self.owns(&data, channel, name).await? {
-                return Ok(None);
-            }
-            Ok::<_, ()>(Some(data))
+            let route = self
+                .route(&data, channel, name, event.application_id())
+                .await?;
+            Ok::<_, ()>((route, data))
         };
         let result = tokio::time::timeout_at(deadline.into(), route).await;
         let notice = match result {
-            Ok(Ok(None)) => return,
-            Ok(Ok(Some(data))) => {
+            Ok(Ok((CommandRoute::Skip, _))) => return,
+            Ok(Ok((CommandRoute::Unavailable, _))) => UNAVAILABLE,
+            Ok(Ok((CommandRoute::Run, data))) => {
                 let auth = self.authorized(&data, user, name);
                 match tokio::time::timeout_at(deadline.into(), auth).await {
                     Ok(Ok(true)) if std::time::Instant::now() < deadline => {
