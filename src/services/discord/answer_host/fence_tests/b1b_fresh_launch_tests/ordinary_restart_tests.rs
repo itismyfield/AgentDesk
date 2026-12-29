@@ -117,6 +117,7 @@ async fn restart_with_binding(pending: Pending, binding_boot: fresh_process_test
     let prepared = |serial, local_retry| LedgerEntry::Prepared {
         tool_card_members: Vec::new(),
         reply_to: None,
+        summary: None,
         notice_origin: None,
         serial,
         unit_key: key.clone(),

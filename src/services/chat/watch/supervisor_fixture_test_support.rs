@@ -243,7 +243,7 @@ impl Effects for Fake {
         self.gate_blocked.load(Ordering::SeqCst)
     }
 
-    async fn notice(&self, channel: u64, text: String) -> Result<(), String> {
+    async fn notice(&self, channel: u64, text: String, _: bool) -> Result<(), String> {
         lock(&self.notices).push((channel, self.since(), text));
         let delay = *lock(&self.notice_delay);
         if let Some(delay) = delay {
@@ -412,7 +412,7 @@ fn restart_only_holds_do_not_notify_or_stop_owner_wakes() {
         assert_eq!(
             actions
                 .iter()
-                .filter(|action| matches!(action, Action::Notice(_)))
+                .filter(|action| matches!(action, Action::Notice(..)))
                 .count(),
             expected_notices
         );

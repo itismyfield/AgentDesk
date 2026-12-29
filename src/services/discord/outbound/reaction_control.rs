@@ -50,9 +50,10 @@ pub async fn ensure_queue_reaction_or_fallback_http(
         .lifecycle_notice(
             channel_id,
             Some(message_id),
-            "📬 큐에 추가됨 — 리액션 표시는 실패했지만 메시지는 큐잉되었습니다.",
+            "접수 표시는 못 했지만 글은 대기열에 있어요. 따로 하실 일은 없어요.",
             correlation_id,
             semantic_event_id,
+            Some("입력 대기"),
         )
         .await
     {

@@ -14,13 +14,8 @@ async fn constant_unknown_is_successfully_noticed_once_through_3661_seconds() {
     assert_eq!(lock(&fake.notice_ok).len(), 1);
     let notices = fake.notices();
     assert_eq!(notices.len(), 1);
-    assert!(
-        notices[0].1.starts_with("-# ⚠️ ")
-            && crate::services::chat::session_notice::is_inline(&notices[0].1),
-        "the supervisor Unknown notice must reach the provider effect as one subtext line: {}",
-        notices[0].1
-    );
-    assert!(notices[0].1.contains("facts\\_halted"));
+    assert!(notices[0].1.contains("멈춘 게 확인되면 다시 보내 주세요."));
+    assert!(!notices[0].1.contains("halted"));
     wait(3600).await;
     run.abort();
     assert_eq!(

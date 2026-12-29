@@ -9,12 +9,13 @@ use sqlx::PgPool;
 use super::transport::parse_channel_id;
 use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
 use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::outbound::intent::notice_embed;
 pub(super) use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::domain::outbound::port::DispatchMessagePostError;
 use crate::domain::outbound::result::{DeliveryResult, FallbackUsed};
 use crate::services::chat::formatting::{build_long_message_attachment, split_message};
 use crate::services::chat::http::{
-    classify_discord_post_error, dispatch_channel_message_with_policy,
+    classify_discord_post_error, dispatch_channel_message_with_policy as post_text,
 };
 use crate::services::chat::outbound::delivery::{
     deliver_outbound as deliver_v3_outbound, delivery_raw_message_id, first_raw_message_id,
@@ -132,9 +133,19 @@ impl ManualDeliveryOutcome {
 }
 
 #[derive(Clone)]
+pub(super) enum TextStyle {
+    Text(bool),
+    Notice(String),
+}
+impl TextStyle {
+    pub(super) fn new(quiet: bool, title: Option<&str>) -> Self {
+        title.map_or(Self::Text(quiet), |s| Self::Notice(s.into()))
+    }
+}
+#[derive(Clone)]
 pub(super) struct SerenityManualOutboundClient {
     pub(super) http: Arc<serenity::Http>,
-    pub(super) untrusted_text: bool,
+    pub(super) style: TextStyle,
     pub(super) preview_parent: Option<ChannelId>,
     pub(super) handoff: Option<HandoffPost>,
 }
@@ -193,8 +204,7 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
             .content(content)
             .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
             .enforce_nonce(true);
-        self.post(target_channel, message, self.untrusted_text)
-            .await
+        self.post(target_channel, message, false).await
     }
 
     async fn post_text_attachment(
@@ -558,15 +568,16 @@ impl SerenityManualOutboundClient {
         let hint = self.preview_parent.filter(|_| {
             known_thread_parent(channel).is_none() && relation(channel.get()) == Relation::NotChild
         });
-        dispatch_channel_message_with_policy(
-            &self.http,
-            channel,
-            message,
-            untrusted,
-            hint.or(Some(channel)),
-        )
-        .await
-        .map(|message| message.id.get().to_string())
-        .map_err(classify_discord_post_error)
+        let quiet = untrusted || matches!(self.style, TextStyle::Text(true));
+        let posted = if let TextStyle::Notice(title) = &self.style {
+            let embed = notice_embed(title);
+            crate::services::chat::http::post_embedded(&self.http, channel, message, Some(&embed))
+                .await
+        } else {
+            post_text(&self.http, channel, message, quiet, hint.or(Some(channel))).await
+        };
+        posted
+            .map(|message| message.id.get().to_string())
+            .map_err(classify_discord_post_error)
     }
 }

@@ -102,6 +102,7 @@ async fn h4_retained_prepared_payload_identity_and_posted_delivery_survive_resto
         .append_ledger(LedgerEntry::Prepared {
             tool_card_members: Vec::new(),
             reply_to: None,
+            summary: None,
             notice_origin: None,
             nonce: None,
             local_retry: None,

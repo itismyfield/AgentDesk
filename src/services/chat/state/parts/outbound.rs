@@ -20,6 +20,17 @@ impl SharedData {
         let intent = direct_intent(channel, content, paced);
         self.deliver(intent).await.map(drop)
     }
+    pub async fn say_notice(
+        &self,
+        channel: ChannelId,
+        content: &str,
+        paced: bool,
+        title: &str,
+    ) -> Result<(), String> {
+        self.deliver(direct_intent(channel, content, paced).notice(title))
+            .await
+            .map(drop)
+    }
 
     pub async fn lifecycle_notice(
         &self,
@@ -28,6 +39,7 @@ impl SharedData {
         content: &str,
         correlation_id: String,
         semantic_event_id: String,
+        title: Option<&str>,
     ) -> Result<Option<MessageId>, String> {
         let (correlation, event) = (correlation_id.as_str(), semantic_event_id.as_str());
         let nonce = match reply_to {
@@ -42,6 +54,7 @@ impl SharedData {
             ]),
         };
         self.deliver(OutboundIntent {
+            embed: title.map(crate::domain::outbound::intent::notice_embed),
             reference: reply_to.map(|message| (channel, message)),
             nonce: Some(nonce),
             ..OutboundIntent::new(

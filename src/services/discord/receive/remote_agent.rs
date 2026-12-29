@@ -100,7 +100,7 @@ pub async fn consumes(
     .await;
     let notice = "접수를 확인하지 못했어요. 잠시 뒤 다시 보내 주세요.";
     if result.is_err()
-        && http::send_channel_message_reply(&ctx.http, message, notice)
+        && http::send_notice(&ctx.http, channel, notice, "접수 확인", Some(message))
             .await
             .is_err()
     {

@@ -2075,7 +2075,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         assert!(
             !posts
                 .iter()
-                .any(|(_, _, text)| text.contains("처리 결과가 아직 없어요."))
+                .any(|(_, _, text)| text.contains("결과가 하루째 올라오지 않았어요."))
         );
         assert_eq!(
             posts

@@ -693,6 +693,7 @@ mod tests {
         LedgerEntry::Prepared {
             tool_card_members: Vec::new(),
             reply_to: None,
+            summary: None,
             notice_origin: None,
             nonce: None,
             local_retry: None,

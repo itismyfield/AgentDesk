@@ -159,7 +159,7 @@ pub trait DiscordPort: Send + Sync + 'static {
         origin: Option<output::Artifact>,
         reply_to: Option<u64>,
         _nonce: Option<String>,
-        _: bool,
+        _: (bool, Option<&'static str>),
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         let _ = reply_to;
         self.post_origin(channel, content, origin)

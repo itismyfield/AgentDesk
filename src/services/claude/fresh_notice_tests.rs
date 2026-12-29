@@ -44,18 +44,14 @@ async fn hosted_resume_notice_respects_the_supplied_pool_pg() {
 
     let mut expected = Vec::new();
     for (lost, explanation) in [
-        (
-            Lost::OtherAccount,
-            "은 이 계정에서 이어받을 수 없어 새 세션으로 시작했습니다",
-        ),
+        (Lost::OtherAccount, "이 계정에서 이전 대화를 잇지 못해"),
         (
             Lost::Missing(std::path::Path::new("absent")),
-            " 기록을 찾지 못해 새 세션으로 시작했습니다",
+            "이전 대화 기록을 찾지 못해",
         ),
-        (Lost::Unresumable, "을 이어받지 못해 새 세션으로 전환합니다"),
+        (Lost::Unresumable, "이전 대화를 잇지 못해"),
     ] {
         let requested = uuid::Uuid::new_v4().to_string();
-        let short = &requested[..8];
         let key = format!("claude_resume_lost:{requested}");
         post(&shared, &requested, lost).await;
         let stored: i64 =
@@ -75,7 +71,7 @@ async fn hosted_resume_notice_respects_the_supplied_pool_pg() {
             format!("channel:{CHANNEL}"),
             key,
             "lifecycle.session_resume_failed".to_owned(),
-            format!("♻️ 이전 세션 {short}{explanation}. 이전 대화 맥락은 이어지지 않습니다."),
+            format!("{explanation} 새 대화를 시작했어요. 필요한 내용을 다시 알려 주세요."),
         ));
     }
     let rows: Vec<(String, String, String, String)> = sqlx::query_as(

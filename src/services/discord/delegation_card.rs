@@ -26,24 +26,26 @@ fn card(origin: &DelegationOrigin, worker: u64, state: &Value) -> Value {
             format!("{}분 {}초", seconds / 60, seconds % 60)
         },
     );
+    let quiet = "따로 하실 일은 없어요.";
+    let check = "작업 내용을 확인해 주세요.";
     let (label, color, mut action) = match state["phase"].as_str() {
         _ if done.is_none() && state["hold"] == true => {
-            ("이관 보류", "실패", "앞선 작업이 멈췄는지 확인해 주세요.")
+            ("이관 대기", "실패", "앞선 작업이 멈췄는지 확인해 주세요.")
         }
-        _ if state["mixed"] == true && done.is_some() => ("답변 확인 필요", "멈춤", ""),
-        Some("partial") => ("일부 완료", "멈춤", ""),
-        Some("success") => ("끝남", "완료", ""),
-        Some("cancelled") => ("중단", "멈춤", ""),
-        Some("retained") => ("보관", "멈춤", "실행하지 않고 보관했어요."),
-        Some("waiting") => ("기다리는 중", "대기", "남은 작업을 기다려요."),
-        Some(_) => ("실패", "실패", "작업 내용을 확인해 주세요."),
+        _ if state["mixed"] == true && done.is_some() => ("답변 확인", "멈춤", check),
+        Some("partial") => ("일부 완료", "멈춤", "남은 작업을 확인해 주세요."),
+        Some("success") => ("결과 전달", "완료", quiet),
+        Some("cancelled") => ("중단", "멈춤", quiet),
+        Some("retained") => ("보관", "멈춤", "보관한 글을 확인해 주세요."),
+        Some("waiting") => ("작업 대기", "대기", quiet),
+        Some(_) => ("실패", "실패", check),
         None if state["overdue"] == true => (
-            "작업 중",
+            "확인 기한 경과",
             "진행 중",
-            "약속한 시간까지 작업이 끝나지 않았어요.",
+            "약속한 시간까지 끝나지 않았어요. 작업을 확인해 주세요.",
         ),
-        None if state["preview"].is_string() => ("작업 중", "진행 중", ""),
-        None => ("접수", "진행 중", ""),
+        None if state["preview"].is_string() => ("위임 진행", "진행 중", quiet),
+        None => ("접수", "진행 중", quiet),
     };
     let title = state["title"].as_str().unwrap_or_default();
     let mut text = format!(
@@ -55,11 +57,12 @@ fn card(origin: &DelegationOrigin, worker: u64, state: &Value) -> Value {
         for line in preview.lines().take(2) {
             text.push_str(&format!("\n> {line}"));
         }
-        action = state["action"].as_str().unwrap_or(action);
+        action = state["action"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(action);
     }
-    if !action.is_empty() {
-        text.push_str(&format!("\n{action}"))
-    }
+    text.push_str(&format!("\n{action}"));
     let guild = state["card"]["guild"].as_u64().unwrap_or_default();
     let success = state["phase"] == "success" && state["mixed"] != true;
     let mut url = format!("https://discord.com/channels/{guild}/{worker}");
