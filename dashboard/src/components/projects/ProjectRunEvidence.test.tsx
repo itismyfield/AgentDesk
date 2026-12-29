@@ -34,7 +34,7 @@ const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(10); })
 async function show(id: string) {
   await act(async () => root.render(
     <QueryClientProvider client={client}><MemoryRouter>
-      <ProjectItemPanel id={id} project={projectFixture()} language="ko" tr={(ko) => ko} />
+      <ProjectItemPanel id={id} project={projectFixture()} today="2026-12-20" language="ko" tr={(ko) => ko} />
     </MemoryRouter></QueryClientProvider>,
   ));
   await settle();

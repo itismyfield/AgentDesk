@@ -169,6 +169,21 @@ impl Projection for AgyProjection {
         official_range::enter(pool, at, conversation, place, entry).await
     }
 
+    async fn holds_conversation(
+        &self,
+        record: &HostedExecution,
+        conversation: &str,
+        place: EntryPlace<'_>,
+    ) -> Result<bool, String> {
+        let provider = &self.0.provider;
+        if *provider == ProviderKind::Antigravity {
+            return Ok(true);
+        }
+        let channel = record.owner.channel_id.parse::<u64>();
+        let channel = channel.map_err(|error| error.to_string())?;
+        official_range::holds((provider, channel), conversation, place).await
+    }
+
     async fn conversation_ready(&self, record: &HostedExecution) -> Result<(), String> {
         use crate::services::session_host::thread_host::{Mode, switching_to};
         let channel = record.owner.channel_id.parse::<u64>();

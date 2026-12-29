@@ -673,7 +673,7 @@ os._exit(0)"#;
             let server = start(
                 &dir,
                 &id,
-                "while [ ! -f go ]; do sleep 0.02; done; echo inbound; read line",
+                "while [ ! -f go ]; do sleep 0.02; done; cat burst; read line",
             );
             let mut client = Controller::attach(&dir, &id).await.unwrap();
             let before = client.frontier().await.unwrap();
@@ -683,13 +683,16 @@ os._exit(0)"#;
                 std::io::ErrorKind::Other,
                 Some(1),
             );
+            std::fs::write(dir.join("burst"), "one\ntwo\nthree\n").unwrap();
             std::fs::write(dir.join("go"), []).unwrap();
             assert_eq!(
                 server.await.unwrap().unwrap_err().kind(),
                 std::io::ErrorKind::Other
             );
-            let physical_end = std::fs::metadata(dir.join(LOG)).unwrap().len();
-            assert!(physical_end > before);
+            let written = std::fs::read(dir.join(LOG)).unwrap();
+            let physical_end = written.len() as u64;
+            let burst = String::from_utf8_lossy(&written[before as usize..]).into_owned();
+            assert_eq!(burst.matches(r#""kind":"inbound""#).count(), 3, "{burst}");
             assert!(client.frontier().await.is_err());
             let mut prefix = Prefix::open(&dir, &id).unwrap();
             assert_eq!(prefix.durable_end().unwrap(), before);
