@@ -991,17 +991,16 @@ fn installed_runtime_guide_fits_after_binding() {
 
 #[tokio::test]
 async fn compact_replaces_only_changed_discord_guide_once_pg() {
+    use crate::db::prompt_manifests::save_prompt_manifest;
     use crate::db::provider_session_prompts::{SessionPrompt, fetch, save};
     use crate::domain::ids::UserId;
-    use crate::services::claude_tui::hook_server::HookEvent;
+    use crate::services::claude_tui::hook_server::{HookEvent, HookEventKind};
     use chrono::Utc;
     let root = runtime_with_tool_output_template();
     let prompts = root.path().join("prompts");
-    std::fs::write(
-        prompts.join("base-discord.md"),
-        "cards {{channel_id}} parent {{channel.parent_id}}\nChannel participants:{{#each participants}}\n- {{participant.label}}{{/each}}\nCurrent working directory: {{current_path}}",
-    )
-    .unwrap();
+    let base = prompts.join("base-discord.md");
+    let template = "cards {{channel_id}} parent {{channel.parent_id}}\nChannel participants:{{#each participants}}\n- {{participant.label}}{{/each}}\nCurrent working directory: {{current_path}}";
+    std::fs::write(&base, template.replace("cards", "old")).unwrap();
     let runtime = prompts.join("agentdesk-runtime-guide.md");
     std::fs::write(&runtime, "tools {{channel_id}}").unwrap();
     let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
@@ -1025,59 +1024,91 @@ async fn compact_replaces_only_changed_discord_guide_once_pg() {
     started.record_channel_speaker(channel, UserId::new(20), "Bob", false);
     let mut event = HookEvent {
         provider: "claude".into(),
+        kind: HookEventKind::SessionStart,
         payload: serde_json::json!({"source":"compact","session_id":"native","cwd":"/launch"}),
         ..Default::default()
+    };
+    let submit = HookEvent {
+        kind: HookEventKind::UserPromptSubmit,
+        payload: serde_json::json!({"session_id":"native"}),
+        ..event.clone()
     };
     let deadline = Utc::now() + chrono::Duration::minutes(1);
     let run = || refresh(id, &event, deadline);
     assert!(run().await.is_none());
     let tail = "\n\n<adk:rules>shared</adk:rules>\n\nrole\n\n[ANCHOR MEMORY]\n- private";
     let context = "Channel participants:\n- Alice (ID: 10)\n- Bob (ID: 20)\nCurrent working directory: /launch";
-    let old = format!(
-        "<adk:base>\nold\n{context}\n</adk:base>\n\n<adk:runtime-guide>\nold\n</adk:runtime-guide>"
+    let launch = build_system_prompt_with_manifest(
+        ChannelContext::new(None, None, &ProviderKind::Claude, false),
+        &started.channel_roster(channel, UserId::new(10), "Alice"),
+        "/launch",
+        channel,
+        channel,
+        "fixture",
+        None,
+        PromptProfiles::foreground(DispatchProfile::Full),
+        None,
+        None,
+        None,
+        false,
+        true,
+        None,
+        Some("start"),
     );
+    save_prompt_manifest(Some(&pool), launch.manifest.as_ref().unwrap())
+        .await
+        .unwrap();
     let row = SessionPrompt {
         provider: "claude".into(),
         channel_id: id.to_string(),
         provider_session_id: "native".into(),
         source_turn_id: "start".into(),
         started_at: Utc::now(),
-        system_prompt: format!("{old}{tail}"),
+        system_prompt: format!("{}{tail}", launch.system_prompt),
         anchor_count: 1,
         anchors: None,
     };
     save(&pool, &row).await.unwrap();
+    assert!(run().await.is_none());
+    std::fs::write(&base, template).unwrap();
     assert!(
         refresh(id, &event, Utc::now() - chrono::Duration::seconds(1))
             .await
             .is_none()
     );
-    let (first, concurrent) = tokio::join!(run(), run());
     let guide = format!(
         "<adk:base>\ncards 860312290 parent 860312289\n{context}\n</adk:base>\n\n<adk:runtime-guide>\n[AgentDesk Runtime Guide]\ntools 860312290\n</adk:runtime-guide>"
     );
     let expected = format!("아래가 지금의 안내이고 시작할 때 받은 같은 안내를 대신한다.\n{guide}");
-    assert_eq!(first.xor(concurrent), Some(expected.clone()));
+    assert_eq!(run().await.as_ref(), Some(&expected));
     let saved = fetch(&pool, "claude", &row.channel_id, "native")
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(saved.system_prompt, format!("{guide}{tail}"));
-    assert!(run().await.is_none());
-    let (restarted, refresh) = boot().await;
-    assert!(
-        refresh(id, &event, deadline).await.is_none(),
-        "empty roster after restart"
+    assert_eq!(
+        saved.system_prompt,
+        row.system_prompt.replacen("old", "cards", 1)
     );
+    assert!(refresh(id, &submit, deadline).await.is_none());
+    assert_eq!(run().await.as_ref(), Some(&expected), "second compact");
+    let (restarted, refresh) = boot().await;
+    let input = || refresh(id, &submit, deadline);
+    let (first, concurrent) = tokio::join!(input(), input());
+    assert_eq!(first.xor(concurrent).as_ref(), Some(&expected));
     restarted.record_channel_speaker(channel, UserId::new(10), "Alice", false);
-    assert!(refresh(id, &event, deadline).await.is_none());
+    assert!(input().await.is_none());
     restarted.record_channel_speaker(channel, UserId::new(30), "Carol", false);
-    assert!(refresh(id, &event, deadline).await.is_none());
+    assert!(input().await.is_none());
     event.payload["cwd"] = "/another".into();
     let run = || refresh(id, &event, deadline);
+    assert_eq!(run().await.as_ref(), Some(&expected));
+    std::fs::write(&base, template.replace("cards", "old")).unwrap();
     assert!(run().await.is_none());
     std::fs::write(runtime, "updated {{channel_id}}").unwrap();
-    assert_eq!(run().await, Some(expected.replace("tools", "updated")));
+    assert_eq!(
+        run().await,
+        Some(expected.replace("cards", "old").replace("tools", "updated"))
+    );
     pool.close().await;
     assert!(run().await.is_none());
     db.drop().await;

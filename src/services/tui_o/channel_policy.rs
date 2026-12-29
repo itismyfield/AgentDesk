@@ -207,7 +207,10 @@ impl BootChannels {
             let (_, kinds) = agy::AgySelection::project(kinds);
             let mut unconfigured = 0usize;
             for &channel in &kept {
-                if !self.configured_binding(channel) && states[&channel] == Adoption::Committed {
+                if !self.configured_binding(channel)
+                    && states[&channel] == Adoption::Committed
+                    && self.stored_output_settled(channel) == Some(true)
+                {
                     unconfigured += 1;
                     continue;
                 }
@@ -238,7 +241,7 @@ impl BootChannels {
 
     fn foreign_store_alarm(&self, channel: u64, reported: &Once) {
         if let Site::Foreign { home } = self.site(channel) {
-            if self.foreign_output_settled(channel) == Some(true) {
+            if self.stored_output_settled(channel) == Some(true) {
                 reported.call_once(|| tracing::info!(channel, %home, "[tui_o] non-home local O store has no undelivered output"));
                 return;
             }

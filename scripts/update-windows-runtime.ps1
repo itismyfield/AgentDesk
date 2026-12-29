@@ -5,6 +5,7 @@ param(
     [switch]$Activate
 )
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $root = Join-Path $env:USERPROFILE '.adk\release'
 $repo = "$root\workspaces\agentdesk"
 $binary = "$root\bin\agentdesk.exe"
@@ -53,13 +54,40 @@ function Runtime {
     foreach ($port in $ports.LocalPort) {
         $origin = "http://127.0.0.1:$port"
         try {
-            $health = Invoke-RestMethod "$origin/api/health/detail" -Headers @{ Origin = $origin } -TimeoutSec 3
-            if ($health.status -eq 'healthy') { break }
-        } catch {}
+            $reply = Invoke-RestMethod "$origin/api/health/detail" -Headers @{ Origin = $origin } -TimeoutSec 3
+        } catch {
+            if ($_.Exception.Response.StatusCode -ne 503) { continue }
+            try { $reply = $_.ErrorDetails.Message | ConvertFrom-Json } catch { continue }
+            if ($reply.status -ne 'unhealthy') { continue }
+        }
+        if ([object]::Equals($reply.db, $true) -and [object]::Equals($reply.server_up, $true)) {
+            $health = $reply
+            break
+        }
     }
     [pscustomobject]@{ Process = $p; Listening = [bool]$ports; Health = $health; Origin = $origin }
 }
+function Test-RunningBuild($health, $digest) {
+    $build = $health.running_binary
+    $build.source_sha -eq $Commit -and $build.binary_digest -eq $digest
+}
+function Test-Ready($health, $before = $health) {
+    if (![object]::Equals($health.dashboard_required, $false) -and ![object]::Equals($health.dashboard, $true)) {
+        return $false
+    }
+    if ($health.status -eq 'healthy') { return $true }
+    $reasons = $health.degraded_reasons
+    if ($health.status -ne 'degraded' -or $reasons -isnot [array] -or !$reasons.Count) { return $false }
+    if ($before.status -ne 'degraded' -or $before.degraded_reasons -isnot [array]) { return $false }
+    foreach ($reason in $reasons) {
+        if ($reason -isnot [string] -or [string]::IsNullOrWhiteSpace($reason) -or $reason -cnotin $before.degraded_reasons) {
+            return $false
+        }
+    }
+    return $true
+}
 function Show-Intake($runtime) {
+    if ($runtime.Health.status -eq 'degraded') { "Windows degraded reasons=$($runtime.Health.degraded_reasons -join ',')" }
     $origin = $runtime.Origin
     try {
         $cluster = Invoke-RestMethod "$origin/api/cluster/nodes" -Headers @{ Origin = $origin } -TimeoutSec 3
@@ -94,7 +122,7 @@ function Install {
     $files = 'package.json','package-lock.json','.npmrc','verify.mjs'
     $current = Runtime
     $running = $current.Health
-    if ($running.status -eq 'healthy' -and $running.running_binary.source_sha -eq $Commit -and $running.running_binary.binary_digest -eq $digest) {
+    if ((Test-RunningBuild $running $digest) -and (Test-Ready $running)) {
         $stale = $files | Where-Object {
             !(Test-Path "$adapters\$_") -or (Get-FileHash "$adapters\$_").Hash -ne (Get-FileHash "sidecars\acp-agents\$_").Hash
         }
@@ -125,9 +153,11 @@ function Install {
     if (Test-Path $meta) { Copy-Item $meta "$old.source.json" }
     Assert-Current
     $wasRunning = (Get-ScheduledTask -TaskName $task).State -eq 'Running'
+    $serving = $null
     Disable-ScheduledTask -TaskName $task | Out-Null
     try {
         $current = Runtime
+        $before = $current.Health
         if ($current.Listening) {
             Check $binary restart-dcserver
         } elseif ($current) {
@@ -150,15 +180,22 @@ function Install {
         $deadline = (Get-Date).AddSeconds(120)
         do {
             $current = Runtime
-            $health = $current.Health
-            if ($health.status -eq 'healthy' -and $health.running_binary.binary_digest -eq $digest -and (Get-Date) -lt $deadline) {
-                Remove-Item $old,"$old.source.json" -ErrorAction SilentlyContinue
-                return Show-Intake $current
+            if (Test-RunningBuild $current.Health $digest) {
+                $serving = $current.Health
+                if ((Test-Ready $serving $before) -and (Get-Date) -lt $deadline) {
+                    Remove-Item $old,"$old.source.json" -ErrorAction SilentlyContinue
+                    return Show-Intake $current
+                }
             }
             Start-Sleep 1
         } while ((Get-Date) -lt $deadline)
-        throw 'health timeout'
+        if ($serving) {
+            $dashboard = "dashboard_required=$($serving.dashboard_required) dashboard=$($serving.dashboard)"
+            throw "health timeout (kept new runtime) status=$($serving.status) $dashboard reasons=$($serving.degraded_reasons -join ',')"
+        }
+        throw 'health timeout (no matching build with server and DB up)'
     } catch {
+        if ($serving) { throw }
         if (Test-Path $old) {
             Disable-ScheduledTask -TaskName $task | Out-Null
             Stop-ScheduledTask -TaskName $task
@@ -199,4 +236,4 @@ try {
         if ($python -and !$LASTEXITCODE) { $env:PATH = "$(Split-Path -LiteralPath $python);$env:PATH" }
         if ($Activate) { Install } else { Build }
     } finally { $lock.ReleaseMutex() }
-} catch { Write-Output $_.Exception.Message; exit 1 }
+} catch { Write-Output ($_.Exception.Message -replace '[\r\n]+', ' '); exit 1 }
