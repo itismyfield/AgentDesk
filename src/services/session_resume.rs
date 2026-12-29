@@ -167,6 +167,7 @@ pub async fn dispatch_resume_previous<R: ResumeRuntimePort + TurnStopPort>(
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({
+                "command_error": "세션을 식별하지 못했어요. 이 채널에서 대화를 시작한 뒤 다시 시도해 주세요.",
                 "error": "invalid session_key format — expected legacy host:tmux or namespaced provider/token/host:tmux"
             })),
         );
@@ -174,18 +175,8 @@ pub async fn dispatch_resume_previous<R: ResumeRuntimePort + TurnStopPort>(
 
     let (current_key, session) = match load_force_kill_session_pg(pool, session_key).await {
         Ok(Some(selected)) => selected,
-        Ok(None) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(json!({"error": "session not found"})),
-            );
-        }
-        Err(error) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": error})),
-            );
-        }
+        Ok(None) => return ResumeRebindError::SessionNotFound.into_response(),
+        Err(error) => return ResumeRebindError::Database(error.to_string()).into_response(),
     };
     let session_key = current_key.as_str();
     let tmux_name = tmux_name_from_session_key(session_key).unwrap_or(tmux_name);

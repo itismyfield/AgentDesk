@@ -23,9 +23,7 @@ mod notices {
     pub fn live_session_required_notice(provider: &ProviderKind) -> String {
         let provider = provider.display_name();
         let name = COMPACT;
-        format!(
-            "{name} needs a live {provider} session for this channel. Start or resume the {provider} session first."
-        )
+        format!("{name}을 사용하려면 이 채널에서 먼저 {provider} 대화를 시작하거나 이어 주세요.")
     }
 }
 pub(super) use effort::effort_save_notice;
@@ -41,7 +39,7 @@ fn provider_preflight_notice(provider: &ProviderKind) -> Option<String> {
         .map(str::to_owned)
 }
 
-#[doc = "/compact — Compact the conversation in the current provider session."]
+#[doc = "지금까지의 대화를 요약합니다"]
 #[poise::command(slash_command, rename = "compact")]
 pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, COMPACT);
