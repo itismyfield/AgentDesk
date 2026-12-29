@@ -693,12 +693,12 @@ impl HostReading {
         }
         if let Some(status) = status {
             let closed = stamp.closed.as_ref().ok().and_then(|end| end.range);
-            let finished = matches!(
-                (next.working_from, closed),
-                (Some((_, from)), Some(((open, _), _))) if open >= from
-            );
+            let unproven = match next.working_from {
+                Some((_, from)) => closed.is_some_and(|((open, _), _)| open >= from),
+                None => answer.0.reason == "catching_up",
+            };
             answer.0 = match (status.state, status.kind) {
-                (Working, _) if finished => answer.0,
+                (Working, _) if unproven => answer.0,
                 (Working, _) => observed(Activity::Busy, "osc_working"),
                 (Blocked, Some(Permission)) => observed(Activity::Busy, "osc_permission"),
                 (Blocked, Some(Question)) => observed(Activity::Busy, "osc_question"),
