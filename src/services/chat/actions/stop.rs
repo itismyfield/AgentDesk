@@ -23,6 +23,7 @@ use stop::{ChannelStop, CommandStop};
 pub const FORWARD_FAILED: &str =
     "중지 요청을 owner에 전달하지 못했어요. 잠시 후 다시 시도해 주세요.";
 pub const NO_ACTIVE_TURN_RESPONSE: &str = "중지할 활성 턴이 없어요.";
+const SUBAGENT_CARDS_CLOSED: &str = "하위 작업의 응답 카드를 닫았어요. 중단 키는 보내지 않았어요. 대기가 계속되면 터미널을 확인해 주세요.";
 pub const TEXT_STOP: &str = "!stop";
 
 const OFFLINE: &str =
@@ -157,6 +158,7 @@ pub struct StopReply {
 pub fn command_text(stop: &CommandStop) -> &'static str {
     match stop {
         CommandStop::Observed(sent) => stop::observed_stop_text(*sent),
+        CommandStop::SubagentCardsClosed => SUBAGENT_CARDS_CLOSED,
         CommandStop::Stop(_) => STOPPING_RESPONSE,
         #[cfg(unix)]
         CommandStop::Hosted(stop) => stop.reply(),
@@ -193,6 +195,7 @@ impl StopReply {
                     "settlement": seen.settlement, "effect_started": seen.delivery != "not_sent"})
             }
             CommandStop::AlreadyStopping => outcome("already_stopping"),
+            CommandStop::SubagentCardsClosed => outcome("subagent_cards_closed"),
             CommandStop::HostRefused | CommandStop::ActiveTurnRefused => outcome("host_refused"),
             CommandStop::NoActiveTurn => outcome("no_active_turn"),
         }
@@ -312,6 +315,7 @@ fn holder_reply(answer: &serde_json::Value) -> String {
         ("herdr", _) => "holder 노드의 중지 키 전달 결과를 확인하지 못했어요. 다시 보내지 않아요.",
         ("unconfirmed", _) => stop::observed_stop_text(false),
         ("native_pending", _) => stop::observed_stop_text(true),
+        ("subagent_cards_closed", _) => SUBAGENT_CARDS_CLOSED,
         ("completed", _) => "중단 대상 작업이 이미 끝났거나 바뀌었어요.",
         ("stopping", _) => STOPPING_RESPONSE,
         ("already_stopping", _) => ALREADY_STOPPING_RESPONSE,

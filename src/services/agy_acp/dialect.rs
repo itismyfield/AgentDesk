@@ -157,8 +157,12 @@ impl Dialect {
         Uuid::parse_str(id).is_ok_and(|uuid| uuid.get_version_num() == version && id.len() == 36)
     }
 
+    pub(super) fn forms(self) -> bool {
+        matches!(self, Self::Codex | Self::Agy)
+    }
+
     pub(super) fn declare(self, mut initialize: Value) -> Value {
-        if self == Self::Codex {
+        if self.forms() {
             initialize["clientCapabilities"]["elicitation"] = json!({"form":{}});
         }
         if self == Self::Claude {

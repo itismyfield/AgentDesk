@@ -2,10 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
-use crate::services::agent_protocol::choice::Pending;
 pub use crate::services::agent_protocol::choice::{
     CHOICE_REQUESTS, ChoiceRequest, permission_open,
 };
+use crate::services::agent_protocol::choice::{Pending, stop_pending};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -119,17 +119,10 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value, at: 
     }
     let root = agent.is_none();
     let mut executions = executions();
-    if (*kind == HookEventKind::Stop && root) || (*kind == HookEventKind::SubagentStop && !root) {
-        CHOICE_REQUESTS.send_modify(|requests| {
-            let before = Utc::now() - chrono::Duration::days(1);
-            requests.stopped.retain(|_, end| *end > before);
-            let who = (nonce.to_owned(), agent.map(str::to_owned));
-            let end = requests.stopped.entry(who).or_insert(at);
-            *end = (*end).max(at);
-            requests
-                .live
-                .retain(|_, p| p.nonce != nonce || p.agent.as_str() != agent || p.started > at);
-        });
+    if (matches!(kind, HookEventKind::Stop | HookEventKind::StopFailure) && root)
+        || (*kind == HookEventKind::SubagentStop && !root)
+    {
+        stop_pending(nonce, at, Some(&payload["agent_id"]));
         if executions.get_mut(nonce).is_some_and(|e| e.retire(agent)) {
             executions.remove(nonce);
         }
@@ -306,7 +299,7 @@ pub fn permission(
     Some((p.nonce.clone(), (seq, p.id.clone(), p.question.clone())))
 }
 
-pub fn decide(nonce: &str, seq: u64, id: &str, allow: bool) -> bool {
+pub fn decide(nonce: &str, seq: u64, id: &str, answer: Value) -> bool {
     let mut pending = None;
     CHOICE_REQUESTS.send_if_modified(|requests| {
         let same = |p: &Pending| p.nonce == nonce && p.id == id;
@@ -315,7 +308,7 @@ pub fn decide(nonce: &str, seq: u64, id: &str, allow: bool) -> bool {
         }
         pending.is_some()
     });
-    pending.is_some_and(|p| p.sender.send(allow).is_ok())
+    pending.is_some_and(|p| p.sender.send(answer).is_ok())
 }
 
 pub(super) struct Permission {
@@ -365,13 +358,23 @@ impl Permission {
         })
     }
 
-    fn reply(&self, allow: bool) -> Value {
-        match &self.proof {
+    fn reply(&self, input: &Value, answer: Value) -> Option<Value> {
+        if answer.is_array() {
+            return match &self.proof {
+                Some((key, attempt)) => {
+                    let signed = receipt::proof(key, &self.id, attempt, &answer);
+                    Some(serde_json::json!({"selected":answer,"proof":signed.to_string()}))
+                }
+                None => receipt::selection(input, answer),
+            };
+        }
+        let allow = answer == "allow";
+        Some(match &self.proof {
             None => receipt::decision(allow),
             Some((key, attempt)) => {
                 Value::String(receipt::proof(key, &self.id, attempt, allow).to_string())
             }
-        }
+        })
     }
 }
 
@@ -394,13 +397,17 @@ pub(super) async fn ask(
     {
         return Some(json!({}));
     }
-    let question = ChoiceRequest::approval(
-        name,
-        input,
-        p["agent_type"].as_str().unwrap_or_default(),
-        Some("allow".into()),
-        Some("deny".into()),
-    );
+    let question = if name == "AskUserQuestion" {
+        receipt::multiple(&p)?
+    } else {
+        ChoiceRequest::approval(
+            name,
+            input,
+            p["agent_type"].as_str().unwrap_or_default(),
+            Some("allow".into()),
+            Some("deny".into()),
+        )
+    };
     let (sender, mut rx) = tokio::sync::oneshot::channel();
     let open = Open(SEQ.fetch_add(1, Ordering::Relaxed));
     let mut stopped = false;
@@ -431,8 +438,8 @@ pub(super) async fn ask(
     loop {
         tokio::select! {
             answer = &mut rx => {
-                if let Ok(allow) = answer && current() {
-                    return Some(live.reply(allow));
+                if let Ok(answer) = answer && current() {
+                    return live.reply(input, answer);
                 }
                 break;
             }

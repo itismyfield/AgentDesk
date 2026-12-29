@@ -1,9 +1,7 @@
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::resume_plan::OperatorTarget;
 use crate::services::cluster::stream_relay::SourceFileIdentity;
-use crate::services::codex_tui::session::source_observation::{
-    CodexHookSourceClaim, CodexRolloutSource, verify_codex_hook_source,
-};
+use crate::services::codex_tui::session::source_observation::verify_resume_source;
 use crate::services::tui_prompt_dedupe::binding_context::ResumeStart;
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 
@@ -56,15 +54,8 @@ pub(super) fn prepare(
         }
         return Ok(Some(measured));
     }
-    let verified = verify_codex_hook_source(
-        root,
-        &CodexHookSourceClaim {
-            session_id: native,
-            transcript_path: Some(&start.path),
-            expected_source: CodexRolloutSource::Cli,
-        },
-    )
-    .map_err(|error| format!("Codex restart source: {error:?}"))?;
+    let verified = verify_resume_source(root, native, &start.path)
+        .map_err(|error| format!("Codex restart source: {error:?}"))?;
     let SourceFileIdentity::Unix { dev, ino } = verified.identity else {
         return Err("Codex restart source has no file identity".into());
     };
@@ -98,15 +89,8 @@ pub fn operator_codex_start(target: &OperatorTarget) -> Result<ResumeStart, Stri
     let found =
         prove_codex_rollout_by_session_id(Some(&proof.session_id), Some(&target.cwd), Some(root))
             .map_err(|_| "Codex operator resume needs one exact rollout in that worktree")?;
-    let verified = verify_codex_hook_source(
-        root,
-        &CodexHookSourceClaim {
-            session_id: &proof.session_id,
-            transcript_path: Some(&found),
-            expected_source: CodexRolloutSource::Cli,
-        },
-    )
-    .map_err(|error| format!("Codex operator resume rollout: {error:?}"))?;
+    let verified = verify_resume_source(root, &proof.session_id, &found)
+        .map_err(|error| format!("Codex operator resume rollout: {error:?}"))?;
     let SourceFileIdentity::Unix { dev, ino } = verified.identity else {
         return Err("Codex operator resume has no rollout identity".into());
     };

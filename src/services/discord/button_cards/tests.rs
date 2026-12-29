@@ -2054,9 +2054,18 @@ fn background_subagent_choices_keep_names_and_exact_calls_after_root_stop_pg() {
 fn a_command_too_long_to_show_can_only_be_refused_pg() {
     let kind = crate::services::session_host::HostKind::HerdrCore;
     on_desk(kind, (86_030_004, None), async |desk| {
+        let command = format!("echo {}", "a".repeat(1200));
+        let first = desk.permission("Bash", json!({"tool_input":{"command":command}}));
+        let card = desk.shown(1).await;
+        assert!(card.to_string().contains(&command));
+        assert!(desk.press(1, &card, 0).await);
+        assert_eq!(
+            first.await.unwrap()["hookSpecificOutput"]["decision"]["behavior"],
+            "allow"
+        );
+        desk.disabled(1).await;
         for (id, command) in [
-            (1, format!("echo {}", "a".repeat(1200))),
-            (2, "rm -- a\u{200b}b".into()),
+            (2, "rm -- a\u{200b}b".to_owned()),
             (3, "curl --token=private-value".into()),
             (4, "curl https://user:private-value@example.invalid/".into()),
             (
@@ -2079,6 +2088,20 @@ fn a_command_too_long_to_show_can_only_be_refused_pg() {
             let labels: Vec<_> = buttons(&card).into_iter().map(|it| it.0).collect();
             assert_eq!(labels, ["거절"]);
         }
+        let command = format!("echo {}끝", "가".repeat(4100));
+        let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
+        let card = desk.shown(8).await;
+        assert!(card.to_string().contains("attachment://command.txt"));
+        let upload = desk.discord.lock().unwrap().upload.take().unwrap();
+        assert_eq!(upload.1, format!("Bash\n{command}"));
+        assert!(!desk.press(8, &card, 0).await);
+        desk.discord.lock().unwrap().upload = Some(upload);
+        assert!(desk.press(8, &card, 0).await);
+        assert_eq!(
+            pending.await.unwrap()["hookSpecificOutput"]["decision"]["behavior"],
+            "allow"
+        );
+        desk.disabled(8).await;
     });
 }
 

@@ -14,6 +14,8 @@ When the original process exits, AgentDesk continues the conversation without as
 
 In Claude, run `/bind-agentdesk [channel]`. In Codex, run `$bind-agentdesk [channel]`. In agy, ask the session to run `agentdesk bind [channel]`. Supply a parent channel name or ID if the workspace has no unique match. If another computer runs that channel, the refusal names the computer. The reply links to the new thread. These skills call `agentdesk bind [channel]` and `agentdesk unbind` from the running session. An operator can also run `agentdesk bindings` and `agentdesk unbind <thread-id>`.
 
+For Codex, start an interactive conversation with `codex`. AgentDesk checks that it can resume the session before creating the thread. A session started with `codex exec` fails this check.
+
 If the conversation is already connected or still disconnecting, AgentDesk rejects another binding before creating a thread. If two requests race, only one can claim the conversation. AgentDesk archives and locks any unused thread created during the race. Once the disconnect finishes, you can bind the conversation again.
 
 For agy, choose a parent channel hosted on the same node. The thread uses the parent’s official (ACP) or screen mode. AgentDesk needs to identify one open conversation in the local profile. If a shared server hides that information, reopen the conversation with `agy --no-server --conversation <id>` before binding. If the recording is missing or another process has the conversation open, the thread waits.

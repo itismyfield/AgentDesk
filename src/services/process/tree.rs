@@ -76,44 +76,137 @@ pub(crate) fn mark_tools(command: &mut Command, channel: u64) {
     command.env("CLAUDE_CODE_TMPDIR", marked);
 }
 
-pub(crate) fn end_orphaned_tools(channel: u64) -> io::Result<()> {
+fn shell(pid: u32) -> bool {
+    use crate::utils::process_image::provenance::process_exec_path;
+    process_exec_path(pid).is_some_and(|exe| {
+        matches!(
+            exe.rsplit('/').next(),
+            Some("sh" | "dash" | "bash" | "zsh" | "fish" | "ksh")
+        )
+    })
+}
+
+pub(crate) fn end_orphaned_tools(channel: u64, agy: Option<&OwnedGroup>) -> io::Result<()> {
     let parents = parents()?;
     let parent = |pid: &u32| parents.get(pid).copied().filter(|parent| *parent != 0);
     let reapers: Vec<_> = std::iter::successors(Some(std::process::id()), parent).collect();
     let marked = format!("/{TOOL_DIR}{channel}/claude-");
     let orphan = |line: &str| {
         let pid = line.split_whitespace().next()?.parse::<i32>().ok()?;
-        let tool = line.contains("pwd -P >| ") && line.contains(&marked);
-        let orphaned = tool && reapers.contains(&parent(&(pid as u32))?);
-        (orphaned && unsafe { libc::getsid(pid) } == pid).then_some((pid, pid))
+        let orphaned = reapers.contains(&parent(&(pid as u32))?);
+        let claude = line.contains("pwd -P >| ") && line.contains(&marked);
+        if !orphaned || unsafe { libc::getsid(pid) } != pid {
+            return None;
+        }
+        let tool = OwnedGroup::new(pid, pid);
+        agy.map_or(claude, |group| group.owns_shell(pid as u32, channel))
+            .then_some(tool)
     };
     let processes = listed(&["-ewwo", "pid=,args="])?;
-    let Some((group, session)) = processes.lines().find_map(orphan) else {
+    let Some(tool) = processes.lines().find_map(orphan) else {
         return Ok(());
     };
-    let ended = OwnedGroup { group, session }.end()?;
+    let ended = tool.end()?;
     ended.then_some(()).ok_or(io::ErrorKind::ResourceBusy)?;
-    end_orphaned_tools(channel)
+    end_orphaned_tools(channel, agy)
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct OwnedGroup {
     group: i32,
     session: i32,
+    #[cfg(target_os = "macos")]
+    #[serde(default)]
+    shells: HashMap<u32, u128>,
+    #[cfg(target_os = "macos")]
+    #[serde(skip)]
+    leader_start: Option<u128>,
 }
 
 impl OwnedGroup {
     pub(crate) fn of(leader: u32) -> Self {
+        Self::new(leader as i32, unsafe { libc::getsid(0) })
+    }
+
+    fn new(group: i32, session: i32) -> Self {
         Self {
-            group: leader as i32,
-            session: unsafe { libc::getsid(0) },
+            group,
+            session,
+            #[cfg(target_os = "macos")]
+            shells: HashMap::new(),
+            #[cfg(target_os = "macos")]
+            leader_start: super::identity::read_process_starttime(group as u32),
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn observe_shells(&mut self) -> bool {
+        use super::identity::read_process_starttime as start;
+        use crate::utils::process_image::provenance::process_parent;
+        if self.leader_start.is_none() || self.leader_start != start(self.group as u32) {
+            return false;
+        }
+        let mut pending = vec![self.group];
+        let mut changed = false;
+        while let Some(parent) = pending.pop() {
+            let mut children = [0i32; 256];
+            let size = std::mem::size_of_val(&children) as i32;
+            if unsafe { libc::proc_listchildpids(parent, children.as_mut_ptr().cast(), size) } <= 0
+            {
+                continue;
+            }
+            for pid in children.into_iter().take_while(|&pid| pid > 1) {
+                if unsafe { libc::getpgid(pid) } == self.group {
+                    pending.push(pid);
+                } else if unsafe { libc::getsid(pid) } == pid
+                    && let Some(stamp) = start(pid as u32)
+                    && shell(pid as u32)
+                    && process_parent(pid as u32) == Ok(parent as u32)
+                    && unsafe { libc::getpgid(parent) } == self.group
+                {
+                    changed |= self.shells.insert(pid as u32, stamp) != Some(stamp);
+                }
+            }
+        }
+        if changed {
+            self.shells.retain(|pid, stamp| start(*pid) == Some(*stamp));
+        }
+        changed
+    }
+
+    #[cfg(target_os = "macos")]
+    fn owns_shell(&self, pid: u32, _: u64) -> bool {
+        self.shells.get(&pid).is_some_and(|stamp| {
+            shell(pid) && super::identity::read_process_starttime(pid) == Some(*stamp)
+        })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn owns_shell(&self, pid: u32, channel: u64) -> bool {
+        use crate::utils::process_image::provenance::process_environ;
+        shell(pid)
+            && process_environ(pid).is_ok_and(|env| {
+                env.iter().any(|entry| match entry.split_once('=') {
+                    Some(("CLAUDE_CODE_TMPDIR", dir)) => {
+                        dir.ends_with(&format!("/{TOOL_DIR}{channel}"))
+                    }
+                    Some(("TMPDIR", dir)) => dir.ends_with(&format!("/agy_acp/{channel}/tmp")),
+                    _ => false,
+                })
+            })
     }
 
     pub(crate) fn end(&self) -> io::Result<bool> {
         for signal in [libc::SIGTERM, libc::SIGKILL] {
             if !self.runs()? {
                 return Ok(true);
+            }
+            #[cfg(target_os = "macos")]
+            if self.group == self.session
+                && let Some(start) = super::identity::read_process_starttime(self.group as u32)
+                && Some(start) != self.leader_start
+            {
+                return Err(unreadable());
             }
             unsafe { libc::kill(-self.group, signal) };
             std::thread::sleep(Duration::from_secs(1));
