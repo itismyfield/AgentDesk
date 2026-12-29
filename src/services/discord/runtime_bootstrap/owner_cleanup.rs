@@ -1,5 +1,4 @@
 use super::super::*;
-use super::instance;
 use super::owner_execution::Settled;
 #[cfg(any(test, feature = "test-support"))]
 use super::*;

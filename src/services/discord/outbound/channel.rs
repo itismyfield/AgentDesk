@@ -2,7 +2,6 @@ use crate::domain::ids::ChannelId;
 use crate::logging::intake_stage::Span;
 use crate::services::channel_roles::config_projection::remember_channel_identity;
 use crate::services::discord::id_bridge::{self, channel_info};
-use crate::services::discord::outbound::bot_http::provider_http;
 use crate::services::discord::outbound::rest::channel as fetch_channel;
 use crate::services::discord::session_runtime::known_thread_parent;
 use crate::services::discord::shared_state::ChannelCache;
@@ -194,6 +193,7 @@ mod turn {
         timed_channel_read,
     };
     use crate::services::discord::agy_delivery::recovery_ports::RecordedPort;
+    use crate::services::discord::outbound::bot_http::provider_http;
     use crate::services::discord::outbound::o_writer_io::GatewayPort;
     use crate::services::discord::shared_state::{TurnIo, channel::ReadMode};
     use adk_runtime::services::discord_http::admitted;

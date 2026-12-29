@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use poise::serenity_prelude as serenity;
 
-use crate::domain::provider::ProviderKind;
 use crate::services::discord::model_catalog::is_default_picker_value;
 
 use super::picker_components::{ephemeral_reply, private_followup, selected_string_value};
