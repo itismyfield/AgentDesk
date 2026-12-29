@@ -313,7 +313,7 @@ impl Run {
     }
 
     pub fn occupies_item_seat(&self) -> bool {
-        self.executor != Executor::Decision
+        self.agent().is_some()
             && self.open()
             && self.state != State::Unknown
             && self.check_after.is_none()
