@@ -969,7 +969,7 @@ async fn wake_requester(
             provider,
             &origin.requester_channel.to_string(),
             &local,
-            ttl,
+            crate::services::cluster::node_registry::list_worker_nodes(pool, ttl),
         )
         .await
         {

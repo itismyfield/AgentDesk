@@ -71,7 +71,7 @@ impl SessionOwnerResolution {
         provider: &str,
         channel: &str,
         local: &str,
-        lease_ttl_secs: u64,
+        nodes: impl std::future::Future<Output = Result<Vec<Value>, String>>,
     ) -> Result<Option<String>, String> {
         let (owner, candidates): (Option<String>, Vec<String>) = sqlx::query_as(
         "WITH active AS (SELECT owner_instance_id FROM intake_session_owners
@@ -86,18 +86,8 @@ impl SessionOwnerResolution {
         if owner.is_some() {
             return Ok(owner);
         }
-        let nodes =
-            crate::services::cluster::node_registry::list_worker_nodes(pool, lease_ttl_secs);
-        Self::for_handoff(candidates, local, nodes).await
-    }
-
-    pub async fn for_handoff(
-        ids: Vec<String>,
-        local: &str,
-        nodes: impl std::future::Future<Output = Result<Vec<Value>, String>>,
-    ) -> Result<Option<String>, String> {
         use SessionOwnerResolution::*;
-        match Self::from_candidates(ids, local, nodes, None).await? {
+        match Self::from_candidates(candidates, local, nodes, None).await? {
             NoOwner => Ok(None),
             LiveLocal { instance_id, .. } | LiveForeign { instance_id, .. } => {
                 Ok(Some(instance_id))
