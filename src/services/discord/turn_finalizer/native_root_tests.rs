@@ -2510,9 +2510,16 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 match reply {
                     Reply::NotBusy => {
                         use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
-                        use crate::services::discord::queue_io::input_owner::{origin::InputOrigin,refusal::{Cause,Refusal}};
-                        use crate::services::discord::router::message_handler::provider_dispatch::owner_input::{owned_busy, busy_source::RunningTarget};
-                        use crate::services::hosted_launch::{o_store_for_test,force_writer_accepts};
+                        use crate::services::discord::queue_io::input_owner::{
+                            origin::InputOrigin,
+                            refusal::{Cause, Refusal},
+                        };
+                        use crate::services::discord::router::message_handler::test_support::{
+                            handoff_for_test, owner_input::busy_source::RunningTarget,
+                        };
+                        use crate::services::hosted_launch::{
+                            force_writer_accepts, o_store_for_test,
+                        };
                         let _site = crate::services::tui_o::cutover::test_override::force_channels(
                             &[(channel, CodexTui)],
                         );
@@ -2535,7 +2542,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                             key,
                             token: Some(token.clone()),
                         };
-                        let run = owned_busy::handoff(
+                        let run = handoff_for_test(
                             (&mailbox, Some(pool.clone())),
                             provider,
                             (channel, front),
@@ -2555,8 +2562,26 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                             runtime.block_on(native_poll(&mut capture, &before));
                         }
                     }
-                    Reply::Late => state
-                        .own_start_observed_for_test(case.path.metadata().unwrap().len(), "turn-a"),
+                    Reply::Late => {
+                        let root = session_root.clone();
+                        let actor = token.clone();
+                        let progress = case.path.metadata().unwrap().len();
+                        let config = boot_config(
+                            (&record.owner.owner_node, &channel.to_string(), provider),
+                            kind,
+                            &[&core],
+                        );
+                        let reader = runtime.spawn_blocking(move || {
+                            let _root = TestBindingRoot::enter(Some(&root));
+                            let _hosts =
+                                crate::config::session_hosts::force_config_for_test(&config);
+                            actor
+                                .hosted_interrupt_state()
+                                .unwrap()
+                                .own_start_observed_for_test(progress, "turn-a");
+                        });
+                        runtime.block_on(reader).unwrap();
+                    }
                     _ => {
                         let CommandStop::Hosted(result) = stop() else {
                             panic!("{reply:?}")

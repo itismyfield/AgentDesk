@@ -505,7 +505,7 @@ async fn hosted_live_turn_stop<R: QueueCancelPort>(
         "session_key": session_key,
         "turn_status": if settled { "settled" } else if stopping { "stopping" } else { "refused" },
         "turn_completed_at": null,
-        "inflight_cleared": settled,
+        "inflight_cleared": false,
         "mailbox_foreground_free": stopping.then_some(settled),
         "queued_remaining": null,
     });

@@ -34,7 +34,7 @@ fn held_source(observation: &BusyObservation) -> Failure {
     Failure::veto(NoKey::new(cause, detail))
 }
 
-pub(in crate::services::discord) async fn handoff(
+pub async fn handoff(
     (mailbox, pool): (&ChannelMailboxHandle, Option<sqlx::PgPool>),
     provider: &ProviderKind,
     (channel, front): (u64, Front),
