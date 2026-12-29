@@ -935,12 +935,10 @@ impl Worker {
             prompt.reported_at = card.prompt.reported_at;
         }
         let request = std::mem::replace(&mut prompt.request, card.prompt.request.clone());
-        let same = if let Some(id) = hook {
-            request.as_ref().is_some_and(|r| r.1 == id)
-        } else if live {
-            card.recorded() && request == card.prompt.request
-        } else {
-            card.prompt.kept.is_some() || request == card.prompt.request
+        let same = match (hook, live) {
+            (Some(id), _) => request.as_ref().is_some_and(|r| r.1 == id),
+            (None, true) => card.recorded() && request == card.prompt.request,
+            (None, false) => card.prompt.kept.is_some() || request == card.prompt.request,
         };
         let notice = live
             && card.state == State::Open

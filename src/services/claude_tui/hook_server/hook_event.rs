@@ -10,9 +10,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::HookEventKind;
+use super::{HookEventKind, relay_receipts as receipt};
 use crate::services::tui_prompt_dedupe::binding_context::{
-    BINDING_HEADER, BindingContext, CapturedContext, decode_binding_header,
+    BINDING_HEADER, BindingContext, CapturedContext, context_path, decode_binding_header,
 };
 
 #[derive(Clone, Debug, Serialize)]
@@ -318,11 +318,68 @@ pub fn decide(nonce: &str, seq: u64, id: &str, allow: bool) -> bool {
     pending.is_some_and(|p| p.sender.send(allow).is_ok())
 }
 
+pub(super) struct Permission {
+    id: String,
+    started: DateTime<Utc>,
+    proof: Option<([u8; 32], String)>,
+}
+
+impl Permission {
+    pub(super) fn receive(
+        headers: &axum::http::HeaderMap,
+        published: DateTime<Utc>,
+        ctx: &BindingContext,
+        session: &str,
+        payload: &Value,
+    ) -> Option<Self> {
+        use crate::services::platform::private_file::open_private;
+        use std::io::Read;
+        let get = |name: &str| headers.get(name)?.to_str().ok();
+        let attempt = get(receipt::RELAY_REQUEST_ID_HEADER)?.to_owned();
+        let Some(header) = headers.get(receipt::QUESTION) else {
+            return Some(Self {
+                started: published,
+                id: uuid::Uuid::new_v4().to_string(),
+                proof: None,
+            });
+        };
+        let wire = header.to_str().ok()?;
+        let (uuid, at) = wire.split_once('/')?;
+        let uuid = uuid::Uuid::parse_str(uuid).ok()?;
+        let started = at.parse::<DateTime<Utc>>().ok()?;
+        if started < ctx.created_at
+            || started > published
+            || Utc::now() - started > chrono::Duration::seconds(receipt::LIFETIME as i64)
+        {
+            return None;
+        }
+        let path = context_path("claude", &ctx.execution_nonce)
+            .ok()?
+            .with_extension(format!("{uuid}.key"));
+        let mut key = [0; 32];
+        open_private(&path).ok()?.read_exact(&mut key).ok()?;
+        Some(Self {
+            started,
+            id: receipt::identity(wire, session, get(BINDING_HEADER)?, payload),
+            proof: Some((key, attempt)),
+        })
+    }
+
+    fn reply(&self, allow: bool) -> Value {
+        match &self.proof {
+            None => receipt::decision(allow),
+            Some((key, attempt)) => {
+                Value::String(receipt::proof(key, &self.id, attempt, allow).to_string())
+            }
+        }
+    }
+}
+
 pub(super) async fn ask(
     nonce: &str,
     channel: u64,
     p: Value,
-    live: super::relay_receipts::Permission,
+    live: Permission,
     current: impl Fn() -> bool,
 ) -> Option<Value> {
     use serde_json::json;

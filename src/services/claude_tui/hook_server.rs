@@ -598,10 +598,10 @@ async fn receive_hook(
                 && !crate::services::session_host::execution_closing(nonce)
                 && observation_ingress::current_context("claude", &ctx)
         };
-        use relay_receipts::Permission;
         let session = query.session_id.as_deref().unwrap_or_default();
         if current()
-            && let Some(live) = Permission::receive(&headers, published, &ctx, session, &payload)
+            && let Some(live) =
+                hook_event::Permission::receive(&headers, published, &ctx, session, &payload)
         {
             return match hook_event::ask(nonce, channel, payload, live, current).await {
                 Some(body) => (StatusCode::ACCEPTED, Json(body)),

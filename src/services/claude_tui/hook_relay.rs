@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::services::claude_tui::hook_server::relay_receipts::{
-    LIFETIME, Permission, QUESTION, RELAY_DEADLINE_HEADER, RELAY_PUBLISHED_AT_HEADER,
-    RELAY_REQUEST_ID_HEADER, RELAY_RESPOND_BY_HEADER, decision, proof,
+    LIFETIME, QUESTION, RELAY_DEADLINE_HEADER, RELAY_PUBLISHED_AT_HEADER, RELAY_REQUEST_ID_HEADER,
+    RELAY_RESPOND_BY_HEADER, decision, identity, proof,
 };
 use crate::services::claude_tui::memento_feedback;
 
@@ -290,7 +290,7 @@ fn live_permission(endpoint: &str, session: &str, payload: Value) -> Option<Valu
     let uuid = uuid::Uuid::new_v4();
     let wire = format!("{uuid}/{}", started.to_rfc3339());
     let binding = HookBindingEnvelope::capture("claude");
-    let id = Permission::identity(&wire, session, &binding.encode().ok()?, &payload);
+    let id = identity(&wire, session, &binding.encode().ok()?, &payload);
     let path = PathBuf::from(std::env::var_os("AGENTDESK_BINDING_CONTEXT")?)
         .with_extension(format!("{uuid}.key"));
     let key = rand::random::<[u8; 32]>();
