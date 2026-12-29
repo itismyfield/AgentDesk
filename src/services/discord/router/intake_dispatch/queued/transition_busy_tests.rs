@@ -788,6 +788,7 @@ async fn recovered_and_forwarded_inputs_start_in_the_attached_folder_pg() {
         }
         drain_routed(&f).await;
         assert_eq!(starts.try_recv().ok(), Some((id, message, true)), "{route}");
+        assert!(starts.try_recv().is_err(), "{route} started twice");
         let (_, cwd) = discord::session_runtime::resume_launch_state_for_tests(&f.shared, channel)
             .await
             .unwrap();
