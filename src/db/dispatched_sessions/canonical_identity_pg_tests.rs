@@ -1286,6 +1286,8 @@ async fn exact_host_end_ignores_stale_turn_metadata_but_keeps_another_dispatch_p
         (None, None, false, false),
     ] {
         for already_retired in [false, true] {
+            let nonce = turn.map(|name| format!("{name}-{already_retired}"));
+            let turn = nonce.as_deref();
             set_raw(
                 &pool,
                 key,
@@ -1332,7 +1334,7 @@ async fn exact_host_end_ignores_stale_turn_metadata_but_keeps_another_dispatch_p
             };
             assert_eq!(
                 (stored.0.as_str(), stored.1.as_deref(), stored.2.as_deref()),
-                (expected.0, expected.1, turn),
+                (expected.0, expected.1, if closes { None } else { turn }),
                 "{already_retired} {turn:?} {dispatch:?} {exact_end}"
             );
         }
@@ -1413,6 +1415,8 @@ async fn terminal_hook_disconnects_a_session_retired_mid_turn_pg() {
 #[cfg(unix)]
 #[tokio::test]
 async fn retired_row_refuses_late_active_hooks_until_a_new_turn_pg() {
+    use crate::db::dispatched_session_canonical_identity::upsert_hook_session_terminal_pg;
+
     let Some(db) = CanonicalIdentityPgDatabase::create().await else {
         return;
     };
@@ -1425,6 +1429,14 @@ async fn retired_row_refuses_late_active_hooks_until_a_new_turn_pg() {
     nonce.bind(id).execute(&pool).await.unwrap();
     let ended = http_force::disconnect_retired_pg(&pool, id, &retired, None, true).await;
     assert_eq!(ended, Ok(true));
+    let mut late = params(key, channel);
+    late.tokens = Some(827);
+    upsert_hook_session_terminal_pg(&pool, late, None, "t1")
+        .await
+        .unwrap();
+    let row = actor_pin_session_snapshot(&pool, key).await;
+    assert_eq!(row["tokens"], 827);
+    assert!(row["active_turn_nonce"].is_null());
     for (turn, info, expected) in [
         (None, "beat", "disconnected/"),
         (Some("t1"), "same", "disconnected/"),
@@ -1445,6 +1457,10 @@ async fn retired_row_refuses_late_active_hooks_until_a_new_turn_pg() {
         (p.turn_start_nonce, p.session_info) = (turn, Some(info));
         let upsert = upsert_hook_session_with_identity_pg(&pool, p, None);
         upsert.await.unwrap();
+        if info == "new" {
+            let late = upsert_hook_session_terminal_pg(&pool, params(key, channel), None, "t1");
+            assert!(late.await.is_err());
+        }
         let read = "SELECT status || '/' || COALESCE(session_info, '') FROM sessions WHERE id = $1";
         let row = sqlx::query_scalar::<_, String>(read).bind(id);
         assert_eq!(

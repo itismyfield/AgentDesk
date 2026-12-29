@@ -314,9 +314,57 @@ async fn session_with_heartbeat_after_close_reappears_after_upgrade_pg() {
     assert_eq!(listed().await, ["already-open"]);
     let mut expected = all().await.unwrap();
     expected[0]["closed_at"] = serde_json::Value::Null;
+    for session in expected.as_array_mut().unwrap() {
+        session["last_closed_turn_nonce"] = serde_json::Value::Null;
+    }
     migrator.run(&pool).await.unwrap();
     assert_eq!(listed().await, ["reused", "already-open"]);
     assert_eq!(all().await.unwrap(), expected);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn turn_upgrade_keeps_connected_held_and_recent_sessions_pg() {
+    use crate::db::replay_disposition::tests::receipt_on;
+
+    let db = TestPostgresDb::create().await;
+    let pool = crate::db::postgres::connect_test_pool(&db.database_url, "turn upgrade")
+        .await
+        .unwrap();
+    let migrator = sqlx::migrate!("../../migrations/postgres");
+    migrator.run_to(20261230020200, &pool).await.unwrap();
+    let receipt = receipt_on(&pool, "715", "claude", &["321"], "withheld")
+        .await
+        .unwrap();
+    sqlx::query(
+        r#"INSERT INTO sessions(session_key,status,active_turn_nonce,hosted_execution,last_heartbeat,current_replay_receipt_id)
+        VALUES ('ended','disconnected','a','{"state":"retired"}',now(),NULL),
+               ('waiting','idle','b','{"state":"retired"}',now(),NULL),
+               ('old','disconnected','c',NULL,now()-interval '2 hours',NULL),
+               ('live','disconnected','d','{"state":"bound"}',now()-interval '7 hours',NULL),
+               ('held','idle','e','{"state":"retired"}',now(),$1),
+               ('recent','disconnected','f',NULL,now(),NULL)"#,
+    ).bind(receipt).execute(&pool).await.unwrap();
+    migrator.run(&pool).await.unwrap();
+    let saved: Vec<String> = sqlx::query_scalar(
+        "SELECT session_key || '/' || coalesce(active_turn_nonce,'') || '/' ||
+         coalesce(last_closed_turn_nonce,'') FROM sessions ORDER BY session_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        saved,
+        [
+            "ended//a",
+            "held/e/",
+            "live/d/",
+            "old//c",
+            "recent/f/",
+            "waiting//b"
+        ]
+    );
     pool.close().await;
     db.drop().await;
 }

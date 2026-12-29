@@ -14,8 +14,7 @@ use std::collections::{BTreeMap, btree_map::Entry};
 
 pub fn message(reason: &str) -> &'static str {
     match reason {
-        "answering" | "cancel_token" | "active attempt" | "episode" | "turn" => ANSWERING,
-        "native clear cannot prove the exact primary" => ANSWERING,
+        "answering" | "cancel_token" => ANSWERING,
         "queued" | "v2_queue" | "reservations" => QUEUED,
         "external" => "외부 세션이 연결되어 있어요. 연결을 푼 뒤에 다시 골라 주세요.",
         "transition" | "native clear transition busy" | "retiring" => SWITCHING,
