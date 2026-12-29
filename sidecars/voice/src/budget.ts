@@ -158,10 +158,10 @@ export class VoiceBudget {
     const experiment = this.experiment
     let id: number | bigint
     try {
-      const row = this.db.prepare(`INSERT INTO voice_usage(month,call,model,experiment,micros,at,trial)
-        SELECT ?,?,?,?,?,?,? WHERE (SELECT coalesce(sum(micros),0) FROM voice_usage WHERE month=?)<=?
+      const row = this.db.prepare(`INSERT INTO voice_usage(month,call,model,experiment,micros,at)
+        SELECT ?,?,?,?,?,? WHERE (SELECT coalesce(sum(micros),0) FROM voice_usage WHERE month=?)<=?
         AND (?=0 OR (SELECT coalesce(sum(micros),0) FROM voice_usage WHERE experiment=1)<=?)`)
-        .run(this.month, this.callId, model, Number(!!experiment), maximum, now, Number(!!tts && this.trial), this.month, this.monthly - maximum,
+        .run(this.month, this.callId, model, Number(!!experiment), maximum, now, this.month, this.monthly - maximum,
           Number(!!experiment), defaults.experimentMicros - (experiment?.previousMicros ?? 0) - maximum)
       if (!row.changes || !validMicros(maximum)) throw new Error()
       id = row.lastInsertRowid

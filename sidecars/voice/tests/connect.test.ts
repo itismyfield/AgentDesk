@@ -191,6 +191,40 @@ function seedPhrases(file: string) {
   for (const text of Object.values(phrases).flat()) clips.run(text, clipSettings(tts, voice), Buffer.from(text, 'utf16le'))
 }
 
+test('voice_classification_reaches_all_thirty_fillers_in_order', async t => {
+  const f = await room(t, seedPhrases)
+  await f.drain()
+  f.played.length = 0
+  const questions: string[] = [], expected: string[] = []
+  for (const [answer, question, group, follow] of [
+    ['research', '보고서 찾아줘', 'work', undefined],
+    ['status', '진행 상황은?', 'check', undefined],
+    ['chat', '고양이 다리는 몇 개야?', 'neutral', 'wait'],
+    ['think', '세 명이 나눠 낼 금액을 계산해 줘', 'think', 'late'],
+  ] as const) {
+    for (let i = 0; i < phrases[follow ?? group].length; i++) {
+      const ready = Promise.withResolvers<void>()
+      Object.assign(f.state, { answer, replyWait: ready.promise })
+      questions.push(question)
+      await f.say(question)
+      await f.drain()
+      expected.push(phrases[group][i % phrases[group].length])
+      if (follow) {
+        t.mock.timers.tick(1500)
+        await f.drain()
+        expected.push(phrases[follow][i])
+      }
+      ready.resolve()
+      await setImmediate()
+      await f.drain()
+    }
+  }
+  assert.deepEqual(f.classified, questions)
+  const played = f.played.filter(text => expected.includes(text))
+  assert.equal(new Set(played).size, 30)
+  assert.deepEqual(played, expected)
+})
+
 test('voice_cached_fillers_keep_the_previous_answer_and_enter_history_when_finished', async t => {
   const f = await room(t, seedPhrases)
   await f.drain()
@@ -1179,16 +1213,23 @@ test('voice_saved_intro_waits_until_the_connection_can_send', async t => {
 test('voice_interrupted_intro_and_reply_reach_chat_and_the_next_question_in_spoken_order', async t => {
   const f = await room(t)
   const question = '통화 내용이 어디에 남는다고 했지?', next = '방금 어디라고 했어?'
-  Object.assign(f.state, { answer: 'chat', reply: '이 방 채팅이야. 다음은 안 읽었어.' })
+  Object.assign(f.state, { answer: 'chat', reply: '이 방 채팅이야. 하나야. 둘이야. 셋이야. 넷이야.' })
   await f.progress(12)
   await f.say(question, owner, true)
-  await f.progress(10)
+  const first = '이 방 채팅이야. '
+  await f.progress(Buffer.byteLength(first, 'utf16le'))
+  await f.finishClip()
+  await f.progress(2)
+  await f.say('응', owner, true)
+  const sent = '하나야. 둘이야. 셋이야.'
+  await f.progress(Buffer.byteLength(sent, 'utf16le') - 2)
   await f.say(next, owner, true)
-  const intro = notice + ' (말하다가 끊김)', reply = '이 방 채팅이야. (말하다가 끊김)'
-  assert.deepEqual(f.state.contexts.map(c => c.conversation.map(l => l.text)), [[intro], [intro, question, reply]])
+  const intro = notice + ' (말하다가 끊김)', reply = sent + ' (말하다가 끊김)'
+  assert.deepEqual(f.state.contexts.map(c => c.conversation.map(l => l.text)), [[intro], [intro, question, first, reply]])
   assert.ok(f.state.scenes[0].recent.some(l => l.text.includes(notice)))
+  assert.equal(f.state.scenes.at(-1)?.recent.at(-1)?.text, sent)
   assert.deepEqual([...f.chat.values()].join('\n').split('\n').filter(s => /^(비서|주인) · /.test(s)),
-    ['비서 · ' + intro, '주인 · ' + question, '비서 · ' + reply, '주인 · ' + next])
+    ['비서 · ' + intro, '주인 · ' + question, '비서 · ' + first, '비서 · ' + reply, '주인 · ' + next])
 })
 
 test('voice_owner_questions_before_and_during_intro_get_answered', async t => {

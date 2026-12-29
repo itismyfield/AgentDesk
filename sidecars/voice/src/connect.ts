@@ -180,7 +180,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       await send('notify', '음성 요청 확인 https://discord.com/channels/' + guildId + '/' + d.forum_thread_id)
     }
   }
-  async function converse(u: Turn, instruction: Instruction, fill?: 'check' | 'neutral') {
+  async function converse(u: Turn, instruction: Instruction, fill?: 'check' | 'neutral' | 'think') {
     const hint = actions.find(x => x === instruction.uncertain)
     const open = composing?.signal.aborted ? undefined : composing
     const asked = [...open?.asked ?? [], reference(u)], uncertain = hint ?? open?.uncertain
@@ -236,6 +236,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (intent === 'stop_speaking') return
     if (intent === 'stop') return work.cancel(await result.foreground)
     if (intent === 'status') return converse(u, result, 'check')
+    if (intent === 'think') return converse(u, result, 'think')
     if (result.route === 'conversation') return converse(u, result, uncertain && halted ? undefined : 'neutral')
     if (intent === 'approval') return say(pending ? '승인이나 거절은 결정 글에서 골라 줘.' : '지금 기다리는 결정은 없어. 맡길 일이 있으면 무슨 일인지 말해 줘.', 'reply')
     if (pending) return say('아직 고르지 않은 결정 글이 있어. 그것부터 골라 주고 새 일은 다시 말해 줘.', 'reply')

@@ -31,7 +31,9 @@ node tests/talk.ts 2500
 | 중간 입장, 정상 퇴장, 재연결 | 대기한 입장 안내 보존, 정상 종료 실패 0, 전사 작업자 장애 때 중지 | `voice_late_join_notice_survives_the_owner_speaking`, `voice_normal_departure_is_clean_and_rejoin_checks_the_workers` |
 | 글 생성 응답 유실·편집 실패·삭제 제한 | 새 글 중복 없이 복구, 마지막 편집 한 번 재시도, 만료 글 삭제와 입장 분리 | `voice_chat_recovers_one_lost_creation_and_the_last_edit`, `voice_chat_retries_the_final_patch_at_shutdown`, `voice_expired_post_delete_limit_does_not_delay_the_next_call` |
 | 문구와 끝인사, 질문 뒤 진행 안내 | 완전히 들려준 문구를 기록하고 진행 뒤에도 마지막 질문을 기억함 | `voice_cached_fillers_keep_the_previous_answer_and_enter_history_when_finished`, `voice_question_survives_progress_in_the_shared_record`, `voice_limits_end_the_call` |
-| 송신 준비 지연과 끼어들기 | 입장 안내 한 번, 보낸 문장 순서대로 채팅과 다음 답에 반영 | `voice_saved_intro_waits_until_the_connection_can_send`, `voice_interrupted_intro_and_reply_reach_chat_and_the_next_question_in_spoken_order` |
+| 시간벌기 문구 선택 | 한 번의 분류에서 사실·짧은 질문과 의논·계산을 구분하고 지연 안내까지 30개를 모두 재생 | `voice_classification_reaches_all_thirty_fillers_in_order` |
+| 송신 준비 지연과 끼어들기 | 입장 안내 한 번, 맞장구 뒤 다시 끊겨도 송신한 문장을 순서대로 채팅과 다음 분류·답에 반영 | `voice_saved_intro_waits_until_the_connection_can_send`, `voice_interrupted_intro_and_reply_reach_chat_and_the_next_question_in_spoken_order` |
+| 여러 문장이 든 합성 묶음 | 조각을 합쳐 송신 비율로 추정한 문장까지 기록하고 전체 길이를 모르면 첫 문장만 기록 | `an interrupted clip keeps every sentence already sent`, `streamed text is acknowledged only after all audio and the final marker are sent` |
 | 안내 전후의 질문과 작업 접수 | 첫 비대상·맞장구에도 답함, 접수 한 번, 진행은 게시 30초 뒤부터 | `voice_owner_questions_before_and_during_intro_get_answered`, `voice_ack_is_audible_while_posting_and_progress_waits_for_work` |
 | 음성방 채팅과 30일 만료 | 게시 권한 없으면 입장 중지, 같은 글 편집, 2,000자를 넘으면 이어 쓰고 만료 글 삭제 | `voice_room_requires_consent_and_publish_authority_before_listening`, `voice_room_edits_one_post_through_bursts_and_reconnect`, `voice_transcript_expires` |
 | 끊긴 답과 작업 인용 | 끊긴 문장과 중단 표시 보존, 미송신한 답·모호한 발화 제외, 승인 본문 유지 | `voice_interrupted_reply_keeps_the_started_sentence_on_departure`, `voice_handoff_quotes_recent_call_and_preserves_the_approved_request` |

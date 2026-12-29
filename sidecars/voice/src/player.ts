@@ -5,13 +5,22 @@ export type SpeechDecision = 'continued' | 'stop' | 'backchannel' | 'cough'
 type Source = { kind?: string; refs?: string[] }
 type Heard = (text: string, kind: string, refs?: string[]) => void
 const sentences = new Intl.Segmenter('ko', { granularity: 'sentence' })
-interface Clip extends SpokenClip, Source { userId: string; offset: number; filler?: FillerGroup; onFirstFrame?(): void; reply?: number; done?: boolean }
+type Batch = { bytes: number; complete: boolean }
+interface Clip extends SpokenClip, Source { userId: string; offset: number; start?: number; batch?: Batch; filler?: FillerGroup; onFirstFrame?(): void; reply?: number; done?: boolean }
+
+function spokenPrefix({ text, pcm16, offset, start = 0, batch }: Clip) {
+  text = text.trim()
+  const bytes = batch?.bytes ?? pcm16.length
+  const index = batch && !batch.complete ? 0 : Math.ceil((start + offset) * text.length / bytes) - 1
+  const sentence = sentences.segment(text).containing(index)
+  return sentence && text.slice(0, sentence.index + sentence.segment.length).trimEnd()
+}
 
 export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | undefined, delayMs = 1500, heard?: Heard,
   first?: (kind: string, refs: string[]) => void, events: { paused?: Heard; noticeDropped?(reason: string): void } = {}) {
   const pick = fillerCycle(cached)
   const pending = new Set<number>()
-  const replies = new Map<number, { cut: AbortController; kind?: string }>()
+  const replies = new Map<number, { cut: AbortController; kind?: string; batch?: Batch }>()
   let waiting: { id: number; userId: string; refs?: string[]; late: number; follow: FillerGroup; timer?: NodeJS.Timeout } | undefined
   const queue: Clip[] = []
   let generation: number | undefined
@@ -38,7 +47,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
     if (!partial) return
     const clip = partial
     const kind = clip.filler && clip.filler !== 'work' ? 'filler' : clip.filler ?? clip.kind ?? 'reply'
-    const text = state === 'finished' ? clip.text : sentences.segment(clip.text.trim()).containing(0)?.segment.trimEnd()
+    const text = state === 'finished' ? clip.text : spokenPrefix(clip)
     if (state === 'paused') {
       if (text) events.paused?.(text, kind, clip.refs)
       return
@@ -168,7 +177,13 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
   function say(clip: SpokenClip, source: number, userId: string, reply?: number, done = false) {
     if (source !== generation || (!clip.pcm16.length && clip.stream !== 'end' && !done) || clip.pcm16.length % 2) return
     if (reply !== undefined) stopFiller(reply)
-    queue.push({ ...clip, userId, offset: 0, reply, done })
+    const stream = reply !== undefined && !done ? replies.get(reply) : undefined
+    const batch = stream?.batch ?? { bytes: 0, complete: false }
+    const start = batch.bytes
+    batch.bytes += clip.pcm16.length
+    batch.complete = clip.stream !== 'chunk'
+    if (stream) stream.batch = batch.complete ? undefined : batch
+    queue.push({ ...clip, userId, offset: 0, start, batch, reply, done })
     pump()
   }
 
