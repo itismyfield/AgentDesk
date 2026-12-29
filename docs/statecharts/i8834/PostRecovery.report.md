@@ -10,8 +10,8 @@
 
 | 시작 사건 | 운영 경로와 판정 |
 |---|---|
-| 일반·헤드리스 입력과 재개 | `chat/input/start/intake_turn/agy_recorded.rs:498–515,583–622` → `A/producer.rs:1269–1302,1512–1549`에서 실제 종료를 확인한다. |
-| 도구 변경·번역 완료 | `A/producer.rs:1491–1505` → `A/live.rs:400–409,450–478,525–540`에서 닫힌 위치는 재개하지 않는다. |
+| 일반·헤드리스 입력과 재개 | `chat/input/start/intake_turn/agy_recorded.rs:498–515,583–622` → `A/producer.rs:1269–1302,1527–1564`에서 실제 종료를 확인한다. |
+| 도구 변경·번역 완료 | `A/producer.rs:1506–1520` → `A/live.rs:400–409,450–478,525–540`에서 닫힌 위치는 재개하지 않는다. |
 | 기동·재연결·채널 인계 | `discord/connect/spawns.rs:234–258`, `discord/connect/recovery_flush.rs:17–52` → `D/agy/recovery.rs:85–158` → `A/recovery_ports.rs:118–157`. |
 | 주기 복구·전체 확인 | `discord/connect.rs:136` → `discord/connect/spawns.rs:212–221,261–299` → `D/agy/recovery.rs:33–82`. 세 공급자의 에이전트 봇도 확인한다. 입력 재수집과 유휴 세션 정리 대상은 유지한다. |
 | 실행 중인 공식 중계·agy 화면 | `A/boot_recovery.rs:295–329,402–418` → `A/recovery.rs:206–329,611–631`. 읽기와 게시를 함께 진행한다. |
@@ -26,16 +26,16 @@
 
 | 사건 | 다음 상태와 근거 |
 |---|---|
-| Init | 표시를 인계했으나 메시지 번호가 없다. `A/replay.rs:584–624`와 `O/store/agy_delivery.rs:243–271`에서 요청 전에 기준점과 봇을 저장한다. |
-| Seal | `A/producer.rs:1530–1549`, `A/recovery.rs:320–329,378`, `A/autonomous.rs:373–379`에서 종료 시 먼저 봉인한다. |
-| Close | `A/live.rs:968–1011`에서 표시만 닫는다. 첨부는 `A/replay.rs:546–561`의 기존 이미지 종결을 쓴다. `O/store/agy_delivery/cards.rs:34–102`, `O/store/agy_delivery.rs:741–761`에서 형식 12와 원문·위치·봇을 검증한다. |
+| Init | 표시를 인계했으나 메시지 번호가 없다. `A/replay.rs:592–632`와 `O/store/agy_delivery.rs:243–271`에서 요청 전에 기준점과 봇을 저장한다. |
+| Seal | `A/producer.rs:1545–1564`, `A/recovery.rs:320–329,378`, `A/autonomous.rs:373–379`에서 종료 시 먼저 봉인한다. |
+| Close | `A/live.rs:968–1011`에서 표시만 닫는다. 첨부는 `A/replay.rs:554–569`의 기존 이미지 종결을 쓴다. `O/store/agy_delivery/cards.rs:34–102`, `O/store/agy_delivery.rs:741–761`에서 형식 12와 원문·위치·봇을 검증한다. |
 | Speak · ConfirmSpeech | `A/live.rs:433–436,622–643,941–948,1012–1034`과 `O/store/agy_delivery/cards.rs:22–32`. 본문에서 차감한 발화는 영수증이 있고 대기 중 수정이 없어야 끝난다. |
-| Post | `A/recovery.rs:888–922` → `A/replay.rs:363–415,480–516,563–624`. 발화와 이전 조각을 확인한 뒤 다음 필수 조각을 인계한다. |
-| Late · Confirm | 늦은 도착은 외부 사건이다. `A/replay.rs:627–656,720–771`에서 사용한 번호와 같은 봇의 닫힌 동일문을 제외하고 직접 응답 또는 유일한 이력 증거로 확인한다. |
-| Absent · Retry | `O/repost/probe/mod.rs:154–178,229–264`, `A/replay.rs:653–657,743–800`에서 두 차례의 완전한 부재 증명 후에만 한 번의 재전송 한도를 사용하고 준비 상태를 함께 저장한다. |
-| Restart | `A/live.rs:867–901`, `A/replay.rs:535–544,740–746,897–928`. 소유 세대가 바뀌면 이전 응답과 부분 조사를 신뢰하지 않는다. 저장한 종결과 사용한 한도는 유지한다. |
-| Release · StartNext | `A/replay.rs:434–476`의 정산·임대 반환·큐 확인을 순서대로 거친다. 후속 입력이 있을 때는 인계 증거를 요구한다. |
-| 정지 | `A/replay.rs:69–90,644–660,761–803`에서 증인 부재, 복수 후보, 두 번째 불명은 자동 재전송으로 풀지 않는다. |
+| Post | `A/recovery.rs:888–922` → `A/replay.rs:371–423,488–524,571–632`. 발화와 이전 조각을 확인한 뒤 다음 필수 조각을 인계한다. |
+| Late · Confirm | 늦은 도착은 외부 사건이다. `A/replay.rs:635–664,728–779`에서 사용한 번호와 같은 봇의 닫힌 동일문을 제외하고 직접 응답 또는 유일한 이력 증거로 확인한다. |
+| Absent · Retry | `O/repost/probe/mod.rs:154–178,229–264`, `A/replay.rs:661–665,751–808`에서 두 차례의 완전한 부재 증명 후에만 한 번의 재전송 한도를 사용하고 준비 상태를 함께 저장한다. |
+| Restart | `A/live.rs:867–901`, `A/replay.rs:543–552,748–754,905–936`. 소유 세대가 바뀌면 이전 응답과 부분 조사를 신뢰하지 않는다. 저장한 종결과 사용한 한도는 유지한다. |
+| Release · StartNext | `A/replay.rs:442–484`의 정산·임대 반환·큐 확인을 순서대로 거친다. 후속 입력이 있을 때는 인계 증거를 요구한다. |
+| 정지 | `A/replay.rs:69–90,652–668,769–811`에서 증인 부재, 복수 후보, 두 번째 불명은 자동 재전송으로 풀지 않는다. |
 
 ## 검사 범위와 결과
 
