@@ -213,13 +213,13 @@ def run():
     root = Path(config["root"]).expanduser()
     people = config["people"]
     if not people or not (root / "channel.enabled").exists():
-        return
+        return "disabled"
     if not config["login"] or not config["destination"]:
-        return
+        return "invalid"
     for field in ("id", "handle", "chat"):
         values = {person[field] for person in people if person[field]}
         if len(values) != len(people):
-            return
+            return "invalid"
     lock = (root / "channel.lock").open("a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     db = sqlite3.connect((Path.home() / "Library/Messages/chat.db").as_uri() + "?mode=ro", uri=True)
@@ -228,7 +228,7 @@ def run():
     for line in sys.stdin:
         signal.alarm(30)
         if not (root / "channel.enabled").exists():
-            return
+            return "disabled"
         command = json.loads(line)
         if command.get("ack"):
             channel.ack(command["ack"])
@@ -239,6 +239,8 @@ def run():
 
 if __name__ == "__main__":
     try:
-        run()
+        reason = run()
     except (BlockingIOError, ValueError) as error:
-        print(json.dumps({"error": "locked" if isinstance(error, BlockingIOError) else "invalid"}), flush=True)
+        reason = "locked" if isinstance(error, BlockingIOError) else "invalid"
+    if reason:
+        print(json.dumps({"error": reason}), flush=True)
