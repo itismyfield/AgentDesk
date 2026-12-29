@@ -174,6 +174,14 @@ mod live {
     }
 }
 pub async fn offered(data: &Data, live: &LiveText<'_>) -> bool {
+    if !crate::services::discord::queue_io::input_owner::ingress::assigned(
+        &data.shared,
+        live.channel_id,
+    )
+    .await
+    {
+        return false;
+    }
     if let Some(offer) = acp_steer::offer(data, live).await {
         settle(data, live, offer).await;
         return true;

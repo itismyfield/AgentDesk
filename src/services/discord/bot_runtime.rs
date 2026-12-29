@@ -115,12 +115,12 @@ pub struct Data {
     pub provider: ProviderKind,
 }
 
-impl Data {
-    pub(super) async fn runtime(
+impl SharedData {
+    pub(super) async fn channel_runtime(
         &self,
         channel: ChannelId,
         provider: &ProviderKind,
-    ) -> Result<Self, Error> {
+    ) -> Result<Data, Error> {
         let parent =
             crate::services::channel_roles::config_projection::known_thread_parent(channel)
                 .map(ChannelId::new)
@@ -130,7 +130,6 @@ impl Data {
             .ok_or("채널에 등록된 에이전트가 없어요.")?;
         let mut selected = None;
         for shared in self
-            .shared
             .health_registry()
             .ok_or("봇 연결을 확인하지 못했어요.")?
             .all_shared_for_provider(provider)
@@ -154,7 +153,7 @@ impl Data {
                 .get()
                 .ok_or("선택한 봇이 준비되지 않았어요.")?
                 .clone();
-            selected = Some(Self {
+            selected = Some(Data {
                 shared,
                 token,
                 provider: provider.clone(),
@@ -162,7 +161,8 @@ impl Data {
         }
         selected.ok_or_else(|| "선택한 AI의 봇이 채널에 연결되지 않았어요.".into())
     }
-
+}
+impl Data {
     pub(super) async fn authorized_target(
         &self,
         channel: ChannelId,
@@ -170,7 +170,7 @@ impl Data {
         name: &str,
         provider: &ProviderKind,
     ) -> Result<Self, Error> {
-        let data = self.runtime(channel, provider).await?;
+        let data = self.shared.channel_runtime(channel, provider).await?;
         if !super::check_auth(user, name, &data.shared, &data.token).await {
             return Err("선택한 AI를 사용할 권한이 없어요.".into());
         }
@@ -188,10 +188,14 @@ impl Data {
         let provider =
             crate::db::agents::channel_ai(pool, channel.get(), parent.get(), &self.provider, None)
                 .await?;
+        super::queue_io::input_owner::ingress::transfer(&self.shared, channel).await?;
         if provider == self.provider {
             return Ok(None);
         }
-        self.runtime(channel, &provider).await.map(Some)
+        self.shared
+            .channel_runtime(channel, &provider)
+            .await
+            .map(Some)
     }
 
     pub(super) async fn choose(
@@ -212,6 +216,7 @@ impl Data {
             Some(target),
         )
         .await?;
+        super::queue_io::input_owner::ingress::transfer(&self.shared, channel).await?;
         Ok(())
     }
 }

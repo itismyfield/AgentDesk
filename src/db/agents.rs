@@ -255,6 +255,9 @@ mod tests {
         let pick = |id, provider| channel_ai(&pool, id, 101, &ProviderKind::Claude, provider);
         pick(101, Some(&ProviderKind::Codex)).await.unwrap();
         assert_eq!(pick(102, None).await.unwrap(), ProviderKind::Codex);
+        finish_switch(&pool, 101, &ProviderKind::Claude, &ProviderKind::Codex)
+            .await
+            .unwrap();
         channel_ai(
             &pool,
             101,
@@ -325,6 +328,18 @@ pub async fn channel_ai(
             .await?,
             "외부 연결을 해제한 뒤 AI를 바꿀 수 있습니다."
         );
+        anyhow::ensure!(
+            state["previous"].is_null(),
+            "앞선 AI 전환을 마친 뒤에 다시 선택해 주세요."
+        );
+        if target != &current {
+            let unknown:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND replay_disposition='started_unclassified' AND replay_request_key LIKE 'discord:%' AND NOT EXISTS (SELECT 1 FROM turns WHERE turn_id='discord:'||$2||':'||user_msg_id))").bind(current.as_str()).bind(&key).fetch_one(&mut *tx).await?;
+            anyhow::ensure!(
+                !unknown,
+                "입력 전달 여부를 확인 중입니다. 확인 후 다시 선택해 주세요."
+            );
+            state["previous"] = current.as_str().into();
+        }
         state["provider"] = target.as_str().into();
         state["after"] = state["consumed"].as_u64().unwrap_or_default().into();
     }
@@ -333,6 +348,68 @@ pub async fn channel_ai(
     }
     tx.commit().await?;
     Ok(change.cloned().unwrap_or(current))
+}
+
+pub async fn finish_switch(
+    pool: &PgPool,
+    id: u64,
+    old: &ProviderKind,
+    new: &ProviderKind,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let key = id.to_string();
+    let setting = Setting("channel_ai", &key);
+    let mut state: serde_json::Value =
+        serde_json::from_str(&setting.lock_preference(&mut tx).await?.unwrap_or_default())?;
+    if state["previous"] == old.as_str() && state["provider"] == new.as_str() {
+        state["previous"] = serde_json::Value::Null;
+        setting.put(&mut *tx, &state.to_string(), true).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn channel_selection(
+    pool: &PgPool,
+    channel: u64,
+) -> Result<Option<(ProviderKind, Option<ProviderKind>)>> {
+    let Some(raw) = Setting("channel_ai", &channel.to_string())
+        .read(pool)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let state: serde_json::Value = serde_json::from_str(&raw)?;
+    let provider = |key: &str| {
+        state[key]
+            .as_str()
+            .and_then(ProviderKind::from_str)
+            .filter(ProviderKind::is_supported)
+    };
+    Ok(Some((
+        provider("provider").ok_or_else(|| anyhow::anyhow!("invalid channel AI"))?,
+        provider("previous"),
+    )))
+}
+
+pub async fn retire_transferred(
+    pool: &PgPool,
+    id: u64,
+    old: &str,
+    message: u64,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE intake_outbox d SET status='unknown',routing_state='superseded'
+        FROM intake_outbox r WHERE r.id=d.routing_receipt_id AND r.provider=$1 AND r.channel_id=$2
+        AND $3=ANY(r.replay_source_message_ids) AND r.replay_disposition='registered_not_started'
+        AND d.routing_state IN ('held','admitted')",
+    )
+    .bind(old)
+    .bind(id.to_string())
+    .bind(message.to_string())
+    .execute(pool)
+    .await
+    .map(drop)
 }
 
 pub const CHANNEL_AGENTS_SQL: &str = "(SELECT a.*, COALESCE(k.value::jsonb->>'provider', a.provider) AS channel_provider

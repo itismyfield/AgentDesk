@@ -286,6 +286,8 @@ pub async fn handle_event(
                 return Ok(());
             }
             let receiver=&data.provider;
+            use crate::services::tui_o::ownership::{gate as gateway_gate, GatewayOwnership};
+            if gateway_gate(receiver.as_str()).current()==GatewayOwnership::Lost{return Ok(())}
             if observation.validate(receiver,&*data.shared.settings.read().await,Some(false)).is_err(){return Ok(())}
             let selected=data.selected(channel_id,observation.effective_channel_id()).await?;
             let (data,ctx)=match selected.as_ref(){
@@ -385,7 +387,9 @@ pub async fn handle_event(
             let taken =
                 busy_inject::already_taken(&data.provider, channel_id, parent, original);
             source.finish(if taken { "already_taken" } else { "available" });
-            if taken {
+            if taken || (if let Some(pool)=&data.shared.pg_pool {
+                crate::db::turns::discord_input_recorded(pool,channel_id.get(),original.get()).await?
+            }else{false}) {
                 return Ok(());
             }
             let forwarded = forwarded_message(new_message);
@@ -696,7 +700,7 @@ pub async fn handle_event(
 
             let direct = adoption == Ok(true)
                 && crate::services::tui_o::cutover::owns_output(channel_id.get());
-            if data.shared.channel_restart_recovery_pending(channel_id) {
+            if data.shared.channel_restart_recovery_pending(channel_id) || !super::super::queue_io::input_owner::ingress::assigned(&data.shared,channel_id).await {
                 let mut queue_effects = IntakeGateQueueEffects { ctx, data };
                 let commit = commit_soft_intervention_transaction(
                     &mut queue_effects,
