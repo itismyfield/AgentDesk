@@ -91,6 +91,33 @@ impl RegistrationRace {
 mod o_restart;
 
 #[test]
+fn startup_before_hosted_recovery_asks_the_relay_to_retry() {
+    let (root, _env) = dedupe::binding_context::tests::fixture();
+    let ingress = Ingress::new();
+    let race = RegistrationRace::new(root.path(), 7_559);
+    ingress.hold_discovery();
+    let header = race.envelope().encode().unwrap();
+    let uri = format!("/hooks/claude/SessionStart?session_id={}", race.a);
+    let payload =
+        serde_json::json!({"session_id":race.a,"source":"startup","transcript_path":race.a_path});
+    let request = uuid();
+    let send = || ingress.send_envelope(&uri, &payload, Some(&request), Some(&header));
+    let retry = || {
+        let (status, body) = send();
+        assert_eq!(status, 425);
+        assert_eq!(body["reason"], "Unavailable(RestoreNotReady)");
+    };
+    retry();
+    let kind = crate::services::hosted_launch::host_kind_temp_ext_for_test();
+    let path = session_host::session_temp_path(&race.tmux, kind);
+    std::fs::write(&path, session_host::HostKind::Rex.as_str()).unwrap();
+    mark_boot_discovery_complete();
+    retry();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(send().0, 202);
+}
+
+#[test]
 fn hook_refresh_same_uuid_stop_retries_until_the_writer_can_apply_it() {
     use crate::services::tui_o::{
         ownership::OwnershipGate,

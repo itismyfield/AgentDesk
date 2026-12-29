@@ -224,9 +224,7 @@ pub(crate) mod router {
                     Failure, Kind, MissingRecovery, confirmed_front,
                 };
                 use crate::domain::provider::ProviderKind;
-                use crate::services::discord::queue_io::input_owner::{
-                    held_watch, origin::InputOrigin,
-                };
+                use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
                 use crate::services::turn_host::HostedRefusal;
                 use crate::services::turn_orchestrator::{PendingQueueItem, RetryWaitCause};
                 use std::sync::Arc;
