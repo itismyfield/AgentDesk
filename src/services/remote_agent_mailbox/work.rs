@@ -64,11 +64,10 @@ pub async fn handle(pool: &PgPool, Work { principal, action }: Work) -> Result<V
         if owner != principal || !allowed(&owner, &agent) {
             return Err(Error::Denied);
         }
-        if let Some((requested, text)) = submit {
-            if requested != agent || digest(&text) != hash {
-                return Err(Error::Conflict);
-            }
-            return Ok(json!({"state":state}));
+        if let Some((requested, text)) = submit
+            && (requested != agent || digest(&text) != hash)
+        {
+            return Err(Error::Conflict);
         }
         let changed=sqlx::query(
             "UPDATE remote_agent_requests SET work_reads=array_append(ARRAY(
@@ -100,13 +99,17 @@ pub async fn handle(pool: &PgPool, Work { principal, action }: Work) -> Result<V
         recommended: false,
     });
     let display = display(&text);
-    let hidden =
-        regex::Regex::new(r"[\p{C}\p{M}\p{Zl}\p{Zp}\x60\u{115f}\u{1160}\u{2800}\u{3164}\u{ffa0}]")
-            .unwrap();
+    static HIDDEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"[\p{C}\p{M}\p{Zl}\p{Zp}\x60\u{115f}\u{1160}\u{2800}\u{3164}\u{ffa0}&&[^\n]]",
+            r"|(?i)\[\s*(?:(?:user|external)\s*[:：]|외부\s*원문\s*(?:시작|끝))",
+        ))
+        .unwrap()
+    });
     if text.trim().is_empty()
         || text.trim() != text
         || text.len() > 8192
-        || hidden.is_match(&text.replace('\n', ""))
+        || HIDDEN.is_match(&text)
         || !fits([WORK_TITLE, &agent, &key, &display], &options)
         || crate::utils::redact::redact_known_secrets(&text) != text
     {

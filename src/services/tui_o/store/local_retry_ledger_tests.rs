@@ -390,6 +390,43 @@ fn exclusion_key_storage_preserves_replay() {
     exclude(other_provider.clone(), "tool_call_switch");
     exclude(key(7, Claude, Body, "shared"), "body_excluded");
     exclude(key(7, Claude, ToolResult, "shared"), "tool_result_panel");
+    let results = [
+        (
+            "toolu_0123456789abcdefABCDEF01",
+            "toolu_0123456789abcdefABCDEF02",
+            "normal_tool_result",
+        ),
+        (
+            "toolu_0123456789abcdefABCDEF0",
+            "toolu_0123456789abcdefABCDEF010",
+            "short",
+        ),
+        (
+            "toolu_0123456789abcdefABCDEF0-",
+            "toolu_0123456789abcdefABCDEF0_",
+            "punctuation",
+        ),
+        (
+            "repl_01234567-89ab-cdef-0123-456789abcdef",
+            "repl_01234567-89ab-cdef-0123-456789abcdee",
+            "tool_result_internal",
+        ),
+        (
+            "01234567-89ab-cdef-0123-456789abcdef",
+            "01234567-89ab-cdef-0123-456789ABCDEF",
+            "plain",
+        ),
+        (
+            "repl_01234567-89Ab-cdef-0123-456789abcdef",
+            "repl_01234567-89AB-cdef-0123-456789abcdef",
+            "mixed",
+        ),
+        ("call_같은앞부분1", "call_같은앞부분2", "미지의 사유"),
+        ("", " ", "empty"),
+    ];
+    for (native, _, reason) in results {
+        exclude(key(7, Claude, ToolResult, native), reason);
+    }
     exclude(key(7, Claude, Tool, "shared#turn"), "turn_summary_open");
     exclude(
         key(7, Claude, ToolImage, "image:current"),
@@ -486,10 +523,6 @@ fn exclusion_key_storage_preserves_replay() {
         replay.summary_turn_marks(),
         BTreeSet::from(["shared#turn".into()])
     );
-    assert_eq!(
-        replay.tool_result_keys(),
-        HashSet::from(["shared".to_owned()])
-    );
     assert!(replay.image_attempted("current"));
     assert!(replay.image_attempted("legacy"));
     assert!(!replay.image_attempted("shared"));
@@ -518,9 +551,15 @@ fn exclusion_key_storage_preserves_replay() {
 
     let committed = replay.committed_tool_results(7, Claude);
     assert!(committed.contains("shared"));
+    for (native, missing, _) in results {
+        assert!(committed.contains(native));
+        assert!(!committed.contains(missing));
+        assert_eq!(replay.excluded(&key(7, Claude, ToolResult, missing)), None);
+    }
     assert!(!replay.committed_tool_results(7, Codex).contains("shared"));
     assert!(!replay.committed_tool_results(8, Claude).contains("shared"));
-    for call in ["shared", "later"] {
+    let (original, next, _) = results[0];
+    for call in ["shared", "later", original, next] {
         let result = key(7, Claude, ToolResult, call);
         let entry = LedgerEntry::Excluded {
             unit_key: result.clone(),
@@ -532,8 +571,11 @@ fn exclusion_key_storage_preserves_replay() {
         assert_eq!(replay.excluded(&result), Some("tool_result_internal"));
     }
     assert!(!committed.contains("later"));
+    assert!(!committed.contains(next));
     let reopened = recover(&path, 100).unwrap();
-    assert!(reopened.committed_tool_results(7, Claude).contains("later"));
+    let updated = reopened.committed_tool_results(7, Claude);
+    assert!(updated.contains("later"));
+    assert!(updated.contains(next));
     assert_eq!(reopened, replay);
 
     use tool_cards::{CardEntry, Row, ToolMeta, card_key};
