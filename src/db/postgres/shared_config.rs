@@ -253,19 +253,23 @@ pub(crate) async fn seed_decision_notices(pool: &PgPool) -> sqlx::Result<()> {
     query.execute(pool).await.map(drop)
 }
 
+type RetainedInput = (i64, String, DateTime<Utc>, Option<String>, Option<String>);
+
 pub(crate) async fn mark_retained_inputs(
     db: impl PgExecutor<'_>,
     start: i64,
-) -> sqlx::Result<Vec<(i64, String, DateTime<Utc>, Option<String>)>> {
+) -> sqlx::Result<Vec<RetainedInput>> {
     let query = sqlx::query_as(
         "WITH fresh AS (
-            SELECT id, target, created_at, reason_code
+            SELECT id, target, created_at, reason_code, bot
             FROM message_outbox m WHERE source='retained_input_notice' AND created_at >= $1
             AND NOT EXISTS (SELECT 1 FROM kv_meta WHERE setting_name='workspace_ops:retained' AND scope_key=m.id::text)
          ), recorded AS (
             INSERT INTO kv_meta(setting_name,scope_key,value) SELECT 'workspace_ops:retained',id::text,'1' FROM fresh
             ON CONFLICT(key) DO NOTHING RETURNING scope_key
-         ) SELECT id,target,created_at,reason_code FROM fresh JOIN recorded ON id::text=scope_key ORDER BY id",
+         ) SELECT id,target,created_at,reason_code,(SELECT owner_instance_id FROM intake_session_owners
+             WHERE status='active' AND provider=bot AND raw_channel_id=substr(target,9))
+           FROM fresh JOIN recorded ON id::text=scope_key ORDER BY id",
     );
     let since = DateTime::from_timestamp_micros(start);
     query.bind(since).fetch_all(db).await
