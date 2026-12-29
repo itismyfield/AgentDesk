@@ -59,7 +59,23 @@ pub fn build_headless_trigger_context(
         lines.push(format!("source: {source}"));
     }
     if let Some(metadata) = metadata {
-        lines.push(format!("metadata: {}", metadata));
+        let mut visible = metadata.clone();
+        if let Some(fields) = visible.as_object_mut()
+            && (fields.remove("delegation_receipt_ref").is_some()
+                || fields
+                    .get("human_input")
+                    .and_then(|v| v["origin_id"].as_str())
+                    .is_some_and(|id| id.starts_with("dlg:") || id.starts_with("dlg-wake:")))
+            && let Some(human) = fields
+                .get_mut("human_input")
+                .and_then(serde_json::Value::as_object_mut)
+        {
+            human.remove("origin_id");
+            if human.is_empty() {
+                fields.remove("human_input");
+            }
+        }
+        lines.push(format!("metadata: {}", visible));
     }
     Some(lines.join("\n"))
 }
