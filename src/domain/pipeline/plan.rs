@@ -75,7 +75,7 @@ impl WaitReason {
 pub struct Desk<'a> {
     pub only: Option<(&'a str, &'a str)>,
     pub seat: bool,
-    pub tools_allowed: bool,
+    pub(crate) tools_allowed: bool,
     pub files_available: bool,
     pub released: bool,
     pub load: &'a dyn Fn(&Stage, &str, &Candidate) -> Result<usize, W>,
