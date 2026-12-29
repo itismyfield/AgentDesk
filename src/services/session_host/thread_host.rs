@@ -114,6 +114,13 @@ impl RecordedSeat {
 }
 
 pub fn recorded_seat(channel: u64, logical: u64) -> Option<RecordedSeat> {
+    resolve_recorded_seat(channel, logical).ok().flatten()
+}
+
+pub fn resolve_recorded_seat(
+    channel: u64,
+    logical: u64,
+) -> Result<Option<RecordedSeat>, &'static str> {
     let policy = policy_for(
         channel,
         || {
@@ -125,8 +132,8 @@ pub fn recorded_seat(channel: u64, logical: u64) -> Option<RecordedSeat> {
         },
         true,
     );
-    let node = local_node()?;
-    match policy {
+    let node = local_node().ok_or("local node unknown")?;
+    Ok(match policy {
         PolicyHost::Hosted { endpoint, .. } => {
             (node == endpoint.execution_node).then_some(RecordedSeat::Core(endpoint))
         }
@@ -139,8 +146,9 @@ pub fn recorded_seat(channel: u64, logical: u64) -> Option<RecordedSeat> {
                 .is_none_or(|home| home == node)
                 .then_some(RecordedSeat::Direct)
         }
-        PolicyHost::Unconfigured | PolicyHost::Unknown(_) => None,
-    }
+        PolicyHost::Unconfigured => None,
+        PolicyHost::Unknown(reason) => return Err(reason),
+    })
 }
 
 #[cfg(any(test, feature = "test-support"))]

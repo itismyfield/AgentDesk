@@ -198,10 +198,9 @@ fn bot_boot_settings() -> crate::config::Config {
 }
 
 #[cfg(unix)]
-pub fn agy_imessage_writer(
+pub(super) fn agy_imessage_writer(
     provider: &ProviderKind,
     destination: u64,
-    logical_channel: u64,
 ) -> Option<crate::services::imsg_reply::agy_input::WriterGate> {
     use crate::services::imsg_reply::agy_input::{WriterGate, WriterSelection};
     use crate::services::{
@@ -212,7 +211,6 @@ pub fn agy_imessage_writer(
     if !crate::services::agy_acp::plan::allows_input(enabled, provider) {
         return None;
     }
-    crate::services::turn_host::recorded_seat(destination, logical_channel)?;
     let ready = || {
         let target = cutover::boot_snapshot()?.agy_target(destination)?;
         let root = crate::config::runtime_root()?;

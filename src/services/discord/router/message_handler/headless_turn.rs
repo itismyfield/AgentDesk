@@ -6,7 +6,7 @@ use crate::services::discord::decision_drain;
 use crate::services::turn_host::ExecutionMode;
 
 mod admission;
-use admission::owner_start;
+pub(in crate::services::discord) use admission::owner_start;
 mod replay_start;
 
 mod entrypoints;
