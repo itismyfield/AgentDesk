@@ -1,50 +1,65 @@
 use super::{Arc, CancelToken, SharedData};
+use crate::domain::human_input::native_source::{Execution, Ticket};
 use crate::domain::ids::ChannelId;
+use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, ChannelStore, Command, Control, Disposition, EffectCapture, EffectClaim,
-    EffectConfirmation, EffectReason, OriginalGroup,
+    AttemptId, AttemptPhase, ChannelStore, Command, Control, Disposition, EffectCapture,
+    EffectClaim, EffectConfirmation, EffectReason, OriginalGroup,
 };
 
-impl super::native_effects::NativeEffectPorts<'_> {
-    pub async fn settle_idle(&self, channel: ChannelId, token: &Arc<CancelToken>) {
-        let (Some(nonce), Some(mailbox)) = (token.turn_nonce(), self.shared.mailbox_peek(channel))
-        else {
-            return;
-        };
-        let Ok(current) = mailbox.try_snapshot().await else {
-            return;
-        };
-        let (Some(active), Some(message)) = (current.cancel_token, current.active_user_message_id)
-        else {
-            return;
-        };
-        if !Arc::ptr_eq(&active, token) || current.active_turn_nonce.as_deref() != Some(nonce) {
-            return;
-        }
-        let Some(owners) = self.shared.restart.native_channel_owners.get() else {
-            return;
-        };
-        let Ok(Some(owner)) = owners.existing(channel.get()).await else {
-            return;
-        };
-        let active = super::active_supply::active_hosted(
-            &*owner.lock().await,
-            self.shared.provider.as_str(),
-            true,
-            true,
-        );
-        let mut matching = active.iter().filter(|(_, ticket)| {
-            ticket.owning_episode.as_ref().is_some_and(|episode| {
-                episode.turn_nonce == nonce && episode.user_message_id == message.get()
-            })
-        });
-        if let (Some((id, _)), None) = (matching.next(), matching.next()) {
-            self.settle_if_answered(&owner, id).await;
-        }
-    }
+pub(super) fn active_hosted(
+    state: &ChannelStore,
+    provider: &str,
+    keyed: bool,
+    receipted: bool,
+) -> Vec<(AttemptId, Ticket)> {
+    let settlement = state.settlement();
+    settlement
+        .attempts()
+        .filter_map(|(id, input)| {
+            let running = match input.phase {
+                AttemptPhase::Keyed { .. } => keyed,
+                AttemptPhase::Receipted { .. } => receipted,
+                _ => false,
+            };
+            (running && !settlement.native_control_ends(id)).then_some(())?;
+            let attr = input.attribution.as_ref()?;
+            attr.owning_episode.as_ref()?;
+            let attempt = &attr.key.attempt;
+            (attempt.provider == provider
+                && matches!(attempt.target.execution(), Some(Execution::Hosted(_))))
+            .then_some(())?;
+            Some((id.clone(), state.native_ticket(id)?))
+        })
+        .collect()
 }
 
-impl crate::services::discord::native_owners::ChannelOwner {
+pub(super) async fn idle_attempt(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    token: &Arc<CancelToken>,
+) -> Option<(Arc<ChannelOwner>, AttemptId)> {
+    let nonce = token.turn_nonce()?;
+    let current = shared.mailbox_peek(channel)?.try_snapshot().await.ok()?;
+    let message = current.active_user_message_id?.get();
+    if !Arc::ptr_eq(current.cancel_token.as_ref()?, token)
+        || current.active_turn_nonce.as_deref() != Some(nonce)
+    {
+        return None;
+    }
+    let owners = shared.restart.native_channel_owners.get()?;
+    let owner = owners.existing(channel.get()).await.ok()??;
+    let active = active_hosted(&*owner.lock().await, shared.provider.as_str(), true, true);
+    let mut matching = active.into_iter().filter(|(_, ticket)| {
+        ticket.owning_episode.as_ref().is_some_and(|episode| {
+            episode.turn_nonce == nonce && episode.user_message_id == message
+        })
+    });
+    let (id, _) = matching.next()?;
+    matching.next().is_none().then_some((owner, id))
+}
+
+impl ChannelOwner {
     pub async fn cancel_owned(&self, id: &AttemptId) -> Result<(), String> {
         cancel_attempt(&mut *self.lock().await, id).await
     }
