@@ -6,7 +6,7 @@ use crate::domain::ids::ChannelId;
 
 use super::super::super::adk_session::build_namespaced_session_key;
 use super::super::super::admin_host_guard::diagnostic_pane;
-use super::super::super::formatting::truncate_chars;
+use super::super::super::formatting::tool_markdown::truncate_chars;
 use super::super::super::session_locator::current_row;
 use super::super::super::{
     Intervention, SharedData,
@@ -304,7 +304,7 @@ pub async fn build_queue_report(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     current: ChannelId,
-    visible: Option<&std::collections::HashMap<String, poise::serenity_prelude::Permissions>>,
+    visible: Option<&std::collections::HashSet<String>>,
     guild: &str,
 ) -> (String, Option<String>) {
     let mut queues = mailbox_queue_snapshots(shared).await;
@@ -315,11 +315,7 @@ pub async fn build_queue_report(
                 .entry(id)
                 .or_insert_with(|| restored(snapshot.into_items()));
         }
-        queues.retain(|id, _| {
-            channels
-                .get(&id.to_string())
-                .is_some_and(|p| p.read_message_history())
-        });
+        queues.retain(|id, _| channels.contains(&id.to_string()));
     } else {
         queues.retain(|id, _| *id == current);
         if queues.is_empty() {

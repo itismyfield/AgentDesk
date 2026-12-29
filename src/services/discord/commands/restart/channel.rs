@@ -313,7 +313,7 @@ where
     let switch = match Switch::admit(of, engine, conversation, agy_screen).await {
         Ok(switch) => switch,
         Err(why) => {
-            let why = crate::services::discord::text_reply::command_reason(why);
+            let why = crate::services::discord::formatting::tool_markdown::command_reason(why);
             return say(format!("{TERMINAL_SWITCH_REFUSED} {why}")).await;
         }
     };

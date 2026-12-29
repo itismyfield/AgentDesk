@@ -1,6 +1,7 @@
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
+use crate::services::discord::outbound::bot_http;
 use crate::services::turn_orchestrator::Intervention;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -95,7 +96,13 @@ pub async fn gateway_ready_for_tests(
     }
     let (proxy, gateway, server) = discord_mock::start(state).await;
     let context = discord_mock::serenity_context(proxy, gateway).await;
-    assert!(shared.http.cached_serenity_ctx.set(context).is_ok());
+    assert!(
+        shared
+            .http
+            .gateway
+            .set(bot_http::connection(context))
+            .is_ok()
+    );
     assert!(
         shared
             .http

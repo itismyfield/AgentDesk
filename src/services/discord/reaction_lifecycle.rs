@@ -189,7 +189,8 @@ async fn thread_parent_channel_from_http(
     channel_id: ChannelId,
 ) -> Option<ChannelId> {
     let channel = channel(http, channel_id, "read").await.ok()?.guild()?;
-    let is_thread = super::session_runtime::is_actual_thread_kind(channel.kind);
+    let is_thread =
+        crate::services::discord::outbound::channel::is_actual_thread_kind(channel.kind);
     (id_bridge::channel_id(channel.id) == channel_id && is_thread)
         .then_some(channel.parent_id)
         .flatten()

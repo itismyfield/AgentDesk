@@ -30,7 +30,7 @@ fn start(
     turn: &ExecutionContext,
     channel_tui: bool,
 ) {
-    let Some(http) = shared.http.bot() else {
+    let Some(http) = crate::services::discord::outbound::bot_http::bot(&shared.http) else {
         return;
     };
     let episode = turn

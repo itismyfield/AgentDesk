@@ -22,7 +22,6 @@ pub use crate::services::cluster::intake_turn::TurnKind;
 pub use intake_dispatch::abort_transient_watch_for_test;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use intake_dispatch::boot_probe;
-use intake_dispatch::prepare_admitted_live_attachments;
 #[cfg(any(test, feature = "test-support"))]
 pub use intake_dispatch::replay_admission;
 pub use intake_dispatch::{
@@ -31,6 +30,7 @@ pub use intake_dispatch::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use intake_gate::busy_inject::test_support as busy_inject_support;
+#[cfg(any(test, feature = "test-support"))]
 pub use intake_gate::{handle_command_panel, handle_event};
 pub use message_handler::IntakeRequest;
 #[cfg(any(test, feature = "test-support"))]

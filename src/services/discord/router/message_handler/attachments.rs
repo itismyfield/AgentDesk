@@ -1,15 +1,16 @@
 use super::*;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
+use poise::serenity_prelude as serenity;
 use std::path::Path;
 
 use crate::services::cluster::attachment_transfer::uploads::Upload;
 use crate::services::discord::settings::channel_upload_dir;
 pub mod busy_inject;
 mod download;
-pub use download::AttachmentDescriptor;
+pub use super::super::intake_dispatch::AttachmentDescriptor;
 #[cfg(any(test, feature = "test-support"))]
 pub use download::TEST_DOWNLOADS;
-pub(in crate::services::discord::router) use download::prepare_portable_attachments;
+pub(in crate::services::discord) use download::prepare_portable_attachments;
 use download::{BUNDLE_DOWNLOAD_TIMEOUT, download_all};
 
 pub fn describe_attachments(msg: &serenity::Message) -> Vec<AttachmentDescriptor> {

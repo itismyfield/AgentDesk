@@ -4,7 +4,7 @@ pub use crate::services::channel_roles::config_projection::known_thread_parent;
 use crate::services::channel_roles::config_projection::{
     remember_channel_identity, remember_thread_parent,
 };
-use crate::services::discord::outbound::channel::{read_deadline, scope_intake_reads};
+use crate::services::discord::session_runtime::{read_deadline, scope_intake_reads};
 use crate::services::discord::shared_state::channel::{ChannelRead, ReadFailure, ReadMode};
 use crate::services::discord::shared_state::{ChannelCache, TurnIo};
 use tokio::time::Instant;

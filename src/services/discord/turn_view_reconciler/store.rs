@@ -107,8 +107,7 @@ impl TurnViewReconciler {
                 return Some(test_outbound(route.http()));
             }
             if self.test_http_reactions.load(Ordering::Relaxed) {
-                if !shared.http.cached_serenity_ctx.initialized()
-                    && shared.http.cached_bot_token.initialized()
+                if !shared.http.gateway.initialized() && shared.http.cached_bot_token.initialized()
                 {
                     return None;
                 }
