@@ -79,6 +79,8 @@ except (OSError, UnicodeError, ValueError) as exc:
     mapping = {"schema_version": 1, "layers": {}, "_errors": [f"layers.toml unavailable: {type(exc).__name__}"]}
 occurrences = []
 options = {"measure_structure": True} if mode == "structure" else {}
+if len(sys.argv) > 7:
+    options["cache_parent"] = Path(sys.argv[7])
 graph = analyze(Path(tree), occurrence_projection=occurrences, **options)
 projection = mb.project(graph, mapping, occurrences)
 Path(out).write_text(json.dumps({"payload": mb.baseline(graph, mapping, sha, occurrences),
@@ -190,14 +192,16 @@ def _materialize(repo, sha, destination, paths):
                     raise GateError("measurement requires regular files")
 
 
-def _start_measurement(code, tree, mapping_text, sha, workdir, label):
+def _start_measurement(code, tree, mapping_text, sha, workdir, label, cache=None):
     mapping = workdir / f"{label}-layers.toml"
     if mapping_text is not None:
         mapping.write_text(mapping_text, encoding="utf-8")
     out = workdir / f"{label}.json"
     mode = "structure" if label == "base" else "layers"
-    process = subprocess.Popen([sys.executable, "-I", "-c", DRIVER, str(code), str(tree), str(mapping), str(out), sha, mode],
-                               cwd=workdir, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    args = [sys.executable, "-I", "-c", DRIVER, str(code), str(tree), str(mapping), str(out), sha, mode]
+    if cache is not None and label == "base":
+        args.append(str(cache.parent))
+    process = subprocess.Popen(args, cwd=workdir, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     return process, out
 
 
@@ -271,7 +275,8 @@ def _base_measurement(repo, base, code_root, workdir, local, label="base"):
     tree.mkdir()
     _materialize(repo, base, tree, MEASUREMENT_INPUTS)
     code = Path(__file__).resolve().parents[2] if code_root == "head" else Path(code_root)
-    process, out = _start_measurement(code, tree, mapping + "\n" if mapping is not None else None, base, workdir, label)
+    process, out = _start_measurement(code, tree, mapping + "\n" if mapping is not None else None,
+                                      base, workdir, label, cache)
     return (process, out), None, cache
 
 

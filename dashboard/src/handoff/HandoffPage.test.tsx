@@ -136,6 +136,8 @@ it("reconnects with backoff but stops on session expiry", async () => {
   await tick(1);
   await show();
   await close(4001);
+  expect(container.textContent).toContain("화면 공유가 끝났어요");
+  expect(container.textContent).not.toContain("새 링크");
   await tick(5000);
   expect(requests).toHaveLength(3);
   expect(image()).toBeNull();
@@ -201,4 +203,24 @@ it("asks for a text field first and keeps the screen and the text when none is f
   expect(field.value).toBe("한글");
   await tap(100);
   expect(inputs()).toHaveLength(2);
+});
+
+it("keeps completion available after an interrupted send without resuming screen input", async () => {
+  const press = () => act(async () => {
+    const button = container.querySelector<HTMLButtonElement>(".handoff-done");
+    expect(button?.disabled).toBe(false);
+    button!.click();
+  });
+  await act(async () => { stream().onclose!({ code: 1006 }); });
+  await tick(250);
+  await reply(new Response(null, { status: 410 }));
+  expect(image()).toBeNull();
+  await press();
+  await reply(new Response(null, { status: 503 }));
+  expect(container.textContent).not.toContain("완료를 전달했어요");
+  expect(image()).toBeNull();
+  await press();
+  expect(requests.at(-1)!.url).toBe("/api/handoff/fixture/done");
+  await reply(Response.json({ resume_status: "delivered" }));
+  expect(container.textContent).toContain("완료를 전달했어요");
 });
