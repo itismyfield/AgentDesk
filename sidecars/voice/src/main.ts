@@ -1,15 +1,14 @@
 import { hostname } from 'node:os'
 import { defaults, openVoiceDb, prune, VoiceBudget } from './budget.ts'
+import { roomChat } from './chat.ts'
 import { connectVoice } from './connect.ts'
-import { goodbye, preparePhrases } from './fillers.ts'
-import { localTranscribe } from './listen.ts'
+import { goodbye, phraseClips, preparePhrases } from './fillers.ts'
+import { localModels, localTranscribe, prepareModels } from './listen.ts'
 import type { VoiceCall, VoiceEvent, VoiceFrame } from './events.ts'
 import { discord, startVoice } from './gateway.ts'
-import { modelConfig, price } from './model_config.ts'
+import { modelConfig, price, ttsModels } from './model_config.ts'
 import { snowflake, type Api } from './results.ts'
 import { voiceTransport } from './transport.ts'
-
-type Models = Parameters<typeof connectVoice>[1]['models']
 
 function approved(env: NodeJS.ProcessEnv) {
   if (env.VOICE_ENABLED !== '1' || env.VOICE_EXTERNAL !== '1') return
@@ -19,6 +18,7 @@ function approved(env: NodeJS.ProcessEnv) {
   if (experiment ? env.VOICE_EXPERIMENT_APPROVED !== '1' || !env.VOICE_PREVIOUS_MICROS?.trim() : env.VOICE_MODE !== 'normal')
     throw new Error('voice mode and cost approval required')
   const budget = {
+    trial: env.VOICE_TRIAL === '1',
     monthlyMicros: Number(env.VOICE_MONTHLY_MICROS ?? defaults.monthlyMicros),
     callMs: env.VOICE_CALL_MINUTES === undefined ? defaults.callMs : Number(env.VOICE_CALL_MINUTES) * 60_000,
     experiment: experiment ? { approved: true as const, previousMicros: Number(env.VOICE_PREVIOUS_MICROS) } : undefined,
@@ -37,17 +37,22 @@ export async function prepareVoicePhrases(env: NodeJS.ProcessEnv, stateDir = dis
   const settings = approved(env)
   if (!settings || env.VOICE_HOST !== hostname() || !env.GEMINI_API_KEY) throw new Error('voice preparation not approved')
   using db = openVoiceDb(stateDir, true)
-  const budget = new VoiceBudget(db, settings.budget)
+  const budget = new VoiceBudget(db, { ...settings.budget, trial: false })
   let asr: ReturnType<typeof localTranscribe> | undefined
   try {
-    return await preparePhrases(budget, settings.config, gemini(http, env.GEMINI_API_KEY), pcm => asr!.run(pcm), () => {
-      asr = open()
-      return asr.run(Buffer.alloc(32000))
-    })
+    const totals = { made: 0, skipped: 0, mismatched: 0, remaining: 0 }
+    for (const tts of ttsModels) {
+      const report = await preparePhrases(budget, { ...settings.config, tts }, gemini(http, env.GEMINI_API_KEY), pcm => asr!.run(pcm), () => {
+        asr ??= open()
+        return asr.run(Buffer.alloc(32000))
+      })
+      for (const key of Object.keys(totals) as (keyof typeof totals)[]) totals[key] += report[key]
+    }
+    return totals
   } finally { asr?.close() }
 }
 
-export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, http: Api = fetch, models?: Models) {
+export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, http: Api = fetch, models = localModels) {
   const settings = approved(env)
   if (!settings) return
   const { config } = settings
@@ -72,11 +77,14 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     return await response.json() as T
   }
   const db = openVoiceDb(gateway.stateDir, true)
+  const room = env.VOICE_CHANNEL_ID
+  const chat = roomChat(db, http, env.DISCORD_BOT_TOKEN, failed)
+  let record: ReturnType<typeof chat.open> | undefined, prepared: ReturnType<typeof prepareModels> | undefined
   let call: VoiceCall | undefined, session: ReturnType<typeof connectVoice> | undefined
   let timer: NodeJS.Timeout | undefined, hourly: NodeJS.Timeout | undefined, refresh: NodeJS.Timeout | undefined
   let stopped = false, limitReached = false, failures = 0, outage: number | undefined, closing = Promise.resolve()
-  let checking = 0, denied = false
-  let farewell: { generation: number; resolve(): void } | undefined
+  let checking = 0, denied = false, cleaning = Promise.resolve()
+  let farewell: { generation: number; bytes: number; accepted: number; resolve(): void } | undefined
   const done = Promise.withResolvers<void>()
   function failed() { failures++ }
   function detach() {
@@ -94,15 +102,18 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     clearTimeout(timer)
     clearInterval(hourly)
     clearInterval(refresh)
-    const announce = limit && session
+    const announce = limit ? session : undefined
     let frame: VoiceFrame | undefined
     try { if (announce && !denied && outage === undefined && !checking) frame = session?.farewell() } catch { failed() }
     detach()
     if (frame && call) {
       const ended = Promise.withResolvers<void>()
-      farewell = { generation: frame.generation, resolve: ended.resolve }
+      farewell = { generation: frame.generation, bytes: frame.pcm16.length, accepted: 0, resolve: ended.resolve }
       const cap = setTimeout(ended.resolve, 5000)
-      try { if (call.play(frame)) await ended.promise } catch { failed() }
+      try {
+        if (call.play(frame)) await ended.promise
+        if (farewell.accepted === farewell.bytes) announce?.heard(goodbye, 'notice')
+      } catch { failed() }
       finally { clearTimeout(cap); farewell = undefined }
     }
     try { call?.leave() } catch { failed() }
@@ -112,11 +123,14 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
         .then(r => { if (!r.ok) failed() }, failed)
     }
     await closing
+    prepared?.local.close()
+    await Promise.all([cleaning, record?.finish()]).catch(failed)
     done.resolve()
   }
   function fatal() { failed(); void stop() }
   function deny(): never {
     denied = true
+    chat.abort()
     if (call) fatal()
     throw new Error('voice authority lost')
   }
@@ -136,6 +150,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
           if (!users.some(u => u.role === 'owner' && u.discord_user_id === ownerId)) deny()
         }),
         get<{ bindings: { agentId: string; channelId: string }[] }>('/api/discord/bindings').then(({ bindings }) => {
+          if (bindings.some(b => Object.entries(b).some(([key, id]) => /channel/i.test(key) && id === room))) deny()
           const matches = bindings.filter(b => b.channelId === (parentId ?? channelId))
           if (matches.length !== 1 || matches[0].agentId !== agentId) deny()
         }),
@@ -157,11 +172,20 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       }
       return api(path, init)
     }
+    const available = ttsModels.map(m => budget.available(m))
+    const tts = budget.ttsModel(config.tts) ?? config.tts
+    const missing = phraseClips(budget, { ...config, tts }).missing().length
+    const warning = available.some(n => n < 2) ? '음성 합성 잔량이 부족해.' : '합성 한도의 실제 잔량은 알 수 없어.'
+    console.error(warning + ' 장부 기준 최대 ' + available.join('/') + '회, ' + tts + ' 준비 안 된 문구 ' + missing + '개.')
+    prepared = prepareModels(models())
+    await prepared.ready
+    await chat.prune()
     const { interaction } = gemini(http, key)
     const binding = { guildId, channelId, parentId, ownerId, agentId, ownerVerified: true, externalConsent: true, callId: budget.callId }
     function receive(event: VoiceEvent) {
       if (stopped) {
         if (farewell?.generation === event.generation) {
+          if (event.type === 'playbackProgress' && event.userId === ownerId) farewell.accepted = event.acceptedBytes
           const lost = event.type === 'error' && event.fatal || event.type === 'participant' && event.userId === ownerId && !event.present
           if (lost || event.type === 'left' || event.type === 'reconnecting' || (event.type === 'playbackStopped' && event.userId === ownerId)) farewell.resolve()
         }
@@ -173,26 +197,36 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       if (event.type === 'joined') {
         session = connectVoice({ ...binding, generation: event.generation }, {
           budget, call: call!, config, split: env.VOICE_SPLIT !== '0', lateMs, api: checked, interaction,
-          models, failed, authorized: () => !stopped, phrasesAuthorized: () => outage === undefined && !checking,
+          prepared: prepared!, failed, authorized: () => !stopped, changed: record!.changed,
         })
       }
       void session?.receive(event).catch(fatal)
     }
-    call = startVoice(env, receive, gateway, db)
+    call = startVoice(env, receive, gateway, db, async bot => {
+      record = chat.open(budget.callId, room, bot, deny)
+      await record.flush()
+    })
     if (!call) throw new Error('voice gateway unavailable')
     timer = setTimeout(() => void stop(true), budget.remaining())
-    hourly = setInterval(() => { try { prune(db) } catch { fatal() } }, 3_600_000)
+    hourly = setInterval(() => { try { prune(db); cleaning = cleaning.then(chat.prune).catch(failed) } catch { fatal() } }, 3_600_000)
     refresh = setInterval(() => { void confirm().catch(failed) }, 10_000)
     const finished = done.promise.then(() => {
-      try { return { failures, limitReached, totals: budget.totals(), usage: budget.usage() } } finally { db.close() }
+      try {
+        const timing = db.prepare(`SELECT end_ms,asr_ms,classified_ms,text_ms,sound_ms,reason FROM voice_answers
+          JOIN voice_log USING(ref) WHERE call=? ORDER BY voice_log.rowid`).all(budget.callId)
+        return { failures, limitReached, totals: budget.totals(), usage: budget.usage(), timing }
+      } finally { db.close() }
     })
     return { stop: () => stop(), finished }
-  } catch (error) { db.close(); throw error }
+  } catch (error) { prepared?.local.close(); db.close(); throw error }
 }
 
 if (import.meta.main) {
   try {
-    if (process.argv[2] === 'prune') openVoiceDb(discord.stateDir, true).close()
+    if (process.argv[2] === 'prune') {
+      using db = openVoiceDb(discord.stateDir, true)
+      await roomChat(db, fetch, process.env.DISCORD_BOT_TOKEN ?? '', () => { process.exitCode = 1 }).prune()
+    }
     else if (process.argv[2] === 'phrases') {
       const report = await prepareVoicePhrases(process.env)
       console.log(JSON.stringify(report))
@@ -203,7 +237,7 @@ if (import.meta.main) {
       minutes: Number(process.env.VOICE_CALL_MINUTES ?? defaults.callMs / 60_000),
       monthlyMicros: Number(process.env.VOICE_MONTHLY_MICROS ?? defaults.monthlyMicros),
       experimentMicros: defaults.experimentMicros,
-      Discord: '통화 음성, 글 요청, 확인 링크와 안내', AgentDesk: '주인 전사와 최근 나눈 말, 글 요청, 승인 및 상태 조회',
+      Discord: '통화 음성과 음성방 대화 기록 30일, 글 요청, 확인 링크와 안내', AgentDesk: '주인 전사와 최근 나눈 말, 글 요청, 승인 및 상태 조회',
       Gemini: 'Decision 분류용 주인 전사와 최근 나눈 말, 답변용 통화 대화 전체, 합성할 글(준비 문구 포함)', local: '말끝 판정과 전사용 음성 및 준비 문구 재전사',
     }))
     else {
