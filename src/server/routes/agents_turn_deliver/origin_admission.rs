@@ -9,10 +9,11 @@ use crate::services::session_host::thread_host::reattach_route;
 pub(super) async fn deliver(
     audit: &DeliveryAudit<'_>,
     input: &AdmissionInput<'_>,
-    request: HumanInputRequest,
+    mut request: HumanInputRequest,
     line: Option<&str>,
     reply: Option<ReplyObligation>,
     approval: Option<&mut super::card::Approval<'_>>,
+    resend: Option<crate::services::chat::button_cards::ResendAttachments>,
 ) -> RouteResponse {
     let (pool, registry, thread) = (audit.pool, audit.registry, audit.target.thread.as_ref());
     let channel = request.channel_id;
@@ -58,6 +59,15 @@ pub(super) async fn deliver(
         if let Some(response) = admission::replay_existing(pool, input, admission_source).await {
             not_echoed("replay");
             return response;
+        }
+        if let Some(files) = resend {
+            let Some(prompt) = files.prepare(pool, channel).await else {
+                return super::failure(
+                    axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                    "attachment_unavailable",
+                );
+            };
+            request.text = prompt;
         }
         #[cfg(all(test, unix))]
         if reply.is_none() {

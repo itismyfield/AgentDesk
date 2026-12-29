@@ -2364,7 +2364,15 @@ fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
         let at = record.location.unwrap();
         let target = json!({"host":at.host, "root":at.socket_addr, "owner":record.owner.logical_key,
             "execution_nonce":record.execution_nonce});
-        let receipt = prepare_steered_group(shared, &root, CHANNEL, target, "", &["second"]).await;
+        let receipt = prepare_steered_group(
+            shared,
+            &root,
+            CHANNEL,
+            target,
+            "",
+            &[(CHANNEL + 2, "second")],
+        )
+        .await;
         let original = shared
             .mailbox(channel())
             .v2_request(|slot| {
@@ -2528,8 +2536,9 @@ async fn steer_inputs(
     root: &std::path::Path,
     answered: &str,
     seed_markers: bool,
+    first: u64,
 ) -> StoredRuntime {
-    use crate::services::chat::dl_turn_finalizer_unix_test_host::native_root_tests::steered_pair;
+    use crate::services::chat::dl_turn_finalizer_unix_test_host::native_root_tests::prepare_steered_group;
     node.shared
         .turn_view_reconciler
         .record_test_reactions(test_outbound(Arc::new(serenity::Http::new(""))));
@@ -2549,7 +2558,10 @@ async fn steer_inputs(
         );
         assert_eq!(applied_marker(CHANNEL + 3).as_deref(), Some("pending"));
     }
-    steered_pair(&node.shared, root, CHANNEL, target, answered).await;
+    let inputs = [(first, "earlier"), (CHANNEL + 3, "later")];
+    prepare_steered_group(&node.shared, root, CHANNEL, target, answered, &inputs)
+        .await
+        .await;
     stored
 }
 
@@ -2716,7 +2728,7 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fai
     runtime.block_on(async {
         let node = Node::bind_for(&rig, Some(hosted::HostedState::Bound), None, &provider).await;
         install_owner(&node).await;
-        let _stored = steer_inputs(&node, &root, "earlier", true).await;
+        let _stored = steer_inputs(&node, &root, "earlier", true, CHANNEL + 2).await;
         let (prior, marker) = if provider == ProviderKind::Codex {
             (None, '➕')
         } else {
@@ -2788,6 +2800,82 @@ async fn switch_with_pending_inputs(node: &Node) -> Vec<String> {
 }
 
 #[test]
+fn a_switched_card_input_is_offered_once_and_the_next_message_starts_pg() {
+    use crate::services::chat::test_fixtures::discord_http::{MockDiscord, message_json};
+    let name = "restart_channel_tests::a_switched_card_input_is_offered_once_and_the_next_message_starts_pg";
+    let Some((rig, cores, runtime, root)) = terminal_child(name, None) else {
+        return;
+    };
+    runtime.block_on(async {
+        let (node, _hosts) = terminal_node(&rig, &cores, None).await;
+        let first = 13_656_131_243_245_009_339_u64;
+        let root = root.path().canonicalize().unwrap();
+        let _stored = steer_inputs(&node, &root, "earlier", false, first).await;
+        switch_with_pending_inputs(&node).await;
+        queue_fault(&node.shared.mailbox(channel()), Fault::None).await;
+        let mut config = crate::config_live_reload::current()
+            .map(|c| (*c).clone())
+            .unwrap_or_default();
+        config.agents = serde_yaml::from_str(&format!(
+            "[{{id: relay, name: Relay, provider: claude, channels: {{claude: '{CHANNEL}'}}}}]"
+        ))
+        .unwrap();
+        crate::config_live_reload::install(config);
+        let (_gateway, server) = refusing_gateway(&node).await;
+        let discord = MockDiscord::start_with_request(|method, _, bytes| {
+            let request = serde_json::from_slice::<Value>(bytes).unwrap_or_default();
+            let response = if *method == axum::http::Method::GET {
+                (
+                    200,
+                    json!({"id":CHANNEL.to_string(),"type":0,"name":"desk","guild_id":"12"}),
+                )
+            } else if request["nonce"].as_str().is_some_and(|n| n.len() > 25) {
+                (
+                    400,
+                    json!({"code":50035,"message":"nonce exceeds 25 characters"}),
+                )
+            } else {
+                (
+                    200,
+                    message_json(CHANNEL + 90, CHANNEL, 99, "", "2026-10-02T00:00:00+00:00"),
+                )
+            };
+            std::future::ready(Some(response))
+        })
+        .await;
+        let _rest = crate::services::chat::outbound::test_rest::install(discord.http.clone());
+        let launched = Arc::new(Mutex::new(Vec::new()));
+        complete_launches(launched.clone());
+        tokio::time::timeout(WAIT, writer_check(&node))
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            tokio::time::timeout(WAIT, owner_pass(&node)).await.unwrap();
+        }
+        let sent = discord.requests_for(CHANNEL);
+        let notices: Vec<_> = sent
+            .iter()
+            .filter(|r| r.starts_with("POST ") && r.contains("대화를 옮기느라"))
+            .collect();
+        assert_eq!(
+            *launched.lock().unwrap(),
+            ["later"],
+            "notice attempts: {notices:?}"
+        );
+        assert_eq!(notices.len(), 1, "{sent:?}");
+        let card = notices[0];
+        assert!(
+            card.contains("earlier") && card.contains("다시 보내기"),
+            "{card}"
+        );
+        assert!(!card.contains("message_reference") && !card.contains("discord.com/channels/"));
+        end_switch(CHANNEL, false);
+        server.abort();
+        node.finish().await;
+    });
+}
+
+#[test]
 fn terminal_keeps_claude_inputs_until_a_failed_settlement_recovers_pg() {
     recover_terminal(
         "restart_channel_tests::terminal_keeps_claude_inputs_until_a_failed_settlement_recovers_pg",
@@ -2853,7 +2941,7 @@ fn recover_terminal(test: &str, recovery: Recovery) {
         } else {
             "earlier"
         };
-        let stored = steer_inputs(&node, &root, answered, false).await;
+        let stored = steer_inputs(&node, &root, answered, false, CHANNEL + 2).await;
         if recovery == Recovery::Disconnect {
             refuse_disconnect(&node).await;
         }
