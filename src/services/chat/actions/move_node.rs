@@ -12,8 +12,6 @@ use crate::services::turn_orchestrator::native_settlement::{IdleBlock, IdleFailu
 use anyhow::{Context as _, Result, ensure};
 use std::collections::{BTreeMap, btree_map::Entry};
 
-pub const NODE_DELIVERIES: &str = "x-agentdesk-node-deliveries";
-
 pub fn message(reason: &str) -> &'static str {
     match reason {
         "answering" | "cancel_token" | "active attempt" | "episode" | "turn" => ANSWERING,
@@ -453,7 +451,8 @@ async fn clear(
         })
     };
     let channel_control::Reply(status, body, deliveries) = channel_control::send(
-        shared,
+        shared.pg_pool.as_ref().ok_or(false)?,
+        &shared.token_hash,
         old,
         channel,
         body,

@@ -40,13 +40,35 @@ async fn worker_reconciled(restart: &RestartLifecycle) -> bool {
 pub fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provider: &ProviderKind) {
     super::owner_cleanup::spawn(shared, provider);
     #[cfg(windows)]
-    if shared.pg_pool.is_some() {
+    if let Some(pool) = shared.pg_pool.clone() {
         let worker = shared.clone();
         crate::services::resident_loops::spawn_resident(
             format!("{}:channel_control", provider.as_str()),
             async move {
-                if worker_reconciled(&worker.restart).await {
-                    crate::services::chat::actions::channel_control::listen(worker).await;
+                use crate::services::chat::{
+                    actions::{channel_control::receiver::consume, control::WINDOWS_RELAY},
+                    agy_delivery::idle_scan_complete,
+                    pg_wakeup::{self, Topic},
+                };
+                use crate::services::cluster::node_registry::resolve_self_instance_id_without_config;
+                if !worker_reconciled(&worker.restart).await {
+                    return;
+                }
+                let mut wake = pg_wakeup::subscribe(&pool, Topic::ChannelControl);
+                let local = resolve_self_instance_id_without_config();
+                let provider = worker.provider.as_str();
+                while !pool.is_closed() && !worker.restart.shutting_down.load(Ordering::Acquire) {
+                    wake.begin_read();
+                    if WINDOWS_RELAY.get().is_some()
+                        && crate::config::runtime_root()
+                            .is_some_and(|root| idle_scan_complete(&root))
+                        && let Some(registry) = worker.health_registry()
+                        && let Err(error) =
+                            consume(&pool, &registry, &local, &worker.token_hash, provider).await
+                    {
+                        tracing::warn!(%error,"channel control read failed");
+                    }
+                    tokio::select! {()=wake.changed()=>{},()=tokio::time::sleep(std::time::Duration::from_secs(4))=>{}}
                 }
             },
         );

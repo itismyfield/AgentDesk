@@ -267,7 +267,8 @@ mod command {
                         ClearOwnerRefused(format!("노드 `{owner}` · {text}"))
                     };
                     let channel_control::Reply(status, body, _) = channel_control::send(
-                        shared,
+                        pool,
+                        &shared.token_hash,
                         &owner,
                         channel,
                         body,

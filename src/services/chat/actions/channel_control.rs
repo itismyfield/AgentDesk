@@ -1,21 +1,16 @@
-use super::{
-    control::IdleClear,
-    node::movement::{NODE_DELIVERIES, verify_family},
-};
+pub mod receiver;
+
+pub const NODE_DELIVERIES: &str = "x-agentdesk-node-deliveries";
+
 use crate::db::postgres::shared_config::{self, CHANNEL_CONTROL, Setting};
 use crate::domain::ids::{ChannelId, UserId};
 use crate::services::{
-    chat::{
-        SharedData,
-        status::{ChannelClearError, HealthRegistry},
-    },
     cluster::{
         intake_router_hook::owner_record::{self, OwnerIdentity},
         intake_worker_capabilities::direct_relay,
         readiness,
     },
     session_forwarding::{self as forward, ForwardCallerContext, ForwardResolution},
-    turn_orchestrator::native_settlement::{IdleBlock, IdleFailure},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -41,75 +36,6 @@ impl Reply {
     fn error(status: u16, reason: &str) -> Self {
         Self(status, json!({"error":reason}), None)
     }
-}
-
-pub async fn receive(
-    registry: &HealthRegistry,
-    channel: ChannelId,
-    body: &ChannelClearBody,
-    actor: &str,
-    operation: Option<Uuid>,
-    local: Option<&str>,
-    bot: Option<&str>,
-) -> Reply {
-    let provider = body.provider.as_deref();
-    if let Some(ids) = &body.idle_family {
-        let invalid = || Reply::error(409, "unverified idle clear");
-        if ids.first() != Some(&channel.get()) || body.discord_actor.is_some() {
-            return invalid();
-        }
-        let (Ok((io, shared)), Some(local)) =
-            (registry.channel_runtime(channel, provider).await, local)
-        else {
-            return Reply::error(503, "health registry unavailable in this runtime");
-        };
-        if bot.is_some_and(|token| token != shared.token_hash) {
-            return Reply::error(409, "owner");
-        }
-        let runtime = IdleClear(&io, &shared);
-        let targets = match verify_family(runtime, ids, local).await {
-            Ok(targets) => targets,
-            Err(error) => {
-                return error
-                    .downcast::<IdleBlock>()
-                    .map_or_else(|_| invalid(), |at| Reply(409, json!(at), None));
-            }
-        };
-        let deliveries = targets.delivery_header();
-        let result = targets
-            .forwarded(runtime, actor, operation)
-            .await
-            .map_err(|e| IdleFailure::Blocked(e.at(channel.get())));
-        return Reply(200, json!(result), result.is_ok().then_some(deliveries));
-    }
-    let reason = body.reason.trim().to_owned();
-    let (actor, forwarded) = match (body.discord_actor, reason.as_str()) {
-        (Some(user), "!clear") => (user.to_string(), Some("!clear")),
-        (Some(user), "/clear") => (user.to_string(), Some("/clear")),
-        (Some(_), _) => return Reply::error(400, "invalid clear command"),
-        (None, _) => (actor.to_owned(), None),
-    };
-    let outcome = match registry
-        .clear_channel(channel, provider, &actor, reason, forwarded, bot)
-        .await
-    {
-        Ok(outcome) => outcome,
-        Err(ChannelClearError::ProviderUnknown) => {
-            return Reply::error(
-                400,
-                "channel has no provider binding; name one with provider",
-            );
-        }
-        Err(ChannelClearError::Runtime(error)) => return Reply::error(503, &error),
-    };
-    let status = match (outcome.refused, outcome.cleared) {
-        (true, _) => 409,
-        (false, false) => 500,
-        (false, true) => 200,
-    };
-    let mut body = json!(outcome);
-    body["channel_id"] = json!(channel.to_string());
-    Reply(status, body, None)
 }
 
 type Failure = &'static str;
@@ -193,7 +119,8 @@ fn online<'a>(nodes: &'a [Value], id: &str) -> Result<&'a Value, Failure> {
 }
 
 pub(super) async fn send(
-    shared: &SharedData,
+    pool: &PgPool,
+    bot: &str,
     target: &str,
     channel: ChannelId,
     body: ChannelClearBody,
@@ -201,7 +128,6 @@ pub(super) async fn send(
     key: &str,
 ) -> Result<Reply, Failure> {
     use crate::services::session_host::surface_policy::{Relation, relation};
-    let pool = shared.pg_pool.as_ref().ok_or("offline")?;
     let state = ForwardCallerContext::from_live_globals(Some(pool.clone()));
     let local = state.cluster_instance_id.as_deref().ok_or("owner")?;
     let nodes = super::node::choice::registry_nodes(Some(pool))
@@ -243,7 +169,7 @@ pub(super) async fn send(
     if !direct_relay(node) || !has(&caps["intake_worker"]["features"], CHANNEL_CONTROL) {
         return Err("upgrade");
     }
-    let provider = shared.provider.as_str();
+    let provider = body.provider.as_deref().ok_or("invalid_request")?;
     if !has(&caps["routing_owner"]["rest"], provider) {
         return Err("not_ready");
     }
@@ -267,7 +193,7 @@ pub(super) async fn send(
         channel,
         policy,
         generation: generation(pool, provider, channel, policy, target, false).await?,
-        bot: shared.token_hash.clone(),
+        bot: bot.into(),
         operation,
         body,
     };
@@ -359,82 +285,5 @@ impl Request {
             return Err("expired");
         }
         Ok(())
-    }
-}
-
-#[cfg(any(windows, test, feature = "test-support"))]
-pub async fn consume(
-    shared: &SharedData,
-    registry: &HealthRegistry,
-    local: &str,
-) -> anyhow::Result<()> {
-    let Some(pool) = &shared.pg_pool else {
-        return Ok(());
-    };
-    let provider = shared.provider.as_str();
-    for (key, raw) in
-        shared_config::pending_controls(pool, local, &shared.token_hash, provider).await?
-    {
-        let mut row: Row = serde_json::from_str(&raw)?;
-        let setting = Setting(CHANNEL_CONTROL, &key);
-        row.phase = Phase::Claimed(Uuid::new_v4());
-        let claim = row.encode();
-        let acquired = match setting.exchange(pool, &raw, &claim).await {
-            Ok(changed) => changed,
-            Err(_) => setting.read(pool).await?.as_deref() == Some(claim.as_str()),
-        };
-        if !acquired {
-            continue;
-        }
-        let req = &row.request;
-        let actor = format!("api:{}", req.source);
-        let bot = Some(req.bot.as_str());
-        let reply = match req.check(pool, &key, provider).await {
-            Err(reason) => Reply::error(409, reason),
-            Ok(()) => {
-                receive(
-                    registry,
-                    req.channel,
-                    &req.body,
-                    &actor,
-                    req.operation,
-                    Some(local),
-                    bot,
-                )
-                .await
-            }
-        };
-        let Reply(status, body, _) = &reply;
-        tracing::info!(%key,channel=%req.channel,status,reason=?body.get("error"),"channel control completed");
-        row.phase = Phase::Finished(reply);
-        setting.exchange(pool, &claim, &row.encode()).await?;
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-pub(crate) async fn listen(shared: std::sync::Arc<SharedData>) {
-    use crate::services::chat::{
-        agy_delivery::idle_scan_complete,
-        pg_wakeup::{self, Topic},
-    };
-    let Some(pool) = &shared.pg_pool else { return };
-    let mut wake = pg_wakeup::subscribe(pool, Topic::ChannelControl);
-    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    while !pool.is_closed()
-        && !shared
-            .restart
-            .shutting_down
-            .load(std::sync::atomic::Ordering::Acquire)
-    {
-        wake.begin_read();
-        if super::control::WINDOWS_RELAY.get().is_some()
-            && crate::config::runtime_root().is_some_and(|root| idle_scan_complete(&root))
-            && let Some(registry) = shared.health_registry()
-            && let Err(error) = consume(&shared, &registry, &local).await
-        {
-            tracing::warn!(%error,"channel control read failed");
-        }
-        tokio::select! {()=wake.changed()=>{},()=tokio::time::sleep(Duration::from_secs(4))=>{}}
     }
 }

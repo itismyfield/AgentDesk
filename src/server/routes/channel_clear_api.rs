@@ -15,9 +15,8 @@ use crate::services::chat::actions::channel_settings::{ChannelSetting, SettingOu
 use crate::services::chat::status::ChannelClearError;
 
 use crate::services::chat::actions::channel_control::{
-    ChannelClearBody, Reply as ControlReply, receive,
+    ChannelClearBody, NODE_DELIVERIES, Reply as ControlReply, receiver::receive,
 };
-use crate::services::chat::actions::node::movement::NODE_DELIVERIES;
 
 pub async fn clear_channel(
     State(state): State<AppState>,

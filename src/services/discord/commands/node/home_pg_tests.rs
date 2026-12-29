@@ -1913,7 +1913,7 @@ mod movement_tests {
         use crate::services::session_host::thread_host::{
             DIRECT_FOR_TEST, Mode, begin_move, end_switch,
         };
-        use chat::actions::{ClearCommand, channel_control::consume};
+        use chat::actions::{ClearCommand, channel_control::receiver::consume};
         use chat::pg_wakeup::{self, Topic};
         let parent = 7930730_u64;
         let channel = ChannelId::new(parent);
@@ -1991,11 +1991,12 @@ mod movement_tests {
             }
             let _here = local(B);
             let _direct = crate::config::session_hosts::force_for_test(Some(B), &[]);
-            let wrong = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-            consume(&wrong, &registry, B).await.unwrap();
+            consume(&pool, &registry, B, "other-bot", "claude")
+                .await
+                .unwrap();
             let (first, second) = tokio::join!(
-                consume(&worker, &registry, B),
-                consume(&worker, &registry, B)
+                consume(&pool, &registry, B, TOKEN, "claude"),
+                consume(&pool, &registry, B, TOKEN, "claude")
             );
             first.unwrap();
             second.unwrap();
