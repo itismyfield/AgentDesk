@@ -31,28 +31,20 @@ from audit_maintainability.checks.module_layer_baseline import (  # noqa: E402
     BASELINE, MAPPING, MEASUREMENT_INPUTS, _edges, _id, _json, _matches_prefix, baseline_from_projection, load_mapping,
     project, uncertainty_sources)
 from audit_maintainability.checks.module_layer_ratchet import SECTIONS, _path_targets, compare  # noqa: E402
+from ci.rust_test_sources import SQL_CODE
 
 APPROVALS = "scripts/audit_maintainability/layer_approvals"
 BASE_ENV = "MODULE_LAYER_BASE_REF"
 BASE_SNAPSHOT_VERSION = 3
 EDGE_SECTIONS = ("reverse_dependencies", "indeterminate_dependencies")
-# The measurement (analyze/baseline/project) and its local imports. A test pins that this covers them.
 MEASURING_CODE = (
-    "scripts/audit_maintainability/__init__.py",
-    "scripts/audit_maintainability/common.py",
-    "scripts/audit_maintainability/rust_accessor_scan.py",
+    *(f"scripts/{name}" for name in SQL_CODE),
+    "scripts/generate_inventory_docs.py",
     "scripts/audit_maintainability/checks/__init__.py",
     "scripts/audit_maintainability/checks/module_layers.py",
     "scripts/audit_maintainability/checks/module_layer_baseline.py",
     "scripts/audit_maintainability/checks/structure_public.py",
     "scripts/audit_maintainability/checks/structure_ratchet.py",
-    "scripts/ci/rust_test_relocations.py",
-    "scripts/ci/rust_test_sources.py",
-    "scripts/rust_production.py",
-    "scripts/rust_lex.py",
-    "scripts/rust_cfg.py",
-    "scripts/rust_sql_inventory.py",
-    "scripts/generate_inventory_docs.py",
 )
 NAME = re.compile(r"[0-9]+-[a-z0-9-]+\.toml")
 SHA256 = re.compile(r"[0-9a-f]{64}")

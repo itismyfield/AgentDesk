@@ -2,8 +2,10 @@
 import copy
 import os
 import tempfile
+import time
 import unittest
 import subprocess
+from itertools import count
 from unittest.mock import patch
 from pathlib import Path
 
@@ -441,6 +443,31 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
         for source in ('fn f() { "unterminated', '/* comment', 'r###" raw'):
             with self.subTest(source=source):
                 self.assertTrue(guard.lexical_errors('src/case.rs', source))
+
+    @patch.dict(os.environ, GITHUB_ACTIONS='false')
+    def test_daily_cleanup_keeps_reused_sources_across_worktrees(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            files = [parent / tree / 'lib.rs' for tree in ('old', 'older', 'active', 'other')]
+            for path in files:
+                path.parent.mkdir()
+                path.write_text(f'fn {path.parent.name}() {{}}')
+
+            def scan(path):
+                guard.rust_test_sources.walk(path, path.parent, production=True, cache_parent=parent)
+                return set(parent.rglob('*.marshal'))
+
+            midnight = time.time() // 86400 * 86400
+            with patch('time.time', return_value=midnight + 23 * 3600):
+                scan(files[0])
+                expired = scan(files[1])
+                active, = scan(files[2]) - expired
+                other, = scan(files[3]) - expired - {active}
+                for entry in expired | {active}:
+                    os.utime(entry, (midnight - 1, midnight - 1))
+                scan(files[2])
+            with patch('time.time', return_value=midnight + 86400), patch('time.monotonic', side_effect=count()):
+                self.assertEqual(scan(files[3]), {active, other})
 
     @patch.dict(os.environ, GITHUB_ACTIONS='false')
     def test_production_walk_reuses_only_unchanged_local_sources(self):
