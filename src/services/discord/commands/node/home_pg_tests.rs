@@ -1385,7 +1385,7 @@ mod movement_tests {
             api.delete_thread(&shared, id, parent_id).await;
         }
         socket.abort();
-        external_adopt::settle_ended(&shared, &pool, &Claude).await;
+        external_adopt::settle_ended(&shared, &pool, &Claude, None).await;
         let list = external_adopt::list(&pool).await.unwrap();
         let bindings = list["bindings"].as_array().unwrap();
         assert_eq!(bindings.len(), 3);
@@ -1402,7 +1402,7 @@ mod movement_tests {
         let persistence = shared.queue_persistence_context(&Claude);
         mailbox.finish_turn(persistence).await;
         assert_eq!(refused().await, registered);
-        external_adopt::settle_ended(&shared, &pool, &Claude).await;
+        external_adopt::settle_ended(&shared, &pool, &Claude, None).await;
         assert!(movement::verify_family(idle, &[other], B).await.is_ok());
         let mut cleared = false;
         let moved = movement::apply(idle, &pick, Some(B), false, &mut cleared).await;

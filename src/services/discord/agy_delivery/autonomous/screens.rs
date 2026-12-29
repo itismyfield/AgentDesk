@@ -4,7 +4,7 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, external};
 use crate::services::{
     agy_acp::relay::launch::Screen,
     discord::{
-        external_adopt::binding::{Window, screen_window},
+        external_adopt::binding::{Change, Window, screen_window, settle_ended},
         queue_dispatch::canary_workspace::watch_directory,
     },
     session_host::{
@@ -40,7 +40,7 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
         selected_destination(&boot, channel).await.then_some(())?;
         let (gate, epoch) = fence(&boot, scope.provider, channel)?;
         let registered = || registration(channel).is_some_and(|r| r.native_session == raw);
-        let (execution, host, window) = match HostedRecord::decode(record.as_ref()) {
+        let (execution, host, mut window) = match HostedRecord::decode(record.as_ref()) {
             HostedRecord::Known(r)
                 if scope.owns(&r, channel, node.as_deref()) && recovery::screen_record(&r) =>
             {
@@ -50,15 +50,16 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 (key, Some((host, r)), window)
             }
             HostedRecord::Legacy if original && registered() => {
-                let window = Window::load(scope.pool, channel).await.ok()??;
-                (conversation, None, window)
+                let read = Window::update(scope.pool, channel, Change::Read);
+                (conversation, None, read.await.ok()??)
             }
             _ => {
                 signal_screen(channel, false);
                 return None;
             }
         };
-        let mut start = window.start.filter(|_| window.edges.len() % 2 == 1)?;
+        let mut start = window.cursor();
+        (start < window.limit()).then_some(())?;
         let (tx, mut changed) = watch::channel(true);
         let signal = Some(((conversation, epoch), tx.clone()));
         if only.is_some() {
@@ -84,7 +85,7 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
             let shared = &watcher.projection.0;
             let mut owner = watcher.gate.subscribe();
             let (mut shown, mut listening) = (None, None);
-            let (mut pending, mut ready, mut warned) = (false, None, false);
+            let (mut pending, mut warned) = (false, false);
             changed.mark_changed();
             'wake: loop {
                 let expired = tokio::select! {
@@ -120,44 +121,50 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                     }
                 } else {
                     let ended = external_probe::available(channel, "antigravity").await;
-                    (expired, ended)
+                    (true, ended)
                 };
                 let timeout = expired
                     && (host.is_some() || external::detached(&pool, &id).await.unwrap_or(false));
-                if expired && !gone && (!rest || !ready.is_some_and(|done| done || timeout)) {
-                    continue;
-                }
-                let turns = survey(&watcher.root, channel).ok()?;
                 let mut sent = HashSet::new();
-                for state in turns {
-                    if state.autonomous() && !state.is_terminal() {
-                        continue;
-                    }
-                    if !state.sealed() && !state.is_terminal() {
-                        continue 'wake;
+                for state in survey(&watcher.root, channel).ok()? {
+                    match (state.is_terminal(), state.autonomous(), state.sealed()) {
+                        (false, true, _) => continue,
+                        (false, _, false) => continue 'wake,
+                        _ => {}
                     }
                     let same = state.recorded_source().is_ok_and(|(seal, _)| {
                         matches!(seal.terminal, Terminal::Done { conversation: id, .. } if id == conversation)
                     });
-                    let live = state
-                        .live
-                        .filter(|t| same || t.execution_nonce == execution);
-                    if let Some(live) = live {
+                    let Some(live) = state.live else { continue };
+                    if same || live.execution_nonce == execution {
                         sent.extend(live.screen_inputs);
                     }
                 }
                 let source = (dest, execution, conversation);
                 let at = (window.path.clone(), start);
-                let read = Screen::typed(at, source, &sent, (rest, timeout, gone));
-                let (end, evidence, prompts) = read.await.ok()?;
-                ready = evidence;
-                for prompt in prompts {
-                    let post = watcher.post(&prompt, &mut shown);
-                    post.await.ok()?.then_some(())?;
-                    pending = prompt.terminal.is_none();
+                let limit = async {
+                    let next = Window::update(&pool, channel, Change::Read).await?;
+                    let same = next.filter(|w| w.path == window.path);
+                    window = same.ok_or("agy window changed")?;
+                    Ok(window.limit())
+                };
+                let read = Screen::typed(at, source, &sent, (rest, timeout, gone), limit);
+                let (end, prompts) = read.await.ok()?;
+                pending = prompts.last().is_some_and(|p| p.terminal.is_none());
+                for prompt in &prompts {
+                    watcher.post(prompt, &mut shown).await.ok()?.then_some(())?;
                 }
-                if gone {
-                    return window.close(&pool, &id, end).await;
+                if !pending && (end >= window.limit() || gone && window.limit() == u64::MAX) {
+                    let close = Window::update(&pool, channel, Change::Close(&window, end));
+                    if close.await.ok()?.is_none() {
+                        changed.mark_changed();
+                        continue;
+                    }
+                    drop(_lock);
+                    if window.limit() != u64::MAX {
+                        settle_ended(shared, &pool, &shared.provider, Some(&id)).await;
+                    }
+                    return Some(true);
                 }
                 if !pending {
                     start = end;

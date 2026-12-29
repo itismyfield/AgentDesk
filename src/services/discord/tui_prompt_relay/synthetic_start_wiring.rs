@@ -46,14 +46,21 @@ async fn recorded_discord_input(
     channel: ChannelId,
 ) -> bool {
     use crate::services::tui_input::human_frame::history::v2::native::frame_hashes;
+    use crate::services::tui_prompt_dedupe::take_discord_frame;
+    if prompt.provider != "codex" {
+        return false;
+    }
+    let hashes = frame_hashes(&prompt.prompt);
+    if take_discord_frame(prompt, channel.get(), &hashes).is_some() {
+        return true;
+    }
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return false;
     };
     let owner = match owners.existing(channel.get()).await {
-        Ok(Some(owner)) if prompt.provider == "codex" => owner,
+        Ok(Some(owner)) => owner,
         _ => return false,
     };
-    let hashes = frame_hashes(&prompt.prompt);
     let registrations = owner.lock().await.native_evidence_registrations();
     registrations.iter().any(|sent| {
         !sent.not_sent

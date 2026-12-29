@@ -111,6 +111,14 @@ impl Fixture {
         f
     }
     async fn without_session(channel: u64, db: TestPostgresDb, pool: sqlx::PgPool) -> Self {
+        Self::cold(channel, db, pool, None).await
+    }
+    async fn cold(
+        channel: u64,
+        db: TestPostgresDb,
+        pool: sqlx::PgPool,
+        parent: Option<u64>,
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
             "AGENTDESK_ROOT_DIR",
@@ -129,9 +137,10 @@ impl Fixture {
             }
         )).fallback(move |uri: axum::http::Uri| async move {
             let id = uri.path().rsplit('/').next().and_then(|id| id.parse::<u64>().ok()).unwrap_or(channel.get());
-            axum::Json(serde_json::json!({"id": id.to_string(), "type": 0, "name": "r1-test-cdx",
+            let parent = parent.filter(|_| id == channel.get());
+            axum::Json(serde_json::json!({"id": id.to_string(), "type": if parent.is_some() {11} else {0}, "name": "r1-test-cdx",
                     "guild_id": "8000000", "position": 0, "permission_overwrites": [], "nsfw": false,
-                    "parent_id": null,
+                    "parent_id": parent.map(|id| id.to_string()),
                 "thread_metadata":{"archived":false,"locked":false,"auto_archive_duration":1440,"archive_timestamp":"2026-10-12T00:00:00Z"}}))
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -459,14 +468,14 @@ async fn an_unreadable_turn_record_does_not_keep_a_waiting_input_from_starting_p
     f.shared.mailboxes.remove_fixture_for_test(f.channel);
 }
 
-async fn stage_routed(f: &Fixture, sender: &str) -> i64 {
+async fn stage_routed(f: &Fixture, sender: &str, generation: Option<i64>) -> i64 {
     let pool = f.shared.pg_pool.as_ref().unwrap();
     sqlx::query("INSERT INTO agents(id,name,provider) VALUES('custody-agent','fixture',$1)")
         .bind(f.provider.as_str())
         .execute(pool)
         .await
         .unwrap();
-    stage_message(f, sender, "8092801", None).await
+    stage_message(f, sender, "8092801", generation).await
 }
 
 async fn stage_message(
@@ -492,16 +501,25 @@ async fn stage_message(
 }
 
 async fn receive_routed(f: &Fixture, sender: &str) -> crate::db::intake_outbox::IntakeOutboxRow {
-    let id = stage_routed(f, sender).await;
+    let id = stage_routed(f, sender, None).await;
     promote_and_receive(f, id).await
 }
 
 async fn promote_and_receive(f: &Fixture, id: i64) -> crate::db::intake_outbox::IntakeOutboxRow {
+    deliver_to_owner(f, id, None).await
+}
+
+async fn deliver_to_owner(
+    f: &Fixture,
+    id: i64,
+    generation: Option<i64>,
+) -> crate::db::intake_outbox::IntakeOutboxRow {
     use crate::services::cluster::intake_router_hook::owner_record::custody;
     let pool = f.shared.pg_pool.as_ref().unwrap();
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let expected = generation.map(|n| (local.as_str(), n));
     assert!(
-        custody::promote(pool, id, &local, None, custody::SwitchReadiness::Wait)
+        custody::promote(pool, id, &local, expected, custody::SwitchReadiness::Wait)
             .await
             .unwrap()
     );
@@ -712,6 +730,73 @@ async fn late_routed_message_runs_before_a_newer_waiting_message_pg() {
 }
 
 #[tokio::test]
+async fn recovered_and_forwarded_inputs_start_in_the_attached_folder_pg() {
+    use crate::services::session_host::hosted_turn_launch::tests::bind_resume::attach_conversation;
+    use discord::shared_state::RestartWork;
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let mut starts = discord::router::boot_probe::observe_turn_starts();
+    for (id, route) in [
+        (8_093_311, "history"),
+        (8_093_312, "queue"),
+        (8_093_313, "worker"),
+    ] {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let parent = (route != "worker").then_some(8_093_310);
+        let f = Fixture::cold(id, db, pool.clone(), parent).await;
+        let _generation =
+            discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
+        let folder = f.root.path().join("outside");
+        std::fs::create_dir(&folder).unwrap();
+        discord::agentdesk_config::write_bindings_for_test(
+            f.root.path(),
+            serde_json::json!([{
+                "id":"parent", "name":"Parent", "provider":"codex",
+                "channel":{"id":"8093310","workspace":f.root.path(),"thread_inherit":true}
+            }]),
+        );
+        let _rest = discord::shared_state::test_rest::install(f.http.clone());
+        let context = (&pool, &f.provider, f.shared.token_hash.as_str());
+        attach_conversation(context, id, &folder).await;
+        let channel = f.channel;
+        let message = 8_092_801;
+        match route {
+            "history" => {
+                f.shared
+                    .register_restart_recovery([(channel, RestartWork::History)]);
+                let observed = discord::mailbox_snapshot(&f.shared, channel)
+                    .await
+                    .claim_observation;
+                let enqueue = discord::queue_io::mailbox_enqueue_observed_intervention;
+                let raw = item(message);
+                let result = enqueue(&f.shared, &f.provider, channel, raw, Some(observed)).await;
+                assert!(result.enqueued && result.persistence_error.is_none());
+                f.shared.finish_restart_work(channel, RestartWork::History);
+            }
+            "queue" => {
+                f.enqueue(item(message)).await;
+                f.shared.mailboxes.remove_fixture_for_test(channel);
+                assert_eq!(
+                    ingress::adopt(&f.shared, &f.provider, channel).await,
+                    Ok(true)
+                );
+            }
+            _ => {
+                let delivery = stage_routed(&f, "sender", Some(1)).await;
+                deliver_to_owner(&f, delivery, Some(1)).await;
+            }
+        }
+        drain_routed(&f).await;
+        assert_eq!(starts.try_recv().ok(), Some((id, message, true)), "{route}");
+        assert!(starts.try_recv().is_err(), "{route} started twice");
+        let (_, cwd) = discord::session_runtime::resume_launch_state_for_tests(&f.shared, channel)
+            .await
+            .unwrap();
+        assert_eq!(std::path::Path::new(&cwd), folder, "{route}");
+    }
+}
+
+#[tokio::test]
 async fn routed_owner_starts_once_despite_catch_up_and_a_second_reader_pg() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let mut f = Fixture::new(8_092_800).await;
@@ -829,7 +914,7 @@ async fn front_start_before_the_worker_proof_leaves_no_open_delivery_pg() {
     let raw = routed_original();
     f.enqueue(raw.clone()).await;
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    let id = stage_routed(&f, &local).await;
+    let id = stage_routed(&f, &local, None).await;
     let pool = f.shared.pg_pool.as_ref().unwrap();
     let wait = custody::SwitchReadiness::Wait;
     assert!(
@@ -876,7 +961,7 @@ async fn queued_before_self_delivery_starts_once_after_a_busy_turn_pg() {
     let raw = routed_original();
     f.enqueue(raw.clone()).await;
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    let id = stage_routed(&f, &local).await;
+    let id = stage_routed(&f, &local, None).await;
     let (owner, _settled) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
     let at = (f.provider.clone(), f.channel);
     let _ = start_owner_front(&f.deps(), at, &raw, "operator".into(), owner).await;

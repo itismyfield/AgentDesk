@@ -1,0 +1,11 @@
+stateDiagram-v2
+    [*] --> Ready
+    Ready --> Registered : Register / 대화 번호와 폴더 저장
+    Registered --> Managed : TakeOver / 첫 전달 후 이동 요청 소비
+    Managed --> Restarted : Restart / 실행 유지 또는 종료
+    Restarted --> Selected : Resolve / 연결에 저장된 폴더
+    Ready --> Selected : Resolve / 일반 스레드와 채널의 기존 설정
+    Selected --> Stopped : Refuse / 폴더 없음 안내
+    Selected --> Sent : Dispatch / 실행 유지 또는 검증된 번호로 재개
+    Sent --> [*]
+    Stopped --> [*]

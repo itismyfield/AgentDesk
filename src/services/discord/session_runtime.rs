@@ -138,7 +138,7 @@ pub async fn resume_launch_state_for_tests(
 }
 
 pub fn missing_workspace_notice(workspace: Option<&str>) -> String {
-    let Some(path) = workspace else {
+    let Some(path) = workspace.filter(|p| !p.is_empty()) else {
         return "이 채널에 작업 폴더가 설정되지 않아 시작하지 못했어요. 작업 폴더를 설정한 뒤 요청을 다시 보내 주세요.".into();
     };
     let folder = std::path::Path::new(path)
@@ -698,8 +698,8 @@ mod worktree_reuse_channel_isolation_tests {
         crate::services::discord::agentdesk_config::write_bindings_for_test(
             root.path(),
             serde_json::json!([{"id":"app","name":"App","provider":"codex",
-                "channels":{"codex":{"id":"123","workspace":repo},
-                            "claude":{"id":"124","workspace":main}}}]),
+                "channel":{"id":"123","workspace":repo}},
+                {"id":"main","name":"Main","provider":"claude","channel":{"id":"124","workspace":main}}]),
         );
         let thread = start(repo, "thread", "claude");
         let channel = start(repo, "channel", "codex");

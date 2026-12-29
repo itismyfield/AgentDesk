@@ -66,6 +66,13 @@ pub fn has_running(channel: u64, p: &str) -> bool {
         state.running || state.posting
     })
 }
+
+pub(crate) fn watching_screen(channel: u64) -> bool {
+    watches()
+        .get(&(channel, "antigravity".into()))
+        .is_some_and(|w| w.typed.is_some())
+}
+
 pub fn watched(channel: u64, execution: Uuid) -> bool {
     watches()
         .iter()
