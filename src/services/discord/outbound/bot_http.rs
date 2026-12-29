@@ -90,6 +90,17 @@ impl UtilityBotRuntime {
 
 pub use crate::services::chat::status::UtilityBotUserIdResolution;
 impl BotHandles {
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn set_utility_bot_http_for_tests(&self, role: UtilityBotRole, http: Arc<Http>) {
+        *self.utility_bot(role).client() = UtilityBotClient::with_http(http);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn set_utility_bot_user_id_for_tests(&self, role: UtilityBotRole, id: u64) {
+        let client = self.utility_bot(role).client().clone();
+        assert!(client.user_id.set(id).is_ok());
+    }
+
     pub async fn register_http(&self, provider: String, http: Arc<Http>) {
         self.discord_http.lock().await.push((provider, http));
     }
@@ -199,12 +210,41 @@ fn bot_names_match(registered: &str, requested: &str) -> bool {
     }
 }
 
-use crate::services::chat::shared_state::Connection;
+use crate::services::chat::ids::{self, channel_info};
 pub use crate::services::chat::shared_state::RuntimeHttpCache;
+use crate::services::chat::shared_state::{ChannelCache, Connection};
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_outbound(http: Arc<Http>) -> Arc<dyn crate::domain::outbound::OutboundDelivery> {
+    Arc::new(super::SerenityOutboundClient::new(http, Arc::default()))
+}
+
+pub(crate) fn channel_cache(cache: &Arc<serenity::Cache>) -> ChannelCache {
+    let (category, cache) = (cache.clone(), cache.clone());
+    ChannelCache {
+        category: Arc::new(move |guild, parent| {
+            let guild = category.guild(serenity::GuildId::new(guild))?;
+            guild
+                .channels
+                .get(&ids::sdk_channel(parent))
+                .map(|c| c.name.clone())
+        }),
+        info: Arc::new(move |id| {
+            let id = ids::sdk_channel(id);
+            cache.guilds().into_iter().find_map(|guild| {
+                let guild = cache.guild(guild)?;
+                let thread = || guild.threads.iter().find(|t| t.id == id);
+                guild.channels.get(&id).or_else(thread).map(channel_info)
+            })
+        }),
+    }
+}
 
 pub fn connection(ctx: serenity::Context) -> Connection {
     Connection {
-        channels: (&ctx.cache).into(),
+        channels: channel_cache(&ctx.cache),
+        #[cfg(any(test, feature = "test-support"))]
+        reactions: test_outbound(ctx.http.clone()),
         client: Box::new(ctx),
     }
 }
@@ -215,7 +255,7 @@ pub fn context(cache: &RuntimeHttpCache) -> Option<&serenity::Context> {
 
 pub fn bot(cache: &RuntimeHttpCache) -> Option<Arc<serenity::http::Http>> {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(http) = crate::services::chat::shared_state::test_rest::current() {
+    if let Some(http) = crate::services::chat::outbound::test_rest::current() {
         return Some(http);
     }
     if let Some(ctx) = context(cache) {

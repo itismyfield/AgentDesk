@@ -1,4 +1,6 @@
 use super::*;
+use crate::services::chat::mailbox_ops::mailbox_snapshot;
+use adk_engine::services::recovery_known_ids::recovery_known_arms_and_ids;
 
 pub(super) struct History<'a> {
     pub(super) scanned: &'a [serenity::Message],

@@ -47,7 +47,7 @@ async fn writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_p
             let original_request = request.clone();
             let checkpoint = f.checkpoints.clone();
             let deps = crate::services::chat::input::IntakeDeps {
-                io: (&f.discord.http).into(), cache: None, ctx_for_chained_dispatch: None,
+                io: crate::services::chat::outbound::channel::turn_io(&f.discord.http), cache: None, ctx_for_chained_dispatch: None,
                 shared: &f.shared, token: "test-token",
             };
             boot_probe::dispatch_boot_payload_for_tests(&deps, request, uploads.clone(), move || {

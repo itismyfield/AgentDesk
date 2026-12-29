@@ -12,7 +12,7 @@ const ANNOUNCE_ID: u64 = 940_487_400_000_021;
 async fn harness_with_announce() -> RelayE2eHarness {
     let harness = RelayE2eHarness::start_with_health_registry().await;
     let registry = harness.health_registry.clone().expect("a health registry");
-    registry
+    crate::services::chat::outbound::bot_http::clients(&registry)
         .set_utility_bot_user_id_for_tests(UtilityBotRole::Command, ANNOUNCE_ID)
         .await;
     harness.register_channel_in_role_map();

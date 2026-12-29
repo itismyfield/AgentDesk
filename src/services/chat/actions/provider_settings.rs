@@ -125,7 +125,7 @@ mod access {
     }
 
     impl SharedData {
-        pub(in crate::services::chat) async fn settings_provider(
+        pub async fn settings_provider(
             self: &Arc<Self>,
             channel: crate::domain::ids::ChannelId,
             provider: &ProviderKind,
@@ -133,7 +133,7 @@ mod access {
             channel_target(self, channel, provider, None).await.0
         }
 
-        pub(in crate::services::chat) async fn feature_command_channel_id(
+        pub async fn feature_command_channel_id(
             self: &Arc<Self>,
             io: &crate::services::chat::shared_state::TurnIo,
             channel_id: crate::domain::ids::ChannelId,
@@ -145,7 +145,7 @@ mod access {
             self.feature_settings_channel_id(channel_id, parent).await
         }
 
-        pub(in crate::services::chat) async fn check_settings_owner(
+        pub async fn check_settings_owner(
             &self,
             provider: &ProviderKind,
             channel_id: crate::domain::ids::ChannelId,

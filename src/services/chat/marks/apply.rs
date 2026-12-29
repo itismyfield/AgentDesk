@@ -288,13 +288,12 @@ impl TurnViewReconciler {
         let outbound = &identity.outbound;
         #[cfg(any(test, feature = "test-support"))]
         let outbound = match self.test_reaction_route.get() {
-            Some(reaction_hook_test_support::Route::Http(client)) => &test_outbound(client),
-            None if self.test_http_reactions.load(Ordering::Relaxed) => {
-                match crate::services::chat::outbound::bot_http::context(&shared.http) {
-                    Some(ctx) => &test_outbound(&ctx.http),
-                    None => outbound,
-                }
-            }
+            Some(reaction_hook_test_support::Route::Http(client)) => client,
+            None if self.test_http_reactions.load(Ordering::Relaxed) => shared
+                .http
+                .gateway
+                .get()
+                .map_or(outbound, |ctx| &ctx.reactions),
             _ => {
                 tokio::task::yield_now().await;
                 let delivery = self
