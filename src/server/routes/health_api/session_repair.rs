@@ -1,7 +1,5 @@
 use crate::domain::fix_safety::FixSafety;
-use crate::domain::provider::ProviderKind;
 use crate::services::chat::status;
-use crate::services::chat::status::HealthRegistry;
 use crate::services::health_diagnostics::ChannelSessionState;
 use axum::{
     Json,
@@ -84,22 +82,6 @@ pub(super) fn post_session(
     match result {
         Ok(session) => (session, None),
         Err(error) => (None, Some(error)),
-    }
-}
-
-pub(super) async fn snapshot_watcher_inflight(
-    registry: Option<&HealthRegistry>,
-    provider_filter: Option<&ProviderKind>,
-    channel_id: u64,
-) -> Option<status::WatcherStateSnapshot> {
-    let registry = registry?;
-    match provider_filter {
-        Some(provider) => {
-            registry
-                .snapshot_watcher_state_for_provider(provider, channel_id)
-                .await
-        }
-        None => registry.snapshot_watcher_state(channel_id).await,
     }
 }
 
