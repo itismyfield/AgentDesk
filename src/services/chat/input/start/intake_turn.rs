@@ -1258,7 +1258,6 @@ impl TurnStart<'_> {
             let nonce = turn.turn_nonce.as_deref();
             adk_session::record_turn_start_origin(shared, key, provider, channel, nonce).await;
             crate::logging::intake_stage::mark(turn.user_msg_id, "turn_start", None);
-            (shared.runtime_ports.turn_typing)(shared, provider, &turn, &host);
         }
         if let Some(handoff) = recorded {
             if self.opening {

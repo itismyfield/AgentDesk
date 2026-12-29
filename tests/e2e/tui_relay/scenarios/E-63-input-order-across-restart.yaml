@@ -21,6 +21,10 @@ notes: |
   marker in order in the new mode, or in the old mode if opening fails.
   During a separate restart of a live official turn, check that typing
   resumes while the same turn runs and stops on completion.
+  Repeat with Claude, Codex and agy, then with agy screen mode. Observe
+  the sending bot with multiple bots running. Check that losing the
+  controller stops refreshes and only the owner resumes them after
+  reattachment. Silent turns must remain silent across a restart.
   For the separate two-node check, use a registered thread on a worker.
   Send A and B while the gateway is down. Restart the gateway, then repeat
   with delayed worker discovery. Verify one delivery per message on the
