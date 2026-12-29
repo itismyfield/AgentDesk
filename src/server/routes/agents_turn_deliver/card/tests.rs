@@ -423,11 +423,12 @@ async fn handoff_owner_refusal_and_missing_endpoint_leave_only_the_outcome_pg() 
 #[test]
 fn turn_requests_cannot_answer_a_permission_card_pg() {
     use super::super::tests::post;
+    use crate::config::session_hosts;
     use crate::server::routes::domains;
     use crate::services::chat::{
         adk_session,
         button_cards::fixtures::{buttons, with_desk},
-        status,
+        runtime_store, status,
     };
     use crate::services::session_host::HostKind;
     use crate::services::turn_orchestrator::ActiveTurnKind;
@@ -443,9 +444,13 @@ fn turn_requests_cannot_answer_a_permission_card_pg() {
         shared.settings.write().await.allowed_channel_ids = vec![id];
         let registry = shared.health_registry().unwrap();
         registry.register("claude".into(), shared.clone()).await;
+        let mut config = desk.rig.config.clone();
+        config.session_hosts = session_hosts::with_boot(|boot| boot.unwrap().config().clone());
+        let _generation = runtime_store::allocate_and_publish_process_generation_for_tests(true);
+        let _ready = status::HostedReadyChannel::claude(id);
+        let _desk_hosts = session_hosts::force_config_for_test(&config);
         let _gateway = status::test_support::gateway_ready_for_tests(shared, &[id]).await;
         let _active = status::claim_kinded(shared, id, ActiveTurnKind::UserOrAgent).await;
-        let mut config = desk.rig.config.clone();
         config.discord.owner_id = Some(77);
         config.server.auth_token = None;
         let state = AppState {
@@ -504,6 +509,9 @@ fn turn_requests_cannot_answer_a_permission_card_pg() {
             let (code, reply) = post(&app, path, &body.to_string()).await;
             if path == "/api/internal/approved-input" {
                 assert_eq!(code, StatusCode::NO_CONTENT);
+            } else if path == deliver {
+                assert_eq!(code, StatusCode::OK, "{reply}");
+                assert_eq!(reply["delivery"], "queued", "{reply}");
             } else if path == resume {
                 assert!(
                     reply["command_error"].is_string() && reply["error"] != "session not found",
