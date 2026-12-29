@@ -138,6 +138,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
   try {
     const budget = new VoiceBudget(db, {
       onLimit: () => void stop(true),
+      waitForJoin: true,
       ...settings.budget,
     })
     const channel = await get<{ id: string; guild_id: string; parent_id?: string; type: number }>('/api/discord/channels/' + channelId)
@@ -197,6 +198,10 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       if (event.type === 'participant' && event.userId === ownerId && !event.present) return void stop()
       if (event.type === 'left') return detach()
       if (event.type === 'joined') {
+        if (event.generation === 1) {
+          budget.start()
+          timer = setTimeout(() => void stop(true), budget.remaining())
+        }
         session = connectVoice({ ...binding, generation: event.generation }, {
           budget, call: call!, config, split: env.VOICE_SPLIT !== '0', lateMs, api: checked, interaction,
           prepared: prepared!, failed, authorized: () => !stopped, changed: record!.changed,
@@ -206,11 +211,15 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       void session?.receive(event).catch(fatal)
     }
     call = startVoice(env, receive, gateway, db, async bot => {
+      clearTimeout(timer)
+      await confirm()
+      if (stopped) return
       record = chat.open(budget.callId, room, bot, deny)
       await record.flush()
     })
     if (!call) throw new Error('voice gateway unavailable')
-    timer = setTimeout(() => void stop(true), budget.remaining())
+    console.error('준비됨')
+    timer = setTimeout(() => void stop(), 15 * 60_000)
     hourly = setInterval(() => { try { prune(db); cleaning = cleaning.then(chat.prune).catch(failed) } catch { fatal() } }, 3_600_000)
     refresh = setInterval(() => { void confirm().catch(failed) }, 10_000)
     const finished = done.promise.then(() => {

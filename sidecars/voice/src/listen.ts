@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import childProcess from 'node:child_process'
 import { createInterface } from 'node:readline'
 import type { VoiceEvent } from './events.ts'
 import type { SpeechDecision } from './player.ts'
@@ -8,9 +8,11 @@ export type Turn = Transcript & { userId: string; generation: number; utterance:
 export type Settle = (decision?: SpeechDecision) => void
 type Models = ReturnType<typeof localModels>
 
+const startupMs = 60_000, responseMs = 20_000
+
 function worker<T>(name: string, limit = 12) {
   const { PATH, VOICE_TRANSCRIBE_MODEL, VOICE_SMART_TURN, VOICE_SILERO } = process.env
-  const child = spawn('python3', ['-u', '-m', 'models.worker', name], {
+  const child = childProcess.spawn('python3', ['-u', '-m', 'models.worker', name], {
     cwd: new URL('../', import.meta.url), stdio: ['pipe', 'pipe', 'ignore'],
     env: { PATH, VOICE_TRANSCRIBE_MODEL, VOICE_SMART_TURN, VOICE_SILERO, HF_HUB_OFFLINE: '1' },
   })
@@ -35,10 +37,10 @@ function worker<T>(name: string, limit = 12) {
   })
   return {
     close,
-    async run(pcm: Buffer) {
+    async run(pcm: Buffer, timeoutMs = responseMs) {
       if (child.killed || child.exitCode !== null || pending.length >= limit) throw new Error('voice model unavailable')
       const job = Promise.withResolvers<T>()
-      if (pending.push(job) === 1) deadline = setTimeout(close, 20_000)
+      if (pending.push(job) === 1) deadline = setTimeout(close, timeoutMs)
       child.stdin.write(pcm.toString('base64') + '\n')
       return job.promise
     },
@@ -53,8 +55,8 @@ export function localModels() {
   const vad = worker<[number, string][]>('vad', 256)
   return {
     end: turn.run, transcribe: asr.run,
-    async detect(pcm: Buffer, userId: string): Promise<[number, Buffer][]> {
-      const frames = await vad.run(Buffer.concat([Buffer.from(userId + '\n'), pcm]))
+    async detect(pcm: Buffer, userId: string, timeoutMs?: number): Promise<[number, Buffer][]> {
+      const frames = await vad.run(Buffer.concat([Buffer.from(userId + '\n'), pcm]), timeoutMs)
       return frames.map(([score, data]) => [score, Buffer.from(data, 'base64')])
     },
     close() { turn.close(); asr.close(); vad.close() },
@@ -62,12 +64,16 @@ export function localModels() {
 }
 
 export function prepareModels(local: Models) {
-  return { local, ready: warm(local) }
+  return { local, ready: warm(local, startupMs) }
 }
 
-async function warm(local: Models) {
+async function warm(local: Models, timeoutMs?: number) {
   const silence = Buffer.alloc(32000)
-  await Promise.all([local.end(silence), local.transcribe(silence), local.detect(silence.subarray(0, 1024), '')])
+  await Promise.all([
+    local.end(silence, timeoutMs),
+    local.transcribe(silence, timeoutMs),
+    local.detect(silence.subarray(0, 1024), '', timeoutMs),
+  ])
 }
 
 function echo(text: string, history: string[], playing: string) {
