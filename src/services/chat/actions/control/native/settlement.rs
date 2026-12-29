@@ -415,7 +415,8 @@ fn idle_host(host: &HostedExecution, channel: u64) -> bool {
     let mode = crate::services::session_host::terminal_choice::switch_mode(channel);
     if host.state == HostedState::Bound {
         return HostedRun::rests(&run)
-            || mode.is_some() && run.liveness() == HostLiveness::DeadOrAbsent;
+            || (mode.is_some() || host.is_recorded())
+                && run.liveness() == HostLiveness::DeadOrAbsent;
     }
     let nonce = host.execution_nonce.as_str();
     if !pending_window(host) || launch_in_flight(nonce) || not_held(nonce).is_err() {
@@ -644,7 +645,7 @@ pub(in super::super) async fn prepare<'a>(
             return Err("native clear recovery pending".into());
         }
         state = owner.lock().await;
-        let (queue, settled) = {
+        let (mut queue, settled) = {
             let live: Vec<_> = state
                 .settlement()
                 .attempts()
@@ -664,6 +665,9 @@ pub(in super::super) async fn prepare<'a>(
                 .await
                 .map_err(failure_at("queue_capture"))?
         };
+        if idle_only {
+            queue.preserve_waiting();
+        }
         let reservations = state
             .settlement()
             .attempts()

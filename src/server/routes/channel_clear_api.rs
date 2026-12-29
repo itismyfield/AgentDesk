@@ -61,7 +61,7 @@ pub async fn clear_channel(
     let provider = body.provider.as_deref();
     if let Some(ids) = body.idle_family {
         use crate::services::chat::actions::node::movement::verify_family;
-        use crate::services::turn_orchestrator::native_settlement::IdleBlock;
+        use crate::services::turn_orchestrator::native_settlement::{IdleBlock, IdleFailure};
         use adk_chat::services::chat::outbound::ports::IdleClear;
         if ids.first() != Some(&channel_id.get()) || body.discord_actor.is_some() {
             return refusal(StatusCode::CONFLICT, "unverified idle clear");
@@ -70,23 +70,26 @@ pub async fn clear_channel(
         let Ok((http, shared)) = runtime.await else {
             return unavailable();
         };
-        let gate = shared.dispatch.admission_gate(channel_id.get());
-        let (Ok(_gate), Some(local)) = (gate.try_write_owned(), local) else {
+        let Some(local) = local else {
             return unavailable();
         };
         let runtime = IdleClear(&http, &shared);
         let targets = match verify_family(runtime, &ids, local).await {
             Ok(targets) => targets,
             Err(error) => {
-                let (status, mut body) = refusal(StatusCode::CONFLICT, "unverified idle clear");
-                if let Some(at) = error.downcast_ref::<IdleBlock>() {
-                    body.0["channel"] = json!(at.channel);
-                    body.0["reason"] = json!(at.reason);
-                }
-                return (status, body);
+                return match error.downcast::<IdleBlock>() {
+                    Ok(at) => (StatusCode::CONFLICT, Json(json!(at))),
+                    Err(_) => refusal(StatusCode::CONFLICT, "unverified idle clear"),
+                };
             }
         };
-        let result = targets.run(runtime, &actor).await;
+        let operation = headers
+            .get("x-agentdesk-node-operation")
+            .and_then(|s| s.to_str().ok()?.parse().ok());
+        let result = targets
+            .forwarded(runtime, &actor, operation)
+            .await
+            .map_err(|e| IdleFailure::Blocked(e.at(channel_id.get())));
         return (StatusCode::OK, Json(json!(result)));
     }
     let (actor, forwarded) = match (body.discord_actor, reason.as_str()) {

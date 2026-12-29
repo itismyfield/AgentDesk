@@ -2,24 +2,36 @@ use super::choice::{NodePickerPending, STREAM_REQUIRED, UNCLEAR, default_home};
 use crate::db::channel_home_preferences::{self as homes, WriteOutcome};
 use crate::db::dispatched_sessions::hosted_execution::http_force::detach_retired;
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::actions::control::{IdleClear, check_idle as mailbox_idle};
+use crate::services::chat::actions::control::{IdleClear, check_idle as mailbox_idle, clear_idle};
 use crate::services::cluster::intake_router_hook::owner_record::*;
 use crate::services::session_forwarding::{
     self as forward, ForwardCallerContext, ForwardResolution,
 };
+use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::tui_o::cutover;
-use crate::services::turn_orchestrator::native_settlement::IdleBlock;
-use crate::services::turn_orchestrator::native_settlement::{IdleFailure, IdleResult};
+use crate::services::turn_orchestrator::ChannelMailboxHandle;
+use crate::services::turn_orchestrator::native_settlement::{IdleBlock, IdleFailure, IdleResult};
 use anyhow::{Context as _, Result, ensure};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub fn message(reason: &str) -> &'static str {
     match reason {
-        "answering" | "cancel_token" | "active attempt" | "episode" => ANSWERING,
+        "answering" | "cancel_token" | "active attempt" | "episode" | "turn" => ANSWERING,
         "native clear cannot prove the exact primary" => ANSWERING,
         "queued" | "v2_queue" | "reservations" => QUEUED,
-        "external" => ATTACHED_SESSION,
-        "transition" | "native clear transition busy" | "host busy" => SWITCHING,
-        "clear in progress" | "clear_driver" | "delivery" => SWITCHING,
+        "external" => "외부 세션이 연결되어 있어요. 연결을 푼 뒤에 다시 골라 주세요.",
+        "transition" | "native clear transition busy" | "retiring" => SWITCHING,
+        "host busy" | "busy" => "이전 컴퓨터에서 작업이 끝났는지 확인한 뒤 다시 골라 주세요.",
+        "custody" | "delivery" => "답변이 도착했는지 /status로 확인해 주세요.",
+        "offline" | "relay_unavailable" => "이전 컴퓨터의 연결을 확인한 뒤 다시 골라 주세요.",
+        "absent_selector" | "selector_capture" | "selector" => {
+            "대화가 바뀌었어요. /status로 확인해 주세요."
+        }
+        "clear_failed" | "retire_changed" | "blocked_writer" | "memory" => {
+            "종료 여부를 /status로 확인해 주세요."
+        }
+        "unproven" => "대기 글을 이미 보냈는지 알 수 없어요. 이전 컴퓨터에서 글을 확인해 주세요.",
+        "clear in progress" | "clear_driver" => SWITCHING,
         "unresolved" => UNRESOLVED,
         "agy_registration" => "agy 채널의 ACP 등록을 확인해 주세요.",
         "home" => "이 채널의 실행 엔진과 기본 컴퓨터를 확인해 주세요.",
@@ -31,20 +43,8 @@ pub fn message(reason: &str) -> &'static str {
 const ANSWERING: &str = "지금 답이 끝난 뒤에 다시 골라 주세요.";
 const QUEUED: &str =
     "아직 답하지 않은 글이 있어요. 답이 끝나거나 글을 취소한 뒤에 다시 골라 주세요.";
-const ATTACHED_SESSION: &str = "외부 세션이 연결되어 있어요. 연결을 푼 뒤에 다시 골라 주세요.";
 const SWITCHING: &str = "대화를 시작하거나 끝내는 중이에요. 잠시 뒤에 다시 골라 주세요.";
 const UNRESOLVED: &str = "어느 채널의 스레드인지 확인하지 못했어요. 잠시 뒤에 다시 골라 주세요.";
-
-pub(super) fn thread_action(reason: &str) -> &'static str {
-    match reason {
-        "stream" => "`/tuimode off`로 공식 통신 방식을 선택한 뒤 다시 옮겨 주세요.",
-        "external" => "외부 세션 연결을 푼 뒤 다시 옮겨 주세요.",
-        "queued" | "v2_queue" | "reservations" => "대기 글을 취소하거나 답변을 기다려 주세요.",
-        "answering" | "cancel_token" | "active attempt" | "episode" => ANSWERING,
-        "unresolved" => "상위 채널을 확인한 뒤 다시 옮겨 주세요.",
-        _ => "진행 중인 작업을 확인한 뒤 다시 옮겨 주세요.",
-    }
-}
 
 async fn family(
     db: &mut sqlx::PgConnection,
@@ -114,25 +114,109 @@ async fn family(
 const ATTACHED: &str = "SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND channel_id=$2
            AND (hosted_execution IS NOT NULL OR active_dispatch_id IS NOT NULL OR raw_provider_session_id IS NOT NULL OR claude_session_id IS NOT NULL))";
 
+#[derive(Default)]
 pub struct IdleTargets {
     rows: Vec<(u64, OwnerIdentity, Option<i64>)>,
     clear: Vec<u64>,
+    queued: BTreeMap<u64, (ChannelMailboxHandle, String)>,
+    gates: Vec<tokio::sync::OwnedRwLockWriteGuard<()>>,
 }
 
 impl IdleTargets {
-    pub async fn run(&self, runtime: IdleClear<'_>, actor: &str) -> IdleResult {
+    async fn release(self) {
+        for (channel, (mailbox, snapshot)) in self.queued {
+            let release = mailbox
+                .v2_request(move |slot| slot.as_mut().ok_or("no queue")?.transferred(snapshot));
+            if let Err(error) = release.await {
+                tracing::warn!(channel, %error, "transferred input remains on previous node");
+            }
+        }
+    }
+
+    pub async fn forwarded(
+        self,
+        runtime: IdleClear<'_>,
+        actor: &str,
+        operation: Option<uuid::Uuid>,
+    ) -> IdleResult {
+        if self.queued.is_empty() {
+            return self.run(runtime, actor).await;
+        }
+        let pool = runtime.1.pg_pool.clone().ok_or(false)?;
+        let (parent, id, _) = &self.rows[0];
+        let prior = homes::read(&pool, id).await.map_err(|_| false)?;
+        let Some(operation) = operation.filter(|op| !prior.is_some_and(|h| h.operation_id == *op))
+        else {
+            return Err(IdleFailure::Blocked(IdleBlock::new(*parent, "unproven")));
+        };
+        let ended = self.run(runtime, actor).await?;
+        tokio::spawn(async move {
+            let confirmed = async {
+                let id = &self.rows[0].1;
+                let mut tx = pool.begin().await?;
+                custody::lock(&mut tx, id).await?;
+                homes::read(&mut *tx, id).await
+            };
+            match confirmed.await {
+                Ok(Some(home)) if home.operation_id == operation => self.release().await,
+                Err(error) => tracing::warn!(%error, "node transfer unconfirmed"),
+                _ => (),
+            }
+        });
+        Ok(ended)
+    }
+
+    async fn run(&self, runtime: IdleClear<'_>, actor: &str) -> IdleResult {
         use crate::services::session_host::terminal_choice::switch_mode;
-        let ids = self.rows.iter().map(|row| row.0);
-        let needs_clear = |id: &u64| self.clear.contains(id) || switch_mode(*id).is_some();
-        let clear: Vec<_> = ids.filter(needs_clear).collect();
-        let ended = runtime.run(&clear, actor).await?;
+        let needed = |id: &u64| self.clear.contains(id) || switch_mode(*id).is_some();
+        let clear: Vec<_> = self.rows.iter().map(|r| r.0).filter(needed).collect();
+        let routed = |id| self.queued.contains_key(&id);
+        let ended = clear_idle(runtime, &clear, actor, routed).await?;
+        for (&channel, (mailbox, expected)) in &self.queued {
+            let proof = mailbox
+                .v2_request(|slot| slot.as_ref().ok_or("no queue")?.routed_items().map(|p| p.0));
+            if proof.await.as_ref() != Ok(expected) {
+                return Err(IdleFailure::Blocked(IdleBlock {
+                    partial: true,
+                    ..IdleBlock::new(channel, "unproven")
+                }));
+            }
+        }
         if ended.len() != clear.len() {
             return Err(true.into());
         }
-        let mut proofs: std::collections::HashMap<_, _> = clear.iter().zip(ended).collect();
-        let ordered = self.rows.iter().map(|row| proofs.remove(&row.0).flatten());
+        let mut proofs: BTreeMap<_, _> = clear.into_iter().zip(ended).collect();
+        let ordered = self.rows.iter().map(|r| proofs.remove(&r.0).flatten());
         Ok(ordered.collect())
     }
+}
+
+async fn routed_queue(
+    db: &mut sqlx::PgConnection,
+    IdleClear(_, shared): IdleClear<'_>,
+    channel: u64,
+    old: &str,
+) -> Result<(ChannelMailboxHandle, String)> {
+    use crate::services::chat::input::dispatch::replay_admission::discord_input;
+    let mailbox = shared.mailbox(channel.into());
+    let (snapshot, items) = mailbox
+        .v2_request(|slot| slot.as_ref().ok_or("no queue")?.routed_items())
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let provider = shared.provider.as_str();
+    for item in items {
+        let sources = item.source_message_ids;
+        let input = discord_input(provider, channel, item.message_id, sources, &item.text);
+        let found: i64 = sqlx::query_scalar("SELECT count(*) FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id
+             JOIN intake_session_owners o ON o.provider=d.provider AND o.raw_channel_id=d.channel_id AND o.owner_instance_id=d.owner_instance_id AND o.generation=d.owner_generation
+             WHERE r.replay_disposition='registered_not_started' AND r.replay_request_key=$1 AND r.user_text=$2 AND r.replay_source_message_ids=$3
+             AND r.provider=d.provider AND r.channel_id=d.channel_id AND d.provider=$5 AND d.channel_id=$6 AND o.status='active' AND o.routing_cleanup IS NULL
+             AND d.routing_state='admitted' AND d.target_instance_id=$4 AND d.owner_instance_id=$4 AND d.status IN ('done','spawned')")
+            .bind(input.request_key).bind(input.original_text).bind(input.sources).bind(old)
+            .bind(provider).bind(input.channel).fetch_one(&mut *db).await?;
+        ensure!(found == 1);
+    }
+    Ok((mailbox, snapshot))
 }
 
 async fn check_idle(
@@ -141,7 +225,7 @@ async fn check_idle(
     channel: u64,
     old: Option<&str>,
     moving: bool,
-) -> Result<bool> {
+) -> Result<(bool, bool)> {
     let open = crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
     let persistence = shared.queue_persistence_context(&shared.provider);
     let (queued, busy, attached, answering, external): (bool, bool, bool, bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -177,11 +261,16 @@ async fn check_idle(
         .v2_ensure_channel(&persistence, channel)
         .await
         .map_err(|_| blocked("queue_load"))?;
-    mailbox_idle(&mailbox, None).await.map_err(blocked)?;
+    let local = moving && old == crate::config::session_hosts::local_node().as_deref();
+    let queued = match mailbox_idle(&mailbox, None, false).await {
+        Ok(()) => false,
+        Err("v2_queue") if local && uses_relay(&shared.provider, channel.get()) => true,
+        Err(why) => return Err(blocked(why).into()),
+    };
     let transition = shared.session_transition_locks.lock(channel);
     let switching = old.is_some() && transition.try_lock().is_err();
     ensure!(!switching, blocked("transition"));
-    Ok(attached)
+    Ok((attached, queued))
 }
 
 async fn idle_targets(
@@ -191,23 +280,42 @@ async fn idle_targets(
     old: &str,
 ) -> Result<IdleTargets> {
     let provider = runtime.1.provider.as_str();
-    let (mut rows, mut clear) = (Vec::new(), Vec::new());
+    let mut targets = IdleTargets::default();
+    let policies: BTreeSet<_> = channels
+        .iter()
+        .copied()
+        .map(cutover::writer_policy_channel)
+        .collect();
+    for channel in policies {
+        let gate = runtime.1.dispatch.admission_gate(channel);
+        targets.gates.push(
+            gate.try_write_owned()
+                .map_err(|_| IdleBlock::new(channel, "transition"))?,
+        );
+    }
     for &channel in channels {
         let id = OwnerIdentity::new(provider, &channel.to_string());
         let owner = read_latest_owner_in_tx(tx, &id).await?;
         let moving = owner
             .as_ref()
             .is_none_or(|o| o.status == "active" && o.owner_instance_id == old);
-        let attached = check_idle(tx, runtime, channel, Some(old), moving).await?;
+        let (attached, waiting) = check_idle(tx, runtime, channel, Some(old), moving).await?;
         if moving {
-            if rows.is_empty() || attached {
-                clear.push(channel);
+            if waiting {
+                let proof = routed_queue(tx, runtime, channel, old)
+                    .await
+                    .map_err(|_| IdleBlock::new(channel, "unproven"))?;
+                targets.queued.insert(channel, proof);
             }
-            rows.push((channel, id, owner.map(|o| o.generation)));
+            if targets.rows.is_empty() || attached || waiting {
+                targets.clear.push(channel);
+            }
+            let generation = owner.map(|o| o.generation);
+            targets.rows.push((channel, id, generation));
         }
     }
-    ensure!(rows.first().is_some_and(|row| row.0 == channels[0]));
-    Ok(IdleTargets { rows, clear })
+    ensure!(targets.rows.first().is_some_and(|row| row.0 == channels[0]));
+    Ok(targets)
 }
 
 #[tracing::instrument(skip(runtime, local), err(level = "warn"))]
@@ -234,29 +342,30 @@ async fn clear(
     runtime: IdleClear<'_>,
     old: &str,
     targets: &IdleTargets,
-    actor: crate::domain::ids::UserId,
+    pick: &NodePickerPending,
 ) -> IdleResult {
     let shared = runtime.1;
     let state = ForwardCallerContext::from_live_globals(shared.pg_pool.clone());
+    let offline = || IdleFailure::Blocked(IdleBlock::new(targets.rows[0].0, "offline"));
     let pool = shared.pg_pool.as_ref().ok_or(false)?;
     match forward::resolve_forward_target(&state, Some(old), pool).await {
         ForwardResolution::Local if state.cluster_instance_id.as_deref() == Some(old) => {
-            targets.run(runtime, &actor.to_string()).await
+            targets.run(runtime, &pick.owner.to_string()).await
         }
         ForwardResolution::Forward(target) => {
             let channels: Vec<_> = targets.rows.iter().map(|row| row.0).collect();
             let path = format!("/api/channels/{}/clear", channels[0]);
             let request = forward::trusted_request(&state, &target, reqwest::Method::POST, &path)
-                .map_err(|_| false)?;
-            let response = request.json(&serde_json::json!({"reason":"/node","provider":shared.provider.as_str(),"idle_family":channels}))
-                .send().await.map_err(|_|false)?;
+                .map_err(|_| offline())?;
+            let response = request.header("x-agentdesk-node-operation", pick.operation.to_string()).json(&serde_json::json!({"reason":"/node","provider":shared.provider.as_str(),"idle_family":channels}))
+                .send().await.map_err(|_| offline())?;
             if response.status() == reqwest::StatusCode::CONFLICT {
                 return Err(response.json::<IdleFailure>().await.map_err(|_| false)?);
             }
-            let response = response.error_for_status().map_err(|_| false)?;
+            let response = response.error_for_status().map_err(|_| offline())?;
             response.json().await.map_err(|_| false)?
         }
-        _ => Err(false.into()),
+        _ => Err(offline()),
     }
 }
 
@@ -269,17 +378,13 @@ pub async fn apply(
 ) -> Result<WriteOutcome> {
     let shared = runtime.1;
     let parent = pick.target_channel_id.get();
-    let _gate = shared.dispatch.admission_gate(parent).try_write_owned()?;
     let pool = shared.pg_pool.as_ref().context("PG unavailable")?;
     let provider = &pick.provider;
     ensure!(provider == shared.provider.as_str());
+    let blocked = |why| IdleBlock::new(parent, why);
     if shared.provider == ProviderKind::Antigravity {
-        ensure!(
-            cutover::with_boot_channels(
-                |boot| boot.is_some_and(|b| b.agy_channels().contains(&parent))
-            ),
-            IdleBlock::new(parent, "agy_registration")
-        );
+        let agy = cutover::with_boot_channels(|boot| Some(boot?.agy_channels().contains(&parent)));
+        ensure!(agy == Some(true), blocked("agy_registration"));
     }
     let mut tx = pool.begin().await?;
     let id = &OwnerIdentity::new(provider, &parent.to_string());
@@ -304,10 +409,7 @@ pub async fn apply(
     if direct && shared.provider != ProviderKind::Antigravity {
         use crate::services::chat::runtime_store::channel_prefs::{surfaces, terminal_moves};
         use crate::services::session_host::terminal_choice::Mode;
-        ensure!(
-            cutover::intake_route::configured_home(provider, parent).is_some(),
-            IdleBlock::new(parent, "home")
-        );
+        cutover::intake_route::configured_home(provider, parent).ok_or_else(|| blocked("home"))?;
         let saved = surfaces(pool).await.map_err(anyhow::Error::msg)?;
         let moves = terminal_moves(pool).await.map_err(anyhow::Error::msg)?;
         for &channel in &channels {
@@ -327,34 +429,29 @@ pub async fn apply(
             }
             ensure!(channel != parent, blocked("stream"));
             let read = runtime.0.channel(channel.into()).await;
-            let info = read.map_err(|_| blocked("unresolved"))?;
-            ensure!(
-                info.is_some_and(|c| c.id.get() == channel
-                    && c.closed
-                    && c.parent_id == Some(parent.into())),
-                blocked("stream")
-            );
+            let info = read
+                .map_err(|_| blocked("unresolved"))?
+                .ok_or_else(|| blocked("stream"))?;
+            let ours = info.id.get() == channel && info.parent_id == Some(parent.into());
+            ensure!(ours && info.closed, blocked("stream"));
         }
     }
-    let proofs = match clear(runtime, old, &targets, pick.owner).await {
-        Ok(proofs) => proofs,
-        Err(IdleFailure::Blocked(at)) => anyhow::bail!(at),
-        Err(IdleFailure::Partial(partial)) => {
-            *cleared = partial;
-            anyhow::bail!("idle clear refused")
-        }
-    };
+    let clearing = clear(runtime, old, &targets, pick);
+    let proofs = clearing.await.map_err(|failure| {
+        let at = failure.at(parent);
+        *cleared = at.partial;
+        at
+    })?;
     *cleared = true;
-    let rows = targets.rows;
+    let rows = &targets.rows;
     ensure!(proofs.len() == rows.len() && family(&mut tx, runtime, parent).await? == channels);
     for ((_, id, generation), proof) in rows.iter().zip(proofs) {
         if let Some(host) = proof {
             let record = &host.execution;
+            let at = &record.owner;
+            ensure!(at.owner_node == old && at.provider == *provider);
             ensure!(
-                record.owner.owner_node == old
-                    && record.owner.provider == *provider
-                    && record.owner.channel_id == id.raw_channel_id()
-                    && record.owner.discord_token_hash == shared.token_hash
+                at.channel_id == id.raw_channel_id() && at.discord_token_hash == shared.token_hash
             );
             ensure!(detach_retired(&mut tx, host.row, &host.locator, record).await?);
         }
@@ -365,30 +462,25 @@ pub async fn apply(
             .await?;
         ensure!(!attached);
         if let Some(generation) = generation {
-            ensure!(matches!(
-                transfer_owner_in_tx(&mut tx, id, old, *generation, target).await?,
-                TransferOutcome::Transferred { .. }
-            ));
+            let moved = transfer_owner_in_tx(&mut tx, id, old, *generation, target).await?;
+            ensure!(matches!(moved, TransferOutcome::Transferred { .. }));
         } else {
-            ensure!(matches!(
-                acquire_owner_in_tx(&mut tx, id, target).await?,
-                AcquireOutcome::AcquiredLocal { .. }
-            ));
+            let acquired = acquire_owner_in_tx(&mut tx, id, target).await?;
+            ensure!(matches!(acquired, AcquireOutcome::AcquiredLocal { .. }));
         }
     }
     let outcome = homes::write_on_tx(&mut tx, id, pick.revision, pick.operation, next).await?;
     let WriteOutcome::Applied(saved) = &outcome else {
         anyhow::bail!("home conflict")
     };
-    for (_, channel, _) in &rows {
-        plan::move_unstarted_on_tx(&mut tx, channel, id.raw_channel_id(), target).await?;
+    for (_, channel, generation) in rows {
+        let policy = id.raw_channel_id();
+        plan::move_unstarted_on_tx(&mut tx, channel, policy, target, old, *generation).await?;
     }
     tx.commit().await?;
-    crate::services::session_host::thread_host::observe_home(
-        parent,
-        saved.revision,
-        saved.home_instance_id.clone(),
-    );
+    targets.release().await;
+    use crate::services::session_host::thread_host::observe_home;
+    observe_home(parent, saved.revision, saved.home_instance_id.clone());
     match homes::read(pool, id).await {
         Ok(read) if read.as_ref() == Some(saved) => Ok(outcome),
         other => Ok(WriteOutcome::Conflict(other.ok().flatten())),

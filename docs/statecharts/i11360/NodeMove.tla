@@ -1,0 +1,62 @@
+--------------------------- MODULE NodeMove ---------------------------
+EXTENDS Naturals, Sequences
+VARIABLES owner, gate, queue, sent, active, login, wait, notified, notices, restart, proof, route, cached
+vars == <<owner, gate, queue, sent, active, login, wait, notified, notices, restart, proof, route, cached>>
+inputs == <<queue, sent>>
+signals == <<login, wait, notified, notices>>
+stored == <<owner, route, cached, inputs, signals>>
+Init ==
+    /\ owner = 0 /\ gate = "open" /\ queue = <<1>> /\ sent = <<>>
+    /\ active = FALSE /\ login = FALSE /\ wait = FALSE /\ notified = FALSE
+    /\ notices = 0 /\ restart = FALSE /\ route = "admitted" /\ cached = TRUE
+    /\ proof \in {"quiet", "dead", "busy", "sibling", "offline", "unknown", "legacy"}
+Ready == gate = "open" /\ route = "admitted" /\ ~active /\ queue # <<>> /\ ~wait
+Auth ==
+    /\ Ready /\ ~login /\ wait' = TRUE /\ notified' = TRUE
+    /\ notices' = IF notified THEN notices ELSE notices + 1
+    /\ UNCHANGED <<owner, gate, inputs, active, login, restart, proof, route, cached>>
+NewPost ==
+    /\ gate = "open" /\ Len(queue) + Len(sent) = 1
+    /\ queue' = Append(queue, 2) /\ wait' = FALSE /\ login' \in BOOLEAN
+    /\ UNCHANGED <<owner, gate, sent, active, notified, notices, restart, proof, route, cached>>
+Prompt ==
+    /\ Ready /\ login /\ active' = TRUE
+    /\ sent' = Append(sent, Head(queue)) /\ queue' = Tail(queue)
+    /\ UNCHANGED <<owner, gate, signals, restart, proof, route, cached>>
+Finish ==
+    /\ active /\ active' = FALSE
+    /\ UNCHANGED <<stored, gate, restart, proof>>
+Check ==
+    /\ owner = 0 /\ ~active /\ gate = "open" /\ gate' = "checking"
+    /\ UNCHANGED <<stored, active, restart, proof>>
+Confirm ==
+    /\ gate = "checking" /\ proof \in {"quiet", "dead"} /\ gate' = "confirmed"
+    /\ UNCHANGED <<stored, active, restart, proof>>
+Return ==
+    /\ gate = "confirmed" /\ owner' = 1 /\ route' = "held" /\ gate' = "open"
+    /\ login' = TRUE /\ wait' = FALSE
+    /\ UNCHANGED <<inputs, active, notified, notices, restart, proof, cached>>
+Release ==
+    /\ owner = 1 /\ cached /\ cached' = FALSE
+    /\ UNCHANGED <<owner, gate, inputs, active, signals, restart, proof, route>>
+AdvancePending ==
+    /\ route = "held" /\ gate = "open" /\ route' = "admitted"
+    /\ cached' = IF owner = 0 THEN TRUE ELSE cached
+    /\ UNCHANGED <<owner, gate, inputs, active, signals, restart, proof>>
+Refuse ==
+    /\ gate = "checking" /\ proof \notin {"quiet", "dead"}
+    /\ gate' = "open" /\ UNCHANGED <<stored, active, restart, proof>>
+Timeout ==
+    /\ gate \in {"checking", "confirmed"} /\ gate' = "open"
+    /\ UNCHANGED <<stored, active, restart, proof>>
+Restart ==
+    /\ ~restart /\ restart' = TRUE /\ gate' = "open"
+    /\ UNCHANGED <<stored, active, proof>>
+Next == Auth \/ NewPost \/ Prompt \/ Finish \/ Check \/ Confirm \/ Return \/ Release
+        \/ AdvancePending \/ Refuse \/ Timeout \/ Restart
+Spec == Init /\ [][Next]_vars
+Ordered == (sent \o queue) \in {<<1>>, <<1,2>>}
+Fenced == (active => gate = "open") /\ (owner = 1 => proof \in {"quiet","dead"})
+Once == notices <= 1 /\ (wait => notified /\ ~login /\ queue # <<>>)
+Preserved == owner = 0 => (cached /\ route = "admitted" /\ (notices = 1 => notified))
+=======================================================================
