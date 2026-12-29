@@ -36,6 +36,7 @@ struct DeliverTurnInputBody {
     provider: Option<String>,
     source: Option<String>,
     origin_id: Option<String>,
+    resend: Option<crate::services::chat::button_cards::ResendAttachments>,
 }
 
 type RouteResponse = (StatusCode, Json<Value>);
@@ -301,7 +302,19 @@ async fn deliver(
         };
         let reply =
             obligations_enabled.then(|| imsg_reply::ReplyObligation::new(pool.clone(), origin_id));
-        origin_admission::deliver(&audit, &input, request, notice.as_deref(), reply, approval).await
+        let resend = body
+            .resend
+            .filter(|_| source == "a2ui_card" && card_parent.is_some());
+        origin_admission::deliver(
+            &audit,
+            &input,
+            request,
+            notice.as_deref(),
+            reply,
+            approval,
+            resend,
+        )
+        .await
     } else {
         let identity = format!("request:{}", uuid::Uuid::new_v4());
         let (result, entry) = audit

@@ -2132,6 +2132,7 @@ async fn one_boot_pass_closes_an_orphan_before_the_pool_takes_back_its_connectio
                     execution,
                     cancel: None,
                     restarted: true,
+                    waiting: false,
                 })))
             },
             |_| std::future::ready(Ok(false)),
@@ -4916,6 +4917,7 @@ mod pending {
                         execution: turn.execution,
                         cancel: None,
                         restarted: true,
+                        waiting: false,
                     })))
                 },
                 |_| std::future::ready(Ok(false)),

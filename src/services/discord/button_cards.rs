@@ -152,19 +152,202 @@ pub async fn post(
 async fn publish(
     pool: &PgPool,
     http: &Http,
+    channels: (ChannelId, ChannelId),
+    target: (&str, &str),
+    card: &Value,
+) -> Result<Value, PostError> {
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    publish_card(pool, http, channels, target, card, &token).await
+}
+
+const RESEND: u64 = 1;
+
+fn resend_message(token: &str) -> Option<u64> {
+    let (kind, message) = uuid::Uuid::parse_str(token).ok()?.as_u64_pair();
+    (kind == RESEND).then_some(message)
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct ResendAttachments {
+    uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+    prompt: String,
+}
+
+impl ResendAttachments {
+    pub async fn prepare(self, pool: &PgPool, channel: ChannelId) -> Option<String> {
+        use crate::services::chat::input::input_payload::{
+            prepare_busy_uploads, render_input_chunks,
+        };
+        use crate::services::cluster::attachment_transfer::uploads::Upload;
+        for upload in &self.uploads {
+            if let Upload::Local(record) = upload {
+                let (record, bytes) = record.strip_suffix(" bytes)")?.rsplit_once(" (")?;
+                let root = super::settings::channel_upload_dir(channel)?;
+                let (_, name) = record.split_once(&format!(" → {}/", root.display()))?;
+                let path = root.join(name);
+                if path.parent() != Some(root.as_path()) {
+                    return None;
+                }
+                let file = tokio::fs::symlink_metadata(path).await.ok()?;
+                if !file.is_file() || file.len() != bytes.parse::<u64>().ok()? {
+                    return None;
+                }
+            }
+        }
+        let files = prepare_busy_uploads(channel, &self.uploads, Some(pool))
+            .await
+            .ok()?;
+        Some(render_input_chunks(&files, [], self.prompt))
+    }
+}
+
+#[cfg(unix)]
+impl SharedData {
+    pub(crate) async fn unanswered_input_notice(
+        &self,
+        channel: ChannelId,
+        message: u64,
+        original: Option<crate::services::turn_orchestrator::PendingQueueItem>,
+    ) -> Result<(), String> {
+        use crate::services::chat::{input::input_payload, queue::retained_notice};
+        use crate::services::tui_input::input_key::is_real_discord_message_id_value;
+        let pool = self.pg_pool.as_ref().ok_or("missing card storage")?;
+        let token = uuid::Uuid::from_u64_pair(RESEND, message)
+            .simple()
+            .to_string();
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM discord_chat_cards WHERE card_token=$1)",
+        )
+        .bind(&token)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| e.to_string())?
+        {
+            return Ok(());
+        }
+        let cached = self
+            .http
+            .channel_cache()
+            .and_then(|cache| (cache.info)(channel));
+        let info = match cached {
+            Some(info) => Some(info),
+            None => self
+                .channel(channel)
+                .await
+                .ok()
+                .flatten()
+                .filter(|c| c.id == channel),
+        };
+        let guild = info
+            .as_ref()
+            .map_or_else(|| "@me".into(), |c| c.guild_id.to_string());
+        let parent = info
+            .filter(|c| c.kind == crate::domain::channel::ChannelKind::Thread)
+            .and_then(|c| c.parent_id)
+            .or_else(|| session_runtime::known_thread_parent(channel).map(ChannelId::new))
+            .unwrap_or(channel);
+        let reference = is_real_discord_message_id_value(message).then_some(message);
+        let (excerpt, item) = original
+            .map(|item| retained_notice::original(item, channel, message))
+            .unwrap_or_default();
+        let mut notice = "대화를 옮기느라 답을 받지 못했어요.".to_owned();
+        if !excerpt.is_empty() {
+            notice.push_str(&format!("\n> {excerpt}"));
+        }
+        notice.push_str("\n이미 시작한 일을 두 번 할 수 있어 자동으로 다시 보내지 않아요.");
+        let target = binding(parent).filter(|(_, p)| *p == self.provider);
+        let mut model = json!({});
+        if let Some(mut item) = item.filter(|_| target.is_some()) {
+            let uploads = std::mem::take(&mut item.pending_uploads);
+            let prompt = input_payload::busy_body(channel.get(), &item, Some(pool)).await?;
+            if uploads.is_empty() {
+                model["input"] = json!(prompt);
+            } else {
+                let records: Vec<_> = uploads.iter().map(|u| u.history_record()).collect();
+                model["input"] = json!(input_payload::render_input_chunks(
+                    &records,
+                    [],
+                    prompt.clone()
+                ));
+                model["resend"] = json!(ResendAttachments { uploads, prompt });
+            }
+            notice.push_str("\n다시 보내기 버튼은 24시간 동안 사용할 수 있어요.");
+        } else {
+            notice.push_str("\n원래 글에서 다시 보내 주세요.");
+        }
+        if let Some(id) = reference {
+            notice.push_str(&format!(
+                "\n<https://discord.com/channels/{guild}/{channel}/{id}>"
+            ));
+        }
+        let Some((agent, provider)) = target else {
+            return self
+                .lifecycle_notice(
+                    channel,
+                    reference.map(MessageId::new),
+                    &notice,
+                    token,
+                    format!("restart-{message}"),
+                    Some("답을 받지 못한 글"),
+                )
+                .await
+                .map(drop);
+        };
+        let components = if model["input"].is_string() {
+            json!([
+                {"id":"root","component":"Column","children":["notice","send"]},
+                {"id":"notice","component":"Text","text":notice},
+                {"id":"send","component":"Button","child":"label","action":{"event":{"name":"resend"}}},
+                {"id":"label","component":"Text","text":"다시 보내기"}
+            ])
+        } else {
+            json!([{"id":"root","component":"Text","text":notice}])
+        };
+        let card = json!({"version":"1.0","createSurface":{
+            "surfaceId":"resend","catalogId":super::a2ui::CATALOG,"oneShot":true,
+            "dataModel":model,"components":components
+        }});
+        let http = bot_http::owner_bot(&self.http)?;
+        publish_card(
+            pool,
+            &http,
+            (channel, parent),
+            (&agent, provider.as_str()),
+            &card,
+            &token,
+        )
+        .await
+        .map(drop)
+        .map_err(|e| format!("{e:?}"))
+    }
+}
+
+async fn publish_card(
+    pool: &PgPool,
+    http: &Http,
     (id, parent): (ChannelId, ChannelId),
     (agent, provider): (&str, &str),
     card: &Value,
+    token: &str,
 ) -> Result<Value, PostError> {
     let surface = Surface::publication(card).map_err(PostError::Invalid)?;
-    let token = uuid::Uuid::new_v4().simple().to_string();
     let mut ids = Vec::new();
-    let send = async |body: Value| {
+    let resend = resend_message(token);
+    let send = async |mut body: Value| {
+        if let Some(message) = resend {
+            body["nonce"] = json!(format!("resend{message:016x}"));
+            body["enforce_nonce"] = json!(true);
+            body["allowed_mentions"]["replied_user"] = json!(false);
+            if crate::services::tui_input::input_key::is_real_discord_message_id_value(message) {
+                body["message_reference"] =
+                    json!({"message_id":message.to_string(),"fail_if_not_exists":false});
+            }
+        }
         dispatch_channel_card(http, id, &body)
             .await
             .map_err(|_| Code::BAD_GATEWAY)
     };
-    let rendered = surface.card(&token, 0, Phase::Live);
+    let rendered = surface.card(token, 0, Phase::Live);
     let fallback = rendered.is_err();
     let mut controls = false;
     match rendered {
@@ -175,13 +358,15 @@ async fn publish(
             } else {
                 post_charts(http, id, &rendered).await?
             };
-            if controls {
+            if controls || resend.is_some() {
                 let parent = (parent != id).then_some(parent.get());
                 let at = (id.get(), parent, message.id.get());
                 let inserted =
-                    cards::publish(pool, &token, at, (agent, provider), surface.snapshot());
+                    cards::publish(pool, token, at, (agent, provider), surface.snapshot());
                 if !matches!(inserted.await, Ok(true)) {
-                    if let Ok(closed) = surface.card(&token, 0, Phase::Disabled) {
+                    if resend.is_none()
+                        && let Ok(closed) = surface.card(token, 0, Phase::Disabled)
+                    {
                         let _ = dispatch_channel_edit(
                             http,
                             id,
@@ -240,6 +425,7 @@ struct Active<'a> {
     token: &'a str,
     revision: i64,
     index: usize,
+    parent: u64,
     surface: Surface,
 }
 
@@ -273,7 +459,8 @@ async fn load<'a>(
     .bind(provider)
     .fetch_optional(pool)
     .await?;
-    let Some((_, _, snapshot)) = row.filter(|(agent, parent, _)| enabled(*parent as u64, agent))
+    let Some((_, parent, snapshot)) =
+        row.filter(|(agent, parent, _)| enabled(*parent as u64, agent))
     else {
         return Ok(None);
     };
@@ -281,6 +468,7 @@ async fn load<'a>(
         token,
         revision,
         index,
+        parent: parent as u64,
         surface: Surface::publication(&snapshot)?,
     }))
 }
@@ -323,6 +511,18 @@ async fn accept(
     let Some(mut card) = load(pool, &t, "a2c", provider, enabled).await? else {
         return Ok(None);
     };
+    if resend_message(card.token).is_some() {
+        use poise::serenity_prelude::Permissions;
+        let send = if card.parent == t.channel.get() {
+            Permissions::SEND_MESSAGES
+        } else {
+            Permissions::SEND_MESSAGES_IN_THREADS
+        };
+        let permissions = i.member.as_ref().and_then(|m| m.permissions);
+        if !matches!(i.data.kind, Kind::Button) || !permissions.is_some_and(|p| p.contains(send)) {
+            return Ok(None);
+        }
+    }
     let Ok(action) = card.surface.activate(card.index, values) else {
         return Ok(None);
     };
@@ -344,21 +544,33 @@ async fn commit<'a>(
         revision,
         index,
         surface,
+        ..
     } = card;
     let user = i64::try_from(t.user.id.get())?;
     let channel = i64::try_from(t.channel.get())?;
-    let payload = action.map(|action| {
-        let text = if token == continuation_token(t.message.get()) {
+    let payload = if let Some(action) = action {
+        let text = if resend_message(token).is_some() {
+            surface.model()["input"]
+                .as_str()
+                .ok_or("missing card input")?
+                .to_owned()
+        } else if token == continuation_token(t.message.get()) {
             "이어서 진행해 주세요.".to_owned()
         } else {
             action.to_string()
         };
-        json!({
+        let mut payload = json!({
             "origin_id":format!("{origin}:{token}:r{}:{index}",revision+1),
             "text":text,"channel_id":channel.to_string(),"provider":provider,
             "author_discord_user_id":user.to_string(),"source":"a2ui_card","oneShot":close
-        })
-    });
+        });
+        if resend_message(token).is_some() && !surface.model()["resend"].is_null() {
+            payload["resend"] = surface.model()["resend"].clone();
+        }
+        Some(payload)
+    } else {
+        None
+    };
     let at = (channel, t.message.get() as i64, user);
     let snapshot = surface.snapshot();
     let won = cards::press(pool, token, at, provider, revision, snapshot, payload).await?;
@@ -436,6 +648,10 @@ pub async fn settle(
     let (state, refused) = match result["delivery"].as_str().or(result["error"].as_str()) {
         Some("started" | "queued" | "injected") => ("confirmed", None),
         Some("unconfirmed" | "admission_unknown") => ("unknown", None),
+        Some("attachment_unavailable") => (
+            "idle",
+            Some("첨부 파일을 찾을 수 없어요. 원래 글에서 다시 보내 주세요."),
+        ),
         Some("author_not_allowed") => ("idle", Some("보내지 못함: 입력 권한이 없습니다")),
         _ if rejected => ("idle", Some("보내지 못함: 입력을 받지 않는 채널입니다")),
         _ => return Err("card delivery pending".into()),
@@ -458,7 +674,9 @@ async fn project(pool: &PgPool, http: &Http, token: &str, card: &Card) -> Result
         _ => Phase::Live,
     };
     let mut body = json!(surface.card(token, card.revision, phase)?.message);
-    if token == continuation_token(card.card_message_id as u64) {
+    if resend_message(token).is_some() && card.closed {
+        body["components"] = json!([{"type":10,"content":"다시 보냈어요."}]);
+    } else if token == continuation_token(card.card_message_id as u64) {
         body = json!({"components":[body["components"][0]["components"][0]]});
     }
     let id = ChannelId::new(card.channel_id as u64);

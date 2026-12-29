@@ -2573,6 +2573,112 @@ async fn restart_with_a_torn_transcript_replies_once_without_replay_pg() {
     switch_busy_inputs(false, false, true).await;
 }
 
+#[test]
+fn a_switch_offers_each_unanswered_post_for_resend_once_pg() {
+    crate::config::snapshot_reader_support::isolated(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(switch_notices());
+    });
+}
+
+async fn switch_notices() {
+    use crate::services::chat::finish::active_supply::restart_ended;
+    use crate::services::chat::test_fixtures::discord_http::{MockDiscord, message_json};
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 940_000_000_027_583;
+    let mut config = crate::config::Config::default();
+    config.agents = serde_yaml::from_str(&format!(
+        "[{{id: relay, name: Relay, provider: claude, channels: {{claude: '{channel}'}}}}]"
+    ))
+    .unwrap();
+    crate::config_live_reload::install(config);
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    let (f, _, _owner) = registered_primary(&shared, &root, channel, "dlg:switch").await;
+    let _active = b2b_active(&f, &shared).await;
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
+    let mut file = primary_rows(&f, false);
+    let mut source = f.ticket.source.clone().unwrap();
+    source.offset = file.metadata().unwrap().len();
+    let posts = [(2, "먼저 물어본 글"), (3, "나중에 보낸 글")];
+    for (n, body) in posts {
+        let (id, key) = reserve_receipt(&shared, channel, channel + n, &source, body, false).await;
+        r3_keyed(&shared, channel, &id, &key).await;
+        busy_rows(&mut file, false, n, body);
+    }
+    let merged = [(4, "묶인 질문 하나"), (5, "묶인 질문 둘")];
+    let ids = merged.map(|(n, _)| channel + n);
+    let (id, key) = r3_reserve_merged(
+        &shared,
+        channel,
+        (&ids, "묶인 질문 하나\n묶인 질문 둘", None),
+        "joined-posts",
+        &source,
+        false,
+        true,
+    )
+    .await;
+    r3_owners(&shared)
+        .bind_source(channel, &id, source.clone(), 1)
+        .await
+        .unwrap();
+    r3_keyed(&shared, channel, &id, &key).await;
+    file.write_all(b"{").unwrap();
+    let next = std::sync::atomic::AtomicU64::new(channel + 10);
+    let discord = MockDiscord::start_with(Arc::new(move |method, _| {
+        let body = if method == axum::http::Method::GET {
+            json!({"id":channel.to_string(),"type":0,"name":"desk","guild_id":"12"})
+        } else {
+            message_json(
+                next.fetch_add(1, Ordering::SeqCst),
+                channel,
+                99,
+                "",
+                "2026-10-02T00:00:00+00:00",
+            )
+        };
+        Some((200, body))
+    }))
+    .await;
+    let _http = crate::services::chat::outbound::test_rest::install(discord.http.clone());
+    let nonce = source.target["execution_nonce"].as_str().unwrap();
+    for _ in 0..2 {
+        await_within(
+            restart_ended(&shared, ChannelId::new(channel), nonce),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap();
+    }
+    let sent = discord.successful_requests_for(channel);
+    let cards: Vec<_> = sent.iter().filter(|r| r.starts_with("POST ")).collect();
+    let expected = posts.into_iter().chain(merged).collect::<Vec<_>>();
+    assert_eq!(cards.len(), expected.len(), "{sent:?}");
+    for &(n, body) in &expected {
+        let original = (channel + n).to_string();
+        let card = cards.iter().find(|r| r.contains(&original)).unwrap();
+        assert!(
+            card.contains(body) && card.contains("다시 보내기"),
+            "{card}"
+        );
+        assert!(
+            expected
+                .iter()
+                .all(|&(_, other)| other == body || !card.contains(other))
+        );
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn a_switch_tells_a_joined_input_only_when_its_turn_ended_without_an_answer_pg() {
     for (codex, end) in [
@@ -2661,7 +2767,7 @@ async fn switch_after_the_turn_ended(codex: bool, end: &str, received: bool) {
     };
     writeln!(file, "{last}").unwrap();
     let told = std::sync::Mutex::new(Vec::<u64>::new());
-    let reply = |message: u64| {
+    let reply = |message: u64, _| {
         told.lock().unwrap().push(message);
         std::future::ready(Ok::<(), String>(()))
     };
@@ -2850,7 +2956,7 @@ async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
         file.write_all(b"{").unwrap();
     }
     let notices = std::sync::Mutex::new(Vec::<u64>::new());
-    let reply = |id: u64| {
+    let reply = |id: u64, _| {
         notices.lock().unwrap().push(id);
         std::future::ready(Ok::<(), String>(()))
     };

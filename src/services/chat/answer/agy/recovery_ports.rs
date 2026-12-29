@@ -397,6 +397,9 @@ pub async fn observe_turn(
     channel: u64,
 ) -> Result<Option<RecoveryTurn>, String> {
     use crate::services::chat::agy_delivery::pending_for;
+    use crate::services::turn_orchestrator::{
+        queued_head::v2_types::InputLocation, read_channel_queue,
+    };
     use uuid::Uuid;
 
     let root = crate::config::runtime_root().ok_or("agy runtime root is unavailable")?;
@@ -416,7 +419,7 @@ pub async fn observe_turn(
             .and_then(|value| Uuid::parse_str(value).ok())
             .filter(|value| !value.is_nil())
     };
-    if let Some(snapshot) = snapshot {
+    let (turn, cancel) = if let Some(snapshot) = snapshot {
         let (id, nonce, token) = (|| {
             let token = snapshot.cancel_token?;
             let nonce = parse(snapshot.active_turn_nonce.as_deref())?;
@@ -431,27 +434,45 @@ pub async fn observe_turn(
             .into_iter()
             .find(|turn| turn.lease.key.id.get() == id && turn.lease.key.nonce == nonce)
             .ok_or("agy active mailbox has no recorded custody")?;
-        return Ok(Some(RecoveryTurn {
-            lease: turn.lease,
-            execution: turn.execution,
-            cancel: Some(token),
-            restarted: false,
-        }));
-    }
-    let mut unsealed = open
-        .into_iter()
-        .filter(|turn| !turn.sealed && before.contains(turn));
-    let Some(turn) = unsealed.next() else {
-        return Ok(None);
+        (turn, Some(token))
+    } else {
+        let mut unsealed = open
+            .into_iter()
+            .filter(|turn| !turn.sealed && before.contains(turn));
+        let Some(turn) = unsealed.next() else {
+            return Ok(None);
+        };
+        if unsealed.next().is_some() {
+            return Err("agy recorded custody names more than one unsealed turn".into());
+        }
+        (turn, None)
     };
-    if unsealed.next().is_some() {
-        return Err("agy recorded custody names more than one unsealed turn".into());
-    }
+    let input = turn.lease.key.id.get();
+    let channel = ChannelId::new(channel);
+    let location = match shared.mailbox_peek(channel) {
+        Some(mailbox) => mailbox.v2_input_location(input).await,
+        None => Ok(InputLocation::Unobserved),
+    };
+    let waiting = match location {
+        Ok(InputLocation::Queued) => true,
+        Ok(InputLocation::Unobserved) => {
+            read_channel_queue(&shared.provider, &shared.token_hash, channel)
+                .ok()
+                .flatten()
+                .is_some_and(|queue| {
+                    queue.items.iter().any(|item| {
+                        item.message_id == input || item.source_message_ids.contains(&input)
+                    })
+                })
+        }
+        Ok(InputLocation::Held | InputLocation::Left) | Err(_) => false,
+    };
     Ok(Some(RecoveryTurn {
         lease: turn.lease,
         execution: turn.execution,
-        cancel: None,
-        restarted: true,
+        restarted: cancel.is_none(),
+        cancel,
+        waiting,
     }))
 }
 
