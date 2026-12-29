@@ -547,50 +547,16 @@ pub(crate) fn try_registered_channel_bindings() -> Option<Vec<RegisteredChannelB
     }
     let schema = crate::services::org_catalog::load_runtime_document_at(Some(&path))?;
 
-    let mut bindings = Vec::new();
-    if let Some(by_id) = schema
-        .channels
-        .as_ref()
-        .and_then(|channels| channels.by_id.as_ref())
-    {
-        for (channel_id_raw, binding) in by_id {
-            let Ok(channel_id) = channel_id_raw.parse::<u64>() else {
-                continue;
-            };
-            let owner_provider = binding
-                .provider
-                .as_deref()
-                .or_else(|| {
-                    schema
-                        .agents
-                        .get(&binding.agent)
-                        .and_then(|agent| agent.provider.as_deref())
-                })
-                .and_then(ProviderKind::from_str);
-            let Some(owner_provider) = owner_provider.filter(ProviderKind::is_supported) else {
-                continue;
-            };
-            bindings.push(RegisteredChannelBinding {
-                channel_id,
-                owner_provider,
-                fallback_name: None,
-            });
-        }
-    }
-
+    let mut bindings: Vec<_> = schema
+        .registered()
+        .map(|(channel_id, owner_provider)| RegisteredChannelBinding {
+            channel_id,
+            owner_provider,
+            fallback_name: None,
+        })
+        .collect();
     bindings.sort_by_key(|binding| binding.channel_id);
     Some(bindings)
-}
-
-pub fn lookup_suffix_provider(channel_name: &str) -> Option<ProviderKind> {
-    let schema = load_org_schema()?;
-    let suffix_map = schema.suffix_map.as_ref()?;
-    for (suffix, provider_str) in suffix_map {
-        if channel_name.ends_with(suffix.as_str()) {
-            return Some(ProviderKind::from_str_or_unsupported(provider_str));
-        }
-    }
-    None
 }
 
 #[cfg(test)]

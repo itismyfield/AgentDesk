@@ -449,9 +449,6 @@ struct AgentStatusRow {
     cli_provider: Option<String>,
     avatar_emoji: Option<String>,
     discord_channel_id: Option<String>,
-    discord_channel_alt: Option<String>,
-    discord_channel_cc: Option<String>,
-    discord_channel_cdx: Option<String>,
 }
 
 pub async fn load_agent_status_payload_pg(
@@ -466,13 +463,11 @@ pub async fn load_agent_status_payload_pg(
             a.name_ko,
             s.status,
             s.session_info,
-            a.provider AS cli_provider,
+            COALESCE(k.value::jsonb->>'provider', a.provider) AS cli_provider,
             a.avatar_emoji,
-            a.discord_channel_id,
-            a.discord_channel_alt,
-            a.discord_channel_cc,
-            a.discord_channel_cdx
+            a.discord_channel_id
          FROM agents a
+         LEFT JOIN kv_meta k ON k.setting_name='channel_ai' AND k.scope_key=a.discord_channel_id
          LEFT JOIN sessions s
            ON s.agent_id = a.id
           AND s.session_key = $2
@@ -496,10 +491,6 @@ pub async fn load_agent_status_payload_pg(
             "cli_provider": row.cli_provider,
             "avatar_emoji": row.avatar_emoji,
             "discord_channel_id": row.discord_channel_id,
-            "discord_channel_alt": row.discord_channel_alt,
-            "discord_channel_cc": row.discord_channel_cc,
-            "discord_channel_cdx": row.discord_channel_cdx,
-            "discord_channel_id_codex": row.discord_channel_cdx,
         })
     }))
 }

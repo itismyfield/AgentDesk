@@ -242,6 +242,7 @@ pub async fn handle_event(
                 }
                 position = gate::IntakePosition::enter(ctx, data, event);
             }
+            if !settings::receives(observation.effective_channel_id(),crate::services::channel_roles::config_projection::channel_name(observation.effective_channel_id().get()).as_deref(),&data.provider){return Ok(())}
             let forum = (observation.effective_channel_id() != channel_id).then_some(observation.effective_channel_id());
             thread_read.finish(if forum.is_some() { "thread" } else { "no_thread_proof" });
             #[cfg(unix)]
@@ -273,7 +274,6 @@ pub async fn handle_event(
                 return Ok(());
             }
             let ids = Span::start(message, "sender_identity");
-            let current_bot_id = ctx.cache.current_user().id;
             let roles = gate::LiveBotRoles::resolve(&data.shared).await;
             ids.finish("checked");
             let handoff = http::original_handoff(data.shared.pg_pool.as_ref(), new_message, roles.with_allowed(&[]).command).await?;
@@ -286,6 +286,21 @@ pub async fn handle_event(
                 dedup.finish("remote_mailbox");
                 return Ok(());
             }
+            let receiver=&data.provider;
+            use crate::services::tui_o::ownership::{gate as gateway_gate, GatewayOwnership};
+            if gateway_gate(receiver.as_str()).current()==GatewayOwnership::Lost{return Ok(())}
+            if observation.validate(receiver,&*data.shared.settings.read().await,Some(false)).is_err(){return Ok(())}
+            let selected=data.selected(channel_id,observation.effective_channel_id(),new_message.content.trim().eq_ignore_ascii_case("!stop")).await?;
+            let data=selected.as_ref().unwrap_or(data);
+            let mut dispatch_ctx;
+            let (ctx,current_bot_id)=if selected.is_some(){
+                if let Some(target)=data.shared.http.cached_serenity_ctx.get(){(target,target.cache.current_user().id)}else{
+                    dispatch_ctx=ctx.clone();
+                    dispatch_ctx.http=data.shared.http.owner_bot()?;
+                    let id=adk_runtime::services::discord_http::admitted(dispatch_ctx.http.get_current_user()).await?.id;
+                    (&dispatch_ctx,id)
+                }
+            }else{(ctx,ctx.cache.current_user().id)};
             let now = std::time::Instant::now();
             let entries = &data.shared.dispatch.intake_dedup;
             gate::sweep_message_ids(entries, now);
@@ -362,7 +377,7 @@ pub async fn handle_event(
                 &settings_snapshot,
                 effective_channel_id,
                 &new_message.content,
-                ctx.cache.current_user().id,
+                current_bot_id,
             ) {
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
@@ -378,7 +393,9 @@ pub async fn handle_event(
             let taken =
                 busy_inject::already_taken(&data.provider, channel_id, parent, original);
             source.finish(if taken { "already_taken" } else { "available" });
-            if taken {
+            if taken || (if let Some(pool)=&data.shared.pg_pool {
+                crate::db::turns::discord_input_recorded(pool,channel_id.get(),original.get()).await?
+            }else{false}) {
                 return Ok(());
             }
             let forwarded = forwarded_message(new_message);
@@ -387,7 +404,7 @@ pub async fn handle_event(
             let binding = Span::start(message, "policy_binding");
             let status = session_runtime::resolve_intake_channel_binding_status(
                 &(&ctx.http).into(),
-                &data.provider,
+                receiver,
                 &observation,
             )
             .await;
@@ -689,7 +706,7 @@ pub async fn handle_event(
 
             let direct = adoption == Ok(true)
                 && crate::services::tui_o::cutover::owns_output(channel_id.get());
-            if data.shared.channel_restart_recovery_pending(channel_id) {
+            if data.shared.channel_restart_recovery_pending(channel_id) || !super::super::queue_io::input_owner::ingress::assigned(&data.shared,channel_id).await {
                 let mut queue_effects = IntakeGateQueueEffects { ctx, data };
                 let commit = commit_soft_intervention_transaction(
                     &mut queue_effects,

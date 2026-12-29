@@ -218,18 +218,11 @@ pub(super) async fn handle_text_message(
                                 let conflict =
                                     detect_worktree_conflict(&data.sessions, &canonical, channel_id);
                                 drop(data);
-                                let provider_isolation_policy =
+                                let provider_isolation_required =
                                     super::super::super::agentdesk_config::resolve_worktree_isolation_policy(
                                         channel_id,
                                         ch_name.as_deref(),
-                                    );
-                                let provider_isolation_required =
-                                    provider_isolation_policy.as_ref().is_some_and(|policy| {
-                                        should_force_provider_worktree_isolation(
-                                            policy.non_main_provider_channel,
-                                            policy.isolate_override,
-                                        )
-                                    });
+                                    ).unwrap_or_default();
                                 let needs_worktree =
                                     is_thread || conflict.is_some() || provider_isolation_required;
                                 let mut fresh_worktree = false;
@@ -996,8 +989,29 @@ impl TurnStart<'_> {
             && (session.session_id.is_some() || restarts)
             && !session.expired
             && !session.cleared;
-        let recent = if self.compact {
+        let recent = if self.compact || self.opening {
             None
+        } else if crate::domain::human_input::is_real_discord_message_id_value(message.get())
+            && let Some(history) =
+                crate::services::discord::prompt_builder::ChannelRecentContextManifestInput::unread(
+                    pool,
+                    provider.as_str(),
+                    shared.http.bot().as_deref(),
+                    channel,
+                    if session.expired || session.cleared {
+                        None
+                    } else {
+                        agy_resume.as_deref().or(session.session_id.as_deref())
+                    },
+                    message.get(),
+                    &turn.source_message_ids,
+                )
+                .await
+                .map_err(|e| {
+                    Unprepared::Uploads(format!("이전 글 조회 실패로 입력을 보류했습니다. {e}"))
+                })?
+        {
+            Some(history)
         } else {
             load_channel_recent_context(
                 pool,
@@ -1011,6 +1025,9 @@ impl TurnStart<'_> {
             )
             .await
         };
+        let recent_from_channel = recent.as_ref().is_some_and(|r| {
+            r.audit_reason.starts_with("channel_history") && !r.rendered_context.is_empty()
+        });
         let strategy = turn_context::panel_strategy(
             session.session_id.clone(),
             session.reason,
@@ -1082,6 +1099,13 @@ impl TurnStart<'_> {
             );
             (prompt, system)
         };
+        if recent_from_channel
+            && (system.len() + prompt.len() + 8192) as u64 > provider.default_context_window()
+        {
+            return Err(Unprepared::Uploads(
+                "이전 글과 현재 지시를 담을 공간이 부족해 보류했습니다.".into(),
+            ));
+        }
         if self.opening {
             prompt.clear();
         }

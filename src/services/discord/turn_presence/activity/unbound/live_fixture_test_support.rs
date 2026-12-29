@@ -229,9 +229,9 @@ impl Rig {
         let mut rig = Self::new(id, true, false).await;
         if *provider != ProviderKind::Claude {
             let agent = &mut rig.config.agents[0];
-            let channel = agent.channels.get("claude").unwrap().clone();
+            let channel = agent.channel.as_ref().unwrap().clone();
             agent.provider = provider.as_str().to_owned();
-            agent.channels = crate::config::AgentChannels::new().with(provider.as_str(), channel);
+            agent.channel = Some(channel);
             crate::config_live_reload::install(rig.config.clone());
             let config_path = crate::runtime_layout::config_file_path(rig.root.path());
             std::fs::write(config_path, serde_yaml::to_string(&rig.config).unwrap()).unwrap();
@@ -285,7 +285,7 @@ impl Rig {
             Some("test-node"),
             if hosted { &target } else { &[] },
         );
-        let mut config: Config = serde_yaml::from_str(&format!("server: {{}}\ncluster: {{instance_id: test-node}}\nagents:\n  - id: fixture\n    name: fixture\n    provider: claude\n    channels:\n      claude: {{id: '{id}', name: s1e-{id}, runtime: tui}}\n")).unwrap();
+        let mut config: Config = serde_yaml::from_str(&format!("server: {{}}\ncluster: {{instance_id: test-node}}\nagents:\n  - id: fixture\n    name: fixture\n    provider: claude\n    channel: {{id: '{id}', name: s1e-{id}, runtime: tui}}\n")).unwrap();
         config.session_hosts =
             crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
         crate::config_live_reload::install(config.clone());

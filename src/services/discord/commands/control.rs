@@ -70,6 +70,36 @@ async fn clear_channel_session_state_with_audit(
             .await
             .map_err(anyhow::Error::msg)?;
     }
+    let background = match shared.mailbox_peek(channel_id) {
+        Some(mailbox) => {
+            let snapshot = mailbox
+                .try_snapshot()
+                .await
+                .map_err(|_| anyhow::anyhow!("작업 상태를 확인할 수 없습니다."))?;
+            snapshot.cancel_token.is_some() && snapshot.active_turn_kind.is_background()
+        }
+        None => false,
+    };
+    if let Some(pool) = &shared.pg_pool
+        && (background
+            || crate::db::agents::background(pool, channel_id.get(), provider.as_str()).await?
+            || super::super::agy_delivery::autonomous::has_running(
+                channel_id.get(),
+                provider.as_str(),
+            ))
+    {
+        crate::db::agents::update_channel(pool, channel_id.get(), |s| {
+            s["reset"][provider.as_str()] = true.into()
+        })
+        .await?;
+        return Ok(ClearReport {
+            channel_id: channel_id.get(),
+            discarded: Some(Default::default()),
+            conversation_reset: true,
+            ..Default::default()
+        });
+    }
+    anyhow::ensure!(!background, "백그라운드 작업이 끝난 뒤 다시 시도해 주세요.");
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
     #[cfg(unix)]
     if let Some(result) =

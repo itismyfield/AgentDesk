@@ -249,16 +249,16 @@ impl RoutineBotHttpPort for BotHttp {
     }
 }
 
-async fn failed_agy_cc_run(pool: &PgPool, store: &RoutineStore) -> RoutineRunOutcome {
+async fn failed_agy_run(pool: &PgPool, store: &RoutineStore) -> RoutineRunOutcome {
     sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc)
-         VALUES ('agy-agent', 'agy agent', 'antigravity', '6552001', '6552002')",
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ('agy-agent', 'agy agent', 'antigravity', '6552001')",
     )
     .execute(pool)
     .await
     .unwrap();
     let thread = Some("1696981466667000000");
-    let routine = new_routine("agy-cc-routine", Some("agy-agent"), thread);
+    let routine = new_routine("agy-routine", Some("agy-agent"), thread);
     store.attach_routine(routine).await.unwrap();
     let claimed = store
         .claim_due_runs(1)
@@ -293,7 +293,7 @@ async fn thread_attention_goes_out_as_the_parent_channel_bot_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let store = store(&pool);
-    let outcome = failed_agy_cc_run(&pool, &store).await;
+    let outcome = failed_agy_run(&pool, &store).await;
     let refusing = MockDiscord::start_with(Arc::new(|_, _| {
         Some((403, json!({"code": 50001, "message": "Missing Access"})))
     }))
@@ -303,7 +303,7 @@ async fn thread_attention_goes_out_as_the_parent_channel_bot_pg() {
             (
                 200,
                 json!({"id": "1696981466667000000", "type": 11, "guild_id": "1",
-                "parent_id": "6552002", "name": "routine", "thread_metadata": {"archived": false,
+                "parent_id": "6552001", "name": "routine", "thread_metadata": {"archived": false,
                 "auto_archive_duration": 1440, "archive_timestamp": "2026-12-08T00:00:00Z",
                 "locked": false}}),
             )
@@ -311,8 +311,8 @@ async fn thread_attention_goes_out_as_the_parent_channel_bot_pg() {
     }))
     .await;
     let bots = BotHttp(vec![
-        ("antigravity", refusing.http.clone()),
-        ("claude", reading.http.clone()),
+        ("antigravity", reading.http.clone()),
+        ("claude", refusing.http.clone()),
     ]);
     let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), None);
     let status = logger.log_run_outcome(&store, &outcome).await;
@@ -322,7 +322,7 @@ async fn thread_attention_goes_out_as_the_parent_channel_bot_pg() {
     let owner = routine_thread_delivery_bot(&pool, &bots, 1696981466667000000).await;
     assert_eq!(
         owner.expect("routine thread").expect("readable parent"),
-        "claude"
+        "antigravity"
     );
 
     pool.close().await;
@@ -334,14 +334,15 @@ async fn thread_attention_is_queued_while_discord_is_unavailable_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let store = store(&pool);
-    let outcome = failed_agy_cc_run(&pool, &store).await;
+    let outcome = failed_agy_run(&pool, &store).await;
     let down = MockDiscord::start_with(Arc::new(|_, _| {
         Some((503, json!({"message": "Service Unavailable"})))
     }))
     .await;
+    let other = MockDiscord::start().await;
     let bots = BotHttp(vec![
         ("antigravity", down.http.clone()),
-        ("claude", down.http.clone()),
+        ("claude", other.http.clone()),
     ]);
     let bots = Arc::new(bots);
     let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), Some(bots.clone()));
@@ -353,6 +354,7 @@ async fn thread_attention_is_queued_while_discord_is_unavailable_pg() {
         .expect("routine thread")
         .expect_err("parent unreadable");
     assert!(unread.transient, "{}", unread.message);
+    assert!(other.calls_for(1696981466667000000).is_empty());
 
     pool.close().await;
     db.drop().await;
@@ -369,10 +371,8 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
     let pool = db.connect_and_migrate().await;
     let store = store(&pool);
     sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_cc, provider_channels)
-         VALUES ('alert-agent', 'alert agent', 'claude', '6553001', $1)",
+        "INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('alert-agent', 'alert agent', 'claude', '6553001')",
     )
-    .bind(json!({"antigravity": "6553002", "codex": "6553003"}))
     .execute(&pool)
     .await
     .unwrap();
@@ -386,8 +386,8 @@ async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg
 
     for (selected, channel) in [
         (None, "6553001"),
-        (Some("antigravity"), "6553002"),
-        (Some("codex"), "6553003"),
+        (Some("antigravity"), "6553001"),
+        (Some("codex"), "6553001"),
     ] {
         let saved_thread = "1696981466667000001";
         let new = new_routine("channel-alert", Some("alert-agent"), Some(saved_thread));
@@ -655,8 +655,8 @@ async fn decision_pause_resumes_once_and_ends_on_reject_or_expiry_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc)
-         VALUES ('decision-agent', 'decision agent', 'claude', '6553001', '6553001')",
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ('decision-agent', 'decision agent', 'claude', '6553001')",
     )
     .execute(&pool)
     .await

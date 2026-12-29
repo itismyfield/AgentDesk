@@ -354,11 +354,10 @@ async fn rest_queue_routing_failed_lookup_uses_one_consistent_failure_snapshot()
         );
         assert_eq!(
             failed,
-            settings::validate_bot_channel_routing_with_provider_channel(
+            settings::validate_bot_channel_routing(
                 &settings,
                 &ProviderKind::Claude,
                 ChannelId::new(42002),
-                None,
                 None,
                 hint.unwrap_or(false),
             ),

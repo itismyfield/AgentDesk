@@ -174,6 +174,21 @@ mod live {
     }
 }
 pub async fn offered(data: &Data, live: &LiveText<'_>) -> bool {
+    if !crate::services::discord::queue_io::input_owner::ingress::assigned(
+        &data.shared,
+        live.channel_id,
+    )
+    .await
+    {
+        return false;
+    }
+    if let Some(pool) = &data.shared.pg_pool
+        && !crate::db::agents::channel_snapshot(pool, live.channel_id.get())
+            .await
+            .is_ok_and(|s| s["read"][data.provider.as_str()]["from"].is_null())
+    {
+        return false;
+    }
     if let Some(offer) = acp_steer::offer(data, live).await {
         settle(data, live, offer).await;
         return true;

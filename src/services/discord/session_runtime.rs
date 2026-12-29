@@ -115,7 +115,7 @@ pub async fn auto_restore_session(
     gateway: &TurnIo,
 ) -> Option<String> {
     let binding = Span::current("restore_binding");
-    let status = resolve_runtime_channel_binding_status(
+    let status = resolve_queued_channel_binding_status(
         shared.turn_io().as_ref().unwrap_or(gateway),
         &shared.provider,
         channel_id,

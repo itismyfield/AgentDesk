@@ -32,6 +32,9 @@ pub(crate) fn hash(payload: &str) -> String {
 }
 
 impl Origin {
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
     pub fn seal(&self, payload: &str) -> Artifact {
         Artifact {
             origin: Box::new(self.clone()),

@@ -57,6 +57,35 @@ pub async fn reset_provider_session_if_pending(
     fast_mode_channel_id: ChannelId,
     start: Option<ResetStart<'_>>,
 ) -> Option<ManagedReset> {
+    if let Some(pool) = &shared.pg_pool {
+        let reset = crate::db::agents::channel_snapshot(pool, channel_id.get()).await;
+        let Ok(state) = reset else {
+            return Some(unverified_reset());
+        };
+        if state["reset"][provider.as_str()] == true {
+            if crate::services::discord::agy_delivery::autonomous::has_running(
+                channel_id.get(),
+                provider.as_str(),
+            ) || crate::db::agents::background(pool, channel_id.get(), provider.as_str())
+                .await
+                .unwrap_or(true)
+            {
+                return Some(unverified_reset());
+            }
+            let result =
+                reset_channel_provider_state(io, shared, provider, channel_id, true, start).await;
+            if !matches!(result, ManagedReset::Refused(_))
+                && crate::db::agents::update_channel(pool, channel_id.get(), |s| {
+                    s["reset"][provider.as_str()] = false.into()
+                })
+                .await
+                .is_err()
+            {
+                return Some(unverified_reset());
+            }
+            return Some(result);
+        }
+    }
     let (fast, relaunch) = {
         let settings = shared.settings.read().await;
         (

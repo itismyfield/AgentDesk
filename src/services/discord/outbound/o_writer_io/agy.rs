@@ -64,7 +64,7 @@ impl GatewayPort {
     fn recorded_origin(&self, channel: u64, piece: &Piece) -> Option<Artifact> {
         piece.output_origin.clone().or_else(|| {
             let scope = self.owner.clone()?;
-            let execution = execution_of(channel);
+            let execution = execution_of(channel, &scope.provider);
             Scope { execution, ..scope }.stamp()
         })
     }
@@ -85,6 +85,10 @@ fn post_result(outcome: PostOutcome, action: &str) -> Post {
 }
 
 impl Transport for GatewayPort {
+    fn channel_store(&self) -> Option<(&sqlx::PgPool, &str)> {
+        let scope = self.owner.as_ref()?;
+        Some((&scope.pool, &scope.provider))
+    }
     fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {
         use crate::services::tui_o::{alarm::AlarmRouter, channel_policy::tui_o_of};
         let scope = self.owner.as_ref()?;

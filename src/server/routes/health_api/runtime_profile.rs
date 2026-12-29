@@ -103,9 +103,7 @@ mod tests {
         );
         let live = serde_json::from_value(json!({
             "server": {}, "cluster": {"instance_id": "observer"},
-            "agents": [{"id": "fixture", "name": "fixture", "channels": {
-                "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "42", "runtime": "tui"}
-            }}],
+            "agents": [{"id": "fixture", "name": "fixture", "channel":{"id": "41", "runtime": "tui"}}, {"id":"fixture-1","name":"fixture-1","provider":"codex","channel":{"id": "42", "runtime": "tui"}}],
             "session_hosts": {"rex": {
                 "endpoints": {
                     "book-user": {"socket_path": std::env::temp_dir().join("book.sock"), "execution_node": "book"},

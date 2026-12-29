@@ -65,14 +65,16 @@ impl BootChannels {
     }
 
     pub fn agy_acp_enabled(&self) -> bool {
-        !self.agy.channels.is_empty()
+        !self.routes.is_empty()
             && crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn agy_home(&self) -> bool {
-        self.agy.channels.iter().any(|&id| {
+        self.agy.channels.iter().chain(&self.channels).any(|&id| {
             self.site(id) == &Site::Home
-                || self.execution(id).is_some_and(|view| view.permit.is_ok())
+                || self
+                    .execution_for(id, "antigravity")
+                    .is_some_and(|view| view.permit.is_ok())
         })
     }
 

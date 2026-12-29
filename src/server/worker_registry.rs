@@ -389,7 +389,7 @@ mod leader_takeover_tests {
         let pool = db.connect_and_migrate().await;
         let origin = "dlg:7000001:0123456789abcdef:worker-a";
         let caller = "late-caller";
-        seed_agent(&pool, "requester", Some("7000002"), None).await;
+        seed_agent(&pool, "requester", Some("7000002"), "claude").await;
         let mut pending = handoff_origin(
             &pool,
             "requester",

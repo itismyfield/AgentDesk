@@ -88,7 +88,7 @@ fn select(
     preferred: &str,
 ) -> cutover::test_override::ChannelsGuard {
     let config=serde_json::from_value(json!({"server":{},"cluster":{"enabled":true,"instance_id":local,"gateway_preferred_instance_id":preferred},
-        "agents":[{"id":"custody-agent","name":"fixture","channels":{(provider.as_str()):{"id":channel.to_string(),"runtime":"tui"}}}],
+        "agents":[{"id":"custody-agent","name":"fixture","provider":provider.as_str(),"channel":{"id":channel.to_string(),"runtime":"tui"}}],
         "tui_o":{"writer":{"channels":[channel]}}})).unwrap();
     cutover::test_override::force_boot(BootChannels::validate(&config).unwrap())
 }
@@ -471,7 +471,7 @@ fn late_owner_host_confirms_turns_by_the_boot_selection_not_the_live_config() {
     let shared = crate::services::discord::make_shared_data_for_tests();
     let config = |channel: u64, all_owned: bool| -> crate::config::Config {
         serde_json::from_value(json!({"server":{},
-            "agents":[{"id":"turn-agent","name":"fixture","channels":{"claude":{"id":channel.to_string(),"runtime":"tui"}}}],
+            "agents":[{"id":"turn-agent","name":"fixture","channel":{"id":channel.to_string(),"runtime":"tui"}}],
             "tui_o":{"writer":{"channels":[channel]},"turn":{"all_owned":all_owned}}})).unwrap()
     };
     for (channel, boot_on) in [(63_761_801, false), (63_761_802, true)] {

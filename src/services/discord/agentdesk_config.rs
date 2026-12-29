@@ -6,7 +6,7 @@ use crate::domain::ids::ChannelId;
 use super::DispatchProfile;
 use super::settings::PeerAgentInfo;
 use crate::config::config_path::load_agent_setup_config;
-use crate::config::{AgentChannelConfig, AgentChannels, AgentDef, Config};
+use crate::config::{AgentChannelConfig, AgentDef, Config};
 use crate::domain::provider::ProviderKind;
 use crate::services::agent_identity::{identity_from_parts, identity_label};
 use crate::services::channel_roles::config_projection::find_channel_binding;
@@ -43,7 +43,7 @@ fn new_agent(id: &str, provider: &str) -> AgentDef {
         name: id.to_string(),
         name_ko: None,
         provider: provider.to_string(),
-        channels: AgentChannels::default(),
+        channel: None,
         peer_keywords: Vec::new(),
         peer_directory: true,
         link_previews: false,
@@ -95,73 +95,26 @@ impl AgentDefinitionEdit {
         &mut self.config.agents[self.index]
     }
 
-    pub fn rebind(
-        &mut self,
-        provider: Option<&str>,
-        [id, alt, cc, cdx]: [Option<&str>; 4],
-    ) -> Result<(), String> {
+    pub fn rebind(&mut self, provider: Option<&str>, id: Option<&str>) -> Result<(), String> {
         let agent = self.agent();
-        let previous = agent.provider.clone();
         if let Some(provider) = provider {
             let provider = ProviderKind::from_str(provider)
                 .ok_or_else(|| format!("unsupported provider '{provider}'"))?;
             agent.provider = provider.as_str().to_string();
         }
-        let kind = ProviderKind::from_str(&agent.provider);
-        let primary = match &kind {
-            Some(ProviderKind::Claude | ProviderKind::Codex) | None => "claude".to_string(),
-            Some(provider) => provider.as_str().to_string(),
-        };
-        let mut wanted = std::collections::BTreeMap::new();
-        for (key, value) in [
-            (primary.as_str(), id),
-            ("codex", alt),
-            ("claude", cc),
-            ("codex", cdx),
-        ] {
-            if let Some(value) = value.map(str::trim) {
-                let slot = wanted.entry(key).or_insert(value);
-                if !value.is_empty() {
-                    *slot = value;
-                }
-            }
-        }
-        for (key, value) in wanted {
-            let current = agent.channels.get(key);
+        let mut channel = agent.channel.clone().unwrap_or_default();
+        if let Some(value) = id.map(str::trim) {
             if value.is_empty() {
-                if current.is_some() {
-                    return Err(format!("the {key} channel cannot be cleared here"));
-                }
-                continue;
+                return Err("the channel cannot be cleared here".into());
             }
-            if current.and_then(AgentChannelConfig::target).as_deref() == Some(value) {
-                continue;
+            if channel.target().as_deref() != Some(value) {
+                let next = AgentChannelConfig::from(value);
+                channel.id = next.id;
+                channel.name = next.name;
+                channel.aliases.clear();
             }
-            let mut channel = current.cloned().unwrap_or_default();
-            if value.parse::<u64>().is_ok() {
-                channel.id = Some(value.to_string());
-            } else {
-                channel.id = None;
-                channel.name = Some(value.to_string());
-            }
-            agent.channels.insert(key, channel);
         }
-        let targets: HashSet<_> = (agent.channels.iter())
-            .map(|(_, channel)| channel.target())
-            .collect();
-        let foreign = (agent.channels.iter())
-            .find(|(key, channel)| effective_channel_provider(key, channel) != kind);
-        if agent.provider != previous
-            && targets.len() == 1
-            && let Some((_, channel)) = foreign
-        {
-            let mut channel = channel.clone();
-            channel.provider = channel.provider.and(Some(agent.provider.clone()));
-            channel.model = None;
-            channel.reasoning_effort = None;
-            agent.channels = AgentChannels::default();
-            agent.channels.insert(&agent.provider, channel);
-        }
+        agent.channel = channel.target().is_some().then_some(channel);
         Ok(())
     }
 
@@ -195,26 +148,34 @@ pub fn ensure_agent_setup_config(
         ));
     }
 
-    let Some(provider) = ProviderKind::from_str(&input.provider) else {
+    if ProviderKind::from_str(&input.provider).is_none() {
         return AgentSetupConfigMutation::Conflict(format!(
             "unsupported provider '{}'",
             input.provider
         ));
-    };
+    }
 
     let mut agent = new_agent(&input.agent_id, &input.provider);
     let channel = AgentChannelConfig {
         id: Some(input.channel_id.clone()),
         prompt_file: Some(input.prompt_file.clone()),
         workspace: Some(input.workspace.clone()),
-        provider: Some(input.provider.clone()),
         ..AgentChannelConfig::default()
     };
-    agent.channels.insert(&input.provider, channel);
+    agent.channel = Some(channel);
     if let Ok(id) = input.channel_id.parse::<u64>() {
-        for bot in config.discord.bots.values_mut() {
-            let owner = bot.provider.as_deref().and_then(ProviderKind::from_str);
-            if owner.as_ref() == Some(&provider)
+        for (name, bot) in &mut config.discord.bots {
+            if (matches!(name.as_str(), "provider" | "provider_2")
+                || ProviderKind::from_str(name).is_some())
+                && bot
+                    .provider
+                    .as_deref()
+                    .and_then(ProviderKind::from_str)
+                    .is_some_and(|p| p.is_supported())
+                && bot
+                    .agent
+                    .as_deref()
+                    .is_none_or(|id| id.trim().is_empty() || id.eq_ignore_ascii_case(&agent.id))
                 && let Some(ids) = &mut bot.auth.allowed_channel_ids
                 && !ids.is_empty()
                 && !ids.contains(&id)
@@ -240,15 +201,13 @@ fn agent_setup_config_matches(agent: &AgentDef, input: &AgentSetupConfigInput) -
     if renamed || agent.provider != input.provider {
         return false;
     }
-    let channel = agent.channels.get(&input.provider);
-    let Some(channel) = channel else {
+    let Some(channel) = agent.channel.as_ref() else {
         return false;
     };
 
     channel.channel_id().as_deref() == Some(input.channel_id.as_str())
         && channel.prompt_file().as_deref() == Some(input.prompt_file.as_str())
         && channel.workspace().as_deref() == Some(input.workspace.as_str())
-        && channel.provider().as_deref() == Some(input.provider.as_str())
 }
 
 pub(super) fn load_agentdesk_config() -> Option<Config> {
@@ -287,24 +246,6 @@ fn agent_display_name(agent: &crate::config::AgentDef) -> String {
 
 pub use crate::services::channel_roles::config_projection::thread_inheritance_enabled;
 
-fn effective_channel_provider(
-    provider_key: &str,
-    channel: &AgentChannelConfig,
-) -> Option<ProviderKind> {
-    let raw = channel
-        .provider()
-        .unwrap_or_else(|| provider_key.to_string());
-    ProviderKind::from_str(&raw)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChannelWorktreeIsolationPolicy {
-    pub non_main_provider_channel: bool,
-    pub isolate_override: Option<bool>,
-    pub(super) agent_provider: Option<ProviderKind>,
-    pub(super) channel_provider: Option<ProviderKind>,
-}
-
 #[cfg(test)]
 #[path = "agentdesk_memory_tests.rs"]
 mod memory_tests;
@@ -312,19 +253,10 @@ mod memory_tests;
 pub fn resolve_worktree_isolation_policy(
     channel_id: ChannelId,
     channel_name: Option<&str>,
-) -> Option<ChannelWorktreeIsolationPolicy> {
+) -> Option<bool> {
     let config = load_agentdesk_config()?;
-    let (agent, provider_key, channel) = find_channel_binding(&config, channel_id, channel_name)?;
-    let agent_provider = ProviderKind::from_str(&agent.provider);
-    let channel_provider = effective_channel_provider(provider_key, channel);
-    Some(ChannelWorktreeIsolationPolicy {
-        non_main_provider_channel: agent_provider.is_some()
-            && channel_provider.is_some()
-            && agent_provider != channel_provider,
-        isolate_override: channel.isolate_override(),
-        agent_provider,
-        channel_provider,
-    })
+    let (_, _, channel) = find_channel_binding(&config, channel_id, channel_name)?;
+    Some(channel.isolate_override().unwrap_or_default())
 }
 
 pub(crate) fn resolve_dispatch_profile(
@@ -392,69 +324,53 @@ pub fn collect_agent_bot_names() -> HashSet<String> {
 }
 
 pub fn agent_bot_names(config: &Config) -> HashSet<String> {
-    let mut provider_keys = HashSet::new();
-    let mut agent_ids = HashSet::new();
-    let mut concrete_channel_ids = HashSet::new();
-    for agent in &config.agents {
-        agent_ids.insert(agent.id.trim().to_ascii_lowercase());
-        for (provider_key, channel) in agent.channels.iter() {
-            if channel.target().is_some() {
-                provider_keys.insert(provider_key.to_ascii_lowercase());
-            }
-            if let Some(channel_id) = channel
-                .channel_id()
-                .and_then(|value| value.parse::<u64>().ok())
-            {
-                concrete_channel_ids.insert(channel_id);
-            }
-        }
-    }
-
+    let agents = &config.agents;
+    let active = agents
+        .iter()
+        .flat_map(AgentDef::binding)
+        .any(|(_, c)| c.target().is_some());
+    let names = crate::services::provider::registry::supported_provider_ids();
     config
         .discord
         .bots
         .iter()
         .filter_map(|(name, bot)| {
-            let normalized_name = name.trim().to_ascii_lowercase();
-            let normalized_provider = bot
+            let slot = name.trim().to_ascii_lowercase();
+            let p = bot
                 .provider
                 .as_deref()
-                .map(|value| value.trim().to_ascii_lowercase());
-            if normalized_provider
-                .as_deref()
-                .and_then(crate::domain::provider::retired_provider_id)
-                .is_some()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            if matches!(
+                slot.as_str(),
+                "command" | "command_2" | "announce" | "notify"
+            ) || crate::domain::provider::retired_provider_id(&p).is_some()
             {
                 return None;
             }
-            let normalized_agent = bot
-                .agent
-                .as_deref()
-                .map(|value| value.trim().to_ascii_lowercase());
-            let is_provider_named_bot = provider_keys.contains(&normalized_name);
-            let is_runner_provider_bot = !config.cluster.runtime_profile.is_full()
-                && normalized_provider.as_deref() == Some(normalized_name.as_str())
-                && ProviderKind::from_str(&normalized_name).is_some();
-            let is_provider_alias =
-                matches!(
-                    normalized_provider.as_deref(),
-                    Some(provider) if provider_keys.contains(provider)
-                ) && matches!(normalized_name.as_str(), "provider" | "provider_2");
-            let has_explicit_agent = normalized_agent
-                .as_deref()
-                .is_some_and(|agent_id| agent_ids.contains(agent_id));
-            let has_agent_channel_allowlist = bot
-                .auth
-                .allowed_channel_ids
-                .as_ref()
-                .is_some_and(|ids| ids.iter().any(|id| concrete_channel_ids.contains(id)));
-
-            (is_provider_named_bot
-                || is_runner_provider_bot
-                || is_provider_alias
-                || has_explicit_agent
-                || has_agent_channel_allowlist)
-                .then(|| name.clone())
+            let supported = |name: &str| active && names.iter().any(|id| *id == name);
+            let named = supported(&slot)
+                || matches!(slot.as_str(), "provider" | "provider_2") && supported(&p);
+            let runner = !config.cluster.runtime_profile.is_full()
+                && slot == p
+                && ProviderKind::from_str(&slot).is_some();
+            let bound = agents.iter().any(|a| {
+                bot.agent
+                    .as_deref()
+                    .is_some_and(|id| a.id.trim().eq_ignore_ascii_case(id.trim()))
+                    || a.binding().any(|(_, c)| {
+                        c.channel_id()
+                            .and_then(|s| s.parse().ok())
+                            .is_some_and(|id| {
+                                bot.auth
+                                    .allowed_channel_ids
+                                    .as_ref()
+                                    .is_some_and(|ids| ids.contains(&id))
+                            })
+                    })
+            });
+            (named || runner || bound).then(|| name.clone())
         })
         .collect()
 }
@@ -519,8 +435,9 @@ mod worktree_isolation_policy_tests {
                 "notify": {"provider":"codex"}
             }},
             "agents": [{"id":"sample", "name":"Sample",
-                "channels":{"claude":{"id":"100000000000000041"}, "codex":{"id":"100000000000000042"}}}]
-        })).unwrap();
+                "channel":{"id":"100000000000000041"}}]
+        }))
+        .unwrap();
         assert_eq!(
             agent_bot_names(&config),
             HashSet::from(["provider".to_owned(), "provider_2".to_owned()])
@@ -705,7 +622,7 @@ mod worktree_isolation_policy_tests {
     }
 
     #[test]
-    fn resolve_policy_compares_agent_provider_to_effective_channel_provider_by_default() {
+    fn shared_channel_keeps_the_agent_workspace_by_default() {
         with_temp_root(|temp_home: &TempDir| {
             write_agentdesk_yaml(
                 temp_home.path(),
@@ -716,8 +633,7 @@ agents:
   - id: project-agentdesk
     name: "AgentDesk"
     provider: claude
-    channels:
-      codex:
+    channel:
         id: "100000000000000051"
         name: "adk-cdx"
 "#,
@@ -728,11 +644,7 @@ agents:
                 Some("adk-cdx"),
             )
             .expect("policy");
-
-            assert!(policy.non_main_provider_channel);
-            assert_eq!(policy.agent_provider, Some(ProviderKind::Claude));
-            assert_eq!(policy.channel_provider, Some(ProviderKind::Codex));
-            assert_eq!(policy.isolate_override, None);
+            assert!(!policy);
         });
     }
 
@@ -748,11 +660,10 @@ agents:
   - id: project-agentdesk
     name: "AgentDesk"
     provider: claude
-    channels:
-      codex:
+    channel:
         id: "100000000000000051"
         name: "adk-cdx"
-        isolate_override: false
+        isolate_override: true
 "#,
             );
 
@@ -761,13 +672,10 @@ agents:
                 Some("adk-cdx"),
             )
             .expect("policy");
-
-            assert!(policy.non_main_provider_channel);
-            assert_eq!(policy.isolate_override, Some(false));
+            assert!(policy);
             assert_eq!(
-                resolve_worktree_isolation_policy(ChannelId::new(100000000000000051), None)
-                    .and_then(|policy| policy.isolate_override),
-                Some(false)
+                resolve_worktree_isolation_policy(ChannelId::new(100000000000000051), None),
+                Some(true)
             );
         });
     }

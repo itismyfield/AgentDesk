@@ -1422,7 +1422,7 @@ mod cancel_queued_tests;
 fn bind_command_channel(channel: Value) {
     let mut config = crate::config::Config::default();
     config.agents = serde_json::from_value(json!([{
-        "id":"commands", "name":"commands", "channels":{"claude": channel}
+        "id":"commands", "name":"commands", "channel":channel
     }]))
     .unwrap();
     config.cluster.intake_routing.enabled = true;
@@ -1545,9 +1545,7 @@ fn o_channel_as_seen_by(
         "cluster": {
             "enabled": true, "instance_id": node, "gateway_preferred_instance_id": "desk-A"
         },
-        "agents": [{"id": "commands", "name": "commands", "channels": {
-            "claude": {"id": COMMAND_CHANNEL.to_string(), "runtime": "tui", "o_home": home}
-        }}],
+        "agents": [{"id": "commands", "name": "commands", "channel":{"id": COMMAND_CHANNEL.to_string(), "runtime": "tui", "o_home": home}}],
         "tui_o": {"writer": {"all_tui": true}}
     }))
     .unwrap();

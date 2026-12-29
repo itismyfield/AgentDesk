@@ -1520,7 +1520,7 @@ fn typed_screen(case: TypedCase) {
         };
         let channel = rig.channel;
         let config = serde_json::from_value(serde_json::json!({
-            "server": {}, "agents": [{"id":"test","name":"Test","channels":{"antigravity":{"id":channel.to_string(),"runtime":"tui"}}}],
+            "server": {}, "agents": [{"id":"test","name":"Test","provider":"antigravity","channel":{"id":channel.to_string(),"runtime":"tui"}}],
             "tui_o":{"writer":{"channels":[channel],"all_tui":false}}
         })).unwrap();
         let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
@@ -1746,7 +1746,7 @@ fn a_restarted_screen_keeps_published_cards_and_finishes_once_pg() {
         }
         rig.gate.lost();
         let config = serde_json::from_value(serde_json::json!({
-            "server": {}, "agents": [{"id":"test","name":"Test","channels":{"antigravity":{"id":CHANNEL.to_string(),"runtime":"tui"}}}],
+            "server": {}, "agents": [{"id":"test","name":"Test","provider":"antigravity","channel":{"id":CHANNEL.to_string(),"runtime":"tui"}}],
             "tui_o":{"writer":{"channels":[CHANNEL],"all_tui":false}}
         })).unwrap();
         let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());

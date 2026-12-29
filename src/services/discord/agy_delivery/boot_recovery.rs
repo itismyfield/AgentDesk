@@ -157,7 +157,7 @@ impl RecoveryTurn {
 }
 
 pub(super) async fn selected_destination(snapshot: &BootChannels, channel: u64) -> bool {
-    if snapshot.agy_target(channel).is_some() {
+    if snapshot.relay_target(channel).is_some() {
         return true;
     }
     if channel == 0 || snapshot.configured_binding(channel) {
@@ -227,7 +227,7 @@ where
         return settled;
     };
     let streams = *provider != ProviderKind::Antigravity;
-    if !streams && snapshot.agy_channels().is_empty() {
+    if !streams && !snapshot.agy_acp_enabled() {
         return settled;
     }
     let node = crate::config::session_hosts::local_node();
@@ -359,7 +359,8 @@ where
                 continue;
             };
             if !matches!(mailbox_active(channel).await, Ok(false))
-                || !super::unfinished(root, channel).is_ok_and(|v| v.is_empty())
+                || !super::pending_for(root, channel, provider.as_str(), false)
+                    .is_ok_and(|v| v.is_empty())
                 || !streams && pending_timer(root, &dir, &header) != Ok(timer)
             {
                 continue;
@@ -479,7 +480,7 @@ where
             tracing::warn!(channel, %error, "agy cleared custody projection held");
         }
         let plans = checked(
-            sealed_plans(root, channel),
+            sealed_plans(root, channel, provider.as_str()),
             Some(channel),
             "agy sealed custody could not be read",
         )
@@ -573,7 +574,9 @@ async fn take_over_pending<M>(
             continue;
         };
         if !matches!(mailbox_active(channel).await, Ok(false))
-            || displaced && !super::unfinished(scope.root, channel).is_ok_and(|v| v.is_empty())
+            || displaced
+                && !super::pending_for(scope.root, channel, scope.provider.as_str(), false)
+                    .is_ok_and(|v| v.is_empty())
         {
             continue;
         }
@@ -590,7 +593,7 @@ pub async fn stop_autonomous(
     scope: &RecoveryScope<'_>,
     channel: u64,
 ) -> Result<Option<bool>, String> {
-    if let Some(stopped) = super::autonomous::stop(channel).await {
+    if let Some(stopped) = super::autonomous::stop_for(channel, scope.provider.as_str()).await {
         return Ok(Some(stopped));
     }
     let node = crate::config::session_hosts::local_node();
@@ -621,10 +624,11 @@ where
 {
     use crate::services::hosted_launch::unplaced::launch_in_flight;
     let node = crate::config::session_hosts::local_node();
-    if explicit_clear {
+    if explicit_clear && *scope.provider == ProviderKind::Antigravity {
         super::autonomous::signal_screen(channel, false);
     }
-    let turns = super::unfinished_all(scope.root, channel).map_err(|error| format!("{error:?}"))?;
+    let turns = super::pending_for(scope.root, channel, scope.provider.as_str(), true)
+        .map_err(|error| format!("{error:?}"))?;
     for turn in turns
         .into_iter()
         .filter(|turn| explicit_clear || !turn.sealed && !watched(channel, turn.execution))
@@ -760,11 +764,14 @@ where
     let Some(node) = crate::config::session_hosts::local_node() else {
         return Ok(());
     };
-    let cleared: Vec<_> = super::recovery::cleared_turns(scope.root, channel)
-        .map_err(|error| format!("{error:?}"))?
-        .into_iter()
-        .filter(|(_, execution)| expected_execution.is_none_or(|expected| expected == *execution))
-        .collect();
+    let cleared: Vec<_> =
+        super::recovery::cleared_turns(scope.root, channel, scope.provider.as_str())
+            .map_err(|error| format!("{error:?}"))?
+            .into_iter()
+            .filter(|(_, execution)| {
+                expected_execution.is_none_or(|expected| expected == *execution)
+            })
+            .collect();
     if cleared.is_empty() || mailbox_active(channel).await? {
         return Ok(());
     }

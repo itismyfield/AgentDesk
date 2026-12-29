@@ -29,38 +29,6 @@ export interface ValidationResult {
   errors: string[];
 }
 
-export interface ProviderSuffixDetection {
-  provider: CliProvider | null;
-  suffix: string | null;
-  source: "channelName" | "agentId" | null;
-}
-
-export const PROVIDER_SUFFIX_MAP: Record<string, CliProvider> = {
-  "-cc": "claude",
-  "-cdx": "codex",
-  "-ag": "antigravity",
-};
-
-export function detectProviderSuffix(
-  channelName: string | null | undefined,
-  agentId: string | null | undefined,
-): ProviderSuffixDetection {
-  const check = (value: string | null | undefined, source: "channelName" | "agentId") => {
-    if (!value) return null;
-    const lowered = value.toLowerCase();
-    for (const [suffix, provider] of Object.entries(PROVIDER_SUFFIX_MAP)) {
-      if (lowered.endsWith(suffix)) {
-        return { provider, suffix, source } as ProviderSuffixDetection;
-      }
-    }
-    return null;
-  };
-
-  return check(channelName, "channelName")
-    ?? check(agentId, "agentId")
-    ?? { provider: null, suffix: null, source: null };
-}
-
 export function parseSkills(skillsText: string): string[] {
   return skillsText
     .split(/[\n,]/)

@@ -128,7 +128,11 @@ pub(super) fn candidate_allowed(
     }
     let channel = candidate.channel_id.get();
     let parent = policy_channel(provider, channel);
-    if crate::config::remote_agents::binding(channel).is_some()
+    if !settings::receives(
+        ChannelId::new(parent),
+        candidate.fallback_name.as_deref(),
+        provider,
+    ) || crate::config::remote_agents::binding(channel).is_some()
         || crate::config::remote_agents::binding(parent).is_some()
         || super::super::session_runtime::known_thread_parent(candidate.channel_id)
             .is_some_and(|id| crate::config::remote_agents::binding(id).is_some())
@@ -229,6 +233,47 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         id_bridge::channel_id(msg.channel_id) == channel_id && prompt_origin(msg).verified_human(),
     );
     let enqueue = async move {
+        let select = async {
+            let Some(pool) = shared.pg_pool.as_ref() else {
+                return Ok(None);
+            };
+            let Some((p, _)) = crate::db::agents::channel_selection(pool, channel_id.get()).await?
+            else {
+                return Ok(None);
+            };
+            if p == *provider {
+                return Ok(None);
+            }
+            let target = shared.channel_runtime(channel_id, &p).await?;
+            let auth = target.shared.settings.read().await;
+            if !(if msg.author.bot {
+                auth.allowed_bot_ids.contains(&msg.author.id.get())
+            } else {
+                super::super::settings::user_is_authorized(&auth, msg.author.id.get())
+            }) {
+                return Err("선택한 AI에 대한 권한이 없습니다.".into());
+            }
+            drop(auth);
+            let claim = target
+                .shared
+                .mailbox(channel_id)
+                .try_snapshot()
+                .await
+                .map_err(|_| "대기열을 확인하지 못했어요.")?
+                .claim_observation;
+            Ok::<_, super::super::Error>(Some((target, claim)))
+        }
+        .await;
+        let (shared, provider, observed) = match &select {
+            Ok(Some((target, claim))) => (&target.shared, &target.provider, *claim),
+            Ok(None) => (shared, provider, observed),
+            Err(error) => {
+                return MailboxEnqueueOutcome {
+                    persistence_error: Some(error.to_string()),
+                    ..Default::default()
+                };
+            }
+        };
         if has_attachments(msg) {
             match router::intake_dispatch::prepare_catch_up_uploads(shared, provider, msg).await {
                 Ok(uploads) => intervention.pending_uploads = uploads,

@@ -94,16 +94,14 @@ pub fn origin_channels(
             ids.push(id);
         }
     }
-    let unnamed = [
+    let providers = [
         ProviderKind::Claude,
         ProviderKind::Codex,
         ProviderKind::Antigravity,
     ];
     ids.into_iter()
         .flat_map(|channel_id| {
-            let named = bindings.provider_for_channel(|c| resolve_channel(c) == Some(channel_id));
-            let providers = named.map_or_else(|| unnamed.to_vec(), |provider| vec![provider]);
-            providers.into_iter().map(move |provider| OriginChannel {
+            providers.iter().map(move |provider| OriginChannel {
                 provider: provider.as_str().to_string(),
                 channel_id,
             })

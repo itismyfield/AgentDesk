@@ -87,13 +87,7 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
     log_command_received!(channel.get(), user_name, "/clear");
     let http = data.shared.provider_http(ctx.serenity_context());
     let report = match ClearCommand::Slash
-        .run(
-            &(&http).into(),
-            &data.shared,
-            &data.provider,
-            channel,
-            user_id,
-        )
+        .clear_all(&(&http).into(), data, channel, user_id)
         .await
     {
         Ok(report) => report,
@@ -120,10 +114,9 @@ pub(in crate::services::discord) async fn clear_from_component(
     data: &Data,
 ) -> String {
     match ClearCommand::Slash
-        .run(
+        .clear_all(
             &(&ctx.http).into(),
-            &data.shared,
-            &data.provider,
+            data,
             id_bridge::channel_id(component.channel_id),
             id_bridge::user_id(component.user.id),
         )
@@ -188,10 +181,9 @@ pub async fn handle_text_command(
         }
         TextCommand::Clear => {
             let reply = match ClearCommand::Text
-                .run(
+                .clear_all(
                     &(&ctx.http).into(),
-                    &data.shared,
-                    &data.provider,
+                    data,
                     channel_id,
                     id_bridge::user_id(msg.author.id),
                 )

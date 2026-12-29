@@ -793,14 +793,25 @@ impl Port {
             .settlement()
             .attempt(&id)
             .and_then(|entry| entry.attribution.as_ref())
-            .filter(|_| evidence.joined)
             .into_iter()
-            .flat_map(|attr| attr.original_group().1)
-            .flat_map(|item| item.sources)
-            .map(|source| source.message_id)
+            .flat_map(|attr| attr.originals())
+            .filter(|&m| crate::domain::human_input::is_real_discord_message_id_value(m))
             .collect();
         drop(owner);
-        for message in messages {
+        if evidence.record().0 == "user"
+            && let Some(pool) = &self.shared.pg_pool
+        {
+            crate::db::agents::visible(
+                pool,
+                self.channel,
+                self.shared.provider.as_str(),
+                &messages,
+                None,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        for message in messages.into_iter().filter(|_| evidence.joined) {
             self.shared
                 .turn_view_reconciler
                 .confirm_joined(&self.shared, self.channel, message)

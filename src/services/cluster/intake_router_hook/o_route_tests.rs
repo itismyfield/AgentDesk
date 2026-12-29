@@ -116,7 +116,7 @@ async fn agy_home_keeps_intake_despite_live_foreign_session_pg() {
     let config = serde_json::from_value(json!({
         "server": {},
         "cluster":{"enabled":true,"instance_id":ctx.leader_instance_id,"gateway_preferred_instance_id":ctx.leader_instance_id},
-        "agents":[{"id":"one","name":"One","channels":{"agy":O}}],
+        "agents":[{"id":"one","name":"One","provider":"antigravity","channel":O}],
         "agy_acp":{"enabled":true},
         "tui_o":{"writer":{"channels":[4370001],"all_tui":false}}
     })).unwrap();
@@ -200,8 +200,8 @@ async fn preferred_node_applies_to_an_agy_channel_bound_only_by_provider_channel
     let (legacy, mapped) = ("9307401", "9307402");
     let labels = json!(["preferred"]);
     seed_agent_with_preference(&pool, "two-ai", legacy, labels.clone()).await;
-    sqlx::query("UPDATE agents SET provider_channels = $1 WHERE id = 'two-ai'")
-        .bind(json!({"claude": legacy, "antigravity": mapped}))
+    sqlx::query("UPDATE agents SET discord_channel_id = $1 WHERE id = 'two-ai'")
+        .bind(mapped)
         .execute(&pool)
         .await
         .unwrap();
@@ -216,6 +216,6 @@ async fn preferred_node_applies_to_an_agy_channel_bound_only_by_provider_channel
     }
     pool.close().await;
     fixture.drop().await;
-    assert!(forwarded_to_runner(&decisions[0]), "legacy: {decisions:?}");
+    assert!(!forwarded_to_runner(&decisions[0]), "legacy: {decisions:?}");
     assert!(forwarded_to_runner(&decisions[1]), "mapped: {decisions:?}");
 }

@@ -281,8 +281,7 @@ async fn cold_thread_starts_once(retired: bool) {
         init.policy_parent = Some(parent.get());
         let config = serde_json::from_value(serde_json::json!({
             "server": {}, "tui_o": {"writer": {"channels": [parent.get()]}},
-            "agents": [{"id": "decision-agent", "name": "Decision", "channels": {
-                "claude": {"id": parent.to_string(), "runtime": "tui"}}}],
+            "agents": [{"id": "decision-agent", "name": "Decision", "channel":{"id": parent.to_string(), "runtime": "tui"}}],
         }))
         .unwrap();
         let scope = BootChannels::validate(&config)

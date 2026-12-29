@@ -222,6 +222,69 @@ mod command {
     };
     use std::sync::Arc;
     impl ClearCommand {
+        pub(in crate::services::discord) async fn clear_all(
+            self,
+            io: &TurnIo,
+            data: &crate::services::discord::Data,
+            channel: ChannelId,
+            actor: crate::domain::ids::UserId,
+        ) -> anyhow::Result<ClearReport> {
+            let (shared, provider) = (&data.shared, &data.provider);
+            let Some(pool) = &shared.pg_pool else {
+                return self.run(io, shared, provider, channel, actor).await;
+            };
+            use crate::db::agents::{channel_snapshot, update_channel};
+            let state = channel_snapshot(pool, channel.get()).await?;
+            if state["provider"].is_null() {
+                return self.run(io, shared, provider, channel, actor).await;
+            }
+            let actor = actor.get();
+            let mut targets = Vec::new();
+            for p in super::super::super::session::PROVIDERS {
+                if p == *provider {
+                    continue;
+                }
+                let target = match shared.channel_runtime(channel, &p).await {
+                    Ok(data) => data,
+                    Err(error) => return Err(anyhow::Error::from_boxed(error)),
+                };
+                let authorized = crate::services::discord::settings::author_authorized;
+                anyhow::ensure!(
+                    authorized(&target.shared, actor).await,
+                    "다른 AI 대화를 초기화할 권한이 없습니다."
+                );
+                targets.push(target);
+            }
+            update_channel(pool, channel.get(), |s| {
+                s["floor"] = s["last"].clone();
+                s["read"] = serde_json::Value::Null;
+            })
+            .await?;
+            let report = self.run(io, shared, provider, channel, &actor).await?;
+            if !report.confirmed() {
+                return Ok(report);
+            }
+            for target in targets {
+                let io = target
+                    .shared
+                    .turn_io()
+                    .ok_or_else(|| anyhow::anyhow!("AI 연결을 확인하지 못했어요."))?;
+                let result = Self::Slash
+                    .run(&io, &target.shared, &target.provider, channel, &actor)
+                    .await?;
+                if !result.confirmed() {
+                    return Ok(result);
+                }
+            }
+            if !state["previous"].is_null() {
+                shared
+                    .transfer_waiting(channel)
+                    .await
+                    .map_err(anyhow::Error::from_boxed)?;
+            }
+            Ok(report)
+        }
+
         pub async fn run(
             self,
             io: &TurnIo,

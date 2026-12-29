@@ -56,20 +56,26 @@ async fn replay(
     row: &Obligation,
     identity: &AdmissionIdentity<'_>,
     source: &str,
-    legacy_hash: &str,
+    input: &AdmissionInput<'_>,
 ) -> AdmissionResponse {
     let (stored_parent, stored_hash) = super::agy_input::split_hash(&row.request_hash);
     let (offered_parent, offered_hash) = super::agy_input::split_hash(identity.request_hash);
-    let expected_hash = if stored_hash.starts_with("v2:") {
-        offered_hash
+    let matches = if stored_hash.starts_with("v2:") {
+        stored_hash == offered_hash
+            || source == "imessage"
+                && ["claude", "codex", "antigravity"]
+                    .into_iter()
+                    .any(|provider| {
+                        stored_hash == request_hash(&AdmissionInput { provider, ..*input })
+                    })
     } else {
-        legacy_hash
+        stored_hash == legacy_request_hash(input)
     };
     if row.source != source
         || row.agent_id != identity.agent_id
         || row.channel_id != identity.channel_id
         || row.person_id != identity.person_id
-        || stored_hash != expected_hash
+        || !matches
         || matches!((stored_parent, offered_parent), (Some(left), Some(right)) if left != right)
     {
         return failure(StatusCode::CONFLICT, "origin_conflict");
@@ -177,7 +183,7 @@ pub async fn replay_with_hash(
         person_id,
         request_hash: hash,
     };
-    Some(replay(pool, &row, &identity, source, &legacy_request_hash(input)).await)
+    Some(replay(pool, &row, &identity, source, input).await)
 }
 
 pub type AuditedDelivery = (
@@ -241,9 +247,7 @@ where
         Ok(true) => {}
         Ok(false) => {
             return match read_obligation(pool, input.origin_id).await {
-                Ok(Some(row)) => {
-                    replay(pool, &row, &identity, source, &legacy_request_hash(input)).await
-                }
+                Ok(Some(row)) => replay(pool, &row, &identity, source, input).await,
                 _ => failure(StatusCode::SERVICE_UNAVAILABLE, "admission_unavailable"),
             };
         }
