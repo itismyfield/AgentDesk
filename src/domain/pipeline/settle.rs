@@ -71,6 +71,16 @@ impl Case {
         if declined && run.agent().is_none() && run.evidence[TOOL_INTENT] == true {
             run.evidence[TOOL_INTENT] = json!(false);
         }
+        if let Some(fields) = run.evidence.as_object_mut() {
+            fields.remove("recheck_block");
+            if let Some(at) = run.check_after
+                && fields.contains_key("recheck_at")
+            {
+                fields.insert("recheck_at".into(), json!(at));
+                fields.remove("error");
+                fields.remove("error_at");
+            }
+        }
         run.verdict.get_or_insert_default().report = written.clone();
         self.runs[index] = run;
         if let Some(outcome) = outcome {
