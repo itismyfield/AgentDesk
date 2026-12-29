@@ -73,6 +73,10 @@ fn project_router() -> Router<Site> {
             get(projects::status).layer(from_fn_with_state(ONLY_WHILE_READING, shared)),
         )
         .route(
+            "/projects/pipeline/options",
+            post(projects::draft_options).layer(from_fn_with_state(PROJECT, shared)),
+        )
+        .route(
             "/projects/{id}/pipeline",
             get(projects::pipeline)
                 .put(projects::save)

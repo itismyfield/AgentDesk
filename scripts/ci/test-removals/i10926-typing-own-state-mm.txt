@@ -1,4 +1,0 @@
-adk-chat services::chat::watch::typing::tests::max_lifetime_stops_typing_without_terminal_signal | removed | i10926-typing-own-state-mm (landing train): test removed by the item, justification row restored at assembly
-adk-chat services::chat::watch::typing::tests::previous_turn_completion_does_not_stop_next_turn_typing | removed | i10926-typing-own-state-mm (landing train): test removed by the item, justification row restored at assembly
-adk-chat services::chat::watch::typing::tests::recorded_terminal_stops_only_its_typing_even_with_a_pending_send | removed | i10926-typing-own-state-mm (landing train): test removed by the item, justification row restored at assembly
-adk-chat services::chat::watch::typing::tests::typing_retriggers_every_eight_seconds_until_finalize | removed | i10926-typing-own-state-mm (landing train): test removed by the item, justification row restored at assembly
