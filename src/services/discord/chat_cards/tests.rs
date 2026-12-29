@@ -240,8 +240,39 @@ impl Fixture {
     }
 }
 
-#[tokio::test]
+#[derive(Clone, Default)]
+struct CapturingWriter(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for CapturingWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturingWriter {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a2ui_openui_card_post_and_single_delivery() {
+    let writer = CapturingWriter::default();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(writer.clone())
+        .with_env_filter(crate::logging::DEFAULT_TRACING_DIRECTIVE)
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing::subscriber::set_default(subscriber);
     let f = fixture().await;
     let body = f.mock.lock().unwrap().sent[0].clone();
     assert_eq!(body["flags"], 32768 | 4);
@@ -255,6 +286,14 @@ async fn a2ui_openui_card_post_and_single_delivery() {
         parts[7]["accessory"]["custom_id"],
         format!("a2c:{}:0:0", f.token)
     );
+    let hidden = "fixture-card-body-not-for-log";
+    let text = json!({"version":"1.0","createSurface":{"surfaceId":"report","catalogId":OPENUI,
+        "components":[{"id":"root","component":"Text","text":hidden}]}});
+    let text_receipt = publish(
+        &f.pool, &f.http, (42.into(), 41.into()), ("relay", "claude"), &text,
+    ).await.unwrap();
+    assert_eq!(text_receipt["fallback"], false);
+    assert_eq!(text_receipt["message_ids"].as_array().unwrap().len(), 1);
     let mut envelope = sample().snapshot();
     envelope["createSurface"]["components"][1]["text"] = json!("한".repeat(4001));
     let receipt = publish(
@@ -268,7 +307,24 @@ async fn a2ui_openui_card_post_and_single_delivery() {
     .unwrap();
     assert_eq!(receipt["fallback"], true);
     assert!(receipt["message_ids"].as_array().unwrap().len() >= 3);
-    for msg in &f.mock.lock().unwrap().sent[1..] {
+    drop(subscriber);
+    let log = String::from_utf8(writer.0.lock().unwrap().clone()).unwrap();
+    let lines: Vec<_> = log.lines().filter(|line| line.contains("card posted")).collect();
+    assert_eq!(lines.len(), 3);
+    let first_ids = json!(["8"]);
+    for (line, (ids, fallback, controls)) in lines.into_iter().zip([
+        (&first_ids, false, true),
+        (&text_receipt["message_ids"], false, false),
+        (&receipt["message_ids"], true, false),
+    ]) {
+        let ids: Vec<_> = ids.as_array().unwrap().iter().map(|id| id.as_str().unwrap()).collect();
+        assert!(line.contains(&format!("message_ids={ids:?}")));
+        assert!(line.contains(&format!("fallback={fallback}")));
+        assert!(line.contains(&format!("controls={controls}")));
+        assert!(line.contains("channel=42") && line.contains("parent=41"));
+    }
+    assert!(!log.contains(hidden) && !log.contains(&f.token));
+    for msg in &f.mock.lock().unwrap().sent[2..] {
         assert_eq!(msg["flags"], 4);
         let content = msg["content"].as_str().unwrap();
         assert!(
