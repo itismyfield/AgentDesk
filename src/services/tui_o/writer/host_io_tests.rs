@@ -328,7 +328,6 @@ impl HostIo for TestHost {
         Ok(FencedFacts {
             hold: crate::db::o_channel_activation::IntakeFence::unheld(),
             facts,
-            queued_bodies: 0,
         })
     }
 

@@ -1028,44 +1028,6 @@ async fn a_prelaunch_init_waits_on_a_pending_bind_after_bound_output() {
 
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
-async fn a_prelaunch_init_waits_while_legacy_owes_a_bound_sessions_answer() {
-    const CH: u64 = 8_657_004;
-    let (f, _hosts, old) = prelaunched(
-        CH,
-        |root, _| {
-            let old = root.join("legacy.jsonl");
-            std::fs::write(&old, closed_reply(SESSION, "direct", "direct answer")).unwrap();
-            assert_eq!(
-                hooked(CH, SESSION, &old, "startup"),
-                p5::Committed::Appended
-            );
-            Some(source_id_for(SESSION, &old).unwrap())
-        },
-        |io, _| {
-            io.queued_bodies.store(1, Ordering::SeqCst);
-        },
-    )
-    .await;
-    polls(3).await;
-    assert_eq!(reserved_adoption(CH), Adoption::Deferred);
-    assert_eq!(f.harness.store.read_init(CH).unwrap(), None);
-    assert!(f.body_posts().is_empty(), "{:?}", f.io.alarms.halted());
-    let old = old.unwrap();
-    let eof = std::fs::metadata(&old.path).unwrap().len();
-    f.io.queued_bodies.store(0, Ordering::SeqCst);
-    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
-    polls(3).await;
-    assert_prelaunch_init(&f, 1, &[(old.clone(), eof)]);
-    assert!(f.body_posts().is_empty(), "{:?}", f.io.alarms.halted());
-    let _ = hooked(CH, SESSION, &old.path, "resume");
-    polls(3).await;
-    append(&old.path, &closed_reply(SESSION, "new", "new answer"));
-    polls(3).await;
-    assert_eq!(f.body_posts(), ["new answer"], "{:?}", f.io.alarms.halted());
-}
-
-#[cfg(unix)]
-#[tokio::test(start_paused = true)]
 async fn a_prelaunch_blocker_read_across_a_gateway_epoch_change_releases_nothing() {
     const CH: u64 = 8_657_005;
     let (f, _hosts, _) = prelaunched(
