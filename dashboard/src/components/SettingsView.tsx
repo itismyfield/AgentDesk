@@ -38,6 +38,8 @@ import { useConfigEntriesDraft, useRuntimeConfigDraft } from "./settings/useSett
 import { useConnectionStatus, useOperatorConnectors, usePromptRetention, useProviderAccounts } from "./settings/useSettingsRemoteData";
 
 interface SettingsViewProps {
+  autoOpenMachine?: boolean;
+  onAutoOpenConsumed?: () => void;
   isKo: boolean;
   language: string;
   theme: string;
@@ -73,7 +75,7 @@ function useSlashFocus(target: React.RefObject<HTMLInputElement | null>) {
   }, [target]);
 }
 
-export default function SettingsView({ isKo, language, theme, onSaveSettings, onNotify }: SettingsViewProps) {
+export default function SettingsView({ isKo, language, theme, onSaveSettings, onNotify, autoOpenMachine = false, onAutoOpenConsumed }: SettingsViewProps) {
   const tr = useCallback((ko: string, en: string) => (isKo ? ko : en), [isKo]);
   const notify = useCallback(
     (ko: string, en: string, type: SettingsNotificationType = "info") => {
@@ -86,10 +88,17 @@ export default function SettingsView({ isKo, language, theme, onSaveSettings, on
   const [filters, setFilters] = useState(NO_FILTERS);
   const [searchParams, setSearchParams] = useSearchParams();
   const category = resolveCategory(searchParams);
+  useEffect(() => {
+    if (autoOpenMachine) {
+      setQuery("");
+      setFilters(NO_FILTERS);
+    }
+  }, [autoOpenMachine]);
   const setCategory = useCallback((next: CategoryFilter) => {
     setSearchParams((current) => {
       const params = new URLSearchParams(current);
       params.delete("settingsPanel");
+      params.delete("start");
       if (next === "all") params.delete(SETTINGS_CATEGORY_QUERY_KEY);
       else params.set(SETTINGS_CATEGORY_QUERY_KEY, next);
       return params;
@@ -287,7 +296,7 @@ export default function SettingsView({ isKo, language, theme, onSaveSettings, on
     ),
     system: (
       <CardBoundary name={tr("컴퓨터", "Machines")} isKo={isKo}>
-        <SettingsMachinePanel isKo={isKo} />
+        <SettingsMachinePanel isKo={isKo} autoOpenGuide={autoOpenMachine} onAutoOpenConsumed={onAutoOpenConsumed} />
       </CardBoundary>
     ),
     connections: (
