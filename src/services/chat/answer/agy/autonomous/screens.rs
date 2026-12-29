@@ -109,12 +109,12 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                         Ok(Exited) => (true, true),
                         Ok(Reported(status)) => {
                             let blocked = status.state == Osc7501State::Blocked;
-                            let notify = pending && blocked && !warned;
-                            if notify && let Some(io) = shared.turn_io() {
-                                let why = "화면 agy가 권한이나 답을 기다리고 있어요. 터미널에서 확인해 주세요.";
-                                warned = (io.replay.send)(dest.into(), why).await.is_ok();
-                            }
                             warned &= blocked;
+                            if pending && blocked && !warned {
+                                let why = "작업 창에서 권한을 확인하거나 질문에 답해 주세요.";
+                                let notice = shared.say_notice(dest.into(), why, true, "응답 대기");
+                                warned = notice.await.is_ok();
+                            }
                             (status.rests(), false)
                         }
                         _ => (false, false),

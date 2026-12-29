@@ -384,7 +384,7 @@ impl Engine {
         let message = OutboxMessage {
             target: &format!("channel:{channel}"),
             content: &format!(
-                "프로젝트 {name}의 모든 일감이 끝났습니다. ({id}) 마지막으로 끝난 일감: {title}"
+                "{name} 프로젝트의 마지막 일감 ‘{title}’까지 마쳤어요. 따로 하실 일은 없어요."
             ),
             bot: UtilityBotRole::Notify.alias(),
             source: "system",

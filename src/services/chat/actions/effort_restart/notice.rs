@@ -3,7 +3,7 @@ use crate::services::message_outbox::{
 };
 use sha2::{Digest, Sha256};
 
-const TEXT: &str = "⚠️ effort 변경을 적용하려고 진행 중이던 작업을 중단했습니다. 같은 세션을 다시 시작한 뒤 자동으로 이어갑니다.";
+const TEXT: &str = "설정을 적용하려고 작업을 잠시 멈췄어요. 같은 대화에서 자동으로 이어가요. 따로 하실 일은 없어요.";
 
 pub async fn interrupted(
     pool: &sqlx::PgPool,

@@ -482,8 +482,11 @@ async fn a_late_codex_error_posts_from_an_ended_source_whose_turn_was_still_open
     polls(4).await;
     let posts = harness.port.posts();
     assert_eq!(posts.len(), 2, "[i10217:open-turn] {posts:?}");
-    assert!(posts[0].contains("Codex 계정 사용량 한도"));
-    assert!(posts[1].starts_with("-# ⚠️ 오류 · "), "{posts:?}");
+    assert!(posts[0].contains("계정 사용량 한도"));
+    assert!(
+        posts[1].starts_with("-# 답변 실행 실패\n-# 작업 정보 · "),
+        "{posts:?}"
+    );
     polls(14).await;
     halt(stop, task).await;
     assert_eq!(harness.port.posts(), posts, "[i10217:open-turn] once");
@@ -1516,6 +1519,7 @@ async fn an_old_answer_waits_for_an_unapplied_binding_then_posts_or_expires() {
             let prepared = LedgerEntry::Prepared {
                 tool_card_members: Vec::new(),
                 reply_to: None,
+                summary: None,
                 notice_origin: None,
                 nonce: None,
                 local_retry: Some(LocalRetryMark::Budget),
@@ -1712,6 +1716,7 @@ async fn an_old_answer_whose_post_result_is_unknown_is_settled_and_never_sent_ag
             .append_ledger(LedgerEntry::Prepared {
                 tool_card_members: Vec::new(),
                 reply_to: None,
+                summary: None,
                 notice_origin: None,
                 nonce: None,
                 local_retry: None,

@@ -41,7 +41,7 @@ def no_status_chrome(window):
 def turn_summary_after_body(window, *, body_marker, header="-# ⏱️", before_marker=None, tool_label=None):
     from . import assertions
 
-    if header not in ("-# ⏱️", "-# ✅", "-# ⏹ 중단", "-# ⚠️ 오류"):
+    if header not in ("-# ⏱️", "-# ✅", "-# ⏹ 중단", "-# ⚠️ 오류", "-# 중단했습니다", "-# 답변 실행 실패"):
         raise assertions.AssertionError("turn_summary_after_body requires an exact terminal header")
     if not isinstance(body_marker, str) or not body_marker:
         raise assertions.AssertionError("turn_summary_after_body requires a body marker")
@@ -52,7 +52,7 @@ def turn_summary_after_body(window, *, body_marker, header="-# ⏱️", before_m
     summaries = [row for row in rows if is_turn_summary(row.get("content"))]
     if len(bodies) != 1 or sum((assertions.relay_body(row) or "").count(body_marker) for row in bodies) != 1:
         raise assertions.AssertionError("turn_summary_after_body requires one exact body marker")
-    if len(summaries) != 1 or not (summaries[0]["content"] == header or summaries[0]["content"].startswith(header + " ")):
+    if len(summaries) != 1 or not (summaries[0]["content"] == header or summaries[0]["content"].startswith((header + " ", header + "\n"))):
         raise assertions.AssertionError("turn_summary_after_body requires one standalone summary with the exact header")
     order = assertions._message_order_key
     if order(summaries[0]) <= order(bodies[0]):

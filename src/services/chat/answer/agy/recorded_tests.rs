@@ -57,7 +57,7 @@ fn limit_notice(relay: &TestRelay) -> String {
     let reset = prompt.terminal_at.unwrap() + chrono::Duration::seconds(523_000);
     reset
         .with_timezone(&chrono_tz::Asia::Seoul)
-        .format("재설정 시각은 %Y-%m-%d %H:%M:%S KST입니다.")
+        .format("재설정 시각은 %Y-%m-%d %H:%M:%S KST이에요.")
         .to_string()
 }
 
@@ -211,12 +211,11 @@ for line in sys.stdin:
         let states =
             crate::services::tui_o::store::agy_delivery::survey(root.path(), channel).unwrap();
         let footer = Plan::restore(&states[0]).unwrap().footer.payload;
-        assert!(footer.starts_with("-# ⚠️ 오류"), "{footer}");
+        assert!(footer.starts_with("-# 답변 실행 실패"), "{footer}");
         let notice = if quota {
             limit_notice(&relay)
         } else {
-            "\nAntigravity 안전 검토로 응답이 차단되었어요. 요청 내용을 검토한 뒤 다시 보내 주세요."
-                .to_owned()
+            "\n안전 검토로 답변이 멈췄어요. 요청 내용을 고쳐서 다시 보내 주세요.".to_owned()
         };
         assert!(footer.contains(&notice), "{notice}: {footer}");
         assert!(!footer.contains("clear"), "{footer}");
