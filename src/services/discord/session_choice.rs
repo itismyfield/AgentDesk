@@ -806,7 +806,6 @@ impl Worker {
         if let Some(raw) = &self.posting {
             shared_config::insert_choice(&self.pool, nonce, raw).await?;
             self.posting = None;
-            super::queue::input_owner::drive::choice_changed(self.channel);
         }
         let mut row = Row::load(&self.pool, nonce).await?;
         self.preferred = row.as_ref().and_then(|r| r.card.hook().map(str::to_owned));
@@ -1137,11 +1136,8 @@ impl Worker {
                 card.result = Some(result);
             })
             .await?;
-        if closed && blocking {
-            super::queue::input_owner::drive::choice_changed(self.channel);
-            if abandoned && waiting(&self.shared, self.channel).await?.is_none() {
-                self.release_queue(true).await?;
-            }
+        if closed && blocking && abandoned && waiting(&self.shared, self.channel).await?.is_none() {
+            self.release_queue(true).await?;
         }
         if closed && row.card.boot == self.boot {
             let request = row.card.prompt.request.as_ref();

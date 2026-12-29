@@ -12,6 +12,7 @@ use super::refusal::{Attempt, Cause, Refusal};
 use crate::domain::provider::ProviderKind;
 use crate::logging::observation::{Change, Observations};
 use crate::services::chat::grant_fence::GrantFence;
+use crate::services::chat::pg_wakeup;
 use crate::services::turn_orchestrator::queued_head::v2::DriveState;
 use crate::services::turn_orchestrator::queued_head::v2_types::{DriveBlock, FrontState};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
@@ -74,16 +75,6 @@ pub struct Drive {
 }
 
 impl Drive {
-    async fn waiting_choice(&self) -> Result<Option<String>, String> {
-        match &self.notice {
-            #[cfg(unix)]
-            Some(super::delay_notice::DelayNotice::Discord(shared)) => {
-                crate::services::chat::session_choice::waiting(shared, self.channel).await
-            }
-            _ => Ok(None),
-        }
-    }
-
     pub(super) async fn state(&self, notices: bool) -> Option<DriveState> {
         self.mailbox
             .v2_request(move |slot| Ok(slot.as_ref().and_then(|owner| owner.drive_state(notices))))
@@ -162,11 +153,6 @@ pub fn wake(drive: Arc<Drive>) {
 
 pub(crate) fn arm_deadline(drive: Arc<Drive>) {
     request(drive, false);
-}
-
-#[cfg(unix)]
-pub(crate) fn choice_changed(channel: u64) {
-    lane(channel).changed.notify_one();
 }
 
 pub(super) fn notify_follower(channel: u64, mailbox: &ChannelMailboxHandle) -> bool {
@@ -274,6 +260,7 @@ impl Recheck {
         state: Option<&DriveState>,
         refused: Option<&Refusal>,
         passing: bool,
+        changes: &mut Option<pg_wakeup::Subscription>,
     ) -> Option<Instant> {
         let state = state.filter(|state| state.source == self.source)?;
         let source = state.source?;
@@ -296,14 +283,23 @@ impl Recheck {
             (_, Some(reason)) => reason,
             (Some(blocked), None) => blocked,
         };
-        match drive.waiting_choice().await {
-            Ok(Some(_)) => {
-                self.held_since = None;
-                return None;
+        #[cfg(not(unix))]
+        let _ = changes;
+        #[cfg(unix)]
+        if let Some(super::delay_notice::DelayNotice::Discord(shared)) = &drive.notice {
+            *changes = shared
+                .pg_pool
+                .as_ref()
+                .map(|pool| pg_wakeup::subscribe(pool, pg_wakeup::Topic::SessionChoice));
+            match crate::services::chat::session_choice::waiting(shared, channel).await {
+                Ok(Some(_)) => {
+                    self.held_since = None;
+                    return None;
+                }
+                Err(_) => return Some(Instant::now() + Duration::from_millis(TICK_RETRY_MS)),
+                Ok(None) if state.changes.has_changed().unwrap_or(true) => return None,
+                Ok(None) => {}
             }
-            Err(_) => return Some(Instant::now() + Duration::from_millis(TICK_RETRY_MS)),
-            Ok(None) if state.changes.has_changed().unwrap_or(true) => return None,
-            Ok(None) => {}
         }
         let started = *self.held_since.get_or_insert_with(Instant::now);
         let elapsed = started.elapsed();
@@ -482,12 +478,14 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             }
         }
 
+        let mut choices = None;
+        let passing = pass.is_some();
         let warn = recheck
-            .warn_at(&drive, state.as_ref(), refused, pass.is_some())
+            .warn_at(&drive, state.as_ref(), refused, passing, &mut choices)
             .await;
         let due_ms = state
             .as_ref()
-            .filter(|_| pass.is_none() || armed_during_pass)
+            .filter(|_| !passing || armed_during_pass)
             .filter(|state| state.source.is_none() || !shutdown)
             .and_then(|state| state.due);
         let due = due_ms.and_then(|ms| {
@@ -497,7 +495,7 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                 .as_ref()
                 .map_or(Some(at), |retry| retry.next_at(ms, at))
         });
-        let look = if pass.is_none() && observing.is_none() {
+        let look = if !passing && observing.is_none() {
             super::held_watch::next_look(&drive)
         } else {
             None
@@ -577,6 +575,10 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                 }
             }
             _ = lane.changed.notified() => {}
+            Some(()) = async {
+                choices.as_mut()?.changed().await;
+                Some(())
+            } => {}
             _ = async {
                 if let Some(changes) = &mut shutdown_changes {
                     let _ = changes.changed().await;
@@ -732,10 +734,12 @@ async fn rest_front_hold(drive: &Drive) {
 async fn settle_due(drive: &Arc<Drive>, notices: bool) -> Result<bool, String> {
     let now = wall_ms(drive.channel);
     let shutdown = drive.shutdown.clone();
-    let choice = if staged(drive) {
-        drive.waiting_choice().await
-    } else {
-        Ok(None)
+    let choice = match &drive.notice {
+        #[cfg(unix)]
+        Some(super::delay_notice::DelayNotice::Discord(shared)) if staged(drive) => {
+            crate::services::chat::session_choice::waiting(shared, drive.channel).await
+        }
+        _ => Ok::<_, String>(None::<String>),
     };
     let waiting = choice.as_ref().map(Option::is_some).map_err(Clone::clone);
     let (claimed, regrant) = drive
