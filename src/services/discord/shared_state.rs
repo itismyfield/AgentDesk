@@ -67,6 +67,21 @@ use crate::domain::{bot_role::UtilityBotRole, outbound::key::ManualOutboundDeliv
 use crate::services::discord::command_audit::CommandActor;
 use crate::services::routines::discord_port::RoutineBotHttpResult;
 
+type DeleteMessagePort = for<'a> fn(
+    &'a HealthRegistry,
+    &'a str,
+    ChannelId,
+    MessageId,
+) -> PortFuture<'a, Result<(), String>>;
+type HandoffPort = for<'a> fn(
+    &'a HealthRegistry,
+    &'a sqlx::PgPool,
+    (&'a str, &'a str, &'a str, &'a str),
+    Option<ManualOutboundDeliveryId<'a>>,
+    CommandActor,
+    String,
+) -> PortFuture<'a, ManualSend>;
+
 pub struct RegistryPorts {
     pub(in crate::services::discord) clients: Box<dyn std::any::Any + Send + Sync>,
     pub(in crate::services::discord) runtime: RuntimePorts,
@@ -78,35 +93,16 @@ pub struct RegistryPorts {
         for<'a> fn(&'a HealthRegistry, &'a str) -> PortFuture<'a, RoutineBotHttpResult>,
     pub(in crate::services::discord) channel:
         for<'a> fn(&'a HealthRegistry, &'a str) -> PortFuture<'a, Result<TurnIo, String>>,
-    pub(in crate::services::discord) delete: for<'a> fn(
-        &'a HealthRegistry,
-        &'a str,
-        ChannelId,
-        MessageId,
-    ) -> PortFuture<'a, Result<(), String>>,
-    pub(in crate::services::discord) handoff: for<'a> fn(
-        &'a HealthRegistry,
-        &'a sqlx::PgPool,
-        (&'a str, &'a str, &'a str, &'a str),
-        Option<ManualOutboundDeliveryId<'a>>,
-        CommandActor,
-        String,
-    ) -> PortFuture<'a, ManualSend>,
+    pub(in crate::services::discord) delete: DeleteMessagePort,
+    pub(in crate::services::discord) handoff: HandoffPort,
 }
 pub struct RoutineOwner {
     pub io: crate::services::discord::shared_state::TurnIo,
     pub owner: Arc<dyn Send + Sync>,
     pub target: Box<dyn FnOnce() -> RoutineInputTarget + Send + Sync>,
 }
-pub type NoticeSender = Box<
-    dyn Fn(
-            ChannelId,
-            String,
-        )
-            -> futures::future::BoxFuture<'static, Result<crate::domain::ids::MessageId, String>>
-        + Send
-        + Sync,
->;
+pub type NoticeSender =
+    Box<dyn Fn(ChannelId, String) -> PortFuture<'static, Result<MessageId, String>> + Send + Sync>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttachmentDescriptor {
@@ -151,6 +147,23 @@ use crate::services::turn_host::TurnHost;
 #[cfg(unix)]
 pub use super::native_owners::ChannelOwners;
 
+type PrepareAttachmentsPort = for<'a> fn(
+    Option<&'a sqlx::PgPool>,
+    AttachmentMessageIdentity,
+    &'a [AttachmentDescriptor],
+) -> PortFuture<'a, Result<PendingUploads, ReadError>>;
+type DeliverCardPort = for<'a> fn(
+    &'a Arc<SharedData>,
+    &'a str,
+    ChannelId,
+    &'a TaskCardEvent,
+) -> PortFuture<'a, Result<(), CardEnsureError>>;
+type ProviderSenderPort = for<'a> fn(
+    &'a SharedData,
+    &'a str,
+    ChannelId,
+) -> PortFuture<'a, Option<Result<NoticeSender, String>>>;
+
 type BotPort<A, T> = for<'a> fn(&'a RuntimeHttpCache, A) -> PortFuture<'a, T>;
 type OutboundPort = fn(&SharedData, Option<&str>) -> Option<Arc<dyn OutboundDelivery>>;
 
@@ -162,24 +175,11 @@ pub struct RuntimePorts {
         Option<&'a crate::services::tui_o::shadow::tap::TuiOConfig>,
     ) -> PortFuture<'a, ()>,
     pub prepare_owner: fn(&SharedData) -> PortFuture<'_, bool>,
-    pub prepare_attachments: for<'a> fn(
-        Option<&'a sqlx::PgPool>,
-        AttachmentMessageIdentity,
-        &'a [AttachmentDescriptor],
-    ) -> PortFuture<'a, Result<PendingUploads, ReadError>>,
+    pub prepare_attachments: PrepareAttachmentsPort,
     pub routine_owner: fn(&RuntimeHttpCache) -> Option<RoutineOwner>,
     pub fallback_notice: fn(&RuntimeHttpCache) -> Option<NoticeSender>,
-    pub deliver_card: for<'a> fn(
-        &'a Arc<SharedData>,
-        &'a str,
-        ChannelId,
-        &'a TaskCardEvent,
-    ) -> PortFuture<'a, Result<(), CardEnsureError>>,
-    pub provider_sender: for<'a> fn(
-        &'a SharedData,
-        &'a str,
-        ChannelId,
-    ) -> PortFuture<'a, Option<Result<NoticeSender, String>>>,
+    pub deliver_card: DeliverCardPort,
+    pub provider_sender: ProviderSenderPort,
     #[cfg(unix)]
     pub start_observing: fn(),
     #[cfg(unix)]
