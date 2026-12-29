@@ -88,8 +88,8 @@ pub async fn pending_reviews(
             ORDER BY payload->>'review',seq DESC)
          SELECT r.payload || jsonb_build_object('actor',CASE WHEN $2 THEN r.actor ELSE coalesce(e.actor_user_id,r.actor) END,
                 'chosen',coalesce(to_jsonb(o.option_key),to_jsonb(o.ordinal-1)),
-                'retry_token',CASE WHEN $4 THEN (SELECT s.payload->'token' FROM project_events s
-                    WHERE s.project_id=$1 AND s.kind='goal_sent' AND s.payload->'review'=r.payload->'review') END,
+                'token',CASE WHEN $4 THEN (SELECT s.payload->'token' FROM project_events s
+                    WHERE s.project_id=$1 AND s.kind='goal_sent' AND s.payload->'review'=r.payload->'review') ELSE r.payload->'token' END,
                 'proposals',CASE WHEN $2 OR e.request_id IS NULL THEN r.payload->'proposals' ELSE
                    (SELECT jsonb_agg(edit) FROM jsonb_array_elements(r.payload->'proposals') WITH ORDINALITY p(edit,pos)
                     WHERE CASE WHEN o.option_key IS NULL THEN pos=o.ordinal ELSE edit->>'key'=o.option_key END) END),

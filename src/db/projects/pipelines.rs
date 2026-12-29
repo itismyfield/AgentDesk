@@ -8,7 +8,6 @@ use uuid::Uuid;
 use super::error::Result;
 use super::events::{pending_rules, record};
 use super::{Project, conflict, lock, missing, revise, write};
-use crate::domain::pipeline::Definition;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -38,10 +37,6 @@ pub async fn get(conn: &mut PgConnection, project: &str, revision: i64) -> Resul
     .await?;
     row.map(|row| row.0)
         .ok_or_else(|| missing("revision", revision))
-}
-
-pub(super) async fn current(conn: &mut PgConnection, project: &Project) -> Result<Definition> {
-    project.definition(conn).await
 }
 
 pub async fn history(pool: &PgPool, project: &str) -> Result<Vec<Revision>> {

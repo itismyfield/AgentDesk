@@ -217,10 +217,6 @@ impl Engine {
         use crate::db::decisions::discussion::{Ending, end_if_decided};
         use crate::services::routines::provider_choice::AgentProviderChannels;
         let mut tx = self.pool.begin().await?;
-        let posts = events::goal_posts(&mut tx, &project.id).await?;
-        if posts.is_empty() && project.goals.is_empty() {
-            return Ok(());
-        }
         let p = projects::lock(&mut tx, &project.id).await?;
         if !p.live() {
             return Ok(());
@@ -283,14 +279,14 @@ impl Engine {
             }
         }
         if self.bots.is_some() && states.iter().any(|r| r["phase"] == "review") {
-            let retry:Vec<Value>=sqlx::query_scalar(
+            let unsent:Vec<Value>=sqlx::query_scalar(
                 "SELECT e.payload FROM project_events e WHERE e.project_id=$1 AND e.kind='goal_review'
                  AND e.payload->'pipeline'=to_jsonb($2::bigint)
                  AND NOT EXISTS (SELECT 1 FROM project_events s WHERE s.project_id=$1
                    AND s.kind IN ('goal_sent','goal_answer') AND s.payload->'review'=e.payload->'review')
                  ORDER BY e.seq")
                 .bind(&p.id).bind(p.pipeline_revision).fetch_all(&mut *tx).await?;
-            for mut review in retry {
+            for mut review in unsent {
                 let goals = review["goals"].as_array_mut().context("goals")?;
                 goals.retain(|row| states.contains(row));
                 if goals.is_empty() {
@@ -299,9 +295,7 @@ impl Engine {
                 if !admit(review["recipient"][1].as_str().context("provider")?) {
                     return Ok(());
                 }
-                return self
-                    .send_goals(config, tx, &p, review, Uuid::new_v4())
-                    .await;
+                return self.send_goals(config, tx, &p, review).await;
             }
         }
         let done: Option<(i64, String)> = sqlx::query_as(super::planner::FINISHED)
@@ -358,12 +352,9 @@ impl Engine {
                 events::record(&mut tx, p.at(), "goal_wait", "server", row).await?;
                 return Ok(tx.commit().await?);
             }
-            if matches!(phase, "ok" | "more" | "closed" | "met") {
-                continue;
-            }
-            match row["phase"].as_str() {
-                Some("ask") => return Ok((self.post_goal)(&self.pool, config, tx, &p, row).await?),
-                Some("review" | "user") => continue,
+            match phase {
+                "ask" => return Ok((self.post_goal)(&self.pool, config, tx, &p, row).await?),
+                "review" | "user" | "ok" | "more" | "closed" | "met" => continue,
                 _ => waiting.push(row),
             }
         }
@@ -410,7 +401,7 @@ impl Engine {
             }
             return Ok(tx.commit().await?);
         }
-        let (id, token) = (Uuid::new_v4(), Uuid::new_v4());
+        let id = Uuid::new_v4();
         let title = format!("{} 목표 점검", p.name);
         let bots = self.bots.as_ref().context("담당 봇 연결 실패")?;
         let target = bots.input_target(&route.0, route.1, true).await?;
@@ -426,26 +417,9 @@ impl Engine {
             }
         }
         let review = json!({"pipeline":p.pipeline_revision,"review":id,"goals":waiting,
-            "recipient":[who,route.0,route.1],"token":digest(&token),"thread":thread.to_string()});
-        events::record(&mut tx, p.at(), "goal_review", who, review.clone()).await?;
-        tx.commit().await?;
-        let mut tx = self.pool.begin().await?;
-        let locked = projects::lock(&mut tx, &p.id).await?;
-        if locked != p || self.goal_sent(&mut tx, &p, id).await? {
-            return Ok(());
-        }
-        self.send_goals(config, tx, &p, review, token).await
-    }
-
-    async fn goal_sent(&self, tx: &mut PgConnection, p: &Project, id: Uuid) -> Result<bool> {
-        Ok(sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM project_events WHERE project_id=$1
-               AND kind IN ('goal_sent','goal_answer') AND payload->>'review'=$2)",
-        )
-        .bind(&p.id)
-        .bind(id.to_string())
-        .fetch_one(tx)
-        .await?)
+            "recipient":[who,route.0,route.1],"thread":thread.to_string()});
+        events::record(&mut tx, p.at(), "goal_review", who, review).await?;
+        Ok(tx.commit().await?)
     }
 
     async fn send_goals(
@@ -454,7 +428,6 @@ impl Engine {
         mut tx: sqlx::PgTransaction<'static>,
         p: &Project,
         review: Value,
-        token: Uuid,
     ) -> Result<()> {
         let who = asker(config, p);
         let route = agent::parent_of(&mut *tx, who, review["recipient"][1].as_str()).await?;
@@ -501,6 +474,7 @@ impl Engine {
             json!(p.goals),
             json!(review["goals"])
         );
+        let token = Uuid::new_v4();
         let origin = format!("project-goal:{id}");
         self.review(
             &route,
@@ -543,11 +517,10 @@ pub async fn answer_goals(
             v["goals"]
                 .as_array()
                 .filter(|a| {
-                    a.len() <= rows.len()
-                        && a.iter().enumerate().all(|(i, answer)| {
-                            rows.iter().any(|r| r["id"] == answer["id"])
-                                && !a[..i].iter().any(|r| r["id"] == answer["id"])
-                        })
+                    a.iter().enumerate().all(|(i, answer)| {
+                        rows.iter().any(|r| r["id"] == answer["id"])
+                            && !a[..i].iter().any(|r| r["id"] == answer["id"])
+                    })
                 })
                 .ok_or_else(bad)
         })

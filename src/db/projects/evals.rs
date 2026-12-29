@@ -101,16 +101,8 @@ pub async fn create(
             return Err(invalid("sample_invalid", rule).with_context("sample", index));
         }
     }
-    let batch = enqueue(
-        &mut tx,
-        workspaces,
-        &project,
-        input.into(),
-        actor,
-        &gate,
-        None,
-    )
-    .await?;
+    let args = (input.stage, Some(input.candidate), input.samples, None);
+    let batch = enqueue(&mut tx, workspaces, &project, args, actor, &gate, None).await?;
     tx.commit().await?;
     Ok(batch)
 }
@@ -154,16 +146,8 @@ pub async fn replay(
     }
     let mut tx = db.begin().await?;
     let trial = Some((&edit["value"], digests.as_slice()));
-    let batch = enqueue(
-        &mut tx,
-        workspaces,
-        project,
-        input.into(),
-        "server",
-        "",
-        trial,
-    )
-    .await;
+    let args = (input.stage, Some(input.candidate), input.samples, None);
+    let batch = enqueue(&mut tx, workspaces, project, args, "server", "", trial).await;
     let Ok(batch) = batch else {
         tx.rollback().await?;
         return Ok(None);
@@ -172,41 +156,22 @@ pub async fn replay(
     Ok(Some(batch))
 }
 
-struct Batch {
-    stage: String,
-    candidate: Option<Candidate>,
-    samples: Vec<Sample>,
-    goal: Option<Value>,
-}
-
-impl From<EvalInput> for Batch {
-    fn from(input: EvalInput) -> Self {
-        Self {
-            stage: input.stage,
-            candidate: Some(input.candidate),
-            samples: input.samples,
-            goal: None,
-        }
-    }
-}
-
 async fn enqueue(
     tx: &mut PgConnection,
     workspaces: &Workspaces,
     project: &Project,
-    input: Batch,
+    (stage, candidate, samples, goal): (String, Option<Candidate>, Vec<Sample>, Option<Value>),
     actor: &str,
     gate: &str,
     trial: Option<(&Value, &[String])>,
 ) -> Result<Uuid> {
-    let (batch, of) = (Uuid::new_v4(), input.samples.len());
-    for (index, sample) in input.samples.into_iter().enumerate() {
+    let (batch, of) = (Uuid::new_v4(), samples.len());
+    for (index, sample) in samples.into_iter().enumerate() {
         let at = |error: ProjectError| error.with_context("sample", index);
         let item = ItemInput {
             id: format!("eval-{}-{index}", &batch.simple().to_string()[..8]),
             closes_issue: false,
-            level: input
-                .candidate
+            level: candidate
                 .as_ref()
                 .map_or(sample.item.level.clone(), |by| by.level.clone()),
             ..sample.item
@@ -216,7 +181,7 @@ async fn enqueue(
             .map_err(at)?;
         let mut open = runs::open(tx, item.uid, true, workspaces).await?;
         let stuck = sample.stuck.as_deref();
-        let key = open.case.rehearse(&input.stage, &sample.reports, stuck);
+        let key = open.case.rehearse(&stage, &sample.reports, stuck);
         let key = key.map_err(|refused| at(refused.into()))?;
         let replayed = open.case.runs.last().map(|run| &run.input_digest);
         if let Some((_, digests)) = trial
@@ -229,18 +194,18 @@ async fn enqueue(
             pipeline_revision_id: Some(open.case.revision_id),
             pinned_spec: Some(item.spec),
             eval: Some(json!({
-                "batch": batch, "of": of, "stage": input.stage, "key": key,
-                "candidate": input.candidate, "goal":input.goal, "judge": gate, "brief": trial.map(|(text, _)| text), "expected": sample.expected,
+                "batch": batch, "of": of, "stage": stage, "key": key,
+                "candidate": candidate, "goal":goal, "judge": gate, "brief": trial.map(|(text, _)| text), "expected": sample.expected,
             })),
             ..open.item
         };
         open.save(tx, actor).await?;
     }
-    if let Some(goal) = input.goal {
+    if let Some(goal) = goal {
         record(tx, project.at(), "goal_measuring", actor, goal).await?;
         return Ok(batch);
     }
-    let asked = json!({"batch": batch, "stage": input.stage, "samples": of});
+    let asked = json!({"batch": batch, "stage": stage, "samples": of});
     record(tx, project.at(), "eval_asked", actor, asked).await?;
     Ok(batch)
 }
@@ -613,17 +578,12 @@ pub async fn measure(
     }
     let mut tx = db.begin().await?;
     let queued = async {
-        let definition = pipelines::current(&mut tx, p).await?;
+        let definition = p.definition(&mut tx).await?;
         p.check_goals(spaces, &definition)?;
         let sample = goal_sample(&mut tx, p, &row).await?;
         let stage = row["goal"]["stage"].as_str().unwrap_or_default().to_owned();
-        let batch = Batch {
-            stage,
-            candidate: None,
-            samples: vec![sample],
-            goal: Some(row.clone()),
-        };
-        enqueue(&mut tx, spaces, p, batch, "server", "", None).await
+        let args = (stage, None, vec![sample], Some(row.clone()));
+        enqueue(&mut tx, spaces, p, args, "server", "", None).await
     }
     .await;
     match queued {

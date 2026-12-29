@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::error::{ProjectError, Result};
 use super::events::{Place, record};
-use super::{Project, claim_issue, conflict, find, invalid, lock, missing, named, pipelines};
+use super::{Project, claim_issue, conflict, find, invalid, lock, missing, named};
 use crate::domain::pipeline::{Condition, Criterion, ItemInput, ItemStatus, Priority, Spec};
 use crate::utils::dag::{self, DagError};
 
@@ -438,7 +438,7 @@ pub(super) async fn valid(
     if input.skip.is_empty() {
         return Ok(());
     }
-    let current = pipelines::current(conn, project).await?;
+    let current = project.definition(conn).await?;
     let optional = |id: &&String| !current.stage(id).is_some_and(|stage| stage.optional());
     match input.skip.iter().find(optional) {
         Some(stage) => Err(invalid("stage_not_optional", stage)),

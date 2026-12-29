@@ -104,8 +104,7 @@ async fn submit_once(
         (p.live() || goal.is_some() && p.status == crate::domain::pipeline::ProjectStatus::Active)
             && asker(config, p) == actor
             && r["recipient"] == recipient
-            && (r["token"] == digest(&token)
-                || goal.is_some() && r["retry_token"] == digest(&token))
+            && r["token"] == digest(&token)
     };
     let spec = &report["decision"];
     let channel = route.1;

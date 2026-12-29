@@ -828,6 +828,11 @@ async fn self_rule_startup_applies_and_closes_an_unanswered_brief_once_pg() {
     world.site.close().await;
 }
 
+async fn deliver_goal(world: &mut World) -> Turn {
+    tick(world).await;
+    world.turn().await
+}
+
 #[tokio::test]
 async fn goal_shortfall_is_measured_reviewed_and_asked_once_across_restart_pg() {
     async fn advance(world: &World) {
@@ -863,7 +868,7 @@ async fn goal_shortfall_is_measured_reviewed_and_asked_once_across_restart_pg() 
         "project_done before the goal was met"
     );
     assert_eq!(registered.status, StatusCode::OK, "{}", registered.json());
-    let start = world.turn().await;
+    let start = deliver_goal(&mut world).await;
     world.report(&start, answer("ok")).await;
     let refused = world.site.send("PATCH", path, change(2, 1)).await;
     assert_eq!(refused.status, StatusCode::CONFLICT);
@@ -872,7 +877,7 @@ async fn goal_shortfall_is_measured_reviewed_and_asked_once_across_restart_pg() 
         for _ in 0..5 {
             advance(&world).await;
         }
-        let turn = world.turn().await;
+        let turn = deliver_goal(&mut world).await;
         let measures = events::list(&world.site.pool, "code", Some("goal_measured"), 0)
             .await
             .unwrap();
@@ -898,7 +903,7 @@ async fn goal_shortfall_is_measured_reviewed_and_asked_once_across_restart_pg() 
         last["goals"][0]["value"] = json!(1);
         world.report(&turn, last).await;
         tick(&world).await;
-        let other = world.turn().await;
+        let other = deliver_goal(&mut world).await;
         assert_ne!(turn.provider, other.provider);
         world.report(&other, answer("agree")).await;
     }
@@ -954,7 +959,7 @@ async fn goal_review_repair_independent_choices_pg() {
     };
     tick(&world).await;
     tick(&world).await;
-    let owner = world.turn().await;
+    let owner = deliver_goal(&mut world).await;
     let path = "/projects/code";
     world
         .site
@@ -966,7 +971,7 @@ async fn goal_review_repair_independent_choices_pg() {
         .await;
     world.report(&owner, both("impossible")).await;
     tick(&world).await;
-    let other = world.turn().await;
+    let other = deliver_goal(&mut world).await;
     world.report(&other, both("agree")).await;
     tick(&world).await;
     tick(&world).await;
@@ -1019,7 +1024,7 @@ async fn goal_review_repair_unstarted_completion_pg() {
     .unwrap();
     tick(&world).await;
     tick(&world).await;
-    let start = world.turn().await;
+    let start = deliver_goal(&mut world).await;
     let answer = |choice: &str, reason: &str| json!({"goal_review":"code","goals":[{"id":"quality","choice":choice,"reason":reason}]});
     world.report(&start, answer("ok", "확인 가능")).await;
     tick(&world).await;
@@ -1029,7 +1034,7 @@ async fn goal_review_repair_unstarted_completion_pg() {
         .unwrap();
     assert_eq!(measured.len(), 1);
     assert!(measured[0].payload["error"].is_string());
-    let owner = world.turn().await;
+    let owner = deliver_goal(&mut world).await;
     world
         .site
         .done(
@@ -1048,7 +1053,7 @@ async fn goal_review_repair_unstarted_completion_pg() {
         .done("POST", "/projects/code/resume", json!({"reason":"계속"}))
         .await;
     tick(&world).await;
-    assert_ne!(world.turn().await.provider, owner.provider);
+    assert_ne!(deliver_goal(&mut world).await.provider, owner.provider);
     world.site.close().await;
 }
 
@@ -1058,7 +1063,7 @@ async fn continuing_a_goal_clears_the_previous_cancellation_pg() {
     let more = json!({"goal_review":"code","goals":[{"id":"quality","choice":"more","reason":"새 시안을 확인해요."}]});
     tick(&world).await;
     tick(&world).await;
-    let first = world.turn().await;
+    let first = deliver_goal(&mut world).await;
     world.add("code", "a", "앞 시안").await;
     world.report(&first, more.clone()).await;
     world
@@ -1083,7 +1088,7 @@ async fn continuing_a_goal_clears_the_previous_cancellation_pg() {
     select_as_owner(&world.site.pool, request, 2).await;
     tick(&world).await;
     tick(&world).await;
-    let next = world.turn().await;
+    let next = deliver_goal(&mut world).await;
     world.add("code", "b", "다음 시안").await;
     world.report(&next, more).await;
     assert_eq!(
