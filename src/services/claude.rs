@@ -81,6 +81,7 @@ fn configure_execute_command_simple(command: &mut Command, args: &[String]) {
     command
         .args(args)
         .env("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "4096")
+        .env_remove(crate::services::agent_protocol::choice::CLAUDE_RM_WAIT)
         .env_remove("CLAUDECODE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

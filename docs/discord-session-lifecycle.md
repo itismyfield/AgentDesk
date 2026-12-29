@@ -18,7 +18,7 @@ Current contract:
 AgentDesk publishes `working`, `done`, `idle` or `blocked` in `channel_presence` on
 `GET /api/cluster/nodes`. A channel can be `blocked` without a Discord button.
 
-- **Screen mode** (`/tuimode on`) uses OSC 7501 from the session host. AgentDesk does not read the words on the screen. Earlier server runs on hc and rex saw Claude and Codex report `osc_working` and `osc_done`.
+- **Screen mode** (`/tuimode on`) uses OSC 7501 from the session host. AgentDesk does not read the words on the screen. It uses the structured host status and the recorded execution to identify a folder prompt. Earlier server runs on hc and rex saw Claude and Codex report `osc_working` and `osc_done`.
 - **Official mode** (`/tuimode off`) uses the recorded Agent Client Protocol (ACP) turn. Earlier agy server runs saw `working` and `done`. A successful reply can end the turn even when it asks the user a question.
 
 **Live** covers the isolated server check on 2026-12-28. **Channel** covers separate observations in actual Discord channels on the same date.
@@ -29,53 +29,66 @@ A run without a prompt leaves button display unverified.
 | Provider and mode | Permission request → Discord | Question → Discord |
 | --- | --- | --- |
 | Claude · screen | **Channel** · The permission card appeared at `blocked`. Choosing `이번 한 번 허용` disabled both buttons, ran the command and produced one reply. Choosing `거절` left the command unexecuted and ended the turn as interrupted. The next message worked normally. | **Live** · `AskUserQuestion` produced `blocked`, `kind=question` (`osc_question`). The channel and thread cards both showed two active buttons, `1. Mint` and `2. Plum`. **Earlier** · The rex server also saw `blocked`. |
-| Codex · screen | **Live** · No prompt. **Earlier** · A read-only session on rex asked to run outside its sandbox and reported `blocked`, `kind=permission`. On hc, only an isolated host showed this signal. Buttons unsupported. | **Live** · After `request_user_input_async` the host reported `done`, the channel showed `blocked` and Discord displayed the options as text. **Channel** · A bound thread also showed only text before #11414. **Code** · A single unanswered asynchronous question offers buttons while the turn runs and after it ends. **Live, 2026-12-29** · While the turn kept running, each asynchronous question showed one card with two active, correctly named buttons, on hc in the parent channel and in threads and on rex in one thread. A text reply disabled the buttons and produced one answer. A card stayed active after its turn ended. After an AgentDesk restart, the old card's buttons were off and one new card was active. No button was pressed. |
-| agy · screen | **Earlier** · A folder trust prompt produced `blocked`, `kind=permission`. AgentDesk holds input and directs the user to the terminal. Buttons unsupported. | **Channel** · The state changed from `working` to `blocked`. Discord directed the user to answer in the terminal and showed no buttons. Sending another message left the channel at `blocked`. |
-| Claude · official | **Code** · Claude starts with `bypassPermissions`. The relay answers ACP permission requests. Buttons unsupported. | **Channel** · The question arrived as text and the turn reached `done` without buttons. Replying in the next message continued the conversation. **Code** · The [adapter](design/i8834-official-protocol-relay.design.md#85-화면-모드가-실행-때-주는-값과의-대응) disables `AskUserQuestion`. |
-| Codex · official | **Code** · Codex starts with `agent-full-access`. The relay answers ACP permission requests. Buttons unsupported. | **Channel** · The question arrived as text and the turn reached `done` without buttons. Replying in the next message continued the conversation. **Code** · A structured Codex `elicitation/create` form can offer choices. **Channel, 2026-12-29** · In a thread, three of three asynchronous forms showed one card with active buttons. One click after the question turn ended disabled the buttons, kept the selected label on the card and produced one reply. Answering another form with a text message closed its card and produced one reply. The synchronous `request_user_input` tool was unavailable in the session tested. |
-| agy · official | **Earlier** · No prompt with permission checks skipped. **Code** · The relay answers ACP permission requests. Buttons unsupported. | **Earlier** · agy asked in ordinary text and ended the turn at `done`. Buttons unsupported. |
+| Codex · screen | **Live** · No prompt. **Earlier** · A read-only session on rex asked to run outside its sandbox and reported `blocked`, `kind=permission`. On hc, only an isolated host showed this signal. **Code** · The host can report a folder choice through `startup/trust`. Other permissions require terminal takeover. | **Live** · After `request_user_input_async` the host reported `done`, the channel showed `blocked` and Discord displayed the options as text. **Channel** · A bound thread also showed only text before #11414. **Code** · A single unanswered asynchronous question offers buttons while the turn runs and after it ends. **Live, 2026-12-29** · While the turn kept running, each asynchronous question showed one card with two active, correctly named buttons, on hc in the parent channel and in threads and on rex in one thread. A text reply disabled the buttons and produced one answer. A card stayed active after its turn ended. After an AgentDesk restart, the old card's buttons were off and one new card was active. No button was pressed. |
+| agy · screen | **Earlier** · A folder trust prompt produced `blocked`, `kind=permission`. **Code** · AgentDesk holds input and directs the user to the terminal. The permission status alone does not identify a safe key sequence. | **Channel** · The state changed from `working` to `blocked`. Discord directed the user to answer in the terminal and showed no buttons. Sending another message left the channel at `blocked`. |
+| Claude · official | **Code** · Claude starts with `bypassPermissions`. The relay offers buttons for permission requests except explicit plan exits. | **Channel** · The question arrived as text and the turn reached `done` without buttons. Replying in the next message continued the conversation. **Code** · The [adapter](design/i8834-official-protocol-relay.design.md#85-화면-모드가-실행-때-주는-값과의-대응) disables `AskUserQuestion`. |
+| Codex · official | **Code** · Codex starts with `agent-full-access`. The relay offers buttons for permission requests except explicit plan exits. | **Channel** · The question arrived as text and the turn reached `done` without buttons. Replying in the next message continued the conversation. **Code** · A structured Codex `elicitation/create` form can offer choices. **Channel, 2026-12-29** · In a thread, three of three asynchronous forms showed one card with active buttons. One click after the question turn ended disabled the buttons, kept the selected label on the card and produced one reply. Answering another form with a text message closed its card and produced one reply. The synchronous `request_user_input` tool was unavailable in the session tested. |
+| agy · official | **Earlier** · No prompt with permission checks skipped. **Code** · The relay offers buttons for permission requests except explicit plan exits. | **Earlier** · agy asked in ordinary text and ended the turn at `done`. Buttons unsupported. |
 | Thread | A thread can inherit the parent mode and binding. **Live** · The two command trials in separate test threads ended at `done` without a permission card. | **Live** · Each provider tested (Claude and Codex) showed the same choices in the thread and parent channel. A human answer in a thread remains unverified. |
 
 ### Prompt cards
 
-A Claude or Codex screen session with a database pool can show a card for an open OSC 7501
-`blocked` window. The [card handler](../src/services/discord/session_choice.rs) rejects bot clicks
-and clicks outside a guild. It checks the execution owner again before sending a choice.
+A Claude, Codex or agy session with a database pool can show a card for an open OSC 7501
+`blocked` window. The [card handler](../src/services/discord/session_choice.rs) accepts a Discord
+button click from the owner or an explicitly allowed user. It checks the application, author,
+guild, channel, message and card revision. It rejects bots, system users and webhooks. Before
+dispatch it checks the user, bot, guild, channel binding and execution owner again.
 
-- **Claude** matches the window to a unique `PreToolUse` and `PermissionRequest` pair for that execution. Without a match the card directs the user to the terminal. A complete Bash command can be allowed once or refused. Other matched permission requests offer refusal only. For one single-select question with 1–9 options, the title and ordered labels must match and the question must fit on the card.
+Claude channel launches set `CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT=1` for new sessions,
+resumed sessions and the official adapter. Other Claude launches clear the inherited variable.
+In the terminal this keeps the [removal prompt](https://code.claude.com/docs/en/permission-modes#time-limits-and-denials-in-auto-and-bypasspermissions-modes)
+open in bypass permissions mode. The host refuses ordinary input for live permission requests
+and identified permission prompts. A bound Claude session can deliver a reserved follow-up
+when the only signal is a timestamped permission status with no ID, title or message.
+The host must report the same timestamp and window before it receives a choice key.
+
+- **Folder trust** uses a single blocked permission record, a matching execution and an absolute working directory. The host identifies Codex by `startup/trust`. Claude can also report the OSC message `trust this folder`. The same Claude signal can include the repository and home directory, so the card warns about both. The card shows the execution computer, directory and the risk of running hooks. The server rechecks ownership, location, directory, status and timestamp before sending keys. The host cannot compare and send atomically. Local keyboard input can still change the selection between checks. Other pending sessions stay ineligible for ordinary input.
+- **Permission details** show the command or the tool and file name. Edit text, file contents, search terms, prompts and third-party arguments stay out of the card and its stored copy. The user can inspect private details at the execution computer and choose once or refuse. Unsafe or incomplete command text leaves only refusal. The acknowledgement confirms that AgentDesk received the selection. The connection may close before the provider receives it.
+- **Claude screen** sends the answer to the individual live `PermissionRequest` hook. A subagent can ask while the root is working. A disconnect, server restart or handover discards the pending hook. The terminal can still receive a manual answer. A single-select question with 1–9 options must match the recorded title and ordered labels and fit on the card.
 - **Codex screen** uses the session record for the question and its options. A synchronous `request_user_input` requires a live `blocked` window with `kind=question`. The selected number and Enter go to that window. An unanswered agent message with `delivery=async` can open a card during `working`, `done` or `idle`. The same card stays active across those transitions. A click submits the label as user text. The card acknowledges the selected label when the session host confirms text submission. An uncertain submission keeps the warning. Permission and folder trust prompts cannot receive a question answer.
 - **Codex official** uses the [recorded relay](../src/services/agy_acp/relay/recorded_turn.rs) for a single, non-secret form with enumerated answers. The reply contains the field ID and the selected value. The adapter continues the conversation. Plain text and free responses have no choice buttons.
-- **Official permissions** still use `session/request_permission`. A pending request on the active turn can briefly show `blocked`. The relay selects an approval only for a matching session with an available option and no cancellation in progress. Otherwise it cancels the request.
+- **Official permissions** use `session/request_permission`. Only a `switch_mode` call offering `exit-plan-bypass` or `implement_plan` can continue automatically. The relay matches each decision to the session and request. A missing or ambiguous one-time option leaves refusal available. Active, recovered, scheduled and autonomous turns use the original channel or thread and the same human access checks. The relay cancels an empty request or an unanswered request inherited during setup. It cancels and records a refusal notice if the worker cannot enable a card within eight seconds. A worker serving an open card renews the delivery check for 90 seconds at a time. A human can take longer to answer. Setup and recovery retain their own deadlines.
+- **Claude adapter refusals** can happen before ACP sends a question. The pinned adapter rejects some dangerous removal commands internally. When the failed result carries this safety message, the reply reports the refusal and the command. There is no pending call for a button to answer.
 
-### Question card transitions
+### Permission and question card transitions
 
 ```mermaid
 stateDiagram-v2
     [*] --> Absent
-    Absent --> Open: Eligible question including an unanswered async question while working
+    Absent --> Open: Permission request or eligible question, including during work
     Open --> Open: Same question across turn end, restart or updated details
-    Open --> Clicked: First valid human click
-    Clicked --> Sending: Claim and recheck
+    Open --> Clicked: First authorized Discord user selects an active button
+    Clicked --> Sending: Recheck authorization and claim once
     Sending --> Open: Input explicitly refused
-    Open --> Closed: Answered elsewhere or source changed
-    Clicked --> Closed: Source changed before dispatch
-    Sending --> Closed: Submitted or outcome uncertain
-    Closed --> Closed: Same async question still pending after submission
+    Open --> Closed: Answered elsewhere, source changed or permission card unavailable
+    Clicked --> Closed: Source or access changed before dispatch
+    Sending --> Closed: Submitted, uncertain or interrupted by restart
+    Closed --> Closed: Same async question or uncertain delivery
     Closed --> Absent: Source retires or changes
 ```
 
 | Event | Absent | Open | Clicked | Sending | Closed |
 | --- | --- | --- | --- | --- | --- |
-| Eligible question | Publish disabled, then enable after storage | Refresh the same question | Keep first pick | Keep claim | Retire before another question |
+| Permission request or eligible question | Publish disabled, then enable after storage | Refresh the same question | Keep first pick | Keep claim | Retire before another question |
 | Unanswered async question while working or after turn end | Open if eligible | Keep the same card | Keep first pick | Never replay | Stay closed |
 | Valid human click | Ignore | Save first pick | Ignore | Ignore | Ignore |
-| Bot, stale or duplicate click | Ignore | Ignore | Ignore | Ignore | Ignore |
+| Unauthorized, stale or duplicate click | Ignore | Ignore | Ignore | Ignore | Ignore |
 | Dispatch with matching source | Stay absent | Wait | Claim once | Never replay | Stay closed |
 | Text answer, changed question, lost ownership or new session | Stay absent | Close | Close | Close without retry | Stay closed |
 | Explicit refusal before input | Stay absent | Wait | Wait | Reopen with new revision | Stay closed |
 | Submitted or uncertain outcome | Stay absent | Wait | Wait | Close | Stay closed |
-| Recover stored card | Stay absent | Revalidate or retire | Retire | Close without replay | Keep closed for the same pending async question |
-| Disable buttons and retire | Stay absent | Wait | Wait | Wait | Disable on close and retain only while the same async question is pending |
+| Recover stored card | Stay absent | Revalidate or retire | Retire | Mark delivery unknown without replay | Keep closed while the same question is pending |
+| Disable buttons and retire | Stay absent | Wait | Wait | Wait | Retain the closed card for the same async question or uncertain delivery |
 
 ### What the live check covered
 
@@ -95,7 +108,7 @@ The captured hooks in `tests/fixtures/hook_payload/claude-2.1.283.json` and
 
 The following tests use simulated signals.
 
-- Claude and threads in `src/services/discord/button_cards/tests.rs` — `a_permission_window_is_one_card_that_allows_once_or_refuses_pg`, `a_question_card_gains_its_real_options_when_the_details_arrive_pg`, and `a_thread_answer_is_not_sent_once_another_node_owns_its_execution_pg`.
+- Claude and threads in `src/services/discord/button_cards/tests.rs` — `a_pending_folder_trust_checks_the_same_host_and_directory_pg`, `edit_contents_are_not_public_pg`, `a_permission_window_is_one_card_that_allows_once_or_refuses_pg`, `a_question_card_gains_its_real_options_when_the_details_arrive_pg`, and `a_thread_answer_is_not_sent_once_another_node_owns_its_execution_pg`.
 - Codex cards in `src/services/discord/button_cards/tests.rs` — `codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg` covers both core hosts, a running turn waiting in `sleep`, turn end before a click, text replies, duplicate clicks, receipt of the label, restart and synchronous selection. `codex_form_returns_one_answer_even_after_end_turn` in `src/services/chat/answer/agy/relay_tests/streams.rs` checks the reply at the ACP peer.
 - Codex in `src/services/codex/hosted_turn/busy_tests.rs` — `a_codex_question_accepts_input_only_when_approvals_are_skipped` varies the OSC kind, launch options and permission hook. `codex_async_question_waits_after_the_turn_ends_and_yields_to_the_next_input_pg` in `src/services/chat/watch/activity_tests.rs` covers the pending question on hc and rex.
-- agy in `src/services/chat/answer/agy/relay_tests/streams.rs` — `permission_during_an_autonomous_turn_is_answered_once` uses a simulated ACP peer. `a_screen_turn_delivers_only_its_own_answer_and_never_types_into_a_question` in `src/services/agy_acp/lifecycle_tests.rs` covers a blocked terminal.
+- agy in `src/services/chat/answer/agy/relay_tests/streams.rs` — `official_permissions_wait_for_one_decision_on_the_current_call` and `permission_during_an_autonomous_turn_is_answered_once` use simulated ACP peers. `a_screen_turn_delivers_only_its_own_answer_and_never_types_into_a_question` in `src/services/agy_acp/lifecycle_tests.rs` covers a blocked terminal.

@@ -194,6 +194,9 @@ impl Activity {
             }
         }
         let params = &frame["params"];
+        if !outgoing && frame["method"] == "$/cancel_request" {
+            self.incoming.remove(&params["requestId"]);
+        }
         let update = &params["update"];
         let kind = update["sessionUpdate"].as_str();
         let new_call = kind == Some("tool_call");
