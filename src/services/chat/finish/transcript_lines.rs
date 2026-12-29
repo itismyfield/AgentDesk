@@ -100,8 +100,8 @@ pub fn process_watcher_lines(
                     if let Some(message) = val.get("message") {
                         state.observe_assistant_usage(&val);
                         for block in message["content"].as_array().into_iter().flatten() {
-                            if let Some(text) =
-                                crate::services::claude_tui::transcript_tail::visible_assistant_block_text(block)
+                            if block["type"] == "text"
+                                && let Some(text) = block["text"].as_str()
                             {
                                 if !full_response.is_empty()
                                     && crate::services::chat::semantic_boundaries::semantic_chunk_separator_needed(
