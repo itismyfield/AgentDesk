@@ -2,7 +2,7 @@ use super::channel_policy::{self, BootChannels, Candidate, Site};
 use crate::domain::channel::{ChannelInfo, ChannelKind};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::{
-    surface_policy::{mode, relayed},
+    surface_policy::{Relation, mode, relayed},
     terminal_choice::Mode,
 };
 
@@ -285,16 +285,21 @@ pub fn writer_policy_channel(channel: u64) -> u64 {
 }
 
 pub(crate) fn install_relation() {
-    use crate::services::session_host::surface_policy::{HOME, RELATION};
-    let _ = HOME.set(|id| with_boot_channels(|boot| Some(boot?.configured_home(id)?.1)));
+    use crate::services::session_host::surface_policy::{AGY, HOME, RELATION};
+    let _ = AGY.set(|id| with_boot_channels(|b| b.is_some_and(|b| b.agy_target(id).is_some())));
+    let _ = HOME.set(|id| {
+        with_boot_channels(|boot| {
+            let boot = boot?;
+            let (_, home, routed) = boot.configured_home(id)?;
+            let remote = routed && boot.configured_id() != Some(home.as_str());
+            Some((home, remote))
+        })
+    });
     let _ = RELATION.set(relation);
 }
 
-pub(crate) fn relation(channel: u64) -> crate::services::session_host::surface_policy::Relation {
-    use crate::services::session_host::surface_policy::Relation;
-    with_boot_channels(|snapshot| {
-        snapshot.map_or(Relation::NotChild, |snapshot| snapshot.relation(channel))
-    })
+pub(crate) fn relation(channel: u64) -> Relation {
+    with_boot_channels(|boot| boot.map_or(Relation::NotChild, |b| b.relation(channel)))
 }
 
 pub fn pause_codex_first(channel: u64) -> Option<channel_policy::FirstPause> {

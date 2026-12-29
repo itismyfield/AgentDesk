@@ -1,20 +1,26 @@
 use crate::config::session_hosts::boot::{core_on, has_core_assignment};
 use crate::domain::ids::ChannelId;
+use std::sync::OnceLock;
 
 use super::terminal_choice::{Mode, choices, saved_mode, switch_mode};
 use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
 pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
+    resolve_mode(channel, *provider == ProviderKind::Antigravity)
+}
+
+fn resolve_mode(channel: u64, agy: bool) -> Result<Mode, String> {
     let relation = relation(channel);
-    let direct = !has_core_assignment(channel, None)
-        && match relation {
-            Relation::Child { parent } => match effective_home(parent) {
-                Some(home) => core_on(parent, &home).is_none(),
-                None => !has_core_assignment(channel, Some(parent)),
-            },
-            _ => cfg!(windows),
-        };
+    let policy = match relation {
+        Relation::Child { parent } if !has_core_assignment(channel, None) => parent,
+        _ => channel,
+    };
+    let (home, explicit) = terminal_home(policy);
+    let direct = match home.as_ref() {
+        Some(home) => core_on(policy, home).is_none(),
+        None => !has_core_assignment(policy, None),
+    };
     let choices = choices();
     if let Some(error) = &choices.unread {
         return Err(error.clone());
@@ -23,12 +29,15 @@ pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
     let moving = |id| choices.switching.get(&id)?.mode;
     let own = saved(channel)?.filter(|mode| !direct || *mode == Mode::Stream);
     let live = choices.live.get(&channel).map(|(_, mode)| *mode);
-    let default = Mode::running(*provider == ProviderKind::Antigravity);
+    let automatic = direct && (cfg!(windows) || !explicit && home.is_some());
+    let default = Mode::running(agy || automatic);
     match (moving(channel).or(live).or(own), relation) {
         (Some(mode), _) => Ok(mode),
         (_, Relation::Unresolved) => Err("thread parent unresolved".into()),
-        _ if direct && cfg!(windows) => Ok(Mode::Stream),
-        (_, Relation::Child { parent }) => Ok(moving(parent).or(saved(parent)?).unwrap_or(default)),
+        (_, Relation::Child { parent }) => {
+            let inherited = saved(parent)?.filter(|_| !automatic);
+            Ok(moving(parent).or(inherited).unwrap_or(default))
+        }
         _ => Ok(default),
     }
 }
@@ -45,7 +54,8 @@ pub fn current_mode(
 }
 
 pub fn relayed(channel: u64) -> bool {
-    mode(&ProviderKind::Claude, channel) == Ok(Mode::Stream)
+    let agy = AGY.get().is_some_and(|registered| registered(channel));
+    agy || resolve_mode(channel, false) == Ok(Mode::Stream)
 }
 
 pub fn uses_relay(provider: &ProviderKind, channel: u64) -> bool {
@@ -81,13 +91,24 @@ pub fn known_thread_parent(thread: ChannelId) -> Option<u64> {
     THREAD_PARENTS.get(&thread.get()).map(|parent| *parent)
 }
 
-pub(crate) static RELATION: std::sync::OnceLock<fn(u64) -> Relation> = std::sync::OnceLock::new();
-pub(crate) static HOME: std::sync::OnceLock<fn(u64) -> Option<String>> = std::sync::OnceLock::new();
+pub(crate) static RELATION: OnceLock<fn(u64) -> Relation> = OnceLock::new();
+pub(crate) static AGY: OnceLock<fn(u64) -> bool> = OnceLock::new();
+pub(crate) static HOME: OnceLock<fn(u64) -> Option<(String, bool)>> = OnceLock::new();
+
+pub(crate) fn selected_home(id: u64) -> Option<String> {
+    choices().homes.get(&id)?.1.clone()
+}
+
+pub(super) fn terminal_home(id: u64) -> (Option<String>, bool) {
+    let chosen = selected_home(id);
+    let explicit = chosen.is_some();
+    let remote = || HOME.get()?(id).filter(|h| h.1).map(|h| h.0);
+    (chosen.or_else(remote), explicit)
+}
 
 pub fn effective_home(channel: u64) -> Option<String> {
     let id = policy_channel(channel);
-    let selected = choices().homes.get(&id).and_then(|h| h.1.clone());
-    selected.or_else(|| HOME.get()?(id))
+    selected_home(id).or_else(|| Some(HOME.get()?(id)?.0))
 }
 
 pub fn relation(channel: u64) -> Relation {
