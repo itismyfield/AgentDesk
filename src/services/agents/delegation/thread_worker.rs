@@ -9,7 +9,7 @@ pub fn runs_in_own_thread(delegation: bool, requester_agent: &str, worker_agent:
     delegation && requester_agent.trim() == worker_agent.trim()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct ThreadWorker {
     pub thread: u64,
     pub parent: u64,
