@@ -128,6 +128,7 @@ fn pabcd_example_retries_implementation_and_requires_verification_evidence() {
         flow.pass("b");
         flow.pass("land");
         let check = flow.only("c");
+        assert!(flow.run(check).review_commit("b").is_some());
         let mut report = json!({"status": "ok", "measures": {"required_failed": 0}});
         assert_eq!(
             flow.settle(check, report.clone()).unwrap_err().code,
