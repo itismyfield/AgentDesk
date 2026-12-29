@@ -267,10 +267,8 @@ fn decision_reaches_a_live_thread_after_the_server_restarted_pg() {
     let id = parent.to_string();
     let at = ("test-node", id.as_str(), &provider);
     let mut config = boot_config(at, core.kind(), &[&core]);
-    let channels = &mut config.agents[0].channels;
-    let mut binding = channels.get("claude").unwrap().clone();
+    let binding = config.agents[0].channel.as_mut().unwrap();
     binding.workspace = Some(root.path().display().to_string());
-    channels.insert("claude", binding);
     let _hosts = crate::config::session_hosts::force_config_for_test(&config);
     crate::config_live_reload::install(config);
     let runtime = tokio::runtime::Builder::new_current_thread()
