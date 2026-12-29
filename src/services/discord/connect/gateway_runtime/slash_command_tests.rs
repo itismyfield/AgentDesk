@@ -1916,6 +1916,80 @@ fn command_bot_standby_answers_under_a_parent_bound_by_name_pg() {
     });
 }
 
+fn command_runtime_with_registry(
+    pool: sqlx::PgPool,
+    registry: &Arc<status::HealthRegistry>,
+    provider: ProviderKind,
+) -> Arc<SharedData> {
+    let mut shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool));
+    let data = Arc::get_mut(&mut shared).unwrap();
+    data.provider = provider.clone();
+    data.settings.get_mut().provider = provider;
+    data.health_registry = Arc::downgrade(registry);
+    data.http.cached_bot_token.set("test-token".into()).unwrap();
+    shared
+}
+
+async fn receiver_with_codex(pool: &sqlx::PgPool) -> (Data, Arc<status::HealthRegistry>) {
+    let registry = Arc::new(status::HealthRegistry::new());
+    let mut receiver = command_data(pool.clone());
+    Arc::get_mut(&mut receiver.shared).unwrap().health_registry = Arc::downgrade(&registry);
+    let codex = command_runtime_with_registry(pool.clone(), &registry, ProviderKind::Codex);
+    registry.register_standby("codex".into(), codex).await;
+    (receiver, registry)
+}
+
+#[test]
+fn resume_returns_to_receiver_while_leaving_selected_ai_pg() {
+    isolated(async {
+        use crate::db::agents::{channel_selection, finish_switch};
+        use crate::domain::provider::ProviderKind::{Claude, Codex};
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let (data, _registry) = receiver_with_codex(&pool).await;
+        let channel = ChannelId::new(COMMAND_CHANNEL);
+        data.choose(channel, &Codex, std::future::ready(Ok(())))
+            .await
+            .unwrap();
+        finish_switch(&pool, channel.get(), &Claude, &Codex)
+            .await
+            .unwrap();
+        let resume = async {
+            data.shared
+                .session_transition_locks
+                .acquire(channel)
+                .await
+                .map(drop)
+                .map_err(|_| "receiver transition busy".into())
+        };
+        data.choose(channel, &Claude, resume)
+            .await
+            .expect("resume on the receiver");
+        assert_eq!(
+            channel_selection(&pool, channel.get()).await.unwrap(),
+            Some((Claude, Some(Codex)))
+        );
+        finish_switch(&pool, channel.get(), &Codex, &Claude)
+            .await
+            .unwrap();
+        let _turn = data
+            .shared
+            .session_transition_locks
+            .acquire(channel)
+            .await
+            .unwrap();
+        data.choose(channel, &Claude, std::future::ready(Ok(())))
+            .await
+            .expect("same AI model save");
+        assert_eq!(
+            channel_selection(&pool, channel.get()).await.unwrap(),
+            Some((Claude, None))
+        );
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
 #[test]
 fn data_choose_before_first_message_inherits_parent_pg() {
     isolated(async {
@@ -1924,7 +1998,7 @@ fn data_choose_before_first_message_inherits_parent_pg() {
         use crate::services::channel_roles::config_projection::remember_thread_parent;
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let data = command_data(pool.clone());
+        let (data, _registry) = receiver_with_codex(&pool).await;
         let parent = ChannelId::new(COMMAND_CHANNEL);
         let child = ChannelId::new(COMMAND_CHANNEL + 131);
         let prepare = || std::future::ready(Ok(()));
@@ -1966,22 +2040,13 @@ fn split_gateway_receiver_completes_remote_provider_switch_pg() {
         let id = COMMAND_CHANNEL + 132;
         let channel = ChannelId::new(id);
         let registry = Arc::new(status::HealthRegistry::new());
-        let runtime = |pool, provider: ProviderKind| {
-            let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool));
-            let data = Arc::get_mut(&mut shared).unwrap();
-            data.provider = provider.clone();
-            data.settings.get_mut().provider = provider;
-            data.health_registry = Arc::downgrade(&registry);
-            data.http.cached_bot_token.set("test-token".into()).unwrap();
-            shared
-        };
         bind_command_channel(json!({"id": COMMAND_CHANNEL.to_string(), "tui_hosting":false}));
         let cap = Duration::from_secs(2);
         if let Ok(url) = std::env::var(WORKER) {
             let pool = crate::db::postgres::connect_test_pool(&url, "standby")
                 .await
                 .unwrap();
-            let worker = runtime(pool.clone(), Codex);
+            let worker = command_runtime_with_registry(pool.clone(), &registry, Codex);
             boot::register_standby_and_settle_reconcile(&registry, &Codex, &worker, || {
                 boot::spawns::run_bot_spawn_execution_runtime_tasks(&worker, &Codex);
             })
@@ -2009,10 +2074,13 @@ fn split_gateway_receiver_completes_remote_provider_switch_pg() {
         }
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let gateway = runtime(pool.clone(), Claude);
+        let gateway = command_runtime_with_registry(pool.clone(), &registry, Claude);
         registry.register("claude".into(), gateway.clone()).await;
         registry
-            .register_standby("codex".into(), runtime(pool.clone(), Codex))
+            .register_standby(
+                "codex".into(),
+                command_runtime_with_registry(pool.clone(), &registry, Codex),
+            )
             .await;
         let gate = crate::services::tui_o::ownership::gate("claude");
         gate.acquired();

@@ -462,6 +462,24 @@ impl Data {
             .map(Some)
     }
 
+    pub(in crate::services::chat) async fn selected_for_command(
+        &self,
+        channel: ChannelId,
+        user: crate::domain::ids::UserId,
+        name: &str,
+    ) -> Result<Option<Self>, Error> {
+        let parent = session_runtime::known_thread_parent(channel)
+            .map(ChannelId::new)
+            .unwrap_or(channel);
+        let selected = self.selected(channel, parent, false).await?;
+        if let Some(target) = &selected
+            && !settings::check_auth(user, name, &target.shared, &target.token).await
+        {
+            return Err("선택한 AI를 사용할 권한이 없어요.".into());
+        }
+        Ok(selected)
+    }
+
     pub(in crate::services::chat) async fn choose<T>(
         &self,
         channel: ChannelId,
@@ -481,12 +499,6 @@ impl Data {
             settings::direct_role_binding(ChannelId::new(parent), channel_name(parent).as_deref())
                 .and_then(|binding| binding.provider)
                 .unwrap_or_else(|| self.provider.clone());
-        let guard = self
-            .shared
-            .session_transition_locks
-            .lock(channel)
-            .try_lock_owned()
-            .map_err(|_| "대화 전환이 진행 중이에요. 잠시 후 다시 시도해 주세요.")?;
         let (current, state) = resolve_channel_ai(pool, id, parent, &receiver, None)
             .await
             .map_err(|_| "채널 담당을 확인하지 못했어요.")?;
@@ -494,9 +506,18 @@ impl Data {
             return Err("채널 담당이 바뀌었습니다. 다시 선택해 주세요.".into());
         }
         if target == &current {
-            drop(guard);
             return prepare.await;
         }
+        let source = if current == self.provider {
+            self.shared.clone()
+        } else {
+            self.shared.channel_runtime(channel, &current).await?.shared
+        };
+        let guard = source
+            .session_transition_locks
+            .lock(channel)
+            .try_lock_owned()
+            .map_err(|_| "대화 전환이 진행 중이에요. 잠시 후 다시 시도해 주세요.")?;
         check_channel_choice(pool, &id.to_string(), &state, &current, target).await?;
         let result = prepare.await?;
         channel_ai(pool, id, parent, &current, Some(target))

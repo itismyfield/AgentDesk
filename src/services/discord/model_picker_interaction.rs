@@ -101,9 +101,30 @@ pub(super) async fn handle_model_picker_interaction(
     component
         .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
         .await?;
-    let provider = data.provider.clone();
+    use super::actions::config::ModelPickerAction;
+    let selected = if action == ModelPickerAction::Cancel {
+        None
+    } else {
+        match data
+            .selected_for_command(target_channel_id, user_id, user_name)
+            .await
+        {
+            Ok(selected) => selected,
+            Err(error) => {
+                tracing::warn!(%error, "model picker provider unavailable");
+                return private_followup(
+                    ctx,
+                    component,
+                    "현재 담당 AI와 사용 권한을 확인해 주세요.",
+                )
+                .await;
+            }
+        }
+    };
+    let current = selected.as_ref().unwrap_or(data);
+    let provider = current.provider.clone();
     let notice = match action {
-        super::actions::config::ModelPickerAction::Select => {
+        ModelPickerAction::Select => {
             let Some(selected) = selected_string_value(&component.data.kind) else {
                 return private_followup(ctx, component, UNSUPPORTED).await;
             };
@@ -134,13 +155,12 @@ pub(super) async fn handle_model_picker_interaction(
             }
             "선택을 임시 저장했습니다. `저장`을 눌러 적용하세요."
         }
-        super::actions::config::ModelPickerAction::Submit
-        | super::actions::config::ModelPickerAction::Reset => {
-            let reset = action == super::actions::config::ModelPickerAction::Reset;
+        ModelPickerAction::Submit | ModelPickerAction::Reset => {
+            let reset = action == ModelPickerAction::Reset;
             let chosen = state_snapshot.pending_model.as_deref().filter(|_| !reset);
             let (p, model) = match chosen.and_then(|v| v.split_once('|')) {
                 Some((id, value)) => (ProviderKind::from_str_or_unsupported(id), Some(value)),
-                None => (provider.clone(), chosen),
+                None => (provider.clone(), None),
             };
             let next = if reset {
                 Some(None)
@@ -152,12 +172,13 @@ pub(super) async fn handle_model_picker_interaction(
                     None
                 } else {
                     Some(
-                        data.authorized_target(target_channel_id, user_id, user_name, &p)
+                        current
+                            .authorized_target(target_channel_id, user_id, user_name, &p)
                             .await
                             .map_err(std::io::Error::other)?,
                     )
                 };
-                let target = other.as_ref().unwrap_or(data);
+                let target = other.as_ref().unwrap_or(current);
                 let prepare = persist_model_picker_notice(
                     &target.shared,
                     &target.token,
@@ -165,13 +186,13 @@ pub(super) async fn handle_model_picker_interaction(
                     &p,
                     next,
                 );
-                let saved = data
+                if other.is_none() {
+                    return prepare.await;
+                }
+                let saved = current
                     .choose(target_channel_id, &p, async { Ok(prepare.await?) })
                     .await
                     .map_err(std::io::Error::other)?;
-                if other.is_none() {
-                    return Ok(saved);
-                }
                 Ok(format!(
                     "진행 중인 답이 끝나면 {}가 다음 글부터 답합니다. {saved}",
                     p.display_name()
@@ -196,7 +217,7 @@ pub(super) async fn handle_model_picker_interaction(
             }
             return Ok(());
         }
-        super::actions::config::ModelPickerAction::Cancel => {
+        ModelPickerAction::Cancel => {
             super::actions::config::clear_model_picker_pending(&data.shared, message_id);
             component.delete_response(ctx).await?;
             return Ok(());
@@ -211,7 +232,7 @@ pub(super) async fn handle_model_picker_interaction(
         .and_then(|state| state.pending_model.clone());
 
     let snapshot =
-        super::actions::config::effective_model_snapshot(&data.shared, target_channel_id).await;
+        super::actions::config::effective_model_snapshot(&current.shared, target_channel_id).await;
     let embed = super::actions::config::build_model_picker_embed_from_snapshot(
         &snapshot,
         &provider,

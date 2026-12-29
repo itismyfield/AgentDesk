@@ -18,7 +18,12 @@ pub(in crate::services::chat) async fn cmd_model(ctx: Context<'_>) -> Result<(),
     }
 
     let channel_id = ids::channel_id(ctx.channel_id());
-    let provider = &ctx.data().provider;
+    let selected = ctx
+        .data()
+        .selected_for_command(channel_id, user_id, user_name)
+        .await?;
+    let current = selected.as_ref().unwrap_or(ctx.data());
+    let provider = &current.provider;
 
     log_command_received!(
         channel_id.get(),
@@ -27,7 +32,7 @@ pub(in crate::services::chat) async fn cmd_model(ctx: Context<'_>) -> Result<(),
         provider = provider.as_str()
     );
     let shared = &ctx.data().shared;
-    let snapshot = effective_model_snapshot(shared, channel_id).await;
+    let snapshot = effective_model_snapshot(&current.shared, channel_id).await;
     let override_model = snapshot.override_model.clone();
     let embed = build_model_picker_embed_from_snapshot(
         &snapshot,
@@ -39,7 +44,7 @@ pub(in crate::services::chat) async fn cmd_model(ctx: Context<'_>) -> Result<(),
         snapshot,
         channel_id,
         provider.clone(),
-        override_model.clone(),
+        override_model,
     )
     .await?;
     let posted = ctx
@@ -52,7 +57,7 @@ pub(in crate::services::chat) async fn cmd_model(ctx: Context<'_>) -> Result<(),
         ids::message_id(posted.id),
         user_id,
         channel_id,
-        override_model,
+        None,
     );
     Ok(())
 }
