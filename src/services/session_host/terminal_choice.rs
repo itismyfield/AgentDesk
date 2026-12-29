@@ -120,6 +120,19 @@ pub fn switch_resume(channel: u64) -> Option<EffortResume> {
     choices().switching.get(&channel)?.resume.clone()
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("전환 중이에요. 전환이 끝난 뒤 다시 시도해 주세요.")]
+pub struct SwitchInProgress;
+
+impl SwitchInProgress {
+    pub fn check(channel: u64) -> Result<(), Self> {
+        if choices().switching.contains_key(&channel) {
+            return Err(Self);
+        }
+        Ok(())
+    }
+}
+
 pub fn switch_mode(channel: u64) -> Option<Mode> {
     choices().switching.get(&channel)?.mode
 }

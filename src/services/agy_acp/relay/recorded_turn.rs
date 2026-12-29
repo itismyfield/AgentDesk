@@ -1428,10 +1428,10 @@ async fn drive(
         (Some(_), None) => !(setup.resumed && dialect.streams()),
         (None, _) => true,
     };
-    let mut resident = setup
-        .session
-        .filter(|_| kept)
-        .map(|id| (id, setup.system_hash, setup.models, false));
+    let mut session = setup.session.filter(|_| kept);
+    let missing = driver.take_missing_session(&mut session).await?;
+    let resume = missing.as_deref().or(request.resume);
+    let mut resident = session.map(|id| (id, setup.system_hash, setup.models, false));
     let mut recovery_intent = None;
     let mut setup_done = Some(setup_done);
     for recover in [false, true] {
@@ -1452,7 +1452,7 @@ async fn drive(
             if Dialect::of_agent(&init) != dialect {
                 return Err("agy recorded launch started another agent".into());
             }
-            let resumed = if let Some(selector) = request.resume.filter(|_| !recover) {
+            let resumed = if let Some(selector) = resume.filter(|_| !recover) {
                 if !dialect.is_session_id(selector) || !advertises_resume(&init) {
                     return Err("agy cannot resume the recorded selector".into());
                 }
@@ -1509,11 +1509,11 @@ async fn drive(
                     .call("session/new", wire::open_params(dialect, cwd, append))
                     .await?;
                 let id = wire::parse_session_id(&result)?;
-                if request.resume == Some(id.as_str()) {
+                if resume == Some(id.as_str()) {
                     return Err("agy fresh session returned the rejected selector".into());
                 }
                 fresh = true;
-                (id, result, !recover && request.resume.is_some())
+                (id, result, !recover && resume.is_some())
             };
             initialized = Some(init);
             if !dialect.has_full_access(&result) {
@@ -1570,7 +1570,7 @@ async fn drive(
         let restored_pairs = recovery_pairs.or_else(|| {
             request
                 .cancel
-                .filter(|_| fresh && request.resume.is_none())?
+                .filter(|_| fresh && resume.is_none())?
                 .planned_recent_pairs()
         });
         if let Some(pairs) = restored_pairs {
@@ -1684,7 +1684,7 @@ async fn drive(
                 }
                 if !recover
                     && !context_lost
-                    && request.resume.is_some()
+                    && resume.is_some()
                     && let Some(intent) = retry
                     && observer.may_recover()
                     && !driver.cancelling

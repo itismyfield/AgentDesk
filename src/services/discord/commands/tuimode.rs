@@ -5,7 +5,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
 #[cfg(unix)]
-use crate::services::chat::queue::input_owner::{ingress, restart_gate::Gate};
+use crate::services::chat::queue::input_owner::{ingress, restart_gate};
 #[cfg(unix)]
 use crate::services::chat::{outbound::bot_http::provider_http, status::e2e_cells::E2eCells};
 use poise::serenity_prelude as serenity;
@@ -57,7 +57,7 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
     say: impl Fn(String) -> F,
 ) -> Result<(), Error> {
     #[cfg(unix)]
-    let gate = mode.map(|_| Gate::begin(&data.shared, at.1, true));
+    let gate = mode.map(|_| data.shared.begin_mode_switch(at.1, &id.to_string()));
     defer.await?;
     #[cfg(unix)]
     {
@@ -76,36 +76,46 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
             TuiMode::On | TuiMode::OnNew => Mode::Tui,
             TuiMode::Off => Mode::Stream,
         });
+        if wanted.is_some()
+            && let Err(why) = native::authorize(data, at.1).await
+        {
+            return say(native::refused(why)).await;
+        }
         let agy = data.provider == ProviderKind::Antigravity;
-        if agy && wanted == Some(Mode::Tui) && !E2eCells::is_configured_cell(at.1.get()) {
+        let Some((wanted, gate)) = wanted.zip(gate) else {
+            let old = agy && super::restart::keeps_old(data, at.1).await;
+            return say(status(&data.provider, at.1.get(), old)).await;
+        };
+        let (gate, operation) = match gate.await {
+            Ok(admission) => admission,
+            Err(response) => return say(response).await,
+        };
+        if agy && wanted == Mode::Tui && !E2eCells::is_configured_cell(at.1.get()) {
             return say(NOT_READY.into()).await;
         }
         let old = agy && super::restart::keeps_old(data, at.1).await;
         if old && matches!(mode, Some(TuiMode::On)) {
             return say(STARTS_NEW.into()).await;
         }
-        let Some((wanted, gate)) = wanted.zip(gate) else {
-            return say(status(&data.provider, at.1.get(), old)).await;
-        };
-        let switch = match admit(data, at, (wanted, old), gate.is_ok()).await {
+        let switch = match admit(data, at, (wanted, old)).await {
             Ok(Some(switch)) => switch,
             Ok(None) => {
                 let next = match wanted {
                     Mode::Tui => "화면 모드로",
                     Mode::Stream => "공식 통신 방식으로",
                 };
-                return say(format!("다음 글부터 {next} 답해요.")).await;
+                let response = format!("다음 글부터 {next} 답해요.");
+                restart_gate::remember(&operation, response.clone());
+                return say(response).await;
             }
             Err(why) => {
                 tracing::warn!(channel_id = %at.1, why, "tuimode refused");
-                let why = text_reply::command_reason(why);
-                let why = why.trim_end_matches('.');
-                return say(format!("모드를 바꾸지 않았어요: {why}.")).await;
+                return say(native::refused(why)).await;
             }
         };
         let id = id.to_string();
         let by = (id.as_str(), "/tuimode", at.2.name.as_str());
-        super::restart::run_switch(data, at.1, (switch, gate), by, STOPS_ANSWER, say).await
+        super::restart::run_switch(data, at.1, (switch, Ok(gate)), by, STOPS_ANSWER, say).await
     }
     #[cfg(not(unix))]
     {
@@ -154,12 +164,16 @@ pub(in crate::services::chat) mod native {
         }
     }
 
-    pub(super) async fn admit(
-        data: &Data,
-        (ctx, channel, user): (&serenity::Context, ChannelId, &serenity::User),
-        (wanted, old): (Mode, bool),
-        admitted: bool,
-    ) -> Result<Option<Switch>, String> {
+    pub(super) fn refused(why: String) -> String {
+        use crate::services::session_host::terminal_choice::SwitchInProgress;
+        if why == SwitchInProgress.to_string() {
+            return why;
+        }
+        let why = super::text_reply::command_reason(why);
+        format!("모드를 바꾸지 않았어요: {}.", why.trim_end_matches('.'))
+    }
+
+    pub(super) async fn authorize(data: &Data, channel: ChannelId) -> Result<(), String> {
         let (shared, provider) = (&data.shared, &data.provider);
         let owner = shared.check_settings_owner(provider, channel).await;
         owner.map_err(|error| error.to_string())?;
@@ -168,6 +182,15 @@ pub(in crate::services::chat) mod native {
         {
             return Err(why.into());
         }
+        Ok(())
+    }
+
+    pub(super) async fn admit(
+        data: &Data,
+        (ctx, channel, user): (&serenity::Context, ChannelId, &serenity::User),
+        (wanted, old): (Mode, bool),
+    ) -> Result<Option<Switch>, String> {
+        let (shared, provider) = (&data.shared, &data.provider);
         let adopted = ingress::adopt_command(shared, channel).await?;
         if current_mode(provider, channel.get(), old)? != wanted && wanted == Mode::Stream {
             let provider = provider.clone();
@@ -176,7 +199,7 @@ pub(in crate::services::chat) mod native {
                 .map_err(|error| error.to_string())??;
         }
         let conversation = known_conversation(data, channel).await;
-        let fresh = admitted && adopted && !old && conversation.is_none();
+        let fresh = adopted && !old && conversation.is_none();
         if let Some(pool) = shared.pg_pool.as_ref().filter(|_| fresh) {
             let lookup = canonical_lookup(pool, &shared.token_hash, provider, channel);
             if Switch::save_first_mode(pool, channel.get(), wanted, lookup).await? {
