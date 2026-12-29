@@ -1300,6 +1300,7 @@ fn check_discord_pick() {
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn a_permission_click_counts_only_from_an_allowed_person_for_every_provider_pg() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -1308,6 +1309,7 @@ fn a_permission_click_counts_only_from_an_allowed_person_for_every_provider_pg()
     });
 }
 
+#[cfg(unix)]
 async fn check_permission_clicks() {
     use super::super::session_choice;
     use crate::db::postgres::shared_config::{Setting, insert_choice};
