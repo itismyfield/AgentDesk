@@ -74,19 +74,7 @@ impl ReconcileBarrier {
         let _rearm = arrive_with(self, provider).await;
     }
 
-    pub async fn prepare_native_boot(
-        &self,
-        shared: &Arc<SharedData>,
-        provider: &ProviderKind,
-    ) -> bool {
-        self.native_boot(
-            shared,
-            super::native_input::prepare_native_boot(shared, provider),
-        )
-        .await
-    }
-
-    pub(super) async fn native_boot(
+    pub async fn native_boot(
         &self,
         shared: &SharedData,
         prepare: impl std::future::Future<Output = bool>,

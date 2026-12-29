@@ -69,7 +69,8 @@ pub async fn prepare_admitted_live_attachments(
     if attachments.is_empty() {
         return Ok(Vec::new());
     }
-    let (provider, uploads) = local_permit.attachment_input(deps.shared)?;
+    let (provider, uploads) =
+        local_permit.attachment_input(deps.shared.runtime_ports.provider_descriptor)?;
     let attachment_permit =
         super::super::start::attachments::LocalAttachmentPreparationPermit::after_local_admission(
             provider,
@@ -110,11 +111,13 @@ pub async fn restore_thread_session(
         };
         if needs_parent {
             auto_restore_session(deps.shared, effective_channel_id, ctx).await;
-            let parent_path = crate::services::chat::session_runtime::channel_workspace(
-                deps.shared,
-                effective_channel_id,
-            )
-            .await;
+            let parent_path = {
+                let data = deps.shared.core.lock().await;
+                data.sessions
+                    .get(&effective_channel_id)
+                    .and_then(crate::services::chat::session_runtime::session_workspace)
+                    .map(|path| path.to_owned())
+            };
             if let Some(path) = parent_path {
                 bootstrap_thread_session(
                     deps.shared,

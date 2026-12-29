@@ -355,7 +355,13 @@ pub async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext
     }
     let _ = shared.http.cached_bot_token.set(token.to_string());
     super::task_supervisor::spawn_observed("global_stop", super::global_stop::follow(&shared));
-    if !reconcile.prepare_native_boot(&shared, &provider).await {
+    if !reconcile
+        .native_boot(
+            &shared,
+            native_input::prepare_native_boot(&shared, &provider),
+        )
+        .await
+    {
         return;
     }
     let tui_o =

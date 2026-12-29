@@ -5,10 +5,10 @@ use super::super::*;
 use super::*;
 use crate::services::chat::shared_state::RestartWork;
 use std::collections::HashSet;
+#[cfg(all(test, unix))]
 #[path = "."]
 mod native_input {
     pub(in crate::services::chat) use super::super::native_input::*;
-    #[cfg(all(test, unix))]
     #[path = "../../input/boot_native_tests.rs"]
     mod tests;
 }

@@ -33,19 +33,9 @@ pub use self::restore_cwd::{
 use self::restore_cwd::{
     persist_session_cwd_to_db, restore_hosted_cwd, restore_session_cwd_from_db,
 };
-pub(crate) use self::worktree::session_workspace;
-
-pub async fn channel_workspace(shared: &SharedData, channel: ChannelId) -> Option<String> {
-    let data = shared.core.lock().await;
-    data.sessions
-        .get(&channel)
-        .and_then(session_workspace)
-        .map(str::to_owned)
-}
-
 pub use self::worktree::{
     WorktreeInfo, create_git_worktree, detect_worktree_conflict,
-    reconstruct_managed_worktree_metadata, resolve_reusable_worktree,
+    reconstruct_managed_worktree_metadata, resolve_reusable_worktree, session_workspace,
 };
 pub use intake_reads::{
     cached_intake_read, push_intake_read, read_deadline, restart_intake_reads, scope_intake_reads,
