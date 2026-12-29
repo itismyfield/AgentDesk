@@ -23,8 +23,8 @@ use crate::services::tui_o::store::agy_delivery::TurnKey;
 
 const STEERING_REPLY: std::time::Duration = std::time::Duration::from_secs(10);
 
-static ACTIVE: LazyLock<Mutex<HashMap<(u64, &'static str), Arc<Active>>>> =
-    LazyLock::new(Default::default);
+type ActiveRegistry = HashMap<(u64, &'static str), Arc<Active>>;
+static ACTIVE: LazyLock<Mutex<ActiveRegistry>> = LazyLock::new(Default::default);
 
 #[derive(Default)]
 pub(crate) struct ScreenInputs {
