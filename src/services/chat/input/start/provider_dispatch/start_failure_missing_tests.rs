@@ -519,6 +519,57 @@ fn missing_attached_folder_keeps_each_input_and_releases_the_queue_pg() {
 
 #[cfg(unix)]
 #[test]
+fn unsubmitted_headless_input_resumes_before_the_next_message_pg() {
+    use super::super::owner_input::start_granted_front;
+    use crate::services::chat::admin_host_guard::tests::{api_child, intake_replay_rt};
+    use crate::services::chat::input::start::HeadlessHost;
+    use crate::services::chat::queue::input_owner::drive::grant_stalled_for_tests;
+    use crate::services::chat::status::HostedReadyChannel;
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    if !api_child(concat!(
+        module_path!(),
+        "::unsubmitted_headless_input_resumes_before_the_next_message_pg"
+    )) {
+        return;
+    }
+    intake_replay_rt().block_on(async {
+        let id = 8212237;
+        let channel = ChannelId::new(id);
+        let provider = ProviderKind::Codex;
+        let host = HeadlessHost::with_provider(&[channel], provider.clone()).await;
+        let ready = HostedReadyChannel::codex(id);
+        host.hold_owner_wakes();
+        let mailbox = host.shared.mailbox(channel);
+        mailbox
+            .v2_ensure_channel(&host.shared.queue_persistence_context(&provider), channel)
+            .await
+            .unwrap();
+        let context = json!({"origin":"headless","source":"api","request_owner":7,
+            "metadata":{"parent_channel_id":"8212236"}});
+        mailbox
+            .v2_admit_ticket_with_context(
+                queue_item(id, 42, 7, 1, "first"),
+                "queued".into(),
+                context,
+            )
+            .await
+            .unwrap();
+        mailbox
+            .v2_admit_ticket(queue_item(id, 43, 7, 1, "next"), "next".into())
+            .await
+            .unwrap();
+        let front = grant_stalled_for_tests(mailbox.clone(), id).await.unwrap();
+        let started = start_granted_front(host.shared.clone(), channel, front);
+        assert!(started.await.is_err());
+        let retry = grant_stalled_for_tests(mailbox.clone(), id).await.unwrap();
+        assert_eq!((retry.1.message_id, retry.1.text.as_str()), (42, "first"));
+        drop((ready, mailbox));
+        host.close().await;
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn queued_start_after_a_host_change_is_kept_with_instructions_pg() {
     use super::super::owner_input::start_granted_front;
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support as rows};

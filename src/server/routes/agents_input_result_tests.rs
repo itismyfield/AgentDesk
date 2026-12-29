@@ -566,6 +566,79 @@ async fn delegation_card_cancels_only_the_remote_waiting_input_pg() {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn routine_starts_on_standby_and_rejects_a_replaced_owner_pg() {
+    use crate::domain::ids::ChannelId;
+    use crate::services::chat::{
+        host_defer_gate::tests::map_channel,
+        make_shared_data_for_tests_with_storage,
+        shared_state::test_rest,
+        status::{HealthRegistry, HostedReadyChannel, claim_kinded, queue_texts},
+    };
+    use crate::services::routines::discord_port::{
+        RoutineBotHttpPort, RoutineInputClaim, RoutineTurnStartRequest,
+    };
+    use crate::services::turn_orchestrator::ActiveTurnKind;
+
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let channel = 7340830;
+    let _ready = HostedReadyChannel::claude(channel);
+    let _rest = test_rest::recording_mock(900, channel).await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let runtime = async || {
+        let registry = HealthRegistry::new();
+        let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        shared
+            .http
+            .cached_bot_token
+            .set("test-token".into())
+            .unwrap();
+        shared.settings.write().await.allowed_channel_ids = vec![channel];
+        shared
+            .restart
+            .reconcile_done
+            .store(true, std::sync::atomic::Ordering::Release);
+        registry
+            .register_worker("claude".into(), shared.clone())
+            .await;
+        map_channel(&shared, ChannelId::new(channel), "ask-cc").await;
+        (registry, shared)
+    };
+    let (previous, _old) = runtime().await;
+    let old = previous
+        .input_target("claude", channel, false)
+        .await
+        .unwrap();
+    let (current, shared) = runtime().await;
+    let _busy = claim_kinded(&shared, channel, ActiveTurnKind::UserOrAgent).await;
+    let request = || RoutineTurnStartRequest {
+        admission: RoutineInputClaim::new(|| Box::pin(async { Ok(true) })),
+        provider: "claude".into(),
+        interrupt_policy: None,
+        parent_channel_id: channel,
+        channel_id: channel,
+        prompt: "routine input".into(),
+        origin_id: "routine:standby:1".into(),
+    };
+    let error = current
+        .start_agent_turn(&old, request())
+        .await
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("owner changed"), "{error}");
+    assert!(queue_texts(&shared, channel).await.is_empty());
+    let target = current
+        .input_target("claude", channel, false)
+        .await
+        .unwrap();
+    current.start_agent_turn(&target, request()).await.unwrap();
+    assert_eq!(queue_texts(&shared, channel).await, ["routine input"]);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
 async fn remote_delegation(stop: bool) {
     use super::super::queued_inputs_api::{cancel_queued_inputs, control_automations, node_inputs};
     use crate::db::agents::insert_agent_channels_for_tests as bind;
