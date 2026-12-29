@@ -1,17 +1,7 @@
-use std::collections::HashSet;
-
 use super::LedgerState;
 use crate::services::tui_o::shadow::{UnitKeyRef, UnitKind};
 
 impl LedgerState {
-    pub(crate) fn tool_result_keys(&self) -> HashSet<String> {
-        self.excluded
-            .keys()
-            .filter(|key| key.kind == UnitKind::ToolResult)
-            .map(|key| key.native_key.to_owned())
-            .collect()
-    }
-
     pub(crate) fn unresolved_body(&self) -> Option<(u64, &super::PieceRecord)> {
         self.unresolved()
             .filter(|(_, piece)| piece.unit_key.kind != UnitKind::ToolImage)
@@ -19,7 +9,8 @@ impl LedgerState {
 
     pub(crate) fn image_attempted(&self, sha256: &str) -> bool {
         self.excluded
-            .keys()
+            .iter()
+            .map(|(key, _)| key)
             .chain(
                 self.latest_pieces()
                     .map(|piece| UnitKeyRef::from(&piece.unit_key)),
