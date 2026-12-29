@@ -1786,7 +1786,7 @@ impl ChannelStore {
             history_digest: None,
             channel: Some(state.channel()),
             source: None,
-            extra: Default::default(),
+            extra: reservation.extra.clone(),
             exact_frame_hash: hex::encode(digest),
             frame_class_hash,
             receipts: Vec::new(),

@@ -40,6 +40,7 @@ pub(crate) use source_admission::Ticket;
 #[derive(PartialEq, Eq)]
 pub(crate) struct NativeReservation {
     stamp: uuid::Uuid,
+    pub extra: crate::domain::human_input::native_source::Extra,
     pub frame: String,
     pub followers: Vec<QueueIdentity>,
     pub episode: Option<crate::domain::human_input::native_source::Episode>,
@@ -358,7 +359,15 @@ impl Owner {
         let stamp = self
             .native_reservation
             .get_or_insert_with(uuid::Uuid::new_v4);
+        let mut extra = crate::domain::human_input::native_source::Extra::default();
+        if episode.is_none() {
+            let origins = self.snapshot.attempt_origins(&key.attempt);
+            if !origins.is_empty() {
+                extra.insert("input_origin_ids".into(), serde_json::json!(origins));
+            }
+        }
         Ok(NativeReservation {
+            extra,
             stamp: *stamp,
             frame: payload.frame.clone(),
             followers: head.members().skip(1).map(sources::identity).collect(),
