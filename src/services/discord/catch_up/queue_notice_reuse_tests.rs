@@ -1,15 +1,15 @@
 use super::*;
 use crate::domain::ids::UserId;
-use crate::services::discord::id_bridge;
-use crate::services::discord::queue_io::input_admission::AdmissionTicket;
-use crate::services::discord::queue_io::input_owner::ingress::{self, Hold, Original};
+use crate::services::chat::ids;
+use crate::services::chat::queue::input_admission::AdmissionTicket;
+use crate::services::chat::queue::input_owner::ingress::{self, Hold, Original};
 
 fn notice(channel_id: ChannelId, message_id: MessageId, to: MessageId) -> serenity::Message {
     let text = Hold::RestartRecovery.notice();
     let mut notice = discord_message(channel_id, message_id, CURRENT_BOT_ID, true, &text);
     notice.message_reference = Some(serenity::MessageReference::from((
-        id_bridge::sdk_channel(channel_id),
-        id_bridge::sdk_message(to),
+        ids::sdk_channel(channel_id),
+        ids::sdk_message(to),
     )));
     notice
 }
@@ -21,11 +21,11 @@ async fn sweep(
     claimed: bool,
 ) -> (Vec<EnqueueRecord>, Vec<u64>) {
     let fx = Fixture::new().await;
-    let generation = crate::services::discord::runtime_store::generation_path().unwrap();
+    let generation = crate::services::chat::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "7").unwrap();
     fx.seed_checkpoint(channel_id, checkpoint);
-    let path = crate::services::discord::runtime_store::discord_pending_queue_root()
+    let path = crate::services::chat::runtime_store::discord_pending_queue_root()
         .unwrap()
         .join("claude")
         .join(&fx.shared.token_hash)
@@ -37,7 +37,7 @@ async fn sweep(
         .unwrap();
     let restart = &fx.shared.restart.reconcile_done;
     restart.store(false, std::sync::atomic::Ordering::SeqCst);
-    let rest = crate::services::discord::shared_state::test_rest::recording_mock;
+    let rest = crate::services::chat::shared_state::test_rest::recording_mock;
     let (log, _rest) = rest(7_800_100, channel_id.get()).await;
     let history = std::iter::once(own_reply(channel_id, checkpoint)).chain(seen);
     let api = StrictApi::new(&fx.shared).with_history(channel_id, history.collect());
@@ -104,23 +104,23 @@ async fn a_notice_reply_to_another_message_does_not_silence_the_recovered_one() 
 
 #[tokio::test(flavor = "current_thread")]
 async fn boot_checkpoint_holds_live_input_before_the_scan_and_recovers_older_input_first() {
-    use discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
     let fx = Fixture::new().await;
     let channel = ChannelId::new(7_800_105);
     let legacy = ChannelId::new(channel.get() + 2);
     #[cfg(unix)]
-    let _ready = crate::services::discord::health::HostedReadyChannel::claude_many(&[
+    let _ready = crate::services::chat::status::HostedReadyChannel::claude_many(&[
         channel.get(),
         legacy.get(),
     ]);
     let (checkpoint, missed, live) = (id(1, 400), id(2, 120), id(3, 10));
     let (old, new) = (id(4, 125), id(5, 15));
-    let generation = discord::runtime_store::generation_path().unwrap();
+    let generation = chat::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "7").unwrap();
     fx.seed_checkpoint(channel, checkpoint);
     fx.seed_checkpoint(legacy, checkpoint);
-    let path = discord::runtime_store::discord_pending_queue_root()
+    let path = chat::runtime_store::discord_pending_queue_root()
         .unwrap()
         .join("claude")
         .join(&fx.shared.token_hash)
@@ -166,7 +166,7 @@ async fn boot_checkpoint_holds_live_input_before_the_scan_and_recovers_older_inp
         queue(&shared, &ProviderKind::Claude, legacy, new).await;
     }));
     let mut deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider);
-    deps.boot = Some(discord::runtime_bootstrap::register_candidates);
+    deps.boot = Some(chat::connect::register_candidates);
     run_catch_up_sweep(deps).await;
     let state = snapshot(&fx, channel).await;
     set_owner_wake_for_tests(channel, previous);
@@ -176,8 +176,7 @@ async fn boot_checkpoint_holds_live_input_before_the_scan_and_recovers_older_inp
     assert_eq!(state["items"][0]["message_id"], missed.get());
     assert_eq!(state["items"][1]["message_id"], live.get());
     let queued =
-        crate::services::discord::catch_up::fixtures::queued_items_for_tests(&fx.shared, legacy)
-            .await;
+        crate::services::chat::catch_up::fixtures::queued_items_for_tests(&fx.shared, legacy).await;
     assert_eq!(
         queued
             .iter()
@@ -193,7 +192,7 @@ struct RecoveryWakeHook(ChannelId);
 #[cfg(unix)]
 impl Drop for RecoveryWakeHook {
     fn drop(&mut self) {
-        discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(self.0, None);
+        chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests(self.0, None);
     }
 }
 
@@ -206,13 +205,13 @@ fn recording_boot_delivery(
     tokio::sync::mpsc::UnboundedReceiver<Vec<u64>>,
     Arc<std::sync::atomic::AtomicBool>,
 ) {
-    use discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
-    use discord::queue_io::input_owner::{
+    use chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use chat::queue::input_owner::{
         drive::{self, Front, Handoff},
         effect::{Completion, Leaf, PreparedPayload},
         pump,
     };
-    use discord::shared_state::RestartWork;
+    use chat::shared_state::RestartWork;
     use serde_json::json;
 
     let (sent, received) = tokio::sync::mpsc::unbounded_channel();
@@ -257,7 +256,7 @@ fn recording_boot_delivery(
             Ok(())
         })
     });
-    let drive = discord::router::message_handler::owner_drive_for_test(
+    let drive = chat::input::start::owner_drive_for_test(
         (mailbox, None),
         (shared.provider.clone(), channel.get()),
         idle,
@@ -301,9 +300,9 @@ async fn recovered_delivery_ids(
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() {
-    use discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
-    use discord::runtime_bootstrap::{register_candidates, restore_queued_work};
-    use discord::shared_state::RestartWork;
+    use chat::connect::{register_candidates, restore_queued_work};
+    use chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use chat::shared_state::RestartWork;
     use tokio::sync::oneshot;
 
     let mut fx = Fixture::new().await;
@@ -311,7 +310,7 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
         .unwrap()
         .restart
         .current_generation = 8;
-    let generation = discord::runtime_store::generation_path().unwrap();
+    let generation = chat::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "8").unwrap();
     let slow = ChannelId::new(7_800_110);
@@ -330,14 +329,14 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
     write_v2_queue(&fx, front, id(2, 90));
     write_v2_queue(&fx, slow, slow_old);
     write_v2_queue(&fx, active, active_old);
-    discord::agentdesk_config::write_bindings_for_test(
+    chat::agentdesk_config::write_bindings_for_test(
         fx.root.path(),
         serde_json::json!([{"id":"recent-boot", "name":"Recent boot", "provider":"claude",
             "channel":{"id":recent.to_string()}}]),
     );
 
     let (_rest_log, _rest) =
-        discord::shared_state::test_rest::recording_mock(7_800_200, active.get()).await;
+        chat::shared_state::test_rest::recording_mock(7_800_200, active.get()).await;
     let (active_hook, mut active_deliveries, active_history_owner) =
         recording_boot_delivery(&fx.shared, active);
     let (slow_hook, mut slow_deliveries, _) = recording_boot_delivery(&fx.shared, slow);
@@ -347,7 +346,7 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
         .restart
         .reconcile_done
         .store(false, Ordering::Release);
-    let http = crate::services::discord::outbound::bot_http::bot(&fx.shared.http).unwrap();
+    let http = crate::services::chat::outbound::bot_http::bot(&fx.shared.http).unwrap();
     let api = StrictApi::new(&fx.shared)
         .with_history(
             active,
@@ -372,12 +371,8 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
     let shared = fx.shared.clone();
     *api.before_scan.lock().unwrap() = Some(Box::pin(async move {
         let concurrent = StrictApi::new(&shared);
-        discord::catch_up::catch_up_missed_messages_with_api(
-            &concurrent,
-            &shared,
-            &shared.provider,
-        )
-        .await;
+        chat::catch_up::catch_up_missed_messages_with_api(&concurrent, &shared, &shared.provider)
+            .await;
         assert!(
             concurrent
                 .fetch_log()
@@ -412,7 +407,7 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
         &[(front, Some(id(2, 90))), (slow, Some(slow_missed))],
         &[],
     );
-    let recovery = discord::catch_up::boot_catch_up_with_api(
+    let recovery = chat::catch_up::boot_catch_up_with_api(
         &http,
         &gateway,
         &fx.shared,
@@ -503,15 +498,15 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn boot_delivers_an_unsaved_thread_message_before_the_later_one_saved_ahead_of_it() {
-    use discord::health::HostedReadyChannel;
-    use discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
-    use discord::runtime_bootstrap::{register_candidates, restore_queued_work};
-    use discord::runtime_store::allocate_and_publish_process_generation_for_tests as boot;
+    use chat::connect::{register_candidates, restore_queued_work};
+    use chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use chat::runtime_store::allocate_and_publish_process_generation_for_tests as boot;
+    use chat::status::HostedReadyChannel;
 
     let mut fx = Fixture::new().await;
     fx.provider = ProviderKind::Codex;
     let thread = ChannelId::new(7_800_190);
-    discord::session_runtime::remember_thread_parent_for_tests(thread, ChannelId::new(7_800_191));
+    chat::session_runtime::remember_thread_parent_for_tests(thread, ChannelId::new(7_800_191));
     let _ready = HostedReadyChannel::codex(thread.get());
     let (checkpoint, first, unsaved, later) = (id(1, 400), id(2, 40), id(3, 39), id(4, 38));
 
@@ -540,13 +535,13 @@ async fn boot_delivers_an_unsaved_thread_message_before_the_later_one_saved_ahea
         .store(false, Ordering::Release);
     fx.seed_checkpoint(thread, checkpoint);
     let (_log, _rest) =
-        discord::shared_state::test_rest::recording_mock(7_800_400, thread.get()).await;
+        chat::shared_state::test_rest::recording_mock(7_800_400, thread.get()).await;
     let (_hook, mut deliveries, _) = recording_boot_delivery(&fx.shared, thread);
     let sent = [first, unsaved, later].map(|message| human(thread, message));
     let history = std::iter::once(own_reply(thread, checkpoint)).chain(sent);
     let api = StrictApi::new(&fx.shared).with_history(thread, history.collect());
-    let http = crate::services::discord::outbound::bot_http::bot(&fx.shared.http).unwrap();
-    discord::catch_up::boot_catch_up_with_api(
+    let http = crate::services::chat::outbound::bot_http::bot(&fx.shared.http).unwrap();
+    chat::catch_up::boot_catch_up_with_api(
         &http,
         &super::super::scanner_progress_tests::gateway(&[], &[(thread, Some(later))]),
         &fx.shared,
@@ -567,7 +562,7 @@ async fn boot_native_owner_without_inflight_file_releases_history_before_idle() 
     use crate::services::turn_orchestrator::native_settlement::{
         AttemptId, Command, Frame, FrameHash, SettlementEvent, Ticket, boot::ActivationRoot,
     };
-    use discord::shared_state::{ChannelOwners, RestartWork};
+    use chat::shared_state::{ChannelOwners, RestartWork};
 
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
         let mut fx = Fixture::new().await;
@@ -637,7 +632,7 @@ async fn boot_native_owner_without_inflight_file_releases_history_before_idle() 
             }),
         ));
         let mut deps = CatchUpDeps::new(&api, &fx.shared, &provider);
-        deps.boot = Some(discord::runtime_bootstrap::register_candidates);
+        deps.boot = Some(chat::connect::register_candidates);
         run_catch_up_sweep(deps).await;
         let mut order: Vec<_> = api.fetch_log().into_iter().map(|entry| entry.0).collect();
         order.dedup();
@@ -654,7 +649,7 @@ async fn boot_native_owner_without_inflight_file_releases_history_before_idle() 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn boot_promotes_live_human_during_scan_without_replaying_queue_or_promoting_bot() {
-    use discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
     let fx = Fixture::new().await;
     let (first, idle, late, bot) = (
         ChannelId::new(7_800_130),
@@ -663,7 +658,7 @@ async fn boot_promotes_live_human_during_scan_without_replaying_queue_or_promoti
         ChannelId::new(7_800_136),
     );
     let (missed, live) = (id(5, 40), id(6, 10));
-    let generation = discord::runtime_store::generation_path().unwrap();
+    let generation = chat::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "7").unwrap();
     let mut api = StrictApi::new(&fx.shared);
@@ -722,7 +717,7 @@ async fn boot_promotes_live_human_during_scan_without_replaying_queue_or_promoti
         }),
     ));
     let mut deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider);
-    deps.boot = Some(discord::runtime_bootstrap::register_candidates);
+    deps.boot = Some(chat::connect::register_candidates);
     run_catch_up_sweep(deps).await;
     let mut order: Vec<_> = api.fetch_log().into_iter().map(|entry| entry.0).collect();
     order.dedup();
@@ -750,14 +745,14 @@ async fn boot_promotes_live_human_during_scan_without_replaying_queue_or_promoti
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn boot_releases_a_deferred_channel_with_live_input_before_other_channels() {
-    use discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
     let [first, second, third] = [1, 2, 3].map(|n| ChannelId::new(7_800_190 + n));
     for (scanning, scans, waiting, expected) in [
         (second, 1, first, [first, second, first, third, second]),
         (third, 2, second, [first, second, third, second, first]),
     ] {
         let fx = Fixture::new().await;
-        let generation = discord::runtime_store::generation_path().unwrap();
+        let generation = chat::runtime_store::generation_path().unwrap();
         std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
         std::fs::write(generation, "7").unwrap();
         let live = id(6, 5);
@@ -799,7 +794,7 @@ async fn boot_releases_a_deferred_channel_with_live_input_before_other_channels(
             &[],
         );
         let mut deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider);
-        deps.boot = Some(discord::runtime_bootstrap::register_candidates);
+        deps.boot = Some(chat::connect::register_candidates);
         deps.gateway = Some(&cache);
         run_catch_up_sweep(deps).await;
 
@@ -827,13 +822,13 @@ async fn boot_releases_a_deferred_channel_with_live_input_before_other_channels(
 async fn boot_runs_a_new_threads_missed_input_before_reading_unproven_channels() {
     use super::super::scanner_progress_tests::gateway;
     let fx = Fixture::new().await;
-    let generation = discord::runtime_store::generation_path().unwrap();
+    let generation = chat::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "7").unwrap();
     let thread = ChannelId::new(7_800_150);
     let unproven: Vec<_> = (0..26).map(|n| ChannelId::new(7_800_160 + n)).collect();
     let (quiet, missed) = (id(1, 20), id(2, 40));
-    discord::agentdesk_config::write_bindings_for_test(
+    chat::agentdesk_config::write_bindings_for_test(
         fx.root.path(),
         serde_json::json!([{"id":"new-thread", "name":"New thread", "provider":"claude",
             "channel":{"id":thread.to_string()}}]),
@@ -850,7 +845,7 @@ async fn boot_runs_a_new_threads_missed_input_before_reading_unproven_channels()
         .await
         .unwrap();
     let (rest, _rest) =
-        discord::shared_state::test_rest::recording_mock(7_800_300, thread.get()).await;
+        chat::shared_state::test_rest::recording_mock(7_800_300, thread.get()).await;
     let (_hook, mut deliveries, _) = recording_boot_delivery(&fx.shared, thread);
     let (returned, deliveries_after) = tokio::sync::oneshot::channel();
     let shared = fx.shared.clone();
@@ -872,13 +867,13 @@ async fn boot_runs_a_new_threads_missed_input_before_reading_unproven_channels()
             returned.send(deliveries).unwrap();
         }),
     ));
-    let http = crate::services::discord::outbound::bot_http::bot(&fx.shared.http).unwrap();
-    discord::catch_up::boot_catch_up_with_api(
+    let http = crate::services::chat::outbound::bot_http::bot(&fx.shared.http).unwrap();
+    chat::catch_up::boot_catch_up_with_api(
         &http,
         &gateway(&[], &[(thread, Some(missed))]),
         &fx.shared,
         &fx.provider,
-        discord::runtime_bootstrap::register_candidates,
+        chat::connect::register_candidates,
         &api,
         std::future::ready(()),
     )

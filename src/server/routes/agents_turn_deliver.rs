@@ -13,7 +13,7 @@ use super::agents_turn_target::{AgentTurnTarget, resolve_agent_turn_target};
 use super::auth::HumanInputCaller;
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 use crate::services::agents::input_result::{MAX_ORIGIN_ID_LEN, validate_public_origin};
-use crate::services::discord::health::{
+use crate::services::chat::status::{
     HealthRegistry, HumanInputRequest, ThreadTurnRuntime, deliver_human_input, deliver_with_reply,
     preflight_human_input,
 };
@@ -104,7 +104,7 @@ pub(super) fn refuse_decision_source(
     source: Option<&str>,
     metadata: Option<&Value>,
 ) -> Option<RouteResponse> {
-    use crate::services::discord::decision_drain::{SOURCE_REFUSED, self_declared};
+    use crate::services::chat::decision_drain::{SOURCE_REFUSED, self_declared};
     self_declared(source, metadata).then(|| bad_request(SOURCE_REFUSED))
 }
 
@@ -442,7 +442,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::super::{AppState, domains};
-    use crate::services::discord::health::HealthRegistry;
+    use crate::services::chat::status::HealthRegistry;
 
     pub(super) fn router(
         pg_pool: Option<sqlx::PgPool>,
@@ -597,15 +597,15 @@ mod tests {
 
     #[cfg(unix)]
     pub(super) async fn assert_delivery_audit_survives_insert_failures() {
-        use adk_discord::services::discord::adk_session::build_namespaced_session_key;
+        use adk_chat::services::chat::adk_session::build_namespaced_session_key;
 
         use crate::db::test_postgres_db::TestPostgresDb;
         use crate::domain::provider::ProviderKind;
-        use crate::services::discord::health::{
+        use crate::services::chat::host_defer_gate::tests::map_channel;
+        use crate::services::chat::status::{
             HostedReadyChannel, hold_busy_channel, queue_texts, register_inject_runtime,
             start_without_gateway, test_support::gateway_ready_for_tests,
         };
-        use crate::services::discord::host_defer_gate::tests::map_channel;
 
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;

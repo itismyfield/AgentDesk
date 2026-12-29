@@ -10,7 +10,7 @@ use crate::config::Config;
 use crate::config::config_path::load_agent_setup_config;
 use crate::db::agents;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::agentdesk_config::{
+use crate::services::chat::agentdesk_config::{
     AgentDisplay, AgentSetupConfigInput, AgentSetupConfigMutation, ensure_agent_setup_config,
 };
 use crate::utils::input_validation::{

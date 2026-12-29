@@ -1,5 +1,5 @@
 use crate::domain::ids::ChannelId;
-use adk_discord::services::discord::shared_state::channel::ChannelRead;
+use adk_chat::services::chat::shared_state::channel::ChannelRead;
 use adk_runtime::services::discord_http::{discord_api_base_url, rest_admission::admitted};
 use axum::{
     extract::{Path, Query, State},
@@ -278,7 +278,7 @@ fn live_command_token() -> Option<String> {
 }
 
 fn live_role_mapped(channel_id: ChannelId, channel_name: Option<&str>) -> bool {
-    crate::services::discord::settings::direct_role_binding(channel_id, channel_name).is_some()
+    crate::services::chat::settings::direct_role_binding(channel_id, channel_name).is_some()
 }
 
 async fn read_channel_messages(
@@ -555,9 +555,9 @@ mod tests {
     }
 
     async fn check_cross_channel_delivery(limited: bool) {
-        use crate::services::discord::test_fixtures::discord_http as fake;
-        use adk_discord::services::discord::outbound::o_writer_repost_io::send_limited;
-        use adk_discord::services::discord::{http, session_runtime::checked_thread_parent};
+        use crate::services::chat::test_fixtures::discord_http as fake;
+        use adk_chat::services::chat::outbound::repost::send_limited;
+        use adk_chat::services::chat::{http, session_runtime::checked_thread_parent};
         use adk_runtime::services::tui_o::repost::send::AttemptGuard;
         use axum::response::IntoResponse;
         use poise::serenity_prelude::{
@@ -643,7 +643,7 @@ mod tests {
         if limited {
             let req = Request::new(
                 Route::Channel {
-                    channel_id: crate::services::discord::id_bridge::sdk_channel(channel_id),
+                    channel_id: crate::services::chat::ids::sdk_channel(channel_id),
                 },
                 LightMethod::Get,
             );

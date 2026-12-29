@@ -6,14 +6,14 @@ use axum::http::StatusCode;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::session_termination::route_tests::{
+use crate::services::chat::session_termination::route_tests::{
     JSON, LOOPBACK, body, capture, closed_pool, current_thread, in_child, post, post_to, refusal,
     switch, unreachable_pool,
 };
-use crate::services::discord::session_termination::{
+use crate::services::chat::session_termination::{
     OperatorTerminate, TerminationResult, terminate_registered_session,
 };
+use crate::services::chat::status::HealthRegistry;
 
 const REMOTE: &str = "100.64.0.5:1234";
 const TOKEN: &str = "t0k";

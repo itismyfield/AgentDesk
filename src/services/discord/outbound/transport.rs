@@ -5,7 +5,7 @@ use std::time::Duration;
 use super::delivery::{deliver_outbound, post_failure_result};
 use super::message::DiscordOutboundMessage;
 use super::raw_output::certainly_unsent;
-use crate::services::discord::http::{
+use crate::services::chat::http::{
     delete_channel_message, dispatch_channel_edit, dispatch_channel_message, is_unknown_message,
     link_preview_flags, post_message,
 };
@@ -14,7 +14,7 @@ use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 use tokio::sync::Notify;
 
-use super::super::id_bridge::{sdk_channel, sdk_message};
+use super::super::ids::{sdk_channel, sdk_message};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::intent::OutboundIntent;
 use crate::domain::outbound::key::OutboundOperationKey;
@@ -23,10 +23,10 @@ use crate::domain::outbound::port::{
 };
 use crate::domain::outbound::result::parse_message_id;
 use crate::domain::outbound::result::{DeliveredMessage, DeliveryResult};
-use crate::services::discord::discord_io::{ApiSlots, rate_limit_wait};
-use crate::services::discord::http::classify_discord_post_error;
-use crate::services::discord::id_bridge::{channel_from_raw, message_from_raw};
-use crate::services::discord::reaction_lifecycle::{
+use crate::services::chat::discord_io::{ApiSlots, rate_limit_wait};
+use crate::services::chat::http::classify_discord_post_error;
+use crate::services::chat::ids::{channel_from_raw, message_from_raw};
+use crate::services::chat::reaction_lifecycle::{
     ReactionRequest, reaction_failure, try_reaction_raw_on_channel_detailed,
     try_reaction_raw_once_on_channel_detailed,
 };
@@ -40,7 +40,7 @@ fn unsupported(what: String) -> DispatchMessagePostError {
 }
 
 #[allow(async_fn_in_trait)]
-pub(in crate::services::discord) trait DiscordOutboundClient:
+pub(in crate::services::chat) trait DiscordOutboundClient:
     Send + Sync
 {
     async fn post_message(
@@ -109,7 +109,7 @@ pub(in crate::services::discord) trait DiscordOutboundClient:
     }
 }
 
-pub(in crate::services::discord) fn parse_channel_id(
+pub(in crate::services::chat) fn parse_channel_id(
     raw: &str,
 ) -> Result<ChannelId, DispatchMessagePostError> {
     let key = raw
@@ -118,18 +118,15 @@ pub(in crate::services::discord) fn parse_channel_id(
     channel_from_raw(key).map_err(|error| refused(error.to_string()))
 }
 
-pub(in crate::services::discord) struct SerenityOutboundClient {
+pub(in crate::services::chat) struct SerenityOutboundClient {
     http: Arc<serenity::Http>,
     slots: Option<Arc<ApiSlots>>,
     reply_required: bool,
-    pub(in crate::services::discord) task_status: Option<&'static str>,
+    pub(in crate::services::chat) task_status: Option<&'static str>,
 }
 
 impl SerenityOutboundClient {
-    pub(in crate::services::discord) fn new(
-        http: Arc<serenity::Http>,
-        slots: Arc<ApiSlots>,
-    ) -> Self {
+    pub(in crate::services::chat) fn new(http: Arc<serenity::Http>, slots: Arc<ApiSlots>) -> Self {
         Self {
             slots: Some(slots),
             ..Self::unpaced(http)
@@ -251,9 +248,9 @@ impl SerenityOutboundClient {
         let reference = reference
             .map(|(channel, message)| parse_reference(channel, message))
             .transpose()?;
-        let mut message = crate::services::discord::http::text_message(None)
+        let mut message = crate::services::chat::http::text_message(None)
             .content(content)
-            .allowed_mentions(crate::services::discord::http::relay_allowed_mentions());
+            .allowed_mentions(crate::services::chat::http::relay_allowed_mentions());
         if let Some(nonce) = nonce {
             message = message
                 .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
@@ -364,7 +361,7 @@ impl DiscordOutboundClient for SerenityOutboundClient {
         let edit = serenity::EditMessage::new()
             .suppress_embeds(true)
             .content(content)
-            .allowed_mentions(crate::services::discord::http::relay_allowed_mentions());
+            .allowed_mentions(crate::services::chat::http::relay_allowed_mentions());
         dispatch_channel_edit(&self.http, channel_id, message_id, edit)
             .await
             .map(|message| message.id.get().to_string())
@@ -547,7 +544,7 @@ pub struct HttpOutboundClient {
     client: reqwest::Client,
     token: String,
     discord_api_base: String,
-    pub(in crate::services::discord) agent_channel: Option<ChannelId>,
+    pub(in crate::services::chat) agent_channel: Option<ChannelId>,
 }
 
 impl HttpOutboundClient {

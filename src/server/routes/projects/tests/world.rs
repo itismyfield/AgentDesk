@@ -31,10 +31,10 @@ use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_tur
 use crate::github::GitHubAdapter;
 use crate::github::sync::sync_projects_with_adapter;
 use crate::server::routes::queue_api;
-use crate::services::discord::decisions::followup;
-use crate::services::discord::internal_api::with_scoped_for_tests;
-use crate::services::discord::pg_wakeup::{Topic, subscribe};
-use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+use crate::services::chat::decisions::followup;
+use crate::services::chat::local_api::with_scoped_for_tests;
+use crate::services::chat::pg_wakeup::{Topic, subscribe};
+use crate::services::chat::test_fixtures::discord_http::MockDiscord;
 use crate::services::project_engine::planner::{planner_loop, runner_loop};
 use crate::services::project_engine::{Engine, tool::Runner};
 use crate::services::routines::discord_port::{
@@ -112,7 +112,7 @@ impl RoutineBotHttpPort for Bots {
     fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
         Box::pin(async {
             Ok(
-                crate::services::discord::health::routine_delivery::routine_http_target(
+                crate::services::chat::status::routine_delivery::routine_http_target(
                     self.http.clone(),
                 ),
             )
@@ -127,7 +127,7 @@ impl RoutineBotHttpPort for Bots {
     ) -> BoxFuture<'a, anyhow::Result<RoutineInputTarget>> {
         let owner_http = self.http.clone();
         Box::pin(async {
-            Ok(crate::services::discord::health::routine_delivery::routine_http_target(owner_http))
+            Ok(crate::services::chat::status::routine_delivery::routine_http_target(owner_http))
         })
     }
 
@@ -208,7 +208,7 @@ pub async fn answer_limit(
         _ => json!({"decision":turn.decision()}),
     };
     let owner = crate::domain::pipeline::digest(&turn.origin);
-    crate::services::discord::decisions::project::submit(
+    crate::services::chat::decisions::project::submit(
         pool, &config, id, agent, token, &report, &owner,
     )
     .await
@@ -580,7 +580,7 @@ impl World {
             let woken = || subscribe(&pool, Topic::ProjectEngine).into_stream();
             let engine = Engine {
                 agent_ports: crate::server::worker_registry::project_agent_ports(),
-                close_decision: crate::services::discord::decisions::project::conclude,
+                close_decision: crate::services::chat::decisions::project::conclude,
                 pool: pool.clone(),
                 node: node.clone(),
                 bots: Some(bots),

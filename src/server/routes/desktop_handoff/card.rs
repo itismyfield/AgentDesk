@@ -1,9 +1,9 @@
 use super::error::HandoffError;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::ids::{ChannelId, MessageId};
-use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::id_bridge::{message_id, sdk_channel, sdk_message};
-use crate::services::discord::{http, outbound::ports::discard_post};
+use crate::services::chat::ids::{message_id, sdk_channel, sdk_message};
+use crate::services::chat::status::HealthRegistry;
+use crate::services::chat::{http, outbound::ports::discard_post};
 use adk_runtime::services::discord_http::rest_admission::admitted;
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude::{
@@ -29,7 +29,7 @@ pub(super) struct Card {
 }
 
 fn bot(registry: Option<&HealthRegistry>) -> Option<Arc<Http>> {
-    crate::services::discord::outbound::bot_http::clients(registry?)
+    crate::services::chat::outbound::bot_http::clients(registry?)
         .resolve_utility_bot_http(UtilityBotRole::Notify)
         .ok()
 }

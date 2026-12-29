@@ -11,12 +11,10 @@ use serde_json::Value;
 use super::discord_units_tests::send_resolved_manual_message;
 use super::{DiscordOutboundClient, ManualOutboundDeliveryId};
 use crate::domain::outbound::port::DispatchMessagePostErrorKind;
-use crate::services::discord::outbound::send_gate::production_manual_outbound_client;
-use crate::services::discord::outbound::send_gate::wire_support::{
-    CHANNEL_ID, discord_message_json,
-};
-use crate::services::discord::outbound::{OutboundDeduper, outbound_fingerprint};
-use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+use crate::services::chat::outbound::send_gate::production_manual_outbound_client;
+use crate::services::chat::outbound::send_gate::wire_support::{CHANNEL_ID, discord_message_json};
+use crate::services::chat::outbound::{OutboundDeduper, outbound_fingerprint};
+use crate::services::chat::test_fixtures::discord_http::MockDiscord;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
 #[derive(Clone, Default)]
@@ -301,7 +299,7 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
 #[tokio::test]
 async fn oversize_routine_incident_attachment_and_chunked_delivery_carry_durable_row_nonces() {
     use super::{ManualNotification, ResolvedManualMessage, send_authorized_manual_message};
-    use crate::services::discord::outbound::send_gate::{ManualOutboundOptions, wire_support};
+    use crate::services::chat::outbound::send_gate::{ManualOutboundOptions, wire_support};
 
     let (wire, client, server) = wire_support::client().await;
     let content = "장문 알림 🧪".repeat(550);
@@ -388,7 +386,7 @@ async fn oversize_routine_incident_attachment_and_chunked_delivery_carry_durable
 }
 
 use super::{ManualNotification, ResolvedManualMessage};
-use crate::services::discord::outbound::send_gate::wire_support::{WirePayload, client};
+use crate::services::chat::outbound::send_gate::wire_support::{WirePayload, client};
 const MENTION_CONTENT: &str = "<@1234> @everyone @here <@&5678> 한국어";
 
 fn assert_user_only_mentions(payload: &Value) {
@@ -502,8 +500,8 @@ async fn lost_text_receipt_retries_with_same_nonce_and_reservation() {
 #[tokio::test]
 async fn handoff_restores_reply_contract_only_for_the_receiving_session_pg() {
     use crate::domain::agent_handoff::HandoffMessageKind;
-    use crate::services::discord::{
-        agent_handoff::{ReplyRoute, build_agent_handoff_content, public_handoff},
+    use crate::services::chat::{
+        handoff::{ReplyRoute, build_agent_handoff_content, public_handoff},
         http::{Handoff, original_handoff},
         test_fixtures::recorder::Recorder,
     };

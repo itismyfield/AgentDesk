@@ -201,7 +201,7 @@ pub(crate) fn send(base: &str, args: ProjectArgs) -> Result<(u16, Value), String
                 let root = crate::config::runtime_root().ok_or("decision: no runtime root")?;
                 let scope = json!({"agent_id":agent,"ref":id,"record_only":true});
                 let cap = super::decision::ask(&root, &scope, |cap| Ok(cap.to_owned()))?;
-                body["owner"] = json!(crate::services::discord::decisions::requester::hash(&cap));
+                body["owner"] = json!(crate::services::chat::decisions::requester::hash(&cap));
                 let sent = post(&body);
                 if let Ok((200..=299, reply)) = &sent
                     && reply["request_id"].is_string()

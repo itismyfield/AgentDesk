@@ -131,4 +131,4 @@ interaction 응답과 후속 분할 글에는 명령 앱의 Context를 쓴다. �
 
 <!-- doc-path-refs: removed C/autocomplete.rs C/config.rs C/control.rs C/control/clear_audit.rs C/diagnostics/mod.rs C/model_picker.rs C/node.rs C/session.rs C/session/autocomplete.rs C/session_owner.rs C/skill.rs C/text_commands.rs C/tui_passthrough.rs D/bot_runtime.rs D/catch_up/classification.rs D/discord_io.rs D/formatting/text_reply.rs D/health.rs D/health/runtime_resolve.rs D/model_picker_interaction.rs D/queue_io/transport.rs D/router/intake_gate.rs D/router/intake_gate/gate.rs D/runtime_bootstrap.rs D/runtime_bootstrap/framework_setup.rs D/runtime_bootstrap/gateway_lease.rs D/runtime_bootstrap/gateway_lease/admission.rs D/runtime_bootstrap/gateway_runtime.rs D/runtime_bootstrap/gateway_runtime/command_guard.rs D/session_runtime.rs D/settings/validation.rs D/turn_admission.rs -->
 
-<!-- doc-path-refs: removed src/services/discord/command_guard.rs src/services/discord/framework_setup.rs -->
+<!-- doc-path-refs: removed src/services/chat/command_guard.rs src/services/chat/framework_setup.rs -->

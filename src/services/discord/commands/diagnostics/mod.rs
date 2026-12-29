@@ -1,22 +1,24 @@
 use super::super::a2ui::command::reply;
 use super::super::{Error, formatting::Context};
-use crate::services::discord::id_bridge;
+use crate::services::chat::ids;
 
+#[path = "../../../chat/actions/reports.rs"]
 pub mod reports;
+#[path = "../../../chat/actions/session_details.rs"]
 mod session_details;
 #[cfg(test)]
 mod report_tests {
-    pub(in crate::services::discord) use super::reports::*;
+    pub(in crate::services::chat) use super::reports::*;
     #[cfg(test)]
-    use crate::services::discord::{ChannelId, Intervention, ProviderKind, runtime_store};
+    use crate::services::chat::{ChannelId, Intervention, ProviderKind, runtime_store};
     #[cfg(test)]
     use std::fs;
     #[cfg(test)]
     mod queue_report_tests {
         use super::*;
         use crate::domain::ids::{MessageId, UserId};
-        use crate::services::discord::commands::control::cancel_queued::parse_queued_message_id;
-        use crate::services::discord::health::test_support::queued_at_generation;
+        use crate::services::chat::actions::control::cancel_queued::parse_queued_message_id;
+        use crate::services::chat::status::test_support::queued_at_generation;
         use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
 
         fn queued_intervention(message_id: u64) -> Intervention {
@@ -79,7 +81,7 @@ mod report_tests {
             use crate::services::turn_orchestrator::QueuePersistenceContext;
             use serde_json::json;
 
-            let shared = crate::services::discord::make_shared_data_for_tests();
+            let shared = crate::services::chat::make_shared_data_for_tests();
             let provider = ProviderKind::Claude;
             let channel = ChannelId::new(7_273_091);
             let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
@@ -142,7 +144,7 @@ pub use reports::{build_health_report, build_queue_report, build_status_report};
 
 #[doc = "서버 전체 상태를 확인합니다"]
 #[poise::command(slash_command, rename = "health")]
-pub(in crate::services::discord) async fn cmd_health(ctx: Context<'_>) -> Result<(), Error> {
+pub(in crate::services::chat) async fn cmd_health(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, "/health");
 
     run_health(ctx).await
@@ -156,7 +158,7 @@ pub(super) async fn run_health(ctx: Context<'_>) -> Result<(), Error> {
 
 #[doc = "이 채널의 실행 컴퓨터와 현재 상태를 확인합니다"]
 #[poise::command(slash_command, rename = "status")]
-pub(in crate::services::discord) async fn cmd_status(
+pub(in crate::services::chat) async fn cmd_status(
     ctx: Context<'_>,
     #[description = "볼 수 있는 채널 전체 보기"] all: Option<bool>,
 ) -> Result<(), Error> {
@@ -178,7 +180,7 @@ pub(super) async fn run_status(ctx: Context<'_>) -> Result<(), Error> {
     let (mut text, details) = build_status_report(
         &ctx.data().shared,
         &ctx.data().provider,
-        id_bridge::channel_id(ctx.channel_id()),
+        ids::channel_id(ctx.channel_id()),
     )
     .await;
     if let Some(pool) = &ctx.data().shared.pg_pool
@@ -205,7 +207,7 @@ pub(super) async fn run_status(ctx: Context<'_>) -> Result<(), Error> {
 
 #[doc = "처리를 기다리는 글을 확인합니다"]
 #[poise::command(slash_command, rename = "queue")]
-pub(in crate::services::discord) async fn cmd_queue(
+pub(in crate::services::chat) async fn cmd_queue(
     ctx: Context<'_>,
     #[description = "모든 채널 보기"] all: Option<bool>,
 ) -> Result<(), Error> {
@@ -245,7 +247,7 @@ pub(in crate::services::discord) async fn cmd_queue(
     let (text, details) = build_queue_report(
         &ctx.data().shared,
         &ctx.data().provider,
-        id_bridge::channel_id(ctx.channel_id()),
+        ids::channel_id(ctx.channel_id()),
         visible.as_ref(),
         &guild,
     )

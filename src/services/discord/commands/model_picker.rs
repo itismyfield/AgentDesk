@@ -1,4 +1,4 @@
-use crate::services::discord::id_bridge;
+use crate::services::chat::ids;
 
 use poise::CreateReply;
 
@@ -10,14 +10,14 @@ use super::config::{
 
 #[doc = "이 채널에서 사용할 모델을 고릅니다"]
 #[poise::command(slash_command, rename = "model")]
-pub(in crate::services::discord) async fn cmd_model(ctx: Context<'_>) -> Result<(), Error> {
-    let user_id = id_bridge::user_id(ctx.author().id);
+pub(in crate::services::chat) async fn cmd_model(ctx: Context<'_>) -> Result<(), Error> {
+    let user_id = ids::user_id(ctx.author().id);
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
         return Ok(());
     }
 
-    let channel_id = id_bridge::channel_id(ctx.channel_id());
+    let channel_id = ids::channel_id(ctx.channel_id());
     let provider = &ctx.data().provider;
 
     log_command_received!(
@@ -49,7 +49,7 @@ pub(in crate::services::discord) async fn cmd_model(ctx: Context<'_>) -> Result<
         .await?;
     remember_model_picker_pending(
         shared,
-        id_bridge::message_id(posted.id),
+        ids::message_id(posted.id),
         user_id,
         channel_id,
         override_model,

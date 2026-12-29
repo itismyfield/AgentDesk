@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::{AgentTurnTarget, resolve_direct_bound_target, target_error};
 use crate::db::agents::AgentChannelBindings;
-use crate::services::discord::health::{HealthRegistry, ThreadTurnRuntime};
+use crate::services::chat::status::{HealthRegistry, ThreadTurnRuntime};
 
 type TargetError = (StatusCode, Json<serde_json::Value>);
 

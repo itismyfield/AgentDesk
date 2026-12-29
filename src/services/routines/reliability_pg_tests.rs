@@ -5,8 +5,8 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::health::routine_ports::build_routine_discord_logger;
-use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+use crate::services::chat::status::routine_ports::build_routine_discord_logger;
+use crate::services::chat::test_fixtures::discord_http::MockDiscord;
 use crate::services::routines::RoutineDiscordLogger;
 use crate::services::routines::discord_log::routine_thread_delivery_bot;
 use crate::services::routines::discord_port::{
@@ -243,7 +243,7 @@ impl RoutineBotHttpPort for BotHttp {
         let found = found.map(|(_, http)| http.clone());
         Box::pin(async move {
             found
-                .map(crate::services::discord::health::routine_delivery::routine_http_target)
+                .map(crate::services::chat::status::routine_delivery::routine_http_target)
                 .ok_or(("404 Not Found", format!("no bot {bot}")))
         })
     }

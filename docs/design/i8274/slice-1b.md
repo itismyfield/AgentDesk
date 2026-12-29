@@ -1,7 +1,7 @@
 <!-- doc-path-refs: removed src/services/stream_json_cli/runner.rs -->
 # #8274 조각 1b — 인증된 아이메시지 입력의 내구 원본
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs -->
-<!-- doc-path-refs: removed src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs -->
+<!-- doc-path-refs: removed src/services/chat/recovery/restore_inflight.rs -->
+<!-- doc-path-refs: removed src/services/chat/input/start/provider_dispatch/stream_json_turn.rs -->
 
 <!-- doc-path-refs: external imsg_inbound.py imsg_send.py imsg_fork.py -->
 
@@ -26,12 +26,12 @@ AgentDesk의 HTTP 경계부터 재입장까지는 고정 소스에서 확인했�
 | 직접 또는 등록된 채널의 `/turn/start`와 409 fallback | `src/server/routes/domains/runtime.rs:133–137`, `src/server/routes/agents.rs:660,674,782,804,831–853`, `src/server/routes/agents_turn_target.rs:222–247` | 직접 target은 health starter, 검증된 child는 thread starter를 쓴다. body의 GUID는 receipt metadata로 허용되며 이 입구에는 `HumanInputCaller`, author preflight, HTTP origin INSERT가 없다. 외부 스킬 문서의 `imsg_inbound.py:220–238,320–361`은 start 409를 deliver로 넘긴다. 선택 agy의 자동 start에는 위 409 경계를 제안한다. |
 | 직접 또는 등록된 채널의 `/turn/deliver` | `src/server/routes/auth.rs:228–286`, `src/server/routes/agents_turn_deliver.rs:127–176,187–281,285–315`, `src/server/routes/agents_turn_target.rs:58–70,80–157`, `src/server/routes/agents_turn_target/thread.rs:41–86` | 소켓 peer/Bearer 확인 뒤 body를 읽고 agent binding, provider, 실제 destination을 확인한다. child는 관측한 부모와 bound 부모가 일치해야 한다. iMessage obligation 경로, origin 있는 Legacy 경로, origin 없는 Legacy 경로가 갈린다. |
 | iMessage obligation의 준비 및 인수 | `src/server/routes/agents_turn_deliver/origin_admission.rs:17–73,85–115`, `src/services/imsg_reply/admission.rs:124–218` | child/설정된 Herdr owner는 author preflight와 준비 후 인수한다. 그 외 직접 채널은 기존 lazy delivery를 쓴다. INSERT 승자만 실행한다. 같은 원본의 재요청은 저장 결과, pending, unknown 또는 conflict다. |
-| Legacy HTTP origin의 준비 및 인수 | `src/server/routes/agents_turn_deliver/origin_admission.rs`, `src/services/discord/health/turn_deliver/prepared.rs:13–81` | 기존 author·runtime 확인, `external` row 선점, 승자만 실행은 재사용할 수 있다. DB의 `source=external`은 reply 권한에서 제외된다. 사람 iMessage라는 별도의 입장 증거가 필요하다. |
-| 즉시 시작 또는 busy 시 시작 재시도 | `src/services/discord/health/turn_deliver.rs:249–294,330–363,432–473`, `src/services/discord/router/turn_start.rs:29–43,131–136`, `src/services/discord/queue_io/input_owner/ingress.rs:349–383` | 직접 headless starter 또는 prepared Herdr로 간다. obligation이 있으면 효과 전 episode를 묶고 거절 시 해제한다. 안정된 iMessage 합성 ID를 정하는 `for_input`은 TUI owner 경로에 한정되어 있다. |
-| busy pane 입력·handback | `src/services/discord/health/turn_deliver.rs:409–427`, `src/services/discord/health/turn_deliver/inject.rs:491–563,646–672`, `src/services/imsg_reply/mod.rs:67–84` | 기존 주입은 현재 episode에 합류하며, 확정 미전송이면 같은 원본이 큐로 돌아갈 수 있다. 선택 agy에는 새 턴의 start/queue만 배정한다. unconfirmed는 보류 상태를 유지한다. |
-| 큐 저장 및 drain | `src/services/discord/health/turn_deliver.rs:374–396,478–506`, `src/services/discord/queue_dispatch/kickoff.rs:262` (삭제됨, #9307), `src/services/discord/gateway.rs`, `src/services/discord/router/ports.rs:58` (삭제됨, #9307; 당시 58·79행), `src/services/discord/router/intake_dispatch/queued.rs`의 `start_owner_front`·`queued_submission` | queue entry의 source generation에는 origin 문자열이 들어갈 수 있다. 재구성 요청은 합성 메시지 ID와 `Foreground`를 넘긴다. 내구 row가 가리키는 queue entry를 검증한 뒤 exact claim에 연결한다. |
-| 직접 생산자, 큐·worker 재입장과 복원 | `headless_turn/replay_start.rs:64–96,551–582`, `headless_turn.rs`, `intake_turn.rs,1793`, `intake_turn/worker_entry.rs:49–58,116–151,160` (모두 `src/services/discord/router/message_handler/` 아래), `src/services/discord/recovery_engine/restore_inflight.rs:98,120` | 직접 headless inflight에는 origin receipt 문자열만 있다. 큐/worker/부팅은 일치하는 내구 증거를 복원한 경우에만 iMessage 입장자로 재구성한다. worker DTO의 Discord replay나 옛 형식에서 그 증거를 찾을 수 없으면 활성화 전에 경로를 보강하거나 인수된 원본을 명시적으로 보류한다. |
-| DM·handoff·조회 | `src/server/routes/agents.rs:699–739,831–843,1068–1132`, `src/services/discord/agent_handoff.rs:402–405,529–577`, `src/server/routes/domains/runtime.rs:139–146` | start의 DM 변형은 별도 대상이다. handoff는 cc/cdx의 agent 간 입력이다. input-result, notice/echo 및 reply registration은 입장 판단의 근거에서 제외한다. |
+| Legacy HTTP origin의 준비 및 인수 | `src/server/routes/agents_turn_deliver/origin_admission.rs`, `src/services/chat/status/turn_deliver/prepared.rs:13–81` | 기존 author·runtime 확인, `external` row 선점, 승자만 실행은 재사용할 수 있다. DB의 `source=external`은 reply 권한에서 제외된다. 사람 iMessage라는 별도의 입장 증거가 필요하다. |
+| 즉시 시작 또는 busy 시 시작 재시도 | `src/services/chat/status/turn_deliver.rs:249–294,330–363,432–473`, `src/services/chat/input/turn_start.rs:29–43,131–136`, `src/services/chat/queue/input_owner/ingress.rs:349–383` | 직접 headless starter 또는 prepared Herdr로 간다. obligation이 있으면 효과 전 episode를 묶고 거절 시 해제한다. 안정된 iMessage 합성 ID를 정하는 `for_input`은 TUI owner 경로에 한정되어 있다. |
+| busy pane 입력·handback | `src/services/chat/status/turn_deliver.rs:409–427`, `src/services/chat/status/turn_deliver/inject.rs:491–563,646–672`, `src/services/imsg_reply/mod.rs:67–84` | 기존 주입은 현재 episode에 합류하며, 확정 미전송이면 같은 원본이 큐로 돌아갈 수 있다. 선택 agy에는 새 턴의 start/queue만 배정한다. unconfirmed는 보류 상태를 유지한다. |
+| 큐 저장 및 drain | `src/services/chat/status/turn_deliver.rs:374–396,478–506`, `src/services/chat/queue/dispatch/kickoff.rs:262` (삭제됨, #9307), `src/services/discord/gateway.rs`, `src/services/chat/input/ports.rs:58` (삭제됨, #9307; 당시 58·79행), `src/services/chat/input/dispatch/queued.rs`의 `start_owner_front`·`queued_submission` | queue entry의 source generation에는 origin 문자열이 들어갈 수 있다. 재구성 요청은 합성 메시지 ID와 `Foreground`를 넘긴다. 내구 row가 가리키는 queue entry를 검증한 뒤 exact claim에 연결한다. |
+| 직접 생산자, 큐·worker 재입장과 복원 | `headless_turn/replay_start.rs:64–96,551–582`, `headless_turn.rs`, `intake_turn.rs,1793`, `intake_turn/worker_entry.rs:49–58,116–151,160` (모두 `src/services/chat/input/start/` 아래), `src/services/chat/recovery/restore_inflight.rs:98,120` | 직접 headless inflight에는 origin receipt 문자열만 있다. 큐/worker/부팅은 일치하는 내구 증거를 복원한 경우에만 iMessage 입장자로 재구성한다. worker DTO의 Discord replay나 옛 형식에서 그 증거를 찾을 수 없으면 활성화 전에 경로를 보강하거나 인수된 원본을 명시적으로 보류한다. |
+| DM·handoff·조회 | `src/server/routes/agents.rs:699–739,831–843,1068–1132`, `src/services/chat/handoff.rs:402–405,529–577`, `src/server/routes/domains/runtime.rs:139–146` | start의 DM 변형은 별도 대상이다. handoff는 cc/cdx의 agent 간 입력이다. input-result, notice/echo 및 reply registration은 입장 판단의 근거에서 제외한다. |
 
 ## 입력 출처 분류표
 
@@ -66,7 +66,7 @@ AgentDesk의 HTTP 경계부터 재입장까지는 고정 소스에서 확인했�
 
 watcher는 `PERSON_DISCORD`에 매핑되지 않은 발신자의 `409 imessage_deliver_required`를 받으면 start 재시도를 종료하고, 원본 GUID로 추적하는 사용자 가시 실패 알림을 내구 큐에 맡긴다. 알림 인수에 실패하면 작업을 보류하며 `gave_up`으로 종결하지 않는다. 이 watcher 분기 적용과 수용 확인은 활성화 조건이다.
 
-idle agy의 deliver는 현재 start 분기에서 새 턴을 연다. busy 상태는 주입 가능한 TUI에서 pane으로 입력을 보내며, busy agy는 내구 큐에서 다음 턴을 기다린다. main `d97f7b9d655e4b0c8d83bb89e192968a5ea0f504`의 `src/services/discord/health/turn_deliver/inject.rs:406–410`은 Claude/Codex만 주입 대상으로 인정하며 `src/services/stream_json_cli/runner.rs:73`은 agy 실행에 stdin을 연결하지 않는다.
+idle agy의 deliver는 현재 start 분기에서 새 턴을 연다. busy 상태는 주입 가능한 TUI에서 pane으로 입력을 보내며, busy agy는 내구 큐에서 다음 턴을 기다린다. main `d97f7b9d655e4b0c8d83bb89e192968a5ea0f504`의 `src/services/chat/status/turn_deliver/inject.rs:406–410`은 Claude/Codex만 주입 대상으로 인정하며 `src/services/stream_json_cli/runner.rs:73`은 agy 실행에 stdin을 연결하지 않는다.
 
 조각 4의 활성화 확인은 비서 watcher의 직접 start/409→deliver, 등록 답장→실제 destination, queue drain, 재시작에 걸친 원본 귀속을 포함한다. 2xx나 입력 echo만 확인한 입력은 소비 집계에서 제외한다. 기존 row의 삭제·일괄 변경이나 reply 만료·송신 권한 확대는 배선 범위 밖이다.
 
@@ -102,4 +102,4 @@ stateDiagram-v2
 
 기존 `/turn/deliver` 인수 저장소와 409 fallback을 재사용하는 안은 prod 16–22파일 / 순 코드 +650~1050으로 추정한다. 중간 추정은 HTTP 분기·증거 배선 +230, exact queue/inflight handoff·복원 +360, typed spool 원본·검증 +160, 범위·실패 처분 +150이다. 1,000줄이 넘는 intake/headless 본체는 호출 지점만 고치고 새 책임은 child 모듈에 둔다. +1200 정지선 이전에 설계 델타를 확인한다. 별도 origin 스키마나 worker 프로토콜 확장을 승인 범위에 넣으면 다시 추정한다. 실측은 구현 후 WSL의 `pr_cap_prod.py <조각 1 head> HEAD`로 한다.
 
-<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject.rs -->
+<!-- doc-path-refs: removed src/services/chat/status/turn_deliver/inject.rs -->

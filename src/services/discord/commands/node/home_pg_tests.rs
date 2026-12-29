@@ -1,7 +1,7 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::ids::{ChannelId, MessageId};
-use crate::services::discord::SharedData;
+use crate::services::chat::SharedData;
 use std::sync::Arc;
 
 #[tokio::test]
@@ -25,9 +25,8 @@ async fn node_pg_commit_readback_reset_and_late_seed_without_owner_pg() {
     .expect("one-slot writer must reuse its owner transaction")
     .unwrap();
     assert!(matches!(first, WriteOutcome::Applied(_)));
-    let other_mac = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
-        source_pool.clone(),
-    ));
+    let other_mac =
+        crate::services::chat::make_shared_data_for_tests_with_storage(Some(source_pool.clone()));
     assert_eq!(
         channel_node_override(
             other_mac.pg_pool.as_ref().unwrap(),
@@ -57,7 +56,7 @@ async fn node_pg_commit_readback_reset_and_late_seed_without_owner_pg() {
     pool.close().await;
     let restarted = db.connect_and_migrate().await;
     let old_local =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(restarted.clone()));
+        crate::services::chat::make_shared_data_for_tests_with_storage(Some(restarted.clone()));
     assert_eq!(
         channel_node_override(
             old_local.pg_pool.as_ref().unwrap(),
@@ -104,8 +103,7 @@ async fn node_pg_borrowed_owner_transaction_rolls_back_and_read_failure_is_not_l
     .unwrap();
     tx.rollback().await.unwrap();
     assert_eq!(homes::read(&pool, &id).await.unwrap(), None);
-    let shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     pool.close().await;
     assert!(
         channel_node_override(
@@ -197,6 +195,7 @@ async fn a_thread_shows_the_node_it_inherits_from_its_parent_pg() {
 }
 
 #[cfg(unix)]
+#[path = "home_pg_tests/movement_tests"]
 mod movement_tests {
     use super::*;
     use crate::config::{
@@ -211,7 +210,7 @@ mod movement_tests {
     use crate::services::turn_orchestrator::native_settlement::IdleBlock;
     use crate::services::{
         agent_protocol::RuntimeHandoffKind,
-        discord,
+        chat,
         session_host::{
             hosted_turn_launch::tests::{NODE, Rig},
             registry::session_core_rig_tests::{FakeCore, boot_config},
@@ -226,7 +225,7 @@ mod movement_tests {
         turn_orchestrator::native_settlement::boot::ActivationRoot,
     };
     use ProviderKind::{Claude, Codex};
-    use adk_discord::services::discord::outbound::ports::IdleClear;
+    use adk_chat::services::chat::outbound::ports::IdleClear;
     use serde_json::json;
 
     use crate::db::intake_outbox as outbox;
@@ -250,7 +249,7 @@ mod movement_tests {
         delivery: i64,
         reply: impl FnOnce(),
     ) -> output::Scope {
-        use discord::router::message_handler::worker_replay_admission;
+        use chat::input::start::worker_replay_admission;
         let pool = shared.pg_pool.as_ref().unwrap();
         let row = spawn(pool, node, shared.provider.as_str()).await;
         assert_eq!(row.id, delivery);
@@ -342,7 +341,7 @@ mod movement_tests {
                 .ratelimiter_disabled(true)
                 .build(),
         );
-        let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let data = Arc::get_mut(&mut shared).unwrap();
         data.provider = provider.clone();
         data.token_hash = TOKEN.into();
@@ -351,7 +350,7 @@ mod movement_tests {
             adk_runtime::services::dcserver_singleton::acquire_for_tests(root.path()).unwrap();
         let namespace = format!("{}/{TOKEN}", provider.as_str());
         let activation = ActivationRoot::activate(&authority, root.path(), &namespace).unwrap();
-        let owners = discord::shared_state::ChannelOwners::new(activation)
+        let owners = chat::shared_state::ChannelOwners::new(activation)
             .unwrap()
             .enable_clear();
         assert!(data.restart.native_channel_owners.set(owners).is_ok());
@@ -416,7 +415,7 @@ mod movement_tests {
             terminal_choice::Mode,
             terminal_switch::{Switch, restore_mode},
         };
-        use discord::runtime_store::channel_prefs::{change_surface, surfaces, terminal_moves};
+        use chat::runtime_store::channel_prefs::{change_surface, surfaces, terminal_moves};
         let child = parent + 1;
         let _root = RuntimeRoot::new();
         let _id = local(NODE);
@@ -461,7 +460,7 @@ mod movement_tests {
         };
         let runtime = IdleClear(&(&http).into(), &shared);
         if matches!(case, Engine) {
-            use discord::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
+            use chat::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
             let engine = TerminalMove {
                 host: HerdrCore.as_str().into(),
                 resume: None,
@@ -540,7 +539,7 @@ mod movement_tests {
             surface_policy::mode,
             thread_host::{Mode, observe_home},
         };
-        use discord::runtime_store::channel_prefs::{
+        use chat::runtime_store::channel_prefs::{
             change_surface, restore_direct_choices, surfaces,
         };
         let (parent, child) = (7_583_890, 7_583_891);
@@ -641,7 +640,7 @@ mod movement_tests {
             let _boot = force_boot(boot);
             if here == B {
                 use crate::services::agy_acp::relay::steering_tests::enable;
-                use crate::services::discord::runtime_bootstrap::owner_execution;
+                use crate::services::chat::connect::owner_execution;
                 let enabled = enable();
                 owner_execution::prepare(&provider, Some(&pool)).await;
                 drop(enabled);
@@ -667,7 +666,7 @@ mod movement_tests {
                     movement::apply(IdleClear(&io, &shared), &pick, next, false, &mut cleared);
                 assert!(refused.await.is_err());
                 core.world().refuse_destroy = false;
-                let report = discord::commands::control::clear_channel_session_state(
+                let report = chat::actions::control::clear_channel_session_state(
                     (&http).into(),
                     &shared,
                     &provider,
@@ -717,7 +716,7 @@ mod movement_tests {
             lifecycle_tests::fake_launch, plan::RecordedStdio, relay::launch::RelayLaunch,
         };
         use crate::services::turn_orchestrator::native_settlement::IdleFailure;
-        use discord::commands::control::clear_idle_direct;
+        use chat::actions::control::clear_idle_direct;
         let runtime_root = RuntimeRoot::new();
         let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[]);
         let db = TestPostgresDb::create().await;
@@ -907,7 +906,7 @@ mod movement_tests {
                 .map(|at| (at.channel, movement::message(&at.reason)))
         };
         if provider == Codex {
-            let mut agy = discord::make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
+            let mut agy = chat::make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
             Arc::get_mut(&mut agy).unwrap().provider = ProviderKind::Antigravity;
             let pick = NodePickerPending {
                 provider: agy.provider.as_str().into(),
@@ -919,10 +918,10 @@ mod movement_tests {
         assert!(record_discord_channel_read(unknown, Err("unavailable".into())).is_err());
         let while_answering = async |channel: u64| {
             assert!(
-                discord::mailbox_try_start_turn(
+                chat::mailbox_try_start_turn(
                     &shared,
                     channel.into(),
-                    Arc::new(discord::CancelToken::new()),
+                    Arc::new(chat::CancelToken::new()),
                     pick.owner,
                     88.into()
                 )
@@ -947,7 +946,7 @@ mod movement_tests {
         assert_eq!(rig.turn(), Ok(()));
         let first = rig.record();
         if matches!(scenario, TextClear) {
-            use discord::commands::{ClearCommand, SESSION_CLEARED_RESPONSE};
+            use chat::actions::{ClearCommand, SESSION_CLEARED_RESPONSE};
             let clear = async || {
                 ClearCommand::Text
                     .run(
@@ -997,7 +996,7 @@ mod movement_tests {
             use crate::services::turn_orchestrator::{
                 queued_head::v2_types::StartFailureKind, test_support::queue_item,
             };
-            use discord::queue_io::input_owner::notice::drain_synchronously_for_tests;
+            use chat::queue::input_owner::notice::drain_synchronously_for_tests;
             let ctx = shared.queue_persistence_context(&provider);
             let mailbox = shared.mailbox(channel.into());
             mailbox
@@ -1012,7 +1011,7 @@ mod movement_tests {
                     .await
                     .unwrap();
             };
-            let blocked = discord::commands::control::native::AFTER_CLEAR_CAPTURE
+            let blocked = chat::actions::control::native::AFTER_CLEAR_CAPTURE
                 .scope(
                     std::cell::Cell::new(Some(Box::pin(arrival))),
                     refused(&shared, &pick),
@@ -1146,12 +1145,12 @@ mod movement_tests {
             rig.answers_on(&other);
             scope = answer(&shared, B, delivery, || assert_eq!(rig.turn(), Ok(()))).await;
             let (_registry, worker) =
-                discord::health::owner_runtime_for_tests::registered(provider.as_str()).await;
+                chat::status::owner_runtime_for_tests::registered(provider.as_str()).await;
             worker.settings.write().await.allowed_channel_ids = vec![parent];
             let fresh = parent + 400;
             register_thread(parent, fresh);
             for destination in [channel, fresh] {
-                discord::health::resolve_intake_worker_runtime(&worker, destination.into())
+                chat::status::resolve_intake_worker_runtime(&worker, destination.into())
                     .await
                     .unwrap();
             }
@@ -1251,9 +1250,9 @@ mod movement_tests {
 
     #[tokio::test]
     async fn registered_external_thread_blocks_parent_movement_before_discovery_pg() {
-        use crate::services::discord::runtime_store::channel_prefs::settle_move;
+        use crate::services::chat::runtime_store::channel_prefs::settle_move;
         use crate::services::session_host::surface_policy::{Relation, relation};
-        use discord::{external_adopt, tui_prompt_relay::relay_e2e::discord_mock};
+        use chat::{external_sessions, terminal::relay_e2e::discord_mock};
         let (parent, child, other, foreign) = (7930731_u64, 7930732_u64, 7930733_u64, 7930734_u64);
         let deleted = 7930735_u64;
         let _root = RuntimeRoot::new();
@@ -1315,7 +1314,7 @@ mod movement_tests {
             Some(child)
         );
         assert!(movement::verify_family(idle, &[other], B).await.is_ok());
-        discord::session_runtime::remember_thread_parent_for_tests(deleted.into(), other.into());
+        chat::session_runtime::remember_thread_parent_for_tests(deleted.into(), other.into());
         let error = movement::verify_family(idle, &[other], B)
             .await
             .err()
@@ -1350,7 +1349,7 @@ mod movement_tests {
             .unwrap();
         assert_eq!(refused().await, registered);
         let read: serenity::Channel = serde_json::from_value(payload).unwrap();
-        let read = adk_discord::services::discord::shared_state::channel::ChannelRead::from(&read)
+        let read = adk_chat::services::chat::shared_state::channel::ChannelRead::from(&read)
             .checked(child.into());
         assert!(record_discord_channel_read(child, read).unwrap());
         assert_eq!(relation(child), Relation::Child { parent });
@@ -1372,21 +1371,19 @@ mod movement_tests {
             shared
                 .http
                 .gateway
-                .set(crate::services::discord::outbound::bot_http::connection(
-                    ctx
-                ))
+                .set(crate::services::chat::outbound::bot_http::connection(ctx))
                 .is_ok()
         );
         let mailbox = shared.mailbox(child.into());
-        let cancel = Arc::new(discord::CancelToken::new());
+        let cancel = Arc::new(chat::CancelToken::new());
         assert!(mailbox.try_start_turn(cancel, pick.owner, 88.into()).await);
         for id in [foreign, deleted + 1, deleted, child, child] {
             let parent_id = if id == deleted { other } else { parent };
             api.delete_thread(&shared, id, parent_id).await;
         }
         socket.abort();
-        external_adopt::settle_ended(&shared, &pool, &Claude, None).await;
-        let list = external_adopt::list(&pool).await.unwrap();
+        external_sessions::settle_ended(&shared, &pool, &Claude, None).await;
+        let list = external_sessions::list(&pool).await.unwrap();
         let bindings = list["bindings"].as_array().unwrap();
         assert_eq!(bindings.len(), 3);
         let bound = |id: u64| {
@@ -1402,7 +1399,7 @@ mod movement_tests {
         let persistence = shared.queue_persistence_context(&Claude);
         mailbox.finish_turn(persistence).await;
         assert_eq!(refused().await, registered);
-        external_adopt::settle_ended(&shared, &pool, &Claude, None).await;
+        external_sessions::settle_ended(&shared, &pool, &Claude, None).await;
         assert!(movement::verify_family(idle, &[other], B).await.is_ok());
         let mut cleared = false;
         let moved = movement::apply(idle, &pick, Some(B), false, &mut cleared).await;
@@ -1486,8 +1483,7 @@ mod movement_tests {
         let moved = movement::apply(runtime, &pick, Some("mac-a"), false, &mut cleared).await;
         assert!(matches!(moved.unwrap(), WriteOutcome::Applied(_)));
         let request = crate::services::cluster::intake_worker::test_executor::request(&late);
-        let replay =
-            discord::router::message_handler::worker_replay_admission(&shared, &request, true);
+        let replay = chat::input::start::worker_replay_admission(&shared, &request, true);
         assert!(replay.await.is_some());
         drop(_id);
         cleanup::advance_pending(pool, "claude").await.unwrap();
@@ -1502,11 +1498,11 @@ mod movement_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn receiver_accepts_the_family_the_gateway_sends_pg() {
         use crate::services::{
-            cluster::node_registry::force_kill::Authority,
-            discord::{
-                health::HealthRegistry,
+            chat::{
                 session_termination::route_tests::{JSON, post_to},
+                status::HealthRegistry,
             },
+            cluster::node_registry::force_kill::Authority,
             tui_o::cutover,
         };
         let (parent, child) = (7930705_u64, 7930706_u64);
@@ -1535,7 +1531,7 @@ mod movement_tests {
         let _boot = force_boot(BootChannels::validate(&config).unwrap());
         let _lookups = cutover::test_override::force_channel_lookups();
         let (http, shared, _runtime) = runtime(&pool, &Claude);
-        let _rest = adk_discord::services::discord::shared_state::test_rest::install(http);
+        let _rest = adk_chat::services::chat::shared_state::test_rest::install(http);
         shared
             .settings
             .write()

@@ -1,4 +1,4 @@
-use crate::services::discord::health::test_support::queued_for_process;
+use crate::services::chat::status::test_support::queued_for_process;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
@@ -10,14 +10,14 @@ use serde_json::{Value, json};
 
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::admin_host_guard::tests::Recorder;
-use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::krx_session_host_test_host::hosted_termination_rig as hosted;
-use crate::services::discord::session_termination::{
+use crate::services::chat::admin_host_guard::tests::Recorder;
+use crate::services::chat::krx_session_host_test_host::hosted_termination_rig as hosted;
+use crate::services::chat::session_termination::{
     probe_after_close, probe_before_postlude, test_turn,
 };
-use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-use crate::services::discord::{Data, SharedData, queue_persistence_context};
+use crate::services::chat::status::HealthRegistry;
+use crate::services::chat::terminal::relay_e2e::discord_mock;
+use crate::services::chat::{Data, SharedData, queue_persistence_context};
 use crate::services::turn_orchestrator::{
     Intervention, read_channel_queue, test_support::admit_v2_fixture,
 };
@@ -60,11 +60,10 @@ impl Overlap {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (shared, registry) =
-            crate::services::discord::host_teardown_fixture_test_host::runtime(&pool).await;
+            crate::services::chat::host_teardown_fixture_test_host::runtime(&pool).await;
         let provider = ProviderKind::Claude;
-        crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel(), "c2")
-            .await;
-        let key = crate::services::discord::adk_session::build_adk_session_key;
+        crate::services::chat::host_defer_gate::tests::map_channel(&shared, channel(), "c2").await;
+        let key = crate::services::chat::adk_session::build_adk_session_key;
         let key = key(&shared, channel(), &provider, None).await.unwrap();
         let bound = hosted::HostedState::Bound;
         let switches = rig.bind(&pool, &shared.token_hash, &key, bound).await;
@@ -153,7 +152,7 @@ impl Text {
     async fn text_clear(&self) -> (bool, Vec<String>) {
         let mut message = serenity::Message::default();
         message.id = serenity::MessageId::new(CHANNEL + 2);
-        message.channel_id = crate::services::discord::id_bridge::sdk_channel(channel());
+        message.channel_id = crate::services::chat::ids::sdk_channel(channel());
         message.author.id = serenity::UserId::new(1);
         message.author.name = "clear-test".into();
         message.content = "!clear".into();
@@ -348,12 +347,13 @@ fn overlap(path: &str, orders: &[&str]) {
 }
 
 async fn hosted_key(node: &Overlap) -> String {
-    let key = crate::services::discord::adk_session::build_adk_session_key;
+    let key = crate::services::chat::adk_session::build_adk_session_key;
     key(&node.shared, channel(), &ProviderKind::Claude, None)
         .await
         .unwrap()
 }
 
+#[path = "clear_http_overlap_tests/channel_clear_api"]
 mod channel_clear_api {
     use std::sync::atomic::Ordering;
 
@@ -362,10 +362,10 @@ mod channel_clear_api {
     use serde_json::{Value, json};
 
     use crate::db::test_postgres_db::TestPostgresDb;
-    use crate::services::discord::commands::SESSION_CLEARED_RESPONSE;
-    use crate::services::discord::host_defer_gate::tests::map_channel;
-    use crate::services::discord::session_termination::test_turn;
-    use crate::services::discord::shared_state::test_rest;
+    use crate::services::chat::actions::SESSION_CLEARED_RESPONSE;
+    use crate::services::chat::host_defer_gate::tests::map_channel;
+    use crate::services::chat::session_termination::test_turn;
+    use crate::services::chat::shared_state::test_rest;
     use crate::services::provider_hosting::ForcedHosting;
 
     const CHANNEL: u64 = 8_979_001;
@@ -396,13 +396,12 @@ mod channel_clear_api {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (shared, registry) =
-            crate::services::discord::host_teardown_fixture_test_host::runtime(&pool).await;
+            crate::services::chat::host_teardown_fixture_test_host::runtime(&pool).await;
         let channel = ChannelId::new(CHANNEL);
         map_channel(&shared, channel, "i8979").await;
         let token = test_turn::start(&shared, channel, 51, "turn-a").await;
         let provider = crate::domain::provider::ProviderKind::Claude;
-        let context =
-            crate::services::discord::queue_persistence_context(&shared, &provider, channel);
+        let context = crate::services::chat::queue_persistence_context(&shared, &provider, channel);
         let waiting = super::input(61, "waiting behind the turn");
         super::admit_v2_fixture(&shared.mailbox(channel), channel, waiting, &context)
             .await
@@ -498,7 +497,7 @@ mod channel_clear_api {
             ]
         );
 
-        let key = crate::services::discord::adk_session::build_adk_session_key;
+        let key = crate::services::chat::adk_session::build_adk_session_key;
         let key = key(
             &shared,
             channel,

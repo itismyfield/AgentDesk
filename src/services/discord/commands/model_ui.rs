@@ -1,7 +1,7 @@
 use poise::serenity_prelude as serenity;
 
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::model_catalog::{
+use crate::services::chat::models::{
     DEFAULT_PICKER_VALUE, SOURCE_PROVIDER_DEFAULT, is_default_picker_value,
     is_valid_discord_select_option_value, known_models,
 };

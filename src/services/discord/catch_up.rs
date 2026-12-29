@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::domain::ids::{ChannelId, MessageId};
-use crate::services::discord::id_bridge;
+use crate::services::chat::ids;
 use futures::{StreamExt, stream::FuturesUnordered};
 use poise::serenity_prelude as serenity;
 
@@ -18,7 +18,7 @@ use super::shared_state::catch_up_retry::{
     CATCH_UP_RETRY_DEFERRED_REARM_LIMIT, CATCH_UP_RETRY_FETCH_FAILURE_LIMIT, CatchUpRetryState,
 };
 use super::shared_state::{RestartWork, RuntimePorts};
-use super::turn_presence::typing_indicator::start_launched_turn;
+use super::watch::typing::start_launched_turn;
 use super::*;
 
 fn catch_up_intervention_text(text: &str) -> String {
@@ -27,27 +27,47 @@ fn catch_up_intervention_text(text: &str) -> String {
     without_operational_alert_origin.trim().to_string()
 }
 
+#[path = "catch_up/api.rs"]
 mod api;
+#[path = "catch_up/boot_scan.rs"]
 mod boot_scan;
+#[path = "catch_up/classification.rs"]
 mod classification;
+#[path = "catch_up/clock.rs"]
 mod clock;
-pub(in crate::services::discord) mod consumed_commands;
+#[path = "catch_up/consumed_commands.rs"]
+pub(in crate::services::chat) mod consumed_commands;
+#[path = "catch_up/deps.rs"]
 mod deps;
+#[path = "catch_up/frontier_evidence.rs"]
 mod frontier_evidence;
-pub(in crate::services::discord) mod handled_command;
+#[path = "catch_up/handled_command.rs"]
+pub(in crate::services::chat) mod handled_command;
+#[path = "catch_up/held_range.rs"]
 mod held_range;
+#[path = "catch_up/o_threads.rs"]
 mod o_threads;
+#[path = "catch_up/phase1_sweep.rs"]
 mod phase1_sweep;
+#[path = "catch_up/phase2.rs"]
 mod phase2;
+#[path = "catch_up/phase2_sweep.rs"]
 mod phase2_sweep;
+#[path = "catch_up/recovery.rs"]
 mod recovery;
+#[path = "catch_up/restart_notice.rs"]
 mod restart_notice;
-pub(in crate::services::discord) mod retry_state;
+#[path = "catch_up/retry_state.rs"]
+pub(in crate::services::chat) mod retry_state;
+#[path = "catch_up/scan_progress.rs"]
 pub(super) mod scan_progress;
 use crate::services::maintenance::checkpoint_retention::prune_stale_checkpoint_files;
+#[path = "catch_up/settled_frontier.rs"]
 mod settled_frontier;
+#[path = "catch_up/settled_ledger_consult.rs"]
 mod settled_ledger_consult;
-pub(in crate::services::discord) mod tenure_gate;
+#[path = "catch_up/tenure_gate.rs"]
+pub(in crate::services::chat) mod tenure_gate;
 
 #[cfg(any(test, all(feature = "test-support", unix)))]
 #[path = "catch_up/classification_order_tests.rs"]
@@ -402,7 +422,7 @@ async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
         Err(Some(wait)) => {
             if let Some(seq) = tenure_sequence(shared) {
                 let (http, shared, provider) = (http.clone(), shared.clone(), provider.clone());
-                crate::services::discord::task_supervisor::spawn_observed(
+                crate::services::chat::task_supervisor::spawn_observed(
                     "catch_up_after_provisional_tenure",
                     async move {
                         tokio::time::sleep(wait).await;
@@ -424,24 +444,20 @@ async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
     restore.await
 }
 
-use super::runtime_bootstrap::o_writer_host;
-use super::tui_prompt_relay::notice_gateway;
+use super::connect::answer_host;
+use super::terminal::notice_gateway;
 pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     refresh_writers: |shared, provider, config| {
         Box::pin(async move {
-            o_writer_host::resume_gateway(shared, provider, config).await;
+            answer_host::resume_gateway(shared, provider, config).await;
             if config.is_some() {
-                o_writer_host::spawn_execution(shared, provider, config);
+                answer_host::spawn_execution(shared, provider, config);
             }
         })
     },
-    prepare_owner: |s| Box::pin(o_writer_host::prepare_owner_rest(s)),
+    prepare_owner: |s| Box::pin(answer_host::prepare_owner_rest(s)),
     prepare_attachments: |pool, id, items| {
-        Box::pin(
-            super::router::message_handler::attachments::prepare_portable_attachments(
-                pool, id, items,
-            ),
-        )
+        Box::pin(super::input::start::attachments::prepare_portable_attachments(pool, id, items))
     },
     routine_owner: super::routine_delivery::routine_owner,
     fallback_notice: notice_gateway::fallback_notice_sender,
@@ -455,7 +471,7 @@ pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     channel: ports::channel,
     message: ports::message,
     marked_message: ports::marked_message,
-    thread_starter: super::router::intake_gate::thread_starter,
+    thread_starter: super::input::receive::thread_starter,
     user_name: ports::user_name,
     safety_refused: ports::safety_refused,
     archive_threads: ports::archive_threads,
@@ -477,8 +493,8 @@ struct SweepContext<'a, A: CatchUpDiscordApi + ?Sized> {
 
 struct SweepBotIds {
     allowed: Vec<u64>,
-    command: health::UtilityBotUserIdResolution,
-    notify: health::UtilityBotUserIdResolution,
+    command: status::UtilityBotUserIdResolution,
+    notify: status::UtilityBotUserIdResolution,
 }
 
 impl SweepBotIds {
@@ -959,10 +975,11 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
 }
 
 #[cfg(test)]
-pub(in crate::services::discord) mod fixtures {
+#[path = "catch_up/fixtures"]
+pub(in crate::services::chat) mod fixtures {
     use super::*;
 
-    pub(in crate::services::discord) fn arm_catch_up_retry_for_tests(
+    pub(in crate::services::chat) fn arm_catch_up_retry_for_tests(
         shared: &SharedData,
         channel_id: ChannelId,
         checkpoint: u64,
@@ -1027,7 +1044,7 @@ pub(in crate::services::discord) mod fixtures {
 
     #[cfg(unix)]
     pub(super) struct RecoveryReadyForTests {
-        _host: crate::services::discord::health::HostedReadyChannel,
+        _host: crate::services::chat::status::HostedReadyChannel,
         muted: Vec<ChannelId>,
     }
 
@@ -1035,7 +1052,7 @@ pub(in crate::services::discord) mod fixtures {
     impl Drop for RecoveryReadyForTests {
         fn drop(&mut self) {
             for channel in &self.muted {
-                crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(*channel,None);
+                crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests(*channel,None);
             }
         }
     }
@@ -1045,9 +1062,9 @@ pub(in crate::services::discord) mod fixtures {
         if crate::services::tui_o::cutover::boot_snapshot().is_some() || channels.is_empty() {
             return None;
         }
-        let _host = crate::services::discord::health::HostedReadyChannel::claude_many(channels);
+        let _host = crate::services::chat::status::HostedReadyChannel::claude_many(channels);
         let mut muted = Vec::new();
-        use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+        use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
         for &channel in channels {
             let channel = ChannelId::new(channel);
             if let Some(previous) = set_owner_wake_for_tests(channel, Some(Arc::new(|| {}))) {
@@ -1066,6 +1083,7 @@ pub(in crate::services::discord) mod fixtures {
 }
 
 #[cfg(test)]
+#[path = "catch_up/catch_up_recovery_tests"]
 mod catch_up_recovery_tests {
     use super::api::FetchError;
     use super::classification_order_tests::{
@@ -1081,7 +1099,7 @@ mod catch_up_recovery_tests {
         ChannelId, MessageId, ProviderKind, RecentPageDecision, RuntimeChannelBindingStatus,
         catch_up_fetch_mode_for_scan, catch_up_intervention_created_at,
         classification::classify_catch_up_message, clock::SystemClock,
-        collect_catch_up_retry_pending_channels, consume_catch_up_retry_state_for_scan, id_bridge,
+        collect_catch_up_retry_pending_channels, consume_catch_up_retry_state_for_scan, ids,
         insert_configured_catch_up_candidate, parse_catch_up_scan_pace,
         prune_stale_checkpoint_files, rearm_catch_up_retry_after_defer, recent_page_decision,
         restart_notice::is_restart_gap_notice, run_catch_up_sweep, should_pace_before_scan,
@@ -1176,8 +1194,8 @@ mod catch_up_recovery_tests {
             if let Some(hook) = &self.cleanup_hook {
                 hook(
                     shared,
-                    id_bridge::channel_id(msg.channel_id),
-                    id_bridge::message_id(msg.id),
+                    ids::channel_id(msg.channel_id),
+                    ids::message_id(msg.id),
                 );
             }
         }
@@ -1580,7 +1598,7 @@ mod catch_up_recovery_tests {
         let channel_id = ChannelId::new(990000000000000101);
         #[cfg(unix)]
         let _ready =
-            crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel_id);
+            crate::services::chat::catch_up::fixtures::ready_for_recovery_tests(channel_id);
         let author_id = 990000000000000102;
         let first_id = recent_message_id(1);
         let deferred_id = recent_message_id(2);
@@ -1647,10 +1665,9 @@ mod catch_up_recovery_tests {
         assert!(pending.checkpoint < deferred_id.get());
         assert_eq!(pending.fetch_failures, 0);
 
-        let snapshot = crate::services::discord::catch_up::fixtures::queued_items_for_tests(
-            &shared, channel_id,
-        )
-        .await;
+        let snapshot =
+            crate::services::chat::catch_up::fixtures::queued_items_for_tests(&shared, channel_id)
+                .await;
         assert_eq!(
             snapshot.len(),
             1,
@@ -1677,7 +1694,7 @@ mod catch_up_recovery_tests {
         let channel_id = ChannelId::new(990000000000000101);
         #[cfg(unix)]
         let _ready =
-            crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel_id);
+            crate::services::chat::catch_up::fixtures::ready_for_recovery_tests(channel_id);
         let author_id = 990000000000000102;
         let capped_id = recent_message_id(1);
         super::agentdesk_config::write_bindings_for_test(
@@ -1696,8 +1713,7 @@ mod catch_up_recovery_tests {
                     author_id: crate::domain::ids::UserId::new(author_id),
                     author_is_bot: false,
                     message_id,
-                    queued_generation: crate::services::discord::runtime_store::process_generation(
-                    ),
+                    queued_generation: crate::services::chat::runtime_store::process_generation(),
                     source_message_ids: vec![message_id],
                     source_message_queued_generations: Vec::new(),
                     source_text_segments: Vec::new(),
@@ -1713,10 +1729,9 @@ mod catch_up_recovery_tests {
             .await;
         }
 
-        let snapshot = crate::services::discord::catch_up::fixtures::queued_items_for_tests(
-            &shared, channel_id,
-        )
-        .await;
+        let snapshot =
+            crate::services::chat::catch_up::fixtures::queued_items_for_tests(&shared, channel_id)
+                .await;
         assert_eq!(snapshot.len(), MAX_INTERVENTIONS_PER_CHANNEL);
         assert!(shared.last_message_ids.get(&channel_id).is_none());
 
@@ -1762,7 +1777,7 @@ mod catch_up_recovery_tests {
             let channel_id = ChannelId::new(990000000000000101);
             #[cfg(unix)]
             let _ready =
-                crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel_id);
+                crate::services::chat::catch_up::fixtures::ready_for_recovery_tests(channel_id);
             let author_id = 990000000000000102;
             let scan_wall_time = chrono::Utc::now();
             let scan_instant = Instant::now();
@@ -1803,7 +1818,7 @@ mod catch_up_recovery_tests {
             assert_eq!(saved_checkpoint, resent_id.get());
             assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
 
-            let snapshot = crate::services::discord::catch_up::fixtures::queued_items_for_tests(
+            let snapshot = crate::services::chat::catch_up::fixtures::queued_items_for_tests(
                 &shared, channel_id,
             )
             .await;
@@ -1830,7 +1845,7 @@ mod catch_up_recovery_tests {
             let channel_id = ChannelId::new(990000000000000101);
             #[cfg(unix)]
             let _ready =
-                crate::services::discord::catch_up::fixtures::ready_for_recovery_tests(channel_id);
+                crate::services::chat::catch_up::fixtures::ready_for_recovery_tests(channel_id);
             let checkpoint = 1505861793104000000;
             write_last_message_checkpoint(root.path(), &provider, channel_id, checkpoint);
             let armed_at = Instant::now()

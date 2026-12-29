@@ -7,7 +7,7 @@ use super::world::{CommentFault, PASSED, SOON, World, codex, headless, pending, 
 use super::*;
 use crate::config_live_reload::install;
 use crate::db::global_stop;
-use crate::services::discord::pg_wakeup::FALLBACK;
+use crate::services::chat::pg_wakeup::FALLBACK;
 use crate::services::project_engine::Engine;
 use crate::services::provider_usage::snapshots::refresh_provider_pressure_from_db;
 
@@ -196,7 +196,7 @@ async fn a_global_stop_plans_no_run_and_calls_no_tool_until_resume_pg() {
     let config = crate::config::snapshot().unwrap();
     let engine = Engine {
         agent_ports: crate::server::worker_registry::project_agent_ports(),
-        close_decision: crate::services::discord::decisions::project::conclude,
+        close_decision: crate::services::chat::decisions::project::conclude,
         pool: pool.clone(),
         node: world.node.to_owned(),
         bots: Some(world.bots()),
@@ -440,8 +440,8 @@ async fn project_thread_runs_on_its_registered_node_with_the_selected_model_pg()
 #[tokio::test]
 async fn project_thread_launch_prefers_the_most_remaining_signed_in_profile_pg() {
     use crate::domain::provider::ProviderKind;
-    use crate::services::discord::org_schema::overlay_from_tmux_session;
-    use crate::services::discord::runtime_store::org_schema_path;
+    use crate::services::chat::org_schema::overlay_from_tmux_session;
+    use crate::services::chat::runtime_store::org_schema_path;
     use crate::services::platform::with_provider_execution_context;
     let world = World::open().await;
     let home = world.tools.path().canonicalize().unwrap();
@@ -465,7 +465,7 @@ async fn project_thread_launch_prefers_the_most_remaining_signed_in_profile_pg()
     std::fs::write(org, serde_yaml::to_string(&schema).unwrap()).unwrap();
     let launch = |channel: u64, saved: Option<String>| {
         let project = Some((4343, saved));
-        let preview = crate::services::discord::org_schema::preview_resume_launch_overlay(
+        let preview = crate::services::chat::org_schema::preview_resume_launch_overlay(
             &ProviderKind::Codex,
             channel,
             Some("lab-agent"),
@@ -759,13 +759,13 @@ async fn a_reason_that_comes_late_reaches_the_attempt_already_begun_pg() {
 }
 
 async fn joined_recheck(restart: bool, interrupt: bool) {
-    use crate::services::claude_tui::owner_input;
-    use crate::services::discord::queue_io::input_owner::{
+    use crate::services::chat::finish::test_support::native_turn::*;
+    use crate::services::chat::queue::input_owner::{
         admission::{Admission, admit_with_context},
         start::original,
     };
-    use crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests;
-    use crate::services::discord::turn_finalizer::test_support::native_turn::*;
+    use crate::services::chat::runtime_store::allocate_and_publish_process_generation_for_tests;
+    use crate::services::claude_tui::owner_input;
     use crate::services::routines::discord_port::RoutineTurnStartRequest;
     use std::io::Write;
 
@@ -1350,7 +1350,7 @@ fn thread_writers(body: &mut Value) {
 async fn thread_handoff_waits_for_all_channel_accounts_and_then_for_reset_pg() {
     use crate::config::TestEnvVarGuard;
     use crate::db::turns::TerminalOutcome;
-    use crate::services::discord::runtime_store::org_schema_path;
+    use crate::services::chat::runtime_store::org_schema_path;
 
     let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let mut world = World::with_lock(lock, |_| ()).await;

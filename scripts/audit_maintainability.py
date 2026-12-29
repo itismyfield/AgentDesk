@@ -71,8 +71,8 @@ def load_allowlist(path: Path) -> dict[str, set[str]]:
 
         # comment
         giant_files = [
-          "src/services/discord/recovery_engine.rs",
-          "src/services/discord/tmux.rs:1255",
+          "src/services/chat/recovery.rs",
+          "src/services/chat/tmux.rs:1255",
         ]
 
     Entries may be repo-relative paths or path:line findings. Unknown keys are

@@ -52,12 +52,12 @@ fn legacy(port: &Port, prompt: &str) {
     messages.push(SeenMessage {
         id,
         author_id: 42,
-        content: crate::services::discord::input_notice_content(prompt).unwrap(),
+        content: crate::services::chat::input_notice_content(prompt).unwrap(),
     });
 }
 
 fn notice(prompt: &str) -> String {
-    crate::services::discord::input_notice_content(prompt).unwrap()
+    crate::services::chat::input_notice_content(prompt).unwrap()
 }
 
 fn spawn(o: &OStore, port: Arc<Port>) -> (watch::Sender<bool>, Run) {

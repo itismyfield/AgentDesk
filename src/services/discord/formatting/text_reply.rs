@@ -3,10 +3,10 @@ use std::sync::atomic::Ordering;
 use poise::{CreateReply, serenity_prelude as discord};
 
 use super::Context;
-use crate::services::discord::http::dispatch_channel_message;
-use crate::services::discord::id_bridge::channel_id;
+use crate::services::chat::http::dispatch_channel_message;
+use crate::services::chat::ids::channel_id;
 
-pub(in crate::services::discord) use super::tool_markdown::command_reason;
+pub(in crate::services::chat) use super::tool_markdown::command_reason;
 
 pub fn response() -> discord::CreateInteractionResponseMessage {
     discord::CreateInteractionResponseMessage::new()

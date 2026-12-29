@@ -1,5 +1,5 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum CommandRisk {
+pub(in crate::services::chat) enum CommandRisk {
     ReadOnly,
     Mutating,
     CredentialSystem,
@@ -35,7 +35,7 @@ pub(super) const SLASH_COMMAND_RISKS: &[(&str, CommandRisk)] = {
     ]
 };
 
-pub(in crate::services::discord) fn risk_tier_summary_for_help() -> String {
+pub(in crate::services::chat) fn risk_tier_summary_for_help() -> String {
     let count = SLASH_COMMAND_RISKS
         .iter()
         .filter(|(_, risk)| *risk == CommandRisk::Mutating)
@@ -44,6 +44,7 @@ pub(in crate::services::discord) fn risk_tier_summary_for_help() -> String {
 }
 
 #[cfg(test)]
+#[path = "command_policy/command_policy_tests"]
 mod command_policy_tests {
     #[test]
     fn only_exact_command_words_are_text_commands() {
@@ -112,7 +113,7 @@ mod command_policy_tests {
             assert_eq!(match_text_command_for(text, false), None, "{text:?}");
             assert_eq!(match_text_command_for(text, true), expected, "{text:?}");
         }
-        assert!(!crate::services::discord::commands::is_text_command(
+        assert!(!crate::services::chat::actions::is_text_command(
             "<@1> !hosted consent return"
         ));
     }

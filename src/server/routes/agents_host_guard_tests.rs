@@ -5,8 +5,8 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 
-use crate::services::discord::host_defer_gate::tests::{Case, postgres};
-use crate::services::discord::host_teardown_gate::test_support::Stored;
+use crate::services::chat::host_defer_gate::tests::{Case, postgres};
+use crate::services::chat::host_teardown_gate::test_support::Stored;
 
 async fn seed_turn(
     pool: &sqlx::PgPool,
@@ -80,8 +80,8 @@ async fn auth_login_routes_refuse_a_target_another_host_claims() {
 
 #[tokio::test]
 async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
-    use crate::services::discord::host_teardown_fixture_test_host::runtime;
-    use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
+    use crate::services::chat::host_teardown_fixture_test_host::runtime;
+    use crate::services::chat::host_teardown_gate::test_support::nameless_turn;
     let (db, pool) = postgres().await;
     let (shared, registry) = runtime(&pool).await;
     let mut state = pg_route_state(pool.clone(), None);

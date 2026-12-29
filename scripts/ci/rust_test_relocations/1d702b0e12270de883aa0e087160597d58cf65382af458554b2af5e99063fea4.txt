@@ -1,0 +1,1 @@
+adk-discord src/services/discord/queue_io/input_owner/effect_tests.rs services::discord::queue_io::input_owner::effect::tests::a_session_core_takes_a_busy_claude_input_once_also_while_it_asks adk-chat src/services/chat/queue/input_owner/effect_tests.rs services::chat::queue::input_owner::effect::tests::a_session_core_takes_a_busy_claude_input_once_also_while_it_asks

@@ -14,12 +14,12 @@ use tokio::sync::Notify;
 use super::DeliveryProbe;
 use super::tests::{deliver_with_probe, imsg_reply_obligation_count, router};
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::SharedData;
-use crate::services::discord::health::{
+use crate::services::chat::SharedData;
+use crate::services::chat::host_defer_gate::tests::map_channel;
+use crate::services::chat::status::{
     BusyChannel, HealthRegistry, HostedReadyChannel, HumanInputDelivery, hold_busy_channel,
     queue_texts, register_inject_runtime,
 };
-use crate::services::discord::host_defer_gate::tests::map_channel;
 
 const AGENT: &str = "legacy-origin-agent";
 

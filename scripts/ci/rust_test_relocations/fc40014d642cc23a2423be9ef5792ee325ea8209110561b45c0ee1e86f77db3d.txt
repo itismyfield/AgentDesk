@@ -1,0 +1,1 @@
+agentdesk src/services/discord/queue_io/input_owner/ingress_tests.rs services::discord::dl_turn_finalizer_unix_test_host::ingress_tests::original_bot_and_human_rights_survive_the_real_queue_entry agentdesk src/services/chat/queue/input_owner/ingress_tests.rs services::chat::dl_turn_finalizer_unix_test_host::ingress_tests::original_bot_and_human_rights_survive_the_real_queue_entry

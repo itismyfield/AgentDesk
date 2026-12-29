@@ -24,6 +24,7 @@ from . import CheckSpec
 
 ALLOWED_PARENTS = (
     "src/services/discord/outbound",
+    "src/services/discord/answer_port",
     "src/services/message_outbox.rs",
     "src/services/discord/http",
 )

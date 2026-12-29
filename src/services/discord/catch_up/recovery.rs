@@ -239,11 +239,11 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
         let (extra, ids) = recovery_known_arms_and_ids(&snapshot);
         arms.extend(extra);
         known.extend(ids);
-        queue_io::held_sources::merge_v2_held_sources(runtime, channel_id, &mut arms, &mut known)
+        queue::held_sources::merge_v2_held_sources(runtime, channel_id, &mut arms, &mut known)
             .await;
         let ledger = settled_ledger_consult::read(p, channel_id);
         settled.extend(ledger.settle(&snapshot, &mut arms, &mut known));
-        if let Some(ctx) = crate::services::discord::outbound::bot_http::context(&runtime.http) {
+        if let Some(ctx) = crate::services::chat::outbound::bot_http::context(&runtime.http) {
             let bot = ctx.cache.current_user().id.get();
             noticed.extend(classification::noticed_messages(history.scanned, Some(bot)));
         }
@@ -268,7 +268,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
         shared.pg_pool.as_ref(),
         messages
             .clone()
-            .filter_map(crate::services::discord::id_bridge::candidate_message_id)
+            .filter_map(crate::services::chat::ids::candidate_message_id)
             .collect(),
     )
     .await;
@@ -297,7 +297,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
         }
         use super::super::http::{Handoff, handoff_token, original_handoff};
         if !hold_expired
-            && bots.command == health::UtilityBotUserIdResolution::Unavailable
+            && bots.command == status::UtilityBotUserIdResolution::Unavailable
             && handoff_token(msg).is_some()
         {
             pass.defer(context, channel_id, mid, &history, Block::Utility);
@@ -326,7 +326,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             bots.notify,
         );
         if let Some(reason) = rejection {
-            use router::intake_gate::TurnMessageRejection::*;
+            use input::receive::TurnMessageRejection::*;
             let outcome = match reason {
                 SystemKind => CatchUpClassification::SystemKind,
                 SelfAuthored => CatchUpClassification::SelfAuthored,
@@ -338,7 +338,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             pass.stats.record(outcome);
             continue;
         }
-        if router::intake_gate::should_skip_for_missing_required_mention(
+        if input::receive::should_skip_for_missing_required_mention(
             &*shared.settings.read().await,
             ChannelId::new(parent),
             &msg.content,
@@ -352,7 +352,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             pass.stats.record(CatchUpClassification::NotAllowed);
             continue;
         }
-        let forwarded = router::intake_gate::forwarded_message(msg);
+        let forwarded = input::receive::forwarded_message(msg);
         let msg = forwarded.as_deref().unwrap_or(msg);
         let age_reference =
             tenure_gate::credited_reference(shared, reference, *msg.id.created_at());
@@ -399,11 +399,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                         continue;
                     }
                     Phase2PreGate::TooOld { age_secs } if !history.delivered.contains(&mid) => {
-                        log_catch_up_phase2_age_out(
-                            channel_id,
-                            id_bridge::message_id(msg.id),
-                            age_secs,
-                        );
+                        log_catch_up_phase2_age_out(channel_id, ids::message_id(msg.id), age_secs);
                         if !hold_expired {
                             pass.stats.record(CatchUpClassification::TooOld);
                             continue;
@@ -449,7 +445,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
         let intervention = catch_up_intervention_text(text);
         let command = consumed.evidence(
             &intervention,
-            id_bridge::message_id(msg.id),
+            ids::message_id(msg.id),
             history.scanned,
             current_bot,
         );
@@ -532,12 +528,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             | Phase2EnqueueCommit::NotYetEvidenced => true,
         };
         if !safe_commit {
-            log_catch_up_enqueue_not_accepted(
-                name,
-                channel_id,
-                id_bridge::message_id(msg.id),
-                &enqueue,
-            );
+            log_catch_up_enqueue_not_accepted(name, channel_id, ids::message_id(msg.id), &enqueue);
             pass.defer(context, channel_id, mid, &history, Block::Deferred);
             break;
         }

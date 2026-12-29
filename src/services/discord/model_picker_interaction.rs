@@ -1,13 +1,13 @@
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::formatting::text_reply;
-use crate::services::discord::id_bridge;
+use crate::services::chat::formatting::text_reply;
+use crate::services::chat::ids;
 
 use std::time::{Duration, Instant};
 
 use poise::serenity_prelude as serenity;
 
-use crate::services::discord::model_catalog::is_default_picker_value;
+use crate::services::chat::models::is_default_picker_value;
 
 use super::picker_components::{ephemeral_reply, private_followup, selected_string_value};
 use super::{Data, Error, check_auth};
@@ -37,7 +37,7 @@ pub(super) async fn persist_model_picker_notice(
     provider: &crate::domain::provider::ProviderKind,
     next: Option<Option<String>>,
 ) -> std::io::Result<String> {
-    use super::commands::channel_settings::SettingOutcome::{Failed, Refused};
+    use super::actions::channel_settings::SettingOutcome::{Failed, Refused};
     match save_model(shared, token, channel, provider, next).await {
         Ok((Failed | Refused, notice)) => Err(std::io::Error::other(notice)),
         Ok((_, notice)) => Ok(notice),
@@ -45,7 +45,7 @@ pub(super) async fn persist_model_picker_notice(
     }
 }
 
-use super::model_catalog::settings::{save_model, validated_model};
+use super::models::settings::{save_model, validated_model};
 pub(super) async fn handle_model_picker_interaction(
     ctx: &serenity::Context,
     component: &serenity::ComponentInteraction,
@@ -55,8 +55,8 @@ pub(super) async fn handle_model_picker_interaction(
     const EXPIRED: &str = "모델 선택 기한이 지났어요. `/model`을 다시 실행해 주세요.";
 
     let ts = chrono::Local::now().format("%H:%M:%S");
-    let display_channel_id = id_bridge::channel_id(component.channel_id);
-    let user_id = id_bridge::user_id(component.user.id);
+    let display_channel_id = ids::channel_id(component.channel_id);
+    let user_id = ids::user_id(component.user.id);
     let user_name = &component.user.name;
     tracing::info!(
         "  [{ts}] ◀ [{}] model picker {}",
@@ -68,14 +68,14 @@ pub(super) async fn handle_model_picker_interaction(
         return ephemeral_reply(ctx, component, "이 봇을 사용할 권한이 없어요.").await;
     }
 
-    let Some((action, target_channel_id)) = super::commands::config::parse_model_picker_custom_id(
+    let Some((action, target_channel_id)) = super::actions::config::parse_model_picker_custom_id(
         &component.data.custom_id,
         display_channel_id,
     ) else {
         return ephemeral_reply(ctx, component, UNSUPPORTED).await;
     };
 
-    let message_id = id_bridge::message_id(component.message.id);
+    let message_id = ids::message_id(component.message.id);
     let Some(state_snapshot) = data
         .shared
         .overrides
@@ -103,7 +103,7 @@ pub(super) async fn handle_model_picker_interaction(
         .await?;
     let provider = data.provider.clone();
     let notice = match action {
-        super::commands::config::ModelPickerAction::Select => {
+        super::actions::config::ModelPickerAction::Select => {
             let Some(selected) = selected_string_value(&component.data.kind) else {
                 return private_followup(ctx, component, UNSUPPORTED).await;
             };
@@ -134,9 +134,9 @@ pub(super) async fn handle_model_picker_interaction(
             }
             "선택을 임시 저장했습니다. `저장`을 눌러 적용하세요."
         }
-        super::commands::config::ModelPickerAction::Submit
-        | super::commands::config::ModelPickerAction::Reset => {
-            let reset = action == super::commands::config::ModelPickerAction::Reset;
+        super::actions::config::ModelPickerAction::Submit
+        | super::actions::config::ModelPickerAction::Reset => {
+            let reset = action == super::actions::config::ModelPickerAction::Reset;
             let chosen = state_snapshot.pending_model.as_deref().filter(|_| !reset);
             let (p, model) = match chosen.and_then(|v| v.split_once('|')) {
                 Some((id, value)) => (ProviderKind::from_str_or_unsupported(id), Some(value)),
@@ -145,7 +145,7 @@ pub(super) async fn handle_model_picker_interaction(
             let next = if reset {
                 Some(None)
             } else {
-                super::commands::config::model_picker_pending_to_override(model)
+                super::actions::config::model_picker_pending_to_override(model)
             };
             let result = async {
                 let other = if p == provider {
@@ -179,7 +179,7 @@ pub(super) async fn handle_model_picker_interaction(
             }
             .await;
             if result.is_ok() {
-                super::commands::config::clear_model_picker_pending(&data.shared, message_id);
+                super::actions::config::clear_model_picker_pending(&data.shared, message_id);
             }
             match model_picker_save_result_response(result) {
                 serenity::CreateInteractionResponse::UpdateMessage(edit) => {
@@ -196,8 +196,8 @@ pub(super) async fn handle_model_picker_interaction(
             }
             return Ok(());
         }
-        super::commands::config::ModelPickerAction::Cancel => {
-            super::commands::config::clear_model_picker_pending(&data.shared, message_id);
+        super::actions::config::ModelPickerAction::Cancel => {
+            super::actions::config::clear_model_picker_pending(&data.shared, message_id);
             component.delete_response(ctx).await?;
             return Ok(());
         }
@@ -211,14 +211,14 @@ pub(super) async fn handle_model_picker_interaction(
         .and_then(|state| state.pending_model.clone());
 
     let snapshot =
-        super::commands::config::effective_model_snapshot(&data.shared, target_channel_id).await;
-    let embed = super::commands::config::build_model_picker_embed_from_snapshot(
+        super::actions::config::effective_model_snapshot(&data.shared, target_channel_id).await;
+    let embed = super::actions::config::build_model_picker_embed_from_snapshot(
         &snapshot,
         &provider,
         pending_model.as_deref(),
         Some(notice),
     );
-    let components = super::commands::config::build_model_picker_components_from_snapshot(
+    let components = super::actions::config::build_model_picker_components_from_snapshot(
         snapshot,
         target_channel_id,
         provider,
@@ -237,6 +237,7 @@ pub(super) async fn handle_model_picker_interaction(
 }
 
 #[cfg(test)]
+#[path = "model_picker_interaction/truthful_tests"]
 mod truthful_tests {
     use super::*;
 
@@ -244,19 +245,19 @@ mod truthful_tests {
     #[tokio::test]
     async fn hosted_saved_model_defers_once_and_keeps_the_current_session() {
         use crate::domain::provider::ProviderKind;
-        use crate::services::discord::admin_host_guard::tests::Recorder;
-        use crate::services::discord::commands::control::reset_provider_session_if_pending;
+        use crate::services::chat::actions::control::reset_provider_session_if_pending;
+        use crate::services::chat::admin_host_guard::tests::Recorder;
 
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let discord = Recorder::start().await;
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        let shared = crate::services::chat::make_shared_data_for_tests();
         let channel = ChannelId::new(648615);
         let provider = ProviderKind::Claude;
         let local =
             crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
         let _hosts =
             crate::config::session_hosts::force_for_test(Some(&local), &[(channel.get(), &local)]);
-        crate::services::discord::host_defer_gate::tests::map_channel(
+        crate::services::chat::host_defer_gate::tests::map_channel(
             &shared,
             channel,
             "hosted-model",
@@ -280,8 +281,7 @@ mod truthful_tests {
         )
         .await;
         let response = serde_json::to_value(model_picker_save_result_response(result)).unwrap();
-        let _rest =
-            crate::services::discord::shared_state::test_rest::install(discord.http.clone());
+        let _rest = crate::services::chat::shared_state::test_rest::install(discord.http.clone());
         for _ in 0..3 {
             reset_provider_session_if_pending(
                 (&discord.http).into(),
@@ -326,7 +326,7 @@ mod truthful_tests {
         )
         .await;
         assert!(change.unwrap_err().to_string().contains("E2E"));
-        let saved = crate::services::discord::settings::load_bot_settings("test-token");
+        let saved = crate::services::chat::settings::load_bot_settings("test-token");
         assert_eq!(
             saved.channel_model_overrides[&channel.to_string()],
             "sonnet"
@@ -346,7 +346,7 @@ mod truthful_tests {
             &root.path().join("config/agentdesk.yaml"),
         );
         std::fs::create_dir_all(root.path().join("config/bot_settings.json")).unwrap();
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        let shared = crate::services::chat::make_shared_data_for_tests();
         let channel = ChannelId::new(64869);
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -368,7 +368,7 @@ mod truthful_tests {
         assert!(content.contains("저장하지 못했습니다"), "{response}");
         assert!(!content.contains("저장했습니다"), "{response}");
         assert!(!shared.overrides.model_overrides.contains_key(&channel));
-        let saved = crate::services::discord::settings::load_bot_settings("test-token");
+        let saved = crate::services::chat::settings::load_bot_settings("test-token");
         assert!(
             !saved
                 .channel_model_overrides

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 pub struct ArchiveMock {
-    pub discord: crate::services::discord::test_fixtures::discord_http::MockDiscord,
+    pub discord: crate::services::chat::test_fixtures::discord_http::MockDiscord,
     archived: Arc<tokio::sync::Notify>,
     thread: u64,
 }
@@ -12,7 +12,7 @@ impl ArchiveMock {
     }
 
     pub async fn start_from(source: u64, channel: u64, parent_name: &str) -> Self {
-        use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
+        use crate::services::chat::test_fixtures::discord_http::{MockDiscord, message_json};
         use serde_json::json;
         let parent_name = parent_name.to_owned();
         let thread = channel.max(source) + 1;

@@ -6,11 +6,11 @@ mod tests {
 
     use super::super::{DiscordOutboundClient, SerenityOutboundClient};
     use crate::domain::ids::{ChannelId, MessageId};
-    use crate::services::discord::shared_state::outbound::referenced_lifecycle_notice_nonce;
+    use crate::services::chat::shared_state::outbound::referenced_lifecycle_notice_nonce;
 
     #[tokio::test]
     async fn invalid_zero_destination_or_reference_fails_before_http() {
-        use crate::services::discord::outbound::raw_output::tests as fixture;
+        use crate::services::chat::outbound::raw_output::tests as fixture;
         let mock = fixture::Mock::start(vec![fixture::reply(
             "401 Unauthorized",
             &[],
@@ -65,7 +65,7 @@ mod tests {
 
     #[tokio::test]
     async fn common_reference_posts_are_observed_once() {
-        use crate::services::discord::outbound::raw_output::tests as fixture;
+        use crate::services::chat::outbound::raw_output::tests as fixture;
         if fixture::isolated(
             concat!(module_path!(), "::common_reference_posts_are_observed_once")
                 .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),

@@ -1,0 +1,1 @@
+adk-discord src/services/discord/settings/validation.rs services::discord::settings::validation::voice_channel_guard_tests::retired_yaml_channel_binding_blocks_claude_suffix_fallback adk-chat src/services/chat/settings/validation.rs services::chat::settings::validation::voice_channel_guard_tests::retired_yaml_channel_binding_blocks_claude_suffix_fallback

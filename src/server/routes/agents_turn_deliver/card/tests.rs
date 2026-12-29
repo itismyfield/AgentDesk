@@ -86,7 +86,7 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
     use crate::config::ClusterNodeConfig;
     use crate::domain::provider::ProviderKind;
     use crate::server::routes::{agent_input_tests::desktop_handoff, domains};
-    use crate::services::discord::health::{
+    use crate::services::chat::status::{
         hold_busy_channel, queue_texts, register_inject_runtime_for_provider,
         set_human_input_auth_for_tests,
     };
@@ -252,7 +252,7 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
         assert!(response.bytes().await.unwrap().is_empty());
     };
     if card {
-        let payload = crate::services::discord::chat_cards::fixtures::pressed(
+        let payload = crate::services::chat::button_cards::fixtures::pressed(
             &pool, provider, channel, parent,
         )
         .await;
@@ -322,7 +322,7 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
         } else {
             assert_eq!(body["resume_status"], "failed");
-            let pressed = crate::services::discord::chat_cards::fixtures::pressed(
+            let pressed = crate::services::chat::button_cards::fixtures::pressed(
                 &pool, provider, channel, parent,
             )
             .await;

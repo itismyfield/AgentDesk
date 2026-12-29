@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::config::Config;
-use crate::services::discord::health::HealthRegistry;
+use crate::services::chat::status::HealthRegistry;
 use crate::services::routines::validate_routine_runtime_config;
 use sqlx::PgPool;
 
@@ -50,10 +50,10 @@ use self::status::{
 pub(crate) use self::status::{leader_only_worker_status_json, rate_limit_sync_active};
 
 pub(crate) fn project_agent_ports() -> crate::services::project_engine::AgentPorts {
-    use crate::services::discord::{internal_api, org_schema::channel_launch_profiles};
+    use crate::services::chat::{local_api, org_schema::channel_launch_profiles};
     crate::services::project_engine::AgentPorts {
-        end_turn: |channel| Box::pin(internal_api::end_channel_turn(channel)),
-        close_session: |key, reason| Box::pin(internal_api::close_session(key, reason)),
+        end_turn: |channel| Box::pin(local_api::end_channel_turn(channel)),
+        close_session: |key, reason| Box::pin(local_api::close_session(key, reason)),
         channel_profiles: channel_launch_profiles,
     }
 }
@@ -381,7 +381,7 @@ mod leader_takeover_tests {
             DelegationOrigin, DelegationTerms, RequesterWake, RequesterWaker, handoff_origin,
             keep_accept_card, progress, record_target, result_card_loop_with_wakeup,
         };
-        use crate::services::discord::pg_wakeup::{FALLBACK, Topic, subscribe};
+        use crate::services::chat::pg_wakeup::{FALLBACK, Topic, subscribe};
         use crate::test_support::wait::{WAIT_CAP, await_within};
         use serde_json::{Value, json};
         struct Transport(tokio::sync::mpsc::UnboundedSender<(u64, u64, Value)>);
@@ -523,7 +523,7 @@ mod leader_takeover_tests {
     #[cfg(unix)]
     #[test]
     fn an_idle_mailbox_sleeps_until_a_request_or_its_expiry_pg() {
-        use crate::services::discord::session_termination::route_tests;
+        use crate::services::chat::session_termination::route_tests;
         use crate::test_support::wait::{WAIT_CAP, await_within};
         use adk_runtime::services::remote_agent_mailbox::{NewRequest, accept, install};
         use axum::{Router, http::StatusCode, routing::post};

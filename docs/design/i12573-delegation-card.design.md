@@ -18,7 +18,7 @@
 
 ## 카드에 보이는 것
 
-아래 좌표에서 S는 `src/services`, D는 `src/services/discord`, R은 `src/server`, A는 `src/services/agents/delegation.rs`다. 구현은 [상태 모델](../statecharts/i11415/AgyAcpScreen.tla)과 [전이도](../statecharts/i11415/AgyAcpScreen.chart.mmd)를 따른다.
+아래 좌표에서 S는 `src/services`, D는 `src/services/chat`, R은 `src/server`, A는 `src/services/agents/delegation.rs`다. 구현은 [상태 모델](../statecharts/i11415/AgyAcpScreen.tla)과 [전이도](../statecharts/i11415/AgyAcpScreen.chart.mmd)를 따른다.
 
 |종류|표시와 조작|구현|
 |---|---|---|

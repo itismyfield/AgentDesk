@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::services::discord::decisions::requester::well_formed;
+use crate::services::chat::decisions::requester::well_formed;
 
 pub(super) struct Scope {
     agent: String,

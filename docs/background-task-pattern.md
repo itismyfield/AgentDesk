@@ -34,7 +34,7 @@ completions.
 
 - The notify bot is configured separately from provider bots and is **not**
   treated as an actionable directive by receiving agents (see
-  `is_allowed_turn_sender` in `src/services/discord/turn_admission.rs`).
+  `is_allowed_turn_sender` in `src/services/chat/input/admission.rs`).
 
 ## Safe-action classification
 

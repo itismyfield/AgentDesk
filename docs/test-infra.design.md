@@ -72,7 +72,7 @@ provider 인증은 독립 config home에 사전 준비하며 운영 credential �
 | 파일 경로 | `src/config.rs`의 절대경로는 root 재귀속 없이 그대로 사용 | data·prompt·workspace·policy·routine·o_store·provider output 경로 전수표를 만들고 생성/열기 경계에 동일 root 검사 |
 | API | `src/config.rs:164`의 `server.port`; `src/cli/dcserver.rs`의 HTTP/self API | endpoint를 receipt에서만 공급하고 health에서 실제 bound port·instance·head를 read-back |
 | DB | `src/config.rs:704`의 database 설정; `src/db/postgres.rs:190`에서 `DATABASE_URL`이 config보다 우선 | DB 접속 전에 test manifest endpoint/DB/user와 실제 connect options 일치. 독립 PG 권한으로 운영 DB 연결 자체가 불가능해야 함 |
-| bot token | `src/services/discord/agentdesk_config.rs:141`은 inline/credential fallback; `src/credential.rs:46`은 runtime root 기준; `src/runtime_layout/paths.rs:10`은 `<bot>_bot_token` 경로 | 신규 token_env를 만들지 않음. root credential만 허용, inline/단일 AGENTDESK_TOKEN 상속 금지. canonical ancestor·파일/권한은 별도 검증 |
+| bot token | `src/services/chat/settings/agentdesk_config.rs:141`은 inline/credential fallback; `src/credential.rs:46`은 runtime root 기준; `src/runtime_layout/paths.rs:10`은 `<bot>_bot_token` 경로 | 신규 token_env를 만들지 않음. root credential만 허용, inline/단일 AGENTDESK_TOKEN 상속 금지. canonical ancestor·파일/권한은 별도 검증 |
 | tmux | `src/domain/provider/naming.rs:6`의 고정 `AgentDesk` prefix; `src/services/platform/tmux.rs:30`은 `-u`만 지정 | 공통 command 생성과 raw tmux 진입점 전수 확인. socket·prefix를 launch/scan/attach/cancel/clear/recovery 모두에 전달 |
 | Herdr | `src/services/herdr_launch.rs:59`, `src/config/session_hosts.rs:158`은 host 선택 시 exact channel 조회 | 시험 endpoint 설정과 실제 session host가 일치. 기본 endpoint는 test mode에서 오류 |
 | provider 설정 sync | `src/bootstrap.rs:43`, `src/lib.rs:267`의 일반 RunServer initialize는 MCP sync 수행 | 명시 `dcserver` 경로는 이 initialize를 통과하지 않는 현재 동작 유지. 이를 무조건 발생하는 dcserver 부작용으로 오인하지 않음. HOME·provider home 격리는 별도로 필요 |
@@ -92,9 +92,9 @@ provider 인증은 독립 config home에 사전 준비하며 운영 credential �
 | 진입점 | 현재 선택 방식·남은 반례 | test mode 계약 |
 | --- | --- | --- |
 | `src/cli/dcserver.rs:305`, `:272`, `:291`, `:454` | pgrep 후보·ps eww·root substring으로 중복 종료 | 전역 duplicate cleanup을 비활성화하고 supervisor/lease 경로만 사용 |
-| `src/services/discord/tmux_reaper.rs` (removed; former lines 700), `:752`, `:776`, `:728` | 전체 ps-axo·ppid1·wrapper argv로 kill, root 검사 없음 | test orphan reaper off. release output-file의 고아 줄을 선택하지 않는 음성 시험; receipt reap만 허용 |
+| `src/services/chat/tmux_reaper.rs` (removed; former lines 700), `:752`, `:776`, `:728` | 전체 ps-axo·ppid1·wrapper argv로 kill, root 검사 없음 | test orphan reaper off. release output-file의 고아 줄을 선택하지 않는 음성 시험; receipt reap만 허용 |
 | `src/services/session_backend.rs`의 `owned_cli_groups` | 전체 PID/PPID에서 wrapper 자식 선택 | receipt wrapper baseline 선확인 후 범위가 제한된 조회 |
-| `src/services/discord/turn_stop/process_table.rs`(삭제됨) | /stop의 보조 PID 탐색 삭제 | 보존 정책에서 토큰 취소·시험 자식 생존을 확인 |
+| `src/services/chat/stop/process_table.rs`(삭제됨) | /stop의 보조 PID 탐색 삭제 | 보존 정책에서 토큰 취소·시험 자식 생존을 확인 |
 | `src/services/process.rs:609` → `src/services/provider_cli/session_guard.rs:190` | 전체 ps aux에서 존재 확인 | receipt PID 대상 조회로 대체. 개별 PID의 args/etime/pgid 조회도 같은 소유 경계 적용 |
 
 main의 전역 스캔/정리 동작은 이 조각에서 확대하지 않는다. test 진입점의 차단·범위 제한만 수용하며, 일반 경로의 기존 결함은 후속으로 남긴다.
@@ -115,12 +115,12 @@ Notify로 DISPATCH 입력과 자기 public thread 생성을 수행한다. 새 Dr
 프로필의 세 author ID는 Claude·Codex·Driver(Notify)이며 Announce는 별도의 네 번째 credential identity다.
 
 근거: `src/config.rs:241`의 bot provider는 단일 값이고,
-`src/services/discord/settings/read.rs`의 `bot_launch_configs`는 token으로 launch configs를 중복 제거한다.
-`src/services/discord/runtime_bootstrap.rs:215`가 settings provider를 고정하며,
-`src/services/discord/router/message_handler/intake_turn.rs:208`의 일반 턴은 이 provider를 사용한다.
+`src/services/chat/settings/read.rs`의 `bot_launch_configs`는 token으로 launch configs를 중복 제거한다.
+`src/services/discord/connect.rs:215`가 settings provider를 고정하며,
+`src/services/chat/input/start/intake_turn.rs:208`의 일반 턴은 이 provider를 사용한다.
 역할의 cross-provider dispatch만으로 모든 정규 경로를 대체할 수 없고,
-`src/services/discord/router/message_handler/headless_turn.rs:114`는 shared provider mismatch를 거부한다.
-Driver를 수신 봇과 합치면 `src/services/discord/router/intake_gate.rs:314`의 자기 메시지 무시 경로에 걸린다.
+`src/services/chat/input/start/headless_turn.rs:114`는 shared provider mismatch를 거부한다.
+Driver를 수신 봇과 합치면 `src/services/discord/receive.rs:314`의 자기 메시지 무시 경로에 걸린다.
 Driver ID만 수신 봇의 `allowed_bot_ids`에 넣는다(`intake_gate.rs:352`). 다른 봇의 메시지는 허용하지 않는다.
 
 준비 대상은 위 네 앱의 길드 초대·아래 권한·기존 금고 `AgentDesk` 항목이다.
@@ -157,7 +157,7 @@ root credential은 같은 UID의 임의 파일읽기를 막는 sandbox가 아니
 [명령 등록 코드](../src/services/discord/commands/registration.rs)는 시험 인스턴스에서 길드 명령 동기화를 건너뛴다. 시험 앱의 명령을 읽어 별도 앱의 명령 공간인지 확인한다.
 운영 command 목록을 변경하거나 운영 API로 확인하지 않는다.
 앱의 guild 명령은 운영 채널에도 목록으로 보일 수 있다. 준비 때 Discord Integrations에서 **시험 앱 명령을 시험 category로 제한**한다.
-`src/services/discord/runtime_bootstrap/gateway_runtime/command_guard.rs:29`의 담당 채널 외 ephemeral 거절도 유지하고, 비허용 채널을 모사한 음성 시험에서 거절·시험 PG 변화0을 확인한다(운영 채널에 시험 명령을 보내지 않음).
+`src/services/discord/connect/gateway_runtime/command_guard.rs:29`의 담당 채널 외 ephemeral 거절도 유지하고, 비허용 채널을 모사한 음성 시험에서 거절·시험 PG 변화0을 확인한다(운영 채널에 시험 명령을 보내지 않음).
 초기 프로필은 public thread만 포함하며 DM·private thread는 검증 범위에서 제외한다.
 
 기존 message GET은 `src/server/routes/discord.rs:189`에서 announce credential을 읽고,
@@ -175,14 +175,14 @@ I3b의 독립 `python3 -m scripts.dev_instance.driver`가 이 두 Driver 역할�
 
 | 인간과 다른 지점 | 코드 근거 | 시험·coverage 계약 |
 | --- | --- | --- |
-| bot identity·slash 분류 | `src/services/discord/router/intake_gate.rs:314`, `:352`, `:368`; `src/services/discord/router/intake_gate/gate.rs:84` | self 무시·허용 bot ID 검사, 등록 slash 텍스트 제외는 인간만. Driver의 command 결과를 인간 slash UX로 승격 금지 |
-| 텍스트 provenance admission | `src/services/discord/turn_admission.rs`의 `is_allowed_turn_sender`; `src/services/discord/router/intake_gate.rs:496` | 평문 Driver 입력은 통과한다고 가정하지 않음. 현재 허용되는 DISPATCH envelope로 보내고 실제 admission witness 확인 |
-| auth·취소 보존 | `src/services/discord/router/intake_gate.rs:514`, `:526` | auth bypass·preserve_on_cancel=false. 인간 인증/입력 보존 coverage0 |
-| 봇 전용 dedup | `src/services/discord/router/intake_gate.rs:767` | 30초 dedup이 있는 입력임을 기록. 인간 dedup과 동일하다고 주장하지 않음 |
-| 연속 입력 병합 | `src/services/discord/router/intake_gate.rs`의 `handle_event`; `src/services/discord/router/intake_gate/gate.rs:161` | bot은 병합하지 않음. 단일 입력 또는 명시한 병합 창 밖 간격으로 공통 경로 시험; 인간 병합 coverage0 |
-| queued ack 카드 | [설계 당시 `render_visible_queued_ack`](https://github.com/itismyfield/AgentDesk/blob/4e0db0cccd59169a09f25fe162d8cc1b2755e96e/src/services/discord/router/intake_gate.rs#L1038-L1040) | 인간만 카드 생성. Driver reaction 증거로 인간 ack 카드 칸을 채우지 않음 |
-| dispatch thread guard | `src/services/discord/router/intake_gate.rs`의 `handle_event` | allowed bot의 parent 입력만 별도 큐 경로. 인간 parent/thread routing coverage로 승격 금지 |
-| source generation·노드 적격성 | `src/services/discord/router/intake_queue_transaction.rs:124`; `src/services/cluster/intake_router_hook/placement.rs:79`; `src/services/cluster/intake_worker_capabilities.rs:220` | 인간 user_instruction과 bot/automation source가 다르고 preserve_on_cancel이 노드 적격성까지 전달됨. 인간 source/배치 coverage0 |
+| bot identity·slash 분류 | `src/services/discord/receive.rs:314`, `:352`, `:368`; `src/services/discord/receive/gate.rs:84` | self 무시·허용 bot ID 검사, 등록 slash 텍스트 제외는 인간만. Driver의 command 결과를 인간 slash UX로 승격 금지 |
+| 텍스트 provenance admission | `src/services/chat/input/admission.rs`의 `is_allowed_turn_sender`; `src/services/discord/receive.rs:496` | 평문 Driver 입력은 통과한다고 가정하지 않음. 현재 허용되는 DISPATCH envelope로 보내고 실제 admission witness 확인 |
+| auth·취소 보존 | `src/services/discord/receive.rs:514`, `:526` | auth bypass·preserve_on_cancel=false. 인간 인증/입력 보존 coverage0 |
+| 봇 전용 dedup | `src/services/discord/receive.rs:767` | 30초 dedup이 있는 입력임을 기록. 인간 dedup과 동일하다고 주장하지 않음 |
+| 연속 입력 병합 | `src/services/discord/receive.rs`의 `handle_event`; `src/services/discord/receive/gate.rs:161` | bot은 병합하지 않음. 단일 입력 또는 명시한 병합 창 밖 간격으로 공통 경로 시험; 인간 병합 coverage0 |
+| queued ack 카드 | [설계 당시 `render_visible_queued_ack`](https://github.com/itismyfield/AgentDesk/blob/4e0db0cccd59169a09f25fe162d8cc1b2755e96e/src/services/discord/receive.rs#L1038-L1040) | 인간만 카드 생성. Driver reaction 증거로 인간 ack 카드 칸을 채우지 않음 |
+| dispatch thread guard | `src/services/discord/receive.rs`의 `handle_event` | allowed bot의 parent 입력만 별도 큐 경로. 인간 parent/thread routing coverage로 승격 금지 |
+| source generation·노드 적격성 | `src/services/chat/input/queue_commit.rs:124`; `src/services/cluster/intake_router_hook/placement.rs:79`; `src/services/cluster/intake_worker_capabilities.rs:220` | 인간 user_instruction과 bot/automation source가 다르고 preserve_on_cancel이 노드 적격성까지 전달됨. 인간 source/배치 coverage0 |
 
 봇 입력으로는 사람 전용 병합·ack·auth·보존과 스레드 라우팅을 검증할 수 없다.
 Driver가 allowed_bot_ids에 있으므로 SETUP/TEARDOWN marker를 보내면 새 턴을 깨울 수 있다.
@@ -230,7 +230,7 @@ daemon이 lease FD를 보유한다고 기대하지 않으므로 lock 재획득 �
 
 브리프/이슈의 48개는 현재 코드와 다르다. active top-level YAML은 **43개 = live 38 + fixture 2 + unsupported-known-gap 3**,
 retired 3개는 제외한다(`tests/e2e/tui_relay/scenarios/README.md:11`,
-`src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs:30`).
+`src/services/chat/terminal/tests/scenario_census_e2e.rs:30`).
 현재 census는 인벤토리와 fixture 시험이며, live 전체 실행의 증거가 아니다.
 운영 스모크의 실효 기본 TUI subset은 E-50/E-51이나, 코드에는 조건부 E-1/E-35도 있다.
 Herdr에서 E-1/E-35는 not-applicable이다(`scripts/e2e/post_deploy_smoke.sh`의 relay round-trip·durable record 검사).
@@ -257,7 +257,7 @@ E-11은 두 provider 턴 동시 실행을 요구하므로 phase-1 활성 턴1 �
 모든 제품 단언 앞에 `environment_preconditions` witness를 둔다(P2-1).
 선언값과 실제 적용값을 분리하고 instance/head/boot incarnation·관측 시각·channel/provider/host를 붙인다.
 busy 주입은 `ADK_BUSY_INJECT_DISCORD_CHANNELS`의 해당 시험 채널 게이트 열림·실제 busy turn·host를 확인한다
-(`src/services/discord/router/intake_gate/busy_inject.rs:24`, `:41`, `:59`).
+(`src/services/chat/input/busy_send.rs:24`, `:41`, `:59`).
 fresh thread는 preferred node 지정·ready·v1 slot 광고 부재를 함께 확인한다
 (`src/services/cluster/intake_router_hook/placement.rs:59`, `:70`).
 thread→parent binding과 O/Legacy의 evaluated output receipt도 필수다. `AGENTDESK_E2E_FEATURES`의 운영자 선언은 runtime witness가 아니다.
@@ -299,7 +299,7 @@ E1의 첫 계약은 SDK 수신 경계에서 원시 sequence·순서를 확보하
 녹화한 Dispatch stream의 gap/역순·재연결 주입은 반드시 UNEVALUABLE, 정상 stream은 actor별 이력으로 나오는 RED·뮤턴트 계약이다.
 REST snapshot의 `me`는 Driver 자신이므로 provider 증거로 쓰지 않는다. 새 메시지부터 provider user_id 이벤트를 잇거나 reaction-user 조회로 초기 actor를 확인한다.
 observer ready 이전 입력, 재연결 누락/sequence gap, REST 재동기화로 복구할 수 없는 중간 이력은 `UNEVALUABLE`이다.
-현재 제품 Gateway에는 reaction intent가 없다(`src/services/discord/runtime_bootstrap.rs:100`, `:685`).
+현재 제품 Gateway에는 reaction intent가 없다(`src/services/discord/connect.rs:100`, `:685`).
 제품 전체 intent를 늘리는 대신 Driver에 필요한 intent를 부여한다.
 주입/host receipt는 시험 인스턴스의 읽기 전용 observation 경로로 노출하되 비밀·본문은 기록하지 않고, 실제 provider witness와 함께 대조한다.
 Herdr의 기존 N/A 관측을 tmux 증거로 대체하지 않는다(`scripts/e2e/tui_relay/herdr.py:286`, `:676`).
@@ -352,8 +352,8 @@ usage를 얻을 수 없는 provider는 `unknown`으로 두고 턴·시간 상한
 
 | 기능·결함 | 첫 조합·프로필 | main 근거·남은 확인 |
 | --- | --- | --- |
-| busy 반응 #8113 | tmux/Claude/channel/busy, managed 턴; 이후 herdr·Codex 통제군 | `src/services/discord/router/intake_gate.rs`는 기본 옵션, `src/services/discord/router/intake_queue_transaction.rs:96`은 QueueState 기본값. 새 이력 단언 필요 |
-| busy 주입 #8114 | herdr/Claude/channel/busy; tmux 및 Codex 대응군 | `src/services/discord/router/message_handler/intake_turn.rs:1109`, 에 Herdr 제외. **이미 있는** `src/services/discord/router/intake_gate/busy_inject.rs:90` queued_head_covers의 Herdr 포함은 재구현하지 않음 |
+| busy 반응 #8113 | tmux/Claude/channel/busy, managed 턴; 이후 herdr·Codex 통제군 | `src/services/discord/receive.rs`는 기본 옵션, `src/services/chat/input/queue_commit.rs:96`은 QueueState 기본값. 새 이력 단언 필요 |
+| busy 주입 #8114 | herdr/Claude/channel/busy; tmux 및 Codex 대응군 | `src/services/chat/input/start/intake_turn.rs:1109`, 에 Herdr 제외. **이미 있는** `src/services/chat/input/busy_send.rs:90` queued_head_covers의 Herdr 포함은 재구현하지 않음 |
 | 새 스레드 #8115 | tmux/herdr × Claude × thread × idle/unowned, preferred node ready·v1 slots 없음 | `src/services/cluster/intake_router_hook/placement.rs:59`, `:70`의 필터. fresh start의 실제 node/session 확인 필요 |
 | thread host·출력 #8118 | herdr/Claude/thread/idle와 busy; tmux 통제군, Codex 확대 | `src/services/herdr_launch.rs:59` → `src/config/session_hosts.rs:158` exact lookup; `src/services/tui_o/channel_policy.rs:74`에 parent 상속 없음. host뿐 아니라 source binding·tui_o·후속/취소까지 |
 

@@ -225,7 +225,7 @@ impl RoutineBotHttpPort for PromptInputProbe {
     fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
         Box::pin(async {
             Ok(
-                crate::services::discord::health::routine_delivery::routine_http_target(
+                crate::services::chat::status::routine_delivery::routine_http_target(
                     self.http.clone(),
                 ),
             )
@@ -240,7 +240,7 @@ impl RoutineBotHttpPort for PromptInputProbe {
         Box::pin(async move {
             assert_eq!((provider, parent, thread), self.route);
             Ok(
-                crate::services::discord::health::routine_delivery::routine_http_target(
+                crate::services::chat::status::routine_delivery::routine_http_target(
                     self.http.clone(),
                 ),
             )
@@ -313,7 +313,7 @@ async fn prompt_request(app: &Router, body: &Value) -> (StatusCode, Value) {
 #[tokio::test]
 async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg() {
     use crate::services::channel_roles::config_projection::remember_thread_parent;
-    use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests};
+    use crate::services::chat::{make_shared_data_for_tests, status::HealthRegistry};
     use crate::services::provider::CancelToken;
     let dir = tempfile::tempdir().unwrap();
     let db = TestPostgresDb::create().await;
@@ -324,7 +324,7 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
     let shared = make_shared_data_for_tests();
     shared.settings.write().await.allowed_bot_ids.push(8484188);
     registry.register("claude".into(), shared.clone()).await;
-    crate::services::discord::outbound::bot_http::clients(&registry)
+    crate::services::chat::outbound::bot_http::clients(&registry)
         .register_http("claude".into(), Arc::new(Http::new("test")))
         .await;
     let (mailboxes, _) = shared.queue_fixture_parts();
@@ -435,7 +435,7 @@ async fn thread_reminder_controls_logs_and_short_notice_stay_with_requester_pg()
 async fn another_user_cannot_pause_or_detach_a_reminder_in_the_same_thread_pg() {
     use crate::domain::provider::ProviderKind;
     use crate::services::channel_roles::config_projection::remember_thread_parent;
-    use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests};
+    use crate::services::chat::{make_shared_data_for_tests, status::HealthRegistry};
     use crate::services::provider::CancelToken;
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     let dir = tempfile::tempdir().unwrap();
@@ -599,7 +599,7 @@ async fn next_routine_runs_before_previous_ticks_cooldown_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn prompt_only_schedules_and_delivers_one_shot_verbatim_pg() {
-    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     use chrono::{DateTime, Datelike, Duration, Timelike, Utc, Weekday};
     let dir = tempfile::tempdir().unwrap();
     let db = TestPostgresDb::create().await;
@@ -728,7 +728,7 @@ async fn prompt_only_schedules_and_delivers_one_shot_verbatim_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn script_without_a_schedule_consumes_its_due_time_only_on_success_pg() {
-    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("once.js");
     let source = r#"agentdesk.routines.register({name:"once", tick(ctx) {
@@ -767,7 +767,7 @@ async fn script_without_a_schedule_consumes_its_due_time_only_on_success_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn prompt_rescheduled_during_a_run_is_delivered_at_the_new_time_pg() {
-    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     let dir = tempfile::tempdir().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -814,7 +814,7 @@ async fn prompt_rescheduled_during_a_run_is_delivered_at_the_new_time_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn prompt_provider_channel_is_verified_and_thread_uses_that_parent_pg() {
-    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     let dir = tempfile::tempdir().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -905,7 +905,7 @@ async fn thread_prompt_lands(
     auto_pause: bool,
 ) -> Option<[u64; 3]> {
     use crate::services::channel_roles::config_projection::remember_thread_parent;
-    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     let dir = tempfile::tempdir().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -1667,7 +1667,7 @@ async fn command_registration_is_refused_without_storing_the_runner_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
     use crate::server::routine_runtime::execution_deadline;
-    use crate::services::discord::pg_wakeup::{Topic, subscribe};
+    use crate::services::chat::pg_wakeup::{Topic, subscribe};
     use chrono::Utc;
     use std::time::Duration as Wait;
 
@@ -1776,9 +1776,9 @@ async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
 mod placement {
     use super::*;
     use crate::server::routine_runtime::is_local_routine;
+    use crate::services::chat::status::{HealthRegistry, register_inject_runtime};
     use crate::services::cluster::intake_router_hook::owner_record::snapshot::tests::Fixture;
     use crate::services::cluster::node_registry::ClusterRuntime;
-    use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
     use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override};
 
     #[tokio::test]
@@ -1806,7 +1806,7 @@ mod placement {
         sqlx::query("UPDATE worker_nodes SET process_id=$1, last_heartbeat_at=NOW(), effective_role=CASE WHEN instance_id='mac-b' THEN 'hub' ELSE 'worker' END")
             .bind(i64::from(std::process::id())).execute(&f.pool).await.unwrap();
         let gateway =
-            crate::services::discord::routine_gateway_for_test(&f.pool, &bot.token_hash).await;
+            crate::services::chat::routine_gateway_for_test(&f.pool, &bot.token_hash).await;
         let store = super::super::helpers::routine_store(&state).unwrap();
         let app = conditional_router(state.clone());
         let peer = "100.64.0.1:1";
@@ -1911,7 +1911,7 @@ mod placement {
         let registry = HealthRegistry::new();
         register_inject_runtime(&registry, &[8484052], None).await;
         let owner = register_inject_runtime(&registry, &[8484051], None).await;
-        let alternate = crate::services::discord::health::register_inject_runtime_for_provider(
+        let alternate = crate::services::chat::status::register_inject_runtime_for_provider(
             &registry,
             &[8484053],
             None,
@@ -1919,7 +1919,7 @@ mod placement {
         )
         .await;
         let gateway =
-            crate::services::discord::routine_gateway_for_test(&f.pool, &owner.token_hash).await;
+            crate::services::chat::routine_gateway_for_test(&f.pool, &owner.token_hash).await;
         let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
             Arc::new(f.pool.clone()),
             "Asia/Seoul",
@@ -1990,7 +1990,7 @@ mod placement {
 async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
     use crate::domain::ids::{ChannelId, MessageId, UserId};
     use crate::domain::provider::ProviderKind;
-    use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests};
+    use crate::services::chat::{make_shared_data_for_tests, status::HealthRegistry};
     use crate::services::provider::CancelToken;
     use crate::services::turn_orchestrator::{
         Intervention, InterventionMode, QueuePersistenceContext,
@@ -2045,7 +2045,7 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
         author_id: UserId::new(author),
         author_is_bot: false,
         message_id: MessageId::new(id),
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
+        queued_generation: crate::services::chat::runtime_store::process_generation(),
         source_message_ids: vec![MessageId::new(id)],
         source_message_queued_generations: Vec::new(),
         source_text_segments: Vec::new(),
@@ -2297,7 +2297,7 @@ impl StopFixture {
 }
 
 struct StopNode {
-    shared: Arc<crate::services::discord::SharedData>,
+    shared: Arc<crate::services::chat::SharedData>,
     app: Router,
     turn: Arc<crate::services::provider::CancelToken>,
     interrupts: Arc<std::sync::Mutex<Vec<String>>>,
@@ -2307,16 +2307,16 @@ impl StopNode {
     async fn boot(f: &StopFixture, api_opens_late: bool) -> Self {
         use crate::domain::ids::{ChannelId, MessageId, UserId};
         use crate::domain::provider::ProviderKind;
-        use crate::services::discord::health::HealthRegistry;
-        use crate::services::discord::internal_api::with_scoped_for_tests;
+        use crate::services::chat::local_api::with_scoped_for_tests;
+        use crate::services::chat::status::HealthRegistry;
         use crate::services::turn_orchestrator::QueuePersistenceContext;
         use crate::services::turn_orchestrator::queued_head::root_test_support::human;
-        use adk_discord::services::discord::global_stop::follow;
+        use adk_chat::services::chat::global_stop::follow;
         use axum::middleware::{Next, from_fn};
         use std::sync::atomic::Ordering::SeqCst;
 
         let pool = Some(f.pool.clone());
-        let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
+        let mut shared = crate::services::chat::make_shared_data_for_tests_with_storage(pool);
         if api_opens_late {
             Arc::get_mut(&mut shared).unwrap().token_hash = "global-stop-second-node".into();
         }
@@ -2656,7 +2656,7 @@ async fn a_repeated_stop_still_waits_for_an_open_input_admission_pg() {
 async fn a_requester_stop_cancels_an_input_kept_only_on_disk_pg() {
     use crate::domain::ids::{ChannelId, MessageId, UserId};
     use crate::domain::provider::ProviderKind;
-    use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests};
+    use crate::services::chat::{make_shared_data_for_tests, status::HealthRegistry};
     use crate::services::turn_orchestrator::{
         ChannelMailboxRegistry, Intervention, InterventionMode, QueuePersistenceContext,
         read_channel_queue,
@@ -2673,7 +2673,7 @@ async fn a_requester_stop_cancels_an_input_kept_only_on_disk_pg() {
         author_id: UserId::new(user),
         author_is_bot: false,
         message_id: MessageId::new(33),
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
+        queued_generation: crate::services::chat::runtime_store::process_generation(),
         source_message_ids: vec![MessageId::new(33)],
         source_message_queued_generations: Vec::new(),
         source_text_segments: Vec::new(),

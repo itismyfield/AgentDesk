@@ -15,10 +15,10 @@ is history, not a runbook.
 
 | State | Kept in | Restored by |
 |---|---|---|
-| Which host and pane run a channel's session | the session's `hosted_execution` record in PostgreSQL | `src/services/discord/recovery_engine/herdr_reader.rs` |
-| Queued input, and input already handed to a provider | the input owner's file and the native settlement of its channel (`src/services/turn_orchestrator/queued_head/`, `src/services/turn_orchestrator/native_settlement/`) | `src/services/discord/runtime_bootstrap/native_input.rs`, `src/services/discord/runtime_bootstrap/queued_recovery.rs` |
+| Which host and pane run a channel's session | the session's `hosted_execution` record in PostgreSQL | `src/services/chat/recovery/herdr_reader.rs` |
+| Queued input, and input already handed to a provider | the input owner's file and the native settlement of its channel (`src/services/turn_orchestrator/queued_head/`, `src/services/turn_orchestrator/native_settlement/`) | `src/services/chat/input/boot_native.rs`, `src/services/chat/recovery/boot/queued.rs` |
 | What was posted for each piece of an answer | the writer's ledger under `o_store` (`src/services/tui_o/store/`) | the writer itself, see I24 in [`relay-state-contract.md`](relay-state-contract.md) |
-| What an agy recorded turn still owes | its journal and spool | `src/services/discord/outbound/o_writer_io/agy/recovery.rs` |
+| What an agy recorded turn still owes | its journal and spool | `src/services/discord/answer_port/agy/recovery.rs` |
 | What was answered | the PostgreSQL turn receipts | read by the steps below, see I26 and I27 |
 
 A turn itself is not rebuilt. Its session keeps running in the host, the writer
@@ -27,7 +27,7 @@ turn.
 
 ## Boot order of one provider runtime
 
-`run_bot` in `src/services/discord/runtime_bootstrap.rs`:
+`run_bot` in `src/services/discord/connect.rs`:
 
 1. `owner_execution::prepare` restores execution authority before any local writer
    can resume.
@@ -48,7 +48,7 @@ turn.
 
 ## Gateway recovery task
 
-`src/services/discord/runtime_bootstrap/recovery_flush.rs`, in this order:
+`src/services/discord/connect/recovery_flush.rs`, in this order:
 
 1. `boot_catch_up` restores the stored queues, then reads the Discord history of each
    channel for messages that arrived while no process was listening
@@ -77,7 +77,7 @@ turn.
 ## Session Identity
 
 Every path parses the same session-key shapes. Parsing is centralised in
-`src/services/discord/session_identity.rs` (introduced under #1074). Forms:
+`src/services/chat/session/identity.rs` (introduced under #1074). Forms:
 
 - legacy: `<host>:<tmux_name>`
 - namespaced: `<provider>/<token_hash>/<host>:<tmux_name>`

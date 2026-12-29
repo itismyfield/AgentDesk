@@ -809,7 +809,7 @@ class DriverTests(unittest.TestCase):
                         sent.append(body["content"].split()[-1])
                         if case == "writer_not_ready":
                             with output.open("a") as stream:
-                                print("WARN adk_discord::router::message_handler::intake_turn::host_refusal: "
+                                print("WARN adk_chat::input::start::intake_turn::host_refusal: "
                                       f"session turn refused: o_writer_not_ready channel_id={parent}", file=stream)
                         return {"id": message, "channel_id": parent, "author": {"id": self.ids["notify_bot_token"]}}
                     if provider == "codex" and path == f"/channels/{parent}/messages/{message}":
@@ -992,7 +992,7 @@ class DriverTests(unittest.TestCase):
         admitted = SimpleNamespace(manifest=manifest, run=self.record)
         other, target = manifest["profile"]["channels"]
         log = self.root / "logs/dcserver.stdout.log"
-        prefix = "WARN adk_discord::router::message_handler::intake_turn::host_refusal: session turn refused: "
+        prefix = "WARN adk_chat::input::start::intake_turn::host_refusal: session turn refused: "
         client = mock.Mock()
         client.select_parent.return_value = target
         client.messages.return_value = []
@@ -1048,7 +1048,7 @@ class DriverTests(unittest.TestCase):
                             if wrong == "large":
                                 log.write("x" * (8 * 1024 * 1024 + 1) + "\n")
                             log.write(f'INFO adk_base::logging::intake_stage: intake_stage msg_id={message} stage=route {stage.format(target)}\n')
-                            log.write(f'{prefix}adk_discord::router::intake_dispatch::notice: intake_notice_posted provider="{provider}" channel_id={channel} input_id={input_id} notice_id={recorded} reason="{refusal}" reason_class="{kind}" notice_kind="blocked"\n')
+                            log.write(f'{prefix}adk_chat::input::dispatch::notice: intake_notice_posted provider="{provider}" channel_id={channel} input_id={input_id} notice_id={recorded} reason="{refusal}" reason_class="{kind}" notice_kind="blocked"\n')
                         posted = {"id":notice, "channel_id":target,
                                   "author":{"bot":True, "id":admitted.manifest["profile"]["bots"]["codex" if wrong == "author" else "claude"]},
                                   "content":"⛔ 실행 조건을 확인할 수 없습니다: 권한 상실. 잘못된 노드에 새 세션을 만들지 않도록 turn을 시작하지 않았습니다."}

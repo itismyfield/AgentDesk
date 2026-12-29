@@ -1387,7 +1387,7 @@ echo '{"structuredContent":{"windows":[{"pid":41,"window_id":93,"title":"Editor 
             .map(ToString::to_string);
         assert_eq!(
             send_target_help.as_deref(),
-            Some(crate::services::discord::outbound::send_target::SEND_TARGET_CONTRACT),
+            Some(crate::services::chat::outbound::send_target::SEND_TARGET_CONTRACT),
             "Clap target help must be sourced from the resolver-owned contract"
         );
 

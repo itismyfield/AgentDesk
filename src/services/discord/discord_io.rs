@@ -1,6 +1,6 @@
 use super::*;
-use crate::services::discord::outbound::delivery::{deliver_outbound, delivery_raw_message_id};
-use crate::services::discord::outbound::{
+use crate::services::chat::outbound::delivery::{deliver_outbound, delivery_raw_message_id};
+use crate::services::chat::outbound::{
     DiscordOutboundMessage, DiscordOutboundPolicy, HttpOutboundClient, shared_outbound_deduper,
 };
 use poise::serenity_prelude::{CreateAttachment, CreateMessage};
@@ -45,7 +45,7 @@ pub async fn send_file_to_channel(
         return Err(format!("File not found: {}", file_path).into());
     }
 
-    let http = crate::services::discord::outbound::rest::build_serenity_http(token);
+    let http = crate::services::chat::outbound::rest::build_serenity_http(token);
 
     let channel = ChannelId::new(channel_id);
     let attachment = CreateAttachment::path(path).await?;
@@ -90,11 +90,12 @@ pub async fn send_message_to_channel(
 }
 
 #[cfg(test)]
+#[path = "discord_io/tests"]
 mod tests {
     use super::*;
     use std::sync::Arc;
 
-    use crate::services::discord::settings::{author_authorized, check_auth};
+    use crate::services::chat::settings::{author_authorized, check_auth};
 
     const USER_ID: u64 = 100_000_000_000_000_072;
     const OTHER_OWNER_ID: u64 = 343_742_347_365_974_030;
@@ -199,7 +200,7 @@ mod tests {
                 .unwrap()
                 .block_on(async {
                     let mock =
-                        crate::services::discord::test_fixtures::discord_http::MockDiscord::start()
+                        crate::services::chat::test_fixtures::discord_http::MockDiscord::start()
                             .await;
                     let base = format!("http://127.0.0.1:{}", mock.port);
                     let _env = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
@@ -225,7 +226,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn live_and_catch_up_authorization_match_expected_policy_matrix() {
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        let shared = crate::services::chat::make_shared_data_for_tests();
         let mut mismatches = Vec::new();
         for case in &POLICY_MATRIX {
             {
@@ -256,7 +257,7 @@ mod tests {
         use serde_json::{Value, json};
         use std::sync::Mutex;
 
-        use crate::services::discord::outbound::DiscordOutboundClient;
+        use crate::services::chat::outbound::DiscordOutboundClient;
 
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let payloads = Arc::new(Mutex::new(Vec::<Value>::new()));

@@ -1,0 +1,1 @@
+adk-discord src/services/discord/outbound/serenity_reference.rs services::discord::outbound::serenity_reference::tests::invalid_zero_destination_or_reference_fails_before_http adk-chat src/services/discord/outbound/serenity_reference.rs services::chat::outbound::serenity_reference::tests::invalid_zero_destination_or_reference_fails_before_http

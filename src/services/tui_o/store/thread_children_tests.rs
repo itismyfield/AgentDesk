@@ -68,7 +68,7 @@ fn surface(
     }))
     .unwrap();
     crate::services::session_host::surface_policy::VerifiedSurface::from_discord_for_test(
-        &adk_discord::services::discord::id_bridge::channel_info(&channel),
+        &adk_chat::services::chat::ids::channel_info(&channel),
         RuntimeHandoffKind::ClaudeTui,
     )
 }
@@ -168,7 +168,7 @@ fn thread_children_raw_parent_and_wrong_provider_are_rejected_before_floor() {
     .unwrap();
     let wrong =
         crate::services::session_host::surface_policy::VerifiedSurface::from_discord_for_test(
-            &adk_discord::services::discord::id_bridge::channel_info(&channel),
+            &adk_chat::services::chat::ids::channel_info(&channel),
             RuntimeHandoffKind::CodexTui,
         )
         .unwrap();

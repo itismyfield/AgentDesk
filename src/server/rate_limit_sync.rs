@@ -166,7 +166,7 @@ async fn antigravity_usage_tick<F: std::future::Future<Output = anyhow::Result<B
 
 fn antigravity_usage_enabled() -> bool {
     crate::config::runtime_config_optional().is_some_and(|c| config_uses_antigravity(&c))
-        || crate::services::discord::org_schema::org_binds_provider(&ProviderKind::Antigravity)
+        || crate::services::chat::org_schema::org_binds_provider(&ProviderKind::Antigravity)
 }
 
 fn config_uses_antigravity(config: &crate::config::Config) -> bool {
@@ -843,8 +843,8 @@ mod tests {
         use crate::db::test_postgres_db::TestPostgresDb;
         use crate::domain::provider::ProviderKind;
         use crate::services::agy_acp::relay::output::{SelectedModel, TurnOutput};
-        use crate::services::discord::agy_delivery::footer_quota;
-        use crate::services::discord::runtime_store::usage_footer;
+        use crate::services::chat::agy_delivery::footer_quota;
+        use crate::services::chat::runtime_store::usage_footer;
         use crate::services::provider_auth_profile::ProviderAuthOverlay;
         use crate::services::turn_summary_line::{Footer, Outcome, render};
         use serde_json::json;
@@ -901,7 +901,7 @@ mod tests {
         use crate::db::test_postgres_db::TestPostgresDb;
         use crate::domain::ids::ChannelId;
         use crate::services::channel_roles::config_projection::remember_thread_parent;
-        use crate::services::discord::runtime_store::usage_footer;
+        use crate::services::chat::runtime_store::usage_footer;
 
         let _live = crate::config_live_reload::test_live_guard(
             crate::config::test_env_lock::acquire_shared_test_env_lock(),

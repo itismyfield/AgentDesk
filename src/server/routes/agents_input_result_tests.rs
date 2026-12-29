@@ -179,7 +179,7 @@ async fn send_held(
 
 #[cfg(unix)]
 pub(in crate::server::routes) fn hold_recorded(channel: u64, message: u64, origin: &str) {
-    use crate::services::discord::agy_delivery::{LiveReplay, TurnLease};
+    use crate::services::chat::agy_delivery::{LiveReplay, TurnLease};
     use crate::services::tui_o::ownership::OwnershipGate;
     use crate::services::tui_o::store::agy_delivery::TurnKey;
     let gate = OwnershipGate::default();
@@ -889,7 +889,7 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
     let delegation = handoff_origin(&pool, "usage-agent", "worker", true, None, None, None)
         .await
         .unwrap();
-    let registry = crate::services::discord::health::HealthRegistry::new();
+    let registry = crate::services::chat::status::HealthRegistry::new();
     let parent = async |requested| {
         super::super::agents_turn_target::handoff_parent_turn_id(
             &pool,
@@ -1069,7 +1069,7 @@ async fn agent_transcripts_cursor_channel_summary_detail_and_etag_pg() {
         "id": "page-agent", "name": "Page", "channel":{"id": "42", "name": "Configured channel"}
     }]))
     .unwrap();
-    adk_discord::services::discord::session_runtime::remember_thread_parent_for_tests(
+    adk_chat::services::chat::session_runtime::remember_thread_parent_for_tests(
         crate::domain::ids::ChannelId::new(9_991_000_001_016_301),
         crate::domain::ids::ChannelId::new(42),
     );

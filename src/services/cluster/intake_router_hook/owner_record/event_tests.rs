@@ -80,7 +80,7 @@ async fn cursor(f: &Fixture, outbox: i64) -> (String, Option<String>, bool) {
 }
 async fn drain(
     f: &Fixture,
-    registry: &std::sync::Arc<crate::services::discord::health::HealthRegistry>,
+    registry: &std::sync::Arc<crate::services::chat::status::HealthRegistry>,
 ) -> usize {
     crate::server::outbox_worker::drain_message_outbox_once(
         &std::sync::Arc::new(f.pool.clone()),
@@ -158,7 +158,7 @@ async fn routing_notice_claim_interrupted_mid_post_resumes_inside_nonce_window_p
             .ratelimiter_disabled(true)
             .build(),
     );
-    let registry = std::sync::Arc::new(crate::services::discord::health::HealthRegistry::new());
+    let registry = std::sync::Arc::new(crate::services::chat::status::HealthRegistry::new());
     registry
         .set_utility_bot_http_for_tests(crate::domain::bot_role::UtilityBotRole::Notify, hanging)
         .await;

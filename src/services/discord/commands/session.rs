@@ -1,12 +1,15 @@
-use crate::services::discord::formatting::text_reply;
-use crate::services::discord::id_bridge;
+use crate::services::chat::formatting::text_reply;
+use crate::services::chat::ids;
+#[path = "session/autocomplete.rs"]
 mod autocomplete;
+#[path = "../../chat/actions/resume_key.rs"]
 pub mod resume_key;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use autocomplete::session_choices;
 use autocomplete::{autocomplete_cwd, autocomplete_session};
 use resume_key::resume_key;
 #[cfg(all(test, unix))]
+#[path = "session/resume_key_tests.rs"]
 mod resume_key_tests;
 
 use super::super::{Error, check_auth, formatting::Context};
@@ -17,7 +20,7 @@ const RESUME_SESSION_KEY_UNRESOLVED: &str = "이 채널의 session_key를 만들
 
 #[doc = "이 채널에서 이전 대화를 이어갑니다"]
 #[poise::command(slash_command, rename = "resume")]
-pub(in crate::services::discord) async fn cmd_resume(
+pub(in crate::services::chat) async fn cmd_resume(
     ctx: Context<'_>,
     #[description = "이어갈 세션 번호 (비우면 직전 세션을 선택해요)"]
     #[autocomplete = "autocomplete_session"]
@@ -26,7 +29,7 @@ pub(in crate::services::discord) async fn cmd_resume(
     #[autocomplete = "autocomplete_cwd"]
     cwd: Option<String>,
 ) -> Result<(), Error> {
-    let user_id = id_bridge::user_id(ctx.author().id);
+    let user_id = ids::user_id(ctx.author().id);
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
         return Ok(());
@@ -35,7 +38,7 @@ pub(in crate::services::discord) async fn cmd_resume(
     log_command_received!(ctx.channel_id().get(), user_name, "/resume");
     ctx.defer().await?;
 
-    let channel_id = id_bridge::channel_id(ctx.channel_id());
+    let channel_id = ids::channel_id(ctx.channel_id());
     let (provider, session_id) = match session_id.as_deref().and_then(|s| s.split_once('|')) {
         Some((p, id)) => (
             ProviderKind::from_str(p)
@@ -69,7 +72,7 @@ pub(in crate::services::discord) async fn cmd_resume(
             if shared.reset_pending(channel_id).await.unwrap_or(true) {
                 return Err("초기화를 확인한 뒤 다시 시도해 주세요.".into());
             }
-            let body = crate::services::discord::health::resume_ports(registry.as_deref())
+            let body = crate::services::chat::status::resume_ports(registry.as_deref())
                 .resume_from_command(
                     pool,
                     &session_key,

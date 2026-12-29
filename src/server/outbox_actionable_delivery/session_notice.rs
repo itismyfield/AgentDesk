@@ -2,10 +2,10 @@ use crate::domain::ids::ChannelId;
 use sqlx::PgPool;
 
 use super::super::PendingMessageOutboxRow;
-use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::outbound::send_gate::{
+use crate::services::chat::outbound::send_gate::{
     ManualDeliveryAttempt, ManualOutboundOptions, attempt_manual_delivery,
 };
+use crate::services::chat::status::HealthRegistry;
 
 #[derive(serde::Deserialize)]
 struct SessionNotice {
@@ -66,7 +66,7 @@ async fn deliver_marked(
         Ok(id) if id != 0 => ChannelId::new(id),
         _ => return unavailable("session notice requires an explicit Discord channel id"),
     };
-    let provider = match crate::services::discord::session_notice_delivery::channel_provider(
+    let provider = match crate::services::chat::session_notice_delivery::channel_provider(
         registry,
         channel,
         notice.provider_hint.as_deref(),

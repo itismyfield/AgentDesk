@@ -1,0 +1,918 @@
+use super::*;
+use crate::db::test_postgres_db::TestPostgresDb;
+use crate::services::chat::finish::active_supply::port;
+use crate::services::chat::finish::execution_context::ExecutionContext;
+use crate::services::tui_o::{
+    shadow::{ShadowProvider, SourceId},
+    store::{InitSource, Initialized, OStore, StoreConfig},
+    writer::{
+        self,
+        binding::{
+            BindingCause, BindingEvent, BindingEvents, BindingEvidence, BindingRecord,
+            BindingTarget,
+        },
+        host::test_io::{Alarms, AnyLease, Posts},
+    },
+};
+use crate::services::turn_orchestrator::native_settlement::Disposition;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
+use tokio::sync::watch;
+
+const TERMINAL: &str = r#"import os,sys,tty,json,termios
+path,ready,strict,nonce=sys.argv[1:]
+fd=sys.stdin.fileno(); tty.setraw(fd)
+open(ready,'w').write(str(os.getpid()))
+os.write(1,b'\x1b[?2004h')
+seen=b''; number=0
+while True:
+    data=os.read(fd,4096)
+    if not data: break
+    seen+=data
+    while b'\x1b[201~' in seen or b'\r' in seen:
+        if b'\x1b[200~' in seen and b'\x1b[201~' not in seen: break
+        marker=b'\x1b[201~' if b'\x1b[201~' in seen else b'\r'
+        before,seen=seen.split(marker,1)
+        frame=before.split(b'\x1b[200~')[-1].decode()
+        if not frame: continue
+        number+=1; ident=nonce+'-'+str(number)
+        rows=[{'type':'queue-operation','operation':'enqueue','content':frame},
+              {'type':'queue-operation','operation':'dequeue'},
+              {'type':'user','uuid':ident,'sessionId':'fixture-native','timestamp':'2026-11-15T00:00:00Z','message':{'content':frame}},
+              {'type':'assistant','apiBlockIndex':0,'uuid':'a-'+ident,'sessionId':'fixture-native','message':{'id':'a-'+ident,'role':'assistant','content':[{'type':'text','text':'body-'+ident}],'stop_reason':'end_turn'}}]
+        rows.append({'type':'system','subtype':'turn_duration','durationMs':5,'timestamp':'2026-11-15T00:00:01Z'})
+        for i in range(3):
+            rows.extend([{'type':'user','uuid':ident+'-external-'+str(i),'sessionId':'fixture-native','origin':'human','promptSource':'typed','turnOrigin':'human','timestamp':'2026-11-15T00:00:02Z','message':{'content':'external-'+ident+'-'+str(i)}},
+                         {'type':'assistant','apiBlockIndex':0,'uuid':'f-'+ident+'-'+str(i),'message':{'id':'f-'+ident+'-'+str(i),'content':[{'type':'text','text':'foreign-reply-'+ident+'-'+str(i)}],'stop_reason':'end_turn'}},
+                         {'type':'system','subtype':'turn_duration','timestamp':'2026-11-15T00:00:03Z','durationMs':5}])
+        absorbed=strict=='absorb' and number==1
+        if absorbed:
+            rows=[{'type':'user','uuid':'parent-'+ident,'sessionId':'fixture-native','message':{'content':'external parent'}},
+                  {'type':'queue-operation','operation':'enqueue','content':frame},
+                  {'type':'queue-operation','operation':'remove','reason':'absorbed_mid_turn','commandUuid':'command-'+ident,'deliveryId':'delivery-'+ident,'content':frame},
+                  {'type':'attachment','uuid':'command-'+ident,'attachment':{'type':'queued_command','commandMode':'prompt','origin':{'kind':'human'},'prompt':frame}}]+rows[3:]
+        with open(path,'a') as f:
+            for row in rows: f.write(json.dumps(row,ensure_ascii=False)+'\n')
+            f.flush(); os.fsync(f.fileno())
+        open(ready+'.row','w').write(('command-'+ident if absorbed else ident))
+"#;
+
+struct Server {
+    root: PathBuf,
+    bin: PathBuf,
+    child: Option<Child>,
+    pids: Vec<u32>,
+    epoch: u64,
+}
+impl Server {
+    fn command(&self) -> Command {
+        let mut c = Command::new(&self.bin);
+        c.env_clear();
+        c.env("PATH", "/opt/homebrew/bin:/usr/bin:/bin")
+            .env("SHELL", "/bin/sh")
+            .env("TERM", "xterm-256color")
+            .env("LANG", "en_US.UTF-8")
+            .env("HOME", self.root.join("home"))
+            .env("HC_SOCKET", self.root.join("hc.sock"));
+        for (key, dir) in [
+            ("XDG_CONFIG_HOME", "config"),
+            ("XDG_STATE_HOME", "state"),
+            ("XDG_DATA_HOME", "data"),
+            ("XDG_CACHE_HOME", "cache"),
+            ("XDG_RUNTIME_DIR", "runtime"),
+        ] {
+            c.env(key, self.root.join(dir));
+        }
+        if self.epoch > 1 {
+            c.env("HOME", self.root.join(format!("home-{}", self.epoch)));
+            for (key, dir) in [
+                ("XDG_CONFIG_HOME", "config"),
+                ("XDG_STATE_HOME", "state"),
+                ("XDG_DATA_HOME", "data"),
+                ("XDG_CACHE_HOME", "cache"),
+                ("XDG_RUNTIME_DIR", "runtime"),
+            ] {
+                c.env(key, self.root.join(format!("{dir}-{}", self.epoch)));
+            }
+        }
+        c
+    }
+    fn rpc(root: &Path, method: &str, params: serde_json::Value) -> serde_json::Value {
+        use std::io::{BufRead, BufReader, Write};
+        let mut socket = std::os::unix::net::UnixStream::connect(root.join("hc.sock")).unwrap();
+        socket.set_read_timeout(Some(WAIT_CAP)).unwrap();
+        writeln!(
+            socket,
+            "{}",
+            json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})
+        )
+        .unwrap();
+        let mut line = String::new();
+        BufReader::new(socket).read_line(&mut line).unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["result"].clone()
+    }
+    async fn start(root: PathBuf) -> Self {
+        for dir in ["home", "config", "state", "data", "cache", "runtime"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let bin = std::env::var_os("ADK_TEST_HC_BIN")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(std::env::var_os("HOME").unwrap()).join(".local/bin/herdr-core")
+            });
+        std::fs::write(root.join("terminal.py"), TERMINAL).unwrap();
+        let mut s = Self {
+            root,
+            bin,
+            child: None,
+            pids: Vec::new(),
+            epoch: 1,
+        };
+        s.spawn().await;
+        s
+    }
+    async fn spawn(&mut self) {
+        for dir in ["home", "config", "state", "data", "cache", "runtime"] {
+            std::fs::create_dir_all(self.root.join(format!("{dir}-{}", self.epoch))).unwrap();
+        }
+        let log = std::fs::File::options()
+            .append(true)
+            .create(true)
+            .open(self.root.join("server.log"))
+            .unwrap();
+        let child = self
+            .command()
+            .arg("serve")
+            .stdout(log)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        println!(
+            "ISOLATED_START server {} {}",
+            child.id(),
+            self.root.display()
+        );
+        self.pids.push(child.id());
+        self.child = Some(child);
+        await_within(
+            async {
+                while std::os::unix::net::UnixStream::connect(self.root.join("hc.sock")).is_err() {
+                    tokio::task::yield_now().await;
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+    async fn terminal(&mut self, source: &Path, mode: &str, nonce: &str) -> String {
+        let ready = self.root.join(format!("ready-{nonce}"));
+        let created = Self::rpc(
+            &self.root,
+            "terminal.run",
+            json!({
+                "argv":["/usr/bin/python3",self.root.join("terminal.py"),source,ready,mode,nonce],
+                "cwd":self.root,"keep":false,"no_parent":true,"no_notify":true
+            }),
+        );
+        let pane = created["address"].as_str().unwrap().to_owned();
+        let pid = await_within(
+            async {
+                loop {
+                    if let Ok(value) = std::fs::read_to_string(&ready)
+                        && let Ok(pid) = value.parse::<u32>()
+                    {
+                        break pid;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
+        self.pids.push(pid);
+        println!("ISOLATED_START provider {pid} {nonce} {pane}");
+        pane
+    }
+    fn stop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let pid = child.id();
+            child.kill().unwrap();
+            let status = crate::test_support::wait::join_within(
+                std::thread::spawn(move || child.wait()),
+                WAIT_CAP,
+            );
+            println!("ISOLATED_STOP {pid} {status:?}");
+        }
+    }
+    fn clean(&mut self) {
+        self.stop();
+        let ids = self
+            .pids
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let out = Command::new("/bin/ps")
+            .args(["-p", &ids, "-o", "pid="])
+            .output()
+            .unwrap();
+        let left = String::from_utf8(out.stdout).unwrap();
+        println!(
+            "ISOLATED_REMAINING count={} pids={left:?}",
+            left.split_whitespace().count()
+        );
+        std::fs::write(
+            self.root.join("pid-ledger.json"),
+            serde_json::to_vec(&json!({"started":self.pids,"remaining":left})).unwrap(),
+        )
+        .unwrap();
+        assert!(left.trim().is_empty());
+    }
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+struct Log {
+    events: Mutex<Vec<BindingEvent>>,
+    changed: watch::Sender<u64>,
+}
+impl BindingEvents for Log {
+    fn binding_events_since(&self, channel: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
+        Ok(self
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.channel_id == channel && e.seq > after)
+            .cloned()
+            .collect())
+    }
+    fn subscribe(&self, _: u64) -> watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+}
+fn execution_nonce(label: &str) -> &str {
+    match label {
+        "N1" => "11111111111111111111111111111111",
+        "N2" => "22222222222222222222222222222222",
+        _ => panic!("unexpected fixture execution {label}"),
+    }
+}
+
+fn bind(log: &Log, channel: u64, source: &SourceId, label: &str) {
+    let nonce = execution_nonce(label);
+    use crate::services::tui_prompt_dedupe::{
+        binding_context::{BindingContext, PreparedIncarnation},
+        binding_events::{self as history, CauseSource, Proposal},
+    };
+    let provider_root = source.path.parent().unwrap().parent().unwrap();
+    let cause = if log.events.lock().unwrap().is_empty() {
+        BindingCause::Startup
+    } else {
+        BindingCause::Resume
+    };
+    let context = PreparedIncarnation::create(BindingContext {
+        schema: 1,
+        provider: "claude".into(),
+        created_at: chrono::Utc::now(),
+        execution_nonce: nonce.into(),
+        tmux_session: "fixture-pane".into(),
+        channel_id: Some(channel),
+        owner_runtime_root: session_host::current_tmux_owner_marker(),
+        host: Some("herdr_core".into()),
+        expected_native_session_id: Some(source.session_id.clone()),
+        launch_mode: if cause == BindingCause::Startup {
+            "fresh"
+        } else {
+            "resume"
+        }
+        .into(),
+        provider_root: Some(provider_root.to_path_buf()),
+        first_prompt_digest: None,
+        source_policy: None,
+        resume_start: None,
+    })
+    .unwrap();
+    let marker = session_host::session_temp_path(&context.context.tmux_session, "spawn_nonce");
+    std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
+    std::fs::write(marker, nonce).unwrap();
+    let proposal = Proposal {
+        channel_id: channel,
+        provider: "claude",
+        tmux_session: "fixture-pane",
+        session_id: Some(&source.session_id),
+        path: source.path.to_str().unwrap(),
+        replaced: None,
+        cause: CauseSource::Launch,
+        hook: None,
+    };
+    crate::services::tui_prompt_dedupe::install_hosted_execution("fixture-pane", nonce);
+    crate::services::tui_prompt_dedupe::admit_hosted_execution("fixture-pane", nonce);
+    history::record_verified(&proposal, source).unwrap();
+    let rows = history::records_strict(channel).unwrap().unwrap();
+    let last = rows.last().unwrap();
+    assert_eq!(last.execution_nonce.as_deref(), Some(nonce));
+    let mut events = log.events.lock().unwrap();
+    let seq = last.seq;
+    events.push(BindingEvent {
+        seq,
+        channel_id: channel,
+        provider: ShadowProvider::Claude,
+        tmux_session: "fixture-pane".into(),
+        execution_nonce: nonce.into(),
+        committed_at: chrono::Utc::now(),
+        record: BindingRecord::Bound {
+            old: None,
+            new: BindingTarget::Source(source.clone()),
+            cause: if seq == 1 {
+                BindingCause::Startup
+            } else {
+                BindingCause::Resume
+            },
+            parent_hint: None,
+            evidence: BindingEvidence {
+                hook_event: "SessionStart".into(),
+                received_at: chrono::Utc::now(),
+                reclaims: false,
+            },
+        },
+    });
+    log.changed.send_replace(seq);
+}
+
+async fn host_execution(shared: &Shared, channel: ChannelId, source: &SourceId, label: &str) {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    let pool = shared.pg_pool.as_ref().unwrap();
+    let mut owner = test_support::owner(&channel.to_string());
+    owner.discord_token_hash = shared.token_hash.clone();
+    owner.logical_key = "fixture-pane".into();
+    let mut hosted = test_support::record(&owner, execution_nonce(label), HostedState::Bound);
+    hosted.location.as_mut().unwrap().socket_addr =
+        source.path.parent().unwrap().display().to_string();
+    sqlx::query("DELETE FROM sessions WHERE channel_id = $1")
+        .bind(channel.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    test_support::insert_session(pool, &hosted).await;
+}
+
+async fn primary(shared: &Shared, key: TurnKey, actor: Arc<CancelToken>) -> Producer {
+    let channel = key.channel_id.get();
+    let mut turn = ExecutionContext::new(
+        ProviderKind::Claude,
+        channel,
+        7,
+        key.user_msg_id,
+        "native fixture".into(),
+    );
+    turn.tmux_session_name = Some("fixture-pane".into());
+    turn.session_key = sqlx::query_scalar("SELECT session_key FROM sessions WHERE channel_id = $1")
+        .bind(channel.to_string())
+        .fetch_one(shared.pg_pool.as_ref().unwrap())
+        .await
+        .unwrap();
+    let mut producer = Producer::at(shared.clone(), key, Some(actor));
+    let Intent::Primary(episode) = &mut producer.intent else {
+        unreachable!()
+    };
+    episode.extra.insert("execution".into(), turn.stored());
+    producer
+}
+
+async fn prepare_actor(
+    shared: &Shared,
+    channel: ChannelId,
+    id: u64,
+) -> (TurnKey, Arc<CancelToken>) {
+    let actor = Arc::new(CancelToken::from_persisted_turn_nonce(Some(format!(
+        "turn-{id}"
+    ))));
+    let key = TurnKey::new(channel, id, 1).with_episode_nonce(actor.turn_nonce());
+    shared
+        .mailbox(channel)
+        .restore_active_turn(actor.clone(), UserId::new(7), MessageId::new(id))
+        .await;
+    shared.restart.global_active.fetch_add(1, Ordering::SeqCst);
+    (key, actor)
+}
+
+fn payload(source: &SourceId, nonce: &str, id: u64) -> PreparedPayload {
+    PreparedPayload {
+        frame: format!("input-{id}"),
+        sources: vec![id.to_string()],
+        attempt: json!({"nonce":format!("attempt-{id}"),"provider":"claude","target":{"host":"herdr_core","owner":"fixture-pane","root":source.path.parent().unwrap(),"execution_nonce":execution_nonce(nonce)},"source":{"kind":"existing","session_id":source.session_id,"transcript":source.path,"file":[source.dev,source.ino],"offset":std::fs::metadata(&source.path).unwrap().len()}}),
+    }
+}
+
+fn input_leaf(root: PathBuf, pane: String, source: SourceId, ready: PathBuf) -> effect::Leaf {
+    Box::new(move |frame| {
+        let previous = std::fs::read_to_string(&ready).unwrap_or_default();
+        scope::ready_payload().map_err(|error| format!("{error:?}"))?;
+        scope::start_payload()?;
+        scope::keyed();
+        Server::rpc(
+            &root,
+            "terminal.send",
+            json!({"terminal":pane,"text":frame,"force":true}),
+        );
+        let handle = tokio::runtime::Handle::current();
+        let row = handle.block_on(await_within(
+            async {
+                loop {
+                    if let Ok(row) = std::fs::read_to_string(&ready)
+                        && !row.is_empty()
+                        && row != previous
+                    {
+                        break row;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            },
+            WAIT_CAP,
+        ));
+        let _prepared =
+            crate::services::tui_input::human_frame::history::v2::scoped_channel_ticket()?;
+        let bytes = std::fs::read_to_string(&source.path).unwrap();
+        let mut offset = 0;
+        let mut found = None;
+        for line in bytes.split_inclusive('\n') {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap();
+            if v["uuid"] == row {
+                if row.starts_with("command-") {
+                    assert_eq!(v["type"], "attachment");
+                    assert_eq!(v["attachment"]["type"], "queued_command");
+                    assert_eq!(v["attachment"]["commandMode"], "prompt");
+                    assert_eq!(v["attachment"]["origin"]["kind"], "human");
+                    assert_eq!(v["attachment"]["prompt"], frame);
+                } else {
+                    assert_eq!(v["message"]["content"], frame);
+                }
+                found = Some(offset);
+                break;
+            }
+            offset += line.len() as u64;
+        }
+        assert!(found.is_some(), "actual user row with the exact frame");
+        Ok(Completion::Submitted)
+    })
+}
+
+struct Writer {
+    task: tokio::task::JoinHandle<Option<writer::deliver::StopCause>>,
+    stop: watch::Sender<bool>,
+}
+impl Writer {
+    fn start(
+        store: &OStore,
+        shared: &Shared,
+        channel: u64,
+        log: Arc<Log>,
+        posts: Arc<Posts>,
+    ) -> Self {
+        let era = store.read_era().unwrap().unwrap();
+        let gate = Arc::new(crate::services::tui_o::ownership::OwnershipGate::default());
+        gate.acquired();
+        let writer = writer::deliver::ChannelWriter::new(
+            store.open_channel(&era, channel).unwrap().unwrap(),
+            gate,
+            posts,
+            AnyLease,
+            Alarms::default(),
+        );
+        let (stop, rx) = watch::channel(false);
+        let port = Some(port(channel, shared.clone(), log.clone()));
+        let task = writer::actor::native_input::spawn_native(
+            &writer::WriterConfig {
+                enabled: true,
+                producer_absent: false,
+            },
+            None,
+            writer,
+            ShadowProvider::Claude,
+            log,
+            (
+                rx,
+                watch::channel(false).0,
+                watch::channel(None).0,
+                writer::actor::Owing::default(),
+            ),
+            port,
+        )
+        .unwrap();
+        Self { task, stop }
+    }
+    async fn stop(self) {
+        self.stop.send_replace(true);
+        assert!(await_within(self.task, WAIT_CAP).await.unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn native_8148_activation_isolated_hosted_strict_resume_and_event_wake_pg() {
+    isolated("strict").await;
+}
+#[tokio::test]
+async fn native_8148_activation_isolated_hosted_current_remove_event_fifo_pg() {
+    isolated("absorb").await;
+}
+
+async fn isolated(kind: &str) {
+    let absorption = kind == "absorb";
+    let runtime = crate::config::runtime_root().unwrap();
+    std::fs::create_dir_all(runtime.join("runtime")).unwrap();
+    let _binding_root = native_prepare::BindingRoot::enter(Some(&runtime));
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut shared =
+        crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .restart
+        .current_generation = 1;
+    activate(&shared, &runtime);
+    let channel = ChannelId::new(if absorption { 81489934 } else { 81489931 });
+    let mut server = Server::start(runtime.join("hc")).await;
+    let path = server.root.join("projects/project/fixture-native.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let prefix = b"{\"sessionId\":\"fixture-native\"}\n";
+    std::fs::write(&path, prefix).unwrap();
+    let meta = std::fs::metadata(&path).unwrap();
+    let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(&meta);
+    let source = SourceId {
+        session_id: "fixture-native".into(),
+        path: path.clone(),
+        dev,
+        ino,
+    };
+    let pane = server
+        .terminal(&path, if absorption { "absorb" } else { "yes" }, "N1")
+        .await;
+    let log = Arc::new(Log {
+        events: Mutex::default(),
+        changed: watch::channel(0).0,
+    });
+    bind(&log, channel.get(), &source, "N1");
+    host_execution(&shared, channel, &source, "N1").await;
+    std::fs::create_dir_all(server.root.join("o-store")).unwrap();
+    let store =
+        OStore::open_if_enabled(&StoreConfig { enabled: true }, &server.root.join("o-store"))
+            .unwrap()
+            .unwrap();
+    use sha2::Digest;
+    store
+        .begin_fixture_era(&[channel.get()], chrono::Utc::now(), |c| {
+            Ok(Initialized {
+                initial_binding_seq: None,
+                channel: c,
+                sources: vec![InitSource {
+                    source_id: source.clone(),
+                    delivery_start: prefix.len() as u64,
+                    prefix_hash: hex::encode(sha2::Sha256::digest(prefix)),
+                }],
+                initial_anchor: 100,
+                build_digest: "native-activation".into(),
+                at: chrono::Utc::now(),
+                policy_parent: None,
+            })
+        })
+        .unwrap();
+    let posts = Arc::new(Posts::default());
+    let mailbox = shared.mailbox(channel);
+    let persistence = crate::services::chat::queue_dispatch::persistence_context(
+        &shared,
+        &ProviderKind::Claude,
+        channel,
+    );
+    mailbox
+        .v2_ensure_channel(&persistence, channel)
+        .await
+        .unwrap();
+    let first = channel.get() + 100;
+    let next = first + 1;
+    {
+        let id = first;
+        let item=serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel.get(),"source_message_ids":[id],"queued_generation":1,"text":format!("input-{id}")})).unwrap();
+        mailbox
+            .v2_admit_ticket(item, format!("original-{id}"))
+            .await
+            .unwrap();
+    }
+    let (key, actor) = prepare_actor(&shared, channel, first).await;
+    use crate::services::chat::session_termination::{capture_turn, settle_captured};
+    let captured = capture_turn(&shared, &ProviderKind::Claude, channel)
+        .await
+        .unwrap();
+    let producer = primary(&shared, key, actor.clone()).await;
+    let input = input_leaf(
+        server.root.clone(),
+        pane.clone(),
+        source.clone(),
+        server.root.join("ready-N1.row"),
+    );
+    let result = producer
+        .submit_front(
+            &mailbox,
+            None,
+            payload(&source, "N1", first),
+            Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64),
+            input,
+        )
+        .await
+        .unwrap();
+    assert_eq!(result, Completion::Submitted);
+    let (rest, _rest_guard) =
+        crate::services::chat::shared_state::test_rest::recording_mock(900, channel.get()).await;
+    shared
+        .http
+        .cached_bot_token
+        .set("fixture-token".into())
+        .unwrap();
+    shared.settings.write().await.allowed_channel_ids = vec![channel.get()];
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = count.clone();
+    let hand_mailbox = mailbox.clone();
+    let (sent, received) = tokio::sync::oneshot::channel();
+    let sent = Arc::new(Mutex::new(Some(sent)));
+    let hand_shared = shared.clone();
+    let hand_source = source.clone();
+    let hand_pane = pane.clone();
+    let hand_root = server.root.clone();
+    let driven = Arc::new(crate::services::chat::queue::input_owner::drive::Drive {
+        shutdown: None,
+        notice: None,
+        mailbox: mailbox.clone(),
+        channel: channel.get(),
+        settled: None,
+        handoff: Arc::new(move |front| {
+            let seen = seen.clone();
+            let sent = sent.clone();
+            let mailbox = hand_mailbox.clone();
+            let shared = hand_shared.clone();
+            let source = hand_source.clone();
+            let pane = hand_pane.clone();
+            let root = hand_root.clone();
+            Box::pin(async move {
+                assert_eq!(front.1.message_id, next);
+                let claim = crate::services::chat::queue::input_owner::drive::claim_turn(
+                    &mailbox,
+                    front.1.message_id,
+                    &front,
+                )
+                .await?
+                .ok_or("claim")?;
+                let (key, actor) = prepare_actor(&shared, channel, next).await;
+                let producer = primary(&shared, key, actor).await;
+                let input = input_leaf(
+                    root.clone(),
+                    pane,
+                    source.clone(),
+                    root.join("ready-N1.row"),
+                );
+                assert_eq!(
+                    producer
+                        .submit_front(
+                            &mailbox,
+                            Some(claim),
+                            payload(&source, "N1", next),
+                            Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64),
+                            input
+                        )
+                        .await?,
+                    Completion::Submitted
+                );
+                seen.fetch_add(1, Ordering::SeqCst);
+                if let Some(tx) = sent.lock().unwrap().take() {
+                    let _ = tx.send(key);
+                }
+                Ok(())
+            })
+        }),
+    });
+    let wake = driven.clone();
+    crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests(
+        channel,
+        Some(Arc::new(move || {
+            crate::services::chat::queue::input_owner::drive::wake(wake.clone())
+        })),
+    );
+    let listening =
+        crate::services::chat::queue::cancel_backstop_test_support::KickoffCompletion::install(
+            channel,
+        );
+    crate::services::chat::queue::spawn_turn_completion_idle_queue_listener(
+        shared.clone(),
+        ProviderKind::Claude,
+    );
+    listening.listener_ready(WAIT_CAP).await;
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        0,
+        "startup snapshot must not inject through the native row barrier"
+    );
+    let item=serde_json::from_value(json!({"author_id":7,"message_id":next,"channel_id":channel.get(),"source_message_ids":[next],"queued_generation":1,"text":format!("input-{next}")})).unwrap();
+    mailbox
+        .v2_admit_ticket(item, format!("original-{next}"))
+        .await
+        .unwrap();
+    let writer = Writer::start(&store, &shared, channel.get(), log.clone(), posts.clone());
+    let _next_key = await_within(received, WAIT_CAP / 2).await.unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    listening.processed(1, WAIT_CAP).await;
+    await_within(
+        async {
+            while shared.restart.global_active.load(Ordering::SeqCst) != 0 {
+                tokio::task::yield_now().await;
+            }
+        },
+        WAIT_CAP,
+    )
+    .await;
+    assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
+    let owner = shared
+        .restart
+        .native_channel_owners
+        .get()
+        .unwrap()
+        .channel(channel.get())
+        .await
+        .unwrap();
+    {
+        let state = owner.lock().await;
+        let id = crate::services::turn_orchestrator::native_settlement::AttemptId {
+            namespace: format!("claude/{}", shared.token_hash),
+            key: format!("attempt-{first}"),
+        };
+        let attempt = state.settlement().attempt(&id).unwrap();
+        assert_eq!(
+            attempt.phase.outcome().unwrap().disposition,
+            Disposition::Executed
+        );
+        let registrations = state.native_evidence_registrations();
+        let original = registrations
+            .iter()
+            .find(|r| r.ticket.key.primary() == Some(first))
+            .unwrap();
+        assert_eq!(
+            original.receipts,
+            vec![if absorption {
+                "command-N1-1".to_owned()
+            } else {
+                "N1-1".to_owned()
+            }]
+        );
+    }
+    if absorption {
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox WHERE target=$1 AND source='retained_input_notice'")
+            .bind(format!("channel:{channel}")).fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 0);
+    }
+    let last_body = "body-N1-2";
+    await_within(
+        async {
+            while !posts
+                .to(channel.get())
+                .iter()
+                .any(|p| p.contains(last_body))
+            {
+                tokio::task::yield_now().await;
+            }
+        },
+        WAIT_CAP,
+    )
+    .await;
+    let own = ["N1-1", "N1-2"];
+    let mut bodies = Vec::new();
+    let mut units = Vec::new();
+    for id in &own {
+        bodies.push(format!("a-{id}"));
+        units.push(format!("a-{id}"));
+        for i in 0..3 {
+            bodies.push(format!("f-{id}-{i}"));
+            units.push(format!("f-{id}-{i}"));
+        }
+    }
+    activation_units(&store, &posts, channel.get(), &bodies, &units).await;
+    writer.stop().await;
+    if kind == "strict" {
+        crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests(
+            channel,
+            Some(Arc::new(|| {})),
+        );
+        server.stop();
+        server.epoch = 2;
+        server.spawn().await;
+        let resumed = server.terminal(&path, "yes", "N2").await;
+        assert_eq!(
+            resumed, pane,
+            "the isolated replacement reuses the pane number"
+        );
+        bind(&log, channel.get(), &source, "N2");
+        host_execution(&shared, channel, &source, "N2").await;
+        let third = next + 1;
+        let item=serde_json::from_value(json!({"author_id":7,"message_id":third,"channel_id":channel.get(),"source_message_ids":[third],"queued_generation":1,"text":format!("input-{third}")})).unwrap();
+        mailbox
+            .v2_admit_ticket(item, format!("original-{third}"))
+            .await
+            .unwrap();
+        let (new_key, new_actor) = prepare_actor(&shared, channel, third).await;
+        let _ = settle_captured(&shared, &ProviderKind::Claude, captured).await;
+        assert!(Arc::ptr_eq(
+            mailbox.snapshot().await.cancel_token.as_ref().unwrap(),
+            &new_actor
+        ));
+        assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 1);
+        let producer = primary(&shared, new_key, new_actor).await;
+        assert_eq!(
+            producer
+                .submit_front(
+                    &mailbox,
+                    None,
+                    payload(&source, "N2", third),
+                    Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64),
+                    input_leaf(
+                        server.root.clone(),
+                        resumed,
+                        source.clone(),
+                        server.root.join("ready-N2.row")
+                    )
+                )
+                .await
+                .unwrap(),
+            Completion::Submitted
+        );
+        let resumed_writer =
+            Writer::start(&store, &shared, channel.get(), log.clone(), posts.clone());
+        await_within(
+            async {
+                while shared.restart.global_active.load(Ordering::SeqCst) != 0 {
+                    tokio::task::yield_now().await;
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
+        bodies.push("a-N2-1".into());
+        units.push("a-N2-1".into());
+        for i in 0..3 {
+            bodies.push(format!("f-N2-1-{i}"));
+            units.push(format!("f-N2-1-{i}"));
+        }
+        activation_units(&store, &posts, channel.get(), &bodies, &units).await;
+        assert_eq!(
+            posts
+                .to(channel.get())
+                .iter()
+                .filter(|p| p.contains("body-N2-1"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            posts
+                .to(channel.get())
+                .iter()
+                .filter(|p| p.contains("body-N1-1"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            posts
+                .to(channel.get())
+                .iter()
+                .filter(|p| p.contains("body-N1-2"))
+                .count(),
+            1
+        );
+        resumed_writer.stop().await;
+    }
+    println!(
+        "ISOLATED_NATIVE kind={kind} posts={:?} next={}",
+        posts.to(channel.get()),
+        count.load(Ordering::SeqCst)
+    );
+    crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests(
+        channel, None,
+    );
+    let nonce = if kind == "strict" { "N2" } else { "N1" };
+    crate::services::tui_prompt_dedupe::release_hosted_execution(
+        "fixture-pane",
+        execution_nonce(nonce),
+    );
+    assert!(
+        rest.lock().unwrap().is_empty(),
+        "no REST sends outside O MockPort"
+    );
+    drop(driven);
+    server.clean();
+    pool.close().await;
+    db.drop().await;
+}
