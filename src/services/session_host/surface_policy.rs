@@ -1,9 +1,8 @@
 use crate::config::session_hosts::boot::{core_on, has_core_assignment};
-use crate::domain::ids::ChannelId;
+use crate::domain::{ids::ChannelId, provider::ProviderKind};
 use std::sync::OnceLock;
 
 use super::terminal_choice::{Mode, choices, saved_mode, switch_mode};
-use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
 pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
@@ -91,9 +90,11 @@ pub fn known_thread_parent(thread: ChannelId) -> Option<u64> {
     THREAD_PARENTS.get(&thread.get()).map(|parent| *parent)
 }
 
+type HomeLookup = fn(u64) -> Option<(String, bool)>;
+
 pub(crate) static RELATION: OnceLock<fn(u64) -> Relation> = OnceLock::new();
 pub(crate) static AGY: OnceLock<fn(u64) -> bool> = OnceLock::new();
-pub(crate) static HOME: OnceLock<fn(u64) -> Option<(String, bool)>> = OnceLock::new();
+pub(crate) static HOME: OnceLock<HomeLookup> = OnceLock::new();
 
 pub(crate) fn selected_home(id: u64) -> Option<String> {
     choices().homes.get(&id)?.1.clone()
