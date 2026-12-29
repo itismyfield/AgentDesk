@@ -119,7 +119,9 @@ impl From<&RetryCause> for Cause {
     fn from(wait: &RetryCause) -> Self {
         match wait {
             RetryCause::PendingUnplaced { .. } => Self::PendingUnplaced,
-            RetryCause::PendingUnstarted { .. } => Self::PendingUnstarted,
+            RetryCause::PendingUnstarted { .. } | RetryCause::FirstScreen { .. } => {
+                Self::PendingUnstarted
+            }
             RetryCause::PendingUnproven { .. } => Self::PendingUnproven,
             RetryCause::OwnLaunchTimeout { .. } => Self::OwnLaunchTimeout,
             RetryCause::RootRecoveryHeld => Self::RootRecoveryHeld,
