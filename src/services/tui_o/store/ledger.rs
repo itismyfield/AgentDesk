@@ -476,7 +476,9 @@ impl LedgerState {
             return PieceDisposition::Fresh;
         };
         match piece.outcome {
-            Some(PieceOutcome::Rejected(_)) if self.excluded(key) == Some(CLEAR_REJECTED) => {
+            Some(PieceOutcome::Rejected(_))
+                if self.is_display(key) || self.excluded(key) == Some(CLEAR_REJECTED) =>
+            {
                 PieceDisposition::Settled
             }
             Some(PieceOutcome::Rejected(status)) => {
