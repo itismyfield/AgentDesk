@@ -809,6 +809,7 @@ fn native_codex_completed_items_become_timed_spans() {
 fn read_native_rows(
     provider: &str,
     rows: &[&str],
+    skip_opener: bool,
 ) -> super::super::terminal_handler::native_supply::native_completion::RunFold {
     use crate::domain::human_input::native_source::Source;
     use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::RunFold;
@@ -829,7 +830,12 @@ fn read_native_rows(
         binding_watermark: None,
     };
     let file = log.as_file();
-    let range = (0, file.metadata().unwrap().len());
+    let start = if skip_opener {
+        rows[0].len() as u64 + 1
+    } else {
+        0
+    };
+    let range = (start, file.metadata().unwrap().len());
     let mut fold = RunFold::open(&source, Some(0), range, file).unwrap();
     fold.read(range, file).unwrap();
     fold
@@ -847,6 +853,7 @@ fn codex_completion_without_timing_keeps_the_final_answer() {
             r#"{"type":"response_item","payload":{"type":"message","role":"assistant","id":"answer","phase":"final_answer","content":[{"type":"output_text","text":"still here"}]}}"#,
             r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"ours"}}"#,
         ],
+        false,
     );
     assert!(fold.answer().contains("still here"));
 }
@@ -861,6 +868,7 @@ fn claude_followup_keeps_terminal_notice_and_marks_direct_input_without_storing_
             r#"{"type":"user","uuid":"direct","message":{"content":"private interrupt"}}"#,
             r#"{"type":"user","uuid":"second","origin":{"kind":"task-notification"},"message":{"content":"<task-notification><tool-use-id>mine</tool-use-id><status>completed</status><summary>done</summary></task-notification>"}}"#,
         ],
+        false,
     );
     let events = serde_json::to_value(fold.events()).unwrap();
     assert!(!events.to_string().contains("private interrupt"));
@@ -872,4 +880,43 @@ fn claude_followup_keeps_terminal_notice_and_marks_direct_input_without_storing_
         .filter_map(|row| row["span_id"].as_str())
         .collect();
     assert_eq!(closed, ["mine"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn ticketed_claude_turn_marks_first_mid_turn_input_after_opener() {
+    let opener = r#"{"type":"user","uuid":"own","sessionId":"native","message":{"content":"delegation task"}}"#;
+    let reply = r#"{"type":"assistant","uuid":"a1","sessionId":"native","message":{"role":"assistant","content":[{"type":"text","text":"private answer"}]}}"#;
+    let marked = |rows: &[&str], skip| {
+        let fold = read_native_rows("claude", rows, skip);
+        let events = fold.events();
+        assert!(
+            !serde_json::to_string(events)
+                .unwrap()
+                .contains("private question")
+        );
+        events
+            .iter()
+            .any(|e| e.kind == SessionTranscriptEventKind::User)
+    };
+    for extra in [
+        r#"{"type":"attachment","uuid":"steer1","sessionId":"native","attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":"private question"}}"#,
+        r#"{"type":"user","uuid":"second","message":{"content":"private question"}}"#,
+        r#"{"type":"user","message":{"content":"private question"}}"#,
+    ] {
+        assert!(marked(&[opener, extra, reply], true), "{extra}");
+    }
+    for skip in [true, false] {
+        assert!(!marked(
+            &[
+                opener,
+                r#"{"type":"user","uuid":"brief","isCompactSummary":true,"message":{"content":"summary"}}"#,
+                r#"{"type":"user","uuid":"brief2","is_compact_summary":true,"message":{"content":"summary"}}"#,
+                r#"{"type":"user","uuid":"child","isSidechain":true,"message":{"content":"other"}}"#,
+                r#"{"type":"user","uuid":"meta","isMeta":true,"message":{"content":"<task-notification>done</task-notification>"}}"#,
+                reply
+            ],
+            skip
+        ));
+    }
 }

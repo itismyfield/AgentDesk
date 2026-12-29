@@ -1145,3 +1145,49 @@ async fn agy_thread_delegation_accepts_its_wake_origin_once_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn failed_requester_wakes_retry_without_another_notification_pg() {
+    struct Retry(tokio::sync::mpsc::UnboundedSender<String>, AtomicUsize);
+    #[async_trait::async_trait]
+    impl RequesterWaker for Retry {
+        async fn edit(&self, _: &DelegationOrigin, _: u64, _: &Value) -> Result<(), String> {
+            Ok(())
+        }
+        async fn wake(&self, _: &PgPool, wake: RequesterWake) -> Result<(), String> {
+            self.0.send(wake.origin_id).unwrap();
+            match self.1.fetch_add(1, Ordering::SeqCst) {
+                0 => Err("busy".into()),
+                1 => panic!("requester task lost"),
+                _ => Ok(()),
+            }
+        }
+    }
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    crate::db::agents::insert_agent_channels_for_tests(&pool, "requester", Some("7000001"), None)
+        .await;
+    let origin = delegated(&pool, &DelegationTerms::default()).await;
+    end_turn(
+        &pool,
+        "discord:7340901:706",
+        &[&origin],
+        TerminalOutcome::Cancelled,
+    )
+    .await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let waker = std::sync::Arc::new(Retry(tx, AtomicUsize::new(0)));
+    let observe = async {
+        let first = rx.recv().await.unwrap();
+        for _ in 0..2 {
+            assert_eq!(rx.recv().await.unwrap(), first);
+        }
+    };
+    use std::time::Duration;
+    tokio::select! {
+        ()=result_card_loop_with_wakeup(pool.clone(),Some(waker),futures::stream::pending(),Duration::from_secs(60))=>panic!("worker stopped"),
+        result=tokio::time::timeout(Duration::from_secs(15),observe)=>result.unwrap(),
+    }
+    pool.close().await;
+    db.drop().await;
+}

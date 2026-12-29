@@ -868,16 +868,17 @@ async fn change(pool: &PgPool, key: &str, patch: Value) -> Result<bool, String> 
         .bind(key).bind(patch).fetch_optional(pool).await.map(|r|r.is_some()).map_err(|e| e.to_string())
 }
 
-fn last_lines(text: &str) -> String {
-    let mut lines: Vec<_> = text
+fn preview(text: &str, latest: bool) -> String {
+    let lines = text
         .lines()
-        .rev()
         .filter(|s| !s.trim().is_empty())
-        .take(2)
-        .map(short_text)
-        .collect();
-    lines.reverse();
-    lines.join("\n")
+        .map(short_text);
+    if !latest {
+        return lines.take(2).collect::<Vec<_>>().join("\n");
+    }
+    let mut last: Vec<_> = lines.rev().take(2).collect();
+    last.reverse();
+    last.join("\n")
 }
 
 fn other_input(origin: &DelegationOrigin, inputs: &[String]) -> bool {
@@ -905,7 +906,7 @@ pub async fn progress(
         } else if let Some(message) = delivered {
             json!({"answer":message})
         } else {
-            let preview = last_lines(answer);
+            let preview = preview(answer, true);
             if preview.is_empty() {
                 continue;
             }
@@ -1119,13 +1120,7 @@ async fn finish(
             .or(receipt.retained_reason.as_deref())
             .unwrap_or_default()
     };
-    let preview = answer
-        .lines()
-        .filter(|s| !s.trim().is_empty())
-        .take(2)
-        .map(short_text)
-        .collect::<Vec<_>>()
-        .join("\n");
+    let preview = preview(answer, false);
     let phase = if mixed || followup.as_deref() == Some("") {
         "partial"
     } else if followup.is_some() {
@@ -1283,26 +1278,28 @@ pub async fn result_card_loop_with_wakeup(
     let wakeups = wakeups.fuse();
     tokio::pin!(wakeups);
     let mut tasks = tokio::task::JoinSet::new();
-    let mut active = std::collections::HashSet::new();
+    let mut active = std::collections::HashMap::<_, tokio::task::AbortHandle>::new();
     let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
     loop {
-        while let Some(Ok(key)) = tasks.try_join_next() {
-            active.remove(&key);
+        while let Some(result) = tasks.try_join_next() {
+            if let Err(error) = result {
+                tracing::warn!(%error,"delegation wake task lost");
+            }
         }
+        active.retain(|_, task| !task.is_finished());
         let send = |origin: DelegationOrigin, worker, state: Value| {
             let Some(waker) = waker.clone() else { return };
             let key = (origin.reference(), state["late"] == true);
-            if !active.insert(key.clone()) {
+            let std::collections::hash_map::Entry::Vacant(slot) = active.entry(key) else {
                 return;
-            }
+            };
             let (pool, slots) = (pool.clone(), slots.clone());
-            tasks.spawn(async move {
+            slot.insert(tasks.spawn(async move {
                 let _slot = slots.acquire().await;
                 if let Err(error) = wake_requester(&pool, &*waker, &origin, worker, &state).await {
                     tracing::warn!(%error,"delegation wake pending");
                 }
-                key
-            });
+            }));
         };
         let pending = check_delegations(&pool, waker.as_deref(), send)
             .await
@@ -1311,7 +1308,7 @@ pub async fn result_card_loop_with_wakeup(
                 (0, true)
             })
             .1;
-        let next = if pending {
+        let next = if pending || !active.is_empty() {
             RECHECK_DELAY.min(fallback)
         } else {
             fallback
