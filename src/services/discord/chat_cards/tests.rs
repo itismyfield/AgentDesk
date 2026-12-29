@@ -1250,7 +1250,9 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
                 }
                 assert_eq!(desk.keys(), ["enter"; 4]);
                 append(json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"c"}}));
-                let args = json!({"questions":[{"question":"Choose one","options":[{"label":"Red"},{"label":"Blue"}]}]});
+                let options = ["Red", "Blue", "Green", "Gold", "Pink", "Gray"]
+                    .map(|label| json!({"label":label}));
+                let args = json!({"questions":[{"question":"Choose one","options":options}]});
                 append(
                     json!({"type":"response_item","payload":{"type":"function_call","call_id":"c",
                 "name":"request_user_input","arguments":args.to_string()}}),
@@ -1259,9 +1261,14 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
                 tick().await;
                 let sync = desk.card(Method::PATCH, 7, "Choose one").await;
                 desk.answerable(7).await;
-                assert!(desk.press(7, &sync, 1).await);
+                let labels: Vec<_> = buttons(&sync).into_iter().map(|b| b.0).collect();
+                let expected = [
+                    "1. Red", "2. Blue", "3. Green", "4. Gold", "5. Pink", "6. Gray",
+                ];
+                assert_eq!(labels, expected);
+                assert!(desk.press(7, &sync, 5).await);
                 desk.disabled(7).await;
-                assert!(desk.keys().ends_with(&["2".into(), "enter".into()]));
+                assert!(desk.keys().ends_with(&["6".into(), "enter".into()]));
             },
         );
     }
