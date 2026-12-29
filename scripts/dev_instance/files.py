@@ -223,6 +223,36 @@ def codex_arg0_link(root, relative, descriptor, metadata) -> bool:
         return False
 
 
+def claude_output_path(relative) -> bool:
+    parts = relative[1:]
+    if parts and re.fullmatch(r"agentdesk-[0-9]+", parts[0]):
+        parts = parts[1:]
+    return (
+        relative[0] == "tmp" and len(parts) == 5
+        and parts[0] == f"claude-{os.geteuid()}" and parts[3] == "tasks"
+        and re.fullmatch(r"[A-Za-z0-9_-]+\.output", parts[4]) is not None
+    )
+
+
+def claude_output_link(root, relative, descriptor, metadata) -> bool:
+    if not stat.S_ISLNK(metadata.st_mode) or metadata.st_nlink != 1 or not claude_output_path(relative):
+        return False
+    project, session, _, name = relative[-4:]
+    transcript = Path(root, "home/.adk/profiles/claude/test-claude/projects", project, session,
+                      "subagents", f"agent-{name.removesuffix('.output')}.jsonl")
+    return os.readlink(name, dir_fd=descriptor) == str(transcript)
+
+
+def approved_link_path(relative) -> bool:
+    return relative == ("config", "credential") or codex_arg0_path(relative) or claude_output_path(relative)
+
+
+def approved_link(root, relative, descriptor, metadata) -> bool:
+    return (credential_alias(root, relative, descriptor, metadata)
+            or codex_arg0_link(root, relative, descriptor, metadata)
+            or claude_output_link(root, relative, descriptor, metadata))
+
+
 def validate_tree(root: str | Path, live_sockets=None) -> None:
     root = safe_absolute(root)
     sockets = _socket_witnesses(root, live_sockets)
@@ -267,8 +297,7 @@ def _validate_directory(descriptor: int, relative: tuple[str, ...], sockets, roo
             continue
         if metadata.st_uid != os.geteuid():
             raise InstanceError("instance entry has a foreign owner")
-        if (credential_alias(root, child, descriptor, metadata)
-                or codex_arg0_link(root, child, descriptor, metadata)):
+        if approved_link(root, child, descriptor, metadata):
             continue
         if stat.S_ISLNK(metadata.st_mode):
             raise InstanceError("instance tree contains a symlink")
