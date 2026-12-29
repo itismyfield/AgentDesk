@@ -1,3 +1,4 @@
+use crate::db::channel_custody_lock::{Acquisition, insert_owner};
 use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::db::intake_outbox::InsertPendingPayload;
 use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
@@ -58,24 +59,11 @@ pub async fn read_latest_owner_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
 ) -> Result<Option<OwnerRecordSnapshot>, sqlx::Error> {
-    sqlx::query_as::<_, OwnerRecordSnapshot>(
-        "SELECT owner_instance_id, generation, status
-           FROM intake_session_owners
-          WHERE provider = $1 AND raw_channel_id = $2
-          ORDER BY generation DESC
-          LIMIT 1",
-    )
-    .bind(id.provider())
-    .bind(id.raw_channel_id())
-    .fetch_optional(&mut **tx)
-    .await
-}
-
-#[derive(sqlx::FromRow)]
-struct LatestOwnerAndCount {
-    generation: i64,
-    status: String,
-    active_count: i64,
+    sqlx::query_as::<_, OwnerRecordSnapshot>("SELECT * FROM adk_latest_owner($1, $2)")
+        .bind(id.provider())
+        .bind(id.raw_channel_id())
+        .fetch_optional(&mut **tx)
+        .await
 }
 
 pub async fn acquire_owner_in_tx(
@@ -89,40 +77,14 @@ pub async fn acquire_owner_in_tx(
             reason: "external_owned".to_string(),
         });
     }
-    let latest = sqlx::query_as::<_, LatestOwnerAndCount>(
-        "SELECT o.generation, o.status,
-                (SELECT COUNT(*) FROM intake_session_owners a
-                  WHERE a.provider = $1 AND a.raw_channel_id = $2 AND a.status = 'active')
-                    AS active_count
-           FROM intake_session_owners o
-          WHERE o.provider = $1 AND o.raw_channel_id = $2
-          ORDER BY o.generation DESC
-          LIMIT 1",
-    )
-    .bind(id.provider())
-    .bind(id.raw_channel_id())
-    .fetch_optional(&mut **tx)
-    .await?;
-
-    let Some(latest) = latest else {
-        insert_owner_row(tx, id, self_instance_id, 0, false).await?;
+    let Some(latest) = read_latest_owner_in_tx(tx, id).await? else {
+        insert_owner(tx, id, self_instance_id, Acquisition::Local(0)).await?;
         return Ok(AcquireOutcome::AcquiredLocal { generation: 0 });
     };
-
-    if latest.active_count > 1 {
-        return Ok(AcquireOutcome::Blocked {
-            reason: format!(
-                "multiple active owner rows for ({}, {})",
-                id.provider(),
-                id.raw_channel_id()
-            ),
-        });
-    }
-
     match latest.status.as_str() {
         "superseded" | "released" => {
             let new_generation = latest.generation + 1;
-            insert_owner_row(tx, id, self_instance_id, new_generation, false).await?;
+            insert_owner(tx, id, self_instance_id, Acquisition::Local(new_generation)).await?;
             Ok(AcquireOutcome::AcquiredLocal {
                 generation: new_generation,
             })
@@ -131,31 +93,6 @@ pub async fn acquire_owner_in_tx(
             reason: format!("unexpected owner status '{other}'"),
         }),
     }
-}
-
-async fn insert_owner_row(
-    tx: &mut Transaction<'_, Postgres>,
-    id: &OwnerIdentity,
-    owner_instance_id: &str,
-    generation: i64,
-    successor: bool,
-) -> Result<u64, sqlx::Error> {
-    let insert = "INSERT INTO intake_session_owners
-             (provider, raw_channel_id, owner_instance_id, generation, status)
-         VALUES ($1, $2, $3, $4, 'active')";
-    let sql = if successor {
-        format!("{insert} ON CONFLICT (provider, raw_channel_id, generation) DO NOTHING")
-    } else {
-        insert.to_owned()
-    };
-    let inserted = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(id.provider())
-        .bind(id.raw_channel_id())
-        .bind(owner_instance_id)
-        .bind(generation)
-        .execute(&mut **tx)
-        .await?;
-    Ok(inserted.rows_affected())
 }
 
 async fn supersede_active_owner(
@@ -238,7 +175,15 @@ where
     }
     before_successor_insert().await;
 
-    if insert_owner_row(tx, id, target_owner, expected_generation + 1, true).await? != 1 {
+    if insert_owner(
+        tx,
+        id,
+        target_owner,
+        Acquisition::Successor(expected_generation + 1),
+    )
+    .await?
+        != 1
+    {
         return Ok(TransferOutcome::CasConflict);
     }
 
@@ -599,6 +544,48 @@ mod tests {
         assert_eq!(refused, 1, "the loser is refused");
         assert_eq!(count_active(&pool, "claude", "race").await, 1);
 
+        pool.close().await;
+        pg.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_thread_registered_by_the_previous_writer_routes_to_its_new_owner_pg() {
+        use super::super::{SessionOwnerResolution, resolve_session_owner};
+
+        let pg = TestPostgresDb::create().await;
+        let pool = pg.connect_and_migrate().await;
+        let id = identity("claude", "930701");
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO intake_session_owners
+                (provider, raw_channel_id, owner_instance_id, generation, status, adopted_from_session)
+             VALUES ('claude','930701','former',1,'active',TRUE);
+             INSERT INTO sessions
+                (session_key, instance_id, provider, status, cwd, thread_channel_id,
+                 channel_id, identity_kind, discord_token_hash, claude_session_id,
+                 raw_provider_session_id, claude_session_id_recorded_at, last_heartbeat)
+             VALUES ('old-key','former','claude','idle','/work','930701','930701','discord_channel',
+                     'discord_0123456789abcdef','native','native',NOW(),NOW());
+             INSERT INTO external_threads(thread_id,bind_state) VALUES ('930701','registered')",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        external::mark_managed(&mut *tx, 930701).await.unwrap();
+        assert!(matches!(
+            transfer_owner_in_tx(&mut tx, &id, "former", 1, "next")
+                .await
+                .unwrap(),
+            TransferOutcome::Transferred { .. }
+        ));
+        tx.commit().await.unwrap();
+        let route = resolve_session_owner(&pool, "claude", "930701", "next", 60, false)
+            .await
+            .unwrap();
+        assert!(
+            matches!(route, SessionOwnerResolution::LiveLocal { .. }),
+            "{route:?}"
+        );
         pool.close().await;
         pg.drop().await;
     }

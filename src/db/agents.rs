@@ -75,30 +75,33 @@ pub async fn begin_definition_edit_pg(
     Ok(tx)
 }
 
-pub async fn insert_agent_row_pg(
-    connection: &mut PgConnection,
-    id: &str,
-    name: &str,
-) -> Result<bool, sqlx::Error> {
-    let inserted =
-        sqlx::query("INSERT INTO agents (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING")
-            .bind(id)
-            .bind(name)
-            .execute(connection)
-            .await?;
-    Ok(inserted.rows_affected() == 1)
+pub enum DefinitionWrite<'a> {
+    Create,
+    Refresh,
+    Onboard {
+        description: Option<&'a str>,
+        system_prompt: Option<&'a str>,
+    },
 }
 
 pub async fn upsert_agent_from_config_pg(
     connection: &mut PgConnection,
     agent: &AgentDefinition<'_>,
-) -> Result<(), String> {
+    write: DefinitionWrite<'_>,
+) -> Result<bool, String> {
+    let (description, prompt) = match write {
+        DefinitionWrite::Onboard {
+            description,
+            system_prompt,
+        } => (description, system_prompt),
+        _ => (None, None),
+    };
     sqlx::query(
         "INSERT INTO agents (
             id, name, name_ko, provider, avatar_emoji,
-            discord_channel_id, preferred_intake_node_labels
+            discord_channel_id, preferred_intake_node_labels, description, system_prompt
          )
-         VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, '[]'::JSONB))
+         VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, '[]'::JSONB), $8, $9)
          ON CONFLICT (id) DO UPDATE
          SET name = EXCLUDED.name,
              name_ko = EXCLUDED.name_ko,
@@ -106,7 +109,11 @@ pub async fn upsert_agent_from_config_pg(
              avatar_emoji = EXCLUDED.avatar_emoji,
              discord_channel_id = EXCLUDED.discord_channel_id,
              preferred_intake_node_labels =
-                 COALESCE($7, agents.preferred_intake_node_labels)",
+                 COALESCE($7, agents.preferred_intake_node_labels),
+             description = COALESCE(EXCLUDED.description, agents.description),
+             system_prompt = COALESCE(EXCLUDED.system_prompt, agents.system_prompt),
+             updated_at = CASE WHEN $10 THEN NOW() ELSE agents.updated_at END
+         WHERE NOT $11",
     )
     .bind(agent.id)
     .bind(agent.name)
@@ -115,9 +122,13 @@ pub async fn upsert_agent_from_config_pg(
     .bind(agent.avatar_emoji)
     .bind(&agent.channel)
     .bind(&agent.preferred_intake_node_labels)
+    .bind(description)
+    .bind(prompt)
+    .bind(matches!(write, DefinitionWrite::Onboard { .. }))
+    .bind(matches!(write, DefinitionWrite::Create))
     .execute(connection)
     .await
-    .map(drop)
+    .map(|result| result.rows_affected() == 1)
     .map_err(|error| format!("upsert postgres agent {}: {error}", agent.id))
 }
 
@@ -151,34 +162,6 @@ pub async fn patch_agent_pg(
     .execute(connection)
     .await?;
     Ok(updated.rows_affected() > 0)
-}
-
-pub struct OnboardedAgent<'a> {
-    pub id: &'a str,
-    pub description: Option<&'a str>,
-    pub system_prompt: Option<&'a str>,
-    pub new_status: &'a str,
-}
-
-pub async fn store_onboarded_agent_pg(
-    connection: &mut PgConnection,
-    agent: &OnboardedAgent<'_>,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO agents (id, name, description, system_prompt, status)
-         VALUES ($1, $1, $2, $3, $4)
-         ON CONFLICT (id) DO UPDATE SET
-           description = COALESCE(EXCLUDED.description, agents.description),
-           system_prompt = COALESCE(EXCLUDED.system_prompt, agents.system_prompt),
-           updated_at = NOW()",
-    )
-    .bind(agent.id)
-    .bind(agent.description)
-    .bind(agent.system_prompt)
-    .bind(agent.new_status)
-    .execute(connection)
-    .await
-    .map(drop)
 }
 
 pub(crate) async fn set_execution_node_pg(

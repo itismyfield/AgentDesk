@@ -117,22 +117,13 @@ pub async fn apply(
         return Ok(false);
     }
     let running = mailbox_probe::settled_turn_channels(shared).await;
-    let hosted = sqlx::query_scalar::<_, String>(
-        "SELECT COALESCE(thread_channel_id, channel_id) FROM sessions
-          WHERE provider = $1 AND identity_kind = 'discord_channel'
-            AND discord_token_hash = $2 AND instance_id = $3
-            AND (($4 AND (status = 'turn_active' OR active_dispatch_id IS NOT NULL
-                           OR (hosted_execution->>'state' = 'retired'
-                               AND hosted_execution->'ownership' IS NULL)))
-                 OR (NOT $4 AND status IN ('disconnected', 'turn_active')
-                            AND hosted_execution->>'state' = 'bound'))
-            AND COALESCE(thread_channel_id, channel_id) IS NOT NULL",
+    let hosted = running_session_channels(
+        pool,
+        shared.provider.as_str(),
+        &shared.token_hash,
+        crate::config::session_hosts::local_node().as_deref(),
+        returning,
     )
-    .bind(shared.provider.as_str())
-    .bind(&shared.token_hash)
-    .bind(crate::config::session_hosts::local_node())
-    .bind(returning)
-    .fetch_all(pool)
     .await?;
     let mailboxes = shared.mailboxes.snapshot_all().await;
     let mut channels = running.with_mailboxes(&mailboxes).channels;
@@ -156,4 +147,30 @@ pub async fn apply(
         *interrupted = Some(mark.stopped_at);
     }
     Ok(!returning)
+}
+
+pub(super) async fn running_session_channels(
+    pool: &sqlx::PgPool,
+    provider: &str,
+    token_hash: &str,
+    executor: Option<&str>,
+    returning: bool,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT COALESCE(thread_channel_id, channel_id) FROM sessions
+          WHERE provider = $1 AND identity_kind = 'discord_channel'
+            AND discord_token_hash = $2 AND instance_id = $3
+            AND (($4 AND (status = 'turn_active' OR active_dispatch_id IS NOT NULL
+                           OR (hosted_execution->>'state' = 'retired'
+                               AND hosted_execution->'ownership' IS NULL)))
+                 OR (NOT $4 AND status IN ('disconnected', 'turn_active')
+                            AND hosted_execution->>'state' = 'bound'))
+            AND COALESCE(thread_channel_id, channel_id) IS NOT NULL",
+    )
+    .bind(provider)
+    .bind(token_hash)
+    .bind(executor)
+    .bind(returning)
+    .fetch_all(pool)
+    .await
 }

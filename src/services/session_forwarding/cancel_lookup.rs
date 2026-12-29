@@ -99,7 +99,7 @@ pub(super) async fn select<'e, R>(
             provider_name,
             agent_id,
             requested_provider,
-            owner_instance_id,
+            execution_node,
             thread_channel_id,
             runtime_channel_id,
             last_heartbeat,
@@ -130,7 +130,7 @@ pub(super) async fn select<'e, R>(
             provider_name,
             agent_id,
             requested_provider,
-            owner_instance_id,
+            execution_node,
             match_rank,
         };
         let replace =

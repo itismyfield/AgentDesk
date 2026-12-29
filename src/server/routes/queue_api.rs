@@ -117,7 +117,7 @@ async fn settle_fence(
         .filter(|id| *id != 0)
         .ok_or_else(|| refused((400, "invalid_channel_id")))?;
     let session = load_cancel_turn_session(pool, channel_id).await?;
-    let owner = session.and_then(|session| session.owner_instance_id);
+    let owner = session.and_then(|session| session.execution_node);
     let remote = owner.is_some_and(|owner| {
         (state.cluster_instance_id.as_deref()).is_some_and(|local| local.trim() != owner.trim())
     });

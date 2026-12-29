@@ -52,7 +52,6 @@ const MAX_ONBOARDING_DRAFT_AGENTS: usize = 64;
 const MAX_ONBOARDING_DRAFT_CHANNEL_ASSIGNMENTS: usize = 64;
 const MAX_ONBOARDING_DRAFT_PROVIDER_STATUSES: usize = 8;
 const MAX_ONBOARDING_DRAFT_FUTURE_SKEW_MS: i64 = 5 * 60 * 1000;
-const ONBOARDING_NEW_AGENT_STATUS: &str = "idle";
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1392,25 +1391,13 @@ async fn persist_onboarding_pg(
     for mapping in resolved_channels {
         let index = onboarding_agent_index(&config, &mapping.role_id, mapping.kind)?
             .ok_or_else(|| format!("agent '{}' is missing from agentdesk.yaml", mapping.role_id))?;
-        crate::db::agents::store_onboarded_agent_pg(
-            &mut tx,
-            &crate::db::agents::OnboardedAgent {
-                id: &mapping.role_id,
-                description: mapping.description.as_deref(),
-                system_prompt: mapping.system_prompt.as_deref(),
-                new_status: ONBOARDING_NEW_AGENT_STATUS,
-            },
-        )
-        .await
-        .map_err(|error| {
-            format!(
-                "failed to upsert postgres agent {}: {error}",
-                mapping.role_id
-            )
-        })?;
         crate::services::settings::startup::upsert_agent_from_config_pg(
             &mut tx,
             &config.agents[index],
+            crate::db::agents::DefinitionWrite::Onboard {
+                description: mapping.description.as_deref(),
+                system_prompt: mapping.system_prompt.as_deref(),
+            },
         )
         .await?;
     }

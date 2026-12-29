@@ -96,7 +96,7 @@ pub struct CancelTurnSessionInfo {
     pub provider_name: Option<String>,
     pub agent_id: Option<String>,
     pub requested_provider: Option<String>,
-    pub owner_instance_id: Option<String>,
+    pub execution_node: Option<String>,
     pub match_rank: i64,
 }
 
@@ -482,8 +482,8 @@ pub(crate) async fn forward_cancel_with_owner_retry(
     }
 
     let pool = state.cancel_owner_pool("retry")?;
-    let owner = load_cancel_owner(pool, channel_id).await?;
-    let resolution = resolve_cancel_forward_target(state, owner.as_deref(), pool).await;
+    let executor = load_cancel_executor(pool, channel_id).await?;
+    let resolution = resolve_cancel_forward_target(state, executor.as_deref(), pool).await;
     let retry_target = match resolution {
         ForwardResolution::Forward(target) if target != first_target => target,
         ForwardResolution::Local => return Ok(None),
@@ -514,12 +514,12 @@ pub async fn forward_remote_cancel_if_needed(
     command: &Value,
 ) -> ServiceResult<Option<Value>> {
     let pool = state.cancel_owner_pool("lookup")?;
-    let owner = load_cancel_owner(pool, channel_id).await?;
-    let resolution = resolve_cancel_forward_target(state, owner.as_deref(), pool).await;
+    let executor = load_cancel_executor(pool, channel_id).await?;
+    let resolution = resolve_cancel_forward_target(state, executor.as_deref(), pool).await;
 
     if let Err((_, Json(body))) = enforce_receiver_fence(
         headers,
-        owner.as_deref(),
+        executor.as_deref(),
         state.cluster_instance_id.as_deref(),
     ) {
         return Err(
@@ -543,13 +543,13 @@ pub async fn forward_remote_cancel_if_needed(
     }
 }
 
-pub(crate) async fn load_cancel_owner(
+pub(crate) async fn load_cancel_executor(
     pool: &PgPool,
     channel_id: &str,
 ) -> ServiceResult<Option<String>> {
     Ok(load_cancel_turn_session(pool, channel_id)
         .await?
-        .and_then(|session| session.owner_instance_id))
+        .and_then(|session| session.execution_node))
 }
 
 pub async fn revalidate_local_cancel_owner(
@@ -559,19 +559,19 @@ pub async fn revalidate_local_cancel_owner(
 ) -> ServiceResult<()> {
     let pool = state.cancel_owner_pool("revalidation")?;
     let selected = load_cancel_turn_session(pool, channel_id).await?;
-    let owner = selected
+    let executor = selected
         .as_ref()
-        .and_then(|session| session.owner_instance_id.as_deref());
+        .and_then(|session| session.execution_node.as_deref());
     let selected_key = selected
         .as_ref()
         .map(|session| session.session_key.as_str());
-    if (owner.is_some() && owner != state.cluster_instance_id.as_deref())
+    if (executor.is_some() && executor != state.cluster_instance_id.as_deref())
         || expected_session_key.is_some_and(|expected| selected_key != Some(expected))
     {
         return Err(
             ServiceError::conflict("cancel owner changed before local mutation")
                 .with_context("channel_id", channel_id)
-                .with_context("owner_instance_id", owner)
+                .with_context("owner_instance_id", executor)
                 .with_context("selected_session_key", selected_key),
         );
     }
@@ -738,7 +738,7 @@ mod tests {
         CancelRetryDecision, ForwardResolution, TrustedForwardTarget,
         classify_cancel_forward_response, encode_path_segment, enforce_receiver_fence,
         forward_json_response, is_forwarded_request, legacy_session_key_matches_channel,
-        load_cancel_owner, load_cancel_turn_session, resolve_forward_target_from_nodes,
+        load_cancel_executor, load_cancel_turn_session, resolve_forward_target_from_nodes,
     };
     use axum::Json;
     use axum::http::{HeaderMap, HeaderValue};
@@ -1398,7 +1398,9 @@ mod tests {
         .await;
 
         assert_eq!(
-            load_cancel_owner(&pool, "101").await.expect("load owner"),
+            load_cancel_executor(&pool, "101")
+                .await
+                .expect("load owner"),
             Some("worker-a".to_string())
         );
         pg_db.drop().await;
@@ -1419,7 +1421,9 @@ mod tests {
         .await;
 
         assert_eq!(
-            load_cancel_owner(&pool, "102").await.expect("load owner"),
+            load_cancel_executor(&pool, "102")
+                .await
+                .expect("load owner"),
             Some("worker-b".to_string())
         );
         pg_db.drop().await;
@@ -1440,7 +1444,9 @@ mod tests {
         .await;
 
         assert_eq!(
-            load_cancel_owner(&pool, "103").await.expect("load owner"),
+            load_cancel_executor(&pool, "103")
+                .await
+                .expect("load owner"),
             None
         );
         pg_db.drop().await;
@@ -1461,7 +1467,9 @@ mod tests {
         .await;
 
         assert_eq!(
-            load_cancel_owner(&pool, "104").await.expect("load owner"),
+            load_cancel_executor(&pool, "104")
+                .await
+                .expect("load owner"),
             None
         );
         pg_db.drop().await;
@@ -1496,7 +1504,9 @@ mod tests {
         .await;
 
         assert_eq!(
-            load_cancel_owner(&pool, "105").await.expect("load owner"),
+            load_cancel_executor(&pool, "105")
+                .await
+                .expect("load owner"),
             Some("worker-new".to_string())
         );
         pg_db.drop().await;
@@ -1517,7 +1527,9 @@ mod tests {
         .await;
 
         assert_eq!(
-            load_cancel_owner(&pool, "106").await.expect("load owner"),
+            load_cancel_executor(&pool, "106")
+                .await
+                .expect("load owner"),
             None
         );
         pg_db.drop().await;
@@ -1538,7 +1550,9 @@ mod tests {
         .await;
 
         assert_eq!(
-            load_cancel_owner(&pool, "108").await.expect("load owner"),
+            load_cancel_executor(&pool, "108")
+                .await
+                .expect("load owner"),
             None
         );
         pg_db.drop().await;
@@ -1563,7 +1577,7 @@ mod tests {
             .expect("load selected session")
             .expect("session-key fallback selection");
         assert_eq!(selected.session_key, "host:AgentDesk-claude-110");
-        assert_eq!(selected.owner_instance_id.as_deref(), Some("worker-key"));
+        assert_eq!(selected.execution_node.as_deref(), Some("worker-key"));
         assert_eq!(selected.match_rank, 1);
         let status: String = sqlx::query_scalar(
             "SELECT status FROM sessions WHERE session_key = 'host:AgentDesk-claude-110'",
@@ -1590,11 +1604,13 @@ mod tests {
         .await;
 
         assert_eq!(
-            load_cancel_owner(&pool, "110").await.expect("load owner"),
+            load_cancel_executor(&pool, "110")
+                .await
+                .expect("load owner"),
             None
         );
         for invalid in ["%", "_", "10%", "10_2"] {
-            let error = load_cancel_owner(&pool, invalid)
+            let error = load_cancel_executor(&pool, invalid)
                 .await
                 .expect_err("pattern-like channel id must be rejected");
             assert_eq!(error.status(), axum::http::StatusCode::BAD_REQUEST);
@@ -1627,10 +1643,7 @@ mod tests {
             .expect("load selected session")
             .expect("agent/provider fallback selection");
         assert_eq!(selected.session_key, "owner-provider-fallback");
-        assert_eq!(
-            selected.owner_instance_id.as_deref(),
-            Some("worker-provider")
-        );
+        assert_eq!(selected.execution_node.as_deref(), Some("worker-provider"));
         assert_eq!(selected.requested_provider.as_deref(), Some("claude"));
         assert_eq!(selected.match_rank, 2);
         let status: String = sqlx::query_scalar(
@@ -1670,7 +1683,7 @@ mod tests {
                 .execute(&pool)
                 .await
                 .unwrap();
-            owners.push(load_cancel_owner(&pool, parent).await.unwrap());
+            owners.push(load_cancel_executor(&pool, parent).await.unwrap());
         }
         pg_db.drop().await;
         assert_eq!(
@@ -1684,7 +1697,9 @@ mod tests {
         let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         assert_eq!(
-            load_cancel_owner(&pool, "109").await.expect("load owner"),
+            load_cancel_executor(&pool, "109")
+                .await
+                .expect("load owner"),
             None
         );
         pg_db.drop().await;
