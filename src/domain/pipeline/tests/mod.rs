@@ -65,7 +65,7 @@ fn hashes(run: &Run) -> Vec<&str> {
     made.map(|artifact| &*artifact.hash).collect()
 }
 
-type Load = fn(&Stage, &str, &Candidate) -> Result<usize, &'static str>;
+type Load = fn(&Stage, &str, &Candidate) -> Result<usize, WaitReason>;
 
 struct Flow {
     source: Value,
@@ -375,7 +375,10 @@ impl Flow {
         let ended = matches!(plan.status, ItemStatus::Done | ItemStatus::Failed);
         let waits = !open.is_empty() || !plan.waiting.is_empty();
         assert!(ended || waits, "I5 {trace:#?}");
-        let stuck = plan.waiting.iter().any(|waiting| waiting.reason == "stuck");
+        let stuck = plan
+            .waiting
+            .iter()
+            .any(|waiting| waiting.reason == WaitReason::Stuck);
         assert!(!stuck, "I5 {trace:#?}");
         for (index, run) in self.case.runs.iter().enumerate().skip(self.seen) {
             if matches!(run.kind, Kind::Work | Kind::Skip) {
