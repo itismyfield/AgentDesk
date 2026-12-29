@@ -131,7 +131,7 @@ macro_rules! listed {
                          FROM (", $crate::db::projects::phases::open_choice!(), ") choice) q ON true
                      CROSS JOIN LATERAL (SELECT r.stage_id IN ('review','design_review') AS is_review) stage
                      CROSS JOIN LATERAL (SELECT COALESCE(r.evidence->>'recheck_block', CASE
-                         WHEN r.evidence->>'recheck_at' IS NOT NULL AND r.evidence->>'error_at' IS NOT NULL
+                         WHEN r.check_after IS NULL AND r.evidence->>'recheck_at' IS NOT NULL AND r.evidence->>'error_at' IS NOT NULL
                          THEN '에이전트를 다시 부르지 못했어요' END) AS why) d
                      CROSS JOIN LATERAL (SELECT CASE
                          WHEN r.state = 'unknown' THEN 'unknown'

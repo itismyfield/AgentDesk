@@ -97,6 +97,10 @@ fn reviewing(run: &Run) -> bool {
     decision::owner_review(run) && decision::review_thread(run).is_some()
 }
 
+fn worker_handles(run: &Run) -> bool {
+    run.evidence["cancel"] == true || run.evidence["turn_id"].is_null() && !agent::postponed(run)
+}
+
 fn assigned(run: &Run) -> bool {
     run.state != State::Reserved || (run.node_id.is_some() && run.agent().is_some())
 }
@@ -253,9 +257,7 @@ impl Engine {
                 }) else {
                     return Ok(());
                 };
-                if run.node_id.as_ref() != Some(&self.node)
-                    || (run.evidence["cancel"] != true && !run.evidence["turn_id"].is_null())
-                {
+                if run.node_id.as_ref() != Some(&self.node) || !worker_handles(run) {
                     return Ok(());
                 }
                 if let Some(by) = run.agent() {
@@ -466,7 +468,7 @@ impl Engine {
         }
         let Some(by) = run.agent() else { return Ok(()) };
         let cancelling = run.evidence["cancel"] == true;
-        if worker.is_some() && (cancelling || run.evidence["turn_id"].is_null()) {
+        if worker.is_some() && worker_handles(run) {
             return Ok(());
         }
         if run.state == State::Reserved && !cancelling {

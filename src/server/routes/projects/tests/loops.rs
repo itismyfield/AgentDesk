@@ -756,12 +756,12 @@ async fn a_commit_cannot_be_reviewed_by_another_agent_of_its_provider_pg() {
 
 #[tokio::test]
 async fn a_reason_that_comes_late_reaches_the_attempt_already_begun_pg() {
-    for restart in [false, true] {
-        joined_recheck(restart).await;
+    for (restart, interrupt) in [(false, false), (true, false), (false, true)] {
+        joined_recheck(restart, interrupt).await;
     }
 }
 
-async fn joined_recheck(restart: bool) {
+async fn joined_recheck(restart: bool, interrupt: bool) {
     use crate::services::claude_tui::owner_input;
     use crate::services::discord::queue_io::input_owner::{
         admission::{Admission, admit_with_context},
@@ -866,13 +866,20 @@ async fn joined_recheck(restart: bool) {
     }
     let delivered = |r: &Value| r["evidence"]["turn_id"] == late.origin;
     world.until(&late.run(), "run", delivered).await;
-    world.report(&late, pending(Value::Null)).await;
+    if !interrupt {
+        world.report(&late, pending(Value::Null)).await;
+    }
     let at = world.site.get(&late.run()).await["run"]["check_after"].clone();
     absorption_before_close(&mut file, "joined paste");
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
     native_poll(&mut capture, &shared).await;
     assert!(receipts(&world.site.pool, key).await.is_empty());
-    writeln!(file, "{CLOSE}").unwrap();
+    if interrupt {
+        let stop = user("interrupt", "[Request interrupted by user]");
+        writeln!(file, "{stop}").unwrap();
+    } else {
+        writeln!(file, "{CLOSE}").unwrap();
+    }
     native_poll(&mut capture, &shared).await;
     let saved = receipts(&world.site.pool, key).await;
     assert_eq!(saved.len(), 1);
@@ -886,7 +893,13 @@ async fn joined_recheck(restart: bool) {
         server
     };
     let again = world.turn().await;
-    assert!(Utc::now() >= serde_json::from_value::<DateTime<Utc>>(at).unwrap());
+    if interrupt {
+        assert!(at.is_null());
+        assert_eq!(saved[0].1.as_deref(), Some("cancelled"));
+        assert!(again.prompt.starts_with("결과를 받지 못했습니다"));
+    } else {
+        assert!(Utc::now() >= serde_json::from_value::<DateTime<Utc>>(at).unwrap());
+    }
     assert_eq!(again.origin, format!("{}:2", begun.origin));
     assert_eq!(again.channel, channel);
     assert_eq!(reasons(&world.write(&again).await), WHY);
