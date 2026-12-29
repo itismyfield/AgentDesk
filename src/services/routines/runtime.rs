@@ -241,80 +241,46 @@ fn merge_loaded_script_automation_inventory(
         return;
     }
 
-    let existing_inventory = std::mem::take(inventory);
-    let mut merged = Vec::with_capacity(existing_inventory.len().min(max_items));
+    let registered = std::mem::take(inventory);
     let mut seen = HashSet::new();
     let mut total_bytes = 0;
+    let mut push = |item: Value| {
+        let id = item
+            .get("pattern_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if id.is_empty() || !seen.insert(id.to_owned()) {
+            return true;
+        }
+        super::store::bounded_observation_push(
+            inventory,
+            &mut total_bytes,
+            max_items,
+            max_payload_bytes,
+            item,
+        )
+    };
     let updated_at = chrono::Utc::now().to_rfc3339();
-
     for script_ref in script_refs {
         let script_ref = script_ref.trim();
         if script_ref.is_empty() {
             continue;
         }
-        let pattern_id = format!("{script_ref}:*");
-
-        let item = json!({
-            "pattern_id": pattern_id,
+        if !push(json!({
+            "pattern_id": format!("{script_ref}:*"),
             "status": "implemented",
             "reason": "loaded routine script",
             "source_ref": format!("routine-script:{script_ref}"),
             "updated_at": updated_at,
-        });
-        if !push_inventory_item(
-            &mut merged,
-            &mut seen,
-            &mut total_bytes,
-            item,
-            max_items,
-            max_payload_bytes,
-        ) {
+        })) {
             break;
         }
     }
-
-    for item in existing_inventory {
-        if !push_inventory_item(
-            &mut merged,
-            &mut seen,
-            &mut total_bytes,
-            item,
-            max_items,
-            max_payload_bytes,
-        ) {
+    for item in registered {
+        if !push(item) {
             break;
         }
     }
-
-    *inventory = merged;
-}
-
-fn push_inventory_item(
-    inventory: &mut Vec<Value>,
-    seen: &mut HashSet<String>,
-    total_bytes: &mut usize,
-    item: Value,
-    max_items: usize,
-    max_payload_bytes: usize,
-) -> bool {
-    if inventory.len() >= max_items {
-        return false;
-    }
-    let pattern_id = item
-        .get("pattern_id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    if pattern_id.is_empty() || !seen.insert(pattern_id) {
-        return true;
-    }
-    let item_bytes = item.to_string().len();
-    if *total_bytes + item_bytes > max_payload_bytes {
-        return false;
-    }
-    *total_bytes += item_bytes;
-    inventory.push(item);
-    true
 }
 
 async fn load_tick_agent_context(
