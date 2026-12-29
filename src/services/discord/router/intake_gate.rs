@@ -273,7 +273,6 @@ pub async fn handle_event(
                 return Ok(());
             }
             let ids = Span::start(message, "sender_identity");
-            let current_bot_id = ctx.cache.current_user().id;
             let roles = gate::LiveBotRoles::resolve(&data.shared).await;
             ids.finish("checked");
             let handoff = http::original_handoff(data.shared.pg_pool.as_ref(), new_message, roles.with_allowed(&[]).command).await?;
@@ -286,6 +285,14 @@ pub async fn handle_event(
                 dedup.finish("remote_mailbox");
                 return Ok(());
             }
+            let receiver=&data.provider;
+            if observation.validate(receiver,&*data.shared.settings.read().await,Some(false)).is_err(){return Ok(())}
+            let selected=data.selected(channel_id,observation.effective_channel_id()).await?;
+            let (data,ctx)=match selected.as_ref(){
+                Some(target)=>(target,target.shared.http.cached_serenity_ctx.get().ok_or("selected runtime unavailable")?),
+                None=>(data,ctx),
+            };
+            let current_bot_id=ctx.cache.current_user().id;
             let now = std::time::Instant::now();
             let entries = &data.shared.dispatch.intake_dedup;
             gate::sweep_message_ids(entries, now);
@@ -352,7 +359,7 @@ pub async fn handle_event(
             let policy = Span::start(message, "policy_http");
             let effective_channel_id = observation.effective_channel_id();
             let allowed = observation
-                .validate(&data.provider, &settings_snapshot, Some(false))
+                .validate(receiver, &settings_snapshot, Some(false))
                 .is_ok();
             policy.finish(if allowed { "accepted" } else { "rejected" });
             if !allowed {
@@ -387,7 +394,7 @@ pub async fn handle_event(
             let binding = Span::start(message, "policy_binding");
             let status = session_runtime::resolve_intake_channel_binding_status(
                 &(&ctx.http).into(),
-                &data.provider,
+                receiver,
                 &observation,
             )
             .await;

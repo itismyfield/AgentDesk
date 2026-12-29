@@ -252,10 +252,20 @@ mod tests {
                     .is_unique_violation()
             );
         }
-        crate::db::postgres::shared_config::Setting("channel_ai", "101")
-            .put(&pool, r#"{"provider":"antigravity","after":31}"#, true)
-            .await
-            .unwrap();
+        let pick = |id, provider| channel_ai(&pool, id, 101, &ProviderKind::Claude, provider);
+        pick(101, Some(&ProviderKind::Codex)).await.unwrap();
+        assert_eq!(pick(102, None).await.unwrap(), ProviderKind::Codex);
+        channel_ai(
+            &pool,
+            101,
+            101,
+            &ProviderKind::Codex,
+            Some(&ProviderKind::Antigravity),
+        )
+        .await
+        .unwrap();
+        assert_eq!(pick(102, None).await.unwrap(), ProviderKind::Codex);
+        assert_eq!(pick(103, None).await.unwrap(), ProviderKind::Antigravity);
         let bindings = load_agent_channel_bindings_pg(&pool, agent)
             .await
             .unwrap()
@@ -270,6 +280,59 @@ mod tests {
             Some(ProviderKind::Antigravity)
         );
     }
+}
+
+use crate::db::postgres::shared_config::Setting;
+
+pub async fn channel_ai(
+    pool: &PgPool,
+    id: u64,
+    parent: u64,
+    initial: &ProviderKind,
+    change: Option<&ProviderKind>,
+) -> Result<ProviderKind> {
+    let mut tx = pool.begin().await?;
+    let key = id.to_string();
+    let address = Setting("channel_ai", &key);
+    let mut saved = address.lock_preference(&mut tx).await?;
+    let inherited = saved.is_none() && parent != id;
+    if inherited {
+        saved = Setting("channel_ai", &parent.to_string())
+            .read(&mut *tx)
+            .await?;
+    }
+    let mut state = match saved {
+        Some(raw) => serde_json::from_str::<serde_json::Value>(&raw)?,
+        None => serde_json::json!({"provider":initial.as_str()}),
+    };
+    let current = state["provider"]
+        .as_str()
+        .and_then(ProviderKind::from_str)
+        .filter(ProviderKind::is_supported)
+        .ok_or_else(|| anyhow::anyhow!("invalid channel AI"))?;
+    if inherited {
+        state = serde_json::json!({"provider":current.as_str(),"after":0})
+    }
+    if let Some(target) = change {
+        anyhow::ensure!(
+            target.is_supported() && current == *initial,
+            "채널 담당이 바뀌었습니다. 다시 선택해 주세요."
+        );
+        anyhow::ensure!(
+            !crate::db::dispatched_sessions::hosted_execution::external::thread_is_external_pg(
+                &mut *tx, &key
+            )
+            .await?,
+            "외부 연결을 해제한 뒤 AI를 바꿀 수 있습니다."
+        );
+        state["provider"] = target.as_str().into();
+        state["after"] = state["consumed"].as_u64().unwrap_or_default().into();
+    }
+    if change.is_some() || inherited {
+        address.put(&mut *tx, &state.to_string(), true).await?;
+    }
+    tx.commit().await?;
+    Ok(change.cloned().unwrap_or(current))
 }
 
 pub const CHANNEL_AGENTS_SQL: &str = "(SELECT a.*, COALESCE(k.value::jsonb->>'provider', a.provider) AS channel_provider

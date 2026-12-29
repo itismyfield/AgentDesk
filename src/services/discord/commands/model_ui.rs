@@ -170,18 +170,42 @@ pub(super) fn build_model_picker_options(
     default_model: &str,
     default_source: &str,
 ) -> Vec<serenity::CreateSelectMenuOption> {
-    build_model_picker_option_specs(
-        provider,
-        pending_model,
-        override_model,
-        default_model,
-        default_source,
-    )
-    .into_iter()
-    .map(|entry| {
-        serenity::CreateSelectMenuOption::new(entry.label, entry.value)
-            .description(entry.description)
-            .default_selection(entry.selected)
-    })
-    .collect()
+    let mut options = Vec::new();
+    for (p, label) in [
+        (ProviderKind::Claude, "Claude"),
+        (ProviderKind::Codex, "Codex"),
+        (ProviderKind::Antigravity, "Gemini"),
+    ] {
+        let active = &p == provider;
+        let selected = pending_model.and_then(|raw| match raw.split_once('|') {
+            Some((id, value)) => (id == p.as_str()).then_some(value),
+            None => active.then_some(raw),
+        });
+        let entries = build_model_picker_option_specs(
+            &p,
+            selected,
+            override_model.filter(|_| active && pending_model.is_none()),
+            if active { default_model } else { "default" },
+            if active {
+                default_source
+            } else {
+                SOURCE_PROVIDER_DEFAULT
+            },
+        );
+        for entry in entries.into_iter().take(8) {
+            let value = format!("{}|{}", p.as_str(), entry.value);
+            if !is_valid_discord_select_option_value(&value) {
+                continue;
+            }
+            options.push(
+                serenity::CreateSelectMenuOption::new(
+                    truncate_picker_text(&format!("{label} · {}", entry.label)),
+                    value,
+                )
+                .description(entry.description)
+                .default_selection(entry.selected || selected.is_some_and(is_default_picker_value)),
+            );
+        }
+    }
+    options
 }

@@ -289,7 +289,8 @@ fn build_model_picker_action_rows(
     .min_values(1)
     .max_values(1);
 
-    let can_submit = snapshot.can_save(provider, pending_model);
+    let can_submit = pending_model.is_some_and(|value| value.contains('|'))
+        || snapshot.can_save(provider, pending_model);
 
     let submit_button =
         serenity::CreateButton::new(ModelPickerAction::Submit.custom_id(target_channel_id))
