@@ -104,7 +104,9 @@ class ResourceOwner:
             raise InstanceError("resource declaration changed")
         self.deadline, self.items, self._kinds = deadline, [], []
         self._hc, self._helper = None, None
-        self._commands, self._close_order, self._blocked = [], [], False
+        self._pending_panes = {"hc": set(), "tmux": set()}
+        self._commands, self._close_order, self._cleanup_pending = [], [], []
+        self._blocked = False
         self._closed, self._started, self.pg, self.hc, self.tmux = False, False, {}, {}, {}
 
     def _remaining(self):
@@ -131,8 +133,10 @@ class ResourceOwner:
         if child.poll() is not None:
             return
         child.send_signal(request)
+        remaining = max(0, deadline - time.monotonic())
+        reserve = 0 if request == self.pg_shutdown else min(1, remaining / 2)
         try:
-            child.wait(timeout=max(0, deadline - time.monotonic()))
+            child.wait(timeout=remaining - reserve)
         except subprocess.TimeoutExpired:
             if request == self.pg_shutdown:
                 raise CleanupPending(self) from None
@@ -311,34 +315,51 @@ class ResourceOwner:
             finally:
                 os.close(parent)
 
+    def _close_child(self, kind, child, deadline):
+        panes = self._pending_panes.get(kind)
+        if panes is not None and child.poll() is None:
+            current = _descendants(child.pid)
+            panes.update(current)
+            self._adopt_pane_sockets(current)
+        if kind == "hc" and self._hc is not None:
+            self._hc.close(deadline=deadline)
+        else:
+            self._stop(child, deadline, self.pg_shutdown if kind == "postgres" else signal.SIGTERM)
+        if panes is not None:
+            for pid in tuple(panes):
+                lifecycle.wait_gone(pid, deadline)
+                panes.remove(pid)
+            self._adopt_pane_sockets(panes)
+        if child.poll() is None or (kind == "postgres" and child.returncode != 0):
+            raise CleanupPending(self)
+        if kind == "helper":
+            self._helper = None
+        else:
+            self._close_order.append(kind)
+
     def close(self, deadline):
         if self._blocked:
             raise CleanupPending(self)
+        self._closed = False
+        self._cleanup_pending.clear()
         try:
             self._check_sockets()
+            remaining = [(kind, child) for kind, child in zip(self._kinds, self.items)
+                         if kind not in self._close_order]
             if self._helper is not None:
-                self._stop(self._helper, deadline)
-                self._helper = None
-            for kind, child in reversed(list(zip(self._kinds, self.items))):
-                if kind in self._close_order:
-                    continue
-                if kind in ("tmux", "hc"):
-                    panes = _descendants(child.pid) if child.poll() is None else set()
-                    self._adopt_pane_sockets(panes)
-                    if kind == "hc" and self._hc is not None:
-                        self._hc.close(deadline=deadline)
-                    else:
-                        self._stop(child, deadline)
-                    for pid in panes:
-                        lifecycle.wait_gone(pid, deadline)
-                    self._adopt_pane_sockets(panes)
-                else:
-                    self._stop(child, deadline, self.pg_shutdown if kind == "postgres" else signal.SIGTERM)
-                if child.poll() is None:
-                    raise CleanupPending(self)
-                if kind == "postgres" and child.returncode != 0:
-                    raise CleanupPending(self)
-                self._close_order.append(kind)
+                remaining.append(("helper", self._helper))
+            failure = None
+            while remaining:
+                now = time.monotonic()
+                child_deadline = now + (deadline - now) / len(remaining)
+                kind, child = remaining.pop()
+                try:
+                    self._close_child(kind, child, child_deadline)
+                except (CleanupPending, lifecycle.CleanupPending, OSError, subprocess.TimeoutExpired) as error:
+                    self._cleanup_pending.append(kind)
+                    failure = failure or error
+            if failure is not None:
+                raise failure
             self._check_sockets(remove=True)
         except CleanupPending:
             raise
@@ -381,5 +402,6 @@ class ResourceOwner:
         if self._helper is not None:
             entries.append({"kind": "helper", "pid": self._helper.pid, "exitcode": self._helper.poll()})
         return {"sockets": sockets, "resources": entries, "close_order": list(self._close_order),
+                "cleanup_pending": list(self._cleanup_pending),
                 "known_resources_closed": self._closed and not self._blocked,
                 "postgres": self.pg, "hc": self.hc, "tmux": self.tmux, "commands": list(self._commands)}
