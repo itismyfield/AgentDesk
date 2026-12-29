@@ -1,0 +1,33 @@
+stateDiagram-v2
+    state "턴 끝" as Record {
+        [*] --> Running
+        Running --> Reserved : Reserve 입력 번호 보존
+        Reserved --> Joined : Confirm 같은 턴의 합류 증명
+        Reserved --> Refused : Confirm 거절
+        Joined --> Done : Close 완료·중단·분류 거절에도 합류 번호 기록
+        Refused --> Declined : Close 원래 번호만
+        Done --> [*]
+        Declined --> [*]
+    }
+    state "프로젝트 실행" as Project {
+        [*] --> Waiting : pending 보고
+        Waiting --> Waiting : Time 예정 시각 도래
+        Waiting --> Ready : Schedule 현재 번호의 끝 확인 또는 미전달 건의 새 예정 시각
+        Waiting --> Check : Observe 5분 경과
+        Check --> Blocked : Block 불가 사유와 예정 시각
+        Blocked --> Check : Observe 다음 진행 주기
+        Check --> Owner : Observe 실행 노드의 입력 확인
+        Owner --> Blocked : 대기 중 또는 확인 실패
+        Owner --> Session : 입력 없음
+        Session --> Blocked : 세션 또는 자식 작업 중
+        Session --> Ready : Schedule 유휴 또는 정리됨
+        Ready --> Waiting : Postpone 전달 전 새 대기 보고, 번호 유지
+        Ready --> Admitted : Admit 같은 번호로 접수
+        Admitted --> Ready : Restart 저장 전 재시작
+        Admitted --> Sent : Save 접수 결과 저장
+        Sent --> [*]
+    }
+    [*] --> Record
+    [*] --> Project
+    state "이미 끝났지만 합류 번호가 없는 실행" as Legacy
+    Legacy --> Check : Observe 5분 경과

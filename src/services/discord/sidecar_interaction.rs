@@ -432,7 +432,7 @@ pub(super) async fn handle_sidecar_interaction(
     )
     .await
     {
-        return ephemeral_reply(ctx, component, "Not authorized for this bot.").await;
+        return ephemeral_reply(ctx, component, "이 봇을 사용할 권한이 없어요.").await;
     }
 
     let message_id = component.message.id;

@@ -366,3 +366,64 @@ fn notices_exclude_input_and_close_and_never_follow_an_ambiguous_execution() {
         );
     });
 }
+
+#[test]
+fn seven_rex_sessions_share_process_evidence_without_launching_a_reader() {
+    let core = FakeCore::start(HostKind::Rex);
+    core.world().pid = Some(std::process::id());
+    let names: Vec<_> = (0..7).map(|i| core.open_outside(&i.to_string())).collect();
+    let read = |name: &str| {
+        let host = core.host();
+        live_process(
+            &*host,
+            HostSessionRef {
+                kind: host.kind(),
+                name,
+            },
+        )
+    };
+    for name in &names {
+        assert_eq!(
+            read(name),
+            Ok(Some(process_stamp(std::process::id()).unwrap()))
+        );
+    }
+    let calls = core
+        .world()
+        .calls
+        .iter()
+        .filter(|m| *m == "com.superlogical.terminal.process")
+        .count();
+    let started = std::fs::read_dir(core.rex_binary().with_file_name("calls"))
+        .unwrap()
+        .count();
+    assert_eq!((calls, started), (names.len(), 0));
+    for state in ["working", "done"] {
+        let tick = Instant::now();
+        for (i, name) in names.iter().enumerate() {
+            core.world().sessions[i].report(state);
+            let host = core.host();
+            let session = HostSessionRef {
+                kind: host.kind(),
+                name,
+            };
+            let (stamp, sample) = stamped(&*host, session, Some(tick)).unwrap().unwrap();
+            assert_eq!(stamp.pid, std::process::id());
+            let other = core.host().snapshot(session, Some(tick)).unwrap().unwrap();
+            assert_eq!(other.foreground, Some(stamp.pid));
+            assert_eq!(sample.status.unwrap().rests(), state == "done");
+        }
+    }
+    let count = |method: &str| core.world().calls.iter().filter(|m| *m == method).count();
+    assert_eq!(count("com.superlogical.terminal.process"), 3 * names.len());
+    assert_eq!(count("com.superlogical.terminal.program_status"), 0);
+    assert_eq!(count("session.attach"), names.len());
+    core.world().restarts += 1;
+    assert!(read(&names[0]).unwrap().is_some());
+    core.reachable(false);
+    assert!(read(&names[0]).is_err());
+    core.reachable(true);
+    assert!(read(&names[0]).unwrap().is_some());
+    core.world().sessions[0].end(Some(0));
+    assert_eq!(read(&names[0]), Ok(None));
+}
