@@ -8,7 +8,7 @@ mod agents_remote_requests;
 mod agents_setup;
 mod agents_turn_deliver;
 pub(in crate::server) mod agents_turn_target {
-    pub(super) use adk_discord::agents_turn_target::*;
+    pub(super) use adk_chat::agents_turn_target::*;
     pub(in crate::server) mod rotation;
 }
 pub mod analytics;
@@ -80,7 +80,7 @@ use axum::{
 use std::sync::Arc;
 
 use crate::error::{AppError, ErrorCode};
-use crate::services::discord::health::HealthRegistry;
+use crate::services::chat::status::HealthRegistry;
 use crate::utils::loopback_url::is_loopback_host;
 use adk_runtime::services::transcript_view::LiveTranscriptView;
 

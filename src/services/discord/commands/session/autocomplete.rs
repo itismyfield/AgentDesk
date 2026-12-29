@@ -1,4 +1,4 @@
-use crate::services::discord::id_bridge;
+use crate::services::chat::ids;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,9 +15,9 @@ use crate::db::dispatched_sessions::{
     load_live_bound_session_ids_pg, load_session_rebind_context_pg,
 };
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::SharedData;
+use crate::services::chat::SharedData;
 #[cfg(unix)]
-use crate::services::discord::previous_provider_session::canonical_lookup;
+use crate::services::chat::previous_provider_session::canonical_lookup;
 use crate::services::session_resume::catalog;
 use adk_engine::services::session_selector_validity::agy_transcript;
 
@@ -34,7 +34,7 @@ pub(super) async fn autocomplete_session(
         session_choices(
             &data.shared,
             &data.provider,
-            id_bridge::channel_id(ctx.channel_id()),
+            ids::channel_id(ctx.channel_id()),
             partial,
             deadline,
         )
@@ -109,7 +109,7 @@ async fn agy_recorded(
     shared: &Arc<SharedData>,
     channel: ChannelId,
 ) -> Option<(String, Option<(String, String)>)> {
-    use crate::services::discord::agy_delivery::recorded_conversation;
+    use crate::services::chat::agy_delivery::recorded_conversation;
     let provider = ProviderKind::Antigravity;
     let pool = shared.pg_pool.as_ref()?;
     let HostedLookup::Found(row) =
@@ -143,7 +143,7 @@ pub(super) async fn autocomplete_cwd(
         }
         let core = ctx.data().shared.core.lock().await;
         core.sessions
-            .get(&id_bridge::channel_id(ctx.channel_id()))
+            .get(&ids::channel_id(ctx.channel_id()))
             .and_then(|session| session.current_path.as_ref())
             .map(|path| (format!("현재 작업 · {path}"), path.clone()))
             .into_iter()

@@ -1,0 +1,1 @@
+adk-discord src/services/discord/turn_presence/typing_indicator.rs services::discord::turn_presence::typing_indicator::tests::recorded_terminal_stops_only_its_typing_even_with_a_pending_send adk-chat src/services/discord/typing.rs services::chat::watch::typing::tests::recorded_terminal_stops_only_its_typing_even_with_a_pending_send

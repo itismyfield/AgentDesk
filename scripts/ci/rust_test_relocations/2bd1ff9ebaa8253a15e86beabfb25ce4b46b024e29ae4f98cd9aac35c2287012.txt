@@ -1,0 +1,1 @@
+agentdesk src/services/discord/admin_host_guard_tests.rs services::discord::admin_host_guard::tests::headless_refuses_a_configured_turn_before_its_runtime_recreate_pg agentdesk src/services/chat/host/admin_guard_tests.rs services::chat::admin_host_guard::tests::headless_refuses_a_configured_turn_before_its_runtime_recreate_pg

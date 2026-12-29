@@ -1,7 +1,7 @@
 use super::super::a2ui::command::reply;
 use super::super::{Error, formatting::Context};
 use crate::receipt;
-use crate::services::discord::formatting::tool_markdown::command_reason;
+use crate::services::chat::formatting::tool_markdown::command_reason;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, poise::ChoiceParameter)]
 enum UsagePeriod {
@@ -14,7 +14,7 @@ enum UsagePeriod {
 
 #[doc = "토큰 사용량과 한도를 확인합니다"]
 #[poise::command(slash_command, rename = "usage")]
-pub(in crate::services::discord) async fn cmd_usage(
+pub(in crate::services::chat) async fn cmd_usage(
     ctx: Context<'_>,
     #[description = "집계 기간 · 한도 기준 또는 최근 30일"] period: Option<UsagePeriod>,
 ) -> Result<(), Error> {
@@ -135,6 +135,7 @@ fn build_usage_report(data: &receipt::ReceiptData) -> String {
 }
 
 #[cfg(test)]
+#[path = "receipt/tests"]
 mod tests {
     use super::*;
 

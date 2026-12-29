@@ -6,7 +6,7 @@ use std::{fs, path::PathBuf};
 #[cfg(all(test, unix))]
 use super::discord_thread_create_lock::ensure_secure_lock_directory;
 
-use crate::services::discord::http::ArchivedPublicPage;
+use crate::services::chat::http::ArchivedPublicPage;
 use poise::serenity_prelude as serenity;
 use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
@@ -299,13 +299,13 @@ async fn create_forum_post(
     applied_tags: &[u64],
     auto_archive_minutes: u16,
 ) -> Result<serenity::GuildChannel, String> {
-    let flags = crate::services::discord::http::link_preview_flags(Some(
-        crate::services::discord::id_bridge::channel_id(parent_id),
+    let flags = crate::services::chat::http::link_preview_flags(Some(
+        crate::services::chat::ids::channel_id(parent_id),
     ));
     let body = serde_json::to_vec(&json!({
         "name": name,
         "auto_archive_duration": auto_archive_minutes,
-        "message": crate::services::discord::http::relay_message_payload(starter, flags),
+        "message": crate::services::chat::http::relay_message_payload(starter, flags),
         "applied_tags": applied_tags.iter().map(u64::to_string).collect::<Vec<_>>(),
     }))
     .map_err(|err| format!("serialize forum post {name:?}: {err}"))?;

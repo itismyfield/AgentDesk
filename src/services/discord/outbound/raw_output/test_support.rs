@@ -1,7 +1,7 @@
 use poise::serenity_prelude as serenity;
 use serde_json::json;
 
-pub use crate::services::discord::krx_tui_o_test_host::repost_io_support::{
+pub use crate::services::chat::krx_tui_o_test_host::repost_io_support::{
     CHANNEL, Mock, Reply, reply,
 };
 

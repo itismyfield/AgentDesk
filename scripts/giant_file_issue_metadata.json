@@ -14,7 +14,7 @@
         "discord-relay"
       ],
       "files": [
-        "src/services/discord/tmux_watcher.rs"
+        "src/services/chat/tmux_watcher.rs"
       ]
     },
     {
@@ -82,41 +82,41 @@
       "files": [
         "src/services/discord/commands/text_commands.rs",
         "src/services/discord/formatting.rs",
-        "src/services/discord/meeting_orchestrator.rs",
-        "src/services/discord/mod.rs",
-        "src/services/discord/router/message_handler/headless_turn.rs",
+        "src/services/chat/meeting_orchestrator.rs",
+        "src/services/chat/mod.rs",
+        "src/services/chat/input/start/headless_turn.rs",
         "src/services/discord_config_audit.rs",
         "src/services/tui_prompt_dedupe.rs",
-        "src/services/discord/tmux_watcher.rs",
-        "src/services/discord/tmux_watcher/turn_stream_collector.rs",
-        "src/services/discord/recovery_engine/restore_inflight.rs",
-        "src/services/discord/router/message_handler/intake_turn.rs",
-        "src/services/discord/router/intake_gate.rs",
-        "src/services/discord/health/recovery.rs",
-        "src/services/discord/watchers/lifecycle.rs",
-        "src/services/discord/tmux.rs",
+        "src/services/chat/tmux_watcher.rs",
+        "src/services/chat/tmux_watcher/turn_stream_collector.rs",
+        "src/services/chat/recovery/restore_inflight.rs",
+        "src/services/chat/input/start/intake_turn.rs",
+        "src/services/discord/receive.rs",
+        "src/services/chat/status/recovery.rs",
+        "src/services/chat/watchers/lifecycle.rs",
+        "src/services/chat/tmux.rs",
         "src/services/codex_tui/rollout_tail.rs",
-        "src/services/discord/session_relay_sink.rs",
+        "src/services/chat/session_relay_sink.rs",
         "src/services/discord/outbound/turn_output_controller.rs",
-        "src/services/discord/relay_recovery.rs",
-        "src/services/discord/turn_finalizer.rs",
-        "src/services/discord/turn_bridge/stream_tick.rs",
-        "src/services/discord/turn_view_reconciler.rs",
-        "src/services/discord/tui_prompt_relay/synthetic_start.rs",
+        "src/services/chat/relay_recovery.rs",
+        "src/services/chat/finish.rs",
+        "src/services/chat/turn_bridge/stream_tick.rs",
+        "src/services/chat/marks.rs",
+        "src/services/chat/terminal/synthetic_start.rs",
         "src/services/tmux_common.rs",
-        "src/services/discord/recovery_engine/manual_rebind/mod.rs",
+        "src/services/chat/recovery/manual_rebind/mod.rs",
         "src/services/discord/catch_up.rs"
       ]
     },
     {
       "number": 5447,
       "state": "closed",
-      "title": "Decompose src/services/discord/health/snapshot.rs (prod 1,240 LoC) — giant 트랙 종료 결정(09-04)에 따라 registry 포인터·deadline 정리 후 재판정",
+      "title": "Decompose src/services/chat/status/snapshot.rs (prod 1,240 LoC) — giant 트랙 종료 결정(09-04)에 따라 registry 포인터·deadline 정리 후 재판정",
       "owners": [
         "discord-relay"
       ],
       "files": [
-        "src/services/discord/health/snapshot.rs"
+        "src/services/chat/status/snapshot.rs"
       ]
     },
     {
@@ -127,7 +127,7 @@
         "discord-relay"
       ],
       "files": [
-        "src/services/discord/tmux_watcher_registry.rs"
+        "src/services/chat/tmux_watcher_registry.rs"
       ]
     },
     {
@@ -149,8 +149,8 @@
         "discord-relay"
       ],
       "files": [
-        "src/services/discord/mod.rs",
-        "src/services/discord/router/message_handler/headless_turn.rs",
+        "src/services/chat/mod.rs",
+        "src/services/chat/input/start/headless_turn.rs",
         "src/services/discord_config_audit.rs"
       ]
     }

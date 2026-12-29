@@ -1,0 +1,1 @@
+adk-discord src/services/discord/health/provider_probe.rs services::discord::health::provider_probe::tests::snapshot_follows_the_configured_runner_role adk-chat src/services/chat/status/provider_probe.rs services::chat::status::provider_probe::tests::snapshot_follows_the_configured_runner_role

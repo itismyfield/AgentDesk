@@ -1,0 +1,1 @@
+adk-discord src/services/discord/turn_presence/activity/unbound/live_tests.rs services::discord::turn_presence::activity::unbound::live::tests::unbound_registrations_read_only_the_resolved_config_file adk-chat src/services/chat/watch/activity/unbound/live_tests.rs services::chat::watch::activity::unbound::live::tests::unbound_registrations_read_only_the_resolved_config_file

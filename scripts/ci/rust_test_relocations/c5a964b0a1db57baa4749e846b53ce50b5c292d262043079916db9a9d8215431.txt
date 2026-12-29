@@ -1,0 +1,1 @@
+adk-discord src/services/discord/turn_view_reconciler/tests.rs services::discord::turn_view_reconciler::tests::reg_7832_cleanup_retry_restores_observed_receipt_and_idle_completion adk-chat src/services/chat/marks/tests.rs services::chat::marks::tests::reg_7832_cleanup_retry_restores_observed_receipt_and_idle_completion

@@ -1,4 +1,4 @@
-use crate::services::discord::restart_report::RestartReportContext;
+use crate::services::chat::restart_report::RestartReportContext;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use super::dcserver_restart_marker::{
     QuickRestartMarker, RestartMarkerCreateError, create_quick_restart_marker_for_attempt,
 };
-use crate::services::discord::restart_terminal_proof::{RestartTerminalProof, terminal_proof};
+use crate::services::chat::restart_terminal_proof::{RestartTerminalProof, terminal_proof};
 
 const DEFERRED_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL_INTERVAL: Duration = Duration::from_millis(500);

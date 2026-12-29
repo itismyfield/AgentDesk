@@ -1,4 +1,4 @@
-<!-- doc-path-refs: removed src/services/discord/dispatch_policy.rs -->
+<!-- doc-path-refs: removed src/services/chat/dispatch_policy.rs -->
 # Discord 테스트 채널 E2E 상시 실행 설계
 
 <!-- doc-path-refs: removed src/services/cluster/execution_capacity.rs -->
@@ -37,7 +37,7 @@ S0는 두 맥의 보존 deploy 로그를 읽기 전용 복사본으로 집계하
 (`docs/test-infra.design.md:38`, :192). 부모 채널을 시험 allowlist에 넣고, 매번 새 thread의
 실제 parent가 그 부모인지 확인한 뒤에만 Driver 전송을 허용한다. 이름/category 표시만으로 허용하지 않는다.
 Notify는 turn sender로 허용하지 않고, Announce의 일반 입력은 기존 announce 분기를 사용한다
-(`src/services/discord/dispatch_policy.rs:233`). 결과 알림을 provider가 받는 채널에 보내 재귀 실행시키지 않는다.
+(`src/services/chat/dispatch_policy.rs:233`). 결과 알림을 provider가 받는 채널에 보내 재귀 실행시키지 않는다.
 
 ### 1.2 코드에서 확인한 현재 단언
 
@@ -57,7 +57,7 @@ Notify는 turn sender로 허용하지 않고, Announce의 일반 입력은 기�
 | host API | `src/db/session_evidence.rs:8`에는 host 없음; :64는 thread 제외. `herdr.py:187`은 channel/provider/bound/pane/nonce 확인 | thread host는 새 exact identity join 필요. 세션 이름/기존 session-evidence API만으로 해결 불가 |
 
 위 YAML들의 경로는 `tests/e2e/tui_relay/scenarios/`, Python child는 `scripts/e2e/tui_relay/`다.
-이미 있는 **queued_head의 Herdr gate 포함**(`src/services/discord/router/intake_gate/busy_inject.rs:90`)과
+이미 있는 **queued_head의 Herdr gate 포함**(`src/services/chat/input/busy_send.rs:90`)과
 **#8115 제품 수정**은 다시 구현하지 않는다. #8115는 main에 포함된 `135a168e6`(#8129)가
 `src/services/cluster/execution_capacity.rs:57`에서 슬롯 미광고 primary만 보존하도록 고쳤다.
 대상 PG 시험도 `src/services/cluster/intake_router_hook/agent_execution_node_tests.rs`의
@@ -171,7 +171,7 @@ runtime witness가 있어야 한다. witness가 없으면 `UNEVALUABLE(precondit
 무조건 적용하지 않고, runtime capability가 없는 칸은 queue 동작 대조 또는 명시 gap으로 둔다.
 
 **무인 Driver의 bot 입력은 사람 입력 원증상을 그대로 재현하지 못한다.**
-`src/services/discord/router/intake_gate.rs:491`, :527은 Announce/allowed bot과 human을 구분한다.
+`src/services/discord/receive.rs:491`, :527은 Announce/allowed bot과 human을 구분한다.
 `DISPATCH:`로 바꿔도 같은 경로가 되지 않는다.
 봇을 사람으로 위장하거나 `/turn/deliver` 성공을 Discord reaction 검증으로 치환하지 않는다.
 
@@ -205,7 +205,7 @@ actor 없는 두 bulk 이벤트 replay와 이를 버리는 뮤턴트는 제거 �
 
 관측 구현은 #8124 설계(:275)의 **serenity observer example + Python NDJSON 소비**를 따른다.
 Notify observer에만 GUILDS/GUILD_MESSAGES/GUILD_MESSAGE_REACTIONS의 필요한 intent를 부여한다.
-제품 Gateway intent는 그대로 둔다(`src/services/discord/runtime_bootstrap.rs:103`, :681).
+제품 Gateway intent는 그대로 둔다(`src/services/discord/connect.rs:103`, :681).
 Cargo.lock:2928의 serenity 0.12.5 `RawEventHandler`는 Event만 넘기며 callback을 별도 task로 dispatch한다
 (SDK `src/client/event_handler.rs:507`, `src/client/dispatch.rs:54`). callback counter/시각을
 원시 Gateway sequence/수신 순서로 부르면 안 된다. SDK `src/gateway/ws.rs:119`의 recv_json도 crate-private다.
@@ -248,9 +248,9 @@ Discord 생성→수신 지연은 별도 수치이며 server/observer의 서로 
 동일 native session의 실제 busy source이며, foreground hold tool 진입과 A terminal record를 남긴다.
 B 수신 직전 managed active claim/inflight와 durable external holder가 모두 없음을 동일 session/nonce에
 연결해 확인해야 한다. `native` 라벨만 붙이거나 managed 턴 A를 시작한 것만으로 이 조건을 충족하지 않는다.
-[기준 main intake gate L989–L1015](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/router/intake_gate.rs#L989-L1015)·[L1073](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/router/intake_gate.rs#L1073)의 managed active 큐잉/return과
+[기준 main intake gate L989–L1015](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/receive.rs#L989-L1015)·[L1073](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/receive.rs#L1073)의 managed active 큐잉/return과
 `router/message_handler/provider_dispatch/owner_input.rs:200`–:241의 external-holder/`hand_busy`는
-[기준 main intake turn L1753–L1768](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/router/message_handler/intake_turn.rs#L1753-L1768)과 다른 경로다.
+[기준 main intake turn L1753–L1768](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/chat/input/start/intake_turn.rs#L1753-L1768)과 다른 경로다.
 따라서 B가 실제 pre-submit busy 분기에 도달한 witness를 필수로 저장한다. 선행 상태나 분기 witness가
 없으면 `UNEVALUABLE(precondition)`이며 원증상 RED/GREEN으로 세지 않는다.
 
@@ -271,8 +271,8 @@ B를 A 종료 후 보내는 순차 시험은 불가능하다. 구체적으로 �
 trace는 인스턴스의 bounded observation NDJSON에 metadata만 기록하고, body/token/운영 session은 싣지 않는다.
 receipt 없는 host나 provider format은 `BLOCKED_CAPABILITY`다. 10초 경계·같은 시각·A end 직전/직후·
 늦게 도착한 source record를 deterministic replay로 검증한다. native source 순서와 수집 도착 순서를 구분한다.
-수리 전 고정 SHA에서 **위와 같은 선행/분기 witness** 및 [L1768](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/router/message_handler/intake_turn.rs#L1768)의 `hosted_tui_busy_pre_submit`을 함께 관측한다.
-이 조건의 [L1753](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/router/message_handler/intake_turn.rs#L1753) Herdr 제외→[L1768](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/discord/router/message_handler/intake_turn.rs#L1768) `defer_before_submit`은 A 종료 뒤 B를 처리해
+수리 전 고정 SHA에서 **위와 같은 선행/분기 witness** 및 [L1768](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/chat/input/start/intake_turn.rs#L1768)의 `hosted_tui_busy_pre_submit`을 함께 관측한다.
+이 조건의 [L1753](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/chat/input/start/intake_turn.rs#L1753) Herdr 제외→[L1768](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/chat/input/start/intake_turn.rs#L1768) `defer_before_submit`은 A 종료 뒤 B를 처리해
 `submit < A_end` 또는 10초 단언에 RED여야 한다. 수리 후 GREEN과 Herdr 제외를 복구한 뮤턴트 RED도
 동일 witness 조건으로 제출한다. 이미 Herdr를 포함하는 `queued_head_covers`나 managed 대조군의 GREEN만으로
 원증상을 통과시키지 않는다. 결과 순서만 유지돼도 시간 단언이 RED여야 한다.

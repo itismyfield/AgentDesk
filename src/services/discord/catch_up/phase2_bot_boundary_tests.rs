@@ -49,7 +49,7 @@ async fn a_bot_post_does_not_hide_an_input_intake_never_recorded() {
             expected_enqueues,
             "only a missed input is recovered"
         );
-        let snapshot = crate::services::discord::catch_up::fixtures::queued_items_for_tests(
+        let snapshot = crate::services::chat::catch_up::fixtures::queued_items_for_tests(
             &fx.shared, channel_id,
         )
         .await;

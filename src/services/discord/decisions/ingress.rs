@@ -81,9 +81,7 @@ fn cached_parent(
 ) -> Option<crate::domain::ids::ChannelId> {
     let guild = ctx.cache.guild(message.guild_id?)?;
     let thread = (guild.threads.iter()).find(|thread| thread.id == message.channel_id)?;
-    thread
-        .parent_id
-        .map(crate::services::discord::id_bridge::channel_id)
+    thread.parent_id.map(crate::services::chat::ids::channel_id)
 }
 
 pub async fn consumes(
@@ -111,5 +109,5 @@ pub async fn consumes(
 }
 
 #[cfg(test)]
-#[path = "ingress_tests.rs"]
+#[path = "../../chat/decisions/ingress_tests.rs"]
 mod tests;

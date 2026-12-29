@@ -67,6 +67,6 @@ it with another pull request's retry.
 The active list is empty after the repairs in this change. Original evidence is retained here; a repair must pass the required load proof before this change is ready for review.
 
 - `services::claude_tui::busy_inject_tests::an_owned_draft_is_entered_once_and_confirmed_from_the_transcript` — [failure run](https://github.com/itismyfield/AgentDesk/actions/runs/39602502973). Owned draft confirmation races the transcript fixture under load.
-- `services::discord::herdr_terminate::http_force::tests::force_duplicate_abort_restart_pg` — [failure run](https://github.com/itismyfield/AgentDesk/actions/runs/39703194502). Two cancel requests are not guaranteed to overlap before postlude removes the session.
+- `services::chat::herdr_terminate::http_force::tests::force_duplicate_abort_restart_pg` — [failure run](https://github.com/itismyfield/AgentDesk/actions/runs/39703194502). Two cancel requests are not guaranteed to overlap before postlude removes the session.
 - `services::platform::tmux::session_inventory::real_tests::u_inventory_missing_socket_real` — [failure run](https://github.com/itismyfield/AgentDesk/actions/runs/39746557961). The fixture's noncanonical temporary path disagrees with tmux's canonical socket diagnostic; ambient namespace environment also requires isolation.
 - `services::platform::tmux::session_inventory::tests::u_inventory_complete_stdout` — [failure run](https://github.com/itismyfield/AgentDesk/actions/runs/39423859570). Ambient namespace environment races parallel tests.

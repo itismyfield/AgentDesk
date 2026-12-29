@@ -1,6 +1,6 @@
 use super::*;
-use crate::services::discord;
-use crate::services::discord::id_bridge;
+use crate::services::chat;
+use crate::services::chat::ids;
 
 const DISPATCH: &str = "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000";
 
@@ -17,13 +17,13 @@ fn reply_from(
 ) -> serenity::Message {
     let mut reply = discord_message(channel_id, id, author_id, true, text);
     reply.message_reference = Some(serenity::MessageReference::from((
-        id_bridge::sdk_channel(channel_id),
-        id_bridge::sdk_message(to),
+        ids::sdk_channel(channel_id),
+        ids::sdk_message(to),
     )));
     reply
 }
 
-async fn authorize(shared: &discord::SharedData) {
+async fn authorize(shared: &chat::SharedData) {
     let mut settings = shared.settings.write().await;
     settings.owner_user_id = Some(OWNER_ID);
     settings.allow_all_users = true;
@@ -33,7 +33,7 @@ async fn authorize(shared: &discord::SharedData) {
 #[tokio::test(flavor = "current_thread")]
 async fn sweep_skips_replied_commands_and_recovers_everything_else() {
     let root = scoped_runtime_root();
-    let shared = discord::make_shared_data_for_tests();
+    let shared = chat::make_shared_data_for_tests();
     authorize(&shared).await;
     let provider = ProviderKind::Codex;
     let channel_id = ChannelId::new(4_655_301);
@@ -110,7 +110,7 @@ async fn sweep_skips_replied_commands_and_recovers_everything_else() {
 #[tokio::test(flavor = "current_thread")]
 async fn sweep_defers_a_command_when_own_identity_is_unknown() {
     let root = scoped_runtime_root();
-    let shared = discord::make_shared_data_for_tests();
+    let shared = chat::make_shared_data_for_tests();
     authorize(&shared).await;
     let provider = ProviderKind::Codex;
     let channel_id = ChannelId::new(4_655_302);

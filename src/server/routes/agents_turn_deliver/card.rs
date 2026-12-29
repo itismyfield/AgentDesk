@@ -1,9 +1,9 @@
 use super::*;
 use crate::db::postgres::shared_config::{self, Setting};
+use crate::services::chat::button_cards::{claim_pending, settle};
 use crate::services::cluster::{
     intake_router_hook::SessionOwnerResolution, node_registry::list_worker_nodes,
 };
-use crate::services::discord::chat_cards::{claim_pending, settle};
 use crate::services::session_forwarding::{
     self as forwarding, ForwardCallerContext, ForwardResolution,
 };

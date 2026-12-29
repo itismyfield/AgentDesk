@@ -163,7 +163,7 @@ python3 scripts/build_token.py -- cargo test --lib -- \
   memento_writer_hook_identity memento_turn_plan_never_schedules_raw_capture \
   --test-threads=1
 python3 scripts/build_token.py -- cargo test --lib \
-  services::discord::prompt_builder::memory_guidance::tests -- --test-threads=1
+  services::chat::prompt::memory_guidance::tests -- --test-threads=1
 python3 scripts/verify_memento_writer_consumption.py \
   --binary "$PWD/target/debug/agentdesk" --output-json /tmp/memento-consumption.json
 ```

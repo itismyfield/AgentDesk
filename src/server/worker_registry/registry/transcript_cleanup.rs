@@ -129,7 +129,7 @@ fn local_agy_conversation_ids(
         busy,
         root,
         group_gone,
-        crate::services::discord::agy_delivery::Plan::delivered,
+        crate::services::chat::agy_delivery::Plan::delivered,
     )
 }
 
