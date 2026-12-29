@@ -22,7 +22,7 @@ enum Release {
 }
 
 macro_rules! waits {
-    ($($id:ident, $name:literal, $release:ident, $label:literal $(, $prefix:literal, $suffix:literal)?;)*) => {
+    ($($id:ident, $name:literal, $release:ident, $label:literal;)*) => {
         #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, serde::Deserialize)]
         pub enum WaitReason { $(#[serde(rename = $name)] $id,)* }
         impl WaitReason {
@@ -34,10 +34,8 @@ macro_rules! waits {
                 }
             }
         }
-        macro_rules! wait_text {
-            () => { concat!($(" WHEN '", $name, "' THEN ", $($prefix,)? "'", $label, "'", $($suffix,)? )*) };
-        }
-        pub(crate) use wait_text;
+        pub(crate) static WAIT_LABELS: std::sync::LazyLock<Value> =
+            std::sync::LazyLock::new(|| json!({$($name: $label,)*}));
     }
 }
 
@@ -53,14 +51,14 @@ waits! {
     FileConflict, "file_conflict", Event, "같은 파일을 고치는 일감이 끝나기를 기다려요";
     Judging, "judging", Event, "다른 판정이 끝나기를 기다려요";
     RetryAfter, "retry_after", Clock, "오류가 나서 잠시 뒤 다시 해요";
-    Needs, "needs", Existing, "앞선 일감을 기다려요", "", " || COALESCE(' · ' || needs.names, '')";
+    Needs, "needs", Existing, "앞선 일감을 기다려요";
     Budget, "budget", Existing, "예산이 정해지기를 기다려요";
     HoldCondition, "hold_condition", Existing, "보류 조건이 풀리기를 기다려요";
     HoldImpossible, "hold_impossible", Action, "보류 조건을 충족할 수 없어요. 조건을 바꾸거나 보류를 풀어 주세요";
     WorkspaceMissing, "workspace_missing", Action, "작업 공간 설정이 없어요. 프로젝트의 작업 공간을 다시 연결해 주세요";
     PausedBuildNodes, "paused_build_nodes", Action, "빌드 컴퓨터를 멈춰 두었어요. 일시 정지 설정을 확인해 주세요";
     NoNode, "no_node", Action, "실행을 확인할 수 없어요. 작업 컴퓨터의 연결과 허용 목록, 자원과 봇 채널 연결을 확인해 주세요";
-    RepoUnmapped, "repo_unmapped", Action, "저장소를 열 수 없어요. 저장소 연결과 경로를 확인해 주세요", "COALESCE(run.repo_error, ", ")";
+    RepoUnmapped, "repo_unmapped", Action, "저장소를 열 수 없어요. 저장소 연결과 경로를 확인해 주세요";
     Stuck, "stuck", Action, "이어서 할 일을 찾지 못했어요. 남은 단계의 시작 조건을 확인해 주세요";
     Unposted, "unposted", Action, "결정 요청이 세 번 이상 실패했어요. 담당자와 채널 연결을 확인하고 결정을 제출해 주세요";
 }

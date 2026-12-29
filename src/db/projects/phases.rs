@@ -29,7 +29,7 @@ macro_rules! open_choice {
 pub(super) use open_choice;
 
 macro_rules! listed {
-    ($rest:expr) => {
+    ($labels:literal, $rest:literal) => {
         concat!(
             "WITH approvals AS (
                  SELECT DISTINCT ON (r.item_uid) r.item_uid, d.request_id, d.created_at, r.stage_id,
@@ -71,9 +71,10 @@ macro_rules! listed {
                              WHEN 'planned' THEN '프로젝트를 켜면 시작해요'
                              WHEN 'stopped' THEN '프로젝트를 다시 켜면 이어서 해요'
                              WHEN 'review' THEN '담당 에이전트의 판단을 기다려요'
-                             ", $crate::domain::pipeline::wait_text!(), "
+                             WHEN 'needs' THEN (c.labels->>c.reason) || COALESCE(' · ' || needs.names, '')
+                             WHEN 'repo_unmapped' THEN COALESCE(run.repo_error, c.labels->>c.reason)
                              WHEN 'unknown' THEN '실행이 살아 있는지 확인하지 못했어요'
-                             ELSE '이어서 할 차례를 기다려요' END) END AS pending
+                             ELSE COALESCE(c.labels->>c.reason, '이어서 할 차례를 기다려요') END) END AS pending
                  FROM project_items i JOIN projects p ON p.id = i.project_id
                  LEFT JOIN approvals a ON a.item_uid = i.uid
                  LEFT JOIN LATERAL (
@@ -181,7 +182,7 @@ macro_rules! listed {
                            AND jsonb_typeof(r.evidence->'limit_review'->'topic') = 'string'
                            AND jsonb_typeof(r.evidence->'limit_review'->'sent_at') = 'string'
                          ORDER BY r.reserved_at DESC, r.id LIMIT 1) END AS waiting) w
-                 CROSS JOIN LATERAL (SELECT CASE
+                 CROSS JOIN LATERAL (SELECT ", $labels, "::jsonb AS labels, CASE
                      WHEN w.waiting->>'reason' <> 'agent_question'
                           OR i.status NOT IN ('waiting', 'ready', 'running', 'needs_decision') THEN NULL
                      WHEN run.why = 'unknown' OR run.stage_id IS NOT NULL AND run.why IS NULL THEN run.why
@@ -219,6 +220,7 @@ pub(super) struct PhaseClock {
 impl PhaseClock {
     pub(super) async fn read(conn: &mut PgConnection, ids: Vec<Uuid>) -> Result<Self, sqlx::Error> {
         let before = sqlx::query_scalar(listed!(
+            "NULL",
             "SELECT COALESCE(jsonb_object_agg(uid, phases), '{}') FROM listed WHERE uid = ANY($1)"
         ))
         .bind(&ids)
@@ -228,7 +230,7 @@ impl PhaseClock {
     }
 
     pub(super) async fn sync(self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
-        sqlx::query(listed!(
+        sqlx::query(listed!("NULL",
             "UPDATE project_items i SET stage_entered_at = NOW(), revision = i.revision + 1
              FROM listed l WHERE l.uid = ANY($1) AND i.uid = l.uid
                AND i.stage_entered_at < NOW() AND l.phases IS DISTINCT FROM $2::jsonb->(l.uid::text)"
