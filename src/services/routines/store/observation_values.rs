@@ -11,7 +11,7 @@ pub(super) fn truncate_chars(value: &str, max_chars: usize) -> String {
     }
 }
 
-pub(super) fn bounded_observation_push(
+pub(in crate::services::routines) fn bounded_observation_push(
     observations: &mut Vec<Value>,
     total_bytes: &mut usize,
     max_items: usize,
