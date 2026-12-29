@@ -255,6 +255,8 @@ allowed_bot_ids: [900003]
         path = root / "config/agentdesk.yaml"
         config = read_json(path)
         workspace = config["workspaces"]["lab"]
+        repo, = config["github"]["repos"]
+        self.assertEqual(config["github"]["repo_dirs"][repo], workspace["tools_dir"])
         self.assertEqual(Path(workspace["tools_dir"]), root / "home/workspaces/claude")
         workspace["tools_dir"] = str(self.home)
         path.write_text(json.dumps(config))
