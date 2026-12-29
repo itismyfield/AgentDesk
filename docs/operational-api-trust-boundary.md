@@ -36,8 +36,8 @@ Tailscale·신뢰 Wi-Fi 환경에서 같은 바인드와 opt-in을 유지했음�
 인터페이스가 있는 호스트도 그 주소로 오는 TCP 연결을 받는다. 따라서 tailnet이라는
 제한은 이 주소 자체로 집행되지 않고, 아래 출처 필터가 HTTP 응답 단계에서 집행한다.
 
-[출처 필터](../src/server/web_surface/peer_filter.rs)는 HTTP 표면 전체(`/api/*`,
-`/ws`, `/hooks/*`, `/tui/*`, 대시보드)에서 소켓 peer 주소만으로 출처를 가른다.
+[출처 필터](../src/server/web_surface/peer_filter.rs)는 모든 HTTP 요청의 출처를
+소켓의 상대 주소로 판단한다.
 프록시 헤더는 보지 않는다. 필터는 주소 대역을 판정할 뿐이며, peer가 이 소유자의
 tailnet에 속한 기기인지는 확인하지 않는다. 분류는 loopback(127.0.0.0/8, ::1),
 Tailscale(100.64.0.0/10, fd7a:115c:a1e0::/48), 그 밖이다. 사설 LAN(10/8·172.16/12·
@@ -117,7 +117,7 @@ A에서 재시도해야 한다.
 [API 인증 미들웨어](../src/server/routes/auth.rs)는 토큰 미설정 시 일반 요청을
 통과시킨다. 도달 가능한 호출자는 경로별 추가 제한이 없는 조회·변경 API를
 인증 없이 호출할 수 있다. 기존 경로별 제한은 이 결정이나 바인드 opt-in으로
-해제되지 않는다. 예를 들어 `/tui/*`, `/hooks/*` 및 내부 제어 경로는 loopback
+해제되지 않는다. `/hooks/*`와 내부 제어 경로는 loopback
 접속 또는 설정된 Bearer 토큰을 요구하므로 토큰 미설정 상태의 원격 호출을 거부한다.
 [`/api/discord/send`](../src/server/routes/health_api.rs)에도 별도의 loopback 또는
 Bearer 검사가 있다.
