@@ -339,7 +339,7 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
                 drop(store);
                 shared
                     .native_effects()
-                    .settle_if_answered(&owner, &id)
+                    .settle_terminal(&owner, &id, Run::Ended)
                     .await;
                 let mut store = owner.lock().await;
                 if store.restart_group(&id, nonce).is_some() {
@@ -558,6 +558,13 @@ pub async fn settle_ended(
         .await
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Run {
+    Idle,
+    Live,
+    Ended,
+}
+
 impl NativeEffectPorts<'_> {
     pub async fn settle_idle(&self, channel: ChannelId, token: &Arc<super::CancelToken>) -> bool {
         let provider = self.shared.provider.as_str();
@@ -566,17 +573,17 @@ impl NativeEffectPorts<'_> {
             && let Ok(Some(owner)) = owners.existing(channel.get()).await
             && let Some((id, _)) = idle_attempt(&owner, provider, &mailbox, token).await
         {
-            self.settle_terminal(&owner, &id, true).await;
+            self.settle_terminal(&owner, &id, Run::Idle).await;
             return matches!(mailbox.has_active_turn().await, Ok(false));
         }
         false
     }
 
     pub async fn settle_if_answered(&self, owner: &ChannelOwner, id: &AttemptId) {
-        self.settle_terminal(owner, id, false).await;
+        self.settle_terminal(owner, id, Run::Live).await;
     }
 
-    async fn settle_terminal(&self, owner: &ChannelOwner, id: &AttemptId, live: bool) {
+    async fn settle_terminal(&self, owner: &ChannelOwner, id: &AttemptId, run: Run) {
         let (ticket, seq) = {
             let store = owner.lock().await;
             let bound = store.settlement().attempt(id);
@@ -588,9 +595,7 @@ impl NativeEffectPorts<'_> {
         };
         let channel_id = ticket.channel_id;
         if let Some(port) = logged_port(self.shared.clone(), channel_id)
-            && let Err(detail) = port
-                .settle_terminal(owner, ticket, seq, live.then_some(id))
-                .await
+            && let Err(detail) = port.settle_terminal(owner, id, ticket, seq, run).await
         {
             tracing::debug!(channel_id, %detail, "ended input has no answer");
         }
@@ -630,13 +635,15 @@ impl Port {
     async fn settle_terminal(
         &self,
         owner: &ChannelOwner,
+        id: &AttemptId,
         ticket: Ticket,
         seq: u64,
-        live: Option<&AttemptId>,
+        run: Run,
     ) -> Result<(), String> {
         use crate::services::tui_input::human_frame::history::v2::native::Disposition::{
             Cancelled, Executed, Failed,
         };
+        let live = (run == Run::Idle).then_some(id);
         let (asked, generation) = (ticket.clone(), self.shared.restart.current_generation);
         let read = tokio::task::spawn_blocking(move || ended_rows(&asked, seq, generation));
         let (rows, mut seen, origin) = (read.await.map_err(|error| error.to_string())?)
@@ -646,7 +653,11 @@ impl Port {
             seen.registrations_fingerprint = registrations_fingerprint(&registrations)?;
             seen.receipts = rows.receipts(&registrations);
             if seen.receipts.is_empty() || round > registrations.len() {
-                seen.evidence = rows.analyze_for_settlement(&registrations, None)?.evidence;
+                seen.evidence = match run {
+                    Run::Idle | Run::Live => rows.analyze_for_settlement(&registrations, None)?,
+                    Run::Ended => rows.analyze_ended(&registrations)?,
+                }
+                .evidence;
                 break;
             }
             let recorded = self.record_receipt(seen.clone(), seen.clone(), origin.clone());
@@ -671,8 +682,12 @@ impl Port {
             }
             return Err("ended input was not answered".into());
         };
-        let run = &seen.evidence[own].run;
-        let lead = position(&|it| it.run == *run && it.ticket.owning_episode.is_some());
+        let asked = &seen.evidence[own];
+        let lead = position(&|it| {
+            it.run == asked.run
+                && it.disposition == asked.disposition
+                && it.ticket.owning_episode.is_some()
+        });
         self.publish(seen.clone(), seen, lead.unwrap_or(own), origin)
             .await
             .map(drop)
