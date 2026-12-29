@@ -1,3 +1,4 @@
+use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::agy_acp::recorded_steering::cancel_recovered;
@@ -243,6 +244,55 @@ impl SharedData {
         .await
         .map(Some)
         .map_err(|error| error.to_string())
+    }
+}
+
+impl boot_recovery::RecoveryTurn {
+    pub async fn recorded_end(
+        &self,
+        scope: &boot_recovery::RecoveryScope<'_>,
+        record: HostedExecution,
+        raw: serde_json::Value,
+    ) -> bool {
+        use crate::services::agy_acp::relay::output::RecordedPrompt;
+        use crate::services::session_host::HostRecovery;
+        let (key, execution) = (self.lease.key, self.execution);
+        let read_host = boot_recovery::host_read(&record);
+        let Ok(Some(record)) = tokio::task::spawn_blocking(move || {
+            let (dir, header) = boot_recovery::verified_relay(&record, execution)?;
+            let gone = read_host(&record) == Some(HostRecovery::Gone);
+            let prompt = RecordedPrompt::read_for_recovery(&dir, &header, key, gone)
+                .ok()?
+                .0?;
+            (prompt.ownership() == (key, execution) && prompt.terminal.is_some()).then_some(record)
+        })
+        .await
+        else {
+            return false;
+        };
+        let channel = key.destination.get();
+        let settle = async {
+            let snapshot = crate::services::tui_o::cutover::boot_snapshot()?;
+            if *scope.provider == ProviderKind::Antigravity
+                && !boot_recovery::selected_destination(&snapshot, channel).await
+            {
+                return None;
+            }
+            let (gate, epoch) = boot_recovery::fence(&snapshot, scope.provider, channel)?;
+            let (pool, hash) = (scope.pool, scope.token_hash);
+            let apply = async {
+                let owned = boot_recovery::check_owner(pool, &record, &raw, None);
+                owned.await.ok()?.then_some(())?;
+                let close = self.lease.settle_session(pool, hash, Some(execution), None);
+                close.await.ok()
+            };
+            let held = super::replay::guarded(&gate, epoch, apply, || Ok(()));
+            held.await.ok()?
+        };
+        if settle.await.is_none() {
+            tracing::warn!(channel, "agy session settlement held for replay");
+        }
+        true
     }
 }
 

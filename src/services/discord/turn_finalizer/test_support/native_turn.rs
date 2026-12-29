@@ -19,7 +19,7 @@ use crate::services::tui_o::writer::actor::native_input::{
 };
 use crate::services::tui_o::writer::input_facts::native::terminal::Tail;
 use crate::services::tui_o::writer::input_facts::native::{
-    Barrier, Evidence, Observation, Registration,
+    Barrier, Evidence, Idle, Observation, Registration,
 };
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use crate::services::tui_prompt_dedupe::binding_events;
@@ -1409,7 +1409,7 @@ impl EvidencePort for PollProbe {
         observed: Observation,
         current: Observation,
         proofs: (Vec<Barrier>, Vec<Barrier>),
-        idle: bool,
+        idle: Option<Idle>,
         origin: NoticeOrigin,
     ) -> PortReply<'_, Result<(), String>> {
         self.port.abstain(observed, current, proofs, idle, origin)
