@@ -1,7 +1,7 @@
 use super::autonomous::{Relay, owns, watched};
 use super::producer::BootHost;
 pub use super::recovery::RecoveryScope;
-use super::recovery::{Recovery, ScreenRecovery, screen_record, screen_turn};
+use super::recovery::{Recovery, ScreenRecovery, recover, screen_record, screen_turn};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, HostedState, SourceRef,
 };
@@ -316,7 +316,7 @@ where
                 selector: selector.as_deref(),
                 host: &host,
             };
-            let resume = super::recovery::recover(
+            let resume = recover(
                 (root, channel),
                 Recovery::Screen(screen),
                 (&gate, epoch),
@@ -409,16 +409,8 @@ where
         };
         let follow = streams && only.is_some() && cancel.is_some();
         let relay = Recovery::Relay(&dir, &header, host, follow);
-        let resume = super::recovery::recover(
-            (root, channel),
-            relay,
-            (&gate, epoch),
-            cancel,
-            port,
-            lease,
-            projection,
-        );
-        match resume.await {
+        let at = (root, channel);
+        match recover(at, relay, (&gate, epoch), cancel, port, lease, projection).await {
             Ok(true) if streams => settled.push((dir, header)),
             Ok(_) => {}
             Err(error) => {
