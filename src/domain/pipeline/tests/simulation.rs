@@ -91,6 +91,74 @@ fn code_runs_every_stage_once_with_or_without_a_design() {
     }
 }
 
+#[test]
+fn pabcd_example_retries_implementation_and_requires_verification_evidence() {
+    let source: Value = serde_json::from_str(include_str!(
+        "../../../../dashboard/src/components/projects/pabcd.json"
+    ))
+    .unwrap();
+    let mut bound = source.clone();
+    for (role, candidates) in bound["roles"].as_object_mut().unwrap() {
+        let provider = if role == "reviewer" {
+            "codex"
+        } else {
+            "claude"
+        };
+        *candidates = json!([{"agent":"project-agentdesk","provider":provider}]);
+    }
+    let threads = BTreeSet::from([
+        ("project-agentdesk".into(), "claude".into()),
+        ("project-agentdesk".into(), "codex".into()),
+    ]);
+    let tools = tools("agentdesk");
+    assert!(
+        Definition::parse(&bound)
+            .unwrap()
+            .check(&Catalog {
+                tools: &tools,
+                threads: &threads,
+            })
+            .is_empty()
+    );
+    for seed in 0..ORDERS {
+        let mut flow = Flow::of(bound.clone(), "agentdesk", seed);
+        flow.plan();
+        flow.pass("p");
+        flow.pass("a");
+        flow.pass("b");
+        let check = flow.only("c");
+        let mut missing = flow.good(check);
+        missing["measures"]
+            .as_object_mut()
+            .unwrap()
+            .remove("tests_executed");
+        assert_eq!(
+            flow.settle(check, missing).unwrap_err().code,
+            "measure_missing"
+        );
+        assert!(flow.run(check).open());
+        assert_eq!(flow.works("d"), 0);
+        flow.miss("c", "default", &[]);
+        assert_eq!(flow.works("d"), 0);
+        flow.pass("b");
+        flow.pass("c");
+        flow.pass("d");
+        assert_eq!(flow.plan().status, ItemStatus::Done);
+        assert_eq!(
+            (flow.works("b"), flow.works("c"), flow.works("d")),
+            (2, 2, 1)
+        );
+        finished(&flow);
+    }
+    assert!(
+        source["roles"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|c| c.as_array().unwrap().is_empty())
+    );
+}
+
 fn common_ci_report(flow: &mut Flow, id: Uuid) -> Value {
     let mut report = flow.good(id);
     report["measures"]["required_failed"] = json!(1);

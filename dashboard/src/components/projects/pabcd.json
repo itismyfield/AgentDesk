@@ -1,0 +1,56 @@
+{
+  "pipeline": "pabcd",
+  "roles": {
+    "designer": [],
+    "reviewer": [],
+    "implementer": [],
+    "verifier": []
+  },
+  "stages": [
+    {
+      "id": "p",
+      "name": "P 계획서",
+      "run": {"agent": "designer", "brief": "목표와 필수 조건, 고칠 범위 및 검증 계획을 적은 계획서를 제출한다."},
+      "outputs": {"plan": "file"}
+    },
+    {
+      "id": "a",
+      "name": "A 검토 의견",
+      "judges": "p",
+      "run": {"agent": "reviewer", "brief": "계획서와 완료 기준을 대조하고 각 판정의 근거를 남긴다."},
+      "criteria": [
+        {"id": "scope", "text": "완료 기준과 작업 범위가 명확하다"},
+        {"id": "evidence", "text": "필수 검증마다 확인할 근거가 있다"}
+      ],
+      "on_fail": "p"
+    },
+    {
+      "id": "b",
+      "name": "B 구현 변경",
+      "needs": ["p"],
+      "run": {"agent": "implementer", "brief": "승인된 계획 범위에서 변경하고 검증 실패 근거를 반영한 커밋을 낸다."},
+      "outputs": {"commit": "commit"},
+      "limit": 5
+    },
+    {
+      "id": "c",
+      "name": "C 검증 결과",
+      "judges": "b",
+      "run": {"tool": "ci_status"},
+      "pass": [
+        {"measure": "required_failed", "op": "==", "value": 0},
+        {"measure": "required_missing", "op": "==", "value": 0},
+        {"measure": "required_skipped", "op": "==", "value": 0},
+        {"measure": "tests_executed", "op": ">=", "value": 1}
+      ],
+      "on_fail": "b"
+    },
+    {
+      "id": "d",
+      "name": "D 완료 기록",
+      "needs": ["b", "c"],
+      "run": {"agent": "verifier", "brief": "승인된 구현 변경과 필수 검증 결과의 근거를 대조하고 완료 기록을 제출한다."},
+      "outputs": {"record": "data"}
+    }
+  ]
+}
