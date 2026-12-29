@@ -126,22 +126,24 @@ fn pabcd_example_retries_implementation_and_requires_verification_evidence() {
         flow.pass("p");
         flow.pass("a");
         flow.pass("b");
+        flow.pass("land");
         let check = flow.only("c");
-        let mut missing = flow.good(check);
-        missing["measures"]
-            .as_object_mut()
-            .unwrap()
-            .remove("tests_executed");
+        let mut report = json!({"status": "ok", "measures": {"required_failed": 0}});
         assert_eq!(
-            flow.settle(check, missing).unwrap_err().code,
+            flow.settle(check, report.clone()).unwrap_err().code,
             "measure_missing"
         );
         assert!(flow.run(check).open());
         assert_eq!(flow.works("d"), 0);
-        flow.miss("c", "default", &[]);
+        report["measures"]["required_missing"] = json!(1);
+        assert_eq!(flow.settle(check, report.clone()), Ok(true));
+        flow.plan();
         assert_eq!(flow.works("d"), 0);
         flow.pass("b");
-        flow.pass("c");
+        flow.pass("land");
+        report["measures"]["required_missing"] = json!(0);
+        assert_eq!(flow.settle(flow.only("c"), report), Ok(true));
+        flow.plan();
         flow.pass("d");
         assert_eq!(flow.plan().status, ItemStatus::Done);
         assert_eq!(

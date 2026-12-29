@@ -36,7 +36,8 @@ function draftOptions(definition: Definition) {
     stages: definition.stages.map(s => choice(s.id, s.name)), failures: [choice("default")],
     actions: [
       choice("", "에이전트에게 맡기기"), { ...choice("write", "문서 작성"), outputs: { result: "data" }},
-      { ...choice("ci_status", "필수 검사"), measures: ["required_failed", "required_missing", "required_skipped", "tests_executed"].map(m => ({ ...choice(m), boolean: false, unit: "" })) },
+      { ...choice("land_pr", "합칠 준비"), outputs: { pr: "data" }, failures: [choice("conflict")] },
+      { ...choice("ci_status", "필수 검사"), measures: ["required_failed", "required_missing"].map(m => ({ ...choice(m), boolean: false, unit: "" })) },
     ].filter(action => hasVerificationTool || action.value !== "ci_status"),
     operators: [choice("=="), choice(">=")], booleans: [choice("true"), choice("false")],
   };
@@ -204,7 +205,7 @@ async function append(name: string, needs: string[]) {
   await click(byLabel("설정 닫기"));
 }
 
-it.each([["빈 초안", 0], ["PABCD 예제 복제", 5]] as const)(
+it.each([["빈 초안", 0], ["PABCD 예제 복제", pabcd.stages.length]] as const)(
   "edits %s without execution, saves parallel paths and reloads the independent definition", async (mode, initial) => {
     await openDraft();
     const original = structuredClone(pabcd);
@@ -249,7 +250,10 @@ it.each([["빈 초안", 0], ["PABCD 예제 복제", 5]] as const)(
     if (initial) {
       expect(body.pipeline.roles?.reviewer?.[0]?.provider).toBe("codex");
       expect(body.pipeline.stages.find(s => s.id === "a")?.criteria).toEqual([{ id: "scope", text: "복제본에서만 바꾼 승인 기준" }, original.stages[1].criteria?.[1]]);
-      expect(body.pipeline.stages.find(s => s.id === "c")?.pass).toEqual(original.stages[3].pass);
+      const land = body.pipeline.stages.find(s => s.run.tool === "land_pr");
+      expect(body.pipeline.stages.find(s => s.id === "c")).toMatchObject({
+        judges: land?.id, pass: [{ measure: "required_failed", op: "==", value: 0 }, { measure: "required_missing", op: "==", value: 0 }],
+      });
     }
     expect(pabcd).toEqual(original);
     expect(sibling).toEqual(freshDefinition(PABCD_DRAFT));
