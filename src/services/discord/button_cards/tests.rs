@@ -1035,6 +1035,13 @@ fn on_desk(
 #[cfg(unix)]
 #[test]
 fn only_authorized_discord_humans_can_pick_pg() {
+    crate::config::snapshot_reader_support::isolated(|| {
+        crate::test_support::wait::join_within(std::thread::spawn(check_discord_pick), WAIT_CAP);
+    });
+}
+
+#[cfg(unix)]
+fn check_discord_pick() {
     use crate::services::chat::{input, terminal::relay_e2e::discord_mock};
     use crate::services::session_host::HostKind;
     use poise::serenity_prelude::{FullEvent, Interaction};
