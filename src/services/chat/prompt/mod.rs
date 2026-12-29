@@ -33,10 +33,16 @@ use memory_guidance::proactive_memory_guidance;
 pub fn session_guide(
     registry: Option<Arc<status::HealthRegistry>>,
 ) -> crate::services::claude_tui::hook_server::SessionGuide {
+    use crate::db::prompt_manifests::fetch_prompt_manifest;
     use crate::db::provider_session_prompts::{fetch, replace_discord_guide};
+    use crate::services::claude_tui::hook_server::HookEventKind;
     use settings::{SettingsChannel, resolve_dispatch_profile, resolve_role_binding};
+    use sha2::{Digest, Sha256};
+    use std::sync::Arc;
+    let seen_since_boot = Arc::new(dashmap::DashMap::new());
     Arc::new(move |id, event, deadline| {
         let registry = registry.clone();
+        let seen_since_boot = seen_since_boot.clone();
         Box::pin(async move {
             let provider = ProviderKind::from_str(&event.provider)?;
             let session = event.payload["session_id"].as_str()?;
@@ -70,13 +76,42 @@ pub fn session_guide(
             let view = runtime_guide::PromptViewModel::new(channel, agent, token);
             let runtime =
                 runtime_guide::render(SharedPromptProfile::for_dispatch(profile), &view)?.text;
+            let hash = |text: &str| hex::encode(Sha256::digest(text));
+            let key = (provider, id);
+            let current = (session.to_owned(), hash(&base), hash(&runtime));
+            let submit = event.kind == HookEventKind::UserPromptSubmit;
+            if submit && seen_since_boot.get(&key).as_deref() == Some(&current) {
+                return None;
+            }
+            let manifest = fetch_prompt_manifest(Some(pool), &row.source_turn_id)
+                .await
+                .ok()?
+                .filter(|m| m.channel_id == row.channel_id);
+            let original = |name: &str| {
+                let layers = &manifest.as_ref()?.layers;
+                let layer = layers.iter().find(|l| l.enabled && l.layer_name == name)?;
+                Some(layer.content_sha256.as_str())
+            };
+            let launch = original("base_discord").zip(original("agentdesk_runtime_guide"));
             let guide = format!("{base}\n\n{runtime}");
             let updated = format!("{guide}{rest}");
-            if updated == row.system_prompt
-                || !replace_discord_guide(pool, &row, &updated, deadline)
+            let changed = updated != row.system_prompt;
+            if changed
+                && launch.is_some()
+                && !replace_discord_guide(pool, &row, &updated, deadline)
                     .await
                     .ok()?
             {
+                return None;
+            }
+            if chrono::Utc::now() >= deadline {
+                return None;
+            }
+            let stale = launch.map_or(changed, |(base, runtime)| {
+                base != current.1 || runtime != current.2
+            });
+            let previous = seen_since_boot.insert(key, current.clone());
+            if !stale || submit && previous == Some(current) {
                 return None;
             }
             tracing::info!(id, session, "refreshed Discord session guide");
