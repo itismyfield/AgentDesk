@@ -1,5 +1,6 @@
 # 상태 차트
 
+- [#8603 답변 중 받은 카드 선택과 대기열 복구](i8603/AgyBoundFront.report.md) · [차트](i8603/AgyBoundFront.chart.mmd) · [모델](i8603/AgyBoundFront.tla)
 - [#8834 전환 중 받은 두 글](i8834/ModeInputs.report.md) · [차트](i8834/ModeInputs.chart.mmd) · [모델](i8834/ModeInputs.tla)
 - #11415 agy 화면의 추가 입력과 멈춤 · [차트](i11415/AgyAcpScreen.chart.mmd) · [모델](i11415/AgyAcpScreen.tla)
 - [#7438 결정 글 게시 전 확인](../decision-forum.design.md#상태-모델) · [창 공유와 완료 전달](i7438/Handoff.chart.mmd)

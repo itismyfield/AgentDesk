@@ -1,0 +1,13 @@
+stateDiagram-v2
+    [*] --> Waiting: 입력한 사람과 원문 저장
+    Waiting --> Waiting: 답변 중 또는 재시작 후 다시 읽기
+    Waiting --> Check: 앞선 답변 종료 또는 이미 유휴
+    Check --> Waiting: 조회 실패 또는 작성기 준비 중
+    Check --> Next: 일치한 입력을 전달
+    Check --> Owed: 불일치한 입력 하나를 빼고 실패 기록 저장
+    Owed --> Next: 다음 입력 전달 가능
+    Owed --> Notice: 실패 영수증과 채널 안내를 함께 확정
+    Notice --> Clickable: 원래 선택이 그대로인 유효 카드만 다시 표시
+    Notice --> [*]: 아이메시지나 넘겨받기 또는 새 선택이 있는 카드
+    Clickable --> [*]
+    Next --> [*]
