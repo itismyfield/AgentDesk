@@ -456,7 +456,7 @@ pub(in super::super) async fn prepare<'a>(
     );
     if boot.overlapped_startup() {
         if idle_only {
-            return Err("host busy".into());
+            return Err("transition".into());
         }
         let wait = crate::services::chat::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT;
         tokio::time::timeout(wait, boot.wait_idle())

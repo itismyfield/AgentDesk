@@ -944,6 +944,20 @@ mod movement_tests {
                 custody::SwitchReadiness::Wait,
             )
         };
+        assert!(!resume().await.unwrap());
+        let now = chrono::Utc::now().timestamp_millis();
+        let name = provider.as_str();
+        let caps = json!({
+            "intake_worker":{"enabled":true,"providers":[name],"features":["execution_requirements_v1","preserve_on_cancel_v1"]},
+            "intake_poller":{(name):now},"routing_owner":{"control":[name],"rest":[name]},
+            "execution_readiness":{"schema":1,"boot_id":"fixture","observed_at_ms":now,"expires_at_ms":now+120000,
+                "os":"macos","arch":"aarch64","runtime_profile":"worker","release":{},
+                "providers":{(name):{"cli_usable":true,"credential_profiles":{"default":true},
+                    "authentication_verified":false,"quota_verified":false}},
+                "tools":{},"repositories":{},"backends":["process"],"disk_free_bytes":null}
+        });
+        use crate::services::cluster::node_registry::force_kill::Authority;
+        Authority::register_for_test(&pool, NODE, false, caps).await;
         assert!(resume().await.unwrap());
         answer(&shared, NODE, delivery, || {}).await;
         assert!(!resume().await.unwrap());
