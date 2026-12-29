@@ -47,5 +47,5 @@ pub struct ReadFailure {
 #[derive(Clone)]
 pub struct ChannelCache {
     pub category: Arc<dyn Fn(u64, ChannelId) -> Option<String> + Send + Sync>,
-    pub name: Arc<dyn Fn(ChannelId) -> Option<String> + Send + Sync>,
+    pub info: Arc<dyn Fn(ChannelId) -> Option<ChannelInfo> + Send + Sync>,
 }

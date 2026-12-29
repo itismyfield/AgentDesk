@@ -26,10 +26,12 @@ mod recorded_exit_tests;
 mod recorded_tests;
 #[cfg(all(test, unix))]
 mod relay_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub use recovery::recover_custody;
 pub use recovery::{
     SettledInput, Unfinished, close_for_clear, custody_open, finish_live_recorded, finish_recorded,
-    has_clear_work, idle_clear, idle_scan_complete, record_custody_scan, recover_custody,
-    settled_input, unfinished, unfinished_all, wait_for_channel_writers,
+    has_clear_work, idle_clear, idle_scan_complete, record_custody_scan, settled_input, unfinished,
+    unfinished_all, wait_for_channel_writers,
 };
 
 mod replay;

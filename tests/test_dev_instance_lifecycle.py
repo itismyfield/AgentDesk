@@ -389,6 +389,8 @@ record=json.loads(os.pread(fd,4096,0))
 if {ignore_term!r}: signal.signal(signal.SIGTERM,signal.SIG_IGN)
 capture={{"pid":os.getpid(),"argv":sys.argv[1:],"environment":dict(os.environ),"cwd":os.getcwd(),"witness":witness,"record":record,"device":metadata.st_dev,"inode":metadata.st_ino,"inherited":os.get_inheritable(fd)}}
 (root/"child-capture.json").write_text(json.dumps(capture))
+if {exit_code}:
+    sys.stderr.buffer.write(b"x" * (512 * 1024) + b"private failure detail")
 if {channel!r}:
     with socket.socket(socket.AF_UNIX) as ready:
         ready.settimeout(30)
@@ -592,6 +594,16 @@ sys.exit({exit_code})
         self.assertEqual(result["status"], "FAILED")
         self.assertEqual(result["child_exit"], 23)
         self.assertEqual(result["restarts"], 0)
+        self.assertNotIn("private failure detail", json.dumps(result))
+        self.assertTrue(result["gateway_stderr"])
+        log, = (self.root / "logs").glob("gateway-*.stderr.log")
+        self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)
+        self.assertLessEqual(log.stat().st_size, 256 * 1024)
+        self.assertTrue(log.read_bytes().endswith(b"private failure detail"))
+        from scripts.dev_instance.down import remove
+        with mock.patch.object(Path, "home", return_value=self.fixture.home):
+            self.assertEqual(remove(self.fixture.base, self.fixture.instance_id, {})["status"], "REMOVED")
+        self.assertFalse(log.exists())
 
     def test_cleanup_pending_retains_the_exclusive_child_handle(self):
         digest = self.binary_fixture()

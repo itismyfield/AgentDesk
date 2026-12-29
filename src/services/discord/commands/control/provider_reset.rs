@@ -26,7 +26,8 @@ pub async fn resolve_session_key_for_clear(
     }
 
     for attempt in 0..2 {
-        if let Some(channel_name) = session_runtime::fallback_channel_name(io, channel_id).await {
+        if let Ok(Some(channel_name)) = session_runtime::fallback_channel_name(io, channel_id).await
+        {
             return Some(build_fallback_session_key_for_clear(
                 &shared.token_hash,
                 provider,
