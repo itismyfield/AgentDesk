@@ -2,12 +2,14 @@ use super::*;
 use crate::db::postgres::shared_config::Setting;
 use crate::services::agy_acp::relay::launch::Screen;
 use crate::services::channel_roles;
+use crate::services::chat::actions::node::choice::{computer_name, registry_nodes};
 use crate::services::chat::agy_delivery::{Plan, autonomous};
 use crate::services::chat::runtime_store::channel_prefs::{TerminalMove, begin_terminal_move};
 use crate::services::chat::shared_state::ChannelOwners;
 use crate::services::cluster::intake_router_hook::owner_record::plan;
 use crate::services::session_host::{
     hosted::external_probe,
+    surface_policy::effective_home,
     thread_host::{self, PolicyHost},
 };
 use sqlx::PgExecutor;
@@ -198,6 +200,14 @@ pub(crate) async fn agy_notice(pool: &PgPool, id: u64) -> Result<bool, String> {
     task.await.map_err(problem)?
 }
 
+async fn served_elsewhere(pool: &PgPool, channel: u64, node: &str) -> String {
+    let nodes = registry_nodes(Some(pool)).await.ok();
+    let computer = computer_name(node, nodes.as_deref());
+    format!(
+        "부모 채널 {channel}번은 다른 컴퓨터가 맡고 있어 이 컴퓨터의 세션을 붙일 수 없습니다. 맡은 컴퓨터: {computer} ({node})."
+    )
+}
+
 pub(super) async fn bind(
     health: &HealthRegistry,
     pool: &PgPool,
@@ -218,24 +228,36 @@ pub(super) async fn bind(
     let cwd = &original.cwd;
     let asked = named(&request.parent_channel_id);
     let local = crate::config::session_hosts::local_cores();
-    let (mut choices, mut known) = (Vec::new(), Vec::new());
+    let (mut choices, mut known, mut away) = (Vec::new(), Vec::new(), None);
     for role in channel_roles::list_registered_channel_bindings() {
         if role.owner_provider != provider {
             continue;
         }
         let id = role.channel_id;
-        let PolicyHost::Hosted { endpoint, .. } = thread_host::parent_policy(id) else {
-            continue;
-        };
-        if endpoint.execution_node != original.node
-            || !local.iter().any(|core| core.host == endpoint.host)
-        {
-            continue;
-        }
         let name = role.fallback_name.as_deref();
+        let picked = asked
+            .is_some_and(|key| key == id.to_string() || Some(key.trim_start_matches('#')) == name);
+        let endpoint = match thread_host::parent_policy(id) {
+            PolicyHost::Hosted { endpoint, .. }
+                if endpoint.execution_node == original.node
+                    && local.iter().any(|core| core.host == endpoint.host) =>
+            {
+                endpoint
+            }
+            policy => {
+                let home = match policy {
+                    PolicyHost::Hosted { endpoint, .. } => Some(endpoint.execution_node),
+                    _ => effective_home(id),
+                };
+                if picked && let Some(home) = home.filter(|home| *home != original.node) {
+                    away = Some((id, home));
+                }
+                continue;
+            }
+        };
         known.push(format!("{} ({id})", name.unwrap_or("-")));
-        if let Some(key) = asked {
-            if key == id.to_string() || Some(key.trim_start_matches('#')) == name {
+        if asked.is_some() {
+            if picked {
                 choices.push((0, id, endpoint.host));
             }
         } else if let Some(path) = channel_roles::resolve_workspace(ChannelId::new(id), name)
@@ -250,14 +272,18 @@ pub(super) async fn bind(
         .first()
         .filter(|first| choices.get(1).is_none_or(|next| next.0 != first.0))
     else {
-        return Err(Refusal::new(
-            409,
-            "parent_not_unique",
+        let mut detail = if known.is_empty() {
+            "이 컴퓨터에는 같은 공급자의 세션을 붙일 수 있는 채널이 없습니다.".into()
+        } else {
             format!(
                 "이 노드에서 같은 공급자를 쓰는 부모 채널 번호를 지정하세요. 후보: {}",
                 known.join(", ")
-            ),
-        ));
+            )
+        };
+        if let Some((channel, node)) = away {
+            detail = format!("{} {detail}", served_elsewhere(pool, channel, &node).await);
+        }
+        return Err(Refusal::new(409, "parent_not_unique", detail));
     };
     use crate::services::cluster::intake_router_hook::owner_record::{
         OwnerIdentity, custody, read_latest_owner_in_tx,
@@ -278,11 +304,19 @@ pub(super) async fn bind(
     let latest = read_latest_owner_in_tx(&mut tx, &id)
         .await
         .map_err(unavailable)?;
-    if home.as_ref() != Some(&original.node)
-        || latest
-            .is_some_and(|row| row.status == "active" && row.owner_instance_id != original.node)
-    {
-        return Err(Refusal::new(409, "parent_not_served", parent));
+    let served = home.as_ref() == Some(&original.node);
+    let active = latest.filter(|row| row.status == "active");
+    let mut holders = home
+        .into_iter()
+        .chain(active.map(|row| row.owner_instance_id));
+    let away = holders.find(|node| *node != original.node);
+    if !served || away.is_some() {
+        drop(tx);
+        let detail = match away {
+            Some(node) => served_elsewhere(pool, parent, &node).await,
+            None => parent.to_string(),
+        };
+        return Err(Refusal::new(409, "parent_not_served", detail));
     }
     let mut place = place(health, &provider, ChannelId::new(parent), cwd).await?;
     let thread = place.thread.get();
