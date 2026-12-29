@@ -1921,6 +1921,38 @@ pub mod bind_resume {
         }
     }
 
+    pub async fn attach_conversation(
+        (pool, provider, hash): (&PgPool, &ProviderKind, &str),
+        channel: u64,
+        folder: &Path,
+    ) {
+        use crate::db::dispatched_sessions::hosted_execution::{derive, external};
+        use crate::services::platform::{
+            resolve_self_instance_id_without_config, session_host_label,
+        };
+        use crate::services::runtime_store::channel_prefs::end_terminal_move;
+        let mut owner = owner(&channel.to_string());
+        owner.provider = provider.as_str().into();
+        owner.discord_token_hash = hash.into();
+        owner.logical_key = provider.build_tmux_session_name(&format!("s1e-{channel}"));
+        owner.owner_node = resolve_self_instance_id_without_config();
+        let key = derive::build_namespaced_session_key(
+            hash,
+            provider,
+            &session_host_label(),
+            &owner.logical_key,
+        );
+        let mut tx = pool.begin().await.unwrap();
+        let cwd = folder.to_str().unwrap();
+        let native = uuid::Uuid::new_v4().to_string();
+        external::register(&mut tx, &owner, &key, cwd, &native, async { Ok(()) })
+            .await
+            .unwrap()
+            .unwrap();
+        tx.commit().await.unwrap();
+        end_terminal_move(pool, channel, Some("rex")).await.unwrap();
+    }
+
     pub async fn outside(
         provider: ProviderKind,
         kind: HostKind,

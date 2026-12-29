@@ -729,33 +729,9 @@ async fn late_routed_message_runs_before_a_newer_waiting_message_pg() {
     }
 }
 
-pub(in crate::services::discord::router) async fn attach_conversation(
-    (pool, provider, hash): (&sqlx::PgPool, &ProviderKind, &str),
-    channel: u64,
-    folder: &std::path::Path,
-) {
-    use crate::db::dispatched_sessions::hosted_execution::{external, test_support};
-    use crate::services::discord::{adk_session, runtime_store::channel_prefs::end_terminal_move};
-    let mut owner = test_support::owner(&channel.to_string());
-    owner.provider = provider.as_str().into();
-    owner.discord_token_hash = hash.into();
-    owner.logical_key = provider.build_tmux_session_name(&format!("s1e-{channel}"));
-    owner.owner_node =
-        crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    let key = adk_session::build_namespaced_session_key(hash, provider, &owner.logical_key);
-    let mut tx = pool.begin().await.unwrap();
-    let cwd = folder.to_str().unwrap();
-    let native = uuid::Uuid::new_v4().to_string();
-    external::register(&mut tx, &owner, &key, cwd, &native, async { Ok(()) })
-        .await
-        .unwrap()
-        .unwrap();
-    tx.commit().await.unwrap();
-    end_terminal_move(pool, channel, Some("rex")).await.unwrap();
-}
-
 #[tokio::test]
 async fn recovered_and_forwarded_inputs_start_in_the_attached_folder_pg() {
+    use crate::services::session_host::hosted_turn_launch::tests::bind_resume::attach_conversation;
     use discord::shared_state::RestartWork;
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let mut starts = discord::router::boot_probe::observe_turn_starts();

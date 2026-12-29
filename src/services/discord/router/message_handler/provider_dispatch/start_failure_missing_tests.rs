@@ -461,8 +461,8 @@ fn missing_attached_folder_keeps_each_input_and_releases_the_queue_pg() {
     use crate::services::discord::admin_host_guard::tests::{api_child, intake_replay_rt};
     use crate::services::discord::health::HostedReadyChannel;
     use crate::services::discord::queue_io::input_owner::notice;
-    use crate::services::discord::router::intake_dispatch::queued::transition_busy_tests::attach_conversation;
     use crate::services::discord::router::message_handler::HeadlessHost;
+    use crate::services::session_host::hosted_turn_launch::tests::bind_resume::attach_conversation;
     use crate::services::turn_orchestrator::test_support::queue_item;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     if !api_child(concat!(
