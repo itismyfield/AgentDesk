@@ -3,7 +3,7 @@
 import re
 
 from .tool_cards import is_tool_card
-from .turn_summary import is_turn_summary
+from .turn_summary import is_turn_summary, turn_summary_body
 
 
 def _retired_chrome(content):
@@ -41,7 +41,7 @@ def no_status_chrome(window):
 def turn_summary_after_body(window, *, body_marker, header="-# ⏱️", before_marker=None, tool_label=None):
     from . import assertions
 
-    if header not in ("-# ⏱️", "-# ✅", "-# ⏹ 중단", "-# ⚠️ 오류", "-# 중단했습니다", "-# 답변 실행 실패"):
+    if header not in ("-# ⏱️", "-# ✅", "-# ⏹ 중단", "-# ⚠️ 오류", "-# 중단했습니다", "-# 답변 실행 실패", "답변을 멈췄어요."):
         raise assertions.AssertionError("turn_summary_after_body requires an exact terminal header")
     if not isinstance(body_marker, str) or not body_marker:
         raise assertions.AssertionError("turn_summary_after_body requires a body marker")
@@ -49,10 +49,11 @@ def turn_summary_after_body(window, *, body_marker, header="-# ⏱️", before_m
             and str(row.get("id") or "") not in window.deleted_ids
             and (row.get("author") or {}).get("bot") and row.get("type") in (None, 0, 19)]
     bodies = [row for row in rows if body_marker in (assertions.relay_body(row) or "")]
-    summaries = [row for row in rows if is_turn_summary(row.get("content"))]
+    summaries = [row for row in rows if turn_summary_body(row)]
     if len(bodies) != 1 or sum((assertions.relay_body(row) or "").count(body_marker) for row in bodies) != 1:
         raise assertions.AssertionError("turn_summary_after_body requires one exact body marker")
-    if len(summaries) != 1 or not (summaries[0]["content"] == header or summaries[0]["content"].startswith((header + " ", header + "\n"))):
+    summary = turn_summary_body(summaries[0]) if len(summaries) == 1 else ""
+    if summary != header and not summary.startswith((header + " ", header + "\n")):
         raise assertions.AssertionError("turn_summary_after_body requires one standalone summary with the exact header")
     order = assertions._message_order_key
     if order(summaries[0]) <= order(bodies[0]):

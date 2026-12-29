@@ -54,7 +54,7 @@ async fn a_discarded_claims_failed_reason_is_retried_once_by_the_existing_outbox
         async move {
             let value:serde_json::Value=serde_json::from_slice(&body).unwrap_or_default();
             let failed=post_fails.load(Ordering::SeqCst);
-            if value["content"].as_str().is_some_and(|s| s.contains("이전 대화를 이어가지 못해 글을 처리하지 못했어요")) {recorded.lock().unwrap().push((!failed,value));}
+            if value["embeds"][0]["description"].as_str().is_some_and(|s| s.contains("이전 대화를 이어가지 못해 글을 처리하지 못했어요")) {recorded.lock().unwrap().push((!failed,value));}
             if failed {return (axum::http::StatusCode::FORBIDDEN,axum::Json(json!({"code":50013,"message":"fixture transport unavailable"})));}
             (axum::http::StatusCode::OK,axum::Json(json!({"id":"900002","channel_id":"8212202","content":"reason","author":{"id":"42","username":"fixture","discriminator":"0001","avatar":null},"timestamp":"2026-11-17T00:00:00+00:00","edited_timestamp":null,"tts":false,"mention_everyone":false,"mentions":[],"mention_roles":[],"attachments":[],"embeds":[],"pinned":false,"type":0})))
         }

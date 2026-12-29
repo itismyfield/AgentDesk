@@ -532,12 +532,13 @@ fn mint_message(
         },
     );
     let mut message = discord_message_json(id, content);
+    for field in ["embeds", "components"] {
+        if let Some(value) = payload.get(field) {
+            message[field] = value.clone();
+        }
+    }
     message["channel_id"] = json!(channel_id.to_string());
     message["author"] = discord_user_json(bot, "queue-bot", true);
-    message["components"] = payload
-        .get("components")
-        .cloned()
-        .unwrap_or_else(|| json!([]));
     message["timestamp"] = json!(chrono::Utc::now());
     message["nonce"] = payload["nonce"].clone();
     if let Some(key) = key {
@@ -888,11 +889,10 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             .iter_mut()
             .find(|m| history_message_id(m) == id)
         {
-            if let Some(components) = payload.get("components") {
-                m["components"] = components.clone();
-            }
-            if payload.get("content").is_some() {
-                m["content"] = json!(content);
+            for field in ["content", "components", "embeds"] {
+                if let Some(value) = payload.get(field) {
+                    m[field] = value.clone();
+                }
             }
             m["edited_timestamp"] = json!(chrono::Utc::now());
             return Json(m.clone()).into_response();

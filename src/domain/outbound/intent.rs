@@ -26,8 +26,10 @@ pub fn notice_links(text: &str, escaped: bool) -> std::borrow::Cow<'_, str> {
     })
 }
 
+pub const NOTICE_COLOR: u32 = 0x3498DB;
+
 pub fn notice_embed(title: &str) -> serde_json::Value {
-    serde_json::json!({"title":title,"color":0x3498DB})
+    serde_json::json!({"title":title,"color":NOTICE_COLOR})
 }
 impl OutboundIntent {
     pub fn notice(mut self, title: &str) -> Self {
