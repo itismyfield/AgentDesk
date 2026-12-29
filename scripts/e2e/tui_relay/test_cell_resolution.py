@@ -116,7 +116,7 @@ class CellHelpers(unittest.TestCase):
                             reply["accept_card"] = {"error": "unavailable"} if fault == "missing-card" else {"message_id": "13003"}
                         else:
                             mid = str(16000 + len(public))
-                            text = f"**codex → claude** · 보낸 채널 미상\n{val('--message')}"
+                            text = f"**codex → claude**\n{val('--message')}"
                             row = post(mid, parent, notify if fault == "wrong-bot" else command, text)
                             if want == "true":
                                 row["content"] = ""

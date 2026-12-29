@@ -538,7 +538,9 @@ pub async fn send_agent_handoff(
     );
     let target = format!("channel:{channel_id}");
     let command = UtilityBotRole::Command.alias();
-    let origin = origin.map(|info| format!("#{}", info.name));
+    let origin = origin
+        .filter(|info| !info.name.trim().is_empty())
+        .map(|info| format!("#{}", info.name));
     let visible = public_handoff(from_agent_id, to_agent_id, origin.as_deref(), message);
     let sent = (registry.bots.handoff)(
         registry,

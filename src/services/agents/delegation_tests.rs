@@ -536,16 +536,14 @@ async fn delegated(pool: &PgPool, terms: &DelegationTerms) -> String {
     delegation.unwrap().origin.id()
 }
 
-async fn staged(pool: &PgPool, origin: &str, reason: &str) -> Vec<(String, String)> {
-    sqlx::query_as(
-        "SELECT bot, content FROM message_outbox
-          WHERE session_key = $1 AND reason_code = $2 ORDER BY id",
-    )
-    .bind(origin)
-    .bind(reason)
-    .fetch_all(pool)
-    .await
-    .unwrap()
+async fn assert_no_separate_post(pool: &PgPool, origin: &str) {
+    let posted: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT FROM message_outbox WHERE session_key = $1)")
+            .bind(origin)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(!posted);
 }
 
 #[derive(Default)]
@@ -614,8 +612,9 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
     };
 
     let early = wake_overdue_delegations(&pool, Some(&waker)).await.unwrap();
-    let early_cards = staged(&pool, &origin, "delegation.result").await;
-    assert_eq!((early, early_cards), (0, Vec::new()));
+    assert_no_separate_post(&pool, &origin).await;
+    assert_eq!(early, 0);
+    assert!(waker.edits.lock().unwrap().is_empty());
     assert!(waker.wakes.lock().unwrap().is_empty());
 
     let events = json!([
@@ -769,6 +768,15 @@ async fn delegation_retries_the_same_unconfirmed_result_without_another_post_pg(
     seed_agent(&pool, "worker-a", Some("7340901"), "claude").await;
     let origin = delegated(&pool, &DelegationTerms::default()).await;
     let turn = "discord:7340901:562";
+    let card = DelegationOrigin::parse(&origin).unwrap();
+    keep_accept_card(&pool, &card, json!({"id":"561"}))
+        .await
+        .unwrap();
+    let busy = FakeWaker::default();
+    let inputs = std::slice::from_ref(&origin);
+    progress(&pool, inputs, 7340901, "", false, Some(564)).await;
+    wake_overdue_delegations(&pool, Some(&busy)).await.unwrap();
+    assert!(busy.edits.lock().unwrap().is_empty());
     let events =
         json!([{"kind":"result","status":"success","content":"final answer for requester"}]);
     sqlx::query(
@@ -781,8 +789,10 @@ async fn delegation_retries_the_same_unconfirmed_result_without_another_post_pg(
     .await
     .unwrap();
     end_turn(&pool, turn, &[&origin], TerminalOutcome::Completed).await;
-    let busy = FakeWaker::default();
     wake_overdue_delegations(&pool, Some(&busy)).await.unwrap();
+    let edits = busy.edits.into_inner().unwrap();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].2["answer"], 564);
     let restored = FakeWaker::default();
     wake_overdue_delegations(&pool, Some(&restored))
         .await
@@ -806,13 +816,14 @@ async fn delegation_retries_the_same_unconfirmed_result_without_another_post_pg(
         .await
         .unwrap();
     assert_eq!(restored.wakes.lock().unwrap().len(), 1);
+    assert!(restored.edits.into_inner().unwrap().is_empty());
     assert_eq!(ids, restored.ids.into_inner().unwrap());
     assert!(
         busy.wakes.into_inner().unwrap()[0]
             .2
             .contains("final answer for requester")
     );
-    assert!(staged(&pool, &origin, "delegation.result").await.is_empty());
+    assert_no_separate_post(&pool, &origin).await;
     pool.close().await;
     db.drop().await;
 }
