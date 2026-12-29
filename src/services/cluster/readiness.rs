@@ -335,6 +335,10 @@ fn with_forwarding(mut report: ReadinessReport, node: &Value) -> ReadinessReport
 }
 
 pub fn attach_diagnostics(node: &mut Value) {
+    use super::intake_router_hook::owner_record::{
+        fallback::Availability, snapshot::routing_owner,
+    };
+    use super::intake_worker_capabilities::{direct_relay, node_supports_intake_request};
     let now = chrono::Utc::now().timestamp_millis();
     let reports: BTreeMap<_, _> = node
         .pointer("/capabilities/intake_worker/providers")
@@ -344,7 +348,17 @@ pub fn attach_diagnostics(node: &mut Value) {
         .filter_map(Value::as_str)
         .map(|p| {
             let report = evaluate(node, p, Some(&expected_auth_profile(p, "", "")), now);
-            (p.to_owned(), with_forwarding(report, node))
+            if !direct_relay(node) {
+                return (p.to_owned(), with_forwarding(report, node));
+            }
+            let mut reasons = report.reasons;
+            if !node_supports_intake_request(node, p, true) {
+                reasons.push("intake_worker_unavailable".into());
+            }
+            if routing_owner(node, p) != [Availability::Available; 2] {
+                reasons.push("routing_owner_unavailable".into());
+            }
+            (p.to_owned(), reasons.into())
         })
         .collect();
     if let Ok(probe) = evidence(node, now) {

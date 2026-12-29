@@ -88,6 +88,13 @@ fn published(node: &Value, kind: &str, provider: &str) -> Availability {
     }
 }
 
+pub(in crate::services::cluster) fn routing_owner(
+    node: &Value,
+    provider: &str,
+) -> [Availability; 2] {
+    ["control", "rest"].map(|kind| published(node, kind, provider))
+}
+
 pub(crate) async fn read_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
@@ -169,10 +176,7 @@ pub(crate) async fn read_observed(
         let ready = readiness::evaluate(node, id.provider(), context.auth_profile.as_deref(), now)
             .eligible
             && requirements.iter().all(|r| r.explain(node, now).is_empty());
-        let owner = [
-            published(node, "control", id.provider()),
-            published(node, "rest", id.provider()),
-        ];
+        let owner = routing_owner(node, id.provider());
         availability[index] = if !worker || !ready {
             Availability::Unavailable
         } else if owner.contains(&Availability::Unknown) {

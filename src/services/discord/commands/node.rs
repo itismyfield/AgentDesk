@@ -184,18 +184,20 @@ pub(in crate::services::chat) async fn handle_node_picker_interaction(
     component
         .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
         .await?;
-    if !effective_intake_routing_config().mode_is_enforce() {
-        NODE_PICKER_PENDING.remove(&message_id);
-        finish(ctx, component, DISABLED).await?;
+    if NODE_PICKER_PENDING.remove(&message_id).is_none() {
         return Ok(());
     }
+    if !effective_intake_routing_config().mode_is_enforce() {
+        return finish(ctx, component, DISABLED).await;
+    }
     let Some(selected) = selected_string_value(&component.data.kind) else {
-        return Ok(());
+        return finish(ctx, component, "선택한 컴퓨터를 확인하지 못했어요.").await;
     };
 
     use crate::services::chat::outbound::ports::IdleClear;
     let channel = pending.target_channel_id.get();
-    let warn = |why| private_followup(ctx, component, why);
+    let warn = |why| finish(ctx, component, why);
+    finish(ctx, component, "실행할 컴퓨터를 변경하고 있어요…").await?;
     let selected = (selected != NODE_PICKER_RESET_VALUE).then_some(selected);
     let Some(target) = selected.clone().or_else(|| default_home(channel)) else {
         return warn("이 채널의 기본 컴퓨터를 확인할 수 없어요.").await;
@@ -231,9 +233,7 @@ pub(in crate::services::chat) async fn handle_node_picker_interaction(
             format!("{prefix}{thread}{message}{reason}")
         }
     };
-    finish(ctx, component, &content).await?;
-    NODE_PICKER_PENDING.remove(&message_id);
-    Ok(())
+    finish(ctx, component, &content).await
 }
 
 async fn finish(

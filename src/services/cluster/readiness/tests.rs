@@ -1,5 +1,20 @@
 use super::*;
 
+#[test]
+fn dashboard_checks_direct_worker_readiness_without_an_http_forwarder() {
+    use crate::services::cluster::execution_requirements::tests::ready_node;
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let mut node = ready_node("direct", "windows");
+    node["capabilities"]["routing_owner"] = json!({"control":["claude"],"rest":["claude"]});
+    let eligible = |node: &mut Value| {
+        attach_diagnostics(node);
+        node["execution_readiness"]["providers"]["claude"]["eligible"].clone()
+    };
+    assert_eq!(eligible(&mut node), true);
+    node["capabilities"]["routing_owner"]["rest"] = json!([]);
+    assert_eq!(eligible(&mut node), false);
+}
+
 pub struct ScopedExecutionProbe(Option<ExecutionProbe>);
 
 impl ScopedExecutionProbe {
