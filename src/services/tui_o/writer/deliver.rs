@@ -27,6 +27,20 @@ use crate::services::tui_o::store::ledger::{
     SettledCoord, Unsent,
 };
 
+use crate::services::turn_summary_line::Outcome;
+
+fn presentation(key: &UnitKey, end: Option<Outcome>) -> (bool, Option<&'static str>) {
+    let body = key.kind == UnitKind::Body;
+    let title = match end.filter(|_| body || key.is_turn_summary()) {
+        Some(Outcome::ModelUnavailable) => Some("모델 확인"),
+        Some(Outcome::Cancelled) => Some("답변 중단"),
+        Some(Outcome::Completed) => Some("새 대화"),
+        Some(_) => Some("답변 확인"),
+        None => None,
+    };
+    (body, title)
+}
+
 mod card_edits;
 #[path = "input_notices/migration.rs"]
 mod notice_migration;
@@ -683,7 +697,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                         )),
                         None => Box::pin(port.post_origin_reply(
                             channel, piece.payload.clone(), origin.clone(),
-                            reply_to, nonce.clone(),piece.unit_key.presentation(piece.summary),
+                            reply_to, nonce.clone(),presentation(&piece.unit_key, piece.summary),
                         )),
                     };
                     boot.first_post(serial, epoch);
@@ -877,7 +891,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                             origin.clone(),
                             reply,
                             Some(nonce.clone()),
-                            open.unit_key.presentation(open.summary),
+                            presentation(&open.unit_key, open.summary),
                         );
                         Ok(Started::poll(
                             Box::pin(request),
@@ -978,7 +992,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
         let (origin, reply, end) = self.piece_origins(key);
         envelope.output_origin = origin;
         envelope.reply_to = reply;
-        envelope.title = key.unit().presentation(end).1;
+        envelope.title = presentation(key.unit(), end).1;
     }
 
     async fn settle_open(&mut self) -> bool {

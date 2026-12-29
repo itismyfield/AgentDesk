@@ -2,8 +2,9 @@ use sqlx::PgPool;
 
 use super::PendingMessageOutboxRow;
 use crate::domain::outbound::outbox::source::RETIRED_SEND_SOURCES;
-use crate::services::chat::outbound::send_gate::{ManualDeliveryAttempt, attempt_manual_delivery};
+use crate::services::chat::outbound::send_gate::ManualDeliveryAttempt;
 use crate::services::chat::status::HealthRegistry;
+use session_notice::deliver_with_bot;
 
 #[path = "outbox_actionable_delivery/routine_incident.rs"]
 pub(super) mod routine_incident;
@@ -58,130 +59,6 @@ fn should_fallback_to_notify(
     status != "200 OK"
         && primary_bot == crate::services::message_outbox::ACTIONABLE_OPS_ALERT_BOT
         && crate::services::message_outbox::is_actionable_ops_alert(source, reason_code)
-}
-
-fn delivery_content(content: &str, source: &str, reason_code: Option<&str>) -> String {
-    if (source, reason_code) == ("system", Some("project_engine")) {
-        return crate::domain::outbound::alert_origin::prepend_operational_alert_origin(
-            "일감을 진행하지 못했어요. 프로젝트에서 대기 중인 일감과 결정 글을 확인해 주세요.",
-        );
-    }
-    if crate::services::message_outbox::is_non_turn_operational_alert(source, reason_code) {
-        crate::domain::outbound::alert_origin::prepend_operational_alert_origin(content)
-    } else {
-        content.to_string()
-    }
-}
-
-pub(super) fn delivery_options(
-    row: &PendingMessageOutboxRow,
-) -> Result<crate::services::chat::outbound::send_gate::ManualOutboundOptions, &'static str> {
-    Ok(
-        crate::services::chat::outbound::send_gate::ManualOutboundOptions {
-            allow_unbound_internal_channel: true,
-            trusted_internal_outbox: true,
-            channel_owner_provider: if row.source
-                == crate::services::message_outbox::LIFECYCLE_NOTIFIER_SOURCE
-                && row.reason_code.as_deref() == Some("lifecycle.background_task_complete")
-            {
-                Some(
-                    crate::domain::provider::ProviderKind::from_str(&row.bot)
-                        .ok_or("background completion requires its provider bot")?,
-                )
-            } else {
-                None
-            },
-            ..Default::default()
-        },
-    )
-}
-
-fn notice_title(row: &PendingMessageOutboxRow) -> Option<&'static str> {
-    let session = row.session_key.as_deref().unwrap_or_default();
-    let origin = session
-        .strip_prefix("tui_o:")
-        .and_then(|s| s.split(':').next());
-    Some(match (row.source.as_str(), row.reason_code.as_deref()?) {
-        ("queue_overflow_notice", "queue_overflow.evict") => "대기열 가득 참",
-        ("retained_input_notice", "retained.unconfirmed" | "refused.readiness_unproven")
-        | ("retained_input_notice", "provider.exit" | "pending.unproven") => "입력 보관",
-        ("lifecycle_notifier", "external.unavailable" | "external.waiting")
-        | ("lifecycle_notifier", "external.unbound")
-        | ("routing_transition", "routing.to_peer" | "routing.to_home") => "연결 준비",
-        ("system", "remote_agent.registration_failed") => "접수 실패",
-        ("lifecycle_notifier", "intake.forward_exhausted") => "전달 실패",
-        ("system", "remote_agent.timeout") => "답변 기한 만료",
-        ("system", "remote_agent.delivery_unknown") => "접수 확인",
-        ("lifecycle_notifier", "lifecycle.session_resume_failed") => "새 대화",
-        ("tui_o_alarm", code)
-            if origin? == row.target.strip_prefix("channel:")?
-                && crate::services::tui_o::alarm::user_alarm(
-                    code.strip_prefix("tui_o.writer_alarm.")?,
-                ) =>
-        {
-            "출력 정지"
-        }
-        ("system", "project_done") => "프로젝트 완료",
-        ("system", "project_engine") => "일감 점검",
-        ("routine-runtime", "routine_paused" | "routine_paused_stale") => "예약 작업 정지",
-        ("routine-runtime", "routine_run_attention" | "routine_consecutive_failures") => {
-            "예약 작업 확인"
-        }
-        ("lifecycle_notifier", "effort.restart_interrupted") => "설정 적용",
-        _ => return None,
-    })
-}
-
-async fn deliver_with_bot(
-    registry: &HealthRegistry,
-    pg_pool: &PgPool,
-    row: &PendingMessageOutboxRow,
-    bot: &str,
-    marked: Option<(crate::domain::provider::ProviderKind, &str)>,
-) -> ManualDeliveryAttempt {
-    let mut options = match delivery_options(row) {
-        Ok(options) => options,
-        Err(error) => return Err(("400 Bad Request", error.to_string())),
-    };
-    let (correlation_id, semantic_event_id) = row.delivery_ids();
-    let title = notice_title(row);
-
-    let session = marked.is_some();
-    let display = marked.and_then(|(owner, text)| {
-        options.channel_owner_provider = Some(owner);
-        title.is_none().then_some(text)
-    });
-    let reason = row.reason_code.as_deref();
-    let content = match display {
-        None => delivery_content(&row.content, &row.source, reason),
-        Some(text)
-            if crate::services::message_outbox::is_non_turn_operational_alert(
-                &row.source,
-                reason,
-            ) =>
-        {
-            crate::domain::outbound::alert_origin::prepend_inline_operational_alert_origin(text)
-        }
-        Some(text) => text.into(),
-    };
-    let delivery = attempt_manual_delivery(
-        registry,
-        Some(pg_pool),
-        (&row.target, &content, &row.source, bot),
-        (
-            title.filter(|_| crate::domain::message_split::discord_message_units(&content) <= 2000),
-            Some(crate::domain::outbound::key::ManualOutboundDeliveryId {
-                correlation_id: &correlation_id,
-                semantic_event_id: &semantic_event_id,
-            }),
-        ),
-        options,
-    );
-    if session {
-        delivery.await
-    } else {
-        adk_runtime::services::observability::ops_alerts::untracked(delivery).await
-    }
 }
 
 fn retired(row: &PendingMessageOutboxRow) -> bool {
@@ -337,7 +214,8 @@ pub(super) fn failure_action(
 
 #[cfg(test)]
 mod tests {
-    use super::{delivery_content, should_fallback_to_notify};
+    use super::session_notice::{delivery_content, delivery_options};
+    use super::should_fallback_to_notify;
 
     #[test]
     fn background_notice_selects_provider_owner_and_defers_without_notify_fallback() {
@@ -353,14 +231,14 @@ mod tests {
             claim_owner: "fixture".into(),
             claimed_at: chrono::Utc::now(),
         };
-        let options = super::delivery_options(&row).unwrap();
+        let options = delivery_options(&row).unwrap();
         assert_eq!(
             options.channel_owner_provider,
             Some(crate::domain::provider::ProviderKind::Claude)
         );
         assert!(options.trusted_internal_outbox);
         assert_eq!(
-            super::delivery_content(&row.content, &row.source, row.reason_code.as_deref()),
+            delivery_content(&row.content, &row.source, row.reason_code.as_deref()),
             row.content
         );
         assert!(!should_fallback_to_notify(
@@ -382,10 +260,10 @@ mod tests {
             super::super::MessageOutboxFailureAction::Fail { retry_count: 0 }
         ));
         row.bot = "notify".into();
-        assert!(super::delivery_options(&row).is_err());
+        assert!(delivery_options(&row).is_err());
         row.reason_code = Some("runtime_started".into());
         assert!(
-            super::delivery_options(&row)
+            delivery_options(&row)
                 .unwrap()
                 .channel_owner_provider
                 .is_none()

@@ -1149,6 +1149,7 @@ async fn unconfirmed_activity_does_not_block_the_reply_or_reopen_after_restart()
             };
             live.queue(
                 output::RenderedActivity {
+                    notice: false,
                     ordinal: 0,
                     piece: 0,
                     body_offset: 0,
