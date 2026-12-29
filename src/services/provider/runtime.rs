@@ -17,19 +17,8 @@ pub struct ProviderRuntimeProbe {
 
 pub trait ProviderRuntimeExt: Sized {
     fn registry_entry(&self) -> Option<&'static ProviderRegistryEntry>;
-    fn from_channel_suffix(channel_name: &str) -> Option<Self>;
     fn resolve_runtime_path(&self) -> Option<String>;
     fn probe_runtime(&self) -> Option<ProviderRuntimeProbe>;
-    fn resolve_channel_provider(
-        channel_name: Option<&str>,
-        explicit_provider: Option<&ProviderKind>,
-    ) -> Option<Self>;
-    fn is_channel_supported(
-        &self,
-        channel_name: Option<&str>,
-        is_dm: bool,
-        explicit_provider: Option<&ProviderKind>,
-    ) -> bool;
     fn resolve_context_window(&self, model: Option<&str>) -> u64;
 }
 
@@ -38,17 +27,6 @@ impl ProviderRuntimeExt for ProviderKind {
         provider_registry()
             .iter()
             .find(|entry| entry.id == self.as_str() && !matches!(self, Self::Unsupported(_)))
-    }
-
-    fn from_channel_suffix(channel_name: &str) -> Option<Self> {
-        crate::config_live_reload::current()
-            .map(|config| config.onboarding.provider_from_channel_suffix(channel_name))
-            .unwrap_or_else(|| {
-                crate::config::OnboardingConfig::default()
-                    .provider_from_channel_suffix(channel_name)
-            })
-            .as_deref()
-            .and_then(Self::from_str_or_retired)
     }
 
     fn resolve_runtime_path(&self) -> Option<String> {
@@ -72,29 +50,6 @@ impl ProviderRuntimeExt for ProviderKind {
             credential_present: credentials.credential_present,
             credential_source: credentials.source,
         })
-    }
-
-    fn resolve_channel_provider(
-        channel_name: Option<&str>,
-        explicit_provider: Option<&ProviderKind>,
-    ) -> Option<Self> {
-        explicit_provider
-            .cloned()
-            .filter(|provider| Self::from_str_or_retired(provider.as_str()).is_some())
-            .or_else(|| channel_name.and_then(Self::from_channel_suffix))
-            .or_else(crate::config_live_reload::default_channel_provider)
-    }
-
-    fn is_channel_supported(
-        &self,
-        channel_name: Option<&str>,
-        is_dm: bool,
-        explicit_provider: Option<&ProviderKind>,
-    ) -> bool {
-        self.is_supported()
-            && (is_dm
-                || Self::resolve_channel_provider(channel_name, explicit_provider)
-                    .is_some_and(|provider| provider == *self))
     }
 
     fn resolve_context_window(&self, model: Option<&str>) -> u64 {

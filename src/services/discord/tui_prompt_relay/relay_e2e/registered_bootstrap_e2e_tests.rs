@@ -14,7 +14,7 @@ pub(super) fn register_channel(harness: &RelayE2eHarness) {
     let name = format!("        name: \"{FALLBACK}\"\n");
     let yaml = format!(
         "server:\n  port: 8791\nagents:\n  - id: p4c1f\n    name: \"P4c1f\"\n    provider: claude\n    \
-         channels:\n      claude:\n        id: \"{CHANNEL_ID}\"\n{name}        \
+         channel:\n        id: \"{CHANNEL_ID}\"\n{name}        \
          workspace: \"{workspace}\"\n"
     );
     std::fs::write(&config, yaml).unwrap();

@@ -191,7 +191,7 @@ mod tests {
         use crate::config::snapshot_reader_support::{Fixture, isolated};
         isolated(|| {
             let fixture = Fixture::new();
-            let config = "agents:\n  - id: relay\n    name: Relay\n    link_previews: true\n    channels:\n      claude: {id: '7001'}\n";
+            let config = "agents:\n  - id: relay\n    name: Relay\n    link_previews: true\n    channel: {id: '7001'}\n";
             fixture.write(config);
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()

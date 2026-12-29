@@ -26,6 +26,21 @@ pub async fn admit_source(
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     let tx = if front.is_some() || worker.is_some() {
         let mut tx = pool.begin().await?;
+        if input.request_key.starts_with("discord:")
+            && enqueue != Some(true)
+            && let Some(raw) =
+                crate::db::postgres::shared_config::Setting("channel_ai", &input.channel)
+                    .lock_preference(&mut tx)
+                    .await?
+        {
+            let state: serde_json::Value =
+                serde_json::from_str(&raw).map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+            if state["provider"] != input.provider.as_str() || !state["previous"].is_null() {
+                return Err(sqlx::Error::Protocol(
+                    "channel AI assignment changed before start".into(),
+                ));
+            }
+        }
         let id = OwnerIdentity::new(&input.provider, &input.channel);
         custody::lock(&mut tx, &id).await?;
         Some(tx)

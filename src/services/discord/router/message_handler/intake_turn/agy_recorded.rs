@@ -31,7 +31,7 @@ use crate::services::{
     discord::agy_delivery::{
         ApprovedTurn, Effect, Placement, ProduceFailure, Projection, PromptHandedOff, SettledInput,
         TranscriptSource, TurnLease, finish_live_recorded, number_conversation, open_recorded,
-        prepare_recorded, produce_recorded, settled_input, unfinished,
+        pending_for, prepare_recorded, produce_recorded, settled_input,
     },
     tui_o::store::agy_delivery::TurnKey,
 };
@@ -48,11 +48,11 @@ pub fn expects_recorded_writer(
 
 pub fn admission(
     shared: &SharedData,
-    (resolved, provider): (&ProviderKind, &ProviderKind),
+    provider: &ProviderKind,
     logical: ChannelId,
     turn: (ChannelId, MessageId),
 ) -> Option<bool> {
-    (resolved == provider && expects_recorded_writer(provider, turn.0, logical))
+    expects_recorded_writer(provider, turn.0, logical)
         .then(|| ready_candidate(shared, provider, turn.0).is_some())
 }
 
@@ -252,12 +252,15 @@ impl Candidate {
         let root = self.channel.root.clone();
         let target = self.channel.target;
         let message = NonZeroU64::from(self.message);
+        let owner = provider.clone();
         let (admitted, input_settled) = tokio::task::spawn_blocking(move || {
             let unreadable = |error| {
                 tracing::warn!(channel, ?error, "agy delivery journal read failed");
                 std::io::Error::other("agy delivery journal unavailable")
             };
-            let settled = unfinished(&root, channel).map_err(unreadable)?.is_empty();
+            let settled = pending_for(&root, channel, owner.as_str(), false)
+                .map_err(unreadable)?
+                .is_empty();
             let input_settled = settled_input(&root, channel, message).map_err(unreadable)?;
             Ok::<_, std::io::Error>((settled, input_settled))
         })
@@ -331,7 +334,7 @@ impl Candidate {
         let scope = Scope {
             pool: pool.clone(),
             provider: provider.as_str().to_owned(),
-            execution: execution_of(channel),
+            execution: execution_of(channel, provider.as_str()),
         };
         let origin = output::source_origin(
             Some(pool),

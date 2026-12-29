@@ -206,7 +206,6 @@ mod forum {
     use crate::db::decisions::{self, AttemptState, discussion as store};
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::domain::bot_role::UtilityBotRole;
-    use crate::domain::provider::ProviderKind;
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     use crate::services::discord::{self, SharedData, health::HealthRegistry};
 
@@ -507,8 +506,8 @@ mod forum {
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             sqlx::query(
-                "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc)
-             VALUES ('asker', 'asker', 'claude', $1, $1)",
+                "INSERT INTO agents (id, name, provider, discord_channel_id)
+             VALUES ('asker', 'asker', 'claude', $1)",
             )
             .bind(CHANNEL.to_string())
             .execute(&pool)

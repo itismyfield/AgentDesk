@@ -18,6 +18,7 @@ pub enum SecretaryScope {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct AgentDef {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -36,8 +37,12 @@ pub struct AgentDef {
     pub provider: String,
     #[serde(default, skip_serializing_if = "is_default")]
     pub claude: AgentClaudeConfig,
-    #[serde(default, skip_serializing_if = "AgentChannels::is_empty")]
-    pub channels: AgentChannels,
+    #[serde(
+        default,
+        deserialize_with = "super::agent_channels::deserialize_channel",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub channel: Option<AgentChannelConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peer_keywords: Vec<String>,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
@@ -47,6 +52,35 @@ pub struct AgentDef {
     pub avatar_emoji: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_intake_node_labels: Option<Vec<String>>,
+}
+
+pub(super) fn deserialize_agents<'de, D: Deserializer<'de>>(
+    de: D,
+) -> Result<Vec<AgentDef>, D::Error> {
+    use serde::de::Error;
+    Vec::<serde_yaml::Value>::deserialize(de)?
+        .into_iter()
+        .map(|mut row| {
+            if let Some(mapping) = row.as_mapping_mut() {
+                for key in [
+                    "aliases",
+                    "wake_word",
+                    "voice_enabled",
+                    "sensitivity_mode",
+                    "voice",
+                ] {
+                    mapping.remove(key);
+                }
+            }
+            AgentDef::deserialize(row).map_err(D::Error::custom)
+        })
+        .collect()
+}
+
+impl AgentDef {
+    pub fn binding(&self) -> impl Iterator<Item = (&str, &AgentChannelConfig)> {
+        self.channel.iter().map(|c| (self.provider.as_str(), c))
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -103,6 +137,21 @@ fn default_memory_backend() -> String {
 }
 
 impl Config {
+    pub(crate) fn agent_bindings(
+        &self,
+    ) -> impl Iterator<Item = (u64, &str, &AgentChannelConfig, Option<&str>)> {
+        self.agents.iter().filter_map(|a| {
+            let c = a.channel.as_ref()?;
+            let home = c
+                .o_home
+                .iter()
+                .chain(&a.o_home)
+                .map(|s| s.trim())
+                .find(|v| !v.is_empty());
+            Some((c.channel_id()?.parse().ok()?, a.provider.as_str(), c, home))
+        })
+    }
+
     pub fn secretary_scope(
         &self,
         channel_id: u64,

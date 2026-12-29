@@ -262,7 +262,9 @@ impl CommandBot {
 
     async fn owns(&self, data: &Data, channel: ChannelId, name: &str) -> Result<bool, ()> {
         let gateway = self.gateway(data).await?;
-        if matches!(name, "allowall" | "node") && self.cluster.is_clustered() {
+        if matches!(name, "allowall" | "node" | "model" | "resume" | "clear")
+            && self.cluster.is_clustered()
+        {
             return Ok(gateway.ok_or(())? == self.cluster.instance_id());
         }
         let (shared, provider) = (&data.shared, &data.provider);
@@ -357,7 +359,20 @@ impl CommandBot {
                 name,
             )
             .await?;
-            if !self.owns(&data, channel, name).await? {
+            let choose = matches!(name, "model" | "resume" | "clear");
+            if choose && !self.owns(&data, channel, name).await? {
+                return Ok(None);
+            }
+            let parent =
+                crate::services::channel_roles::config_projection::known_thread_parent(channel)
+                    .map(ChannelId::new)
+                    .unwrap_or(channel);
+            let data = data
+                .selected(channel, parent, name == "stop")
+                .await
+                .map_err(|_| ())?
+                .unwrap_or(data);
+            if !choose && !self.owns(&data, channel, name).await? {
                 return Ok(None);
             }
             Ok::<_, ()>(Some(data))

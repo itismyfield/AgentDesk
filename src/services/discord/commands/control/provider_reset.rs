@@ -57,6 +57,13 @@ pub async fn reset_provider_session_if_pending(
     fast_mode_channel_id: ChannelId,
     start: Option<ResetStart<'_>>,
 ) -> Option<ManagedReset> {
+    if let Some(pool) = &shared.pg_pool
+        && !crate::db::agents::channel_snapshot(pool, channel_id.get())
+            .await
+            .is_ok_and(|s| s["reset"][provider.as_str()] != true)
+    {
+        return Some(unverified_reset());
+    }
     let (fast, relaunch) = {
         let settings = shared.settings.read().await;
         (

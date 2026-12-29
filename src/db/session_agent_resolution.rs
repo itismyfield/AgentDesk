@@ -195,8 +195,8 @@ mod tests {
         let seed = crate::db::agents::insert_agent_channels_for_tests;
         let agy_parent = "1489000000000000099";
         let exact_parent = "1489000000000000098";
-        seed(&pool, "partial-agent", Some("0000000099"), None).await;
-        seed(&pool, "exact-agent", Some(exact_parent), None).await;
+        seed(&pool, "partial-agent", Some("0000000099"), "claude").await;
+        seed(&pool, "exact-agent", Some(exact_parent), "claude").await;
         let resolve = |parent| {
             let evidence = super::SessionAgentEvidence {
                 parent_channel_id: Some(parent),
@@ -206,8 +206,8 @@ mod tests {
         };
         assert_eq!(resolve(agy_parent).await, None);
         assert_eq!(resolve(exact_parent).await.as_deref(), Some("exact-agent"));
-        sqlx::query("INSERT INTO agents (id, name, provider, provider_channels) VALUES ('agy-agent', 'agy', 'antigravity', $1)")
-            .bind(serde_json::json!({"antigravity": agy_parent}))
+        sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('agy-agent', 'agy', 'antigravity', $1)")
+            .bind(agy_parent)
             .execute(&pool).await.unwrap();
         assert_eq!(resolve(agy_parent).await.as_deref(), Some("agy-agent"));
         let thread = format!("1{agy_parent}");
@@ -222,8 +222,19 @@ mod tests {
                 .as_deref(),
             Some("exact-agent")
         );
-        seed(&pool, "shared-agent", None, Some(agy_parent)).await;
-        assert_eq!(resolve(agy_parent).await, None);
+        let shared =
+            sqlx::query("UPDATE agents SET discord_channel_id=$1 WHERE id='partial-agent'")
+                .bind(agy_parent)
+                .execute(&pool)
+                .await;
+        assert!(
+            shared
+                .unwrap_err()
+                .as_database_error()
+                .unwrap()
+                .is_unique_violation()
+        );
+        assert_eq!(resolve(agy_parent).await.as_deref(), Some("agy-agent"));
         pool.close().await;
         db.drop().await;
     }

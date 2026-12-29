@@ -43,7 +43,6 @@ pub struct ProviderDescriptor {
     pub id: &'static str,
     pub aliases: &'static [&'static str],
     pub display_name: &'static str,
-    pub channel_suffix: Option<&'static str>,
     pub default_channel_provider: bool,
     pub capabilities: ProviderCapabilities,
     pub execution_adapter: ProviderExecutionAdapter,
@@ -123,7 +122,6 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         id: "claude",
         aliases: &[],
         display_name: "Claude",
-        channel_suffix: Some("-cc"),
         default_channel_provider: true,
         capabilities: ProviderExecutionAdapter::Claude.supported_capabilities(),
         execution_adapter: ProviderExecutionAdapter::Claude,
@@ -152,7 +150,6 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         id: "codex",
         aliases: &[],
         display_name: "Codex",
-        channel_suffix: Some("-cdx"),
         default_channel_provider: false,
         capabilities: ProviderExecutionAdapter::Codex.supported_capabilities(),
         execution_adapter: ProviderExecutionAdapter::Codex,
@@ -181,7 +178,6 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         id: "antigravity",
         aliases: &["agy"],
         display_name: "Antigravity",
-        channel_suffix: Some("-ag"),
         default_channel_provider: false,
         capabilities: ProviderExecutionAdapter::StreamJsonCli(StreamJsonDialectId::Agy)
             .supported_capabilities(),
@@ -214,7 +210,6 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
 pub struct ProviderCatalogEntry {
     pub id: String,
     pub display_name: String,
-    pub channel_suffix: Option<String>,
     pub binary_name: String,
     pub execution_surface: String,
     pub supports_resume: bool,
@@ -231,7 +226,6 @@ impl ProviderCatalogEntry {
         Self {
             id: entry.id.to_string(),
             display_name: entry.display_name.to_string(),
-            channel_suffix: entry.channel_suffix.map(str::to_string),
             binary_name: entry.capabilities.binary_name.to_string(),
             execution_surface: entry.execution_adapter.execution_surface().to_string(),
             supports_resume: entry.capabilities.supports_resume,

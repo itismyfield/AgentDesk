@@ -20,9 +20,6 @@ use super::model_ui::{
 use crate::domain::provider::ProviderKind;
 
 const MODEL_PICKER_PENDING_TTL: Duration = Duration::from_secs(30 * 60);
-const MODEL_PICKER_SUBMIT_LABEL: &str = "저장";
-const MODEL_PICKER_RESET_LABEL: &str = "기본값";
-const MODEL_PICKER_CANCEL_LABEL: &str = "취소";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::services::discord) enum ModelPickerAction {
     Select,
@@ -254,17 +251,10 @@ pub(in crate::services::discord) fn build_model_picker_embed_from_snapshot(
     pending_model: Option<&str>,
     notice: Option<&str>,
 ) -> serenity::CreateEmbed {
-    let lines = build_model_picker_summary_lines(
-        provider,
-        &snapshot.effective,
-        snapshot.source,
-        pending_model,
-        snapshot.override_model.as_deref(),
-        snapshot.replaces_own_effort(provider, pending_model),
-        notice,
-    );
+    let lines =
+        build_model_picker_summary_lines(provider, &snapshot.effective, pending_model, notice);
     serenity::CreateEmbed::new()
-        .title("Model Picker")
+        .title("AI와 모델 선택")
         .description(lines.join("\n"))
         .color(provider_card_color(provider))
 }
@@ -291,27 +281,26 @@ fn build_model_picker_action_rows(
     .min_values(1)
     .max_values(1);
 
-    let can_submit = snapshot.can_save(provider, pending_model);
+    let can_submit = pending_model.is_some_and(|value| value.contains('|'))
+        || snapshot.can_save(provider, pending_model);
 
-    let submit_button =
-        serenity::CreateButton::new(ModelPickerAction::Submit.custom_id(target_channel_id))
-            .label(MODEL_PICKER_SUBMIT_LABEL)
-            .style(serenity::ButtonStyle::Primary)
-            .disabled(!can_submit);
-
-    let can_reset = snapshot.override_model.is_some()
-        || pending_model.is_some_and(|pending| !is_default_picker_value(pending));
-    let reset_button =
-        serenity::CreateButton::new(ModelPickerAction::Reset.custom_id(target_channel_id))
-            .label(MODEL_PICKER_RESET_LABEL)
-            .style(serenity::ButtonStyle::Secondary)
-            .disabled(!can_reset);
-
-    let cancel_button =
-        serenity::CreateButton::new(ModelPickerAction::Cancel.custom_id(target_channel_id))
-            .label(MODEL_PICKER_CANCEL_LABEL)
-            .style(serenity::ButtonStyle::Danger);
-
+    use ModelPickerAction::*;
+    use serenity::ButtonStyle::*;
+    let button = |action: ModelPickerAction, label: &'static str, style, enabled: bool| {
+        serenity::CreateButton::new(action.custom_id(target_channel_id))
+            .label(label)
+            .style(style)
+            .disabled(!enabled)
+    };
+    let submit_button = button(Submit, "저장", Primary, can_submit);
+    let reset_button = button(
+        Reset,
+        "기본값",
+        Secondary,
+        snapshot.override_model.is_some()
+            || pending_model.is_some_and(|pending| !is_default_picker_value(pending)),
+    );
+    let cancel_button = button(Cancel, "취소", Danger, true);
     vec![
         serenity::CreateActionRow::SelectMenu(menu),
         serenity::CreateActionRow::Buttons(vec![submit_button, reset_button, cancel_button]),

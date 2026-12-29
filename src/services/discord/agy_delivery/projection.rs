@@ -427,6 +427,15 @@ impl Projection for AgyProjection {
             }
         }
         tx.commit().await.map_err(|error| error.to_string())?;
+        crate::db::agents::visible(
+            pool,
+            channel,
+            provider,
+            &delivery.messages.iter().copied().collect::<Vec<_>>(),
+            None,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
         if let Some(recorded) = recorded {
             recorded.show();
         }
@@ -520,6 +529,10 @@ impl Projection for AgyProjection {
         if lease.key.discord_message().is_some() {
             super::autonomous::signal_screen(channel.get(), true);
         }
+        shared
+            .transfer_waiting(channel)
+            .await
+            .map_err(|e| e.to_string())?;
         let (mailbox, adopted) =
             crate::services::discord::queue_io::waiting_inputs::adopt_waiting_queue(
                 shared, provider, channel,
@@ -538,7 +551,7 @@ impl Projection for AgyProjection {
     }
 }
 
-pub fn execution_of(channel: u64) -> Option<(String, i64)> {
-    let permit = with_boot_channels(|boot| boot?.execution(channel)?.permit.ok())?;
+pub fn execution_of(channel: u64, provider: &str) -> Option<(String, i64)> {
+    let permit = with_boot_channels(|boot| boot?.execution_for(channel, provider)?.permit.ok())?;
     Some((permit.executor.clone(), permit.generation))
 }

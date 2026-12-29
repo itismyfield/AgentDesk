@@ -29,7 +29,7 @@ const AGENT: Agent = {
   name_ko: "감사 에이전트",
   status: "idle",
   cli_provider: "claude",
-  discord_channel_cc: "101",
+  discord_channel_id: "101",
 } as Agent;
 
 const SECTIONS: PromptSection[] = [

@@ -423,7 +423,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         later,
         "every migration after 0161 needs its own migrations/postgres/expectations/<version>.json"
     );
-    let intermediate_versions = [177, 208];
+    let intermediate_versions = [177, 198, 208];
     for version in intermediate_versions {
         Migrator::with_migrations(
             embedded

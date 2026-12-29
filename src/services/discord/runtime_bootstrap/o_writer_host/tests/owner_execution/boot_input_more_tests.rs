@@ -332,7 +332,7 @@ async fn provider_scenario(
     let config = json!({
         "server": {},
         "cluster": {"enabled": true, "instance_id": "mac-a", "gateway_preferred_instance_id": "mac-a"},
-        "agents": [{"id": "custody-agent", "name": "fixture", "channels": {(provider.as_str()): {"id": policy.to_string(), "runtime": "tui"}}}],
+        "agents": [{"id": "custody-agent", "name": "fixture", "provider":provider.as_str(),"channel":{"id": policy.to_string(), "runtime": "tui"}}],
         "tui_o": {"writer": {"channels": [policy]}}
     });
     std::fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();

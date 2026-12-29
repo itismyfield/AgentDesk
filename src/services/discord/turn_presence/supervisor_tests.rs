@@ -577,7 +577,7 @@ async fn a_channel_whose_binding_does_not_run_is_neither_supervised_nor_reported
             "agents": [{
                 "id": "stopped-agent",
                 "name": "stopped",
-                "channels": {"claude": {"id": channel.to_string(), "provider": "qwen"}},
+                "provider":"qwen","channel":{"id": channel.to_string()},
             }],
         }))
         .unwrap(),

@@ -153,7 +153,7 @@ impl HealthRegistry {
         shared: &super::SharedData,
         request: &HumanInputRequest,
     ) -> Option<HumanInputDelivery> {
-        use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
+        use crate::services::agy_acp::recorded_steering::{SteeringOffer, active_for};
         use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
         use crate::services::discord::router::{input_payload::steering_frame, offer_seat};
         use std::sync::atomic::Ordering;
@@ -168,7 +168,7 @@ impl HealthRegistry {
             return None;
         }
         let channel = request.channel_id.get();
-        let seat = active(channel)?;
+        let seat = active_for(channel, request.provider.as_str())?;
         let pool = shared.pg_pool.as_ref()?;
         let (message, _) = InputOrigin::imessage_identity(
             channel,

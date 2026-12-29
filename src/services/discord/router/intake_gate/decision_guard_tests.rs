@@ -105,7 +105,7 @@ async fn decision_forum_message_stops_at_the_gate_before_agent_intake_pg() {
 
 #[test]
 fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_pg() {
-    use crate::domain::{agent_handoff::AgentHandoffChannelKind, bot_role::UtilityBotRole};
+    use crate::domain::bot_role::UtilityBotRole;
     use crate::services::discord::agent_handoff::{AgentCommandRequest, send_agent_handoff};
     use crate::services::discord::command_audit::CommandActor;
     use crate::services::discord::mailbox_snapshot;
@@ -227,7 +227,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         }
         let config: crate::config::Config = serde_json::from_value(json!({
             "server": {},
-            "agents":[{"id":"local","name":"Local","provider":"claude","channels":{"claude":"123"}}],
+            "agents":[{"id":"local","name":"Local","provider":"claude","channel":"123"}],
             "discord":{"bots":{"answer_a":{}, "answer_b":{}, "no_file":{"token":"ignored-inline"}, "provider_bot":{"provider":"claude"}, "legacy_slot":{"agent":"local"}}},
             "remote_agents": {
                 "publication":{"channel_id":channel.get(),"guild_id":GUILD,"reply_bot_user_id":reply_a},
@@ -384,7 +384,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let request = AgentCommandRequest {
             from_channel_id: None,
             from_agent_id: "fixture", to_agent_id: target, message: "hello",
-            channel_kind: AgentHandoffChannelKind::Cc, prefix: false,
+            prefix: false,
             expect_reply: Some(false), delivery_id: None,
         };
         let missing = send_agent_handoff(&registry, &pool, request, CommandActor::ServerAdmin).await.unwrap_err();
@@ -393,7 +393,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let body = json!({"role_id":target, "message":"hello"}).to_string();
         let (status, _) = send_to_agent::handle_send_to_agent(registry.as_ref(), Some(&pool), &body, CommandActor::ServerAdmin).await;
         assert_eq!(status, "404 Not Found");
-        sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_cc) VALUES ('remote-bound', 'Remote', 'claude', $1)")
+        sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('remote-bound', 'Remote', 'claude', $1)")
             .bind(channel.get().to_string()).execute(&pool).await.unwrap();
         let body = json!({"role_id":"remote-bound", "message":"hello"}).to_string();
         let (status, reply) = send_to_agent::handle_send_to_agent(registry.as_ref(), Some(&pool), &body, CommandActor::ServerAdmin).await;

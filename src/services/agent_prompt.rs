@@ -4,26 +4,6 @@ use std::path::{Path, PathBuf};
 use crate::services::git::{GitCommand, GitCommandError};
 use crate::utils::input_validation::validate_agent_id;
 
-fn agent_channel_for_provider<'a>(
-    agent: &'a crate::config::AgentDef,
-    provider: Option<&str>,
-) -> Option<&'a crate::config::AgentChannelConfig> {
-    let provider = provider
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(agent.provider.as_str());
-
-    agent
-        .channels
-        .get(provider)
-        .or_else(|| {
-            crate::services::provider::registry::supported_provider_ids()
-                .into_iter()
-                .find_map(|id| agent.channels.get(id))
-        })
-        .or_else(|| agent.channels.first_present().map(|(_, channel)| channel))
-}
-
 fn resolve_configured_path(runtime_root: &Path, raw: &str) -> PathBuf {
     let trimmed = raw.trim();
     if let Some(expanded) = crate::runtime_layout::expand_user_path(trimmed) {
@@ -46,7 +26,10 @@ fn git_command_error_detail(error: &GitCommandError) -> String {
     }
 }
 
-pub(crate) fn resolve_agent_prompt_path(agent_id: &str, provider: Option<&str>) -> Option<PathBuf> {
+pub(crate) fn resolve_agent_prompt_path(
+    agent_id: &str,
+    _provider: Option<&str>,
+) -> Option<PathBuf> {
     validate_agent_id(agent_id).ok()?;
     let runtime_root = crate::config::runtime_root()?;
     let config = crate::config::config_path::load_agent_setup_config(&runtime_root)
@@ -55,7 +38,9 @@ pub(crate) fn resolve_agent_prompt_path(agent_id: &str, provider: Option<&str>) 
 
     if let Some(config) = config
         && let Some(agent) = config.agents.iter().find(|agent| agent.id == agent_id)
-        && let Some(path) = agent_channel_for_provider(agent, provider)
+        && let Some(path) = agent
+            .channel
+            .as_ref()
             .and_then(crate::config::AgentChannelConfig::prompt_file)
     {
         return Some(resolve_configured_path(&runtime_root, &path));

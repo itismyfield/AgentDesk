@@ -234,7 +234,7 @@ describe("AgentsTab detail and filters", () => {
     act(() => document.querySelector<HTMLButtonElement>('[data-testid="agents-row-agent-ada"]')!.click());
     render([...AGENTS, { ...AGENTS[1], id: "agent-new", name: "New" }]);
     await flush();
-    await act(async () => resolvers[1]([{ provider: null, counterModelChannelId: null, discord_channel_id: null, discord_channel_alt: null, discord_channel_cc: null, discord_channel_cdx: null, agentId: "agent-ada", channelId: "100000000000000005", source: "primary" }]));
+    await act(async () => resolvers[1]([{ provider: null, agentId: "agent-ada", channelId: "100000000000000005", source: "primary" }]));
     await act(async () => resolvers[0]([]));
     const connections = () => document.querySelector('[data-testid="agent-detail-connections"]')!.textContent;
     expect(connections()).toContain("1 Discord routes");
@@ -277,18 +277,18 @@ describe("AgentsTab detail and filters", () => {
 });
 
 describe("active provider resolution, connections and setup", () => {
-  it("prefers Antigravity agent provider over default claude turn fallback when no -cc channel exists", async () => {
+  it("prefers Antigravity agent provider over default claude turn fallback when no channel is bound", async () => {
     const { resolveActiveAgentProvider } = await import("./AgentInfoCardContent");
     expect(
       resolveActiveAgentProvider(
-        { cli_provider: "antigravity", discord_channel_cc: null },
+        { cli_provider: "antigravity", discord_channel_id: null },
         [],
         "claude",
       ),
     ).toBe("antigravity");
     expect(
       resolveActiveAgentProvider(
-        { cli_provider: "codex", discord_channel_cc: "123456789012345678" },
+        { cli_provider: "codex", discord_channel_id: "123456789012345678" },
         [{ provider: "claude" }],
         "claude",
       ),

@@ -108,9 +108,9 @@ mod route_claim_tests {
             &crate::config::runtime_root().unwrap(),
             serde_json::json!([
                 {"id":"route-alternate", "name":"Alternate", "provider":"claude",
-                    "channels":{"claude":{"id":alternate.to_string(),"model":"haiku","reasoning_effort":"low"}}},
+                    "channel":{"id":alternate.to_string(), "providers":{"claude":{"model":"haiku", "reasoning_effort":"low"}}}},
                 {"id":"route-pinned", "name":"Pinned", "provider":"codex",
-                    "channels":{"codex":{"id":channel.to_string(),"prompt_file":"","model":"gpt-6-luna"}}},
+                    "channel":{"id":channel.to_string(), "prompt_file":"", "providers":{"codex":{"model":"gpt-6-luna"}}}},
             ]),
         );
         (shared, api)

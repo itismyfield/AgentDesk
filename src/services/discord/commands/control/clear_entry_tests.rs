@@ -457,7 +457,7 @@ async fn discord_clear_audits_verified_actor_once_pg() {
                 serde_json::from_value(serde_json::json!({
                     "server": {},
                     "agents": [{"id": "clear-entry", "name": "Clear", "provider": provider,
-                        "channels": {(provider): {"id": text_channel.to_string()}}}]
+                        "channel":{"id": text_channel.to_string()}}]
                 }))
                 .unwrap(),
             );

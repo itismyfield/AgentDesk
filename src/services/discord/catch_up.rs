@@ -1362,8 +1362,8 @@ mod catch_up_recovery_tests {
             let fixture = Fixture::new();
             fixture.write(
                 "agents:\n\
-                 - {id: moved, name: Moved, provider: antigravity, channels: {antigravity: {id: '101'}}}\n\
-                 - {id: local, name: Local, provider: claude, channels: {claude: {id: '102'}}}\n",
+                 - {id: moved, name: Moved, provider: antigravity, channel: {id: '101'}}\n\
+                 - {id: local, name: Local, provider: claude, channel: {id: '102'}}\n",
             );
             let ids = HashMap::from([(101, 9001), (102, 9002), (103, 9003)]);
             super::runtime_store::save_all_last_message_ids("claude", &ids);
@@ -1683,7 +1683,7 @@ mod catch_up_recovery_tests {
         super::agentdesk_config::write_bindings_for_test(
             root.path(),
             serde_json::json!([{"id": "adk-cc", "name": "Catch up", "provider": "claude",
-                "channels": {"claude": {"id": channel_id.to_string(), "prompt_file": "prompt.md"}}}]),
+                "channel":{"id": channel_id.to_string(), "prompt_file": "prompt.md"}}]),
         );
 
         for index in 0..MAX_INTERVENTIONS_PER_CHANNEL {

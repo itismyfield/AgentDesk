@@ -158,7 +158,7 @@ pub async fn auto_restore_session(
     gateway: &TurnIo,
 ) -> Option<String> {
     let binding = Span::current("restore_binding");
-    let status = resolve_runtime_channel_binding_status(
+    let status = resolve_queued_channel_binding_status(
         shared.turn_io().as_ref().unwrap_or(gateway),
         &shared.provider,
         channel_id,
@@ -698,8 +698,8 @@ mod worktree_reuse_channel_isolation_tests {
         crate::services::discord::agentdesk_config::write_bindings_for_test(
             root.path(),
             serde_json::json!([{"id":"app","name":"App","provider":"codex",
-                "channels":{"codex":{"id":"123","workspace":repo},
-                            "claude":{"id":"124","workspace":main}}}]),
+                "channel":{"id":"123","workspace":repo}},
+                {"id":"main","name":"Main","provider":"claude","channel":{"id":"124","workspace":main}}]),
         );
         let thread = start(repo, "thread", "claude");
         let channel = start(repo, "channel", "codex");

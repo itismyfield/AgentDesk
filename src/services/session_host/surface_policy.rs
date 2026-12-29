@@ -6,6 +6,13 @@ use super::terminal_choice::{Mode, choices, saved_mode, switch_mode};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
 pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
+    if PANE
+        .get()
+        .and_then(|lookup| lookup(channel, provider.as_str()))
+        == Some(false)
+    {
+        return Ok(Mode::Stream);
+    }
     resolve_mode(channel, *provider == ProviderKind::Antigravity)
 }
 
@@ -57,10 +64,12 @@ pub fn relayed(channel: u64) -> bool {
     agy || resolve_mode(channel, false) == Ok(Mode::Stream)
 }
 
+pub(crate) static PANE: OnceLock<fn(u64, &str) -> Option<bool>> = OnceLock::new();
+
 pub fn uses_relay(provider: &ProviderKind, channel: u64) -> bool {
     match provider {
         ProviderKind::Antigravity => true,
-        ProviderKind::Claude | ProviderKind::Codex => relayed(channel),
+        ProviderKind::Claude | ProviderKind::Codex => mode(provider, channel) == Ok(Mode::Stream),
         _ => false,
     }
 }

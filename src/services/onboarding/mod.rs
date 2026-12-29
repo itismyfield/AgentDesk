@@ -408,8 +408,7 @@ async fn status_pg(pool: &sqlx::PgPool) -> Result<OnboardingConnectionStatus, St
     use sqlx::Row;
 
     let agents = sqlx::query(
-        "SELECT id, name, provider, provider_channels, discord_channel_id,
-                discord_channel_alt, discord_channel_cc, discord_channel_cdx
+        "SELECT id, name, provider, discord_channel_id
          FROM agents ORDER BY id",
     )
     .try_map(|row: sqlx::postgres::PgRow| {
@@ -490,7 +489,7 @@ fn status_config(config: crate::config::Config) -> OnboardingConnectionStatus {
         .agents
         .iter()
         .map(|agent| {
-            let channel_id = agent.channels.iter().find_map(|(_, channel)| {
+            let channel_id = agent.binding().find_map(|(_, channel)| {
                 channel
                     .channel_id()
                     .or_else(|| channel.channel_name())
@@ -1160,13 +1159,6 @@ fn secondary_provider(body: &CompleteBody, provider: &str) -> String {
     )
 }
 
-fn representatives(
-    channels: &[ResolvedChannelMapping],
-) -> impl Iterator<Item = &ResolvedChannelMapping> {
-    let mut seen = std::collections::BTreeSet::new();
-    channels.iter().filter(move |c| seen.insert(&c.role_id))
-}
-
 fn validate_unique_roles<'a>(roles: impl Iterator<Item = &'a str>) -> Result<(), String> {
     let mut seen = std::collections::BTreeSet::new();
     for role in roles {
@@ -1182,6 +1174,11 @@ fn validate_unique_roles<'a>(roles: impl Iterator<Item = &'a str>) -> Result<(),
 fn validate_unique_resolved_channels(
     resolved_channels: &[ResolvedChannelMapping],
 ) -> Result<(), String> {
+    validate_unique_roles(
+        resolved_channels
+            .iter()
+            .map(|mapping| mapping.role_id.as_str()),
+    )?;
     let mut seen_channel_ids = std::collections::BTreeMap::new();
 
     for mapping in resolved_channels {
@@ -1320,7 +1317,7 @@ async fn collect_onboarding_conflicts_pg(
                     mapping.role_id, agent.provider, provider
                 ));
             }
-            if let Some(existing) = agent.channels.get(provider) {
+            if let Some(existing) = agent.channel.as_ref() {
                 let conflicts_with_existing = if let Some(id) = existing.channel_id() {
                     !selected(&id, &mapping.role_id)
                 } else {
@@ -1341,7 +1338,7 @@ async fn collect_onboarding_conflicts_pg(
             .iter()
             .filter(|agent| agent.id != mapping.role_id)
         {
-            let Some(existing) = agent.channels.get(provider) else {
+            let Some(existing) = agent.channel.as_ref() else {
                 continue;
             };
             if existing.channel_id().as_deref() == Some(mapping.channel_id.as_str())
@@ -1393,7 +1390,7 @@ async fn persist_onboarding_pg(
         .map_err(|error| format!("failed to persist postgres onboarding kv_meta: {error}"))?;
 
     let config = saved_config()?;
-    for mapping in representatives(resolved_channels) {
+    for mapping in resolved_channels {
         let index = onboarding_agent_index(&config, &mapping.role_id, mapping.kind)?
             .ok_or_else(|| format!("agent '{}' is missing from agentdesk.yaml", mapping.role_id))?;
         crate::db::agents::store_onboarded_agent_pg(
@@ -1526,22 +1523,11 @@ fn validate_complete_request(
             "provider {provider:?} is retired; select a supported provider"
         )));
     }
-    if body.template.as_deref() == Some("solo")
-        && let Some(first) = body.channels.first()
-    {
-        if body.channels.iter().any(|m| {
-            m.role_id != first.role_id
-                || m.kind != first.kind
-                || m.description != first.description
-                || m.system_prompt != first.system_prompt
-                || m.secretary_answers != first.secretary_answers
-        }) {
-            return Err(ctx.bad_request("solo requires a single agent definition".into()));
-        }
-    } else {
-        validate_unique_roles(body.channels.iter().map(|mapping| mapping.role_id.as_str()))
-            .map_err(|error| ctx.bad_request(error))?;
+    if body.template.as_deref() == Some("solo") && body.channels.len() > 1 {
+        return Err(ctx.bad_request("solo requires one agent and one channel".into()));
     }
+    validate_unique_roles(body.channels.iter().map(|mapping| mapping.role_id.as_str()))
+        .map_err(|error| ctx.bad_request(error))?;
     let mut targets = std::collections::BTreeSet::new();
     for mapping in &body.channels {
         let key = if is_discord_channel_id(&mapping.channel_id) {
@@ -1656,7 +1642,7 @@ fn write_agentdesk_config(
     config.discord.guild_id = Some(channel::runtime_guild_id(body).trim().to_string());
     config.discord.owner_id = parse_owner_id(body.owner_id.as_deref())?;
     let mut prompts = Vec::new();
-    for c in representatives(channels) {
+    for c in channels {
         if ProviderKind::from_str(provider) == Some(ProviderKind::Antigravity) {
             config.agy_acp.enabled = true;
         }
@@ -1672,7 +1658,7 @@ fn write_agentdesk_config(
                 .join("IDENTITY.md")
         };
         prompts.push((prompt, c));
-        agent.channels.insert(provider, channel);
+        agent.channel = Some(channel);
     }
     let mut upsert = |secondary, token: &str, provider: &str| {
         let discord = &mut config.discord;
@@ -1758,7 +1744,7 @@ fn persist_complete_filesystem_artifacts(
     Ok(json!({
         "config_path": onboarding_config_path(root).display().to_string(),
         "workspace_root": workspaces_dir.display().to_string(),
-        "workspace_count": representatives(resolved_channels).count(),
+        "workspace_count": resolved_channels.len(),
         "command_credential_path": credential_path(UtilityBotRole::Command.alias()),
         "notify_credential_path": credential_path("notify"),
     }))
@@ -1893,10 +1879,10 @@ async fn save_completion(
     resolved_channels.sort_by_key(|c| {
         !config.agents.iter().any(|a| {
             a.id == c.role_id
-                && a.channels.get(provider).and_then(|b| b.id.as_ref()) == Some(&c.channel_id)
+                && a.channel.as_ref().and_then(|b| b.id.as_ref()) == Some(&c.channel_id)
         })
     });
-    let count = representatives(&resolved_channels).count();
+    let count = resolved_channels.len();
     let channels_created = resolved_channels
         .iter()
         .filter(|mapping| mapping.resolution == ChannelResolutionKind::CreatedChannel)
@@ -2238,7 +2224,7 @@ mod role_map_retirement_tests {
         let path = onboarding_config_path(root.path());
         let workspace = || {
             let config = crate::config::load_from_path(&path).unwrap();
-            let channel = config.agents[0].channels.get("claude").unwrap();
+            let channel = config.agents[0].channel.as_ref().unwrap();
             channel.workspace.clone()
         };
         let cli = || {
@@ -2291,9 +2277,9 @@ mod role_map_retirement_tests {
 
         let mut config = crate::config::load_from_path(&path).unwrap();
         let agent = &mut config.agents[0];
-        let mut channel = agent.channels.get("claude").unwrap().clone();
+        let mut channel = agent.channel.as_ref().unwrap().clone();
         channel.workspace = Some("/example/kept".into());
-        agent.channels.insert("claude", channel);
+        agent.channel = Some(channel);
         crate::config::save_to_path(&path, &config).unwrap();
         assert_eq!(cli().as_deref(), Some("/example/kept"));
         assert_eq!(web().as_deref(), Some("/example/kept"));
@@ -2460,7 +2446,7 @@ mod role_map_retirement_tests {
         let saved = crate::config::load_from_path(&path).unwrap();
         assert_eq!(saved.agents[0].id, "yaml-agent");
         assert_eq!(
-            saved.agents[0].channels.get("codex").unwrap().id.as_deref(),
+            saved.agents[0].channel.as_ref().unwrap().id.as_deref(),
             Some("73490001")
         );
         std::fs::write(&legacy, "invalid JSON must stay untouched").unwrap();
@@ -2552,7 +2538,7 @@ mod role_map_retirement_tests {
         let pool = fixture.connect_and_migrate().await;
         crate::config::test_env::write_bindings_for_test(
             root.path(),
-            json!([{"id":"yaml-agent","name":"YAML Agent","provider":"codex","channels":{"codex":{"id":"73490002","name":"old-channel"}}}]),
+            json!([{"id":"yaml-agent","name":"YAML Agent","provider":"codex","channel":{"id":"73490002","name":"old-channel"}}]),
         );
         std::fs::write(
             root.path().join("config/role_map.json"),
