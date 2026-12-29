@@ -1,3 +1,5 @@
+import type { SpeechDecision } from './player.ts'
+
 export interface Target { agentId: string; channelId: string; parentId?: string }
 export type Speech = 'notice' | 'reply' | 'result' | 'progress'
 export type Task = { name?: string; state: 'running' | 'sent' }
@@ -24,7 +26,18 @@ export function results({ agentId, channelId, parentId }: Target, read: Read, sa
   const prefix = 'discord:' + channelId + ':'
   const waiting = new Map<string, string | undefined>(), ignored = new Set<string>(), spoken = new Set<string>()
   const start = BigInt(Date.now() - 1420070400000) << 22n
-  let nextStatus = Date.now() + 30_000
+  let nextStatus = Date.now() + 30_000, progressPaused = false
+
+  function speechDecision(decision: SpeechDecision) {
+    if (decision === 'stop') progressPaused = true
+    else if (decision === 'continued') progressPaused = false
+  }
+
+  function announceProgress() {
+    if (progressPaused || Date.now() < nextStatus || !idle()) return
+    nextStatus = Date.now() + 30_000
+    say(running, 'progress')
+  }
 
   function track(id: string, name?: string) {
     if (!ignored.has(id) && (name || !waiting.has(id))) waiting.set(id, name)
@@ -91,13 +104,10 @@ export function results({ agentId, channelId, parentId }: Target, read: Read, sa
     const id = await watcher().catch(failed)
     if (id) {
       track(id)
-      if (Date.now() >= nextStatus && idle()) {
-        nextStatus = Date.now() + 30_000
-        say(running, 'progress')
-      }
+      announceProgress()
     }
     await discover().catch(failed)
     for (const pending of waiting.keys()) await check(pending).catch(failed)
   }
-  return { snapshot, cancel, poll, track, tasks }
+  return { snapshot, cancel, poll, track, tasks, speechDecision }
 }
