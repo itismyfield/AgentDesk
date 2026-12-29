@@ -37,10 +37,7 @@ impl Shared {
         if self.context.gateway.is_none() {
             return Target::Held(Held::NoGateway);
         }
-        if self.conflict && self.context.default_fallback.is_some() {
-            return Target::Held(Held::HomeConflict);
-        }
-        if self.context.fixed {
+        if self.context.fixed && (self.context.default_fallback.is_none() || !self.conflict) {
             return Target::Selected(&self.context.pair[0]);
         }
         fallback::choose_target(
