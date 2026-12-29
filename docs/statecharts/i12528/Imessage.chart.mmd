@@ -1,0 +1,26 @@
+stateDiagram-v2
+    [*] --> Off
+    Off --> Off: 설정 없음 또는 기존 회신 사용 중
+    Off --> Read: 기존 받기 중지 확인과 전환 표식, 단독 잠금
+    Read --> Read: 미등록, 다른 계정, 단체, 문자, 반응 제외
+    Read --> Select: 사람별 마지막 확정 위치 뒤의 허용된 한 건
+    Select --> Select: 해당 서버 발신 확인 중 최대 3초
+    Select --> Pending: 인용 또는 선행 발신의 세션, 없으면 개인별 기본 채널
+    Pending --> Read: 미결 위치 유지, 다음 사람도 확인
+    Pending --> Pending: 소유권 이전 시 미사용 승인만 교체
+    Pending --> Pending: 접수 전 대상 없음, 금지, 연결 해제는 본인 기본 채널
+    Pending --> Pending: 저장 시도 뒤 응답 유실은 같은 대상과 GUID로 확인
+    Pending --> Saved: 소유자 큐에 단독 실행 저장
+    Saved --> Saved: 장부 확정 전 중단 시 큐 선두 또는 재접수로 복구
+    Saved --> Queued: 접수와 첫 안내 여부 확정 후 수신 위치 갱신
+    Queued --> Queued: 기존 답 실행 중, 첫 안내 한 번
+    Queued --> Alone: 재시작을 넘긴 작업과 릴레이 종료 확인 뒤 첫 아이메시지 우선
+    Alone --> Await: 실행 종료
+    Await --> Await: 종료 기록 저장 유예 120초
+    Await --> Final: 단독 성공, 같은 실행의 도구 완료 허용
+    Await --> Final: 섞인 답, 실패, 본문 없음은 확인 안내
+    Pending --> Final: 글 없는 첨부는 글자 안내
+    Final --> Published: 본답 저장으로 다음 안내 허용, 발송마다 고정 번호
+    Published --> Published: 인수나 결과 미확인 시 재발송 없이 조회
+    Published --> Closed: 성공 파일과 다른 작업에 배정하지 않은 발신 행 일치
+    Closed --> [*]
