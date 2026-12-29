@@ -436,8 +436,43 @@ impl NativeEffectPorts<'_> {
     ) -> Result<EffectConfirmation, String> {
         use EffectConfirmation as Confirm;
         use EffectStep as Step;
+        let receipt_pool = || {
+            self.shared
+                .pg_pool
+                .as_ref()
+                .ok_or("native receipt storage unavailable")
+        };
         match claim.step() {
-            Step::QueueEligible | Step::ObserveAck => Ok(Confirm::Done),
+            Step::ObserveAck => {
+                use crate::db::turns::{
+                    TurnReceipt, discord_delivery_origin, record_native_turn_receipt,
+                };
+                if claim.outcome().disposition.ran()
+                    && let Some(delivery) = claim.delivery()
+                {
+                    let marker = |id| discord_delivery_origin(delivery.channel, id);
+                    let origins: Vec<_> = delivery.messages.iter().copied().map(marker).collect();
+                    let confirmed_at = claim.capture().confirmed_at;
+                    let instant = confirmed_at.to_rfc3339();
+                    let receipt = TurnReceipt {
+                        turn_id: &marker(delivery.primary),
+                        channel_id: &delivery.channel.to_string(),
+                        agent_id: None,
+                        provider: self.shared.provider.as_str(),
+                        session_key: None,
+                        started_at: Some(&instant),
+                        consumed_origin_ids: &origins,
+                        outcome: terminal_outcome(claim.outcome().disposition),
+                        confirmed_at,
+                    };
+                    record_native_turn_receipt(receipt_pool()?, &receipt, None, None)
+                        .instrument(crate::logging::pg_census::path("native_completion.receipt"))
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+                Ok(Confirm::Done)
+            }
+            Step::QueueEligible => Ok(Confirm::Done),
             Step::WithdrawalNotice => {
                 if original.1.len() != 1 || !ops_episode(claim.episode()) {
                     self.withdrawal(claim).await?;
@@ -459,11 +494,7 @@ impl NativeEffectPorts<'_> {
                 let transcript = (claim.outcome().disposition.ran())
                     .then(|| claim_proof(claim))
                     .transpose()?;
-                let pool = self
-                    .shared
-                    .pg_pool
-                    .as_ref()
-                    .ok_or("native receipt storage unavailable")?;
+                let pool = receipt_pool()?;
                 let completion = if let Some(proof) = transcript {
                     let source = proof.evidence.ticket.source.as_ref();
                     let session = source.map(|source| source.session_id.clone());
