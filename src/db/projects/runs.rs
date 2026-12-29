@@ -419,7 +419,7 @@ impl Open {
             && !self.case.runs.is_empty();
         let trial = if starting {
             let p = &self.project;
-            super::evals::trial(conn, &p.id, p.pipeline_revision)
+            pipelines::trial(conn, &p.id, p.pipeline_revision)
                 .await?
                 .and_then(|(trial, _, failed)| (!failed).then_some(trial))
         } else {

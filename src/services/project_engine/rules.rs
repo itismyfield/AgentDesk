@@ -40,7 +40,7 @@ impl Engine {
             return Ok(());
         }
         let rev = project.pipeline_revision;
-        if let Some((trial, count, failed)) = evals::trial(&mut tx, &project.id, rev).await? {
+        if let Some((trial, count, failed)) = pipelines::trial(&mut tx, &project.id, rev).await? {
             let target = &trial["target"];
             let stage = target["stage"].as_str().context("failed stage")?;
             let criterion = target["criterion"].as_str().unwrap_or("단계 실패");
@@ -50,7 +50,7 @@ impl Engine {
                 let note = json!({"revision":rev, "trial":trial["trial"],
                     "reason":format!("구현 설명 시험 중 재발로 폐기 · {why}")});
                 events::record(&mut tx, project.at(), "rule_declined", "server", note).await?;
-            } else if count >= evals::TRIAL_ITEMS {
+            } else if count >= pipelines::TRIAL_ITEMS {
                 let mut def = pipelines::get(&mut tx, &project.id, rev).await?.definition;
                 let stages = def["stages"].as_array_mut().context("stages")?;
                 let stage = stages
@@ -134,7 +134,7 @@ impl Engine {
 rule_approval_required가 오면 context.proposals의 각 key와 유지용 context.keep을 한 번씩 써서 decision을 제출하세요. 경로나 원문을 붙이지 말고 달라지는 점을 설명하세요. 사용자가 고른 안만 서버가 반영합니다.
 {review}
 {definition}"#,
-            evals::TRIAL_ITEMS
+            pipelines::TRIAL_ITEMS
         );
         review["review"] = json!(id);
         review["recipient"] = json!([who, route.0, route.1]);
