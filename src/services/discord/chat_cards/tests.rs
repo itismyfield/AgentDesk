@@ -1057,9 +1057,12 @@ fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
 #[cfg(unix)]
 #[test]
 fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
+    use super::super::adk_session::build_namespaced_session_key;
+    use super::super::tui_prompt_relay::relay_observed_prompt;
     use super::super::turn_presence::activity::tests::settled_reason;
     use super::super::turn_presence::supervisor::tests::LiveSupervisor;
-    use crate::services::session_host::HostKind;
+    use crate::services::session_host::{HostKind, thread_host};
+    use crate::services::{tui_prompt_dedupe as dedupe, turn_host};
     use std::io::Write;
     for (id, kind) in [
         (86_031_414, HostKind::HerdrCore),
@@ -1073,9 +1076,10 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
             async |desk| {
                 let core = desk.core;
                 let shared = desk.rig.shared.clone();
-                use crate::services::discord::tui_prompt_relay::relay_observed_prompt;
-                use crate::services::tui_prompt_dedupe as dedupe;
-                let name = ProviderKind::Codex.build_tmux_session_name(&format!("s1e-{id}"));
+                let provider = &shared.provider;
+                let name = provider.build_tmux_session_name(&format!("s1e-{id}"));
+                let key = build_namespaced_session_key(&shared.token_hash, provider, &name);
+                turn_host::for_turn(Some(desk.rig.pool()), provider, id, Some(&key)).await;
                 dedupe::register_tmux_channel(&name, id);
                 let observed = |event: &str, steer_echo| dedupe::ObservedTuiPrompt {
                     provider: "codex".into(),
@@ -1202,6 +1206,7 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
                 assert!(desk.keys().ends_with(&["2".into(), "enter".into()]));
                 let before = desk.posts();
                 relay_observed_prompt(&shared, observed("typed", false)).await;
+                thread_host::record_judged(id, provider, None);
                 assert_eq!(desk.posts(), before + 1);
                 let calls = desk.sent.borrow();
                 let post = calls
