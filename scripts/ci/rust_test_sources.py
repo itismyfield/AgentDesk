@@ -108,51 +108,73 @@ def production_cache(repo, parent=None):
         return None
 
 
-def production_source(path, repo, cache, *, unreadable=None, production_text=None):
-    name = path.relative_to(repo).as_posix()
-    entry = None
-    if cache is None:
-        raw = path.read_text("utf-8")
-    else:
-        directory, analyzer = cache
-        data = path.read_bytes()
-        raw = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-        kind = b"text" if production_text else b"tokens"
-        key = sha256(analyzer + kind + os.fsencode(name) + b"\0" + data).digest()
-        entry = directory / (key.hex() + ".marshal")
+def _source_text(data):
+    return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def cached_analysis(cache, kind, path, repo, raw, compute, *, data=None, encode=None, decode=None):
+    if cache is None or os.environ.get("GITHUB_ACTIONS") == "true":
+        return compute()
+    directory, analyzer = cache
+    if data is None:
         try:
-            stored = entry.read_bytes()
-            payload = stored[32:]
-            if sha256(key + payload).digest() == stored[:32]:
-                result, messages = marshal.loads(payload)
-                if not production_text and result is not None:
-                    result = list(starmap(RustToken, result))
-                if time.time() - entry.stat().st_mtime > 86400:
-                    os.utime(entry, follow_symlinks=False)
-                if unreadable is not None:
-                    unreadable.extend(messages)
-                return raw, result
-        except (OSError, ValueError, TypeError, EOFError):
-            pass
-    source = _SourceSnapshot(raw)
-    messages = []
-    result = production_text(source) if production_text else production_tokens(
-        source, raw=raw, unreadable=messages, diagnostic_path=name)
+            data = path.read_bytes()
+            current = _source_text(data)
+        except (OSError, UnicodeError):
+            return compute()
+        if current != raw:
+            return compute()
+    key = sha256(analyzer + kind + os.fsencode(path.relative_to(repo).as_posix()) + b"\0" + data).digest()
+    entry = directory / (key.hex() + ".marshal")
+    try:
+        stored = entry.read_bytes()
+        payload = stored[32:]
+        if sha256(key + payload).digest() == stored[:32]:
+            value = marshal.loads(payload)
+            if time.time() - entry.stat().st_mtime > 86400:
+                os.utime(entry, follow_symlinks=False)
+            return decode(value) if decode else value
+    except (OSError, ValueError, TypeError, EOFError):
+        pass
+    result = compute()
+    payload = marshal.dumps(encode(result) if encode else result)
+    try:
+        temp = tempfile.NamedTemporaryFile(dir=directory, suffix=".marshal", delete=False)
+        try:
+            with temp:
+                temp.write(sha256(key + payload).digest() + payload)
+            os.replace(temp.name, entry)
+        except OSError:
+            Path(temp.name).unlink(missing_ok=True)
+    except OSError:
+        pass
+    return result
+
+
+def production_source(path, repo, cache, *, unreadable=None, production_text=None):
+    data = path.read_bytes() if cache else None
+    raw = _source_text(data) if data is not None else path.read_text("utf-8")
+
+    def compute():
+        source = _SourceSnapshot(raw)
+        messages = []
+        result = production_text(source) if production_text else production_tokens(
+            source, raw=raw, unreadable=messages, diagnostic_path=path.relative_to(repo).as_posix())
+        return result, messages
+
+    def encode(value):
+        result, messages = value
+        return ([(t.value, t.line, t.kind, t.start) for t in result], messages) if result else value
+
+    def decode(value):
+        result, messages = value
+        return (list(starmap(RustToken, result)), messages) if result else value
+
+    result, messages = cached_analysis(cache, b"text" if production_text else b"tokens", path, repo, raw,
+                                       compute, data=data, encode=None if production_text else encode,
+                                       decode=None if production_text else decode)
     if unreadable is not None:
         unreadable.extend(messages)
-    if entry is not None:
-        value = result if production_text or result is None else [(t.value, t.line, t.kind, t.start) for t in result]
-        payload = marshal.dumps((value, messages))
-        try:
-            temp = tempfile.NamedTemporaryFile(dir=directory, suffix=".marshal", delete=False)
-            try:
-                with temp:
-                    temp.write(sha256(key + payload).digest() + payload)
-                os.replace(temp.name, entry)
-            except OSError:
-                Path(temp.name).unlink(missing_ok=True)
-        except OSError:
-            pass
     return raw, result
 
 
