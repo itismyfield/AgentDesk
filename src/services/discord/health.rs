@@ -185,7 +185,7 @@ impl HealthRegistry {
         super::outbound::registry::install();
         REGISTRY_FACTORY
             .get()
-            .expect("registry ports not installed")()
+            .expect("registry ports not installed")() // agentdesk-audit: allow-unwrap — dispatch_startup installs the factory before CLI dispatch and test builds install it above
     }
 
     pub(super) fn with_ports(bots: super::shared_state::RegistryPorts) -> Self {

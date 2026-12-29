@@ -243,5 +243,5 @@ pub fn clients(registry: &HealthRegistry) -> &Arc<BotHandles> {
         .bots
         .clients
         .downcast_ref()
-        .expect("bot client type differs from registry binding")
+        .expect("bot client type differs from registry binding") // agentdesk-audit: allow-unwrap — outbound::registry::new_registry is the sole constructor and always boxes Arc<BotHandles>
 }
