@@ -225,9 +225,7 @@ impl Scope {
     }
 }
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-struct ProjectWorkspace {
+dashboard_response!(ProjectWorkspace {
     id: String,
     name: String,
     order: usize,
@@ -235,20 +233,14 @@ struct ProjectWorkspace {
     decision_agent: Option<String>,
     nodes: Vec<String>,
     tools: Vec<String>,
-}
+});
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct ProjectWorkspacesResponse {
-    workspaces: Vec<ProjectWorkspace>,
-}
+dashboard_response!(pub ProjectWorkspacesResponse { workspaces: Vec<ProjectWorkspace> });
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct ProjectListResponse {
+dashboard_response!(pub ProjectListResponse {
     projects: Vec<ProjectCard>,
     next_cursor: Option<String>,
-}
+});
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -259,12 +251,10 @@ pub struct ProjectResponse {
     local_repo_warning: Option<String>,
 }
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct ProjectStopResponse {
+dashboard_response!(pub ProjectStopResponse {
     project: ProjectCard,
     cancel: Vec<uuid::Uuid>,
-}
+});
 
 pub async fn workspaces(scope: Scope, headers: HeaderMap) -> AppResult<Response> {
     let counts = board::workspace_counts(&scope.pool).await;
@@ -434,11 +424,7 @@ pub struct PipelineResponse {
     options: Option<Value>,
 }
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct PipelineRevisionsResponse {
-    revisions: Vec<pipelines::Revision>,
-}
+dashboard_response!(pub PipelineRevisionsResponse { revisions: Vec<pipelines::Revision> });
 
 pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<PipelineResponse>> {
     let (pipeline, workspace) = current(&scope, &id).await?;

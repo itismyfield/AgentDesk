@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::AppState;
 use super::agents_remote_requests::{RemoteRequest, exchange};
 use super::auth::HumanInputCaller;
-use super::respond::{POOL_UNAVAILABLE, Reply, fail, ok};
+use super::respond::{Reply, fail, ok, turn_pool};
 use crate::services::agents::delegation::delegated_channel;
 use crate::services::agents::input_result::{
     InputResult, MAX_ORIGIN_ID_LEN, lookup, origin_channels, terminal_details,
@@ -36,42 +36,34 @@ pub async fn input_result(
     if origin.len() > MAX_ORIGIN_ID_LEN {
         return fail(StatusCode::BAD_REQUEST, "origin_id_too_long");
     }
-    let Some(pool) = state.pg_pool_ref() else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE);
-    };
+    let pool = try_reply!(turn_pool(&state));
+    let unavailable = || fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable");
     let bindings = match crate::db::agents::load_agent_channel_bindings_pg(pool, &id).await {
         Ok(Some(bindings)) => bindings,
         Ok(None) => return fail(StatusCode::NOT_FOUND, "agent_not_found"),
-        Err(_) => return fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable"),
+        Err(_) => return unavailable(),
     };
-    let found = match delegated_channel(pool, &id, origin).await {
-        Ok(delegated) => {
-            let channels = origin_channels(&bindings, delegated);
-            if channels.is_empty() {
-                Ok(None)
-            } else {
-                lookup(pool, &id, origin, &channels).await
-            }
-        }
-        Err(error) => Err(error),
+    let failed = |error: String| {
+        tracing::warn!(agent_id = %id, %error, "input result lookup failed");
+        unavailable()
     };
-    match found {
-        Ok(Some(result)) => match result_body(pool, &id, origin, result).await {
+    let delegated = try_reply!(delegated_channel(pool, &id, origin).await.map_err(failed));
+    let channels = origin_channels(&bindings, delegated);
+    if !channels.is_empty()
+        && let Some(result) = try_reply!(lookup(pool, &id, origin, &channels).await.map_err(failed))
+    {
+        return match result_body(pool, &id, origin, result).await {
             Ok(body) => ok(body),
             Err(error) => {
                 tracing::warn!(agent_id = %id, %error, "input result answer read failed");
-                fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable")
+                unavailable()
             }
-        },
-        Ok(None) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({"ok": false, "contract": CONTRACT, "error": "origin_not_found"})),
-        ),
-        Err(error) => {
-            tracing::warn!(agent_id = %id, %error, "input result lookup failed");
-            fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable")
-        }
+        };
     }
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({"ok": false, "contract": CONTRACT, "error": "origin_not_found"})),
+    )
 }
 
 pub async fn remote_request(

@@ -27,6 +27,24 @@ pub(super) fn trimmed_nonempty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
 
+pub(super) fn registry_unavailable() -> Reply {
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "health registry unavailable in this runtime",
+    )
+}
+
+pub(super) fn channel_registry(state: &super::AppState) -> Result<&super::HealthRegistry, Reply> {
+    state
+        .health_registry
+        .as_deref()
+        .ok_or_else(registry_unavailable)
+}
+
+pub(super) fn invalid_body(error: impl std::fmt::Display) -> Reply {
+    crate::utils::api::bad_request(format!("invalid body: {error}"))
+}
+
 pub(super) fn channel_id(raw: &str) -> Result<ChannelId, Reply> {
     match raw.trim().parse::<u64>() {
         Ok(id) if id != 0 => Ok(ChannelId::new(id)),
@@ -39,6 +57,12 @@ pub(super) fn ok<T>(body: T) -> Reply<T> {
 }
 
 pub(super) use adk_chat::agents_turn_target::target_error as fail;
+
+pub(super) fn turn_pool(state: &super::AppState) -> Result<&PgPool, Reply> {
+    state
+        .pg_pool_ref()
+        .ok_or_else(|| fail(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE))
+}
 
 pub(super) fn pool_unavailable() -> Reply {
     error(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE)

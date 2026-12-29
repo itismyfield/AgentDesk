@@ -182,23 +182,19 @@ pub struct SkillCatalogQuery {
     include_stale: Option<bool>,
 }
 
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(serde::Serialize)]
-pub struct SkillCatalogResponse {
+dashboard_response!(pub SkillCatalogResponse {
     catalog: Vec<SkillCatalogEntry>,
     include_stale: bool,
-}
+});
 
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(serde::Serialize)]
-struct SkillCatalogEntry {
+dashboard_response!(SkillCatalogEntry {
     name: String,
     description: String,
     description_ko: String,
     total_calls: i64,
     last_used_at: Option<i64>,
     disk_present: bool,
-}
+});
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(serde::Serialize)]
@@ -210,15 +206,13 @@ pub struct SkillRankingResponse {
     by_agent: Vec<SkillRankingByAgentRow>,
 }
 
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(serde::Serialize)]
-struct SkillRankingOverallRow {
+dashboard_response!(SkillRankingOverallRow {
     skill_name: String,
     skill_desc_ko: String,
     calls: i64,
     last_used_at: Option<i64>,
     disk_present: bool,
-}
+});
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(serde::Serialize)]

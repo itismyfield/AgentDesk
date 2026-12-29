@@ -23,25 +23,15 @@ use crate::services::routines::{
     RoutineLifecycleEvent as LifecycleEvent, RoutineListItem, RoutineRunArchive, Routines,
 };
 
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(serde::Serialize)]
-pub struct RoutineListResponse {
-    routines: Vec<RoutineListItem>,
-}
+dashboard_response!(pub RoutineListResponse { routines: Vec<RoutineListItem> });
 
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(serde::Serialize)]
-pub struct RoutineRunsResponse {
-    runs: Vec<RoutineRunRecord>,
-}
+dashboard_response!(pub RoutineRunsResponse { runs: Vec<RoutineRunRecord> });
 
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(serde::Serialize)]
-pub struct RoutineLifecycleResult {
+dashboard_response!(pub RoutineLifecycleResult {
     ok: bool,
     routine_id: String,
     discord_log: RoutineDiscordLogStatus,
-}
+});
 
 impl ListRoutinesQuery {
     async fn caller(&self, state: &AppState, listing: bool) -> AppResult<RoutineRequester> {

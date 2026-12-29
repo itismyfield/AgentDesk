@@ -1,3 +1,22 @@
+macro_rules! dashboard_response {
+    ($vis:vis $name:ident { $($fields:tt)* }) => {
+        #[derive(serde::Serialize)]
+        #[cfg_attr(test, derive(ts_rs::TS))]
+        $vis struct $name {
+            $($fields)*
+        }
+    };
+}
+
+macro_rules! try_reply {
+    ($result:expr) => {
+        match $result {
+            Ok(value) => value,
+            Err(reply) => return reply,
+        }
+    };
+}
+
 #[cfg(test)]
 mod agent_input_tests;
 mod agent_telemetry;

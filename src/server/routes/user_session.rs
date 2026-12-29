@@ -81,17 +81,9 @@ pub(super) struct UserSessionResponse<'a> {
     expires_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub(super) struct PairingResponse {
-    pairing: user_sessions::Pairing,
-}
+dashboard_response!(pub(super) PairingResponse { pairing: user_sessions::Pairing });
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub(super) struct SessionRevokedResponse {
-    revoked: bool,
-}
+dashboard_response!(pub(super) SessionRevokedResponse { revoked: bool });
 
 fn session_body(user: Option<&UserSession>) -> Json<UserSessionResponse<'_>> {
     Json(UserSessionResponse {

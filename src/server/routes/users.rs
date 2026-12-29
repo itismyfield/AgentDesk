@@ -3,7 +3,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::{Extension, Json};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use super::etag::revalidated;
 use super::request_actor::{DashboardState, OriginRule, SignedIn, require_owner, same_origin};
@@ -13,17 +13,9 @@ use crate::error::{AppError, AppResult, ErrorCode};
 
 const NAME_LIMIT: usize = 80;
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub(super) struct UserListResponse {
-    users: Vec<DashboardUser>,
-}
+dashboard_response!(pub(super) UserListResponse { users: Vec<DashboardUser> });
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub(super) struct UserResponse {
-    user: DashboardUser,
-}
+dashboard_response!(pub(super) UserResponse { user: DashboardUser });
 
 pub(super) fn not_found() -> AppError {
     refusal(

@@ -8,21 +8,17 @@ use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 pub(super) mod tailnet_peer;
 pub(super) use tailnet_peer::is_tailnet_peer;
 
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(serde::Serialize)]
-pub(super) struct DashboardSession {
+dashboard_response!(pub(super) DashboardSession {
     ok: bool,
     auth_enabled: bool,
     authenticated: bool,
     csrf_token: &'static str,
-}
+});
 
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(serde::Serialize)]
-pub(super) struct DashboardSocketTicket {
+dashboard_response!(pub(super) DashboardSocketTicket {
     ticket: String,
     expires_in: u64,
-}
+});
 
 pub async fn get_session(
     State(state): State<AppState>,

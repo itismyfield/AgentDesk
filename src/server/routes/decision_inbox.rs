@@ -3,7 +3,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::{Extension, Json};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -35,34 +35,24 @@ fn conflict(reason: &str, message: &str) -> AppError {
     refusal(StatusCode::CONFLICT, ErrorCode::Conflict, reason, message)
 }
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub(super) struct DecisionPageResponse {
+dashboard_response!(pub(super) DecisionPageResponse {
     open_count: i64,
     decisions: Vec<Entry>,
     next_cursor: Option<String>,
-}
+});
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub(super) struct DecisionDetailResponse {
-    decision: Entry,
-}
+dashboard_response!(pub(super) DecisionDetailResponse { decision: Entry });
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub(super) struct DecisionSelectionResponse {
+dashboard_response!(pub(super) DecisionSelectionResponse {
     recorded: bool,
     lifecycle: requests::Lifecycle,
     selection: Option<inbox::Selection>,
-}
+});
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub(super) struct DecisionOpinionResponse {
+dashboard_response!(pub(super) DecisionOpinionResponse {
     recorded: bool,
     event_id: Uuid,
-}
+});
 
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]

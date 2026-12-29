@@ -4,7 +4,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::{Extension, Json};
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -68,20 +68,14 @@ async fn writer(state: &Site, origin: &OriginRule, headers: &HeaderMap) -> AppRe
     }
 }
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub(super) struct MyTaskPage {
+dashboard_response!(pub(super) MyTaskPage {
     tasks: Vec<Task>,
     lists: Vec<DeviceList>,
     sources: MyTaskSources,
     next_cursor: Option<String>,
-}
+});
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-struct MyTaskSources {
-    reminders: Source,
-}
+dashboard_response!(MyTaskSources { reminders: Source });
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -187,11 +181,7 @@ pub(super) struct Delete {
     expected_revision: i64,
 }
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub(super) struct MyTaskResponse {
-    task: Task,
-}
+dashboard_response!(pub(super) MyTaskResponse { task: Task });
 
 fn task_error(failure: Failure) -> AppError {
     match failure {

@@ -18,35 +18,16 @@ pub async fn stop_agent_turn(
     Path(id): Path<String>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let Some(pool) = state.pg_pool_ref() else {
-        return super::super::respond::pool_unavailable();
+        return respond::pool_unavailable();
     };
-    let session = {
-        match agent_exists_pg(pool, &id).await {
-            Ok(true) => {}
-            Ok(false) => {
-                return (
-                    StatusCode::NOT_FOUND,
-                    Json(json!({"error": "agent not found"})),
-                );
-            }
-            Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": format!("query: {e}")})),
-                );
-            }
-        }
-
-        match find_agent_turn_session_pg(pool, &id).await {
-            Ok(session) => session,
-            Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": format!("query: {e}")})),
-                );
-            }
-        }
+    let query_error = |error: sqlx::Error| {
+        respond::error(StatusCode::INTERNAL_SERVER_ERROR, format!("query: {error}"))
     };
+    if !try_reply!(agent_exists_pg(pool, &id).await.map_err(query_error)) {
+        return respond::error(StatusCode::NOT_FOUND, "agent not found");
+    }
+    let session = find_agent_turn_session_pg(pool, &id).await;
+    let session = try_reply!(session.map_err(query_error));
 
     #[cfg(unix)]
     if let Some(session) = session.as_ref().filter(|candidate| candidate.is_working)
@@ -103,9 +84,9 @@ pub async fn stop_agent_turn(
     };
 
     if session.session_key.trim().is_empty() {
-        return (
+        return respond::error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "active session is missing session_key"})),
+            "active session is missing session_key",
         );
     }
 

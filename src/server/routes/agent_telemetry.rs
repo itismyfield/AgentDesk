@@ -184,9 +184,7 @@ struct ToolActivitySeries {
     daily: Vec<i64>,
 }
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub(super) struct ToolActivityResponse {
+dashboard_response!(pub(super) ToolActivityResponse {
     agent_id: String,
     kind: &'static str,
     source: &'static str,
@@ -195,7 +193,7 @@ pub(super) struct ToolActivityResponse {
     as_of: DateTime<Utc>,
     dates: Vec<NaiveDate>,
     series: Vec<ToolActivitySeries>,
-}
+});
 
 async fn agent_channels(pool: &PgPool, id: &str) -> AppResult<Vec<String>> {
     load_agent_channel_bindings_pg(pool, id)

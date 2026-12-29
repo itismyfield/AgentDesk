@@ -8,7 +8,7 @@ use serde_json::json;
 use super::AppState;
 use super::agents_turn_target::resolve_agent_turn_target;
 use super::auth::HumanInputCaller;
-use super::respond::{POOL_UNAVAILABLE, Reply, fail};
+use super::respond::{Reply, fail, ok, turn_pool};
 use crate::db::decisions::requests::{self, PublicationState};
 use crate::services::chat::decisions::{
     self, Ask, AskError, followup, publication, requester, worker,
@@ -36,11 +36,8 @@ pub async fn ask(
         }
         Err(error) => return fail(error.status(), error.body_text()),
     };
-    let Some(pool) = state.pg_pool_ref() else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE);
-    };
-    let presented = headers.get(requester::HEADER).and_then(|v| v.to_str().ok());
-    let Some(capability) = presented.and_then(requester::hash) else {
+    let pool = try_reply!(turn_pool(&state));
+    let Some(capability) = capability(&headers) else {
         return fail(StatusCode::BAD_REQUEST, "decision_owner_required");
     };
     let registry = state.health_registry.as_deref();
@@ -50,10 +47,7 @@ pub async fn ask(
     }
     let hint = body.provider_hint.as_deref();
     let target = resolve_agent_turn_target(pool, registry, &body.agent_id, hint, channel);
-    let target = match target.await {
-        Ok(target) => target,
-        Err(refused) => return refused,
-    };
+    let target = try_reply!(target.await);
     let scope = (target.logical_channel(), target.channel_id);
     if let Some(recipient) = body.recipient() {
         let bot = match registry {
@@ -127,15 +121,12 @@ pub async fn show(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Reply {
-    let (pool, id, capability) = match owned(&state, &headers, &id) {
-        Ok(owned) => owned,
-        Err(refused) => return refused,
-    };
+    let (pool, id, capability) = try_reply!(owned(&state, &headers, &id));
     match requests::load_owned(pool, id, &capability).await {
         Ok(Some(request)) => {
             let mut body = json!(request);
             body["ok"] = true.into();
-            (StatusCode::OK, Json(body))
+            ok(body)
         }
         Ok(None) => not_request_owner(),
         Err(error) => {
@@ -145,17 +136,19 @@ pub async fn show(
     }
 }
 
+fn capability(headers: &HeaderMap) -> Option<String> {
+    requester::hash(headers.get(requester::HEADER)?.to_str().ok()?)
+}
+
 fn owned<'a>(
     state: &'a AppState,
     headers: &HeaderMap,
     id: &str,
 ) -> Result<(&'a sqlx::PgPool, uuid::Uuid, String), Reply> {
-    let pool = (state.pg_pool_ref())
-        .ok_or_else(|| fail(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE))?;
+    let pool = turn_pool(state)?;
     let id = uuid::Uuid::parse_str(id.trim())
         .map_err(|_| fail(StatusCode::BAD_REQUEST, "invalid_request_id"))?;
-    let presented = headers.get(requester::HEADER).and_then(|v| v.to_str().ok());
-    let capability = (presented.and_then(requester::hash)).ok_or_else(not_request_owner)?;
+    let capability = capability(headers).ok_or_else(not_request_owner)?;
     Ok((pool, id, capability))
 }
 
@@ -173,13 +166,9 @@ pub async fn reply(
     Path(id): Path<String>,
     Json(said): Json<FollowupBody>,
 ) -> Reply {
-    match owned(&state, &headers, &id) {
-        Ok((pool, id, capability)) => {
-            let key = said.idempotency_key.as_deref();
-            answer(followup::reply(pool, (id, &capability), key, &said.body).await)
-        }
-        Err(refused) => refused,
-    }
+    let (pool, id, capability) = try_reply!(owned(&state, &headers, &id));
+    let key = said.idempotency_key.as_deref();
+    answer(followup::reply(pool, (id, &capability), key, &said.body).await)
 }
 
 pub async fn close(
@@ -189,12 +178,8 @@ pub async fn close(
     Path(id): Path<String>,
     Json(said): Json<FollowupBody>,
 ) -> Reply {
-    match owned(&state, &headers, &id) {
-        Ok((pool, id, capability)) => {
-            answer(followup::close(pool, (id, &capability), &said.body).await)
-        }
-        Err(refused) => refused,
-    }
+    let (pool, id, capability) = try_reply!(owned(&state, &headers, &id));
+    answer(followup::close(pool, (id, &capability), &said.body).await)
 }
 
 #[derive(serde::Deserialize)]
@@ -210,12 +195,8 @@ pub async fn result(
     Path(id): Path<String>,
     Json(said): Json<ResultBody>,
 ) -> Reply {
-    match owned(&state, &headers, &id) {
-        Ok((pool, id, capability)) => {
-            answer(followup::result(pool, (id, &capability), &said.body).await)
-        }
-        Err(refused) => refused,
-    }
+    let (pool, id, capability) = try_reply!(owned(&state, &headers, &id));
+    answer(followup::result(pool, (id, &capability), &said.body).await)
 }
 
 fn store_unavailable() -> Reply {

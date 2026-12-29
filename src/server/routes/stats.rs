@@ -69,12 +69,10 @@ async fn load_working_session_rows_pg(
         .collect())
 }
 
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize)]
-pub struct DashboardStats {
+dashboard_response!(pub DashboardStats {
     agents: AgentStatusCounts,
     dispatched_count: i64,
-}
+});
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Default, Serialize)]

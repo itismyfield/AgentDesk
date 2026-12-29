@@ -8,9 +8,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::AppState;
-use super::agents_turn_target::target_error as failure;
 use super::agents_turn_target::{AgentTurnTarget, resolve_agent_turn_target};
 use super::auth::HumanInputCaller;
+use super::respond::{self, Reply as RouteResponse, fail as failure};
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 use crate::services::agents::input_result::{MAX_ORIGIN_ID_LEN, validate_public_origin};
 use crate::services::chat::status::{
@@ -36,8 +36,6 @@ struct DeliverTurnInputBody {
     source: Option<String>,
     origin_id: Option<String>,
 }
-
-type RouteResponse = (StatusCode, Json<Value>);
 
 #[cfg(test)]
 #[derive(Clone, Default)]
@@ -100,12 +98,15 @@ fn bad_request(error: &str) -> RouteResponse {
     failure(StatusCode::BAD_REQUEST, error)
 }
 
-pub(super) fn refuse_decision_source(
+pub(super) fn check_decision_source(
     source: Option<&str>,
     metadata: Option<&Value>,
-) -> Option<RouteResponse> {
+) -> Result<(), RouteResponse> {
     use crate::services::chat::decision_drain::{SOURCE_REFUSED, self_declared};
-    self_declared(source, metadata).then(|| bad_request(SOURCE_REFUSED))
+    if self_declared(source, metadata) {
+        return Err(bad_request(SOURCE_REFUSED));
+    }
+    Ok(())
 }
 
 fn parse_author_id(raw: &str) -> Option<u64> {
@@ -114,12 +115,6 @@ fn parse_author_id(raw: &str) -> Option<u64> {
     (canonical && digits)
         .then(|| raw.parse::<u64>().ok())
         .flatten()
-}
-
-fn non_empty(value: Option<String>) -> Option<String> {
-    value
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
 }
 
 pub async fn deliver_turn_input(
@@ -156,7 +151,9 @@ async fn deliver(
         not_echoed(0, "invalid_author_id");
         return bad_request("invalid_author_id");
     };
-    let source = non_empty(body.source).unwrap_or_else(|| "external".to_string());
+    let source = respond::trimmed_nonempty(body.source.as_deref())
+        .unwrap_or("external")
+        .to_owned();
     let handoff = source == "handoff";
     if source.len() > MAX_SOURCE_LEN {
         return bad_request("source_too_long");
@@ -172,7 +169,7 @@ async fn deliver(
             .clone()
             .filter(|origin| !origin.trim().is_empty())
     } else {
-        non_empty(raw_origin.clone())
+        respond::trimmed_nonempty(raw_origin.as_deref()).map(str::to_owned)
     };
     if obligations_enabled && origin_id.is_none() {
         not_echoed(0, "origin_id_required");
@@ -190,14 +187,10 @@ async fn deliver(
         "origin_id": origin_id,
         "author_discord_user_id": author_id.to_string(),
     }});
-    if let Some(refused) = refuse_decision_source(Some(&source), Some(&human_input)) {
-        return refused;
-    }
+    try_reply!(check_decision_source(Some(&source), Some(&human_input)));
 
-    let Some(pool) = state.pg_pool_ref() else {
-        not_echoed(0, "pool_unavailable");
-        return failure(StatusCode::SERVICE_UNAVAILABLE, "postgres pool unavailable");
-    };
+    let pool =
+        try_reply!(respond::turn_pool(state).inspect_err(|_| not_echoed(0, "pool_unavailable")));
     if handoff
         && (caller != HumanInputCaller::CompletedHandoff
             || state.config.discord.owner_id != Some(author_id))
@@ -211,30 +204,21 @@ async fn deliver(
         let Ok(payload) = serde_json::from_slice(raw) else {
             return bad_request("invalid_body");
         };
-        match card::route(&context, pool, Some(&headers), id, &payload).await {
-            Ok(parent) => Some(parent),
-            Err(response) => return response,
-        }
+        Some(try_reply!(
+            card::route(&context, pool, Some(&headers), id, &payload).await
+        ))
     } else {
         None
     };
-    let provider_override = non_empty(body.provider);
-    let channel_override = non_empty(body.channel_id);
-    let target = match resolve_agent_turn_target(
+    let target = resolve_agent_turn_target(
         pool,
         state.health_registry.as_deref(),
         id,
-        provider_override.as_deref(),
-        channel_override.as_deref(),
+        respond::trimmed_nonempty(body.provider.as_deref()),
+        respond::trimmed_nonempty(body.channel_id.as_deref()),
     )
-    .await
-    {
-        Ok(target) => target,
-        Err(response) => {
-            not_echoed(0, "invalid_target");
-            return response;
-        }
-    };
+    .await;
+    let target = try_reply!(target.inspect_err(|_| not_echoed(0, "invalid_target")));
     if card_parent.is_some_and(|parent| parent != target.logical_channel()) {
         return failure(StatusCode::CONFLICT, "card_parent_changed");
     }
@@ -242,10 +226,8 @@ async fn deliver(
     let agy = if let Some(gate) =
         imsg_reply::agy_input::selected(&target.provider, channel_id, target.logical_channel())
     {
-        match agy_input::validate_origin(&source, raw_origin.as_deref()) {
-            Ok(origin) => Some((gate, origin)),
-            Err(response) => return response,
-        }
+        let origin = try_reply!(agy_input::validate_origin(&source, raw_origin.as_deref()));
+        Some((gate, origin))
     } else {
         None
     };

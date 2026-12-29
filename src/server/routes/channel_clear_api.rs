@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::AppState;
 use super::auth::tailnet_peer::from_registered_node;
-use super::respond::{self, Reply, error as refusal};
+use super::respond::{self, Reply, channel_registry, error as refusal, registry_unavailable};
 use crate::api_caller_observability::RequestPrincipal;
 use crate::domain::ids::{ChannelId, UserId};
 use crate::services::chat::actions::channel_settings::{ChannelSetting, SettingOutcome};
@@ -31,17 +31,12 @@ pub async fn clear_channel(
     peer: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     body: Result<Json<ChannelClearBody>, JsonRejection>,
 ) -> Reply {
-    let (channel_id, body) = match channel_request(&channel_id, body) {
-        Ok(request) => request,
-        Err(reply) => return reply,
-    };
+    let (channel_id, body) = try_reply!(channel_request(&channel_id, body));
     let reason = body.reason.trim().to_string();
     if reason.is_empty() {
         return refusal(StatusCode::BAD_REQUEST, "reason is required");
     }
-    let Some(registry) = state.health_registry.as_ref() else {
-        return unavailable();
-    };
+    let registry = try_reply!(channel_registry(&state));
     let caller = principal
         .and_then(|Extension(principal)| principal.claimed_agent_id)
         .unwrap_or_else(|| "anonymous".into());
@@ -49,7 +44,7 @@ pub async fn clear_channel(
     if body.idle_family.is_some() || body.discord_actor.is_some() {
         use crate::services::session_forwarding;
         let Some(Extension(axum::extract::ConnectInfo(peer))) = peer else {
-            return unavailable();
+            return registry_unavailable();
         };
         if !from_registered_node((&state).into(), peer, &headers).await
             || session_forwarding::enforce_receiver_fence(&headers, local, local).is_err()
@@ -68,11 +63,11 @@ pub async fn clear_channel(
         }
         let runtime = registry.channel_runtime(channel_id, provider);
         let Ok((http, shared)) = runtime.await else {
-            return unavailable();
+            return registry_unavailable();
         };
         let gate = shared.dispatch.admission_gate(channel_id.get());
         let (Ok(_gate), Some(local)) = (gate.try_write_owned(), local) else {
-            return unavailable();
+            return registry_unavailable();
         };
         let runtime = IdleClear(&http, &shared);
         let targets = match verify_family(runtime, &ids, local).await {
@@ -98,22 +93,22 @@ pub async fn clear_channel(
     let outcome = registry
         .clear_channel(channel_id, provider, &actor, reason, forwarded)
         .await;
-    match outcome {
-        Ok(outcome) => {
-            let status = match (outcome.refused, outcome.cleared) {
-                (true, _) => StatusCode::CONFLICT,
-                (false, false) => StatusCode::INTERNAL_SERVER_ERROR,
-                (false, true) => StatusCode::OK,
-            };
-            let mut body = serde_json::to_value(&outcome).unwrap_or_else(|_| json!({}));
-            body["channel_id"] = json!(channel_id.get().to_string());
-            (status, Json(body))
-        }
-        Err(ChannelClearError::ProviderUnknown) => refusal(
-            StatusCode::BAD_REQUEST,
-            "channel has no provider binding; name one with provider",
-        ),
-        Err(ChannelClearError::Runtime(error)) => refusal(StatusCode::SERVICE_UNAVAILABLE, error),
+    let unknown = "channel has no provider binding; name one with provider";
+    let outcome = try_reply!(outcome.map_err(|error| channel_error(error, unknown)));
+    let status = match (outcome.refused, outcome.cleared) {
+        (true, _) => StatusCode::CONFLICT,
+        (false, false) => StatusCode::INTERNAL_SERVER_ERROR,
+        (false, true) => StatusCode::OK,
+    };
+    let mut body = serde_json::to_value(&outcome).unwrap_or_else(|_| json!({}));
+    body["channel_id"] = json!(channel_id.get().to_string());
+    (status, Json(body))
+}
+
+fn channel_error(error: ChannelClearError, unknown: &str) -> Reply {
+    match error {
+        ChannelClearError::ProviderUnknown => refusal(StatusCode::BAD_REQUEST, unknown),
+        ChannelClearError::Runtime(error) => refusal(StatusCode::SERVICE_UNAVAILABLE, error),
     }
 }
 
@@ -122,16 +117,8 @@ fn channel_request<T>(
     body: Result<Json<T>, JsonRejection>,
 ) -> Result<(ChannelId, T), Reply> {
     let channel = respond::channel_id(id)?;
-    let Json(body) =
-        body.map_err(|error| refusal(StatusCode::BAD_REQUEST, format!("invalid body: {error}")))?;
+    let Json(body) = body.map_err(respond::invalid_body)?;
     Ok((channel, body))
-}
-
-fn unavailable() -> Reply {
-    refusal(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "health registry unavailable in this runtime",
-    )
 }
 
 pub async fn channel_settings(
@@ -142,22 +129,11 @@ pub async fn channel_settings(
     if !state.config.cluster.runtime_profile.is_full() {
         return refusal(StatusCode::FORBIDDEN, "Full server required");
     }
-    let (channel, setting) = match channel_request(&id, body) {
-        Ok(request) => request,
-        Err(reply) => return reply,
-    };
-    let Some(registry) = state.health_registry.as_ref() else {
-        return unavailable();
-    };
-    let (provider, (outcome, notice)) = match registry.channel_settings(channel, setting).await {
-        Ok(result) => result,
-        Err(ChannelClearError::ProviderUnknown) => {
-            return refusal(StatusCode::BAD_REQUEST, "channel has no provider binding");
-        }
-        Err(ChannelClearError::Runtime(error)) => {
-            return refusal(StatusCode::SERVICE_UNAVAILABLE, error);
-        }
-    };
+    let (channel, setting) = try_reply!(channel_request(&id, body));
+    let registry = try_reply!(channel_registry(&state));
+    let result = registry.channel_settings(channel, setting).await;
+    let (provider, (outcome, notice)) =
+        try_reply!(result.map_err(|error| channel_error(error, "channel has no provider binding")));
     let status = match outcome {
         SettingOutcome::Refused => StatusCode::CONFLICT,
         SettingOutcome::Failed => StatusCode::INTERNAL_SERVER_ERROR,
