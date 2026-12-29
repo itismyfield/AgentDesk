@@ -3060,11 +3060,11 @@ async fn workspace_ops_alerts_report_quiet_errors_per_channel_pg() {
         (0, 4343_u64, "새 오류"),
         (0, 4344, "새 오류"),
         (1, 4343, ""),
-        (90, 4343, "오류 재발"),
         (90, 4344, "오류 재발"),
-        (449, 4343, ""),
+        (120, 4343, "오류 재발"),
         (450, 4344, "오류 재발"),
-        (540, 4343, "오류 재발"),
+        (479, 4343, ""),
+        (570, 4343, "오류 재발"),
     ] {
         let subscriber = tracing_subscriber::registry().with(ops_alerts::error_layer());
         let _scope = tracing::subscriber::set_default(subscriber);
