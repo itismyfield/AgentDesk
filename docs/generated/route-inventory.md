@@ -34,7 +34,7 @@
 | `GET` | `/api/agents/{id}/transcripts/live` | `agents::agent_live_transcripts` | `src/server/routes/agents/transcripts.rs:223` | `src/server/routes/domains/runtime.rs:134` |
 | `GET` | `/api/agents/{id}/transcripts/{turn_id}` | `agents::agent_transcript_detail` | `src/server/routes/agents/transcripts.rs:144` | `src/server/routes/domains/runtime.rs:138` |
 | `GET` | `/api/agents/{id}/turn` | `agents::agent_turn` | `src/server/routes/agents.rs:179` | `src/server/routes/domains/runtime.rs:126` |
-| `POST` | `/api/agents/{id}/turn/deliver` | `agents_turn_deliver::deliver_turn_input` | `src/server/routes/agents_turn_deliver.rs:124` | `src/server/routes/domains/runtime.rs:128` |
+| `POST` | `/api/agents/{id}/turn/deliver` | `agents_turn_deliver::deliver_turn_input` | `src/server/routes/agents_turn_deliver.rs:128` | `src/server/routes/domains/runtime.rs:128` |
 | `POST` | `/api/agents/{id}/turn/start` | `agents::start_agent_turn` | `src/server/routes/agents.rs:193` | `src/server/routes/domains/runtime.rs:127` |
 | `POST` | `/api/agents/{id}/turn/stop` | `agents::stop_agent_turn` | `src/server/routes/agents_stop.rs:16` | `src/server/routes/domains/runtime.rs:132` |
 | `GET` | `/api/audit-logs` | `analytics::audit_logs` | `src/server/routes/analytics.rs:125` | `src/server/routes/domains/analytics.rs:19` |
@@ -55,10 +55,10 @@
 | `POST` | `/api/campaigns/{id}/deploy-check/events` | `campaigns::deploy_checks::event` | `src/server/routes/campaigns/deploy_checks.rs:22` | `src/server/routes/domains/admin.rs:137` |
 | `GET` | `/api/campaigns/{id}/history` | `campaigns::history` | `src/server/routes/campaigns.rs:175` | `src/server/routes/domains/admin.rs:28` |
 | `PATCH` | `/api/campaigns/{id}/nodes/{node_id}` | `campaigns::patch_node` | `src/server/routes/campaigns.rs:231` | `src/server/routes/domains/admin.rs:29` |
-| `POST` | `/api/channels/{id}/clear` | `channel_clear_api::clear_channel` | `src/server/routes/channel_clear_api.rs:25` | `src/server/routes/domains/runtime.rs:105` |
+| `POST` | `/api/channels/{id}/clear` | `channel_clear_api::clear_channel` | `src/server/routes/channel_clear_api.rs:26` | `src/server/routes/domains/runtime.rs:105` |
 | `GET` | `/api/channels/{id}/queued-inputs` | `queued_inputs_api::list_queued_inputs` | `src/server/routes/queued_inputs_api.rs:60` | `src/server/routes/domains/runtime.rs:91` |
 | `POST` | `/api/channels/{id}/queued-inputs/cancel` | `queued_inputs_api::cancel_queued_inputs` | `src/server/routes/queued_inputs_api.rs:78` | `src/server/routes/domains/runtime.rs:95` |
-| `POST` | `/api/channels/{id}/settings` | `channel_clear_api::channel_settings` | `src/server/routes/channel_clear_api.rs:131` | `src/server/routes/domains/runtime.rs:109` |
+| `POST` | `/api/channels/{id}/settings` | `channel_clear_api::channel_settings` | `src/server/routes/channel_clear_api.rs:128` | `src/server/routes/domains/runtime.rs:109` |
 | `GET` | `/api/channels/{id}/watcher-state` | `queue_api::get_watcher_state` | `src/server/routes/queue_api.rs:158` | `src/server/routes/domains/runtime.rs:113` |
 | `GET` | `/api/claude-accounts` | `claude_accounts_api::get_claude_accounts` | `src/server/routes/claude_accounts_api.rs:22` | `src/server/routes/domains/integrations.rs:14` |
 | `POST` | `/api/claude-accounts/switch` | `claude_accounts_api::switch_claude_account` | `src/server/routes/claude_accounts_api.rs:236` | `src/server/routes/domains/integrations.rs:18` |
