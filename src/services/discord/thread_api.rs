@@ -1,4 +1,4 @@
-use super::id_bridge::{channel_id, sdk_channel};
+use super::ids::{channel_id, sdk_channel};
 use crate::domain::ids::ChannelId;
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
@@ -82,7 +82,7 @@ pub fn archive_replaced_session(
     if super::shared_state::should_archive(provider, previous, next)
         && let Some(http) = http
             .cloned()
-            .or_else(|| crate::services::discord::outbound::bot_http::bot(cache))
+            .or_else(|| crate::services::chat::outbound::bot_http::bot(cache))
     {
         archive_threads(http, channel);
     }

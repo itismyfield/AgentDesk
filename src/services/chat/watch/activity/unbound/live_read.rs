@@ -1,0 +1,108 @@
+use super::*;
+use tracing::Instrument as _;
+
+pub async fn read(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    watch: Arc<Mutex<Watch>>,
+) -> (Observed, Stamp) {
+    let (generation, revision) = {
+        let mut guard = lock(&watch);
+        guard.key = None;
+        guard.outcome = crate::services::chat::watch::activity::Outcome::Rebuilding;
+        guard.generation += 1;
+        guard.revision += 1;
+        (guard.generation, guard.revision)
+    };
+    let config = crate::config_live_reload::current();
+    let runtime_root = crate::config::runtime_root();
+    let basis = shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get(&channel)
+        .and_then(|s| s.channel_name.clone());
+    let ports = Arc::new(LivePorts {
+        #[cfg(any(test, feature = "test-support"))]
+        root: crate::services::tui_prompt_dedupe::binding_events::test_root(),
+    });
+    let span = crate::logging::pg_census::PRESENCE_READER
+        .try_with(|_| tracing::Span::none())
+        .unwrap_or_else(|_| crate::logging::pg_census::path("turn_presence.unbound"));
+    let result = Box::pin(collect(shared, provider, channel, ports))
+        .instrument(span)
+        .await;
+    let (mut answer, snapshot, hold) = match result {
+        Ok((answer, snapshot, hold)) => (answer, Some(snapshot), hold),
+        Err(error) => (
+            observed(
+                Activity::Unknown,
+                if ownership::superseded_error(&error) {
+                    "superseded"
+                } else {
+                    "session_probe_failed"
+                },
+            ),
+            None,
+            None,
+        ),
+    };
+    let notice = snapshot.as_ref().map_or_else(
+        || crate::services::chat::watch::activity::NoticeObservation::bound(answer.reason, None),
+        |snapshot| snapshot.notice(shared, answer, hold.as_ref()),
+    );
+    let mut stamp = Stamp {
+        notice,
+        shared: Arc::downgrade(shared),
+        channel,
+        basis,
+        config,
+        runtime_root,
+        generation,
+        revision,
+        snapshot,
+        superseded: false,
+    };
+    if answer.reason == "superseded" || stamp.validate_collected(&watch).await.is_none() {
+        answer = observed(Activity::Unknown, "superseded");
+        stamp.superseded = true;
+    }
+    hold_leaf::settle(channel.get(), answer.reason, hold.as_ref());
+    let inputs = stamp
+        .snapshot
+        .as_ref()
+        .map(|s| (&s.files.candidates, s.scope(shared).result));
+    tracing::debug!(channel_id = channel.get(), ?inputs, result = ?answer, "unbound activity observation");
+    (answer, stamp)
+}
+async fn collect(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    ports: Arc<LivePorts>,
+) -> Result<(Observed, Box<Snapshot>, Option<HoldLeaf>), String> {
+    let (snapshot, next) = Box::pin(Snapshot::pair(shared, provider, channel, ports, true)).await?;
+    if !snapshot.same_inputs(&next) {
+        return Ok((observed(Activity::Unknown, "superseded"), snapshot, None));
+    }
+    let (answer, hold) = match snapshot.verdict(shared) {
+        Verdict::Absent(_) => (observed(Activity::Idle, "no_session"), None),
+        Verdict::Hold("watcher_unbound") => (observed(Activity::Unknown, "watcher_unbound"), None),
+        Verdict::Hold("probe_failed") => {
+            (observed(Activity::Unknown, "session_probe_failed"), None)
+        }
+        Verdict::Hold(leaf) => (
+            observed(Activity::Unknown, "session_identity_unresolved"),
+            Some(HoldLeaf::of(
+                leaf,
+                &snapshot.files.candidates,
+                &snapshot.exact,
+                &snapshot.canonical,
+                &snapshot.owners,
+            )),
+        ),
+    };
+    Ok((answer, snapshot, hold))
+}

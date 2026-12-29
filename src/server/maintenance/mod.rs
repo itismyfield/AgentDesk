@@ -11,8 +11,8 @@ mod nightly_replay;
 
 use super::worker_registry::WorkerExecutionScope::{self, LeaderOnly, WorkerLocal};
 use crate::server::routes::health_api;
+use crate::services::chat::status::HealthRegistry;
 use crate::services::cluster::node_registry::ClusterRuntime;
-use crate::services::discord::health::HealthRegistry;
 use crate::services::maintenance::jobs;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use adk_runtime::services::observability::ops_alerts;
@@ -61,9 +61,7 @@ pub(crate) async fn check_ops_alerts(
     clock: impl FnOnce() -> DateTime<Utc>,
 ) -> anyhow::Result<()> {
     use crate::domain::agent_handoff::InterruptPolicy;
-    use crate::services::discord::health::routine_ports::{
-        RoutineTarget, scheduled_routine_target,
-    };
+    use crate::services::chat::status::routine_ports::{RoutineTarget, scheduled_routine_target};
     use crate::services::project_engine::agent::parent_of;
     use crate::services::routines::discord_port::{RoutineInputClaim, RoutineTurnStartRequest};
 
@@ -717,7 +715,7 @@ mod registry_membership_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn originless_turn_audit_flushes_without_next_request_pg() {
         use crate::db::imsg_reply::DeliveryAuditEntry;
-        use crate::services::discord::runtime_store::runtime_root;
+        use crate::services::chat::runtime_store::runtime_root;
         use crate::services::imsg_reply::audit_receipts::record_originless;
 
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;

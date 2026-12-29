@@ -1,6 +1,6 @@
-use super::health::UtilityBotUserIdResolution;
+use super::input::receive::{TurnBotIds, TurnMessageRejection, turn_message_rejection};
 use super::restart_notice::is_restart_gap_notice;
-use super::router::intake_gate::{TurnBotIds, TurnMessageRejection, turn_message_rejection};
+use super::status::UtilityBotUserIdResolution;
 
 pub(super) fn catch_up_turn_rejection(
     message: &poise::serenity_prelude::Message,
@@ -34,7 +34,7 @@ pub(super) fn noticed_messages(
     scanned: &[poise::serenity_prelude::Message],
     bot_user_id: Option<u64>,
 ) -> std::collections::HashSet<u64> {
-    use crate::services::discord::queue_io::input_owner::ingress::Hold;
+    use crate::services::chat::queue::input_owner::ingress::Hold;
     let own = |message: &&poise::serenity_prelude::Message| {
         Some(message.author.id.get()) == bot_user_id && Hold::is_notice(&message.content)
     };
@@ -48,7 +48,7 @@ pub(super) fn noticed_messages(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum CatchUpClassification {
+pub(in crate::services::chat) enum CatchUpClassification {
     Recover,
     SystemKind,
     SelfAuthored,
@@ -60,7 +60,7 @@ pub(in crate::services::discord) enum CatchUpClassification {
 }
 
 #[derive(Debug, Default, Clone, Copy)]
-pub(in crate::services::discord) struct CatchUpScanStats {
+pub(in crate::services::chat) struct CatchUpScanStats {
     pub returned: usize,
     pub recovered: usize,
     pub system_kind: usize,
@@ -73,7 +73,7 @@ pub(in crate::services::discord) struct CatchUpScanStats {
 }
 
 impl CatchUpScanStats {
-    pub(in crate::services::discord) fn record(&mut self, outcome: CatchUpClassification) {
+    pub(in crate::services::chat) fn record(&mut self, outcome: CatchUpClassification) {
         match outcome {
             CatchUpClassification::Recover => self.recovered += 1,
             CatchUpClassification::SystemKind => self.system_kind += 1,
@@ -88,7 +88,7 @@ impl CatchUpScanStats {
 }
 
 #[derive(Debug, Clone)]
-pub(in crate::services::discord) struct CatchUpMessageView {
+pub(in crate::services::chat) struct CatchUpMessageView {
     pub message_id: u64,
     pub author_id: u64,
     pub author_is_bot: bool,
@@ -98,19 +98,19 @@ pub(in crate::services::discord) struct CatchUpMessageView {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(in crate::services::discord) enum DeferredHumanRejection {
+pub(in crate::services::chat) enum DeferredHumanRejection {
     #[default]
     None,
     Mention,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum CatchUpClassificationDecision {
+pub(in crate::services::chat) enum CatchUpClassificationDecision {
     Determinate(CatchUpClassification),
     UtilityIdentityUnavailable,
 }
 
-pub(in crate::services::discord) fn classify_catch_up_message(
+pub(in crate::services::chat) fn classify_catch_up_message(
     msg: &CatchUpMessageView,
     existing_ids: &std::collections::HashSet<u64>,
     settled_ids: &std::collections::HashSet<u64>,
@@ -150,7 +150,7 @@ pub(in crate::services::discord) fn classify_catch_up_message(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::services::discord) fn classify_catch_up_message_with_utility_resolution(
+pub(in crate::services::chat) fn classify_catch_up_message_with_utility_resolution(
     msg: &CatchUpMessageView,
     existing_ids: &std::collections::HashSet<u64>,
     settled_ids: &std::collections::HashSet<u64>,

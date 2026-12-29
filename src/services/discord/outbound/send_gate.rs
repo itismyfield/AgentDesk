@@ -1,4 +1,4 @@
-use super::super::id_bridge;
+use super::super::ids;
 use crate::domain::ids::ChannelId;
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
@@ -15,7 +15,7 @@ use super::send_target::{
 use super::{bot_http, channel::timed_channel_read, shared_outbound_deduper};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::health::HealthRegistry;
+use crate::services::chat::status::HealthRegistry;
 
 use crate::services::message_outbox::source_registry::{SendCallerClass, validate_send_source_for};
 
@@ -33,7 +33,7 @@ pub(super) fn production_manual_outbound_client(
 #[derive(Clone, Debug, Default)]
 pub struct ManualOutboundOptions {
     pub handoff: Option<super::manual_delivery::HandoffPost>,
-    pub command_audit_actor: Option<crate::services::discord::command_audit::CommandActor>,
+    pub command_audit_actor: Option<crate::services::chat::command_audit::CommandActor>,
     pub allow_unbound_internal_channel: bool,
     pub trusted_internal_outbox: bool,
     pub channel_owner_provider: Option<ProviderKind>,
@@ -95,7 +95,7 @@ pub async fn mailbox_receipt(
     nonce: &str,
     started: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<String, (&'static str, String)> {
-    use super::super::task_notification_delivery::{
+    use super::super::cards::{
         CardPostReconcile, content_hash, gateway::reconcile_post, nonce_retry_allowed,
     };
     let Some(start) = started.filter(|t| !nonce_retry_allowed(*t, chrono::Utc::now())) else {
@@ -173,9 +173,9 @@ pub async fn original_with_parent(
         let (http, _) = select_ok([named.boxed(), provider.boxed()])
             .await
             .map_err(|()| unavailable("original mailbox bot unavailable"))?;
-        match admitted(id_bridge::sdk_channel(channel).to_channel(&http)).await {
+        match admitted(ids::sdk_channel(channel).to_channel(&http)).await {
             Ok(serenity::Channel::Guild(verified))
-                if id_bridge::channel_id(verified.id) == channel
+                if ids::channel_id(verified.id) == channel
                     && verified.guild_id.get() == guild
                     && match parent {
                         Some(id) => {
@@ -214,7 +214,7 @@ pub async fn original_with_parent(
     .map_err(|_| unavailable("mailbox destination lookup timed out"))?
 }
 
-pub use crate::services::discord::agent_handoff::{ManualDeliveryAttempt, ManualSend};
+pub use crate::services::chat::handoff::{ManualDeliveryAttempt, ManualSend};
 pub async fn attempt_manual_delivery<'a>(
     registry: &HealthRegistry,
     pg_pool: Option<&PgPool>,
@@ -305,7 +305,7 @@ async fn authorize_manual_send(
     }
 
     let mut preview_parent = None;
-    if crate::services::discord::settings::direct_role_binding(channel_id, None).is_none() {
+    if crate::services::chat::settings::direct_role_binding(channel_id, None).is_none() {
         let routine_parent_hint = routine_thread_parent_hint(pg_pool, channel_id).await;
         let mut authorized = false;
         let mut target_channel_accessible = false;
@@ -345,14 +345,14 @@ async fn authorize_manual_send(
                 }
                 target_channel_accessible = true;
                 let guild = channel.guild();
-                authorized = crate::services::discord::settings::direct_role_binding(
+                authorized = crate::services::chat::settings::direct_role_binding(
                     channel_id,
                     guild.as_ref().map(|target| target.name.as_str()),
                 )
                 .is_some();
                 discord_parent = guild
                     .and_then(|target| target.parent_id)
-                    .map(id_bridge::channel_id);
+                    .map(ids::channel_id);
                 if let (Some(actual), Some(expected)) = (discord_parent, routine_parent_hint)
                     && actual != expected
                 {
@@ -377,7 +377,7 @@ async fn authorize_manual_send(
             _ => None,
         };
         if let Some(parent) = discord_parent {
-            authorized |= crate::services::discord::settings::direct_role_binding(
+            authorized |= crate::services::chat::settings::direct_role_binding(
                 parent,
                 parent_name.as_deref(),
             )
@@ -481,7 +481,7 @@ fn routine_hint_authorizes(
 ) -> bool {
     discord_parent.is_none()
         && routine_parent_hint.is_some_and(|parent| {
-            crate::services::discord::settings::direct_role_binding(parent, hint_name).is_some()
+            crate::services::chat::settings::direct_role_binding(parent, hint_name).is_some()
         })
 }
 
@@ -627,7 +627,7 @@ agents:
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord::outbound) mod wire_support {
+pub(in crate::services::chat::outbound) mod wire_support {
     use super::*;
     use axum::{
         Json, Router,
@@ -641,8 +641,8 @@ pub(in crate::services::discord::outbound) mod wire_support {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
-    pub(in crate::services::discord::outbound) type WirePayload = (Value, Vec<u8>);
-    pub(in crate::services::discord::outbound) const CHANNEL_ID: u64 = 7001;
+    pub(in crate::services::chat::outbound) type WirePayload = (Value, Vec<u8>);
+    pub(in crate::services::chat::outbound) const CHANNEL_ID: u64 = 7001;
     const BOT_ID: u64 = 8002;
 
     fn discord_user_json() -> Value {
@@ -670,7 +670,7 @@ pub(in crate::services::discord::outbound) mod wire_support {
         })
     }
 
-    pub(in crate::services::discord::outbound) fn discord_message_json(
+    pub(in crate::services::chat::outbound) fn discord_message_json(
         id: u64,
         content: &str,
     ) -> Value {
@@ -714,10 +714,10 @@ pub(in crate::services::discord::outbound) mod wire_support {
     }
 
     #[derive(Clone, Default)]
-    pub(in crate::services::discord::outbound) struct Wire {
-        pub(in crate::services::discord::outbound) payloads: Arc<Mutex<Vec<WirePayload>>>,
-        pub(in crate::services::discord::outbound) messages: Arc<Mutex<BTreeMap<String, u64>>>,
-        pub(in crate::services::discord::outbound) lose_next_receipt:
+    pub(in crate::services::chat::outbound) struct Wire {
+        pub(in crate::services::chat::outbound) payloads: Arc<Mutex<Vec<WirePayload>>>,
+        pub(in crate::services::chat::outbound) messages: Arc<Mutex<BTreeMap<String, u64>>>,
+        pub(in crate::services::chat::outbound) lose_next_receipt:
             Arc<std::sync::atomic::AtomicBool>,
     }
 
@@ -778,7 +778,7 @@ pub(in crate::services::discord::outbound) mod wire_support {
         (StatusCode::OK, Json(discord_message_json(id, &content))).into_response()
     }
 
-    pub(in crate::services::discord::outbound) async fn client() -> (
+    pub(in crate::services::chat::outbound) async fn client() -> (
         Wire,
         SerenityManualOutboundClient,
         tokio::task::JoinHandle<()>,

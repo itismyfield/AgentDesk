@@ -3,8 +3,8 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use crate::domain::ids::{ChannelId, MessageId};
-use crate::services::discord::a2ui::{OPENUI, Phase, Surface};
-use crate::services::discord::turn_presence::activity::choice_window::{
+use crate::services::chat::a2ui::{OPENUI, Phase, Surface};
+use crate::services::chat::watch::activity::choice_window::{
     CHOICE_WINDOWS, ChoiceWindow, TRUST, WindowQuestion, admitted_execution,
 };
 use adk_runtime::services::agy_acp::relay::launch::{recorded_channels, recorded_state};
@@ -408,7 +408,7 @@ pub(super) async fn click(
         && card.message == i.message.id.get()
         && card.provider == provider.as_str()
         && index < card.prompt.choices.len();
-    if !current || !enabled(http, super::id_bridge::channel_id(i.channel_id)).await? {
+    if !current || !enabled(http, super::ids::channel_id(i.channel_id)).await? {
         return Ok(false);
     }
     row.change(pool, |card| {
@@ -638,7 +638,7 @@ impl Worker {
         }
         let prompt = window.as_ref().and_then(|w| describe(w, project));
         let now = window.zip(prompt);
-        let http = crate::services::discord::outbound::bot_http::bot(&self.shared.http);
+        let http = crate::services::chat::outbound::bot_http::bot(&self.shared.http);
         let http = http.ok_or("discord client unavailable")?;
         if let Some(mut row) = row {
             self.nonce = Some(row.card.nonce.clone());

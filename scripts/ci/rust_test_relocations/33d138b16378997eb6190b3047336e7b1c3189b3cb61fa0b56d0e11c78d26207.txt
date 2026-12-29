@@ -1,0 +1,1 @@
+agentdesk src/services/discord/runtime_bootstrap/spawns_tests.rs services::discord::runtime_bootstrap::spawns::tests::a_commit_under_another_nonce_forbids_this_ones_rollback agentdesk src/services/discord/connect/spawns_tests.rs services::chat::connect::spawns::tests::a_commit_under_another_nonce_forbids_this_ones_rollback

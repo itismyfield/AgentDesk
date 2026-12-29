@@ -1,5 +1,5 @@
 # TUI Relay 안정화 — 이중 트랙 계획 (rev2)
-<!-- doc-path-refs: removed src/services/discord/turn_bridge/stale_resume.rs -->
+<!-- doc-path-refs: removed src/services/chat/turn_bridge/stale_resume.rs -->
 
 > 목적: Claude TUI / Codex TUI direct relay의 긴꼬리 버그를 통제. **Rust 단위/통합 트랙**으로 내부 로직(classifier/dedupe/chunking/offset/rehydrate)을 잠그고, **Python E2E smoke 트랙**으로 실제 Discord+tmux+restart 한 바퀴 관통만 검증.
 > 통과 기준: 두 트랙 각각의 grade 조건 모두 충족.
@@ -33,8 +33,8 @@
 | Hook (Claude) | `src/services/claude_tui/hook_server.rs:1-80`, `hook_relay.rs:23-80` | Stop/SubagentStop → hook broadcast |
 | Dedupe | `src/services/tui_prompt_dedupe.rs:9-12` | TTL 10s/24h/30m, channel anchor |
 | Explicit turn-finished (#2625) | `TurnFinishedSignal`, `mark_turn_finished_signal_done`, `ChannelMailboxRegistry::turn_finished` @ `turn_orchestrator.rs:1419,1481,1556`; 이벤트명 `turn_finished` @ `observability/emit.rs:91` | inflight cleanup |
-| Stale resume / draft (#2635) | `src/services/discord/turn_bridge/stale_resume.rs:21-62` | unknown transcript recovery |
-| tmux watcher | [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher.rs#L11-L42) | dead marker, ready sentinel |
+| Stale resume / draft (#2635) | `src/services/chat/turn_bridge/stale_resume.rs:21-62` | unknown transcript recovery |
+| tmux watcher | [T3 이전 tmux watcher](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/chat/tmux_watcher.rs#L11-L42) | dead marker, ready sentinel |
 | Discord I/O | API release 8791 | `POST /api/discord/send`, `GET .../messages` |
 
 ## 2. 두 개 트랙

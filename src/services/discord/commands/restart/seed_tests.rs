@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::router::HeadlessTurnStartError;
+use crate::services::chat::input::HeadlessTurnStartError;
 use std::future::ready;
 
 #[tokio::test(start_paused = true)]

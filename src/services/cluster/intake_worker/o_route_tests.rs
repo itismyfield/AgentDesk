@@ -166,7 +166,7 @@ async fn canary_topology(commit: bool) {
         refuse_accepts(&pool).await;
     }
     let turns = crate::services::cluster::intake_worker::test_executor::record();
-    let owner = crate::services::discord::health::owner_runtime_for_tests::registered("claude");
+    let owner = crate::services::chat::status::owner_runtime_for_tests::registered("claude");
     let (_registry, shared) = owner.await;
     let not_cancelled = || false;
     let tick = || {

@@ -1,0 +1,1 @@
+agentdesk src/services/discord/commands/node/home_pg_tests.rs services::discord::commands::node::home_pg_tests::movement_tests::direct_move_checks_empty_thread_engine_before_clearing_pg agentdesk src/services/discord/commands/node/home_pg_tests.rs services::chat::actions::node::home_pg_tests::movement_tests::direct_move_checks_empty_thread_engine_before_clearing_pg

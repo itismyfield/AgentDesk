@@ -1,13 +1,14 @@
 use poise::serenity_prelude as serenity;
 use serenity::CreateAttachment;
 
+#[path = "formatting/text_reply.rs"]
 pub mod text_reply;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Context<'a> = poise::Context<'a, super::Data, Error>;
 
-#[path = "formatting/tool_markdown.rs"]
-pub(in crate::services::discord) mod tool_markdown;
+#[path = "../chat/prompt/text_trim.rs"]
+pub(in crate::services::chat) mod tool_markdown;
 
 pub(crate) use crate::domain::tool_text::{
     normalize_allowed_tools, redact_sensitive_for_placeholder,

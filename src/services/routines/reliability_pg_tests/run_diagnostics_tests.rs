@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::discord::health::routine_ports::build_routine_discord_logger;
+use crate::services::chat::status::routine_ports::build_routine_discord_logger;
 use crate::services::routines::test_support::DueTickOptions;
 use serde_json::json;
 
@@ -55,7 +55,7 @@ async fn manual_run_history_records_processing_node_pg() {
     use crate::server::routes::routines::{ListRunsQuery, list_routine_runs, run_routine_now};
     use axum::extract::{Path, Query, State};
 
-    crate::services::discord::outbound::install_engine_ports();
+    crate::services::chat::outbound::install_engine_ports();
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let db = TestPostgresDb::create().await;
@@ -294,7 +294,7 @@ async fn i8117_failed_paused_notices_are_safe_and_nonturn_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn i8117_due_and_manual_store_without_diagnostic_wire_pg() {
-    crate::services::discord::outbound::install_engine_ports();
+    crate::services::chat::outbound::install_engine_ports();
     use std::sync::atomic::{AtomicUsize, Ordering};
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
@@ -308,7 +308,7 @@ async fn i8117_due_and_manual_store_without_diagnostic_wire_pg() {
         }
     });
     let (base, server) =
-        crate::services::discord::test_fixtures::discord_http::serve_recording_rest(app).await;
+        crate::services::chat::test_fixtures::discord_http::serve_recording_rest(app).await;
     assert_eq!(requests.load(Ordering::SeqCst), 0);
     let _api = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
         "AGENTDESK_DISCORD_API_BASE_URL",

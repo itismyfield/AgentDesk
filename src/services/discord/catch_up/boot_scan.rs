@@ -54,7 +54,7 @@ pub(super) fn holds_unread(
 }
 
 pub(super) fn gateway_read_target(cache: &Cache, channel: ChannelId) -> Option<u64> {
-    let channel = crate::services::discord::id_bridge::sdk_channel(channel);
+    let channel = crate::services::chat::ids::sdk_channel(channel);
     cache.guilds().into_iter().find_map(|id| {
         let guild = cache.guild(id)?;
         let listed = guild

@@ -59,7 +59,7 @@ class SourceContractTests(unittest.TestCase):
             "src/services/codex_tui/host_input.rs",
             "src/services/claude_tui/busy_inject.rs",
             "src/services/codex_tui/busy_inject.rs",
-            "src/services/discord/queue_io/input_owner/effect/codex.rs",
+            "src/services/chat/queue/input_owner/effect/codex.rs",
         ]
         for path in paths:
             code = ratchet._production_text(ROOT / path)
@@ -134,8 +134,8 @@ class SourceContractTests(unittest.TestCase):
 class RatchetDiscriminationTests(unittest.TestCase):
     def test_registry_consumers_across_src_require_reviewed_counts(self) -> None:
         for rel in (
-            "src/services/discord/probe.rs",
-            "src/services/discord/health/probe.rs",
+            "src/services/chat/probe.rs",
+            "src/services/chat/status/probe.rs",
             "src/services/other.rs",
             "src/domain/probe.rs",
         ):
@@ -158,9 +158,9 @@ class RatchetDiscriminationTests(unittest.TestCase):
             body = ("fn probe() { state.remove_tmux_session_locked(guard, name); "
                     "state.under_identity_fence(identity).with_terminal_delivery_fence(delivery); }")
             paths = (
-                "src/services/discord/tmux_watcher_registry.rs",
-                "src/services/discord/health/relay_state.rs",
-                "src/services/discord/health/relay_state/probe.rs",
+                "src/services/chat/tmux_watcher_registry.rs",
+                "src/services/turn_ports/relay_state.rs",
+                "src/services/turn_ports/relay_state/probe.rs",
             )
             for path in paths:
                 write(root, path, body)
@@ -209,19 +209,19 @@ class RatchetDiscriminationTests(unittest.TestCase):
             "cancel.store(true, Ordering::Release);\n",
         ),
         "process_kill": (
-            "src/services/discord/t3a4_probe.rs",
+            "src/services/chat/t3a4_probe.rs",
             "crate::services::process::kill_pid_tree(42);\n",
         ),
         "registry_remove": (
-            "src/services/discord/t3a4_probe.rs",
+            "src/services/chat/t3a4_probe.rs",
             "shared.tmux_watchers.remove(&channel);\n",
         ),
         "identity_fence_bind": (
-            "src/services/discord/t3a4_probe.rs",
+            "src/services/chat/t3a4_probe.rs",
             "shared.tmux_watchers.under_identity_fence(fence);\n",
         ),
         "delivery_fence_bind": (
-            "src/services/discord/t3a4_probe.rs",
+            "src/services/chat/t3a4_probe.rs",
             "view.with_terminal_delivery_fence(delivery);\n",
         ),
         "fs_unlink": (
@@ -229,11 +229,11 @@ class RatchetDiscriminationTests(unittest.TestCase):
             "std::fs::remove_file(path);\n",
         ),
         "structural_candidate_apply": (
-            "src/services/discord/t3a4_probe.rs",
+            "src/services/chat/t3a4_probe.rs",
             "structural_candidate_apply(candidate);\n",
         ),
         "destructive_warrant_bind": (
-            "src/services/discord/t3a4_probe.rs",
+            "src/services/chat/t3a4_probe.rs",
             "destructive_warrant_bind(candidate);\n",
         ),
         "host_terminate": (
@@ -261,7 +261,7 @@ class RatchetDiscriminationTests(unittest.TestCase):
         unchanged and its `delivery_fence_bind` count DECREASED, so the
         no-growth ratchet is green on it. Only `pairing_errors` is red.
         """
-        rel = "src/services/discord/t3a4_pairing_probe.rs"
+        rel = "src/services/chat/t3a4_pairing_probe.rs"
         both = (
             "shared.tmux_watchers\n"
             "    .under_identity_fence(fence)\n"
@@ -415,17 +415,17 @@ class RatchetDiscriminationTests(unittest.TestCase):
 
     def test_pairing_is_two_sided(self) -> None:
         actual = empty_counts()
-        actual["delivery_fence_bind"] = {"src/services/discord/a.rs": 1}
+        actual["delivery_fence_bind"] = {"src/services/chat/a.rs": 1}
         errors = ratchet.pairing_errors(actual)
         self.assertEqual(len(errors), 1)
         self.assertIn("under_identity_fence 0x", errors[0])
-        actual["identity_fence_bind"] = {"src/services/discord/a.rs": 2}
+        actual["identity_fence_bind"] = {"src/services/chat/a.rs": 2}
         self.assertEqual(len(ratchet.pairing_errors(actual)), 1)
-        actual["identity_fence_bind"]["src/services/discord/a.rs"] = 1
+        actual["identity_fence_bind"]["src/services/chat/a.rs"] = 1
         self.assertEqual(ratchet.pairing_errors(actual), [])
 
     def test_warrant_pairing_is_two_sided_and_file_local(self) -> None:
-        rel = "src/services/discord/s6a_pairing_probe.rs"
+        rel = "src/services/chat/s6a_pairing_probe.rs"
         paired_body = (
             "structural_candidate_apply(candidate);\n"
             "destructive_warrant_bind(candidate);\n"
@@ -467,7 +467,7 @@ class RatchetDiscriminationTests(unittest.TestCase):
             root = Path(tmp)
             write(
                 root,
-                "src/services/discord/probe.rs",
+                "src/services/chat/probe.rs",
                 """
 // cancel.store(true, Ordering::Release);
 const S: &str = "kill_pid_tree(1)";
@@ -479,7 +479,7 @@ watcher_cancel
 """,
             )
             actual, _subcounts = ratchet.scan(root)
-            self.assertEqual(actual["watcher_cancel"], {"src/services/discord/probe.rs": 1})
+            self.assertEqual(actual["watcher_cancel"], {"src/services/chat/probe.rs": 1})
             self.assertEqual(actual["process_kill"], {})
 
     def test_fs_unlinks_count_production_spellings_and_exclude_test_only_sites(self) -> None:
@@ -571,7 +571,7 @@ fn test_only_turbofish() { std::fs::remove_file::<&Path>(test_path); }
             root = Path(tmp)
             write(
                 root,
-                "src/services/discord/probe.rs",
+                "src/services/chat/probe.rs",
                 """
 #[cfg(test)]
 fn probe() {
@@ -595,7 +595,7 @@ fn probe() {
 
     def test_baseline_round_trip_preserves_per_file_counts_and_warning(self) -> None:
         counts = empty_counts()
-        counts["registry_remove"] = {"src/services/discord/a.rs": 1}
+        counts["registry_remove"] = {"src/services/chat/a.rs": 1}
         subcounts = {
             "direct_channel_remove": 1,
             "remove_if_current": 0,
@@ -617,7 +617,7 @@ fn probe() {
         for values in ((10, 2, 3, 2), (1, 0, 0, 0)):
             with self.subTest(subcounts=values), tempfile.TemporaryDirectory() as tmp:
                 counts = empty_counts()
-                counts["registry_remove"] = {"src/services/discord/a.rs": sum(values)}
+                counts["registry_remove"] = {"src/services/chat/a.rs": sum(values)}
                 subcounts = dict(zip(ratchet.REGISTRY_PATTERNS, values))
                 path = Path(tmp) / "baseline.json"
                 ratchet.write_baseline(path, counts, subcounts, "a" * 40)
@@ -636,7 +636,7 @@ fn probe() {
     def test_write_baseline_unchanged_snapshot_preserves_measurement_and_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            write(root, "src/services/discord/probe.rs", "shared.tmux_watchers.remove(&channel);\n")
+            write(root, "src/services/chat/probe.rs", "shared.tmux_watchers.remove(&channel);\n")
             self._write_baseline_cli(root, "a" * 40)
             path = root / ratchet.BASELINE_PATH
             before = path.read_bytes()
@@ -648,7 +648,7 @@ fn probe() {
     def test_write_baseline_changed_context_repins_without_changing_counts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            write(root, "src/services/discord/probe.rs", "shared.tmux_watchers.remove(&channel);\n")
+            write(root, "src/services/chat/probe.rs", "shared.tmux_watchers.remove(&channel);\n")
             self._write_baseline_cli(root, "a" * 40)
             path = root / ratchet.BASELINE_PATH
             before, payload = ratchet.load_baseline(path)
@@ -665,7 +665,7 @@ fn probe() {
     def test_write_baseline_changed_counts_repins_only_the_observed_change(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            rel = "src/services/discord/probe.rs"
+            rel = "src/services/chat/probe.rs"
             write(root, rel, "shared.tmux_watchers.remove(&channel);\n")
             self._write_baseline_cli(root, "a" * 40)
             path = root / ratchet.BASELINE_PATH
@@ -700,7 +700,7 @@ fn probe() {
             self.assertEqual(ratchet.load_baseline(path)[1]["measured_at_sha"], payload["measured_at_sha"])
 
 
-    KICKOFF = "src/services/discord/queue_dispatch/kickoff.rs"
+    KICKOFF = "src/services/chat/queue/dispatch/kickoff.rs"
     DISCORD_OPS_BODY = """
 fn drain(http: &Http, channel: ChannelId, card: MessageId) {
     channel.delete_message(http, card);
@@ -724,7 +724,7 @@ mod tests {
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write(root, self.KICKOFF, self.DISCORD_OPS_BODY)
-            write(root, "src/services/discord/kickoff_tests.rs", self.DISCORD_OPS_BODY)
+            write(root, "src/services/chat/kickoff_tests.rs", self.DISCORD_OPS_BODY)
             write(root, "src/server/routes/probe.rs", "channel.delete_message(http, id);\n")
             actual, _subcounts = ratchet.scan(root)
         self.assertEqual(
@@ -788,8 +788,8 @@ class ManagedTmuxKillTests(unittest.TestCase):
                 "src/services/discord/test_fixtures/discord_http.rs",
             ):
                 write(root, rel, self.CALL)
-            mount = '#[cfg(test)]\n#[path = "test_fixtures/discord_http.rs"]\nmod discord_http;\n'
-            write(root, "src/services/discord/mod.rs", mount)
+            mount = '#[cfg(test)]\n#[path = "../discord/test_fixtures/discord_http.rs"]\nmod discord_http;\n'
+            write(root, "src/services/chat/mod.rs", mount)
             write(root, "src/services/probe.rs", "#[cfg(test)]\nmod tests {\n" + self.CALL + "}\n")
             write(root, "src/services/another.rs", "#[cfg(test)]\nfn test_only() {\n" + self.CALL + "}\n")
             lookalike = "src/services/platform/tmux_extra.rs"

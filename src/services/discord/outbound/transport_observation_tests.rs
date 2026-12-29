@@ -1,12 +1,12 @@
-use crate::services::cluster::intake_router_hook::owner_record::output;
-use crate::services::discord::krx_tui_o_test_host::repost_io::{always, dispatch, route_429};
-use crate::services::discord::outbound::raw_output::test_support::Reply;
-pub(in crate::services::discord) use crate::services::discord::outbound::raw_output::test_support::{
+use crate::domain::ids::{ChannelId, MessageId};
+use crate::services::chat::krx_tui_o_test_host::repost_io::{always, dispatch, route_429};
+use crate::services::chat::outbound::raw_output::test_support::Reply;
+pub(in crate::services::chat) use crate::services::chat::outbound::raw_output::test_support::{
     CHANNEL, Mock, client, isolated, message, reply,
 };
+use crate::services::cluster::intake_router_hook::owner_record::output;
 use crate::services::tui_o::repost::send::WireOutcome;
 use crate::services::tui_o::writer::{DiscordPort, PostOutcome};
-use crate::domain::ids::{ChannelId, MessageId};
 use std::{sync::Arc, time::Duration};
 
 #[tokio::test]
@@ -21,7 +21,7 @@ async fn common_http_client_preserves_errors_retries_and_unknown_destinations() 
         return;
     }
     use crate::domain::outbound::port::DispatchMessagePostErrorKind;
-    use crate::services::discord::outbound::{DiscordOutboundClient, HttpOutboundClient};
+    use crate::services::chat::outbound::{DiscordOutboundClient, HttpOutboundClient};
     for (case, replies, wire, expected, status) in [
         (
             "http-rejected",
@@ -126,7 +126,7 @@ async fn raw_requests_observe_body_operations_and_retry_once() {
         let http = client(&mock);
         let result = async {
             match case {
-                "edit" => crate::services::discord::http::edit_channel_message(
+                "edit" => crate::services::chat::http::edit_channel_message(
                     &http,
                     channel,
                     MessageId::new(9001),
@@ -135,14 +135,14 @@ async fn raw_requests_observe_body_operations_and_retry_once() {
                 .await
                 .map(|_| ()),
                 "delete" => {
-                    crate::services::discord::http::delete_channel_message(
+                    crate::services::chat::http::delete_channel_message(
                         &http,
                         channel,
                         MessageId::new(9001),
                     )
                     .await
                 }
-                _ => crate::services::discord::http::send_channel_message(&http, channel, "body")
+                _ => crate::services::chat::http::send_channel_message(&http, channel, "body")
                     .await
                     .map(|_| ()),
             }
@@ -204,7 +204,7 @@ async fn owner_fence_withholds_changed_or_revoked_output_and_bounds_the_request_
             assert!(mock.requests().is_empty(), "{case}");
             continue;
         }
-        let send = crate::services::discord::http::send_channel_message(&http, channel, body);
+        let send = crate::services::chat::http::send_channel_message(&http, channel, body);
         let mut call = Box::pin(guard.unwrap().run(send));
         if stalled {
             tokio::select! {
@@ -271,7 +271,7 @@ async fn o_ack_counts_only_fresh_created_responses() {
                 let result = dispatch(&mock.port(), always()).await;
                 assert!(matches!(result.outcome_for_test(), WireOutcome::Created(_)));
             } else {
-                let port = crate::services::discord::outbound::o_writer_io::GatewayPort::new(
+                let port = crate::services::chat::outbound::answer_port::GatewayPort::new(
                     Arc::new(client(&mock)),
                     42,
                 );

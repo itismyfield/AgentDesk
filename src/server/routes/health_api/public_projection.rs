@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use super::dashboard_response::{PublicE2eCells, PublicHealthSummary, PublicTestInstance};
-use crate::services::discord::health::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
+use crate::services::chat::status::{PROVIDER_BARE_REASONS, PROVIDER_COUNTED_REASONS};
 
 fn tui_output_gateway_channels(json: &Value) -> Vec<String> {
     let supported = crate::services::provider::registry::supported_provider_ids();
@@ -99,7 +99,7 @@ fn e2e_cells_summary(cells: &Value) -> PublicE2eCells {
 }
 
 pub(super) fn public_health_projection(json: &Value) -> PublicHealthSummary {
-    use crate::services::discord::health::role_expected::{
+    use crate::services::chat::status::role_expected::{
         ROLE_EXPECTED_REASONS_FIELD, STANDBY_EXPECTED_FIELD,
     };
     let text = |name: &str| json.get(name).and_then(Value::as_str).map(str::to_owned);

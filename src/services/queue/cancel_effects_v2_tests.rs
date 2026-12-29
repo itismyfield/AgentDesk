@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::domain::ids::ChannelId;
 
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::health::HealthRegistry;
+use crate::services::chat::status::HealthRegistry;
 use crate::services::queue::cancel_effects::*;
 use crate::services::queue::cancel_effects::{force_purge_and_settle, purge_v2};
 use crate::services::turn_lifecycle::TurnLifecycleTarget;
@@ -16,7 +16,7 @@ fn item(id: u64, channel: u64) -> PendingQueueItem {
 }
 
 async fn runtime(registry: &HealthRegistry, channel: ChannelId, token: &str) {
-    let mut shared = crate::services::discord::make_shared_data_for_tests();
+    let mut shared = crate::services::chat::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().token_hash = token.into();
     shared.settings.write().await.allowed_channel_ids = vec![channel.get()];
     registry.register("claude".into(), shared).await;

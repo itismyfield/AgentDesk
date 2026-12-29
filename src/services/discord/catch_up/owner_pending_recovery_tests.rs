@@ -1,9 +1,9 @@
 use super::*;
 use crate::domain::ids::UserId;
+use crate::services::chat::input::TurnKind;
+use crate::services::chat::queue::input_owner::ingress::{self, Intake};
+use crate::services::chat::runtime_store::durable_probe::{Plan, Step, Watch};
 use crate::services::cluster::intake_turn::IntakeRequest;
-use crate::services::discord::queue_io::input_owner::ingress::{self, Intake};
-use crate::services::discord::router::TurnKind;
-use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
 #[path = "queue_notice_reuse_tests.rs"]
 mod queue_notice_reuse_tests;
 
@@ -46,13 +46,13 @@ async fn adopted(fx: &Fixture, channel: ChannelId) -> bool {
 
 async fn recover(channel_seed: u64, reply: Option<&str>, uploads: Vec<&str>) {
     let fx = Fixture::new().await;
-    let generation = crate::services::discord::runtime_store::generation_path().unwrap();
+    let generation = crate::services::chat::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "7").unwrap();
     let channel_id = ChannelId::new(channel_seed);
     let (checkpoint, q) = (id(1, 600), id(2, 150));
     fx.seed_checkpoint(channel_id, checkpoint);
-    let path = crate::services::discord::runtime_store::discord_pending_queue_root()
+    let path = crate::services::chat::runtime_store::discord_pending_queue_root()
         .unwrap()
         .join("claude")
         .join(&fx.shared.token_hash)
@@ -132,10 +132,10 @@ async fn a_plain_live_pending_arrival_is_recovered_by_catch_up_as_its_stored_ori
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn boot_live_pending_auto_reset_catch_up_commits_once_and_preserves_metadata() {
-    use crate::services::discord::queue_io::input_owner::admission::{AdmissionState, status};
+    use crate::services::chat::queue::input_owner::admission::{AdmissionState, status};
     let fx = Fixture::new().await;
     let channel = ChannelId::new(7_835_001);
-    let generation = crate::services::discord::runtime_store::generation_path().unwrap();
+    let generation = crate::services::chat::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "7").unwrap();
     let path = write_v2_queue(&fx, channel, id(1, 700));
@@ -148,8 +148,7 @@ async fn boot_live_pending_auto_reset_catch_up_commits_once_and_preserves_metada
         "settled_at_ms":chrono::Utc::now().timestamp_millis() as u64}]);
     std::fs::write(&path, seed.to_string()).unwrap();
     let seeded = std::fs::read(&path).unwrap();
-    crate::services::discord::runtime_bootstrap::restore_queued_work(&fx.shared, &fx.provider)
-        .await;
+    crate::services::chat::connect::restore_queued_work(&fx.shared, &fx.provider).await;
     assert!(!adopted(&fx, channel).await, "boot adopted settled history");
     assert_eq!(std::fs::read(&path).unwrap(), seeded);
     let namespace = format!("claude/{}", fx.shared.token_hash);
@@ -260,7 +259,7 @@ fn write_v2_file<const Q: usize, const R: usize, const S: usize>(
     settled: [MessageId; S],
 ) -> std::path::PathBuf {
     use serde_json::json;
-    let path = crate::services::discord::runtime_store::discord_pending_queue_root()
+    let path = crate::services::chat::runtime_store::discord_pending_queue_root()
         .unwrap()
         .join("claude")
         .join(&fx.shared.token_hash)
@@ -335,8 +334,7 @@ async fn catch_up_frontier_passes_an_input_the_v2_file_settled() {
     let api = StrictApi::new(&fx.shared).with_history(channel_id, history);
     fx.sweep(&api).await;
     assert_eq!(api.enqueue_log(), Vec::<EnqueueRecord>::new());
-    let progress =
-        crate::services::discord::catch_up::scan_progress::read(&fx.provider, channel_id);
+    let progress = crate::services::chat::catch_up::scan_progress::read(&fx.provider, channel_id);
     assert_eq!(progress, Some(reply.get()), "the scanner cursor passes it");
     assert_eq!(
         fx.surfaces(channel_id),
@@ -366,8 +364,8 @@ fn write_v2_retained_unsent<const Q: usize>(
 
 #[tokio::test(flavor = "current_thread")]
 async fn catch_up_does_not_reinject_told_retained_input_at_300_seconds() {
-    use crate::services::discord::catch_up::clock::CatchUpClock;
-    use crate::services::discord::catch_up::scan_progress::{self, Origin};
+    use crate::services::chat::catch_up::clock::CatchUpClock;
+    use crate::services::chat::catch_up::scan_progress::{self, Origin};
 
     struct At(chrono::DateTime<chrono::Utc>, Instant);
     impl CatchUpClock for At {
@@ -418,7 +416,7 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
     let mut runtime = new_runtime();
     let mut fx = runtime.block_on(Fixture::new());
     let logs = LogWriter::capture();
-    let generation = crate::services::discord::runtime_store::generation_path().unwrap();
+    let generation = crate::services::chat::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "7").unwrap();
     let cases = ["empty", "queued", "retained", "unknown", "terminal"];
@@ -458,7 +456,7 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
         }
         fixtures.push((original, identity, notice));
         if *case == "empty" {
-            let path = crate::services::discord::runtime_store::discord_pending_queue_root()
+            let path = crate::services::chat::runtime_store::discord_pending_queue_root()
                 .unwrap()
                 .join("claude")
                 .join(&fx.shared.token_hash)
@@ -478,7 +476,7 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
     }
     let seeded: Vec<Option<Vec<u8>>> = (0..cases.len())
         .map(|index| {
-            let root = crate::services::discord::runtime_store::discord_pending_queue_root();
+            let root = crate::services::chat::runtime_store::discord_pending_queue_root();
             let file = format!("{}.json", 7_676_510 + index as u64);
             std::fs::read(
                 root.unwrap()
@@ -496,7 +494,7 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
             "terminal fixture expired: {age} ms old at boot {boot}, past the 24 h retention"
         );
         runtime.block_on(async {
-        crate::services::discord::runtime_bootstrap::restore_queued_work( &fx.shared, &fx.provider,
+        crate::services::chat::connect::restore_queued_work( &fx.shared, &fx.provider,
         ).await;
         for (index, case) in cases.iter().enumerate() {
             let channel = ChannelId::new(7_676_510 + index as u64);
@@ -545,14 +543,14 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
                 }
             };
             before.iter().for_each(&assert_restored);
-            let path = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap()
+            let path = crate::services::chat::runtime_store::discord_pending_queue_root().unwrap()
                 .join("claude").join(&fx.shared.token_hash).join(format!("{channel}.json"));
             let expected = std::fs::read(&path).unwrap();
             if unowned {
                 let seeded = seeded[index].as_ref();
                 assert_eq!(Some(&expected), seeded, "the first recovery rewrote the {case} file");
             }
-            crate::services::discord::runtime_bootstrap::restore_queued_work( &fx.shared, &fx.provider,
+            crate::services::chat::connect::restore_queued_work( &fx.shared, &fx.provider,
             ).await;
             assert_eq!(adopted(&fx, channel).await, !unowned, "repeat adopted {case}");
             if !unowned {
@@ -644,7 +642,7 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn catch_up_frontier_keeps_owed_retained_input_open() {
-    use crate::services::discord::catch_up::scan_progress::{self, Origin};
+    use crate::services::chat::catch_up::scan_progress::{self, Origin};
     let fx = Fixture::new().await;
     let channel = ChannelId::new(8_467_002);
     let (before, held, reply) = (id(1, 600), id(2, 150), id(3, 100));
@@ -685,7 +683,7 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use sha2::{Digest, Sha256};
     let fx = Fixture::new().await;
-    let generation = crate::services::discord::runtime_store::generation_path().unwrap();
+    let generation = crate::services::chat::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "7").unwrap();
     let namespace = format!("claude/{}", fx.shared.token_hash);
@@ -714,9 +712,7 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
             assert!(
                 matches!(
                     admitted,
-                    crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(
-                        _
-                    )
+                    crate::services::chat::queue::input_owner::admission::Admission::Accepted(_)
                 ),
                 "{admitted:?}"
             );

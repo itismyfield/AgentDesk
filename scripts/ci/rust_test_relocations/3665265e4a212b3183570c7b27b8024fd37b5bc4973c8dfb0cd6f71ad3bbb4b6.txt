@@ -1,0 +1,1 @@
+adk-discord src/services/discord/turn_view_reconciler.rs services::discord::turn_view_reconciler::intake_tests::intake_completion_replaces_hourglass_once_for_started_generation adk-chat src/services/chat/marks.rs services::chat::marks::intake_tests::intake_completion_replaces_hourglass_once_for_started_generation

@@ -1,0 +1,1 @@
+adk-discord src/services/discord/turn_finalizer/live_turn.rs services::discord::turn_finalizer::live_turn::tests::a_running_turn_reads_like_its_finished_record_and_resumes_after_a_known_revision adk-chat src/services/chat/finish/live_turn.rs services::chat::finish::live_turn::tests::a_running_turn_reads_like_its_finished_record_and_resumes_after_a_known_revision

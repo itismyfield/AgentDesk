@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 
-use crate::services::discord::health::{
+use crate::services::chat::pg_wakeup::{self, Topic};
+use crate::services::chat::status::{
     HealthRegistry,
     routine_ports::{RoutineTarget, build_routine_discord_logger, scheduled_routine_target},
 };
-use crate::services::discord::pg_wakeup::{self, Topic};
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::services::routines::run_diagnostics::RunEntryPath;
 

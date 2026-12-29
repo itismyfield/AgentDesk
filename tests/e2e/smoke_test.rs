@@ -767,7 +767,7 @@ mod fake_discord {
 
     async fn relay_thread_body(body: &str, lose_tail: bool) -> Vec<(Vec<String>, bool)> {
         use crate::discord_mock::{self, BOT_ID, CHANNEL_ID, DiscordMockState};
-        use adk_discord::services::discord::outbound::o_writer_io::GatewayPort;
+        use adk_chat::services::chat::outbound::answer_port::GatewayPort;
         use adk_runtime::services::tui_o::{
             shadow::{CapturedRecord, ShadowProvider},
             store::ledger::PieceOutcome,

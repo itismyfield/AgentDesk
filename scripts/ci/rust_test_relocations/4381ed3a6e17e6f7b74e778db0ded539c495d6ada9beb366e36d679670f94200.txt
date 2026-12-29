@@ -1,0 +1,1 @@
+agentdesk src/services/discord/commands/node/home_pg_tests.rs services::discord::commands::node::home_pg_tests::movement_tests::node_move_resolves_a_thread_mode_switch_left_without_a_window_pg agentdesk src/services/discord/commands/node/home_pg_tests.rs services::chat::actions::node::home_pg_tests::movement_tests::node_move_resolves_a_thread_mode_switch_left_without_a_window_pg
