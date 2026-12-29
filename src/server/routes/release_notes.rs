@@ -46,10 +46,12 @@ struct ReleaseNoteSummary {
     updated_at: DateTime<Utc>,
 }
 
-dashboard_response!(pub ReleaseNoteList {
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub struct ReleaseNoteList {
     notes: Vec<ReleaseNoteSummary>,
     next_cursor: Option<String>,
-});
+}
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(serde::Serialize, sqlx::FromRow)]

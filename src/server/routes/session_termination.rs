@@ -49,7 +49,9 @@ pub(super) async fn terminate(
     headers: HeaderMap,
     body: Result<Json<TerminateBody>, JsonRejection>,
 ) -> Reply {
-    try_reply!(local_operator(&state, peer, principal, &headers));
+    if let Err(refusal) = local_operator(&state, peer, principal, &headers) {
+        return refusal;
+    }
     if !terminate_enabled() {
         return refused(StatusCode::CONFLICT, "disabled", "terminate disabled");
     }
@@ -118,22 +120,14 @@ fn status_of(result: &str) -> StatusCode {
     }
 }
 
-fn reply(result: Result<Value, Refusal>) -> Reply {
-    match result {
-        Ok(body) => (StatusCode::OK, Json(body)),
-        Err(refusal) => refused(
+fn reply(result: Result<Value, Refusal>) -> Result<Json<Value>, Reply> {
+    result.map(Json).map_err(|refusal| {
+        refused(
             StatusCode::from_u16(refusal.status).unwrap_or(StatusCode::CONFLICT),
             refusal.code,
             &refusal.detail,
-        ),
-    }
-}
-
-async fn detached(work: impl Future<Output = Result<Value, Refusal>> + Send + 'static) -> Reply {
-    match tokio::spawn(work).await {
-        Ok(result) => reply(result),
-        Err(error) => reply(Err(Refusal::new(500, "indeterminate", error))),
-    }
+        )
+    })
 }
 
 fn operator_pool<'a>(
@@ -152,17 +146,20 @@ pub(super) async fn adopt(
     principal: Option<Extension<RequestPrincipal>>,
     headers: HeaderMap,
     body: Result<Json<AdoptRequest>, JsonRejection>,
-) -> Reply {
-    let pool = try_reply!(operator_pool(&state, peer, principal, &headers));
-    let Json(request) = try_reply!(body.map_err(|error| bad_request(&error.body_text())));
+) -> Result<Json<Value>, Reply> {
+    let pool = operator_pool(&state, peer, principal, &headers)?;
+    let Json(request) = body.map_err(|error| bad_request(&error.body_text()))?;
     if is_forwarded_request(&headers) {
-        return bad_request("bind from this process only");
+        return Err(bad_request("bind from this process only"));
     }
     let pool = pool.clone();
-    let Some(registry) = state.health_registry.clone() else {
-        return unavailable();
-    };
-    detached(async move { external_sessions::adopt(registry.as_ref(), &pool, request).await }).await
+    let registry = state.health_registry.clone().ok_or_else(unavailable)?;
+    let work = async move { external_sessions::adopt(registry.as_ref(), &pool, request).await };
+    reply(
+        tokio::spawn(work)
+            .await
+            .unwrap_or_else(|error| Err(Refusal::new(500, "indeterminate", error))),
+    )
 }
 
 pub(super) async fn list(
@@ -170,8 +167,8 @@ pub(super) async fn list(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     principal: Option<Extension<RequestPrincipal>>,
     headers: HeaderMap,
-) -> Reply {
-    let pool = try_reply!(operator_pool(&state, peer, principal, &headers));
+) -> Result<Json<Value>, Reply> {
+    let pool = operator_pool(&state, peer, principal, &headers)?;
     reply(external_sessions::list(pool).await)
 }
 
@@ -188,8 +185,8 @@ pub(super) async fn unbind(
     headers: HeaderMap,
     thread: Result<Path<String>, PathRejection>,
     query: Result<Query<UnbindQuery>, QueryRejection>,
-) -> Reply {
-    let pool = try_reply!(operator_pool(&state, peer, principal, &headers));
+) -> Result<Json<Value>, Reply> {
+    let pool = operator_pool(&state, peer, principal, &headers)?;
     if let (Ok(Path(key)), Ok(Query(q))) = (&thread, &query)
         && let Some(pid) = q.pid
         && key == "self"
@@ -199,7 +196,7 @@ pub(super) async fn unbind(
     }
     let thread = thread.ok().and_then(|Path(key)| key.parse::<u64>().ok());
     let (Some(thread @ 1..), Ok(Query(UnbindQuery { pid: None }))) = (thread, query) else {
-        return bad_request("invalid thread id or query");
+        return Err(bad_request("invalid thread id or query"));
     };
     reply(
         external_sessions::binding::request(pool, &thread.to_string())

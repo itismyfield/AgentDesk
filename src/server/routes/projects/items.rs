@@ -19,11 +19,13 @@ use crate::db::projects::{invalid, items};
 use crate::domain::pipeline::{Action, Hold, ItemInput, ItemVersion, Move, Moved, Run};
 use crate::error::AppResult;
 
-dashboard_response!(pub ProjectItemListResponse {
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectItemListResponse {
     items: Vec<ProjectItemCard>,
     sources: Sources,
     next_cursor: Option<String>,
-});
+}
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -32,7 +34,11 @@ pub struct ProjectItemResponse {
     item: Value,
 }
 
-dashboard_response!(pub ProjectItemMoveResponse { moved: Moved });
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectItemMoveResponse {
+    moved: Moved,
+}
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -42,7 +48,11 @@ pub struct ProjectItemActionResponse {
     cancel: Vec<Uuid>,
 }
 
-dashboard_response!(pub ProjectRunResponse { run: Run });
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectRunResponse {
+    run: Run,
+}
 
 type At = Path<(String, String)>;
 

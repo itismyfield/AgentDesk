@@ -6,7 +6,7 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use futures::StreamExt;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tower_http::services::ServeFile;
@@ -23,7 +23,11 @@ pub struct Named {
     name: String,
 }
 
-dashboard_response!(pub ProjectArtifactResponse { artifact: artifacts::Stored });
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectArtifactResponse {
+    artifact: artifacts::Stored,
+}
 
 fn root() -> AppResult<std::path::PathBuf> {
     let root = crate::config::runtime_root();

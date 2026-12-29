@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::AppState;
 use super::auth::tailnet_peer::from_registered_node;
-use super::respond::{self, Reply, error as refusal, registry_unavailable};
+use super::respond::{self, Reply, error as refusal, registry_unavailable as unavailable};
 use crate::api_caller_observability::RequestPrincipal;
 use crate::domain::ids::{ChannelId, UserId};
 use crate::services::chat::actions::channel_settings::{ChannelSetting, SettingOutcome};
@@ -31,12 +31,17 @@ pub async fn clear_channel(
     peer: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     body: Result<Json<ChannelClearBody>, JsonRejection>,
 ) -> Reply {
-    let (channel_id, body) = try_reply!(channel_request(&channel_id, body));
+    let (channel_id, body) = match channel_request(&channel_id, body) {
+        Ok(request) => request,
+        Err(reply) => return reply,
+    };
     let reason = body.reason.trim().to_string();
     if reason.is_empty() {
         return refusal(StatusCode::BAD_REQUEST, "reason is required");
     }
-    let registry = try_reply!(super::channel_registry(&state));
+    let Some(registry) = state.health_registry.as_ref() else {
+        return unavailable();
+    };
     let caller = principal
         .and_then(|Extension(principal)| principal.claimed_agent_id)
         .unwrap_or_else(|| "anonymous".into());
@@ -44,7 +49,7 @@ pub async fn clear_channel(
     if body.idle_family.is_some() || body.discord_actor.is_some() {
         use crate::services::session_forwarding;
         let Some(Extension(axum::extract::ConnectInfo(peer))) = peer else {
-            return registry_unavailable();
+            return unavailable();
         };
         if !from_registered_node((&state).into(), peer, &headers).await
             || session_forwarding::enforce_receiver_fence(&headers, local, local).is_err()
@@ -63,11 +68,11 @@ pub async fn clear_channel(
         }
         let runtime = registry.channel_runtime(channel_id, provider);
         let Ok((http, shared)) = runtime.await else {
-            return registry_unavailable();
+            return unavailable();
         };
         let gate = shared.dispatch.admission_gate(channel_id.get());
         let (Ok(_gate), Some(local)) = (gate.try_write_owned(), local) else {
-            return registry_unavailable();
+            return unavailable();
         };
         let runtime = IdleClear(&http, &shared);
         let targets = match verify_family(runtime, &ids, local).await {
@@ -94,7 +99,10 @@ pub async fn clear_channel(
         .clear_channel(channel_id, provider, &actor, reason, forwarded)
         .await;
     let unknown = "channel has no provider binding; name one with provider";
-    let outcome = try_reply!(outcome.map_err(|error| channel_error(error, unknown)));
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(error) => return channel_error(error, unknown),
+    };
     let status = match (outcome.refused, outcome.cleared) {
         (true, _) => StatusCode::CONFLICT,
         (false, false) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -125,15 +133,15 @@ pub async fn channel_settings(
     State(state): State<AppState>,
     Path(id): Path<String>,
     body: Result<Json<ChannelSetting>, JsonRejection>,
-) -> Reply {
+) -> Result<Reply, Reply> {
     if !state.config.cluster.runtime_profile.is_full() {
-        return refusal(StatusCode::FORBIDDEN, "Full server required");
+        return Err(refusal(StatusCode::FORBIDDEN, "Full server required"));
     }
-    let (channel, setting) = try_reply!(channel_request(&id, body));
-    let registry = try_reply!(super::channel_registry(&state));
+    let (channel, setting) = channel_request(&id, body)?;
+    let registry = super::channel_registry(&state)?;
     let result = registry.channel_settings(channel, setting).await;
     let (provider, (outcome, notice)) =
-        try_reply!(result.map_err(|error| channel_error(error, "channel has no provider binding")));
+        result.map_err(|error| channel_error(error, "channel has no provider binding"))?;
     let status = match outcome {
         SettingOutcome::Refused => StatusCode::CONFLICT,
         SettingOutcome::Failed => StatusCode::INTERNAL_SERVER_ERROR,
@@ -144,5 +152,5 @@ pub async fn channel_settings(
     if !status.is_success() {
         body["error"] = notice.into();
     }
-    (status, Json(body))
+    Ok((status, Json(body)))
 }

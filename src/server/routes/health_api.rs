@@ -323,30 +323,36 @@ pub async fn stale_mailbox_repair_handler(
             None
         };
     let channel_id = ChannelId::new(request.channel_id);
-    let global_handle = if provider_filter.is_none() {
-        crate::services::turn_orchestrator::ChannelMailboxRegistry::global_handle(channel_id)
-    } else {
-        None
-    };
-    let before = if let Some(provider) = provider_filter.as_ref() {
-        let Some(registry) = state.health_registry.as_ref() else {
+    let channel = channel_id.get();
+    let registry = state.health_registry.as_deref();
+    let provider = provider_filter.as_ref().map(ProviderKind::as_str);
+    let global = match provider {
+        Some(_) if registry.is_none() => {
             return missing_mailbox("provider-scoped mailbox registry unavailable", None);
+        }
+        Some(_) => None,
+        None => {
+            crate::services::turn_orchestrator::ChannelMailboxRegistry::global_handle(channel_id)
+        }
+    };
+    let mailbox = || async {
+        match provider {
+            Some(name) => status::provider_channel_mailbox_state(registry?, name, channel).await,
+            None => {
+                let snapshot = global.as_ref()?.snapshot().await;
+                Some(status::ProviderMailboxState::from_snapshot(
+                    channel, &snapshot,
+                ))
+            }
+        }
+    };
+    let Some(before) = mailbox().await else {
+        let detail = if provider.is_some() {
+            "no provider-scoped mailbox exists for channel"
+        } else {
+            "no mailbox handle exists for channel"
         };
-        let Some(state) =
-            status::provider_channel_mailbox_state(registry, provider.as_str(), request.channel_id)
-                .await
-        else {
-            return missing_mailbox(
-                "no provider-scoped mailbox exists for channel",
-                Some(provider.as_str()),
-            );
-        };
-        state
-    } else {
-        let Some(handle) = global_handle.as_ref() else {
-            return missing_mailbox("no mailbox handle exists for channel", None);
-        };
-        status::ProviderMailboxState::from_snapshot(request.channel_id, &handle.snapshot().await)
+        return missing_mailbox(detail, provider);
     };
     let conflict = if request
         .expected_has_cancel_token
@@ -372,15 +378,12 @@ pub async fn stale_mailbox_repair_handler(
         return (StatusCode::CONFLICT, Json(body)).into_response();
     }
 
-    let registry = state.health_registry.as_deref();
-    let before_watcher_inflight = session_repair::snapshot_watcher_inflight(
-        registry,
-        provider_filter.as_ref(),
-        request.channel_id,
-    )
-    .await;
+    let pool = state.pg_pool_ref();
+    let watcher = || super::watcher_snapshot(registry, provider_filter.as_ref(), channel);
+    let session = || health_diagnostics::load_channel_session_state(pool, channel);
+    let before_watcher_inflight = watcher().await;
     session_repair::with_session(
-        health_diagnostics::load_channel_session_state(state.pg_pool_ref(), request.channel_id),
+        session(),
         &before,
         &before_watcher_inflight,
         || {
@@ -396,131 +399,89 @@ pub async fn stale_mailbox_repair_handler(
             }
             Ok(())
         },
-        |session, ()| {
-            let (state, provider_filter, global_handle) =
-                (&state, &provider_filter, &global_handle);
-            async move {
-                let before_session_state = session;
-                let repair_had_active_turn = if let Some(provider) = provider_filter.as_ref() {
-                    status::stop_runtime_turn_preserving_watcher(
-                        state.health_registry.as_deref(),
-                        Some(provider.as_str()),
-                        Some(request.channel_id),
-                        None,
-                        "stale_mailbox_repair",
-                    )
-                    .await
-                    .had_active_turn
-                } else if global_handle.is_some() {
-                    status::stop_providerless_runtime_turn_preserving_watcher_strict_ownership(
-                        state.health_registry.as_deref(),
-                        request.channel_id,
-                        "stale_mailbox_repair",
-                    )
-                    .await
-                    .had_active_turn
-                } else {
-                    false
-                };
-                let session_disconnect_result =
-                    health_diagnostics::mark_channel_sessions_disconnected(
-                        state.pg_pool_ref(),
-                        request.channel_id,
-                    )
-                    .await;
-                let (session_disconnected_count, session_disconnect_error) =
-                    match session_disconnect_result {
-                        Ok(count) => (count, None),
-                        Err(error) => (0, Some(error)),
-                    };
-                let after_watcher_inflight = session_repair::snapshot_watcher_inflight(
-                    state.health_registry.as_deref(),
-                    provider_filter.as_ref(),
-                    request.channel_id,
+        |before_session_state, ()| async move {
+            let source = "stale_mailbox_repair";
+            let stopped = if provider.is_some() {
+                status::stop_runtime_turn_preserving_watcher(
+                    registry,
+                    provider,
+                    Some(channel),
+                    None,
+                    source,
                 )
-                .await;
-                let after = if let Some(provider) = provider_filter.as_ref() {
-                    match state.health_registry.as_ref() {
-                        Some(registry) => status::provider_channel_mailbox_state(
-                            registry,
-                            provider.as_str(),
-                            request.channel_id,
-                        )
-                        .await
-                        .unwrap_or(status::ProviderMailboxState::empty(request.channel_id)),
-                        None => status::ProviderMailboxState::empty(request.channel_id),
-                    }
-                } else if let Some(handle) = global_handle.as_ref() {
-                    status::ProviderMailboxState::from_snapshot(
-                        request.channel_id,
-                        &handle.snapshot().await,
-                    )
-                } else {
-                    status::ProviderMailboxState::empty(request.channel_id)
-                };
-                let (after_session_state, session_lookup_error) = session_repair::post_session(
-                    health_diagnostics::load_channel_session_state(
-                        state.pg_pool_ref(),
-                        request.channel_id,
-                    )
-                    .await,
-                );
-                let residual_inflight = after_watcher_inflight.as_ref().is_some_and(|snapshot| {
-                    snapshot.attached || snapshot.mailbox_active_user_msg_id.is_some()
-                });
-                let residual_working_session = after_session_state
-                    .as_ref()
-                    .and_then(|session| session.status.as_deref())
-                    .is_some_and(is_active_status);
-                let status = session_repair::post_status(
-                    residual_inflight,
-                    residual_working_session,
-                    session_disconnect_error.as_deref(),
-                    session_lookup_error.as_deref(),
-                );
-                let (registry_entry_removed, registry_purge_skipped_reason) =
-                    match registry_purge_decision(request.purge, status) {
-                        RegistryPurgeDecision::NotRequested => (false, None),
-                        RegistryPurgeDecision::Skip(reason) => (false, Some(reason)),
-                        RegistryPurgeDecision::Run => match state.health_registry.as_deref() {
-                            Some(registry) => {
-                                let purge = status::purge_idle_channel_mailbox_registry_entry(
-                                    registry,
-                                    provider_filter.as_ref().map(ProviderKind::as_str),
-                                    request.channel_id,
-                                )
-                                .await;
-                                (purge.removed, purge.skipped_reason)
-                            }
-                            None => (false, Some("registry_unavailable")),
-                        },
-                    };
-                (
-                    StatusCode::OK,
-                    Json(serde_json::json!({
-                        "ok": status == "applied",
-                        "status": status,
-                        "applied": stale_mailbox_repair_applied(
-                            repair_had_active_turn,
-                            session_disconnected_count
-                        ),
-                        "skipped": false,
-                        "fix_safety": crate::domain::fix_safety::FixSafety::SafeLocalRepair,
-                        "safety_gate": "no_live_work_evidence",
-                        "session_disconnected_count": session_disconnected_count,
-                        "session_disconnect_error": session_disconnect_error,
-                        "pre_repair_session": before_session_state,
-                        "post_repair_session": after_session_state,
-                        "post_repair_session_error": session_lookup_error,
-                        "delivery_completed": false,
-                        "registry_entry_removed": registry_entry_removed,
-                        "registry_purge_skipped_reason": registry_purge_skipped_reason,
-                        "post_repair_mailbox": after,
-                        "post_repair_watcher_inflight": after_watcher_inflight
-                    })),
+                .await
+            } else {
+                status::stop_providerless_runtime_turn_preserving_watcher_strict_ownership(
+                    registry, channel, source,
                 )
-                    .into_response()
-            }
+                .await
+            };
+            let session_disconnect_result =
+                health_diagnostics::mark_channel_sessions_disconnected(pool, channel).await;
+            let (session_disconnected_count, session_disconnect_error) =
+                match session_disconnect_result {
+                    Ok(count) => (count, None),
+                    Err(error) => (0, Some(error)),
+                };
+            let after_watcher_inflight = watcher().await;
+            let after = mailbox()
+                .await
+                .unwrap_or_else(|| status::ProviderMailboxState::empty(channel));
+            let (after_session_state, session_lookup_error) =
+                session_repair::post_session(session().await);
+            let residual_inflight = after_watcher_inflight.as_ref().is_some_and(|snapshot| {
+                snapshot.attached || snapshot.mailbox_active_user_msg_id.is_some()
+            });
+            let residual_working_session = after_session_state
+                .as_ref()
+                .and_then(|session| session.status.as_deref())
+                .is_some_and(is_active_status);
+            let status = session_repair::post_status(
+                residual_inflight,
+                residual_working_session,
+                session_disconnect_error.as_deref(),
+                session_lookup_error.as_deref(),
+            );
+            let (registry_entry_removed, registry_purge_skipped_reason) =
+                match registry_purge_decision(request.purge, status) {
+                    RegistryPurgeDecision::NotRequested => (false, None),
+                    RegistryPurgeDecision::Skip(reason) => (false, Some(reason)),
+                    RegistryPurgeDecision::Run => match registry {
+                        Some(registry) => {
+                            let purge = status::purge_idle_channel_mailbox_registry_entry(
+                                registry, provider, channel,
+                            )
+                            .await;
+                            (purge.removed, purge.skipped_reason)
+                        }
+                        None => (false, Some("registry_unavailable")),
+                    },
+                };
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": status == "applied",
+                    "status": status,
+                    "applied": stale_mailbox_repair_applied(
+                        stopped.had_active_turn,
+                        session_disconnected_count
+                    ),
+                    "skipped": false,
+                    "fix_safety": crate::domain::fix_safety::FixSafety::SafeLocalRepair,
+                    "safety_gate": "no_live_work_evidence",
+                    "session_disconnected_count": session_disconnected_count,
+                    "session_disconnect_error": session_disconnect_error,
+                    "pre_repair_session": before_session_state,
+                    "post_repair_session": after_session_state,
+                    "post_repair_session_error": session_lookup_error,
+                    "delivery_completed": false,
+                    "registry_entry_removed": registry_entry_removed,
+                    "registry_purge_skipped_reason": registry_purge_skipped_reason,
+                    "post_repair_mailbox": after,
+                    "post_repair_watcher_inflight": after_watcher_inflight
+                })),
+            )
+                .into_response()
         },
     )
     .await

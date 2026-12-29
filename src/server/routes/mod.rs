@@ -1,22 +1,3 @@
-macro_rules! dashboard_response {
-    ($vis:vis $name:ident { $($fields:tt)* }) => {
-        #[derive(serde::Serialize)]
-        #[cfg_attr(test, derive(ts_rs::TS))]
-        $vis struct $name {
-            $($fields)*
-        }
-    };
-}
-
-macro_rules! try_reply {
-    ($result:expr) => {
-        match $result {
-            Ok(value) => value,
-            Err(reply) => return reply,
-        }
-    };
-}
-
 #[cfg(test)]
 mod agent_input_tests;
 mod agent_telemetry;
@@ -281,6 +262,22 @@ pub(crate) use session_termination::tests::app as session_termination_test_app;
 pub(crate) use queue_api::forwarding_tests::{
     app_with as cancel_route_test_app, post as cancel_route_test_post,
 };
+
+async fn watcher_snapshot(
+    registry: Option<&HealthRegistry>,
+    provider: Option<&crate::domain::provider::ProviderKind>,
+    channel: u64,
+) -> Option<crate::services::chat::status::WatcherStateSnapshot> {
+    let registry = registry?;
+    match provider {
+        Some(provider) => {
+            registry
+                .snapshot_watcher_state_for_provider(provider, channel)
+                .await
+        }
+        None => registry.snapshot_watcher_state(channel).await,
+    }
+}
 
 fn channel_registry(state: &AppState) -> Result<&HealthRegistry, respond::Reply> {
     state

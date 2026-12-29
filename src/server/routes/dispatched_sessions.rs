@@ -144,12 +144,14 @@ pub async fn force_kill_session(
         .into_response()
 }
 
-dashboard_response!(pub(crate) SessionReconcileResponse {
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub(crate) struct SessionReconcileResponse {
     ok: bool,
     session_key: String,
     reconciled: bool,
     reason: &'static str,
-});
+}
 
 pub async fn reconcile_stale_turn(
     State(state): State<AppState>,

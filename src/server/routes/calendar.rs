@@ -21,21 +21,33 @@ use crate::db::calendar::{self, Actor, Entry, Failure, Fields, Position, Range, 
 use crate::db::integration_sync::{Source as SourceState, SourceStatus};
 use crate::error::{AppError, AppResult, ErrorCode};
 
-dashboard_response!(pub(super) CalendarEntryPage {
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct CalendarEntryPage {
     entries: Vec<Entry>,
     next_cursor: Option<String>,
     sources: CalendarSources,
-});
+}
 
-dashboard_response!(CalendarSources {
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct CalendarSources {
     manual: SourceState,
     release_note: SourceState,
     google: SourceState,
-});
+}
 
-dashboard_response!(pub(super) CalendarEntryResponse { entry: Entry });
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct CalendarEntryResponse {
+    entry: Entry,
+}
 
-dashboard_response!(pub(super) CalendarEntryDeleted { deleted: String });
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct CalendarEntryDeleted {
+    deleted: String,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -56,11 +56,13 @@ pub(super) struct PublicHealthSummary {
     pub(super) test_instance: Option<PublicTestInstance>,
 }
 
-dashboard_response!(pub(super) PublicE2eCells {
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub(super) struct PublicE2eCells {
     pub(super) alarm_count: usize,
     pub(super) alarm_kinds: BTreeMap<String, usize>,
     pub(super) gateway_only_channel_count: usize,
-});
+}
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Deserialize)]

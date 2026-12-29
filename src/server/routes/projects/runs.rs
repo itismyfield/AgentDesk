@@ -3,7 +3,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -15,19 +15,31 @@ use crate::error::AppResult;
 use crate::services::chat::decisions::project;
 use crate::services::project_engine::work::brief;
 
-dashboard_response!(pub ProjectRunsResponse { runs: Vec<Run> });
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectRunsResponse {
+    runs: Vec<Run>,
+}
 
-dashboard_response!(pub ProjectRunDetailResponse {
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectRunDetailResponse {
     run: Run,
     work: Value,
-});
+}
 
-dashboard_response!(pub ProjectRunSubmitResponse {
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectRunSubmitResponse {
     accepted: bool,
     run: Run,
-});
+}
 
-dashboard_response!(pub ProjectEvalBatchResponse { batch: Uuid });
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectEvalBatchResponse {
+    batch: Uuid,
+}
 
 #[derive(Deserialize)]
 pub struct Listed {
@@ -124,7 +136,11 @@ pub async fn evaluated(
     json_result(report)
 }
 
-dashboard_response!(pub ProjectTimelineResponse { items: Vec<runs::ProjectTimelineItem> });
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectTimelineResponse {
+    items: Vec<runs::ProjectTimelineItem>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
