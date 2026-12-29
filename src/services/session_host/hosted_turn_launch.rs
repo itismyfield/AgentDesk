@@ -8,7 +8,7 @@ use tokio::runtime::Handle;
 use super::event_stream::{FirstInput, FirstSubmitOutcome};
 use super::hosted_run::{HostedRun, taken, typed, unclear};
 use super::registry::{self, CoreExecution, core_host, end_session, live_process};
-use super::terminal_choice::{Mode, note_live, switch_mode};
+use super::terminal_choice::{Mode, note_provider_live, switch_mode};
 use super::thread_host::{hosted_parent, switch_resume, switching_to};
 use super::traits::InteractiveSessionHost;
 use super::{
@@ -413,7 +413,7 @@ impl<'a> Place<'a> {
         };
         let mode =
             Mode::running(matches!(&row.record, HostedRecord::Known(now) if now.is_recorded()));
-        note_live(self.channel, Some((self.kind, mode)));
+        note_provider_live(self.channel, &self.owner.provider, Some((self.kind, mode)));
         match self.record_evidence(&row, &nonce, (handle, process)) {
             Ok(location) => Ok(HostedLaunchOutcome::Launched {
                 execution_nonce: nonce,

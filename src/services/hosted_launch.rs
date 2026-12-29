@@ -633,7 +633,7 @@ pub fn relay_inactive(record: &HostedExecution) -> std::io::Result<bool> {
 
 pub fn note_ended(owner: &HostedOwner) {
     if let Ok(channel) = owner.channel_id.parse() {
-        session_host::terminal_choice::note_live(channel, None);
+        session_host::terminal_choice::note_provider_live(channel, &owner.provider, None);
     }
 }
 

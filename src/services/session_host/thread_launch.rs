@@ -1,5 +1,5 @@
 use super::host_decision::HoldReason;
-use super::terminal_choice::{Mode, note_live};
+use super::terminal_choice::{Mode, note_provider_live};
 use super::thread_host::{PolicyHost, parent_policy};
 use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -59,20 +59,24 @@ impl<'a> ThreadLaunchFacts<'a> {
 
     pub(crate) fn with_observation(
         mut self,
+        provider: &ProviderKind,
         session_key: Option<&'a str>,
         row: &'a Result<Option<HostedObservation>, String>,
     ) -> Self {
         self.session_key = session_key;
         self.row = Some(row);
         if let Ok(row) = row {
-            self.keep_live_host(row.as_ref().map(|row| &row.record));
+            self.keep_live_host(provider, row.as_ref().map(|row| &row.record));
         }
         self
     }
 
-    fn keep_live_host(&mut self, record: Option<&HostedRecord>) {
+    fn keep_live_host(&mut self, provider: &ProviderKind, record: Option<&HostedRecord>) {
         let live = match record {
             None | Some(HostedRecord::Legacy) => None,
+            Some(HostedRecord::Known(record)) if record.owner.provider != provider.as_str() => {
+                return;
+            }
             Some(HostedRecord::Known(record)) if record.state == HostedState::Retired => None,
             Some(HostedRecord::Known(record)) => match host_of(record) {
                 Some(host) => Some((host, running_mode(record))),
@@ -80,7 +84,7 @@ impl<'a> ThreadLaunchFacts<'a> {
             },
             Some(HostedRecord::Unknown(_)) => return,
         };
-        note_live(self.channel, live);
+        note_provider_live(self.channel, provider.as_str(), live);
         self.policy = parent_policy(self.channel);
     }
 
@@ -271,7 +275,7 @@ impl HostedLaunchEndpoint {
         ) -> Result<ChildLaunchPlan, String>,
     ) -> Result<Option<ChildLaunchPlan>, String> {
         let read = Ok(row.cloned());
-        let facts = ThreadLaunchFacts::new(channel).with_observation(key, &read);
+        let facts = ThreadLaunchFacts::new(channel).with_observation(provider, key, &read);
         let parent = match &facts.policy {
             PolicyHost::Hosted {
                 endpoint,

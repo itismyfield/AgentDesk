@@ -530,7 +530,7 @@ async fn finish(
         withhold_hosted_execution(&record.owner.logical_key, Some(&record.execution_nonce));
     }
     thread_host::end_switch(id, false);
-    thread_host::note_live(id, None);
+    crate::services::session_host::terminal_choice::note_provider_live(id, provider.as_str(), None);
     if let Some(boot) = cutover::boot_snapshot() {
         boot.retire_released(id);
         boot.observe_for(provider.as_str(), id, Ok(None));

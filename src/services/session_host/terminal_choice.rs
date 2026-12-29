@@ -193,6 +193,17 @@ pub fn registration(channel: u64) -> Option<EffortResume> {
     switch_resume(channel).filter(|intent| intent.original.is_some())
 }
 
+pub fn note_provider_live(channel: u64, provider: &str, live: Option<(HostKind, Mode)>) -> bool {
+    use super::surface_policy::{AGY, PANE};
+    if PANE.get().and_then(|lookup| lookup(channel, provider)) == Some(false)
+        && !(provider == "antigravity" && AGY.get().is_some_and(|owns| owns(channel)))
+    {
+        return false;
+    }
+    note_live(channel, live);
+    true
+}
+
 pub fn note_live(channel: u64, live: Option<(HostKind, Mode)>) {
     let mut choices = choices();
     let before = match live {
