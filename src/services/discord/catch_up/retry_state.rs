@@ -4,13 +4,13 @@ use std::time::Instant;
 use crate::domain::ids::ChannelId;
 
 use super::super::SharedData;
-use super::super::recovery_known_ids::RecoveryKnownIdArm;
 use super::clock::CatchUpClock;
 use super::settled_frontier::RetainedBarrier;
 use super::{
     CATCH_UP_RETRY_DEFERRED_REARM_LIMIT, CATCH_UP_RETRY_FETCH_FAILURE_LIMIT, CatchUpRetryState,
 };
 use crate::domain::provider::ProviderKind;
+use adk_engine::services::recovery_known_ids::RecoveryKnownIdArm;
 
 pub(super) fn arm_catch_up_retry_state(
     shared: &SharedData,

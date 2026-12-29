@@ -48,7 +48,7 @@ mod waiting_input_cancel {
         pool: Option<sqlx::PgPool>,
         items: &[(u64, u64, bool)],
     ) -> Rig {
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let shared = register_inject_runtime(&registry, &[channel], pool).await;
         let _ = shared.http.cached_bot_token.set("Bot test-token".into());
         let channel = ChannelId::new(channel);
@@ -220,7 +220,12 @@ mod waiting_input_cancel {
     const MERGED: [u64; 2] = [1_000_000_000_000_849_711, 1_000_000_000_000_849_712];
 
     async fn two_originals_rig(channel: u64, pool: Option<sqlx::PgPool>) -> Rig {
-        two_originals_rig_in(Arc::new(HealthRegistry::new()), channel, pool).await
+        two_originals_rig_in(
+            Arc::new(crate::services::chat::outbound::registry::new_registry()),
+            channel,
+            pool,
+        )
+        .await
     }
 
     async fn two_originals_rig_in(
@@ -397,7 +402,7 @@ mod waiting_input_cancel {
     }
 
     async fn restarted(before: &Rig, pool: &sqlx::PgPool) -> Rig {
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let channels = [before.channel.get()];
         let shared = register_inject_runtime(&registry, &channels, Some(pool.clone())).await;
         let _ = shared.http.cached_bot_token.set("Bot test-token".into());
@@ -597,7 +602,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_list_picks_the_provider_with_an_input_over_an_empty_queue_file_pg() {
         let (db, pool) = database().await;
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let channel = 7_849_808;
         let codex = crate::services::chat::status::register_inject_runtime_for_provider(
             &registry,
@@ -760,7 +765,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_picks_the_owning_runtime_of_two_with_one_name_pg() {
         let (db, pool) = database().await;
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let other = register_inject_runtime(&registry, &[7_849_811], Some(pool.clone())).await;
         let rig = two_originals_rig_in(registry, 7_849_810, Some(pool.clone())).await;
         let probe = other.mailbox(rig.channel);
@@ -938,7 +943,7 @@ mod waiting_input_cancel {
     }
 
     async fn raw_rig(channel: u64, pool: Option<sqlx::PgPool>) -> Rig {
-        let registry = Arc::new(HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let shared = register_inject_runtime(&registry, &[channel], pool).await;
         let _ = shared.http.cached_bot_token.set("Bot test-token".into());
         Rig {

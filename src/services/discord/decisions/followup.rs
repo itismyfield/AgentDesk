@@ -486,13 +486,10 @@ async fn notice(
     {
         return Err("decision parent changed".into());
     }
-    let Some(channel) = route.channel.map(|c| c.get()) else {
+    let Some((channel, session)) = route.live_session(pool, id, bot).await? else {
         return Ok(None);
     };
     let provider = route.provider.as_str();
-    let Some(session) = discussion::live_session(pool, id, channel, provider, bot).await? else {
-        return Ok(None);
-    };
     if channel != parent {
         if !thread_inheritance_enabled(route.parent, Some(&info.name)) {
             return Ok(None);

@@ -84,12 +84,11 @@ async fn dispatched_sessions_inline_media_clear_invalidates_only_matching_select
 }
 
 async fn clear_selector(harness: &RelayE2eHarness, key: &str) {
-    use crate::services::chat::status::HealthRegistry;
     use std::sync::Arc;
     let shared = &harness.shared;
     let pool = shared.pg_pool.clone().unwrap();
     let provider = &harness.data.provider;
-    let registry = Arc::new(HealthRegistry::new());
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     registry
         .register(provider.as_str().into(), shared.clone())
         .await;

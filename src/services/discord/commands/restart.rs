@@ -2,6 +2,7 @@ use crate::domain::ids::ChannelId;
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
 use crate::services::chat::outbound::bot_http::provider_http;
+use crate::services::chat::outbound::channel::turn_io;
 use poise::serenity_prelude as serenity;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 use std::sync::Arc;
@@ -47,7 +48,7 @@ async fn start_restart_seed_turn(
 
     retry_restart_seed(|| async {
         super::super::input::start::start_headless_turn(
-            (&serenity_ctx.into(), &data.shared, &data.token),
+            (&turn_io(&serenity_ctx.http), &data.shared, &data.token),
             channel_id,
             RESTART_SEED_PROMPT,
             command_name,

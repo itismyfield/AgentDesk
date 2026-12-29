@@ -94,7 +94,8 @@ pub async fn adopt_restarted_turns(
 ) -> Vec<u64> {
     use crate::domain::ids::{ChannelId, UserId};
     use crate::services::chat::{
-        bot_runtime::increment_global_active, mailbox_clear_recovery_marker, task_supervisor,
+        bot_runtime::increment_global_active, mailbox_finish::mailbox_clear_recovery_marker,
+        task_supervisor,
     };
 
     if Dialect::named(shared.provider.as_str()).is_none() {

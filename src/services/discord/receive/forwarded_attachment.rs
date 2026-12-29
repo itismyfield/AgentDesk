@@ -2,9 +2,8 @@ use crate::domain::ids::ChannelId;
 use poise::serenity_prelude as serenity;
 
 use super::{IntakeAdmission, LocalAdmissionPermit};
-use crate::services::chat::{
-    HistoryItem, HistoryType, auto_restore_session, bootstrap_thread_session,
-};
+use crate::services::chat::session_runtime::{auto_restore_session, bootstrap_thread_session};
+use crate::services::chat::{HistoryItem, HistoryType};
 
 pub type AttachmentAdmissionGate = Result<LocalAdmissionPermit, IntakeAdmission>;
 
@@ -70,13 +69,15 @@ pub async fn prepare_admitted_live_attachments(
     if attachments.is_empty() {
         return Ok(Vec::new());
     }
+    let (provider, uploads) =
+        local_permit.attachment_input(deps.shared.runtime_ports.provider_descriptor)?;
     let attachment_permit =
         super::super::start::attachments::LocalAttachmentPreparationPermit::after_local_admission(
-            (deps.shared.runtime_ports.provider_descriptor)(&local_permit.provider)?,
+            provider,
         )?;
-    if !local_permit.prepared_uploads.is_empty() {
-        record_upload_history(deps.shared, channel_id, &local_permit.prepared_uploads).await;
-        return Ok(local_permit.prepared_uploads.clone());
+    if !uploads.is_empty() {
+        record_upload_history(deps.shared, channel_id, uploads).await;
+        return Ok(uploads.to_vec());
     }
     let ctx = deps.ctx_for_chained_dispatch.as_ref().ok_or_else(|| {
         std::io::Error::other("live attachment preparation requires a gateway context")

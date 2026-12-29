@@ -7,12 +7,8 @@ use std::sync::{
 use tokio::time::Instant;
 
 use crate::domain::ids::ChannelId;
-#[cfg(any(test, feature = "test-support"))]
-use poise::serenity_prelude as serenity;
 
 use super::SharedData;
-#[cfg(any(test, feature = "test-support"))]
-use super::outbound::bot_http::UtilityBotClient;
 pub use super::shared_state::UtilityBotUserIdResolution;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::provider::ProviderKind;
@@ -52,8 +48,6 @@ mod unbound_owners;
 pub(in crate::services::chat) use super::shared_state::health_ports::UnboundRuntimeSnapshot;
 
 mod presence_unknown;
-#[cfg(any(test, feature = "test-support"))]
-pub use super::routine_delivery;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use super::watch::supervisor::tests::seed_long_unknown_for_tests;
 #[cfg(any(test, feature = "test-support"))]
@@ -130,7 +124,7 @@ pub(super) mod registry {
         pub(super) providers: Arc<tokio::sync::Mutex<Vec<ProviderEntry<T>>>>,
         pub(super) registrations: AtomicU64,
         pub(super) started_at: Instant,
-        pub(in crate::services::chat) bots: B,
+        pub bots: B,
         #[cfg(any(test, feature = "test-support"))]
         pub decision_deliveries: std::sync::OnceLock<std::sync::Mutex<Vec<String>>>,
     }
@@ -165,19 +159,8 @@ fn agy_gateway_restarting(shared: &SharedData) -> bool {
         || shared.restart.restart_pending.load(Ordering::Acquire)
 }
 
-pub(super) static REGISTRY_FACTORY: std::sync::OnceLock<fn() -> HealthRegistry> =
-    std::sync::OnceLock::new();
-
 impl HealthRegistry {
-    pub fn new() -> Self {
-        #[cfg(any(test, feature = "test-support"))]
-        super::outbound::registry::install();
-        REGISTRY_FACTORY
-            .get()
-            .expect("registry ports not installed")() // agentdesk-audit: allow-unwrap — dispatch_startup installs the factory before CLI dispatch and test builds install it above
-    }
-
-    pub(super) fn with_ports(bots: super::shared_state::RegistryPorts) -> Self {
+    pub fn with_ports(bots: super::shared_state::RegistryPorts) -> Self {
         super::terminal::install_observer_publication();
         Self {
             providers: Arc::default(),
@@ -195,26 +178,6 @@ impl HealthRegistry {
             .await
             .iter()
             .any(|entry| agy_gateway_restarting(&entry.shared))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn set_utility_bot_http_for_tests(
-        &self,
-        role: UtilityBotRole,
-        http: Arc<serenity::Http>,
-    ) {
-        *super::outbound::bot_http::clients(self)
-            .utility_bot(role)
-            .client() = UtilityBotClient::with_http(http);
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn set_utility_bot_user_id_for_tests(&self, role: UtilityBotRole, id: u64) {
-        let client = super::outbound::bot_http::clients(self)
-            .utility_bot(role)
-            .client()
-            .clone();
-        client.user_id.set(id).unwrap();
     }
 
     pub async fn register_standby(&self, name: String, shared: Arc<SharedData>) {
@@ -235,7 +198,7 @@ impl HealthRegistry {
                 .all(|entry| entry.role == ProviderRuntimeRole::Standby)
     }
 
-    pub(in crate::services::chat) async fn provider_runtimes(&self) -> Vec<Arc<SharedData>> {
+    pub async fn provider_runtimes(&self) -> Vec<Arc<SharedData>> {
         self.providers
             .lock()
             .await

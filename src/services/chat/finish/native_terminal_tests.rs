@@ -1515,9 +1515,11 @@ async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = r3_boot(&root, &authority, &pool, 1);
-    shared
-        .turn_view_reconciler
-        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+    shared.turn_view_reconciler.record_test_reactions(
+        crate::services::chat::outbound::bot_http::test_outbound(Arc::new(
+            poise::serenity_prelude::Http::new(""),
+        )),
+    );
     let now_ms = chrono::Utc::now().timestamp_millis();
     for (index, age_ms) in [21 * 86_400_000, 1_000].into_iter().enumerate() {
         let channel = 9054400 + index as u64;

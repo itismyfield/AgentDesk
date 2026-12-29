@@ -7,6 +7,7 @@ use super::queue_commit::{
 use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::logging::intake_stage::{self, Span};
 use crate::services::chat::discord_io::rate_limit_wait;
+use crate::services::chat::outbound::channel::turn_io;
 use poise::serenity_prelude as serenity;
 
 #[path = "../chat/input/busy_send.rs"]
@@ -109,9 +110,9 @@ async fn can_route_unbound_direct_session(
         return true;
     }
 
-    auto_restore_session_force(&data.shared, channel_id, &ctx.into()).await;
+    auto_restore_session_force(&data.shared, channel_id, &turn_io(&ctx.http)).await;
     if effective_channel_id != channel_id {
-        auto_restore_session_force(&data.shared, effective_channel_id, &ctx.into()).await;
+        auto_restore_session_force(&data.shared, effective_channel_id, &turn_io(&ctx.http)).await;
     }
 
     has_direct_runtime_session(data, channel_id, effective_channel_id).await
@@ -189,7 +190,7 @@ pub async fn handle_event(
                 if super::super::actions::node::is_node_picker_custom_id(&component.data.custom_id) {
                     let settings_snapshot = { data.shared.settings.read().await.clone() };
                     if !super::super::provider_handles_channel(
-                        &ctx.into(),
+                        &turn_io(&ctx.http),
                         &data.provider,
                         &settings_snapshot,
                         ids::channel_id(component.channel_id),
@@ -229,7 +230,7 @@ pub async fn handle_event(
             let dedup = Span::start(message, "dedup");
             let thread_read = Span::start(message, "dedup_thread_http");
             let mut changes = data.shared.restart.grant_fence().changes();
-            let mut observation = session_runtime::observe_intake_channel(&(&ctx.http).into(), channel_id).await;
+            let mut observation = session_runtime::observe_intake_channel(&turn_io(&ctx.http), channel_id).await;
             loop {
                 let owned = settings::has_configured_channel_binding(observation.effective_channel_id(), None);
                 match observation.read_completed() {
@@ -249,7 +250,7 @@ pub async fn handle_event(
                     next = async {
                         tokio::time::sleep(super::dispatch::boot_custody::RECHECK).await;
                         session_runtime::restart_intake_reads();
-                        session_runtime::observe_intake_channel(&(&ctx.http).into(), channel_id).await
+                        session_runtime::observe_intake_channel(&turn_io(&ctx.http), channel_id).await
                     } => observation = next
                 }
                 position = gate::IntakePosition::enter(ctx, data, event);
@@ -398,7 +399,7 @@ pub async fn handle_event(
             let mut deferred_attachment_unbound_check = false;
             let binding = Span::start(message, "policy_binding");
             let status = session_runtime::resolve_intake_channel_binding_status(
-                &(&ctx.http).into(),
+                &turn_io(&ctx.http),
                 &data.provider,
                 &observation,
             )
@@ -454,7 +455,7 @@ pub async fn handle_event(
             let (without_operational_alert_origin, _has_operational_alert_origin) =
                 crate::domain::outbound::alert_origin::strip_operational_alert_origin(raw_text);
             let (sanitized_text, has_monitor_auto_turn_origin) =
-                super::super::strip_monitor_auto_turn_origin(
+                crate::services::chat::turn_admission::strip_monitor_auto_turn_origin(
                     without_operational_alert_origin.as_ref(),
                 );
             let text = sanitized_text.trim();
@@ -497,9 +498,9 @@ pub async fn handle_event(
             }
 
             let deps = crate::services::chat::queue::transport::IntakeDeps {
-                io: (&ctx.http).into(),
-                cache: Some((&ctx.cache).into()),
-                ctx_for_chained_dispatch: Some(ctx.into()),
+                io: turn_io(&ctx.http),
+                cache: Some(crate::services::chat::outbound::bot_http::channel_cache(&ctx.cache)),
+                ctx_for_chained_dispatch: Some(turn_io(&ctx.http)),
                 shared: &data.shared,
                 token: &data.token,
             };
@@ -507,9 +508,9 @@ pub async fn handle_event(
             let has_reply_boundary = new_message.message_reference.is_some();
             let merge_consecutive = false;
             let new_submission = |origin, text: &str, reply_context, attachments, preloaded_uploads| {
-                super::IntakeSubmission {
+                crate::services::chat::input::IntakeSubmission {
                     provider: data.provider.clone(),
-                    request: super::IntakeRequest {
+                    request: crate::services::chat::input::IntakeRequest {
                         intake_outbox_id: None,
                         channel_id,
                         user_msg_id: original,
@@ -524,7 +525,7 @@ pub async fn handle_event(
                         reply_context,
                         has_reply_boundary,
                         dm_hint: Some(false),
-                        turn_kind: super::TurnKind::Foreground,
+                        turn_kind: crate::services::chat::input::TurnKind::Foreground,
                         prompt_origin,
                         preserve_on_cancel: false,
                     },
@@ -540,7 +541,7 @@ pub async fn handle_event(
             if !attachments.is_empty() {
                 let reply_context = build_reply_context(&ctx.http, channel_id, new_message).await;
                 let submission = new_submission(
-                    super::IntakeOrigin::RawAttachment,
+                    crate::services::chat::input::IntakeOrigin::RawAttachment,
                     text,
                     reply_context,
                     attachments,
@@ -563,7 +564,7 @@ pub async fn handle_event(
                         admitted_attachment_submission = Some(submission);
                     }
                     Err(nonlocal) => {
-                        let finish = super::finish_nonlocal_attachment_admission;
+                        let finish = crate::services::chat::input::finish_nonlocal_attachment_admission;
                         return finish(&deps, nonlocal, submission).await;
                     }
                 }
@@ -655,7 +656,7 @@ pub async fn handle_event(
             }
 
             let restore = Span::start(message, "restore");
-            super::dispatch::attachment::restore_thread_session(&deps, &ctx.into(), channel_id, effective_channel_id).await;
+            super::dispatch::attachment::restore_thread_session(&deps, &turn_io(&ctx.http), channel_id, effective_channel_id).await;
 
             restore.finish("checked");
 
@@ -745,7 +746,7 @@ pub async fn handle_event(
                 drop(position);
 
                 if !commit.accepted() {
-                    super::lost_notice::notify_if_lost(
+                    crate::services::chat::input::lost_notice::notify_if_lost(
                         &data.shared,
                         (channel_id, original),
                         &commit.mailbox_outcome,
@@ -791,7 +792,7 @@ pub async fn handle_event(
                 upload_records.clone()
             };
             let submission = new_submission(
-                super::IntakeOrigin::LiveMessage,
+                crate::services::chat::input::IntakeOrigin::LiveMessage,
                 text,
                 reply_context,
                 Vec::new(),
@@ -804,7 +805,7 @@ pub async fn handle_event(
                     .await?;
                 checkpoint();
             } else {
-                super::dispatch_live_text_intake(&deps, submission, Box::new(checkpoint))
+                crate::services::chat::input::dispatch_live_text_intake(&deps, submission, Box::new(checkpoint))
                     .instrument(trace)
                     .await?;
             }

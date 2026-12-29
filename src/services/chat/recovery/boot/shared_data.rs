@@ -3,7 +3,7 @@ use super::restored_state::restore_model_overrides;
 #[cfg(any(test, feature = "test-support"))]
 use super::*;
 
-pub(super) struct RuntimeServices {
+pub struct RuntimeServices {
     pub(super) initial_skills: Vec<(String, String)>,
     pub(super) token_hash: String,
     pub(super) api_port: u16,
@@ -11,13 +11,44 @@ pub(super) struct RuntimeServices {
     pub(super) pg_pool: Option<sqlx::PgPool>,
 }
 
-pub(super) struct ProcessLifecycleCounters {
+pub struct ProcessLifecycleCounters {
     pub(super) global_active: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) global_finalizing: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) shutdown_remaining: Arc<std::sync::atomic::AtomicUsize>,
 }
 
-pub(super) fn run_bot_build_shared_data(
+impl RuntimeServices {
+    pub fn new(
+        initial_skills: Vec<(String, String)>,
+        token_hash: String,
+        reconcile: &super::ReconcileBarrier,
+        pg_pool: Option<sqlx::PgPool>,
+    ) -> Self {
+        Self {
+            initial_skills,
+            token_hash,
+            api_port: reconcile.api_port(),
+            health_registry: reconcile.registry().clone(),
+            pg_pool,
+        }
+    }
+}
+
+impl ProcessLifecycleCounters {
+    pub fn new(
+        global_active: Arc<std::sync::atomic::AtomicUsize>,
+        global_finalizing: Arc<std::sync::atomic::AtomicUsize>,
+        shutdown_remaining: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Self {
+        Self {
+            global_active,
+            global_finalizing,
+            shutdown_remaining,
+        }
+    }
+}
+
+pub fn run_bot_build_shared_data(
     bot_settings: DiscordBotSettings,
     provider: &ProviderKind,
     services: RuntimeServices,
@@ -166,10 +197,9 @@ pub(super) mod tests {
 
     impl Drop for RestoreRegistry {
         fn drop(&mut self) {
-            let restored = self
-                .0
-                .take()
-                .unwrap_or_else(|| Arc::new(status::HealthRegistry::new()));
+            let restored = self.0.take().unwrap_or_else(|| {
+                Arc::new(crate::services::chat::outbound::registry::new_registry())
+            });
             crate::services::chat::status::runtime_registry::publish_runtime_registry(&restored);
             runtime_store::set_process_generation_for_tests(None);
         }
@@ -189,7 +219,7 @@ pub(super) mod tests {
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
         let discord = Recorder::start().await;
-        let _rest = shared_state::test_rest::install(discord.http.clone());
+        let _rest = crate::services::chat::outbound::test_rest::install(discord.http.clone());
         let [parent, inherited, own] = [930701, 930702, 930703].map(ChannelId::new);
         let token = "test-token";
         let codex = format!("CoDeX:{parent}");
@@ -211,7 +241,7 @@ pub(super) mod tests {
         .unwrap();
         let (db, pool) = postgres().await;
         let _restore = RestoreRegistry(status::runtime_registry::runtime_registry());
-        let registry = Arc::new(status::HealthRegistry::new());
+        let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let shared = shared_data_without_policy_for_tests(
             &registry,
             Some(pool.clone()),
@@ -225,7 +255,7 @@ pub(super) mod tests {
             let parent = (channel != parent).then_some(parent);
             let store = shared.feature_settings_channel_id(channel, parent).await;
             reset(
-                (&discord.http).into(),
+                crate::services::chat::outbound::channel::turn_io(&discord.http),
                 &shared,
                 provider,
                 channel,

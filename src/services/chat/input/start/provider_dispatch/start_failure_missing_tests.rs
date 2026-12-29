@@ -67,8 +67,8 @@ async fn a_discarded_claims_failed_reason_is_retried_once_by_the_existing_outbox
             .build(),
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _http = crate::services::chat::shared_state::test_rest::install(http);
-    let registry = Arc::new(crate::services::chat::status::HealthRegistry::new());
+    let _http = crate::services::chat::outbound::test_rest::install(http);
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     shared.settings.write().await.allowed_channel_ids = vec![channel.get()];
     registry.register("claude".into(), shared.clone()).await;
     assert_eq!(

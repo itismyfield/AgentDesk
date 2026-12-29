@@ -9,6 +9,8 @@ use crate::services::chat::actions::{
     switch_terminal_for_tests,
 };
 use crate::services::chat::ids;
+use crate::services::chat::outbound::bot_http::test_outbound;
+use crate::services::chat::outbound::channel::turn_io;
 use crate::services::chat::previous_provider_session;
 use crate::services::chat::queue::cancel_backstop_test_support as wake_probe;
 
@@ -425,7 +427,7 @@ fn clear_while_terminal_ends_the_old_session_is_done_before_a_waiting_input_is_h
                     let http = Arc::new(serenity::Http::new(""));
                     let provider = &ProviderKind::Claude;
                     clear_channel_session_state(
-                        (&http).into(),
+                        turn_io(&http),
                         &shared,
                         provider,
                         channel(),
@@ -609,7 +611,7 @@ fn switch_interrupts_answer_and_keeps_two_waiting_inputs() {
                     let http = Arc::new(serenity::Http::new(""));
                     let provider = &ProviderKind::Claude;
                     let cleared = clear_channel_session_state(
-                        (&http).into(),
+                        turn_io(&http),
                         &shared,
                         provider,
                         channel(),
@@ -1846,7 +1848,7 @@ fn resume_closes_hosted_and_pins_the_exact_previous_or_named_source_pg() {
         assert_eq!(node.effects(&rig).await.closes(), 0);
 
         let archive = crate::services::chat::test_fixtures::archive_tests::ArchiveMock::start_from(CHANNEL, parent.get(), parent_name).await;
-        let archive_rest = adk_chat::services::chat::shared_state::test_rest::install(archive.discord.http.clone());
+        let archive_rest = adk_chat::services::chat::outbound::test_rest::install(archive.discord.http.clone());
         let previous = tokio::time::timeout(WAIT, invoke(&opts))
             .await.expect("resume must not wait on its own transition lock").unwrap();
         archive.archived_once().await;
@@ -2234,7 +2236,7 @@ fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
         let http = Arc::new(serenity::Http::new(""));
         shared
             .turn_view_reconciler
-            .record_test_reactions(http.clone());
+            .record_test_reactions(test_outbound(http.clone()));
         let authority =
             adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
         let namespace = format!("codex/{}", shared.token_hash);
@@ -2257,7 +2259,7 @@ fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
             .await
             .unwrap();
         let clear =
-            clear_channel_session_state((&http).into(), shared, &provider, channel(), "/clear");
+            clear_channel_session_state(turn_io(&http), shared, &provider, channel(), "/clear");
         let report = AFTER_CLEAR_CAPTURE
             .scope(std::cell::Cell::new(Some(receipt)), clear)
             .await
@@ -2315,7 +2317,7 @@ fn recover_receipted_join(name: &str, clear: bool) {
         let http = Arc::new(serenity::Http::new(""));
         node.shared
             .turn_view_reconciler
-            .record_test_reactions(http.clone());
+            .record_test_reactions(test_outbound(http.clone()));
         let persistence =
             crate::services::chat::queue_persistence_context(&node.shared, &provider, channel());
         node.shared
@@ -2347,7 +2349,7 @@ fn recover_receipted_join(name: &str, clear: bool) {
             terminate_explicit_session_for_test(request, node.shared.clone(), &node.pool).await,
             TerminationResult::Retired
         );
-        node.registry = Arc::new(HealthRegistry::new());
+        node.registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         node.shared = stored.restart(node.shared).await;
         install_owner(&node).await;
         let snapshot = node
@@ -2364,7 +2366,7 @@ fn recover_receipted_join(name: &str, clear: bool) {
         assert_eq!(kept["reason"]["kind"], "unconfirmed");
         if clear {
             let report = clear_channel_session_state(
-                (&http).into(),
+                turn_io(&http),
                 &node.shared,
                 &provider,
                 channel(),
@@ -2413,7 +2415,7 @@ async fn steer_inputs(
     use crate::services::chat::dl_turn_finalizer_unix_test_host::native_root_tests::steered_pair;
     node.shared
         .turn_view_reconciler
-        .record_test_reactions(Arc::new(serenity::Http::new("")));
+        .record_test_reactions(test_outbound(Arc::new(serenity::Http::new(""))));
     let stored = StoredRuntime::at(root);
     stored.attach(&node.shared);
     let target = json!({"host":"herdr_core", "root":crate::config::runtime_root().unwrap(),
@@ -2746,7 +2748,7 @@ fn recover_terminal(test: &str, recovery: Recovery) {
             use crate::services::chat::input::start::test_support::owner_input::recover as owner_recover;
             use crate::services::session_host::terminal_switch::restore_choices;
             end_switch(CHANNEL, false);
-            node.registry = Arc::new(HealthRegistry::new());
+            node.registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
             node.shared = stored.restart(node.shared).await;
             assert_ne!(runtime_store::allocate_process_generation(), 0);
             restore_choices(&node.pool).await.unwrap();
@@ -2854,7 +2856,7 @@ fn leaves_rex_as_its_turn_ends(name: &str, during_close: bool) {
         let (node, _hosts) = rex_node(&rig, &cores).await;
         node.shared
             .turn_view_reconciler
-            .record_test_reactions(Arc::new(serenity::Http::new("")));
+            .record_test_reactions(test_outbound(Arc::new(serenity::Http::new(""))));
         let root = root.path().canonicalize().unwrap();
         let stored = StoredRuntime::at(&root);
         stored.attach(&node.shared);
@@ -3092,7 +3094,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
         discord.allow_channel(CHANNEL);
         node.shared
             .turn_view_reconciler
-            .record_test_reactions(Arc::new(serenity::Http::new("")));
+            .record_test_reactions(test_outbound(Arc::new(serenity::Http::new(""))));
         if case == "no-paste" {
             let _turn = RunningTurn::start(&node.shared, &root, CHANNEL, target).await;
             crate::db::global_stop::stop(&node.pool, None)
@@ -3236,14 +3238,14 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
         assert!(rig.pane_gone());
         server.abort();
 
-        node.registry = Arc::new(HealthRegistry::new());
+        node.registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         exit_process(&node).await;
         node.shared = stored.restart(node.shared).await;
         node.shared.settings.write().await.provider = provider.clone();
         *marker_runtime.lock().unwrap() = Arc::downgrade(&node.shared);
         node.shared
             .turn_view_reconciler
-            .record_test_reactions(Arc::new(serenity::Http::new("")));
+            .record_test_reactions(test_outbound(Arc::new(serenity::Http::new(""))));
 
         assert_ne!(runtime_store::allocate_process_generation(), 0);
         let still_stopped = crate::db::global_stop::current(&node.pool)

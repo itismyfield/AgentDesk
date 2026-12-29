@@ -4,7 +4,7 @@ use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::turn_orchestrator::EnqueueRefusalReason;
 use poise::serenity_prelude::Message;
 
-use super::super::MailboxEnqueueOutcome;
+use super::super::queue_dispatch::MailboxEnqueueOutcome;
 use super::restart_notice::is_restart_gap_notice;
 
 pub(super) const MAX_AGE_SECS: i64 = 600;

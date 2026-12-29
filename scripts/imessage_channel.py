@@ -61,14 +61,35 @@ class Channel:
                 self.state["people"][self.state["turn"]]["pending"] = pending
         self.cursors = self.state["people"]
 
-    def relation(self, person, guid):
+    def relation(self, person, guid, selecting=False):
+        reserved = {}
         with contextlib.suppress(FileNotFoundError):
             with (self.root / "threads.jsonl").open() as f:
                 for line in f:
                     with contextlib.suppress(json.JSONDecodeError):
                         entry = json.loads(line)
-                        if entry.get("person") == person and entry.get("guid") == guid:
+                        if entry.get("person") != person:
+                            continue
+                        if entry.get("guid") == guid:
                             return entry
+                        if selecting and "probe_digest" in entry:
+                            digest = entry["probe_digest"]
+                            if entry.get("guid") or entry.get("cancelled"):
+                                reserved.pop(digest, None)
+                            else:
+                                reserved[digest] = entry
+        if reserved:
+            params = self.people[person]
+            sent = self.db.execute("SELECT m.ROWID,m.text" + SCOPE +
+                "AND m.is_from_me=1 AND m.guid=:guid", dict(params, guid=guid)).fetchone()
+            if sent and sent[1]:
+                entry = reserved.get(self.digest(params, sent[1]))
+                if entry and sent[0] > entry["before"]:
+                    first = self.db.execute("SELECT m.guid" + SCOPE +
+                        "AND m.is_from_me=1 AND m.ROWID>:before AND m.text=:body ORDER BY m.ROWID LIMIT 1",
+                        dict(params, before=entry["before"], body=sent[1])).fetchone()
+                    if first == (guid,):
+                        return entry
 
     def target(self, person, row, quote):
         if not quote:
@@ -77,9 +98,11 @@ class Channel:
                 dict(self.people[person], row=row)).fetchone()
             quote = found and found[0]
         if quote:
-            entry = self.relation(person, quote)
+            entry = self.relation(person, quote, selecting=True)
             if entry:
                 target = entry.get("target")
+                if isinstance(target, dict) and "probe_parent" in target:
+                    return target
                 if isinstance(target, dict) and all(target.get(k) for k in ("agent", "provider", "channel_id")):
                     return target
                 return None
@@ -213,13 +236,13 @@ def run():
     root = Path(config["root"]).expanduser()
     people = config["people"]
     if not people or not (root / "channel.enabled").exists():
-        return
+        return "disabled"
     if not config["login"] or not config["destination"]:
-        return
+        return "invalid"
     for field in ("id", "handle", "chat"):
         values = {person[field] for person in people if person[field]}
         if len(values) != len(people):
-            return
+            return "invalid"
     lock = (root / "channel.lock").open("a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     db = sqlite3.connect((Path.home() / "Library/Messages/chat.db").as_uri() + "?mode=ro", uri=True)
@@ -228,7 +251,7 @@ def run():
     for line in sys.stdin:
         signal.alarm(30)
         if not (root / "channel.enabled").exists():
-            return
+            return "disabled"
         command = json.loads(line)
         if command.get("ack"):
             channel.ack(command["ack"])
@@ -239,6 +262,12 @@ def run():
 
 if __name__ == "__main__":
     try:
-        run()
+        reason = run()
     except (BlockingIOError, ValueError) as error:
-        print(json.dumps({"error": "locked" if isinstance(error, BlockingIOError) else "invalid"}), flush=True)
+        reason = "locked" if isinstance(error, BlockingIOError) else "invalid"
+    except OSError:
+        reason = "storage"
+    except sqlite3.Error:
+        reason = "database"
+    if reason:
+        print(json.dumps({"error": reason}), flush=True)

@@ -127,7 +127,7 @@ impl CatchUpDiscordApi for StrictApi {
             self.bindings.lock().unwrap().push(channel_id);
             if let Some(http) = &self.binding_http {
                 return chat::resolve_runtime_channel_binding_status(
-                    &http.into(),
+                    &crate::services::chat::outbound::channel::turn_io(http),
                     provider,
                     channel_id,
                 )
