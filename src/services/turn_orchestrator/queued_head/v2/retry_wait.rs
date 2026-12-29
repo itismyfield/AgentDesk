@@ -1,5 +1,6 @@
 use super::super::v2_types::retry_wait::HostRetryBudget;
 use super::*;
+use crate::services::claude_tui::busy_inject::Screen;
 use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
 
 const FIRST_WAIT_MS: u64 = 30_000;
@@ -41,6 +42,38 @@ impl Owner {
         self.snapshot
             .retry_wait()
             .is_some_and(|wait| wait.armed && holds(wait, front))
+    }
+
+    pub fn first_screen(&self) -> Option<&str> {
+        let wait = self.snapshot.retry_wait()?;
+        match &wait.cause {
+            RetryCause::FirstScreen { nonce } if wait.armed => Some(nonce),
+            _ => None,
+        }
+    }
+
+    pub fn observe_first_screen(&mut self, nonce: &str, screen: Screen) -> Result<bool, String> {
+        let Some(front) = self.front() else {
+            return Ok(false);
+        };
+        let now = origin::now_ms();
+        match (self.first_screen(), screen) {
+            (None, Screen::Blocked) => {
+                let cause = RetryCause::FirstScreen {
+                    nonce: nonce.into(),
+                };
+                self.enter_retry_wait(&front, cause, now)?;
+            }
+            (Some(n), Screen::Ready) if n == nonce && !self.front_outstanding() => {
+                return self.disarm(|wait| holds(wait, &front));
+            }
+            (Some(n), Screen::Gone) if n == nonce => {
+                self.retain_host_front(&front, now, "first_screen_closed")?;
+                return Ok(true);
+            }
+            _ => {}
+        }
+        Ok(false)
     }
 
     pub fn retry_idle_observer(
@@ -142,7 +175,9 @@ impl Owner {
             previous.is_some_and(|wait| wait.cause == cause && unproven_at_max_delay(wait));
         let cap = HOST_RETRY_CAP + u32::from(same_at_max);
         let idle_observer = cause == RetryCause::IdleUnobserved;
+        let first_screen = matches!(cause, RetryCause::FirstScreen { .. });
         if !idle_observer
+            && !first_screen
             && resolve(
                 Failure::Transient(RetryBudget::Attempts { used, cap }),
                 |alarm| {
@@ -153,7 +188,7 @@ impl Owner {
                 },
             ) == Disposition::Halt
         {
-            self.retain_host_retry_front(front, now)?;
+            self.retain_host_front(front, now, "host_retry_cap")?;
             return Ok(None);
         }
 
@@ -170,13 +205,16 @@ impl Owner {
             .checked_add(1)
             .ok_or("retry sequence exhausted")?;
         next.retry.seq = wait_seq;
+        if first_screen {
+            next.end_episode(&member);
+        }
         let retry = next.items[0]
             .entry
             .retry
             .get_or_insert_with(Default::default);
         let backoff = retry_delay(attempts);
         let attempts = attempts.saturating_add(u32::from(idle_observer));
-        if !idle_observer {
+        if !idle_observer && !first_screen {
             retry.host_retries = Some(HostRetryBudget {
                 ticket: front.0.clone(),
                 front: member.clone(),
@@ -193,6 +231,10 @@ impl Owner {
             armed: true,
         });
         self.commit(next)?;
+        if first_screen {
+            self.granted = None;
+            return Ok(Some(wait_seq));
+        }
         self.revoke_front();
         self.held = Some(front.1.message_id);
         Ok(Some(wait_seq))
@@ -258,7 +300,8 @@ impl Owner {
 
     pub(super) fn retry_due(&self) -> Option<u64> {
         let wait = self.snapshot.retry_wait();
-        wait.filter(|wait| wait.armed).map(|wait| wait.due_at_ms)
+        wait.filter(|wait| wait.armed && self.first_screen().is_none())
+            .map(|wait| wait.due_at_ms)
     }
 }
 
@@ -275,7 +318,11 @@ impl SnapshotV2 {
 
     pub(super) fn consume_retry_due(&mut self, now: u64) {
         let due = self.retry_wait_mut();
-        if let Some(wait) = due.filter(|wait| wait.armed && now >= wait.due_at_ms) {
+        if let Some(wait) = due.filter(|wait| {
+            wait.armed
+                && !matches!(wait.cause, RetryCause::FirstScreen { .. })
+                && now >= wait.due_at_ms
+        }) {
             if wait.cause != RetryCause::IdleUnobserved {
                 wait.attempts = wait.attempts.saturating_add(1);
             }

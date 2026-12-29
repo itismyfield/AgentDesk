@@ -963,10 +963,13 @@ fn a_pending_folder_trust_window_notifies_the_channel_without_buttons_pg() {
             desk.ask("permission", "trust this folder").await;
             let card = desk.card(Method::POST, 1, "Claude 권한 요청").await;
             let body = card.to_string();
-            assert!(body.contains("폴더 신뢰 확인에서 멈췄어요."), "{card}");
-            assert!(body.contains("이 폴더를 신뢰할지 확인해 주세요."), "{card}");
+            assert!(body.contains("터미널 목록"), "{card}");
             assert!(
-                body.contains(&desk.rig.name()) && body.contains("test-node"),
+                body.contains("이 폴더를 신뢰할지") && body.contains("선택해 주세요"),
+                "{card}"
+            );
+            assert!(
+                !body.contains(&desk.rig.name()) && !body.contains("test-node"),
                 "{card}"
             );
             assert!(!body.contains("버튼이 생겨요"), "{card}");
@@ -977,24 +980,17 @@ fn a_pending_folder_trust_window_notifies_the_channel_without_buttons_pg() {
                 .clone()
                 .unwrap();
             assert!(!body.contains(&at.socket_addr), "{card}");
+            assert!(
+                !body.contains("hc attach") && !body.contains("rex focus"),
+                "{card}"
+            );
             if kind == HostKind::HerdrCore {
-                assert!(
-                    body.contains(&format!("hc attach {}", at.pane_id)),
-                    "{card}"
-                );
                 let mut wrong = at.clone();
                 wrong.pane_id = "t1;echo".into();
                 assert!(attach_command(&wrong).is_none());
                 wrong = at;
                 wrong.socket_addr.push_str(".other");
                 assert!(attach_command(&wrong).is_none());
-            } else {
-                assert!(
-                    body.contains("같은 rex 서버의 터미널 목록")
-                        && !body.contains("hc attach")
-                        && !body.contains("rex focus"),
-                    "{card}"
-                );
             }
             assert!(buttons(&card).is_empty());
             desk.answerable(1).await;
