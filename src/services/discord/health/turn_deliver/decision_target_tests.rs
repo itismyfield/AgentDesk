@@ -253,7 +253,6 @@ fn decision_reaches_a_live_thread_after_the_server_restarted_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::discord;
     use crate::services::discord::health::test_support::admit_child_thread;
-    use crate::services::discord::session_runtime::restore_cwd::persist_session_cwd_to_db;
     use crate::services::session_host::HostKind;
     use crate::services::session_host::registry::session_core_rig_tests::{FakeCore, boot_config};
 
@@ -265,7 +264,11 @@ fn decision_reaches_a_live_thread_after_the_server_restarted_pg() {
     let core = FakeCore::start(HostKind::HerdrCore);
     let id = parent.to_string();
     let at = ("test-node", id.as_str(), &provider);
-    let config = boot_config(at, core.kind(), &[&core]);
+    let mut config = boot_config(at, core.kind(), &[&core]);
+    let channels = &mut config.agents[0].channels;
+    let mut binding = channels.get("claude").unwrap().clone();
+    binding.workspace = Some(root.path().display().to_string());
+    channels.insert("claude", binding);
     let _hosts = crate::config::session_hosts::force_config_for_test(&config);
     crate::config_live_reload::install(config);
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -278,18 +281,16 @@ fn decision_reaches_a_live_thread_after_the_server_restarted_pg() {
         let _ready = admit_child_thread(parent, child, ClaudeTui);
         let previous = discord::make_shared_data_for_tests_with_storage(Some(pg.pool.clone()));
         let hash = &previous.token_hash;
-        let cwd = root.path().to_str().unwrap();
         let mut owner = test_support::owner(&child.to_string());
         owner.discord_token_hash = hash.clone();
         owner.logical_key = provider.build_tmux_session_name(&format!("decision-agent-t{child}"));
-        owner.runtime_root = cwd.into();
+        owner.runtime_root = root.path().display().to_string();
         let key =
             discord::adk_session::build_namespaced_session_key(hash, &provider, &owner.logical_key);
         let nonce = Uuid::new_v4().simple().to_string();
         let mut execution = test_support::record(&owner, &nonce, HostedState::Bound);
         test_support::seed_session_row_hashed(&pg.pool, &key, child.get(), hash, None).await;
         drop(core.take_over_stored(&pg.pool, &mut execution, &[]).await);
-        assert!(persist_session_cwd_to_db(&previous, &provider, &key, child, cwd, None).await);
         drop(previous);
         thread_starts_once(pg, parent, child).await;
     });
