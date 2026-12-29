@@ -1778,10 +1778,13 @@ fn typed_screen(case: TypedCase) {
                 .await;
                 let _rest = test_rest::install(mock.http.clone());
                 binding::settle_ended(&shared, &rig.pool, &shared.provider, None).await;
+                let private = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":5,"status":"DONE","content":"private answer"});
+                writeln!(file, "{}\n{private}", typed(4, "private request")).unwrap();
                 poll_within(released, Duration::from_secs(5), "recover remote unbind")
                     .await
                     .unwrap_or_else(|e| panic!("{e}: {:?}", mock.calls_for(channel)));
                 let posted = mock.successful_requests_for(channel).join("\n");
+                assert!(!posted.contains("private"), "{posted}");
                 for text in ["from terminal", "terminal answer"] {
                     assert_eq!(posted.matches(text).count(), 1, "{posted}");
                 }
