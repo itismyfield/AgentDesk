@@ -1,7 +1,7 @@
 import argparse
 from collections import Counter
 from functools import lru_cache
-from itertools import pairwise
+from itertools import pairwise, starmap
 import json
 from pathlib import Path
 import re
@@ -10,8 +10,9 @@ import sys
 if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from audit_maintainability.rust_accessor_scan import (
-    call_arguments, exports_for, imports, inert_tokens, pairs, production_inventory, resolve, scopes, tokens,
+    AliasBindings, call_arguments, exports_for, imports, inert_tokens, pairs, production_inventory, resolve, scopes, tokens,
 )
+from ci.rust_test_sources import cached_analysis, production_cache
 from rust_lex import Token, literal_content, type_arguments_end
 
 CALLS = {"query", "query_as", "query_scalar", "query_with", "query_as_with", "query_scalar_with", "raw_sql"}
@@ -803,16 +804,27 @@ def sql_calls(path, view, module, exports, shapes):
         yield site | result
 
 
-def collect_sql(root, inventory=None):
+def _encode_view(view):
+    ts, matched, metadata, excluded, aliases = view
+    return [(t.value, t.start, t.line, t.kind) for t in ts], matched, metadata, excluded, dict(aliases), vars(aliases)
+
+
+def _decode_view(value):
+    items, matched, metadata, excluded, bindings, attributes = value
+    aliases = AliasBindings(bindings)
+    vars(aliases).update(attributes)
+    return list(starmap(Token, items)), matched, metadata, excluded, aliases
+
+
+def collect_sql(root, inventory=None, *, cache_parent=None):
     root = root.resolve()
     inventory = inventory or production_inventory(root)
+    cache = production_cache(root, cache_parent)
     idents = {p: {t.value for t in ts if t.kind == "ident"}
               for p, ts in inventory.source_tokens.items() if ts is not None}
     pending, names, views, exports = set(idents), CALLS | {"sqlx"}, {}, {}
 
-    @lru_cache(maxsize=None)
-    def lexed(p):
-        production = {t.start for t in inventory.source_tokens[p] if t.kind == "ident"}
+    def analyze(p, production):
         ts = tokens(inventory.source_texts[p])
         try:
             matched = pairs(ts)
@@ -820,7 +832,14 @@ def collect_sql(root, inventory=None):
             raise ValueError(f"{p.relative_to(root)}: {exc}") from exc
         metadata, declarations = scopes(ts, matched)
         aliases, excluded = imports(ts, production, metadata)
-        return ts, matched, metadata, declarations | excluded, aliases, production
+        return ts, matched, metadata, declarations | excluded, aliases
+
+    @lru_cache(maxsize=None)
+    def lexed(p):
+        production = {t.start for t in inventory.source_tokens[p] if t.kind == "ident"}
+        view = cached_analysis(cache, b"sql", p, root, inventory.source_texts[p], lambda: analyze(p, production),
+                               encode=_encode_view, decode=_decode_view)
+        return (*view, production)
 
     while paths := [p for p in pending if not names.isdisjoint(idents[p])]:
         for p in sorted(paths):
