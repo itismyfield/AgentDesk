@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::fmt;
 
 use sqlx::postgres::{PgArguments, PgRow};
 use sqlx::{AssertSqlSafe, PgExecutor, PgPool, Postgres, Row};
@@ -17,25 +16,12 @@ const ROW_COLUMNS: &str = "channel_id, provider, native_key, kind, piece_index, 
                            sender_id, admitted_by, origin_serial, origin_node, failure, \
                            conflict_sha256, revision";
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum LedgerError {
-    Pg(sqlx::Error),
+    #[error("re-post ledger unavailable: {0}")]
+    Pg(#[from] sqlx::Error),
+    #[error("re-post ledger value refused: {0}")]
     Invalid(String),
-}
-
-impl From<sqlx::Error> for LedgerError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Pg(error)
-    }
-}
-
-impl fmt::Display for LedgerError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Pg(error) => write!(f, "re-post ledger unavailable: {error}"),
-            Self::Invalid(detail) => write!(f, "re-post ledger value refused: {detail}"),
-        }
-    }
 }
 
 pub(super) fn to_pg(value: u64, what: &str) -> Result<i64, LedgerError> {
@@ -88,11 +74,8 @@ impl PieceKey {
     fn read(row: &PgRow) -> Result<Self, LedgerError> {
         let invalid = |what: &str| LedgerError::Invalid(format!("stored piece {what}"));
         let channel: String = row.try_get("channel_id")?;
-        let provider = match row.try_get::<String, _>("provider")?.as_str() {
-            "claude" => ShadowProvider::Claude,
-            "codex" => ShadowProvider::Codex,
-            _ => return Err(invalid("provider")),
-        };
+        let provider =
+            ShadowProvider::parse(row.try_get("provider")?).ok_or_else(|| invalid("provider"))?;
         let kind = match row.try_get::<String, _>("kind")?.as_str() {
             "body" => UnitKind::Body,
             "tool_result" => UnitKind::ToolResult,
@@ -131,16 +114,17 @@ pub(crate) fn kind_name(kind: UnitKind) -> &'static str {
 #[path = "o_piece_delivery/input_notice_tests.rs"]
 mod input_notice_tests;
 
-enum_labels!(
+crate::db::stored_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum AdmittedBy {
         Uncertain => "uncertain",
         Operator => "operator",
     }
+    fn from_label;
     fn as_str(self) -> &'static str
 );
 
-enum_labels!(
+crate::db::stored_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Failure {
         NotFound => "not_found",
@@ -150,24 +134,13 @@ enum_labels!(
         CapUnknown => "cap_unknown",
         Excluded => "excluded",
     }
+    fn from_label;
     fn as_str(self) -> &'static str
 );
 
 impl Failure {
-    const ALL: [Self; 6] = [
-        Self::NotFound,
-        Self::UnknownAtCap,
-        Self::Rejected,
-        Self::Cap,
-        Self::CapUnknown,
-        Self::Excluded,
-    ];
-
     pub(super) fn parse(raw: &str) -> Result<Self, LedgerError> {
-        let found = Self::ALL
-            .into_iter()
-            .find(|failure| failure.as_str() == raw);
-        found.ok_or_else(|| LedgerError::Invalid(format!("stored failure {raw}")))
+        Self::from_label(raw).ok_or_else(|| LedgerError::Invalid(format!("stored failure {raw}")))
     }
 }
 
@@ -238,11 +211,9 @@ pub struct DeliveryRow {
 
 impl DeliveryRow {
     fn read(row: &PgRow) -> Result<Self, LedgerError> {
-        let admitted_by = match row.try_get::<String, _>("admitted_by")?.as_str() {
-            "uncertain" => AdmittedBy::Uncertain,
-            "operator" => AdmittedBy::Operator,
-            other => return Err(LedgerError::Invalid(format!("stored admission {other}"))),
-        };
+        let raw = row.try_get("admitted_by")?;
+        let admitted_by = AdmittedBy::from_label(raw)
+            .ok_or_else(|| LedgerError::Invalid(format!("stored admission {raw}")))?;
         let failure: Option<String> = row.try_get("failure")?;
         Ok(Self {
             key: PieceKey::read(row)?,

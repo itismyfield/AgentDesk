@@ -2,8 +2,7 @@ use anyhow::{Result, anyhow};
 use sqlx::{PgPool, types::Json};
 
 use super::{
-    ChannelTranscriptPair, begin_channel_clear_boundary_tx, chronological_channel_pairs_from_desc,
-    lock_channel_transcript_clear_fence,
+    ChannelTranscriptPair, begin_channel_clear_boundary_tx, lock_channel_transcript_clear_fence,
 };
 
 pub const SESSION_ROTATION_ATTEMPTS: u8 = 3;
@@ -205,6 +204,7 @@ pub async fn fetch_recent_channel_prompt_context(
     let context = rows.first().and_then(|(context, _, _)| context.clone());
     let pairs = rows
         .into_iter()
+        .rev()
         .filter_map(|(_, user_message, assistant_message)| {
             Some(ChannelTranscriptPair {
                 user_message: user_message?,
@@ -212,8 +212,5 @@ pub async fn fetch_recent_channel_prompt_context(
             })
         })
         .collect();
-    Ok((
-        chronological_channel_pairs_from_desc(pairs),
-        context.map(|Json(context)| context),
-    ))
+    Ok((pairs, context.map(|Json(context)| context)))
 }
