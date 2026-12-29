@@ -19,7 +19,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::http::{dispatch_channel_card, dispatch_channel_edit};
+use super::http::{dispatch_channel_card, dispatch_channel_edit, dispatch_channel_files};
 use super::shared_state::TurnIo;
 use super::{Data, Error, SharedData, formatting::text_reply, pg_wakeup};
 use crate::config::session_hosts::local_node;
@@ -1259,7 +1259,7 @@ impl Worker {
         };
         let uploaded = if let Some(text) = &card.prompt.file {
             let files = vec![(COMMAND.into(), text.as_bytes().to_vec(), "text/plain")];
-            let sent = super::button_cards::post_files(http, channel, card.body()?, files)
+            let sent = dispatch_channel_files(http, channel, card.body()?, files)
                 .await
                 .ok();
             if sent.as_ref().is_none_or(|m| !card.attached(m)) {

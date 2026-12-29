@@ -16,7 +16,7 @@ use std::sync::{Arc, atomic::Ordering};
 use super::{
     Data, Error, SharedData,
     formatting::text_reply,
-    http::{dispatch_channel_card, dispatch_channel_edit},
+    http::{dispatch_channel_card, dispatch_channel_edit, dispatch_channel_files},
     session_runtime,
     status::HealthRegistry,
 };
@@ -69,52 +69,6 @@ impl From<Code> for PostError {
     fn from(value: Code) -> Self {
         Self::Status(value)
     }
-}
-
-pub(super) async fn post_files(
-    http: &Http,
-    id: ChannelId,
-    mut body: Value,
-    uploads: Vec<(String, Vec<u8>, &str)>,
-) -> Result<poise::serenity_prelude::Message, Code> {
-    use poise::serenity_prelude as discord;
-    use reqwest::multipart::{Form, Part};
-    let mut files = Vec::new();
-    let mut form = Form::new();
-    for (i, (filename, bytes, mime)) in uploads.into_iter().enumerate() {
-        files.push(json!({"id":i,"filename":filename}));
-        let file = Part::bytes(bytes)
-            .file_name(filename)
-            .mime_str(mime)
-            .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
-        form = form.part(format!("files[{i}]"), file);
-    }
-    body["attachments"] = json!(files);
-    let base = http
-        .proxy
-        .as_deref()
-        .unwrap_or("https://discord.com")
-        .trim_end_matches('/');
-    let route = discord::http::Route::ChannelMessages {
-        channel_id: ids::sdk_channel(id),
-    }
-    .path();
-    let post = reqwest::Client::builder()
-        .timeout(adk_runtime::services::discord_http::REQUEST_LIMIT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| Code::BAD_GATEWAY)?
-        .post(route.replacen("https://discord.com", base, 1))
-        .header(reqwest::header::AUTHORIZATION, http.token())
-        .header(reqwest::header::USER_AGENT, discord::USER_AGENT)
-        .multipart(form.text("payload_json", body.to_string()));
-    adk_runtime::services::discord_http::rest_admission::admitted("post", post.send())
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|_| Code::BAD_GATEWAY)?
-        .json()
-        .await
-        .map_err(|_| Code::BAD_GATEWAY)
 }
 
 pub async fn post(
@@ -360,7 +314,7 @@ async fn publish_card(
                     let png = chart.png().map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
                     files.push((format!("chart-{i}.png"), png, "image/png"));
                 }
-                post_files(http, id, json!(rendered.message), files).await?
+                dispatch_channel_files(http, id, json!(rendered.message), files).await?
             };
             if controls || resend.is_some() {
                 let parent = (parent != id).then_some(parent.get());
