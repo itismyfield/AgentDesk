@@ -77,6 +77,13 @@ pub(super) async fn complete(
         .await
         .unwrap_or_default();
     let partial = partial.to_lowercase();
+    let legacy = |value: &str| match (ctx.command().name.as_ref(), value) {
+        ("skill", "health") => "show runtime health summary",
+        ("skill", "status") => "show this channel session status",
+        ("skill", "stop") => "stop current ai request",
+        ("skill", "help") => "show command help",
+        _ => "",
+    };
     let mut seen = HashSet::new();
     let mut candidates: Vec<_> = candidates
         .into_iter()
@@ -84,7 +91,8 @@ pub(super) async fn complete(
             !value.is_empty()
                 && value.chars().count() <= 100
                 && (label.to_lowercase().contains(&partial)
-                    || value.to_lowercase().contains(&partial))
+                    || value.to_lowercase().contains(&partial)
+                    || legacy(value).contains(&partial))
                 && seen.insert(value.clone())
         })
         .collect();

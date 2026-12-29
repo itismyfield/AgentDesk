@@ -4,7 +4,7 @@ pub struct ScopedExecutionProbe(Option<ExecutionProbe>);
 
 impl ScopedExecutionProbe {
     pub fn pending() -> Self {
-        Self(SNAPSHOT.write().unwrap().take())
+        Self(SNAPSHOT.write().unwrap().probe.take())
     }
 
     pub fn install(providers: &[(&str, bool)]) -> Self {
@@ -40,13 +40,13 @@ impl ScopedExecutionProbe {
             backends: vec![],
             disk_free_bytes: None,
         };
-        Self(SNAPSHOT.write().unwrap().replace(probe))
+        Self(SNAPSHOT.write().unwrap().probe.replace(probe))
     }
 }
 
 impl Drop for ScopedExecutionProbe {
     fn drop(&mut self) {
-        *SNAPSHOT.write().unwrap() = self.0.take();
+        SNAPSHOT.write().unwrap().probe = self.0.take();
     }
 }
 

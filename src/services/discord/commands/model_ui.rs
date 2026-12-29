@@ -155,7 +155,7 @@ pub(super) fn build_model_picker_option_specs(
             options.push(ModelPickerOptionSpec {
                 value: value.to_owned(),
                 label: truncate_picker_text(value),
-                description: "Current override | Not in current catalog".to_string(),
+                description: "현재 설정 · 목록에 없는 모델".to_string(),
                 selected: true,
             });
         }
