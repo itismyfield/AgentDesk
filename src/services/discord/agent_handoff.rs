@@ -298,29 +298,11 @@ pub struct AgentHandoffTurnTarget {
     pub content: String,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn resolve_agent_handoff_turn_target(
+pub fn handoff_channel(
     bindings: &AgentChannelBindings,
-    from_agent_id: &str,
     to_agent_id: &str,
-    prompt: &str,
     channel_kind: AgentHandoffChannelKind,
-    header: Option<HandoffMessageKind>,
-    expect_reply: Option<bool>,
-    reply_route: ReplyRoute,
-) -> Result<AgentHandoffTurnTarget, AgentHandoffError> {
-    let from_agent_id = from_agent_id.trim();
-    if from_agent_id.is_empty() {
-        return Err(AgentHandoffError::bad_request("from_agent_id is required"));
-    }
-    let to_agent_id = to_agent_id.trim();
-    if to_agent_id.is_empty() {
-        return Err(AgentHandoffError::bad_request("to_agent_id is required"));
-    }
-    if prompt.trim().is_empty() {
-        return Err(AgentHandoffError::bad_request("prompt is required"));
-    }
-
+) -> Result<(String, ProviderKind, u64), AgentHandoffError> {
     let (channel_id, provider) = match channel_for_kind(bindings, channel_kind) {
         Some(channel_id) => (channel_id, provider_for_channel_kind(channel_kind)),
         None => {
@@ -345,6 +327,34 @@ fn resolve_agent_handoff_turn_target(
         )));
     };
 
+    Ok((channel_id, provider, channel_id_num))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_agent_handoff_turn_target(
+    bindings: &AgentChannelBindings,
+    from_agent_id: &str,
+    to_agent_id: &str,
+    prompt: &str,
+    channel_kind: AgentHandoffChannelKind,
+    header: Option<HandoffMessageKind>,
+    expect_reply: Option<bool>,
+    reply_route: ReplyRoute,
+) -> Result<AgentHandoffTurnTarget, AgentHandoffError> {
+    let from_agent_id = from_agent_id.trim();
+    if from_agent_id.is_empty() {
+        return Err(AgentHandoffError::bad_request("from_agent_id is required"));
+    }
+    let to_agent_id = to_agent_id.trim();
+    if to_agent_id.is_empty() {
+        return Err(AgentHandoffError::bad_request("to_agent_id is required"));
+    }
+    if prompt.trim().is_empty() {
+        return Err(AgentHandoffError::bad_request("prompt is required"));
+    }
+
+    let (channel_id, provider, channel_id_num) =
+        handoff_channel(bindings, to_agent_id, channel_kind)?;
     let content = build_agent_handoff_content(
         from_agent_id,
         to_agent_id,
@@ -424,6 +434,7 @@ pub async fn start_agent_handoff_turn(
     from_channel_id: Option<u64>,
     from_agent_id: &str,
     to_agent_id: &str,
+    bindings: Option<AgentChannelBindings>,
     prompt: &str,
     channel_kind: AgentHandoffChannelKind,
     header: Option<HandoffMessageKind>,
@@ -438,10 +449,13 @@ pub async fn start_agent_handoff_turn(
         expect_reply,
     } = HandoffInput::admit(source.as_deref(), metadata, expect_reply, terms)?;
     let to_agent_id_trimmed = to_agent_id.trim();
-    let bindings = crate::db::agents::load_agent_channel_bindings_pg(pg_pool, to_agent_id_trimmed)
-        .await
-        .map_err(|error| AgentHandoffError::internal(format!("query agent channels: {error}")))?
-        .ok_or_else(|| AgentHandoffError::agent_not_found(to_agent_id_trimmed))?;
+    let bindings = match bindings {
+        Some(bindings) => bindings,
+        None => crate::db::agents::load_agent_channel_bindings_pg(pg_pool, to_agent_id_trimmed)
+            .await
+            .map_err(|error| AgentHandoffError::internal(format!("query agent channels: {error}")))?
+            .ok_or_else(|| AgentHandoffError::agent_not_found(to_agent_id_trimmed))?,
+    };
 
     let reply_route = if expect_reply == Some(true) {
         let origin = origin_channel(registry, from_channel_id).await;
@@ -905,6 +919,7 @@ mod tests {
             None,
             "sec",
             "worker",
+            None,
             "prompt",
             cdx,
             Some(HandoffMessageKind::Request),

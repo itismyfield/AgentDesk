@@ -55,7 +55,7 @@ pub struct StartAgentTurnBody {
     pub origin_id: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct AgentHandoffBody {
     pub from_channel_id: Option<u64>,
     pub from_agent_id: String,
@@ -570,7 +570,8 @@ pub async fn agent_message(
 pub async fn agent_handoff(
     State(state): State<super::AppState>,
     axum::extract::Path(to_agent_id): axum::extract::Path<String>,
-    axum::Json(body): axum::Json<AgentHandoffBody>,
+    headers: axum::http::HeaderMap,
+    axum::Json(mut body): axum::Json<AgentHandoffBody>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let declared = (body.source.as_deref(), body.metadata.as_ref());
     if let Some(refused) =
@@ -639,11 +640,11 @@ pub async fn agent_handoff(
             Err(refused) => return refused,
         };
     let metadata = match body.interrupt_policy {
-        Some(policy) => match policy.place(body.metadata) {
+        Some(policy) => match policy.place(body.metadata.clone()) {
             Ok(metadata) => Some(metadata),
             Err(error) => return fail(StatusCode::BAD_REQUEST, error),
         },
-        None => body.metadata,
+        None => body.metadata.clone(),
     };
     let mut admission = None;
     let caller = body.origin_id.as_deref().map(str::trim);
@@ -702,7 +703,78 @@ pub async fn agent_handoff(
         }
     };
     let mut terms = terms.with_parent(parent_turn_id.as_deref());
+    let thread_parent = requester.as_ref().map(|target| target.logical_channel());
+    let mut target_bindings = None;
     if let Some(d) = &delegation {
+        use crate::services::discord::agent_handoff::handoff_channel;
+        use crate::services::session_forwarding::{self as forward, ForwardResolution};
+        use crate::services::session_host::thread_host;
+        let agent = to_agent_id.trim();
+        let unavailable = || refuse((503, "delegation_state_unavailable"));
+        let (provider, channel) = if own_thread {
+            let parent = thread_parent.unwrap_or(d.origin.requester_channel);
+            (
+                d.requester_provider.clone(),
+                reused.as_ref().map_or(parent, |w| w.thread),
+            )
+        } else {
+            let bindings =
+                match crate::db::agents::load_agent_channel_bindings_pg(pool, agent).await {
+                    Ok(Some(bindings)) => bindings,
+                    Ok(None) => return refuse((404, "agent not found")),
+                    Err(_) => return unavailable(),
+                };
+            let (_, provider, channel) = match handoff_channel(&bindings, agent, channel_kind) {
+                Ok(target) => target,
+                Err(error) => return (error.status(), Json(error.body())),
+            };
+            target_bindings = Some(bindings);
+            (provider, channel)
+        };
+        let mut context = forward::ForwardCallerContext::from(&state);
+        if context.cluster_instance_id.is_none() {
+            context.cluster_instance_id = crate::config::session_hosts::local_node();
+        }
+        let local = context.cluster_instance_id.as_deref();
+        use super::agents_turn_deliver::card::handoff_owner;
+        let raw = channel.to_string();
+        let owner = match handoff_owner(&context, pool, agent, provider.as_str(), &raw).await {
+            Ok(node) => node,
+            Err(error) => return error,
+        };
+        let owner = owner.or_else(|| {
+            thread_host::execution_for(channel, &provider)
+                .endpoint()
+                .map(|e| e.execution_node)
+        });
+        if owner.is_some() && local.is_none_or(|id| id.trim().is_empty()) {
+            return unavailable();
+        }
+        if let Err(error) = forward::enforce_receiver_fence(&headers, owner.as_deref(), local) {
+            return error;
+        }
+        match forward::resolve_forward_target(&context, owner.as_deref(), pool).await {
+            ForwardResolution::Local => {}
+            ForwardResolution::Unavailable { status, body } => return (status, Json(body)),
+            ForwardResolution::Forward(peer) => {
+                drop(route);
+                if let Some(lock) = admission
+                    && lock.unlock().await.is_err()
+                {
+                    return unavailable();
+                }
+                let encoded = forward::encode_path_segment(agent);
+                let path = format!("/api/agents/{encoded}/handoff");
+                let request =
+                    match forward::trusted_request(&context, &peer, reqwest::Method::POST, &path) {
+                        Ok(request) => request,
+                        Err(error) => return error,
+                    };
+                body.parent_turn_id = parent_turn_id;
+                return forward::forward_json_response(request.json(&body), "handoff", &peer).await;
+            }
+        }
+
         terms.title = crate::services::agents::delegation::request_title(&body.prompt);
         terms.requester_channel = d.origin.requester_channel;
         terms.requester_provider = d.requester_provider.as_str().to_owned();
@@ -730,11 +802,7 @@ pub async fn agent_handoff(
                 metadata,
                 terms,
                 delegation,
-                parent: requester
-                    .as_ref()
-                    .map_or(delegation.origin.requester_channel, |target| {
-                        target.logical_channel()
-                    }),
+                parent: thread_parent.unwrap_or(delegation.origin.requester_channel),
                 private: requester.as_ref().is_some_and(|target| target.private()),
                 reused,
             };
@@ -747,6 +815,7 @@ pub async fn agent_handoff(
                 body.from_channel_id,
                 &body.from_agent_id,
                 &to_agent_id,
+                target_bindings,
                 &body.prompt,
                 channel_kind,
                 header,
@@ -800,7 +869,7 @@ pub async fn agent_handoff(
                     worker,
                     card_id,
                     &card_title,
-                    requester.as_ref().map(|r| r.logical_channel()),
+                    thread_parent,
                 )
                 .await;
                 value["origin_id"] = json!(delegation.origin.id());

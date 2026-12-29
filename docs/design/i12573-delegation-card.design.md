@@ -23,9 +23,9 @@
 |종류|표시와 조작|구현|
 |---|---|---|
 |P01 접수와 진행|제목, 요청 위치와 작업 위치, 상태, 시작 시각, 최근 두 줄, 작업 보기와 중단|D/delegation_card.rs 18, 84, 106|
-|P02 결과|같은 카드에 끝남·일부 완료·실패·중단·보관, 소요 시간과 요약의 앞 두 줄을 남긴다. 다음에 할 일이 있으면 표시한다|D/delegation_card.rs 18, 148 · A 1071|
-|P03 이관 보류|앞선 실행의 중단이 확인되지 않으면 새 위임을 막고 원래 카드에서 중단 확인을 요청한다|A 298 · D/delegation_card.rs 28 · R/routes/agents.rs 630|
-|P04 기한 경과|아직 결과가 없을 때만 같은 카드에 기한 경과를 표시한다|A 1188 · D/delegation_card.rs 37|
+|P02 결과|같은 카드에 끝남·일부 완료·실패·중단·보관, 소요 시간과 요약에서 빈 줄을 뺀 마지막 두 줄을 남긴다. 다음에 할 일이 있으면 표시한다|D/delegation_card.rs 18, 148 · A 1118|
+|P03 이관 보류|앞선 실행의 중단이 확인되지 않으면 새 위임을 막고 원래 카드에서 중단 확인을 요청한다|A 298 · D/delegation_card.rs 28 · R/routes/agents.rs 631|
+|P04 기한 경과|아직 결과가 없을 때만 같은 카드에 기한 경과를 표시한다|A 1238 · D/delegation_card.rs 37|
 |P05 서브에이전트|제목과 상태를 공통 컨테이너에 넣고 연결 단추와 복구용 표지를 유지한다|D/subagent_card.rs 362 · D/status_panel_orphan_store.rs 280|
 |P06 백그라운드 작업|본문이 있는 완료 알림에 요약·결과·사용량과 상태 색을 넣는다. 모니터와 요약 한 줄은 원래 글로 남긴다. 게시와 편집은 기존 전송 제한과 중복 확인을 거친다|S/tui_task_card/completion_card.rs 6 · D/task_notification_delivery/card_render.rs 17, 47 · D/outbound/transport.rs 261, 279, 345|
 
@@ -35,17 +35,17 @@
 
 |전이|근거와 효과|코드 좌표|
 |---|---|---|
-|Idle → Assigned|원본 번호와 요청 위치, 담당자, 회신 여부, 마스킹한 제목을 기존 위임 기록에 보관한다. 재접수는 첫 메시지 번호를 쓴다|R/routes/agents.rs 620, 704, 796 · D/agent_handoff.rs 403, 462 · D/agent_handoff/thread_worker.rs 62 · A 519, 616, 647|
-|Assigned → Working, Working → Working|위임 원본·참조와 실제 작업 채널을 맞춘 뒤 빈 줄을 뺀 마지막 두 줄을 기존 가림 함수로 처리한다. 저장한 전체 원본에 다른 입력이 있거나 직접 입력 신호가 보이면 카드와 회신에서 답과 후속 조치를 빼고 작업 위치만 알린다|D/turn_finalizer/live_turn.rs 178, 366 · D/turn_finalizer/native_completion.rs 259, 378 · D/agy_delivery/live.rs 43 · src/db/turns.rs 308 · A 884, 889, 1098|
-|Assigned → Stopped 또는 Failed|중단은 원래 위치와 소유자를 대조한다. 취소·실패·보관은 실제 처리 기록으로 확정한다|A 366, 770, 1071 · S/agents/input_result.rs 324|
-|Working → Done|담당자와 작업 위치가 일치하는 종료 기록을 찾고 결과 기록의 도착을 기다린다. 남은 작업이 없으면 바로 확정한다|A 1071, 1098 · S/agents/input_result.rs 256, 319|
-|Working → Waiting|해당 턴의 도구 기록에서 시작한 번호만 모은다. agy 화면은 위임일 때만 명령 종료를 기다린다. 직접 입력의 종료 조건은 유지한다|A 991, 1101 · S/agy_acp/relay/recorded_turn.rs 57, 653, 681 · D/agy_delivery/producer.rs 1507 · D/agy_delivery/recovery.rs 555|
-|Waiting → Waiting|다른 번호는 무시한다. 여러 작업 중 일부만 닫혔으면 계속 기다린다|A 991, 1021 · D/turn_finalizer/transcript_lines/native_codex.rs 182|
-|Waiting → Done|Claude는 같은 턴에서 끝난 번호를 빼고 같은 세션·채널의 후속 기록에서 남은 번호를 찾는다. 후속 기록이 먼저 저장돼도 인정한다. Codex 화면은 명령별 완료 기록이 다 모이면 확정한다|src/db/session_transcripts.rs 815 · D/turn_finalizer/transcript_lines/tool_transcript.rs 292 · D/turn_finalizer/native_completion.rs 157 · A 982, 991|
-|Done, Stopped, Failed → Silent 또는 Sent|회신 생략은 카드만 고친다. 그 밖에는 기존 RequesterWaker의 다음 턴 접수로 전달한다|A 1218, 921 · R/routes/agents_turn_target.rs 380, 400|
-|Sent → Sent|바쁘거나 재시작해 처리 턴이 보이지 않으면 변경 알림과 기존 기한 확인에서 같은 번호로 재접수한다. 이미 접수한 번호는 다시 시작하지 않는다|A 921, 1147, 1271 · R/routes/agents_turn_target.rs 400 · D/health/headless_turn.rs 139|
-|Sent → Woken|스레드가 부모 채널로 기록돼도 고유한 깨우기 번호를 소비한 턴이 현재 또는 보관 기록에 보이면 깨웠다고 기록한다|A 933, 964 · S/agy_acp/steering.rs 212|
-|늦은 답|빈 부분 결과로 이미 닫힌 뒤 검증된 답이 새로 도착한 경우만 한 번 추가로 알린다. 보통의 작업 대기에는 이 경로를 쓰지 않는다|A 929, 1132, 1161|
+|Idle → Assigned|맡을 채널이나 스레드의 담당이 원격이면 기존 서버 간 전달로 넘긴다. 받은 서버가 담당을 다시 확인하고 원본 번호와 요청 위치, 담당자, 회신 여부, 마스킹한 제목을 위임 기록에 보관한다. 재접수는 첫 메시지 번호를 쓴다|R/routes/agents.rs 620, 705, 753, 865 · R/routes/agents_turn_deliver/card.rs 17 · D/agent_handoff.rs 301, 431 · D/agent_handoff/thread_worker.rs 62 · A 519, 616, 647|
+|Assigned → Working, Working → Working|위임 원본·참조와 실제 작업 채널을 맞춘 뒤 빈 줄을 뺀 마지막 두 줄을 기존 가림 함수로 처리한다. 저장한 전체 원본에 다른 입력이 있거나 직접 입력 신호가 보이면 카드와 회신에서 답과 후속 조치를 빼고 작업 위치만 알린다|D/turn_finalizer/live_turn.rs 178, 366 · D/turn_finalizer/native_completion.rs 259, 378 · D/agy_delivery/live.rs 43 · src/db/turns.rs 308 · A 871, 886, 1141|
+|Assigned → Stopped 또는 Failed|중단은 원래 위치와 소유자를 대조한다. 취소·실패·보관은 실제 처리 기록으로 확정한다|A 366, 770, 1118 · S/agents/input_result.rs 324|
+|Working → Done|담당자와 작업 위치가 일치하는 종료 기록을 찾고 결과 기록의 도착을 기다린다. Codex는 성공한 결과가 하나이고 그 뒤에 작업이 없으면 직전의 유효한 최종 답을 사용한다. 중간 글을 합친 문자열은 비교하지 않는다. 남은 작업이 없으면 바로 확정한다|A 1118, 1171 · S/agents/input_result.rs 257, 330 · src/db/session_transcripts/event.rs 125, 184|
+|Working → Waiting|해당 턴의 도구 기록에서 시작한 번호만 모은다. agy 화면은 위임일 때만 명령 종료를 기다린다. 직접 입력의 종료 조건은 유지한다|A 1038, 1148 · S/agy_acp/relay/recorded_turn.rs 57, 653, 681 · D/agy_delivery/producer.rs 1507 · D/agy_delivery/recovery.rs 555|
+|Waiting → Waiting|다른 번호는 무시한다. 여러 작업 중 일부만 닫혔으면 계속 기다린다|A 1038, 1068 · D/turn_finalizer/transcript_lines/native_codex.rs 182|
+|Waiting → Done|Claude는 같은 턴에서 끝난 번호를 빼고 같은 세션·채널의 후속 기록에서 남은 번호를 찾는다. 후속 기록이 먼저 저장돼도 인정한다. Codex 화면은 명령별 완료 기록이 다 모이면 확정한다|src/db/session_transcripts.rs 815 · D/turn_finalizer/transcript_lines/tool_transcript.rs 292 · D/turn_finalizer/native_completion.rs 157 · A 1029, 1038|
+|Done, Stopped, Failed → Silent 또는 Sent|회신 생략은 카드만 고친다. 그 밖에는 기존 RequesterWaker의 다음 턴 접수로 전달한다|A 1267, 939 · R/routes/agents_turn_target.rs 380, 400|
+|Sent → Sent|담당과 전송 상태를 잠금 안에서 다시 확인한다. 접수 증거가 없으면 복구 완료·소유 변경·기존 재확인 때 같은 번호로 시도한다. 연속된 같은 실패는 한 번만 경고한다|A 918, 939, 1194, 1318 · R/routes/agents_turn_target.rs 400 · D/health/headless_turn.rs 139 · D/bot_runtime.rs 128|
+|Sent → Woken|현재·보관 턴의 소비 기록 또는 담당의 영속 입력 대기열에 같은 번호가 확인되면 재제출을 멈춘다. 바쁜 세션은 대기열에서 다음 턴으로 넘긴다. 게이트웨이 없는 담당도 일반 입력과 같은 전송을 쓴다|A 962, 1000 · D/health/turn_deliver/prepared.rs 17 · S/turn_orchestrator/queued_head/v2/origin.rs 175 · S/agy_acp/steering.rs 212|
+|늦은 답|빈 부분 결과로 이미 닫힌 뒤 검증된 답이 새로 도착한 경우만 한 번 추가로 알린다. 보통의 작업 대기에는 이 경로를 쓰지 않는다|A 946, 1179, 1267|
 
 깨우기 번호는 `dlg-wake:`와 원본 번호의 고정 해시다. 같은 번호의 확인과 제출은 잠금 안에서 한다. 뒤늦은 답 한 번에만 별도 접미사를 붙인다. 별도 시도 표나 전달 대기열은 만들지 않는다. 모델의 `WaitForOwnJob`은 다른 번호의 완료로 위임을 닫지 못하게 하고 `RecordedOnce`는 확인 또는 생략 뒤 재제출을 막는다. 이 모델은 한 위임의 대표 작업과 오인하기 쉬운 번호를 비교한다. 실제 전송 간격이나 장애 복구 시간은 모델 밖에서 검증한다.
 
@@ -54,7 +54,7 @@ Claude 위임은 첫 요청 행 다음부터 읽기도 한다. 각 행의 시작
 ## 한 장만 편집하는 방법
 
 - R/worker_registry.rs 261과 R/worker_registry/registry.rs 261에서 기존 결과 일꾼을 노드마다 돌린다. 시작·연결 복구·위임 변경·소유 변경과 기존 60초 확인에서 읽는다. 다른 노드가 요청 세션을 맡았거나 전체 중지 중이면 건너뛴다.
-- A 858, 1147, 1231에서 첫 기록의 바뀐 값만 알린다. 위임별 잠금 안에서 다시 대조한 뒤 편집에 성공하면 DB 시각을 기록해 10초 간격을 지킨다. 실패한 노드는 다른 노드의 편집 시간을 소진하지 않는다. 미확인 회신은 노드마다 최대 두 건씩 카드 편집과 별도로 처리한다. 편집이 보류됐거나 회신을 시도했으면 기존 일꾼이 5초 안에 다시 확인한다. 회신 작업이 비정상 종료돼도 끝난 작업의 번호를 회수해 같은 원본 번호로 재시도한다. 성공한 편집과 현재 내용이 일치할 때만 미반영 표시를 지운다. 재시작 복구 범위는 최근 7일이다.
+- A 858, 1194, 1276에서 첫 기록의 바뀐 값만 알린다. 위임별 잠금 안에서 다시 대조한 뒤 편집에 성공하면 DB 시각을 기록해 10초 간격을 지킨다. 실패한 노드는 다른 노드의 편집 시간을 소진하지 않는다. 미확인 회신은 노드마다 최대 두 건씩 카드 편집과 별도로 처리한다. 편집이 보류됐거나 회신을 시도했으면 기존 일꾼이 5초 안에 다시 확인한다. 회신 작업이 비정상 종료돼도 끝난 작업의 번호를 회수해 같은 원본 번호로 재시도한다. 성공한 편집과 현재 내용이 일치할 때만 미반영 표시를 지운다. 재시작 복구 범위는 최근 7일이다.
 - D/outbound/send_gate.rs 133, 176에서 기존 봇, 서버, 채널 종류를 확인한다. 스레드는 저장한 부모도 일치해야 한다. D/delegation_card.rs 148에서 삭제가 확인된 카드는 다시 만들지 않는다. D/task_notification_delivery/gateway.rs 207은 기존 글과 카드 내부 본문 모두로 전송을 대조한다.
 - `migrations/postgres/20261229120000_delegation_progress.sql` 1, 19, 24에서 새 위임의 종료와 함께 구 게시자가 건너뛰는 `(turn …)` 표지를 남긴다. 기존 프로젝트 알림을 보존하고 작업이 끝나거나 후속 답 기록이 추가·수정되면 같은 일꾼을 깨운다. 이전 판이 원본 위치를 남기지 않은 과거 카드는 복원 대상에서 제외한다.
 

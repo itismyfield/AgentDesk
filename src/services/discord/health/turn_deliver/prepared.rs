@@ -8,10 +8,19 @@ use super::super::ThreadTurnRuntime;
 use super::super::thread_turn::ThreadHost;
 
 impl HealthRegistry {
+    fn delivery_ready(shared: &super::SharedData) -> bool {
+        use std::sync::atomic::Ordering;
+        shared.restart.reconcile_done.load(Ordering::Acquire)
+            && !super::super::agy_gateway_restarting(shared)
+    }
+
     pub(in crate::services::discord::health) fn live_delivery_runtime(
         shared: &super::SharedData,
     ) -> Result<(super::TurnIo, String), &'static str> {
-        let ctx = shared.gateway_io().ok_or("provider runtime is not ready")?;
+        if !Self::delivery_ready(shared) {
+            return Err("provider runtime is not ready");
+        }
+        let ctx = shared.turn_io().ok_or("provider runtime is not ready")?;
         let token = shared
             .http
             .cached_bot_token
@@ -88,11 +97,8 @@ impl HealthRegistry {
         let prepared_hosted = if verified_recorded
             || super::agy_turn_recorded(&request.provider, channel)
         {
-            use std::sync::atomic::Ordering;
             let unavailable = |reason: &str| HumanInputError::RuntimeUnavailable(reason.to_owned());
-            if !shared.restart.reconcile_done.load(Ordering::Acquire)
-                || super::super::agy_gateway_restarting(&shared)
-            {
+            if !Self::delivery_ready(&shared) {
                 return Err(unavailable("agy gateway not ready"));
             }
             if let Some(thread) = thread {
@@ -155,14 +161,11 @@ impl HealthRegistry {
         use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
         use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
         use crate::services::discord::router::{input_payload::steering_frame, offer_seat};
-        use std::sync::atomic::Ordering;
 
         if request.provider != super::ProviderKind::Antigravity
             || request.text.trim().is_empty()
             || crate::services::discord::commands::is_text_command(&request.text)
-            || !shared.restart.reconcile_done.load(Ordering::Acquire)
-            || shared.restart.restart_pending.load(Ordering::Acquire)
-            || shared.restart.shutting_down.load(Ordering::Acquire)
+            || !Self::delivery_ready(shared)
         {
             return None;
         }
