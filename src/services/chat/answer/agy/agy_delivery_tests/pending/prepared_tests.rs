@@ -1194,7 +1194,7 @@ fn official_resume_without_its_file_opens_a_new_conversation_pg() {
             }
             let sent = rig.produce_with(&request, placement, rig.channel + 11, &projection);
             let plan = sent.await.unwrap();
-            let told = plan.footer.payload.contains("새 세션을 시작했습니다");
+            let told = plan.footer.payload.contains("이전 대화를 잇지 못했어요");
             assert_eq!(told, !opens, "{}", plan.footer.payload);
             assert!(rig.finish(&plan).await);
             let opened = rig.selector().await;
@@ -1237,7 +1237,7 @@ fn official_resume_keeps_selector_until_absence_pg() {
         std::fs::write(&refuse, gone.to_string()).unwrap();
         let (relay, reopened) = rig.send("three", rig.channel + 12).await;
         let footer = &reopened.unwrap().footer.payload;
-        assert!(footer.contains("새 세션을 시작했습니다"), "{footer}");
+        assert!(footer.contains("이전 대화를 잇지 못했어요"), "{footer}");
         std::fs::remove_file(&refuse).unwrap();
         let second = rig.selector().await;
         assert!(second.is_some() && second != known);

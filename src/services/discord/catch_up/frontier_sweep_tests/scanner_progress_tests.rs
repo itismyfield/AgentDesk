@@ -462,12 +462,12 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
     let notices = posts.lock().unwrap().clone();
     let held: Vec<_> = notices
         .iter()
-        .filter(|t| t.contains("보관했고 준비되면 실행합니다"))
+        .filter(|t| t.contains("준비되면 자동으로 전달해요."))
         .collect();
     assert_eq!(held.len(), 1, "{notices:?}");
     assert!(notices.iter().all(|t| !t.starts_with("⛔")), "{notices:?}");
     assert!(
-        held[0].contains("다시 보내지 않으셔도 됩니다"),
+        held[0].contains("/clear로 지운 글만 다시 보내 주세요."),
         "the server runs this input itself: {notices:?}"
     );
 

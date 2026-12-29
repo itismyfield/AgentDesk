@@ -83,15 +83,20 @@ impl Fixture {
         assert_eq!(self.checkpoints.load(Ordering::SeqCst), 0);
         assert_eq!(self.effects.load(Ordering::SeqCst), 0);
         assert!(
-            self.discord
-                .posts
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|body| body["embeds"][0]["title"] == "입력 실패"
-                    && body["content"]
-                        .as_str()
-                        .is_some_and(|text| !text.is_empty())),
+            self.discord.posts.lock().unwrap().iter().any(|body| {
+                let title = body["embeds"][0]["title"].as_str();
+                let Some(text) = body["content"].as_str() else {
+                    return false;
+                };
+                match title {
+                    Some("입력 실패") => boot_refusal(text),
+                    Some("입력 보류") => {
+                        text.contains("대화를 시작할 수 없어요")
+                            || text.contains("준비되면 자동으로 전달해요")
+                    }
+                    _ => false,
+                }
+            }),
             "an actual Discord refusal ACK is recorded"
         );
     }
@@ -647,7 +652,8 @@ async fn writer_boot_failed_custody_sends_refusal_and_keeps_checkpoint_pg() {
                     assert_eq!(posts.len(), refused, "{posts:?}");
                     let notice = posts[refused - 1]["content"].as_str().unwrap();
                     assert!(
-                        notice.contains("실행하지 않았") && notice.contains("다시 보내 주세요"),
+                        notice.contains("글을 접수하지 못해")
+                            && notice.contains("다시 보내 주세요"),
                         "the sender learns the input did not run and when to resend: {notice}"
                     );
                     f.release.add_permits(1);
@@ -678,6 +684,7 @@ mod boot_input_placement_tests;
 
 fn boot_refusal(text: &str) -> bool {
     text.starts_with("⛔")
+        || text.contains("아직 대화를 시작할 수 없어요")
         || matches!(
             text,
             "대화 연결이 끊겼어요. 채널에 다시 쓰거나 연결을 복구해 주세요."

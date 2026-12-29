@@ -650,13 +650,10 @@ fn setting_wait_keeps_input_through_transition_and_restart_pg() {
                     (MESSAGE, item.text)
                 );
                 assert!(items(&active).await.is_empty());
-                assert!(
-                    !posts
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .any(|post| post.to_string().contains("이 입력을 폐기했습니다"))
-                );
+                assert!(!posts.lock().unwrap().iter().any(|post| {
+                    post.to_string()
+                        .contains("이전 대화를 이어가지 못해 글을 처리하지 못했어요")
+                }));
             }
             pool.close().await;
             db.drop().await;
