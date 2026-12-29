@@ -1,13 +1,11 @@
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::formatting::text_reply;
-use crate::services::discord::id_bridge;
-use crate::services::discord::outbound::bot_http::provider_http;
+use crate::services::chat::formatting::text_reply;
+use crate::services::chat::ids;
+use crate::services::chat::outbound::bot_http::provider_http;
 use crate::services::session_host::surface_policy::uses_relay;
 
-use super::super::{
-    Error, formatting::Context, model_catalog::effort::codex_supports_fast, org_schema,
-};
+use super::super::{Error, formatting::Context, models::effort::codex_supports_fast, org_schema};
 use super::config::provider_settings::settings_store_channel;
 use super::config::{
     feature_target, resolve_model_for_turn, session_toggle_reset_line, update_channel_fast_mode,
@@ -39,10 +37,10 @@ pub(super) fn feature_scope_notice(shared_with_parent: bool) -> &'static str {
 
 #[doc = "현재 대화의 빠른 모드를 켜거나 끕니다"]
 #[poise::command(slash_command, rename = "fast")]
-pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(), Error> {
+pub(in crate::services::chat) async fn cmd_fast(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, "/fast");
 
-    let channel_id = id_bridge::channel_id(ctx.channel_id());
+    let channel_id = ids::channel_id(ctx.channel_id());
     let (effective_provider, _) = feature_target(ctx).await;
     if let Err(reason) = effective_provider.session_feature(|f| f.fast) {
         text_reply::say(ctx, reason).await?;
@@ -74,7 +72,7 @@ pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(
     Ok(())
 }
 
-pub(in crate::services::discord) async fn fast_save_notice(
+pub(in crate::services::chat) async fn fast_save_notice(
     shared: &std::sync::Arc<super::super::SharedData>,
     token: &str,
     channel_id: ChannelId,

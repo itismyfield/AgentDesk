@@ -1,7 +1,7 @@
 use super::*;
-use crate::services::discord::catch_up::boot_catch_up_with_api;
-use crate::services::discord::catch_up::scan_progress::{self as progress};
-use crate::services::discord::runtime_bootstrap::register_candidates;
+use crate::services::chat::catch_up::boot_catch_up_with_api;
+use crate::services::chat::catch_up::scan_progress::{self as progress};
+use crate::services::chat::connect::register_candidates;
 
 #[tokio::test(flavor = "current_thread")]
 async fn phase1_open_retry_pages_past_terminal_noise_to_new_inputs() {
@@ -100,7 +100,7 @@ async fn i7441_scanner_progress_survives_restart_and_newer_intake_checkpoint() {
             .unwrap();
     }
     let fresh = id(2, 30);
-    let shared = discord::make_shared_data_for_tests();
+    let shared = chat::make_shared_data_for_tests();
     {
         let mut settings = shared.settings.write().await;
         settings.owner_user_id = Some(OWNER_ID);
@@ -147,7 +147,7 @@ async fn transferred_checkpoint_thread_is_retired_by_either_sweep_phase() {
             .build(),
     );
 
-    let bindings = discord::settings::list_registered_channel_bindings();
+    let bindings = chat::settings::list_registered_channel_bindings();
     let foreign = crate::services::channel_roles::channels_owned_by_other_providers(
         &bindings,
         fx.provider.as_str(),
@@ -211,7 +211,7 @@ async fn transferred_checkpoint_thread_is_retired_by_either_sweep_phase() {
             }
         }
         results.push((
-            discord::resolve_runtime_channel_binding_status(&(&http).into(), &fx.provider, channel)
+            chat::resolve_runtime_channel_binding_status(&(&http).into(), &fx.provider, channel)
                 .await,
             api.enqueue_log().len(),
             api.fetch_log().len(),
@@ -243,8 +243,8 @@ async fn transferred_checkpoint_files_do_not_bypass_candidate_routing() {
     let settings = fx.shared.settings.read().await;
     let foreign_parent = ChannelId::new(8_808_200);
     let thread = ChannelId::new(8_808_202);
-    discord::session_runtime::remember_thread_parent_for_tests(thread, foreign_parent);
-    discord::agentdesk_config::write_bindings_for_test(
+    chat::session_runtime::remember_thread_parent_for_tests(thread, foreign_parent);
+    chat::agentdesk_config::write_bindings_for_test(
         fx.root.path(),
         serde_json::json!([
             {"id": "moved", "name": "Moved", "provider": "antigravity",
@@ -256,7 +256,7 @@ async fn transferred_checkpoint_files_do_not_bypass_candidate_routing() {
         ]),
     );
     let foreign = crate::services::channel_roles::channels_owned_by_other_providers(
-        &discord::settings::list_registered_channel_bindings(),
+        &chat::settings::list_registered_channel_bindings(),
         fx.provider.as_str(),
     );
     let mut results = Vec::new();
@@ -302,7 +302,7 @@ async fn transferred_checkpoint_files_do_not_bypass_candidate_routing() {
 fn transferred_checkpoint_retries_cannot_reintroduce_candidates() {
     use super::super::super::insert_retry_candidates;
 
-    let shared = discord::make_shared_data_for_tests();
+    let shared = chat::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let api = StrictApi::new(&shared);
     let keys = [8_808_301, 8_808_302, 8_808_303, 8_808_304, 8_808_305].map(ChannelId::new);
@@ -338,8 +338,8 @@ async fn i10742_guild_and_forum_lists_wait_for_a_discord_request_slot_pg() {
 
     use crate::config::decisions::DecisionsConfig;
     use crate::db::test_postgres_db::TestPostgresDb;
-    use crate::services::discord::catch_up::o_threads::discovery_guilds;
-    use crate::services::discord::decision_forums::resolve_or_create;
+    use crate::services::chat::catch_up::o_threads::discovery_guilds;
+    use crate::services::chat::decision_forums::resolve_or_create;
 
     let requests = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&requests);
@@ -410,16 +410,16 @@ async fn i10742_guild_and_forum_lists_wait_for_a_discord_request_slot_pg() {
 }
 
 #[cfg(unix)]
-fn live_request(input: &serenity::Message) -> discord::router::IntakeRequest {
+fn live_request(input: &serenity::Message) -> chat::input::IntakeRequest {
+    use crate::services::chat::input;
     use crate::services::cluster::intake_turn::{IntakePromptOrigin, TurnKind};
-    use crate::services::discord::router;
 
-    router::IntakeRequest {
+    input::IntakeRequest {
         intake_outbox_id: None,
-        channel_id: id_bridge::channel_id(input.channel_id),
-        user_msg_id: id_bridge::message_id(input.id),
+        channel_id: ids::channel_id(input.channel_id),
+        user_msg_id: ids::message_id(input.id),
         source_message_ids: Vec::new(),
-        request_owner: id_bridge::user_id(input.author.id),
+        request_owner: ids::user_id(input.author.id),
         request_owner_name: "requester".into(),
         user_text: input.content.clone(),
         reply_to_user_message: false,
@@ -438,7 +438,7 @@ fn live_request(input: &serenity::Message) -> discord::router::IntakeRequest {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
-    use crate::services::discord::router::{self, boot_probe};
+    use crate::services::chat::input::{self, boot_probe};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let fx = Fixture::new().await;
@@ -446,8 +446,8 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
     let (old, input) = (id(1, 700), human(channel, id(2, 30)));
     fx.seed_checkpoint(channel, old);
     let (http, server, posts) = recording_thread(7_651_401, channel, None).await;
-    let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
-    let deps = router::IntakeDeps {
+    let _rest = crate::services::chat::shared_state::test_rest::install(http.clone());
+    let deps = input::IntakeDeps {
         io: (&http).into(),
         cache: None,
         ctx_for_chained_dispatch: None,
@@ -475,7 +475,7 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
         .with_history(channel, vec![own_reply(channel, old), input.clone()]);
     fx.sweep(&api).await;
     let queued =
-        crate::services::discord::catch_up::fixtures::queued_items_for_tests(&fx.shared, channel)
+        crate::services::chat::catch_up::fixtures::queued_items_for_tests(&fx.shared, channel)
             .await;
     assert_eq!(queued.len(), 1);
 
@@ -483,22 +483,20 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
     let runs = Arc::new(AtomicUsize::new(0));
     let done = Arc::new(tokio::sync::Notify::new());
     let _probe = boot_probe::boot_input_effect_probe_for_tests(runs.clone(), done.clone());
-    let _ready = crate::services::discord::health::HostedReadyChannel::claude(channel.get());
+    let _ready = crate::services::chat::status::HostedReadyChannel::claude(channel.get());
     let token = &fx.shared.http.cached_bot_token;
     token.set("fixture".into()).unwrap();
-    crate::services::discord::router::wake_installed_owner(&fx.shared, channel).await;
+    crate::services::chat::input::wake_installed_owner(&fx.shared, channel).await;
     tokio::time::timeout(Duration::from_secs(5), done.notified())
         .await
         .unwrap();
     crate::test_support::wait::poll_within(
         async || {
-            crate::services::discord::catch_up::fixtures::queued_items_for_tests(
-                &fx.shared, channel,
-            )
-            .await
-            .is_empty()
-            .then_some(())
-            .ok_or_else(|| "owner has not settled input".into())
+            crate::services::chat::catch_up::fixtures::queued_items_for_tests(&fx.shared, channel)
+                .await
+                .is_empty()
+                .then_some(())
+                .ok_or_else(|| "owner has not settled input".into())
         },
         Duration::from_secs(5),
         "actual owner settled",
@@ -510,7 +508,7 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
         .with_history(channel, vec![own_reply(channel, old), input.clone()]);
     fx.sweep(&sweep).await;
     assert!(
-        crate::services::discord::catch_up::fixtures::queued_items_for_tests(&fx.shared, channel)
+        crate::services::chat::catch_up::fixtures::queued_items_for_tests(&fx.shared, channel)
             .await
             .is_empty()
     );
@@ -524,10 +522,10 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{external, test_support};
     use crate::db::intake_outbox as outbox;
     use crate::domain::channel::ChannelInfo;
+    use crate::services::chat::connect::owner_execution;
     use crate::services::cluster::intake_router_hook::owner_record::{
         OwnerIdentity, cleanup, snapshot,
     };
-    use crate::services::discord::runtime_bootstrap::owner_execution;
     use crate::services::tui_o::{channel_policy::BootChannels, cutover};
     use crate::test_support::wait::poll_within;
 
@@ -550,7 +548,7 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
                 Some("mac-b"),
             )
             .await;
-        fx.shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        fx.shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         Arc::get_mut(&mut fx.shared).unwrap().provider = fx.provider.clone();
         fx.shared.settings.write().await.owner_user_id = Some(OWNER_ID);
         fx.shared.settings.write().await.allow_all_users = true;
@@ -559,9 +557,9 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
             .cached_bot_token
             .set("fixture".into())
             .unwrap();
-        let bot = live.then_some(discord::test_fixtures::BOT_ID);
+        let bot = live.then_some(chat::test_fixtures::BOT_ID);
         let (http, server, _) = recording_thread(parent, channel, bot).await;
-        let _rest = discord::shared_state::test_rest::install(http.clone());
+        let _rest = chat::shared_state::test_rest::install(http.clone());
         let mut owner = test_support::owner(&channel.to_string());
         owner.provider = name.into();
         owner.owner_node = "mac-b".into();
@@ -591,7 +589,7 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
         )));
         let discover = || {
             owner_execution::refresh_on(&fx.provider, Some(pool), |channel| {
-                discord::queue_io::input_owner::closed::wake_waiting_owner(&fx.shared, channel)
+                chat::queue::input_owner::closed::wake_waiting_owner(&fx.shared, channel)
             })
         };
         let claim = || outbox::claim_pending_for_target(pool, "mac-b", name, "worker");
@@ -620,14 +618,14 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
             std::future::ready(()),
         );
         if live {
-            use discord::test_fixtures::gateway_context_for_test;
-            use discord::tui_prompt_relay::relay_e2e::discord_mock;
+            use chat::terminal::relay_e2e::discord_mock;
+            use chat::test_fixtures::gateway_context_for_test;
             write_role_map(fx.root.path(), &fx.provider, parent.into());
             fx.shared.settings.write().await.allowed_channel_ids = vec![parent];
             let (_, url, gateway) =
                 discord_mock::start(discord_mock::DiscordMockState::new()).await;
             let ctx = gateway_context_for_test(http.clone(), url).await;
-            let data = discord::Data {
+            let data = chat::Data {
                 shared: fx.shared.clone(),
                 token: "fixture".into(),
                 provider: fx.provider.clone(),
@@ -641,7 +639,7 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
                 let mut new_message = human(channel, message);
                 new_message.guild_id = Some(serenity::GuildId::new(42));
                 let event = serenity::FullEvent::Message { new_message };
-                let send = Box::pin(discord::router::handle_event(&ctx, &event, &data));
+                let send = Box::pin(chat::input::handle_event(&ctx, &event, &data));
                 tokio::time::timeout(Duration::from_secs(5), send)
                     .await
                     .expect("a standalone bound thread has no parent starter to wait for")
@@ -651,7 +649,7 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
                 }
             }
             gateway.abort();
-            use discord::turn_finalizer::test_support::native_turn::exit_notices;
+            use chat::finish::test_support::native_turn::exit_notices;
             let notices = exit_notices(pool, channel.get()).await;
             assert!(notices.iter().any(|s| s.contains("컴퓨터")), "{notices:?}");
             assert!(notices.iter().any(|s| s.contains("원래 창")), "{notices:?}");
@@ -665,7 +663,7 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
         }
         let drained = poll_within(
             async || {
-                let remaining = discord::mailbox_snapshot(&fx.shared, channel)
+                let remaining = chat::mailbox_snapshot(&fx.shared, channel)
                     .await
                     .queue_depth();
                 (remaining == 0)
@@ -720,17 +718,17 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::domain::channel::ChannelInfo;
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::chat::input::{self, boot_probe};
     use crate::services::cluster::attachment_transfer::uploads::{
         AttachmentMessageIdentity, StagedBundle, Upload,
     };
-    use crate::services::discord::router::{self, boot_probe};
     use crate::services::tui_o::{cutover, ownership::execution};
 
     let mut fx = Fixture::new().await;
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let restart = async || {
-        let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let mut settings = shared.settings.write().await;
         settings.owner_user_id = Some(OWNER_ID);
         settings.allow_all_users = true;
@@ -754,8 +752,8 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
         .unwrap()
         .install_execution_observation(unbound.get(), observation);
     let (http, server, posts) = recording_thread(parent, unbound, None).await;
-    let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
-    let deps = router::IntakeDeps {
+    let _rest = crate::services::chat::shared_state::test_rest::install(http.clone());
+    let deps = input::IntakeDeps {
         io: (&http).into(),
         cache: None,
         ctx_for_chained_dispatch: None,
@@ -801,7 +799,7 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
         if channel == unbound {
             assert!(finished, "refused message left unread: {notices:?}");
             assert!(
-                !discord::mailbox_snapshot(&fx.shared, channel)
+                !chat::mailbox_snapshot(&fx.shared, channel)
                     .await
                     .holds_input()
             );
@@ -820,11 +818,11 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
         (500, 10003, false),
         (404, 10003, true),
     ] {
-        use discord::test_fixtures::discord_http::MockDiscord;
+        use chat::test_fixtures::discord_http::MockDiscord;
         let error = serde_json::json!({"code":code,"message":"Unknown Channel"});
         let mock =
             MockDiscord::start_with(Arc::new(move |_, _| Some((status, error.clone())))).await;
-        let _failed = discord::shared_state::test_rest::install(mock.http.clone());
+        let _failed = chat::shared_state::test_rest::install(mock.http.clone());
         let mut finished = false;
         boot_probe::dispatch_boot_live_for_tests(&deps, live_request(&lost), || finished = true)
             .await
@@ -835,7 +833,7 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
     drop(boot);
     fx.shared = restart().await;
     posts.lock().unwrap().clear();
-    let deps = router::IntakeDeps {
+    let deps = input::IntakeDeps {
         shared: &fx.shared,
         io: (&http).into(),
         cache: None,
@@ -844,7 +842,7 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
     };
     let mut api = StrictApi::new(&fx.shared);
     for input in history {
-        let channel = id_bridge::channel_id(input.channel_id);
+        let channel = ids::channel_id(input.channel_id);
         if channel == unbound {
             let request = live_request(&input);
             boot_probe::dispatch_boot_payload_for_tests(&deps, request, Vec::new(), || {})
@@ -1103,7 +1101,7 @@ async fn boot_uses_the_authenticated_ready_bot_without_an_extra_rest_lookup() {
     let cache = serenity::cache::Cache::new();
     let mut ready: serenity::ReadyEvent = serde_json::from_value(serde_json::json!({
         "v": 10,
-        "user": crate::services::discord::test_fixtures::discord_user_json(CURRENT_BOT_ID, "catch-up-bot", true),
+        "user": crate::services::chat::test_fixtures::discord_user_json(CURRENT_BOT_ID, "catch-up-bot", true),
         "guilds": [],
         "session_id": "catch-up-8620",
         "resume_gateway_url": "wss://example.invalid",

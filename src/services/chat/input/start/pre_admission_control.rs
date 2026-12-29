@@ -1,0 +1,182 @@
+use super::super::super::marks::note_intake_turn_cleared_current as tv_clear_current;
+use super::*;
+use crate::services::tui_prompt_control::{
+    CODEX_LOCAL_CONTROLS, CodexInputClass, classify_codex_input,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PreAdmissionRoute {
+    Continue,
+    LocalControl { name: String, args: String },
+    RejectControl { raw_name: String },
+}
+
+pub(super) enum PreAdmission {
+    HandledLocally,
+    Continue,
+}
+
+pub(super) fn route(
+    provider: &ProviderKind,
+    has_preloaded_uploads: bool,
+    user_text: &str,
+) -> PreAdmissionRoute {
+    if has_preloaded_uploads {
+        return PreAdmissionRoute::Continue;
+    }
+    if !matches!(provider, ProviderKind::Codex) {
+        return PreAdmissionRoute::Continue;
+    }
+    match classify_codex_input(user_text) {
+        CodexInputClass::LocalControl { name, args } => {
+            PreAdmissionRoute::LocalControl { name, args }
+        }
+        CodexInputClass::UnsupportedControl { raw_name } => {
+            PreAdmissionRoute::RejectControl { raw_name }
+        }
+        CodexInputClass::ProviderPrompt => PreAdmissionRoute::Continue,
+    }
+}
+
+pub(super) fn may_complete_locally(user_text: &str) -> bool {
+    matches!(
+        classify_codex_input(user_text),
+        CodexInputClass::LocalControl { .. } | CodexInputClass::UnsupportedControl { .. }
+    )
+}
+
+pub(super) async fn take_channel_input_state(
+    shared: &Arc<SharedData>,
+    channel_id: ChannelId,
+) -> (
+    crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+    bool,
+) {
+    let mut data = shared.core.lock().await;
+    data.sessions
+        .get_mut(&channel_id)
+        .map(|s| {
+            let was_cleared = s.cleared;
+            s.cleared = false;
+            (std::mem::take(&mut s.pending_uploads), was_cleared)
+        })
+        .unwrap_or_default()
+}
+
+fn codex_control_notice(routed: &PreAdmissionRoute) -> Option<(&'static str, String)> {
+    match routed {
+        PreAdmissionRoute::LocalControl { name, args } => {
+            let mut notice = format!(
+                "`{name}` 은 로컬에서 끝나는 Codex 컨트롤이라 provider 턴을 만들지 않았습니다."
+            );
+            if name == "/model" {
+                notice.push_str("\n모델을 바꾸려면 Discord의 슬래시 명령 `/model`을 쓰세요.");
+                if !args.is_empty() {
+                    notice.push_str(" 입력한 값은 적용되지 않았습니다.");
+                }
+            }
+            Some(("codex_local_control", notice))
+        }
+        PreAdmissionRoute::RejectControl { raw_name } => Some((
+            "codex_unsupported_control",
+            format!(
+                "지원하지 않는 명령입니다: `{raw_name}`\n지원 명령: {}\n경로를 보내려던 것이라면 하위 경로를 붙이거나(`/data/x`) 문장 앞에 단어를 두세요.",
+                CODEX_LOCAL_CONTROLS.join(", ")
+            ),
+        )),
+        _ => None,
+    }
+}
+
+async fn send_pre_admission_notice(
+    shared: &Arc<SharedData>,
+    channel_id: ChannelId,
+    reason_code: &'static str,
+    notice: &str,
+) {
+    let notice = crate::services::chat::session_notice::subtext("ℹ️", notice);
+    if let Err(error) = shared.say(channel_id, &notice, true).await {
+        tracing::warn!(
+            channel_id = channel_id.get(),
+            reason_code,
+            "failed to send Codex pre-admission control notice: {error}"
+        );
+        let target = format!("channel:{}", channel_id.get());
+        let session_key =
+            build_adk_session_key(shared, channel_id, &ProviderKind::Codex, None).await;
+        crate::services::message_outbox::enqueue_lifecycle_notification_best_effort_async(
+            shared.pg_pool.as_ref(),
+            &target,
+            session_key.as_deref(),
+            reason_code,
+            &notice,
+        )
+        .await;
+    }
+}
+
+pub(super) async fn handled_locally(owner: Option<OwnerTurn>) -> Result<IntakeExecution, Error> {
+    if let Some(owner) = owner {
+        owner.complete_locally().await;
+    }
+    Ok(IntakeExecution::Executed)
+}
+
+pub(super) async fn resolve(
+    runtime: (&Arc<SharedData>, &ProviderKind, bool),
+    channels: (ChannelId, MessageId),
+    user_text: &str,
+) -> PreAdmission {
+    let (shared, provider, has_preloaded_uploads) = runtime;
+    let (channel_id, user_msg_id) = channels;
+    match route(provider, has_preloaded_uploads, user_text) {
+        PreAdmissionRoute::Continue => PreAdmission::Continue,
+        control => {
+            if !super::super::super::is_internal_message_id(user_msg_id) {
+                tv_clear_current(shared, channel_id, user_msg_id, "intake_local_control").await;
+            }
+            if let Some((reason, notice)) = codex_control_notice(&control) {
+                send_pre_admission_notice(shared, channel_id, reason, &notice).await;
+            }
+            PreAdmission::HandledLocally
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod pre_admission_control_tests {
+    use super::*;
+
+    fn cont() -> PreAdmissionRoute {
+        PreAdmissionRoute::Continue
+    }
+
+    fn codex(text: &str) -> PreAdmissionRoute {
+        route(&ProviderKind::Codex, false, text)
+    }
+
+    #[test]
+    fn route_branch_table_is_pinned() {
+        let model = |args: &str| PreAdmissionRoute::LocalControl {
+            name: "/model".to_string(),
+            args: args.to_string(),
+        };
+        let reject = |raw: &str| PreAdmissionRoute::RejectControl {
+            raw_name: raw.to_string(),
+        };
+        let carried = |text: &str| route(&ProviderKind::Codex, true, text);
+        assert_eq!(codex("/model"), model(""));
+        for args in ["", "example-model"] {
+            let (reason, notice) = codex_control_notice(&model(args)).unwrap();
+            assert_eq!(reason, "codex_local_control");
+            assert!(notice.contains("슬래시 명령 `/model`"));
+        }
+        assert_eq!(codex("/model gpt-5.6-codex"), model("gpt-5.6-codex"));
+        assert_eq!(codex("/tmp 용량을 설명해줘"), cont());
+        assert_eq!(codex("/model\n실제 요청"), cont());
+        assert_eq!(codex("/frobnicate"), reject("/frobnicate"));
+        assert_eq!(codex("/goal clear"), reject("/goal"));
+        assert_eq!(carried("/model"), cont());
+        assert_eq!(carried("/frobnicate"), cont());
+    }
+}

@@ -11,7 +11,7 @@ use super::{DEFERRED, PREFIX, Rotation, STARTS, patch};
 use crate::db::postgres::shared_config::{Setting, delete_settings};
 use crate::db::session_transcripts::SESSION_ROTATION_ATTEMPTS as MAX_ATTEMPTS;
 use crate::domain::human_input::ExternalHold;
-use crate::services::discord::health::HealthRegistry;
+use crate::services::chat::status::HealthRegistry;
 
 const RECHECK: Duration = Duration::from_secs(2);
 const UNKNOWN_WAIT: Duration = Duration::from_secs(60);

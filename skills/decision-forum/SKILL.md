@@ -64,7 +64,7 @@ agentdesk decision close <ref|id> "결론"
 - 빠진 칸이 있으면 `DECISION_SPEC_MISSING` 뒤에 이름을 모두 표시한다. 하나만 고르는 글의 선택지는 2~5개, 여러 개 고르는 글의 항목은 1~25개다(`DECISION_OPTION_COUNT`). 조각 키나 설명 없는 이슈 번호는 `DECISION_INTERNAL_NAME`으로 거절한다. 조각 키는 일상어로 풀고, 이슈는 `#1234(무엇이 바뀌는지)`처럼 쓴다.
 - 스크립트가 맥락은 `context`로, 선택지별 설명은 `detail`로 조립한다. API는 제목·조립된 맥락·선택지 이름과 설명·에이전트·ref의 합을 UTF-16 1,400단위로 제한한다. 짧은 시간에 읽고 고를 수 있는 길이이고, 서버가 멘션·추천 %·상태를 붙이고 고른 선택지 이름을 상태 줄에 다시 적어도 Discord Components V2 글 한도 4,000자 안에 들어간다. 이를 넘으면 `DECISION_TOO_LONG`으로 거절한다. 거절된 요청은 추천을 조회하거나 게시하지 않는다.
 
-게시 전에 제목·본문·선택지와 실제 단추를 읽어 봅니다. HTTP 422와 `decision_purpose_unclear`를 받으면 무엇을 왜 고르는지, `decision_buttons_unclear`를 받으면 단추마다 어떤 결과가 생기는지 명확히 적어 같은 `ref`로 다시 요청하세요. 이때까지 글은 게시되지 않으며 사용자 답을 기다릴 필요가 없습니다. 판정이 불확실하거나 지연되면 게시합니다.
+게시 전에 제목·본문·선택지와 실제 버튼을 읽어 봅니다. HTTP 422와 `decision_purpose_unclear`를 받으면 무엇을 왜 고르는지, `decision_buttons_unclear`를 받으면 버튼마다 어떤 결과가 생기는지 명확히 적어 같은 `ref`로 다시 요청하세요. 이때까지 글은 게시되지 않으며 사용자 답을 기다릴 필요가 없습니다. 판정이 불확실하거나 지연되면 게시합니다.
 
 서버는 요청을 받은 뒤 내부 `decision_gate`로 선택지별 추천 %(합계 100)를 계산한다. 일시 오류는 재시도한다. 게시 시점에 판정을 받지 못하면 "추천 확인 불가"로 먼저 게시하고, 후속 판정이 도착하면 같은 글을 갱신한다. 요청자는 %를 계산하거나 지어내지 않는다. 여러 개 고르는 글에서는 %를 조회하지 않는다.
 
@@ -96,7 +96,8 @@ agentdesk decision close <ref|id> "결론"
 
 - 사용자는 버튼, 숫자(`2`, `2번`), 선택지 이름으로 한 번 선택한다. 그 밖의 답글은 의견으로 전달되고 글은 열려 있다.
 - 선택이 전달되면 글은 스스로 닫힌다. 의견이나 채팅으로 결론이 났으면 요청한 세션이 `close`로 결론을 남긴다. `reply`는 받는 사람을 멘션하며 닫힌 글을 다시 열지 않는다.
-- 요청한 호스트의 같은 런타임에서만 `get`·`reply`·`close`를 쓸 수 있다. 같은 `ref`가 여러 요청을 가리키면 id로 부른다.
+- 사용자의 선택을 반영한 뒤 `agentdesk decision result <ref|id> "처리 결과"`로 한 줄을 남긴다. 받는 사람을 멘션하지 않는다. 여러 건이면 요청과 결과를 한 쌍씩 이어 쓴다. 입력한 순서대로 처리하며 실패한 요청에서 멈춘다.
+- 요청한 호스트의 같은 런타임에서만 `get`·`reply`·`close`·`result`를 쓸 수 있다. 같은 `ref`가 여러 요청을 가리키면 id로 부른다.
 - 이미 채팅에서 결정이 나왔다면 새 글을 올리지 않는다. 선택, 이유, 후속 조치는 프로젝트 결정 기록에 남긴다. 공개 문서에는 개인 식별자·비밀값을 기록하지 않는다.
 
-저장소 대조: `skills/decision-forum/scripts/decision_ask.py`, `src/cli/decision.rs`, `src/server/routes/domains/runtime.rs`, `src/server/routes/decisions.rs`, `src/services/discord/decisions/mod.rs`.
+저장소 대조: `skills/decision-forum/scripts/decision_ask.py`, `src/cli/decision.rs`, `src/server/routes/domains/runtime.rs`, `src/server/routes/decisions.rs`, `src/services/chat/decisions/mod.rs`.

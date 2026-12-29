@@ -1,0 +1,85 @@
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from audit_maintainability.checks.module_layers import analyze
+from audit_maintainability.checks.structure_ratchet import compare, renamed_modules
+
+
+class ModuleRenameTests(unittest.TestCase):
+    def revisions(self, *, extra_edge=False, split=False, reverse=False, rename=True, move_child=False):
+        with TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", str(repo), "-c", "user.name=fixture", "-c", "user.email=fixture@example.test", *args],
+                    text=True,
+                ).strip()
+
+            git("init", "-q")
+            shared = repo / "src/services/adapter"
+            shared.mkdir(parents=True)
+            (shared / "right.rs").write_text("pub fn run() { super::third::run(); }\n")
+            (shared / "third.rs").write_text("pub fn run() { super::left::run(); }\n")
+            graphs = []
+            for index, name in enumerate(("discord", "chat")):
+                root = "src/adk_chat_lib.rs" if index and rename else "src/adk_discord_lib.rs"
+                if index and rename:
+                    git("mv", "src/adk_discord_lib.rs", root)
+                (repo / "Cargo.toml").write_text(f'[package]\nname="example"\nversion="0.1.0"\n[lib]\npath="{root}"\n')
+                separate = split and index
+                if move_child:
+                    detail = repo / "src/services" / ("detail.rs" if index else "adapter/detail.rs")
+                    if index:
+                        git("mv", "src/services/adapter/detail.rs", "src/services/detail.rs")
+                    else:
+                        detail.write_text("pub fn detail() {}\n")
+                (repo / root).write_text(
+                    'pub mod services {\n    #[path = "adapter"]\n'
+                    f'    pub mod {name} {{\n'
+                    '        pub mod left;\n        pub mod right;\n        pub mod third;\n'
+                    + ('        pub mod detail;\n' if move_child and not index else '')
+                    + ('' if separate else '        pub mod context {}\n')
+                    + '    }\n' + ('    pub mod context {}\n' if separate else '')
+                    + ('    pub mod detail;\n' if move_child and index else '') + '}\n'
+                )
+                more = " super::third::run();" if extra_edge and index else ""
+                (shared / "left.rs").write_text(f"pub fn run() {{ super::right::run();{more} }}\n")
+                git("add", "-A")
+                git("commit", "-qm", name)
+                graphs.append(analyze(repo, measure_structure=True)["structure"])
+            self.assertEqual([len(g["cyclic_edges"]) for g in graphs], [3, 3 + extra_edge])
+            refs = ["HEAD~1", "HEAD"]
+            if reverse:
+                refs.reverse()
+                graphs.reverse()
+            moves = renamed_modules(repo, *refs, *graphs)
+            return compare(*graphs, moves)["errors"]
+
+    def test_crate_and_inline_module_rename_keeps_existing_cycle(self):
+        self.assertEqual(self.revisions(), [])
+
+    def test_extra_cyclic_edge_is_still_reported(self):
+        errors = self.revisions(extra_edge=True)
+        self.assertEqual([e["code"] for e in errors], ["new-cyclic-dependency"])
+        self.assertIn("1 directed dependencies", errors[0]["message"])
+        self.assertIn("chat::left -> src/adk_chat_lib.rs::crate::services::chat::third", errors[0]["message"])
+
+    def test_split_or_merge_cannot_supply_a_prefix(self):
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                self.assertEqual([e["code"] for e in self.revisions(split=True, reverse=reverse)],
+                                 ["new-cyclic-dependency"])
+
+    def test_renamed_child_crossing_the_boundary_prevents_a_prefix_match(self):
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                errors = self.revisions(move_child=True, reverse=reverse)
+                self.assertEqual([e["code"] for e in errors], ["new-cyclic-dependency"])
+
+    def test_same_files_without_a_git_rename_are_not_evidence(self):
+        self.assertEqual([e["code"] for e in self.revisions(rename=False)], ["new-cyclic-dependency"])

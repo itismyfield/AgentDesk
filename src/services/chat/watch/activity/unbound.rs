@@ -1,0 +1,402 @@
+use std::collections::BTreeMap;
+
+use crate::config::channel_effective_tui_request;
+use crate::config::{Config, session_hosts::ChannelEndpoint};
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedExecution, HostedLookup, HostedObservation, HostedOwner, HostedRecord, HostedState,
+};
+use crate::domain::provider::ProviderKind;
+use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::channel_roles::RegisteredChannelBinding;
+use crate::services::chat::adk_session;
+use crate::services::session_host::{
+    HostKindMarker, HostWitness, session_record_witness,
+    thread_host::{self, PolicyHost},
+};
+use crate::services::tui_o::{
+    shadow::ShadowProvider,
+    writer::binding::{BindingEvent, BindingRecord},
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    Core,
+    Fallback,
+    Binding(u64),
+    Canonical,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub name: String,
+    pub origin: Origin,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidates {
+    channel: u64,
+    provider: ProviderKind,
+    pub current: Option<String>,
+    pub names: Vec<Candidate>,
+    pub conflict: bool,
+    pub bound_history: Vec<String>,
+}
+
+pub fn observe_candidates(
+    channel: u64,
+    provider: &ProviderKind,
+    core: Option<&str>,
+    fallback: &[RegisteredChannelBinding],
+    events: &[BindingEvent],
+) -> Result<Candidates, String> {
+    #[cfg(any(test, feature = "test-support"))]
+    dormancy_hook_test_support::reached(channel, dormancy_hook_test_support::Site::Collect);
+    let shadow = match provider {
+        ProviderKind::Claude => ShadowProvider::Claude,
+        ProviderKind::Codex => ShadowProvider::Codex,
+        _ => return Err("provider unsupported".into()),
+    };
+    let mut names = Vec::new();
+    if let Some(basis) = core {
+        if basis.trim().is_empty() {
+            return Err("blank core basis".into());
+        }
+        names.push(Candidate {
+            name: provider.build_tmux_session_name(basis),
+            origin: Origin::Core,
+        });
+    }
+    for registered in fallback
+        .iter()
+        .filter(|r| r.channel_id == channel && r.owner_provider == *provider)
+    {
+        if let Some(basis) = &registered.fallback_name {
+            if basis.trim().is_empty() {
+                return Err("blank fallback basis".into());
+            }
+            names.push(Candidate {
+                name: provider.build_tmux_session_name(basis),
+                origin: Origin::Fallback,
+            });
+        }
+    }
+    let current = names.first().map(|c| c.name.clone());
+    let conflict = names.iter().any(|c| Some(&c.name) != current.as_ref());
+    let mut previous = 0;
+    for event in events {
+        if event.channel_id != channel || event.provider != shadow || event.seq <= previous {
+            return Err("foreign or unordered binding".into());
+        }
+        previous = event.seq;
+    }
+    if let Some(event) = events
+        .iter()
+        .rev()
+        .find(|e| !matches!(e.record, BindingRecord::Rejected { .. }))
+    {
+        names.push(Candidate {
+            name: event.tmux_session.clone(),
+            origin: Origin::Binding(event.seq),
+        });
+    }
+    if names.iter().any(|c| c.name.trim().is_empty()) {
+        return Err("blank candidate".into());
+    }
+    Ok(Candidates {
+        channel,
+        provider: provider.clone(),
+        current,
+        names,
+        conflict,
+        bound_history: events.iter().map(|e| e.tmux_session.clone()).collect(),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    HistoricalInventory,
+    HostedHistorical,
+    HostedFirstCreate,
+    HostedRetired,
+    Hold(&'static str),
+}
+pub struct HostScope {
+    channel: u64,
+    provider: ProviderKind,
+    name: String,
+    pub result: Scope,
+}
+struct HostReads<'a> {
+    channel: u64,
+    registration: u64,
+    policy_host: &'a PolicyHost,
+    ended_at: Option<&'a ChannelEndpoint>,
+    provider: &'a ProviderKind,
+    token_hash: &'a str,
+    name: &'a str,
+    config: &'a Config,
+    expected_owner: &'a HostedOwner,
+    exact: &'a HostedLookup,
+    canonical: &'a HostedLookup,
+    ended_legacy: bool,
+    runtime: Option<RuntimeHandoffKind>,
+    marker: &'a HostKindMarker,
+}
+fn registered_endpoint(
+    policy: &PolicyHost,
+    registration: u64,
+) -> Result<Option<&ChannelEndpoint>, &'static str> {
+    match policy {
+        PolicyHost::Hosted {
+            via_parent: Some(parent),
+            ..
+        } if *parent != registration => Err("hosted_owner_mismatch"),
+        PolicyHost::Hosted { endpoint, .. } => Ok(Some(endpoint)),
+        PolicyHost::Unknown(_) => Err("host_unresolved"),
+        PolicyHost::Unconfigured => Ok(None),
+    }
+}
+fn host_scope_result(reads: HostReads<'_>) -> Scope {
+    #[cfg(any(test, feature = "test-support"))]
+    dormancy_hook_test_support::reached(reads.channel, dormancy_hook_test_support::Site::Scope);
+    let hold = Scope::Hold;
+    if matches!(reads.marker, HostKindMarker::ReadFailed(_))
+        || matches!(reads.exact, HostedLookup::Unknown(_))
+        || matches!(reads.canonical, HostedLookup::Unknown(_))
+    {
+        return hold("probe_failed");
+    }
+    if reads.exact != reads.canonical {
+        return hold("exact_canonical_mismatch");
+    }
+    if matches!(reads.marker, HostKindMarker::Unrecognized(_))
+        || matches!(
+            session_record_witness(reads.exact),
+            HostWitness::Unrecognized(_) | HostWitness::RowConflict(_)
+        )
+    {
+        return hold("witness_unrecognized");
+    }
+    if !registered_tui(reads.config, reads.registration, reads.provider) {
+        return hold("host_unsupported");
+    }
+    let no_marker = matches!(reads.marker, HostKindMarker::Absent);
+    let clean = reads.runtime.is_none() && no_marker;
+    let endpoint = match registered_endpoint(reads.policy_host, reads.registration) {
+        Ok(endpoint) => endpoint,
+        Err(reason) => return hold(reason),
+    };
+    if let Some(endpoint) = endpoint {
+        let endpoint = reads.ended_at.unwrap_or(endpoint);
+        let retired_marker = no_marker
+            || matches!(reads.marker, HostKindMarker::Known(kind) if *kind == endpoint.host);
+        let owner = reads.expected_owner;
+        let (provider, token_hash) = (reads.provider, reads.token_hash);
+        let node = crate::config::session_hosts::local_node();
+        if !local_owner(
+            owner,
+            provider,
+            reads.channel,
+            token_hash,
+            reads.name,
+            node.as_deref(),
+        ) {
+            return hold("hosted_owner_mismatch");
+        }
+        return match reads.exact {
+            HostedLookup::Missing if clean => Scope::HostedFirstCreate,
+            HostedLookup::Found(found) if clean && found.legacy_disconnected() => {
+                Scope::HostedFirstCreate
+            }
+            HostedLookup::Found(_) if reads.ended_legacy && no_marker => Scope::HostedHistorical,
+            HostedLookup::Found(found)
+                if reads.runtime.is_none()
+                    && retired_marker
+                    && owner.owner_node == endpoint.execution_node
+                    && hosted_record_at(found, HostedState::Retired, owner, endpoint) =>
+            {
+                Scope::HostedRetired
+            }
+            _ => hold("hosted_active_or_unknown"),
+        };
+    }
+    hold("host_unconfigured")
+}
+
+fn local_owner(
+    owner: &HostedOwner,
+    provider: &ProviderKind,
+    channel: u64,
+    token_hash: &str,
+    name: &str,
+    node: Option<&str>,
+) -> bool {
+    owner.provider == provider.as_str()
+        && owner.channel_id == channel.to_string()
+        && owner.discord_token_hash == token_hash
+        && owner.logical_key == name
+        && Some(owner.owner_node.as_str()) == node
+        && !owner.runtime_root.trim().is_empty()
+}
+
+fn hosted_record_at(
+    found: &HostedObservation,
+    state: HostedState,
+    owner: &HostedOwner,
+    endpoint: &ChannelEndpoint,
+) -> bool {
+    let HostedRecord::Known(record) = &found.record else {
+        return false;
+    };
+    HostedRecord::decode(serde_json::to_value(record).ok().as_ref()) == found.record
+        && record.state == state
+        && record.owner == *owner
+        && match (&record.location, &record.expected) {
+            (Some(at), _) => at.is_at(endpoint.location_fields(), &endpoint.session_name),
+            (None, None) => state == HostedState::Retired,
+            (None, Some(_)) => false,
+        }
+}
+
+fn local_record_at<'a>(
+    found: &'a HostedObservation,
+    endpoint: &ChannelEndpoint,
+    provider: &ProviderKind,
+    channel: u64,
+    token_hash: &str,
+    runtime_root: Option<&std::path::Path>,
+) -> Option<&'a HostedExecution> {
+    let HostedRecord::Known(record) = &found.record else {
+        return None;
+    };
+    let owner = &record.owner;
+    (local_owner(
+        owner,
+        provider,
+        channel,
+        token_hash,
+        &owner.logical_key,
+        crate::config::session_hosts::local_node().as_deref(),
+    ) && owner.owner_node == endpoint.execution_node
+        && runtime_root.is_some_and(|root| root.to_string_lossy() == owner.runtime_root)
+        && hosted_record_at(found, record.state, owner, endpoint))
+    .then_some(record)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Absence {
+    HostedFirstCreate,
+    HostedRetired,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Absent(Absence),
+    Hold(&'static str),
+}
+pub fn decide_unbound(
+    candidates: Result<Candidates, String>,
+    scope: HostScope,
+    owners: &BTreeMap<String, Option<u64>>,
+) -> Verdict {
+    let Ok(candidates) = candidates else {
+        return Verdict::Hold("probe_failed");
+    };
+    #[cfg(any(test, feature = "test-support"))]
+    dormancy_hook_test_support::reached(
+        candidates.channel,
+        dormancy_hook_test_support::Site::Verdict,
+    );
+    if candidates.conflict {
+        return Verdict::Hold("candidate_conflict");
+    }
+    if scope.channel != candidates.channel
+        || scope.provider != candidates.provider
+        || candidates
+            .current
+            .as_ref()
+            .is_some_and(|name| name != &scope.name)
+        || (matches!(
+            scope.result,
+            Scope::HistoricalInventory | Scope::HostedHistorical
+        ) && !candidates
+            .names
+            .iter()
+            .any(|candidate| candidate.name == scope.name))
+    {
+        return Verdict::Hold("scope_mismatch");
+    }
+    if candidates.current.is_none()
+        && !matches!(
+            scope.result,
+            Scope::HistoricalInventory | Scope::HostedFirstCreate | Scope::Hold(_)
+        )
+    {
+        return Verdict::Hold("hosted_candidate_unresolved");
+    }
+    if candidates.names.iter().any(|candidate| {
+        owners
+            .get(&candidate.name)
+            .is_some_and(|owner| *owner == Some(candidates.channel))
+    }) {
+        return Verdict::Hold("owner_unresolved");
+    }
+    match scope.result {
+        Scope::Hold(reason) => Verdict::Hold(reason),
+        Scope::HostedFirstCreate | Scope::HostedHistorical | Scope::HistoricalInventory => {
+            Verdict::Absent(Absence::HostedFirstCreate)
+        }
+        Scope::HostedRetired => Verdict::Absent(Absence::HostedRetired),
+    }
+}
+
+fn read_optional(path: Option<std::path::PathBuf>) -> Result<Option<Vec<u8>>, String> {
+    let path = path.ok_or("runtime path unavailable")?;
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+fn bound_to(config: &Config, channel: u64) -> Vec<(&str, &crate::config::AgentChannelConfig)> {
+    let id = |b: &crate::config::AgentChannelConfig| b.channel_id().and_then(|id| id.parse().ok());
+    let all = config.agents.iter().flat_map(|a| a.channels.iter());
+    all.filter(|(_, b)| id(b) == Some(channel)).collect()
+}
+async fn registration_channel(
+    shared: &crate::services::chat::SharedData,
+    config: &Config,
+    channel: crate::domain::ids::ChannelId,
+) -> Option<u64> {
+    use crate::services::channel_roles::config_projection::known_thread_parent;
+    if !bound_to(config, channel.get()).is_empty() {
+        return Some(channel.get());
+    }
+    if let Some(parent) = known_thread_parent(channel) {
+        return Some(parent);
+    }
+    let http = shared.turn_io()?;
+    let parent = http.checked_thread_parent(channel).await.ok()?;
+    Some(parent.unwrap_or(channel).get())
+}
+fn registered_tui(config: &Config, channel: u64, provider: &ProviderKind) -> bool {
+    let bindings = bound_to(config, channel);
+    !bindings.is_empty()
+        && bindings.iter().all(|(name, binding)| {
+            let name = binding
+                .provider()
+                .unwrap_or_else(|| (*name).into())
+                .trim()
+                .to_ascii_lowercase();
+            name == provider.as_str() && channel_effective_tui_request(config, binding, &name)
+        })
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod dormancy_hook_test_support;
+#[cfg(test)]
+#[path = "unbound/unit_tests.rs"]
+mod tests;
+
+mod binding_metadata;
+pub(super) mod hold_leaf;
+pub mod hosted_bound;
+pub mod live;
+pub mod routine_owner;

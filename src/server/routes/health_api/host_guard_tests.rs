@@ -3,13 +3,13 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
-use crate::services::discord::host_teardown_fixture_test_host::runtime;
-use crate::services::discord::host_teardown_gate::test_support::{
+use crate::services::chat::host_teardown_fixture_test_host::runtime;
+use crate::services::chat::host_teardown_gate::test_support::{
     Stored, busy_turn, channel_key, seed, turn_kept,
 };
 
 async fn post_repair(
-    registry: std::sync::Arc<crate::services::discord::health::HealthRegistry>,
+    registry: std::sync::Arc<crate::services::chat::status::HealthRegistry>,
     pool: &sqlx::PgPool,
     channel: ChannelId,
 ) -> (StatusCode, serde_json::Value) {

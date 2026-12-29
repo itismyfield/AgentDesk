@@ -11,7 +11,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "adk-discord"
+name = "adk-chat"
 version = "0.1.3"
 dependencies = [
  "adk-base",
@@ -201,7 +201,7 @@ dependencies = [
 name = "adk-upper-relay"
 version = "0.1.3"
 dependencies = [
- "adk-discord",
+ "adk-chat",
  "adk-engine",
  "adk-runtime",
  "png",
@@ -223,7 +223,7 @@ name = "agentdesk"
 version = "0.1.3"
 dependencies = [
  "adk-base",
- "adk-discord",
+ "adk-chat",
  "adk-engine",
  "adk-failure-policy",
  "adk-runtime",

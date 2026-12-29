@@ -1,0 +1,1 @@
+adk-discord src/services/discord/skills_scan.rs services::discord::skills_scan::active_skill_cache_tests::restored_project_skills_merge_and_hot_reload_never_publishes_stale_paths adk-chat src/services/chat/prompt/skills.rs services::chat::skills_scan::active_skill_cache_tests::restored_project_skills_merge_and_hot_reload_never_publishes_stale_paths

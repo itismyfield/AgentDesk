@@ -20,7 +20,7 @@ use std::time::Duration;
 use super::contract::{DoctorProfile, SecurityExposure, Severity};
 use super::{health, mailbox};
 use crate::domain::fix_safety::FixSafety;
-use crate::services::discord::startup_doctor::RunContext;
+use crate::services::chat::startup_doctor::RunContext;
 
 mod api_exposure;
 mod config_dir_checks;

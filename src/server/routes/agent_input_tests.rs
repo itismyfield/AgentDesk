@@ -500,8 +500,8 @@ pub(super) mod desktop_handoff {
     use super::*;
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::domain::bot_role::UtilityBotRole;
-    use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
-    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    use crate::services::chat::status::{HealthRegistry, register_inject_runtime};
+    use crate::services::chat::test_fixtures::discord_http::MockDiscord;
 
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use axum::extract::ConnectInfo;
@@ -864,7 +864,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
 
     #[tokio::test]
     async fn desktop_handoff_card_visibility_and_restart_pg() {
-        use crate::services::discord::turn_admission::is_allowed_turn_sender;
+        use crate::services::chat::turn_admission::is_allowed_turn_sender;
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let channel = 7_896_451;
@@ -1575,7 +1575,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
     #[tokio::test(flavor = "current_thread")]
     async fn handoff_codex_local_completion_queues_exactly_one_input_pg() {
         use crate::domain::provider::ProviderKind;
-        use crate::services::discord::health::{
+        use crate::services::chat::status::{
             hold_busy_channel, queue_texts, register_inject_runtime_for_provider,
         };
 
@@ -1712,7 +1712,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
 
     #[tokio::test(flavor = "current_thread")]
     async fn handoff_done_after_restart_reaches_only_the_original_session_once_pg() {
-        use crate::services::discord::health::{hold_busy_channel, queue_texts};
+        use crate::services::chat::status::{hold_busy_channel, queue_texts};
         let root = tempfile::tempdir().unwrap();
         let (app, pool, db, _, guards) = pg_app(root.path()).await;
         let channel = 7_896_451;
@@ -2254,7 +2254,7 @@ mod dashboard_response_types {
         bindings.response::<crate::services::settings::RuntimeConfigResponse>();
         bindings.response::<crate::services::operator_connectors::OptionalConnectorsResponse>();
         bindings.response::<crate::db::prompt_manifests::PromptManifestStorageStats>();
-        bindings.visit::<crate::services::discord::health::DiscordHealthSnapshot>();
+        bindings.visit::<crate::services::chat::status::DiscordHealthSnapshot>();
         bindings.response::<super::super::skills_api::SkillCatalogResponse>();
         bindings.response::<super::super::skills_api::SkillRankingResponse>();
         bindings.response::<crate::services::agents::serialization::AgentSkillsResponse>();

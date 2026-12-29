@@ -1,0 +1,1 @@
+adk-discord src/services/discord/e2e_control.rs services::discord::e2e_control::tests::disabled_surface_cannot_arm_or_consume adk-chat src/services/chat/e2e/control.rs services::chat::e2e_control::tests::disabled_surface_cannot_arm_or_consume

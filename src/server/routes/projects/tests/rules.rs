@@ -762,7 +762,7 @@ async fn self_rule_brief_submitted_while_work_runs_is_saved_after_it_ends_pg() {
 }
 
 async fn pending_question(world: &World, path: &str, value: Value) -> Uuid {
-    use crate::services::discord::decisions;
+    use crate::services::chat::decisions;
     let pool = &world.site.pool;
     let review = format!("project-rule:{}", Uuid::new_v4());
     let actor = "lab-agent";

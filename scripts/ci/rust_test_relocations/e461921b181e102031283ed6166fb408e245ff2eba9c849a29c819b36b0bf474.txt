@@ -1,0 +1,1 @@
+adk-discord src/services/discord/commands/registration.rs services::discord::commands::registration::slash_command_registration_tests::only_production_registers_the_full_slash_command_list adk-chat src/services/discord/commands/registration.rs services::chat::actions::registration::slash_command_registration_tests::only_production_registers_the_full_slash_command_list

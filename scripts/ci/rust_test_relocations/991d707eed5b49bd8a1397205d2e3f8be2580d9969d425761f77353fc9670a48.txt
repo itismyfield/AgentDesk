@@ -1,0 +1,1 @@
+adk-discord src/services/discord/commands/tui_passthrough.rs services::discord::commands::tui_passthrough::tests::compact_preflight_allows_codex_and_claude adk-chat src/services/discord/commands/tui_passthrough.rs services::chat::actions::tui_passthrough::tests::compact_preflight_allows_codex_and_claude

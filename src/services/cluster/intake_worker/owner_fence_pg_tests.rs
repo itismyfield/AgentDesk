@@ -11,7 +11,7 @@ async fn transfer_at(point: Checkpoint, fail: bool, channel: u64) {
     let pool = pg.connect_and_migrate().await;
     let id = seed(&pool, &channel.to_string(), "pending", true).await;
     let (_registry, shared) =
-        crate::services::discord::health::owner_runtime_for_tests::registered("claude").await;
+        crate::services::chat::status::owner_runtime_for_tests::registered("claude").await;
     let at_boundary = Arc::new(Mutex::new(None::<(Value, Value)>));
     let (captured, p) = (at_boundary.clone(), pool.clone());
     let _hook = test_executor::hook(Box::new(move |seen| {

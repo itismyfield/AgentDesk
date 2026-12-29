@@ -434,7 +434,7 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
                 if crate_root is not None:
                     structure_ratchet.observe_hub_routes(structure["hub_routes"], node(owner),
                                                          crate_root, result[1][1:])
-        boundary = next((b for b in (("services", "discord"), ("server",), ("cli",)) if written[:len(b)] == b), None)
+        boundary = next((b for b in (("services", "chat"), ("services", "discord"), ("server",), ("cli",)) if written[:len(b)] == b), None)
         if boundary and owner[:len(boundary)] != boundary:
             census.append({"source": node(owner), "target": node(boundary), "path": "::".join(path),
                            "kind": kind, "file": file, "line": line})

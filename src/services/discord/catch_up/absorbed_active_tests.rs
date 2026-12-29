@@ -10,7 +10,7 @@ pub(super) async fn absorb_and_claim(
 ) -> String {
     let mut intervention = queued_intervention(primary, 0);
     intervention.source_message_ids = absorbed.iter().copied().chain([primary]).collect();
-    crate::services::discord::catch_up::fixtures::seed_queue_for_tests(
+    crate::services::chat::catch_up::fixtures::seed_queue_for_tests(
         shared,
         provider,
         channel_id,
@@ -31,7 +31,7 @@ pub(super) async fn absorb_and_claim(
         .unwrap();
     let token = Arc::new(crate::services::provider::CancelToken::new());
     let turn_nonce = token.turn_nonce().expect("live claim nonce").to_owned();
-    let start = discord::queue_io::mailbox_try_start_turn_behind_queue;
+    let start = chat::queue::mailbox_try_start_turn_behind_queue;
     let owner = UserId::new(HUMAN_ID);
     assert!(start(shared, channel_id, token, owner, primary, Some(front)).await);
     turn_nonce
@@ -84,7 +84,7 @@ async fn t_f1a_undelivered_absorbing_turn_does_not_lose_h_case(with_dispatch_evi
             .await
             .unwrap();
     }
-    discord::mailbox_finish_turn(&fx.shared, &fx.provider, channel_id).await;
+    chat::mailbox_finish_turn(&fx.shared, &fx.provider, channel_id).await;
     let second = StrictApi::new(&fx.shared).with_history(channel_id, history);
     fx.retry_sweep(&second, channel_id).await;
     let accepted = accepted(&second);

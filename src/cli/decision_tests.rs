@@ -41,7 +41,7 @@ fn decision_ask_caches_its_capability_before_it_sends() {
     }
     assert_eq!(sent[0], sent[1], "a retry presents the same capability");
     let first = sent[0].trim_start_matches("lost:").to_string();
-    assert!(crate::services::discord::decisions::requester::well_formed(
+    assert!(crate::services::chat::decisions::requester::well_formed(
         &first
     ));
     let other = ask(root.path(), &body("r2"), |capability| {

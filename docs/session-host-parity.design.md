@@ -1,33 +1,33 @@
 <!-- doc-path-refs: removed src/services/dispatched_sessions/output.rs -->
 <!-- doc-path-refs: removed src/services/stream_json_cli/runner.rs -->
 <!-- doc-path-refs: removed src/services/provider_cli/session_guard.rs -->
-<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/router/herdr_consent/admission_tests.rs src/services/discord/router/herdr_consent/worker_handoff.rs src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs src/services/scheduled_messages.rs -->
-<!-- doc-path-refs: removed src/services/discord/relay_recovery/apply.rs src/services/discord/relay_recovery/decision.rs src/services/discord/relay_recovery/tests/host_deferred.rs -->
-<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/router/herdr_consent/admission_tests.rs src/services/discord/router/herdr_consent/worker_handoff.rs -->
+<!-- doc-path-refs: removed src/services/chat/input/herdr_consent/admission.rs src/services/chat/input/herdr_consent/admission_tests.rs src/services/chat/input/herdr_consent/worker_handoff.rs src/services/chat/watch/activity/unbound/completed_scheduled.rs src/services/scheduled_messages.rs -->
+<!-- doc-path-refs: removed src/services/chat/relay_recovery/apply.rs src/services/chat/relay_recovery/decision.rs src/services/chat/relay_recovery/tests/host_deferred.rs -->
+<!-- doc-path-refs: removed src/services/chat/input/herdr_consent/admission.rs src/services/chat/input/herdr_consent/admission_tests.rs src/services/chat/input/herdr_consent/worker_handoff.rs -->
 <!-- doc-path-refs: removed src/services/auto_queue/runtime.rs src/services/auto_queue/runtime/slot_reset_host_pg_tests.rs src/services/auto_queue/runtime/verified_reset_pg_tests.rs -->
-<!-- doc-path-refs: removed src/services/discord/router/message_handler/intake_turn/route_claim_tests.rs -->
-<!-- doc-path-refs: removed src/services/discord/tmux_watcher/codex_replacement_tests.rs -->
-<!-- doc-path-refs: removed src/services/discord/inflight/finalizer_identity.rs src/services/discord/inflight/host_locator.rs src/services/discord/inflight/host_recovery_guard.rs -->
-<!-- doc-path-refs: removed src/services/discord/inflight/model.rs src/services/discord/inflight/model/serde_adapters.rs src/services/discord/inflight/process_driver_start.rs -->
-<!-- doc-path-refs: removed src/services/discord/replay_policy/live/tap.rs src/services/discord/router/message_handler/intake_turn/start_placeholder_tests.rs -->
-<!-- doc-path-refs: removed src/services/discord/router/message_handler/turn_mark_admission_tests.rs src/services/discord/session_relay_sink/tests/idle_replace_tests.rs -->
-<!-- doc-path-refs: removed src/services/discord/tui_prompt_relay/synthetic_start/admission_fence.rs src/services/discord/turn_bridge/retry_state.rs -->
-<!-- doc-path-refs: removed src/services/discord/turn_bridge/runtime_handoff_loop/codex_replacement_tests.rs src/services/discord/turn_bridge/status_panel_tests.rs -->
-<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests.rs -->
-<!-- doc-path-refs: removed src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/rowless_receipt_tests.rs -->
-<!-- doc-path-refs: removed src/services/discord/turn_finalizer/completion_signal.rs -->
+<!-- doc-path-refs: removed src/services/chat/input/start/intake_turn/route_claim_tests.rs -->
+<!-- doc-path-refs: removed src/services/chat/tmux_watcher/codex_replacement_tests.rs -->
+<!-- doc-path-refs: removed src/services/chat/inflight/finalizer_identity.rs src/services/chat/inflight/host_locator.rs src/services/chat/inflight/host_recovery_guard.rs -->
+<!-- doc-path-refs: removed src/services/chat/inflight/model.rs src/services/chat/inflight/model/serde_adapters.rs src/services/chat/inflight/process_driver_start.rs -->
+<!-- doc-path-refs: removed src/services/chat/replay_policy/live/tap.rs src/services/chat/input/start/intake_turn/start_placeholder_tests.rs -->
+<!-- doc-path-refs: removed src/services/chat/input/start/turn_mark_admission_tests.rs src/services/chat/session_relay_sink/tests/idle_replace_tests.rs -->
+<!-- doc-path-refs: removed src/services/chat/terminal/synthetic_start/admission_fence.rs src/services/chat/turn_bridge/retry_state.rs -->
+<!-- doc-path-refs: removed src/services/chat/turn_bridge/runtime_handoff_loop/codex_replacement_tests.rs src/services/chat/turn_bridge/status_panel_tests.rs -->
+<!-- doc-path-refs: removed src/services/chat/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests.rs -->
+<!-- doc-path-refs: removed src/services/chat/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests/rowless_receipt_tests.rs -->
+<!-- doc-path-refs: removed src/services/chat/finish/completion_signal.rs -->
 # 세션 호스트·표면·진입점 통합 설계 — #8118·#8125·#8128·#8122
 <!-- doc-path-refs: removed src/services/claude_tui/tui_relay.rs -->
-<!-- doc-path-refs: removed src/services/discord/health/recovery/live_agent_recovery.rs src/services/discord/health/watcher_respawn.rs src/services/discord/recovery_engine/herdr_row_end.rs -->
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/mod.rs src/services/discord/recovery_engine/rebind_runtime.rs -->
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/restore_inflight/output_paths.rs -->
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/state_extractors.rs -->
+<!-- doc-path-refs: removed src/services/chat/status/recovery/live_agent_recovery.rs src/services/chat/status/watcher_respawn.rs src/services/chat/recovery/herdr_row_end.rs -->
+<!-- doc-path-refs: removed src/services/chat/recovery/manual_rebind/mod.rs src/services/chat/recovery/rebind_runtime.rs -->
+<!-- doc-path-refs: removed src/services/chat/recovery/restore_inflight.rs src/services/chat/recovery/restore_inflight/output_paths.rs -->
+<!-- doc-path-refs: removed src/services/chat/recovery/state_extractors.rs -->
 
 조사 기준은 main `4e0db0cccd59169a09f25fe162d8cc1b2755e96e`, 작성·r2 개정일은 2026-11-12 KST다. 코드 좌표는 별도 표기가 없으면 이 SHA의 좌표다. 코드·이슈를 읽은 설계이며 운영 상태 재측정, Rust 변경, cargo/build/test/clippy, TLC 실행은 하지 않았다. 이슈에 적힌 실측은 이슈 작성자의 관측이지 이 레인의 실행 증거가 아니다.
 
 정본 입력은 [#8118](https://github.com/itismyfield/AgentDesk/issues/8118), [#8125](https://github.com/itismyfield/AgentDesk/issues/8125), [#8128](https://github.com/itismyfield/AgentDesk/issues/8128), [#8122](https://github.com/itismyfield/AgentDesk/issues/8122)의 본문·전체 댓글이다. #8118은 스레드 출력 경로까지 포함하며 legacy 전송 296건은 감소 비교의 과거 관측값이다. 새 전송 0의 판정은 배포 후 창에서 한다. #8128의 `/restart` 및 명령 검토 댓글(11-12 16:44·16:48 KST)을 수용했다.
 
-선행 입력 `/Users/example/.adk/release/lane-runs/hl-20260925/i8114/design-boundary-delta-1.md`를 읽고, 조사 중 게시된 **`refs/review/i8114-2=d8e1cabbb27b37a73092d41bd46c5c94ce72e785` 코드와 `refs/review/i8119-d2=01053c2be0312bad4d9634f2df46b3141301f279`의 [명명 설계](https://github.com/itismyfield/AgentDesk/blob/01053c2be0312bad4d9634f2df46b3141301f279/docs/session-naming.design.md)를 fetch해 대조했다.** #8114-2는 Slice1의 [BusyOperation L60–119](https://github.com/itismyfield/AgentDesk/blob/d8e1cabbb27b37a73092d41bd46c5c94ce72e785/src/services/claude_tui/host_input/busy.rs#L60-L119)과 [공통 BusyClaude L9–52](https://github.com/itismyfield/AgentDesk/blob/d8e1cabbb27b37a73092d41bd46c5c94ce72e785/src/services/discord/queue_io/input_owner/effect/claude.rs#L9-L52)를 연결하지만, typed source/observer/reobserve·early/late 승인은 Slice2에 남긴다. **이 묶음의 “#8114 배포 뒤”는 Slice1 ref 존재만이 아니라 Slice2를 포함한 사용자 계약의 배포 완료 SHA 확인**이다. #8119 d2의 S6 BindingContext 부모 필드·S8b1/S8b2 순서를 따른다. d1의 effective descriptor CAS 저장기계는 채택하지 않는다. 이 레인은 ref를 읽었으며 운영 배포 여부는 확인하지 않았다.
+조사 당시 **`refs/review/i8114-2=d8e1cabbb27b37a73092d41bd46c5c94ce72e785` 코드와 `refs/review/i8119-d2=01053c2be0312bad4d9634f2df46b3141301f279`의 [명명 설계](https://github.com/itismyfield/AgentDesk/blob/01053c2be0312bad4d9634f2df46b3141301f279/docs/session-naming.design.md)를 fetch해 대조했다.** #8114-2는 Slice1의 [BusyOperation L60–119](https://github.com/itismyfield/AgentDesk/blob/d8e1cabbb27b37a73092d41bd46c5c94ce72e785/src/services/claude_tui/host_input/busy.rs#L60-L119)과 [공통 BusyClaude L9–52](https://github.com/itismyfield/AgentDesk/blob/d8e1cabbb27b37a73092d41bd46c5c94ce72e785/src/services/discord/queue_io/input_owner/effect/claude.rs#L9-L52)를 연결하지만, typed source/observer/reobserve·early/late 승인은 Slice2에 남긴다. **이 묶음의 “#8114 배포 뒤”는 Slice1 ref 존재만이 아니라 Slice2를 포함한 사용자 계약의 배포 완료 SHA 확인**이다. #8119 d2의 S6 BindingContext 부모 필드·S8b1/S8b2 순서를 따른다. d1의 effective descriptor CAS 저장기계는 채택하지 않는다. 이 레인은 ref를 읽었으며 운영 배포 여부는 확인하지 않았다.
 
 ## 변경 이력
 
@@ -37,7 +37,7 @@
 
 ## §1 진입점 전수표
 
-표의 T/H는 **부모 채널의 설정**이 tmux/herdr임을 뜻한다. 현재 H 스레드의 실제 실행이 tmux일 수 있으므로 ‘herdr 스레드’가 이미 herdr에 있다는 뜻은 아니다. O는 tui_o다. 채널·스레드의 실제 ID, native session, row/key/nonce, source, 원본·receipt·출력 목적지는 별개다. `D=` 접두는 `src/services/discord/`, `S=`는 `src/services/`, `R=`는 `src/server/routes/`다. 행 안의 공통 좌표는 네 표면 모두에 적용한다. 코드만으로 확인한 행을 실물 GREEN으로 표현하지 않는다.
+표의 T/H는 **부모 채널의 설정**이 tmux/herdr임을 뜻한다. 현재 H 스레드의 실제 실행이 tmux일 수 있으므로 ‘herdr 스레드’가 이미 herdr에 있다는 뜻은 아니다. O는 tui_o다. 채널·스레드의 실제 ID, native session, row/key/nonce, source, 원본·receipt·출력 목적지는 별개다. `D=` 접두는 `src/services/chat/`, `S=`는 `src/services/`, `R=`는 `src/server/routes/`다. 행 안의 공통 좌표는 네 표면 모두에 적용한다. 코드만으로 확인한 행을 실물 GREEN으로 표현하지 않는다.
 
 | 진입점 | tmux 채널 현재 | herdr 채널 현재 | tmux 스레드 현재 | herdr 스레드 현재 | 목표 동작 | 담당 조각 | 불가피한 차이·보존할 사유 |
 |---|---|---|---|---|---|---|---|
@@ -55,7 +55,7 @@
 | `/restart` | cancel→PreserveSession stop→reset→완료 seed | cancel 전 managed_reset_refusal | target name 기반 경로 | child direct 판정으로 tmux 처리 가능 | cancel→exact pane 종료 확인→동일 native session resume→완료 seed 1회 | #8128 R **첫 관리 조각** | #8119 S8b1 뒤, #8125 T1 seed 시작 경계 선행. `D=commands/restart.rs:150,216,218,293` |
 | `/model` Claude | 저장하고 동일 세션 재기동 | 저장만, 현재 pane 미적용 | feature parent와 actual child 구별 필요 | 재기동 skip 가능 | 현재 실행에 즉시 적용. 기본안은 R의 resume 재기동 재사용 | #8128 M | #8119 S8b1 뒤. `D=commands/config/provider_settings.rs:103,214`, `commands/control.rs:245`, [pre-T3 relaunch L343](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/relaunch.rs#L343) |
 | `/compact` | legacy tmux 확인 뒤 전달 | host guard 거절 | actual tmux target 전달 | child endpoint 누락·legacy 확인 결과 의존 | 기존 host input operation에 `/compact` 전달 | #8128 C | #8119 S8b1 뒤. `D=commands/tui_passthrough.rs:157,176` |
-| reset 필요한 설정(모델·fast·Codex goals) | pending flag→managed reset | provider 그대로 둠/재실행 skip | 부모 설정과 child 실행 ID 분리 필요 | raw endpoint 판정 불일치 | pending flag를 실제 적용·확인한 뒤 소거, R 재사용 | #8128 M/S, #8109 | 기존에 저장된 Codex goals의 reset pending 소비는 유지한다. `src/services/discord/commands/control.rs`, `src/services/discord/commands/control/provider_reset.rs` |
+| reset 필요한 설정(모델·fast·Codex goals) | pending flag→managed reset | provider 그대로 둠/재실행 skip | 부모 설정과 child 실행 ID 분리 필요 | raw endpoint 판정 불일치 | pending flag를 실제 적용·확인한 뒤 소거, R 재사용 | #8128 M/S, #8109 | 기존에 저장된 Codex goals의 reset pending 소비는 유지한다. `src/services/chat/actions/control.rs`, `src/services/chat/actions/control/provider_reset.rs` |
 | Claude `/effort`·`/fast` | 기존 설정 적용 | 살아 있는 pane 직접 적용 구현됨 | actual target 증거 필요 | H 상속 소비만 남음 | 직접 적용 경로 보존, 이 묶음에서 재시작으로 교체하지 않음 | #8109, #8118 H2 | live pane 없을 때 H 거절/T 저장 차이는 §5. `D=commands/tui_passthrough/herdr_settings.rs:183,282`, `commands/fast_mode.rs:107` |
 | Codex effort·ultra | 현재 공통 미지원, #8109 예정 | 재기동 capability 필요 | 동일 | 동일 | #8109 S5가 R operation 사용 | #8128 R→#8109 S5 | 새 effort 구현을 본 묶음에 섞지 않음 |
 | `/status`·`/inflight`·`/queue`·`/health` | reports의 tmux 상태 label | unsupported-host label, 본문은 나옴 | tmux 상태 조회 | raw child 판정/unsupported 차이 | 실제 host 상태 label·cwd/source 읽기 | #8128 D | `reports.rs`는 화면 capture 자체가 아님. `D=commands/diagnostics/reports.rs:37,46`, `diagnostics/session_details.rs:11,40` |
@@ -77,7 +77,7 @@
 | `/pwd`·`/system-prompt`·`/skill`·`/sidecar`·`/tool-call`·`/usage`·`/node`·`/help`·`/allowall`·`/cancel-queued` | 일반 handler | 직접 host 분기 없음 | 일반 handler | 일반 handler | 동일 계약 실물은 #8120에서 확인 | #8128 추적·#8123 | host 분기가 없다는 조사이지 E2E 통과 아님 |
 | 옛 `!shell`·`!start`·`!sessions`·`!machine-flip`·`!down`·`!meeting`·`!metrics`·`!receipt` | 폐지/교체 안내 | 동일 | 동일 | 동일 | **재구현하지 않음: 이미 main 충족** | #8128 전수 완료 항목 | `D=commands/command_policy.rs:80,88,90,91,92,93,96,99`, `text_commands.rs:76` |
 
-위 공통 명령 행의 실제 handler 좌표는 `commands/session.rs`(pwd), `system_prompt.rs:97`, `commands/skill.rs`, `sidecar.rs:10`, `tool_call.rs:180`, `receipt.rs:19`(usage), `node.rs:292`, `help.rs:83`, `config.rs:557`(allowall), `control.rs:715`(cancel-queued)다(모두 `src/services/discord/` 아래). slash 23개의 등록 위험 분류는 `commands/command_policy.rs`의 `SLASH_COMMAND_RISKS`, health/status/inflight/queue handler는 `commands/diagnostics/mod.rs:13,30,47,64`다. `/queue`·`/health` 자체 보고는 공통이며 reports의 host 상태 차이를 실제 소비하는 status/inflight 행과 구분한다.
+위 공통 명령 행의 실제 handler 좌표는 `commands/session.rs`(pwd), `system_prompt.rs:97`, `commands/skill.rs`, `sidecar.rs:10`, `tool_call.rs:180`, `receipt.rs:19`(usage), `node.rs:292`, `help.rs:83`, `config.rs:557`(allowall), `control.rs:715`(cancel-queued)다(모두 `src/services/chat/` 아래). slash 23개의 등록 위험 분류는 `commands/command_policy.rs`의 `SLASH_COMMAND_RISKS`, health/status/inflight/queue handler는 `commands/diagnostics/mod.rs:13,30,47,64`다. `/queue`·`/health` 자체 보고는 공통이며 reports의 host 상태 차이를 실제 소비하는 status/inflight 행과 구분한다.
 
 ### 입력 출처와 소유 경계
 
@@ -156,7 +156,7 @@ GC의 **실제 row delete 성공** 뒤 같은 child/init provenance·row/nonce/g
 | boot 원천·host factory | `config/session_hosts.rs:158,349,350`, `herdr_launch.rs:59,65`, `turn_host.rs:157,186` | 원천은 경계 내부로 한정, policy resolver를 통과. H1 |
 | launch·absence | [`claude.rs`의 tmux 생성 가드](https://github.com/itismyfield/AgentDesk/blob/4e0db0cccd59169a09f25fe162d8cc1b2755e96e/src/services/claude.rs#L2607), `claude/tui_session_launch.rs:38,53`, `[pre-T3 codex L1426](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex.rs#L1426),1527`, `[pre-T3 absence launch L78](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/absence_launch.rs#L78),294`, `codex/tui_session_launch/{first_input.rs:216,launch_policy.rs:70}`, [pre-T3 codex absence L30](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/codex_absence.rs#L30) | H1; 기존 admission/refusal 유지 |
 | intake·queue·actual source | `discord/router/intake_gate/busy_inject.rs:86`, `router/message_handler/intake_turn.rs:1110,1754`, `queue_dispatch.rs:253` (삭제됨, #9307), [pre-T3 claude handoff L219](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/queue_io/input_owner/claude_handoff.rs#L219), [pre-T3 nameless gate L79](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/tui_followup/nameless_gate.rs#L79), `session_runtime.rs:433` | #8114가 없앨 중복 재구현 금지. H1 |
-| synthetic source·O actor·notice | `src/services/discord/tui_prompt_relay.rs`의 `owner_channel_for_tmux_session`, `tui_prompt_relay/synthetic_start/admission_fence.rs:168`, `tui_prompt_dedupe/hosted_source.rs:64`, `tui_o/writer/actor.rs:423`, `tui_o/writer/input_notices/admission.rs:104`, [pre-T3 absent open L67](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/absent_open.rs#L67) | O 조각은 필요한 output adapter만, 나머지 H2. actual source pin 유지 |
+| synthetic source·O actor·notice | `src/services/chat/terminal.rs`의 `owner_channel_for_tmux_session`, `tui_prompt_relay/synthetic_start/admission_fence.rs:168`, `tui_prompt_dedupe/hosted_source.rs:64`, `tui_o/writer/actor.rs:423`, `tui_o/writer/input_notices/admission.rs:104`, [pre-T3 absent open L67](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/absent_open.rs#L67) | O 조각은 필요한 output adapter만, 나머지 H2. actual source pin 유지 |
 | API 주입·presence | `discord/health/turn_deliver/inject.rs:312`, `inject/herdr.rs:48`, `turn_presence/activity/unbound.rs:305,525`, `unbound/completed_scheduled.rs:162`, `unbound/herdr_bound.rs:18` | API T1/T2와 H2 |
 | 명령 설정·clear | `discord/commands/config/provider_settings.rs:117,190,326`, `control.rs:466`, `control/clear_teardown.rs:70,81,115`, `clear_end_record.rs:45`, [pre-T3 codex end record L15](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/clear_teardown/codex_end_record.rs#L15), `control/herdr_recovery.rs:28`, `fast_mode.rs:108`, `tui_passthrough.rs:128` | H2 판정만, 기능 차이는 #8128 R/M/C/E; #8119 뒤 |
 | consent·exact recovery | `discord/router/herdr_consent.rs:34`, `herdr_consent/return_input.rs:14`, `herdr_terminate/root_replaced.rs:249`, `root_replaced/preclaim.rs:22`, `admin_host_guard.rs:95` | H3; stored exact endpoint와 current policy를 혼동하지 않음 |
@@ -307,24 +307,24 @@ r2 처분은 코디네이터 지시로 확정되어 추가 제품 결정은 없�
 다음은 조사 SHA에서 실행한 `git grep -n -E 'herdr_endpoint\(|herdr_configured_for_tui_launch|admin_host_guard|executor_not_wired' -- '*.rs'` 전체다. 정의·import·inline/file 시험·문자열까지 보존한 누락 점검용으로, A production baseline이 아니다. 원시 로그는 레인 `logs/host-call-census.txt`에 보존한다. 전체 tracked 검색에서는 금지 설정 파일을 제외했고 `scripts/e2e/post_deploy_smoke.sh`의 `_post_deploy_smoke_check_relay_round_trip`의 headless N/A 및 `tests/test_deploy_smoke_turn_scenarios_6561.sh`의 `e1_herdr` fixture도 포함됐다.
 
 ```text
-src/cli/utils.rs (kill_agentdesk_tmux_sessions_local):        let refusal = crate::services::discord::admin_host_guard::marker_refusal;
+src/cli/utils.rs (kill_agentdesk_tmux_sessions_local):        let refusal = crate::services::chat::admin_host_guard::marker_refusal;
 src/config/session_hosts.rs:158:    pub(crate) fn herdr_endpoint(&self, channel: u64) -> Option<&ChannelEndpoint> {
 src/config/session_hosts.rs:349:pub(crate) fn herdr_endpoint(channel: u64) -> Option<ChannelEndpoint> {
 src/config/session_hosts.rs:350:    with_boot(|boot| boot.and_then(|boot| boot.herdr_endpoint(channel)).cloned())
 src/config/session_hosts/migration_tests.rs:645:        assert!(selected.herdr_endpoint(CHANNEL).is_some());
 src/config/session_hosts_tests.rs:48:    let bound = boot.herdr_endpoint(41).unwrap();
 src/config/session_hosts_tests.rs:54:    assert!(boot.herdr_endpoint(43).is_none());
-src/server/routes/agents.rs:186:    let diag = crate::services::discord::admin_host_guard::row_unsupported;
-src/server/routes/agents_crud.rs:                crate::services::discord::admin_host_guard::row_is_legacy_tmux(
-src/server/routes/provider_auth_profiles.rs:511:    let refusal = crate::services::discord::admin_host_guard::auth_login_refusal;
-src/services/agents/turn.rs:321:    let refusal = crate::services::discord::admin_host_guard::row_refusal;
-src/services/auto_queue/runtime.rs:10:use crate::services::discord::admin_host_guard::{ManagedResetVerdict, managed_reset_verdict};
-src/services/auto_queue/runtime.rs:239:        crate::services::discord::admin_host_guard::run_before_verified_clear_recheck_for_tests(
-src/services/auto_queue/runtime.rs:485:        let configured = crate::services::discord::admin_host_guard::configured_refusal;
-src/services/auto_queue/runtime.rs:582:        Option<crate::services::discord::admin_host_guard::ManagedReset>,
-src/services/auto_queue/runtime/slot_reset_host_pg_tests.rs:3:use crate::services::discord::admin_host_guard::ManagedReset;
-src/services/auto_queue/runtime/slot_reset_host_pg_tests.rs:40:    use crate::services::discord::admin_host_guard::ManagedReset;
-src/services/auto_queue/runtime/verified_reset_pg_tests.rs:4:use crate::services::discord::admin_host_guard::{self, ManagedReset};
+src/server/routes/agents.rs:186:    let diag = crate::services::chat::admin_host_guard::row_unsupported;
+src/server/routes/agents_crud.rs:                crate::services::chat::admin_host_guard::row_is_legacy_tmux(
+src/server/routes/provider_auth_profiles.rs:511:    let refusal = crate::services::chat::admin_host_guard::auth_login_refusal;
+src/services/agents/turn.rs:321:    let refusal = crate::services::chat::admin_host_guard::row_refusal;
+src/services/auto_queue/runtime.rs:10:use crate::services::chat::admin_host_guard::{ManagedResetVerdict, managed_reset_verdict};
+src/services/auto_queue/runtime.rs:239:        crate::services::chat::admin_host_guard::run_before_verified_clear_recheck_for_tests(
+src/services/auto_queue/runtime.rs:485:        let configured = crate::services::chat::admin_host_guard::configured_refusal;
+src/services/auto_queue/runtime.rs:582:        Option<crate::services::chat::admin_host_guard::ManagedReset>,
+src/services/auto_queue/runtime/slot_reset_host_pg_tests.rs:3:use crate::services::chat::admin_host_guard::ManagedReset;
+src/services/auto_queue/runtime/slot_reset_host_pg_tests.rs:40:    use crate::services::chat::admin_host_guard::ManagedReset;
+src/services/auto_queue/runtime/verified_reset_pg_tests.rs:4:use crate::services::chat::admin_host_guard::{self, ManagedReset};
 src/services/auto_queue/runtime/verified_reset_pg_tests.rs:88:        admin_host_guard::verified_reset_tests::seed_reset_race_session(
 src/services/auto_queue/runtime/verified_reset_pg_tests.rs:133:        admin_host_guard::verified_reset_tests::seed_accepted_queue(&shared, self.channel).await;
 src/services/auto_queue/runtime/verified_reset_pg_tests.rs:136:                admin_host_guard::verified_reset_tests::pending_dispatch_bytes(
@@ -344,174 +344,174 @@ src/services/claude/tui_session_launch.rs:53:    if herdr_configured_for_tui_lau
 [pre-T3 first input L214](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch/first_input.rs#L214):    use crate::services::herdr_launch::{HERDR_NOT_ADMITTED, herdr_configured_for_tui_launch};
 [pre-T3 first input L216](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch/first_input.rs#L216):    if herdr_configured_for_tui_launch(report_channel_id) {
 src/services/codex/tui_session_launch/launch_policy.rs:70:    if crate::services::herdr_launch::herdr_configured_for_tui_launch(channel) {
-src/services/discord/admin_host_guard.rs:95:    let endpoint = crate::config::session_hosts::herdr_endpoint(channel_id)?;
+src/services/chat/host/admin_guard.rs:95:    let endpoint = crate::config::session_hosts::herdr_endpoint(channel_id)?;
 [pre-T3 admin host guard L298](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/admin_host_guard.rs#L298):#[path = "admin_host_guard_tests.rs"]
-src/services/discord/admin_host_guard_tests.rs:13:use crate::services::discord::admin_host_guard::ManagedReset;
-src/services/discord/admin_host_guard_tests.rs:306:    let test = "services::discord::admin_host_guard::tests::a_refused_dispatch_reset_stops_before_the_turn_pg";
-src/services/discord/admin_host_guard_tests.rs:617:    let test = "services::discord::admin_host_guard::tests::intake_refuses_a_configured_turn_before_its_runtime_recreate_pg";
-src/services/discord/admin_host_guard_tests.rs:640:        (ready, Some("executor_not_wired")),
-src/services/discord/admin_host_guard_tests.rs:692:    let test = "services::discord::admin_host_guard::tests::a_configured_channel_refuses_a_dispatch_reset_before_any_change_pg";
-src/services/discord/admin_host_guard_tests.rs:764:    let test = "services::discord::admin_host_guard::tests::headless_refuses_a_configured_turn_before_its_runtime_recreate_pg";
-src/services/discord/admin_host_guard_tests.rs (T3 이전 960행):    let test = "services::discord::admin_host_guard::tests::a_dispatch_reusing_a_configured_thread_is_refused_before_its_bootstrap_pg";
-src/services/discord/admin_host_guard_tests.rs (T3 이전 902행):    let test = "services::discord::admin_host_guard::tests::an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tmux_pg";
+src/services/chat/host/admin_guard_tests.rs:13:use crate::services::chat::admin_host_guard::ManagedReset;
+src/services/chat/host/admin_guard_tests.rs:306:    let test = "services::chat::admin_host_guard::tests::a_refused_dispatch_reset_stops_before_the_turn_pg";
+src/services/chat/host/admin_guard_tests.rs:617:    let test = "services::chat::admin_host_guard::tests::intake_refuses_a_configured_turn_before_its_runtime_recreate_pg";
+src/services/chat/host/admin_guard_tests.rs:640:        (ready, Some("executor_not_wired")),
+src/services/chat/host/admin_guard_tests.rs:692:    let test = "services::chat::admin_host_guard::tests::a_configured_channel_refuses_a_dispatch_reset_before_any_change_pg";
+src/services/chat/host/admin_guard_tests.rs:764:    let test = "services::chat::admin_host_guard::tests::headless_refuses_a_configured_turn_before_its_runtime_recreate_pg";
+src/services/chat/host/admin_guard_tests.rs (T3 이전 960행):    let test = "services::chat::admin_host_guard::tests::a_dispatch_reusing_a_configured_thread_is_refused_before_its_bootstrap_pg";
+src/services/chat/host/admin_guard_tests.rs (T3 이전 902행):    let test = "services::chat::admin_host_guard::tests::an_unmanaged_runtime_clear_of_a_configured_channel_resets_it_without_tmux_pg";
 [pre-T3 codex absence L30](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/codex_absence.rs#L30):        && !crate::services::herdr_launch::herdr_configured_for_tui_launch(Some(channel))
-src/services/discord/commands/config/provider_settings.rs:117:        if let Some(endpoint) = crate::config::session_hosts::herdr_endpoint(channel_id.get()) {
-src/services/discord/commands/config/provider_settings.rs:190:        && crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_none()
-src/services/discord/commands/config/provider_settings.rs:326:        && crate::config::session_hosts::herdr_endpoint(runtime_channel_id.get()).is_some()
-src/services/discord/commands/control.rs:9:use super::super::admin_host_guard::ManagedReset;
-src/services/discord/commands/control.rs:466:    crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_some()
-src/services/discord/commands/control/clear_end_tests.rs:241:    assert!(crate::config::session_hosts::herdr_endpoint(channel.get()).is_some());
-src/services/discord/commands/control/clear_entry_tests.rs:14:use crate::services::discord::admin_host_guard::tests::Recorder;
-src/services/discord/commands/control/clear_teardown.rs:70:    if crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_some()
-src/services/discord/commands/control/clear_teardown.rs:81:            && crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_none()
-src/services/discord/commands/control/clear_teardown.rs:115:        && crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_none()
-src/services/discord/commands/control/clear_teardown/clear_end_record.rs:45:    let herdr = crate::config::session_hosts::herdr_endpoint(channel).is_some();
+src/services/chat/actions/provider_settings.rs:117:        if let Some(endpoint) = crate::config::session_hosts::herdr_endpoint(channel_id.get()) {
+src/services/chat/actions/provider_settings.rs:190:        && crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_none()
+src/services/chat/actions/provider_settings.rs:326:        && crate::config::session_hosts::herdr_endpoint(runtime_channel_id.get()).is_some()
+src/services/chat/actions/control.rs:9:use super::super::admin_host_guard::ManagedReset;
+src/services/chat/actions/control.rs:466:    crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_some()
+src/services/chat/actions/control/clear_end_tests.rs:241:    assert!(crate::config::session_hosts::herdr_endpoint(channel.get()).is_some());
+src/services/chat/actions/control/clear_entry_tests.rs:14:use crate::services::chat::admin_host_guard::tests::Recorder;
+src/services/chat/actions/control/clear_teardown.rs:70:    if crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_some()
+src/services/chat/actions/control/clear_teardown.rs:81:            && crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_none()
+src/services/chat/actions/control/clear_teardown.rs:115:        && crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_none()
+src/services/chat/actions/control/clear_teardown/clear_end_record.rs:45:    let herdr = crate::config::session_hosts::herdr_endpoint(channel).is_some();
 [pre-T3 codex end record L15](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/clear_teardown/codex_end_record.rs#L15):        || crate::config::session_hosts::herdr_endpoint(channel).is_some()
-[pre-T3 codex clear relaunch tests L480](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests.rs#L480):        api: &crate::services::discord::admin_host_guard::tests::Recorder,
-[pre-T3 codex clear relaunch tests L666](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests.rs#L666):    if !crate::services::discord::admin_host_guard::tests::api_child(qualified) {
-[pre-T3 codex clear relaunch tests L776](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests.rs#L776):    let api = crate::services::discord::admin_host_guard::tests::Recorder::start_with(Arc::new(
-[pre-T3 absent launch tests L37](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests.rs#L37):        && crate::services::discord::admin_host_guard::tests::api_child(
-[pre-T3 absent launch tests L220](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests.rs#L220):    let api = crate::services::discord::admin_host_guard::tests::Recorder::start_with(Arc::new(
-[pre-T3 auxiliary tests L145](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs#L145):) -> crate::services::discord::admin_host_guard::tests::Recorder {
-[pre-T3 auxiliary tests L146](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs#L146):    let api = crate::services::discord::admin_host_guard::tests::Recorder::start_with(Arc::new(
-[pre-T3 auxiliary tests L174](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs#L174):    api: &crate::services::discord::admin_host_guard::tests::Recorder,
-[pre-T3 auxiliary tests L948](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs#L948):    api: &crate::services::discord::admin_host_guard::tests::Recorder,
-[pre-T3 joint owner tests L312](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests/joint_owner_tests.rs#L312):    api: &crate::services::discord::admin_host_guard::tests::Recorder,
-[pre-T3 custody tests L201](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/custody_tests.rs#L201):    api: &crate::services::discord::admin_host_guard::tests::Recorder,
+[pre-T3 codex clear relaunch tests L480](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests.rs#L480):        api: &crate::services::chat::admin_host_guard::tests::Recorder,
+[pre-T3 codex clear relaunch tests L666](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests.rs#L666):    if !crate::services::chat::admin_host_guard::tests::api_child(qualified) {
+[pre-T3 codex clear relaunch tests L776](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests.rs#L776):    let api = crate::services::chat::admin_host_guard::tests::Recorder::start_with(Arc::new(
+[pre-T3 absent launch tests L37](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests.rs#L37):        && crate::services::chat::admin_host_guard::tests::api_child(
+[pre-T3 absent launch tests L220](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests.rs#L220):    let api = crate::services::chat::admin_host_guard::tests::Recorder::start_with(Arc::new(
+[pre-T3 auxiliary tests L145](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs#L145):) -> crate::services::chat::admin_host_guard::tests::Recorder {
+[pre-T3 auxiliary tests L146](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs#L146):    let api = crate::services::chat::admin_host_guard::tests::Recorder::start_with(Arc::new(
+[pre-T3 auxiliary tests L174](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs#L174):    api: &crate::services::chat::admin_host_guard::tests::Recorder,
+[pre-T3 auxiliary tests L948](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests.rs#L948):    api: &crate::services::chat::admin_host_guard::tests::Recorder,
+[pre-T3 joint owner tests L312](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/auxiliary_tests/joint_owner_tests.rs#L312):    api: &crate::services::chat::admin_host_guard::tests::Recorder,
+[pre-T3 custody tests L201](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_relaunch_tests/absent_launch_tests/custody_tests.rs#L201):    api: &crate::services::chat::admin_host_guard::tests::Recorder,
 [pre-T3 codex clear retirement tests L387](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_retirement_tests.rs#L387):            assert!(crate::config::session_hosts::herdr_endpoint(CANARY_CHANNEL).is_some());
-[pre-T3 codex clear retirement tests L424](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_retirement_tests.rs#L424):) -> crate::services::discord::admin_host_guard::tests::Recorder {
-[pre-T3 codex clear retirement tests L425](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_retirement_tests.rs#L425):    let api = crate::services::discord::admin_host_guard::tests::Recorder::start_with(Arc::new(
-[pre-T3 codex clear retirement tests L447](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_retirement_tests.rs#L447):        && crate::services::discord::admin_host_guard::tests::api_child(
-src/services/discord/commands/control/herdr_recovery.rs:28:    if crate::config::session_hosts::herdr_endpoint(channel.get()).is_none() {
-[pre-T3 model catalog observation tests L280](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/model_catalog_observation_tests.rs#L280):        let discord = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
-src/services/discord/commands/control/provider_reset.rs:16:    let refusal = crate::services::discord::admin_host_guard::managed_reset_refusal;
-src/services/discord/commands/control/relaunch_tests.rs:15:use crate::services::discord::admin_host_guard::tests::{Recorder, api_child};
-src/services/discord/commands/diagnostics/reports.rs:46:    let refusal = super::super::super::admin_host_guard::channel_refusal;
+[pre-T3 codex clear retirement tests L424](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_retirement_tests.rs#L424):) -> crate::services::chat::admin_host_guard::tests::Recorder {
+[pre-T3 codex clear retirement tests L425](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_retirement_tests.rs#L425):    let api = crate::services::chat::admin_host_guard::tests::Recorder::start_with(Arc::new(
+[pre-T3 codex clear retirement tests L447](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_retirement_tests.rs#L447):        && crate::services::chat::admin_host_guard::tests::api_child(
+src/services/chat/actions/control/herdr_recovery.rs:28:    if crate::config::session_hosts::herdr_endpoint(channel.get()).is_none() {
+[pre-T3 model catalog observation tests L280](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/model_catalog_observation_tests.rs#L280):        let discord = crate::services::chat::admin_host_guard::tests::Recorder::start().await;
+src/services/chat/actions/control/provider_reset.rs:16:    let refusal = crate::services::chat::admin_host_guard::managed_reset_refusal;
+src/services/chat/actions/control/relaunch_tests.rs:15:use crate::services::chat::admin_host_guard::tests::{Recorder, api_child};
+src/services/chat/actions/reports.rs:46:    let refusal = super::super::super::admin_host_guard::channel_refusal;
 src/services/discord/commands/fast_mode.rs:108:        && crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_some()
-src/services/discord/commands/restart.rs:5:use crate::services::discord::admin_host_guard::ManagedReset;
+src/services/discord/commands/restart.rs:5:use crate::services::chat::admin_host_guard::ManagedReset;
 src/services/discord/commands/restart.rs:218:        let refusal = super::super::admin_host_guard::managed_reset_refusal;
-src/services/discord/commands/restart.rs:363:    use crate::services::discord::admin_host_guard::tests::process;
-src/services/discord/commands/skill/stop_response_tests.rs:3:use crate::services::discord::admin_host_guard::tests::Recorder;
-src/services/discord/commands/text_commands/clear_http_overlap_tests.rs:14:use crate::services::discord::admin_host_guard::tests::Recorder;
-src/services/discord/commands/text_commands/clear_refusal_reply_tests.rs:14:use crate::services::discord::admin_host_guard::tests::{Recorder, process};
-[pre-T3 tmux recreate L91](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/tmux_recreate.rs#L91):    let refusal = crate::services::discord::admin_host_guard::managed_reset_refusal;
+src/services/discord/commands/restart.rs:363:    use crate::services::chat::admin_host_guard::tests::process;
+src/services/discord/commands/skill/stop_response_tests.rs:3:use crate::services::chat::admin_host_guard::tests::Recorder;
+src/services/discord/commands/text_commands/clear_http_overlap_tests.rs:14:use crate::services::chat::admin_host_guard::tests::Recorder;
+src/services/discord/commands/text_commands/clear_refusal_reply_tests.rs:14:use crate::services::chat::admin_host_guard::tests::{Recorder, process};
+[pre-T3 tmux recreate L91](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/tmux_recreate.rs#L91):    let refusal = crate::services::chat::admin_host_guard::managed_reset_refusal;
 src/services/discord/commands/tui_passthrough.rs:128:    if crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_some() {
 src/services/discord/commands/tui_passthrough.rs:176:    let refusal = super::super::admin_host_guard::channel_refusal;
-src/services/discord/session_relay_sink/tests/idle_replace_tests.rs:74:        use crate::services::discord::admin_host_guard::tests::Recorder;
-src/services/discord/health/recovery.rs:7:use crate::services::discord::admin_host_guard::ManagedReset;
-src/services/discord/health/recovery.rs:267:    let refusal = discord::admin_host_guard::managed_reset_refusal;
-src/services/discord/health/recovery.rs:273:    discord::admin_host_guard::run_before_verified_clear_recheck_for_tests(channel_id.get());
-src/services/discord/health/turn_deliver/inject.rs:312:        && crate::config::session_hosts::herdr_endpoint(channel).is_none()
-src/services/discord/health/turn_deliver/inject/herdr.rs:48:        || crate::config::session_hosts::herdr_endpoint(channel).is_none()
-src/services/discord/herdr_terminate/missing_marker_turn_tests.rs:116:                crate::services::discord::admin_host_guard::managed_reset_refusal(
-src/services/discord/herdr_terminate/root_replaced.rs:249:        crate::config::session_hosts::herdr_endpoint(channel).ok_or("endpoint unavailable")?;
-src/services/discord/herdr_terminate/root_replaced/preclaim.rs:22:    let Some(endpoint) = crate::config::session_hosts::herdr_endpoint(channel.get()) else {
-[pre-T3 host recovery guard L103](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/inflight/host_recovery_guard.rs#L103):    if crate::services::discord::admin_host_guard::configured_refusal(channel_id).is_some() {
-src/services/discord/mod.rs:3:pub(crate) mod admin_host_guard;
-src/services/discord/monitoring_status_inline_tests.rs:20:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
-src/services/discord/queue_dispatch.rs:253 (삭제됨, #9307):            && crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_none()
-src/services/discord/queue_dispatch/canary_workspace_tests.rs:58:        || !crate::services::discord::admin_host_guard::tests::api_child(
-src/services/discord/queue_dispatch/canary_workspace_tests.rs:65:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start_with(Arc::new(
+src/services/chat/session_relay_sink/tests/idle_replace_tests.rs:74:        use crate::services::chat::admin_host_guard::tests::Recorder;
+src/services/chat/status/recovery.rs:7:use crate::services::chat::admin_host_guard::ManagedReset;
+src/services/chat/status/recovery.rs:267:    let refusal = discord::admin_host_guard::managed_reset_refusal;
+src/services/chat/status/recovery.rs:273:    discord::admin_host_guard::run_before_verified_clear_recheck_for_tests(channel_id.get());
+src/services/chat/status/turn_deliver/inject.rs:312:        && crate::config::session_hosts::herdr_endpoint(channel).is_none()
+src/services/chat/status/turn_deliver/inject/herdr.rs:48:        || crate::config::session_hosts::herdr_endpoint(channel).is_none()
+src/services/chat/herdr_terminate/missing_marker_turn_tests.rs:116:                crate::services::chat::admin_host_guard::managed_reset_refusal(
+src/services/chat/herdr_terminate/root_replaced.rs:249:        crate::config::session_hosts::herdr_endpoint(channel).ok_or("endpoint unavailable")?;
+src/services/chat/herdr_terminate/root_replaced/preclaim.rs:22:    let Some(endpoint) = crate::config::session_hosts::herdr_endpoint(channel.get()) else {
+[pre-T3 host recovery guard L103](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/inflight/host_recovery_guard.rs#L103):    if crate::services::chat::admin_host_guard::configured_refusal(channel_id).is_some() {
+src/services/chat/mod.rs:3:pub(crate) mod admin_host_guard;
+src/services/chat/monitoring_status_inline_tests.rs:20:    let api = crate::services::chat::admin_host_guard::tests::Recorder::start().await;
+src/services/chat/queue/dispatch.rs:253 (삭제됨, #9307):            && crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_none()
+src/services/chat/queue/dispatch/canary_workspace_tests.rs:58:        || !crate::services::chat::admin_host_guard::tests::api_child(
+src/services/chat/queue/dispatch/canary_workspace_tests.rs:65:    let api = crate::services::chat::admin_host_guard::tests::Recorder::start_with(Arc::new(
 [pre-T3 claude handoff L219](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/queue_io/input_owner/claude_handoff.rs#L219):            || crate::config::session_hosts::herdr_endpoint(channel.get()).is_none())
-src/services/discord/relay_recovery/apply.rs:100:            let refusal = super::super::admin_host_guard::turn_release_refusal;
-src/services/discord/relay_recovery/tests/host_deferred.rs:17:use crate::services::discord::admin_host_guard::tests::{Host, ModeTmux, Tmux};
-src/services/discord/router/herdr_consent.rs:34:        let mapped = boot.herdr_endpoint(channel)?;
-src/services/discord/router/herdr_consent/return_input.rs:14:    let Some(mapped) = session_hosts::herdr_endpoint(channel.get()) else {
-src/services/discord/router/intake_dispatch/queued/transition_busy_tests.rs:    if !discord::admin_host_guard::tests::api_child(concat!(
-src/services/discord/router/intake_gate/busy_inject.rs:86:    let herdr = crate::services::herdr_launch::herdr_configured_for_tui_launch;
-https://github.com/itismyfield/AgentDesk/blob/4e0db0cccd59169a09f25fe162d8cc1b2755e96e/src/services/discord/router/intake_gate/stale_turn.rs#L191     let refusal = crate::services::discord::admin_host_guard::turn_release_refusal;
-https://github.com/itismyfield/AgentDesk/blob/4e0db0cccd59169a09f25fe162d8cc1b2755e96e/src/services/discord/router/intake_gate/stale_turn_host_tests.rs#L9 use crate::services::discord::admin_host_guard::tests::{Host, ModeTmux, Tmux};
-src/services/discord/router/message_handler/attachments.rs:261:        use crate::services::discord::admin_host_guard::tests::Recorder;
-src/services/discord/router/message_handler/headless_turn/replay_start_tests.rs:4:use crate::services::discord::admin_host_guard::tests::{api_child, intake_replay_rt};
-src/services/discord/router/message_handler/intake_turn.rs:834:                let restore = super::super::super::admin_host_guard::return_intake_input;
-src/services/discord/router/message_handler/intake_turn/host_refusal.rs:37:        let restore = super::super::super::super::admin_host_guard::return_intake_input;
-src/services/discord/router/message_handler/intake_turn/host_refusal.rs:60:    let restore = super::super::super::super::admin_host_guard::return_intake_input;
-src/services/discord/router/message_handler/intake_turn/route_claim_tests.rs:17:    crate::services::discord::admin_host_guard::tests::api_child(test)
-src/services/discord/router/message_handler/intake_turn/route_claim_tests.rs:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start_with(Arc::new(
-src/services/discord/router/message_handler/intake_turn/start_placeholder_tests.rs:6:use crate::services::discord::admin_host_guard::tests::api_child;
-system_prompt_tests (시험 정리로 삭제됨):    crate::services::discord::admin_host_guard::tests::intake_replay_rt().block_on(async {
-goal_fresh_pg_tests (AgentDesk /goal 은퇴로 삭제됨):    let api = crate::services::discord::admin_host_guard::tests::Recorder::start_with(Arc::new(
-preserve_cancel_tests (시험 정리로 삭제됨): use crate::services::discord::admin_host_guard::tests::api_child;
+src/services/chat/relay_recovery/apply.rs:100:            let refusal = super::super::admin_host_guard::turn_release_refusal;
+src/services/chat/relay_recovery/tests/host_deferred.rs:17:use crate::services::chat::admin_host_guard::tests::{Host, ModeTmux, Tmux};
+src/services/chat/input/herdr_consent.rs:34:        let mapped = boot.herdr_endpoint(channel)?;
+src/services/chat/input/herdr_consent/return_input.rs:14:    let Some(mapped) = session_hosts::herdr_endpoint(channel.get()) else {
+src/services/chat/input/dispatch/queued/transition_busy_tests.rs:    if !discord::admin_host_guard::tests::api_child(concat!(
+src/services/chat/input/busy_send.rs:86:    let herdr = crate::services::herdr_launch::herdr_configured_for_tui_launch;
+https://github.com/itismyfield/AgentDesk/blob/4e0db0cccd59169a09f25fe162d8cc1b2755e96e/src/services/discord/router/intake_gate/stale_turn.rs#L191     let refusal = crate::services::chat::admin_host_guard::turn_release_refusal;
+https://github.com/itismyfield/AgentDesk/blob/4e0db0cccd59169a09f25fe162d8cc1b2755e96e/src/services/discord/router/intake_gate/stale_turn_host_tests.rs#L9 use crate::services::chat::admin_host_guard::tests::{Host, ModeTmux, Tmux};
+src/services/discord/receive/attachments.rs:261:        use crate::services::chat::admin_host_guard::tests::Recorder;
+src/services/chat/input/start/headless_turn/replay_start_tests.rs:4:use crate::services::chat::admin_host_guard::tests::{api_child, intake_replay_rt};
+src/services/chat/input/start/intake_turn.rs:834:                let restore = super::super::super::admin_host_guard::return_intake_input;
+src/services/chat/input/start/intake_turn/host_refusal.rs:37:        let restore = super::super::super::super::admin_host_guard::return_intake_input;
+src/services/chat/input/start/intake_turn/host_refusal.rs:60:    let restore = super::super::super::super::admin_host_guard::return_intake_input;
+src/services/chat/input/start/intake_turn/route_claim_tests.rs:17:    crate::services::chat::admin_host_guard::tests::api_child(test)
+src/services/chat/input/start/intake_turn/route_claim_tests.rs:    let api = crate::services::chat::admin_host_guard::tests::Recorder::start_with(Arc::new(
+src/services/chat/input/start/intake_turn/start_placeholder_tests.rs:6:use crate::services::chat::admin_host_guard::tests::api_child;
+system_prompt_tests (시험 정리로 삭제됨):    crate::services::chat::admin_host_guard::tests::intake_replay_rt().block_on(async {
+goal_fresh_pg_tests (AgentDesk /goal 은퇴로 삭제됨):    let api = crate::services::chat::admin_host_guard::tests::Recorder::start_with(Arc::new(
+preserve_cancel_tests (시험 정리로 삭제됨): use crate::services::chat::admin_host_guard::tests::api_child;
 provider_dispatch::tests (시험 정리로 삭제됨): "herdr turn refused: executor_not_wired"
-[pre-T3 owner input codex tests](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/provider_dispatch/owner_input_codex_tests.rs):    crate::services::discord::admin_host_guard::tests::api_child(test)
+[pre-T3 owner input codex tests](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/provider_dispatch/owner_input_codex_tests.rs):    crate::services::chat::admin_host_guard::tests::api_child(test)
 [pre-T3 owner input rollback tests L54](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/provider_dispatch/owner_input_rollback_tests.rs#L54):    _api: discord::admin_host_guard::tests::Recorder,
 [pre-T3 owner input rollback tests L183](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/provider_dispatch/owner_input_rollback_tests.rs#L183):        let api = discord::admin_host_guard::tests::Recorder::start().await;
-owner_provenance_tests (시험 정리로 삭제됨):use crate::services::discord::admin_host_guard::tests::{ModeTmux, Tmux, api_child};
-[pre-T3 owner start failure tests L84](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/provider_dispatch/owner_start_failure_tests.rs#L84):    let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
-src/services/discord/router/message_handler/provider_dispatch_herdr_tests.rs:    let refused = Err("herdr turn refused: executor_not_wired".to_string());
-[pre-T3 provider dispatch submission tests L11](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/provider_dispatch_submission_tests.rs#L11):    api: &'a crate::services::discord::admin_host_guard::tests::Recorder,
-[pre-T3 provider dispatch submission tests](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/provider_dispatch_submission_tests.rs):    crate::services::discord::admin_host_guard::tests::api_child(test)
-src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:        let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
-src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:        let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
-src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:        let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
-src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
-src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
+owner_provenance_tests (시험 정리로 삭제됨):use crate::services::chat::admin_host_guard::tests::{ModeTmux, Tmux, api_child};
+[pre-T3 owner start failure tests L84](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/provider_dispatch/owner_start_failure_tests.rs#L84):    let api = crate::services::chat::admin_host_guard::tests::Recorder::start().await;
+src/services/chat/input/start/provider_dispatch_herdr_tests.rs:    let refused = Err("herdr turn refused: executor_not_wired".to_string());
+[pre-T3 provider dispatch submission tests L11](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/provider_dispatch_submission_tests.rs#L11):    api: &'a crate::services::chat::admin_host_guard::tests::Recorder,
+[pre-T3 provider dispatch submission tests](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/provider_dispatch_submission_tests.rs):    crate::services::chat::admin_host_guard::tests::api_child(test)
+src/services/chat/input/start/root_replaced_recovery_tests.rs:        let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
+src/services/chat/input/start/root_replaced_recovery_tests.rs:        let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
+src/services/chat/input/start/root_replaced_recovery_tests.rs:        let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
+src/services/chat/input/start/root_replaced_recovery_tests.rs:    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
+src/services/chat/input/start/root_replaced_recovery_tests.rs:    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 legacy_clear_tests (시험 정리로 삭제됨):    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL);
 legacy_clear_tests (시험 정리로 삭제됨):    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 legacy_clear_tests (시험 정리로 삭제됨):    assert!(crate::config::session_hosts::herdr_endpoint(CHANNEL).is_none());
-src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:        let configured = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
-src/services/discord/router/message_handler/root_replaced_recovery_tests/preclaim_tests.rs:108:    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
-src/services/discord/router/message_handler/root_replaced_recovery_tests/preclaim_tests.rs:    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
+src/services/chat/input/start/root_replaced_recovery_tests.rs:        let configured = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
+src/services/chat/input/start/root_replaced_recovery_tests/preclaim_tests.rs:108:    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
+src/services/chat/input/start/root_replaced_recovery_tests/preclaim_tests.rs:    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
 recheck_tests (시험 정리로 삭제됨):    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
-src/services/discord/router/message_handler/s1_entry_tests.rs:    if !discord::admin_host_guard::tests::api_child(concat!(
-src/services/discord/router/message_handler/s1_entry_tests.rs:    let api = discord::admin_host_guard::tests::Recorder::start().await;
-src/services/discord/router/message_handler/s1_entry_tests.rs:    if !discord::admin_host_guard::tests::api_child(concat!(
-src/services/discord/router/message_handler/s1_entry_tests.rs:    let api = discord::admin_host_guard::tests::Recorder::start().await;
-src/services/discord/router/message_handler/s1_entry_tests.rs:    if !discord::admin_host_guard::tests::api_child(concat!(
-src/services/discord/router/message_handler/s1_entry_tests.rs:    let api = discord::admin_host_guard::tests::Recorder::start().await;
-src/services/discord/router/message_handler/s1_entry_tests.rs:    if !discord::admin_host_guard::tests::api_child(concat!(
-src/services/discord/router/message_handler/s1_entry_tests.rs:    let api = discord::admin_host_guard::tests::Recorder::start().await;
-src/services/discord/router/message_handler/s1_entry_tests.rs:    if rig::native_server_child() || !discord::admin_host_guard::tests::api_child(TEST) {
-src/services/discord/router/message_handler/s1_entry_tests.rs:    if !discord::admin_host_guard::tests::api_child(concat!(
-src/services/discord/router/message_handler/s1_entry_tests.rs:    let api = discord::admin_host_guard::tests::Recorder::start().await;
+src/services/chat/input/start/s1_entry_tests.rs:    if !discord::admin_host_guard::tests::api_child(concat!(
+src/services/chat/input/start/s1_entry_tests.rs:    let api = discord::admin_host_guard::tests::Recorder::start().await;
+src/services/chat/input/start/s1_entry_tests.rs:    if !discord::admin_host_guard::tests::api_child(concat!(
+src/services/chat/input/start/s1_entry_tests.rs:    let api = discord::admin_host_guard::tests::Recorder::start().await;
+src/services/chat/input/start/s1_entry_tests.rs:    if !discord::admin_host_guard::tests::api_child(concat!(
+src/services/chat/input/start/s1_entry_tests.rs:    let api = discord::admin_host_guard::tests::Recorder::start().await;
+src/services/chat/input/start/s1_entry_tests.rs:    if !discord::admin_host_guard::tests::api_child(concat!(
+src/services/chat/input/start/s1_entry_tests.rs:    let api = discord::admin_host_guard::tests::Recorder::start().await;
+src/services/chat/input/start/s1_entry_tests.rs:    if rig::native_server_child() || !discord::admin_host_guard::tests::api_child(TEST) {
+src/services/chat/input/start/s1_entry_tests.rs:    if !discord::admin_host_guard::tests::api_child(concat!(
+src/services/chat/input/start/s1_entry_tests.rs:    let api = discord::admin_host_guard::tests::Recorder::start().await;
 [pre-T3 nameless gate L79](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/tui_followup/nameless_gate.rs#L79):    if crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_some() {
-src/services/discord/router/message_handler/turn_mark_admission_tests.rs:48:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
-src/services/discord/router/message_handler/turn_mark_admission_tests.rs:    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
-src/services/discord/router/message_handler/turn_mark_admission_tests.rs:    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
-[pre-T3 b1b fresh launch tests L640](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/runtime_bootstrap/o_writer_host/fence_tests/b1b_fresh_launch_tests.rs#L640):    api: &crate::services::discord::admin_host_guard::tests::Recorder,
-[pre-T3 b1b repeated absence tests L50](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/runtime_bootstrap/o_writer_host/fence_tests/b1b_repeated_absence_tests.rs#L50):    api: &crate::services::discord::admin_host_guard::tests::Recorder,
-[pre-T3 b1b repeated absence tests L156](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/runtime_bootstrap/o_writer_host/fence_tests/b1b_repeated_absence_tests.rs#L156):    api: &crate::services::discord::admin_host_guard::tests::Recorder,
-src/services/discord/runtime_bootstrap/o_writer_host/tests/owner_execution/missing_halt_tests.rs:300:        let endpoint = crate::config::session_hosts::herdr_endpoint(channel).unwrap();
-src/services/discord/runtime_bootstrap/o_writer_host/tests/owner_execution/missing_halt_tests.rs:662:        let endpoint = crate::config::session_hosts::herdr_endpoint(channel).unwrap();
-src/services/discord/runtime_bootstrap/o_writer_host/tests/owner_execution/missing_halt_tests.rs:710:        let endpoint = crate::config::session_hosts::herdr_endpoint(channel).unwrap();
-src/services/discord/session_idle_cleanup.rs:75:        let configured = super::admin_host_guard::configured_refusal;
-src/services/discord/session_runtime.rs:433:    if crate::config::session_hosts::herdr_endpoint(thread_channel_id.get()).is_some() {
-src/services/discord/tmux_watcher/codex_replacement_tests.rs:13:use crate::services::discord::admin_host_guard::tests::Recorder;
-[pre-T3 host gate L153](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/host_gate.rs#L153):    let configured = crate::services::discord::admin_host_guard::configured_refusal;
-src/services/discord/tui_prompt_relay.rs (당시 owner_channel_for_tmux_session):            if crate::config::session_hosts::herdr_endpoint(channel).is_some() =>
-src/services/discord/tui_prompt_relay/relay_e2e/prompt_identity_e2e_tests.rs:128:        crate::config::session_hosts::herdr_endpoint(super::CHANNEL_ID).is_some(),
-src/services/discord/tui_prompt_relay/relay_e2e/prompt_identity_e2e_tests.rs:    let endpoint = crate::config::session_hosts::herdr_endpoint(super::CHANNEL_ID).unwrap();
-src/services/discord/tui_prompt_relay/relay_e2e/prompt_identity_e2e_tests.rs:    let endpoint = crate::config::session_hosts::herdr_endpoint(super::CHANNEL_ID).unwrap();
-src/services/discord/tui_prompt_relay/relay_e2e/thread_guard_host_e2e_tests.rs:11:use crate::services::discord::admin_host_guard::tests::{Host, ModeTmux, Tmux};
-src/services/discord/tui_prompt_relay/synthetic_start/admission_fence.rs:168:        let endpoint = crate::config::session_hosts::herdr_endpoint(self.channel.get());
+src/services/chat/input/start/turn_mark_admission_tests.rs:48:    let api = crate::services::chat::admin_host_guard::tests::Recorder::start().await;
+src/services/chat/input/start/turn_mark_admission_tests.rs:    if !crate::services::chat::admin_host_guard::tests::api_child(concat!(
+src/services/chat/input/start/turn_mark_admission_tests.rs:    if !crate::services::chat::admin_host_guard::tests::api_child(concat!(
+[pre-T3 b1b fresh launch tests L640](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/runtime_bootstrap/o_writer_host/fence_tests/b1b_fresh_launch_tests.rs#L640):    api: &crate::services::chat::admin_host_guard::tests::Recorder,
+[pre-T3 b1b repeated absence tests L50](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/runtime_bootstrap/o_writer_host/fence_tests/b1b_repeated_absence_tests.rs#L50):    api: &crate::services::chat::admin_host_guard::tests::Recorder,
+[pre-T3 b1b repeated absence tests L156](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/runtime_bootstrap/o_writer_host/fence_tests/b1b_repeated_absence_tests.rs#L156):    api: &crate::services::chat::admin_host_guard::tests::Recorder,
+src/services/discord/answer_host/tests/owner_execution/missing_halt_tests.rs:300:        let endpoint = crate::config::session_hosts::herdr_endpoint(channel).unwrap();
+src/services/discord/answer_host/tests/owner_execution/missing_halt_tests.rs:662:        let endpoint = crate::config::session_hosts::herdr_endpoint(channel).unwrap();
+src/services/discord/answer_host/tests/owner_execution/missing_halt_tests.rs:710:        let endpoint = crate::config::session_hosts::herdr_endpoint(channel).unwrap();
+src/services/chat/session/idle_cleanup.rs:75:        let configured = super::admin_host_guard::configured_refusal;
+src/services/chat/session/runtime.rs:433:    if crate::config::session_hosts::herdr_endpoint(thread_channel_id.get()).is_some() {
+src/services/chat/tmux_watcher/codex_replacement_tests.rs:13:use crate::services::chat::admin_host_guard::tests::Recorder;
+[pre-T3 host gate L153](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/host_gate.rs#L153):    let configured = crate::services::chat::admin_host_guard::configured_refusal;
+src/services/chat/terminal.rs (당시 owner_channel_for_tmux_session):            if crate::config::session_hosts::herdr_endpoint(channel).is_some() =>
+src/services/chat/terminal/relay_e2e/prompt_identity_e2e_tests.rs:128:        crate::config::session_hosts::herdr_endpoint(super::CHANNEL_ID).is_some(),
+src/services/chat/terminal/relay_e2e/prompt_identity_e2e_tests.rs:    let endpoint = crate::config::session_hosts::herdr_endpoint(super::CHANNEL_ID).unwrap();
+src/services/chat/terminal/relay_e2e/prompt_identity_e2e_tests.rs:    let endpoint = crate::config::session_hosts::herdr_endpoint(super::CHANNEL_ID).unwrap();
+src/services/chat/terminal/relay_e2e/thread_guard_host_e2e_tests.rs:11:use crate::services::chat::admin_host_guard::tests::{Host, ModeTmux, Tmux};
+src/services/chat/terminal/synthetic_start/admission_fence.rs:168:        let endpoint = crate::config::session_hosts::herdr_endpoint(self.channel.get());
 [pre-T3 transition tests L99](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tui_prompt_relay/synthetic_start/claim/admitted/transition_tests.rs#L99):    assert!(crate::config::session_hosts::herdr_endpoint(strict_channel).is_some());
 [pre-T3 transition tests](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tui_prompt_relay/synthetic_start/claim/admitted/transition_tests.rs):    assert!(crate::config::session_hosts::herdr_endpoint(channel).is_some());
 [pre-T3 transition tests](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tui_prompt_relay/synthetic_start/claim/admitted/transition_tests.rs):        assert!(crate::config::session_hosts::herdr_endpoint(channel.get()).is_none());
-src/services/discord/tui_prompt_relay/tests.rs:    use crate::services::discord::admin_host_guard::tests::Recorder;
-src/services/discord/tui_prompt_relay/tests.rs:    use crate::services::discord::admin_host_guard::tests::Recorder;
-src/services/discord/tui_prompt_relay/tests/synthetic_bridge_handoff_pg_tests/herdr_synthetic_identity_pg_tests.rs:56:        let endpoint = crate::config::session_hosts::herdr_endpoint(channel.get()).unwrap();
-src/services/discord/tui_prompt_relay/tests/synthetic_bridge_handoff_pg_tests/herdr_synthetic_identity_pg_tests.rs:878:    assert!(crate::config::session_hosts::herdr_endpoint(SOURCE_CHANNEL).is_none());
-src/services/discord/tui_prompt_relay/writer_notice_owner_tests.rs:44:    use crate::services::discord::admin_host_guard::tests::Recorder;
-src/services/discord/turn_bridge/runtime_handoff_loop/codex_replacement_tests.rs:2:use crate::services::discord::admin_host_guard::tests::Recorder;
-src/services/discord/turn_stop/stop_host_tests.rs:    use crate::services::discord::admin_host_guard::ManagedReset; (removed)
-src/services/discord/turn_presence/activity/unbound.rs:305:    if let Some(endpoint) = crate::config::session_hosts::herdr_endpoint(reads.channel) {
+src/services/chat/terminal/tests.rs:    use crate::services::chat::admin_host_guard::tests::Recorder;
+src/services/chat/terminal/tests.rs:    use crate::services::chat::admin_host_guard::tests::Recorder;
+src/services/chat/terminal/tests/synthetic_bridge_handoff_pg_tests/herdr_synthetic_identity_pg_tests.rs:56:        let endpoint = crate::config::session_hosts::herdr_endpoint(channel.get()).unwrap();
+src/services/chat/terminal/tests/synthetic_bridge_handoff_pg_tests/herdr_synthetic_identity_pg_tests.rs:878:    assert!(crate::config::session_hosts::herdr_endpoint(SOURCE_CHANNEL).is_none());
+src/services/chat/terminal/writer_notice_owner_tests.rs:44:    use crate::services::chat::admin_host_guard::tests::Recorder;
+src/services/chat/turn_bridge/runtime_handoff_loop/codex_replacement_tests.rs:2:use crate::services::chat::admin_host_guard::tests::Recorder;
+src/services/chat/stop/stop_host_tests.rs:    use crate::services::chat::admin_host_guard::ManagedReset; (removed)
+src/services/chat/watch/activity/unbound.rs:305:    if let Some(endpoint) = crate::config::session_hosts::herdr_endpoint(reads.channel) {
 [pre-T3 unbound L525](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/turn_presence/activity/unbound.rs#L525):        && crate::config::session_hosts::herdr_endpoint(channel).is_none()
-src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs:162:                    || crate::config::session_hosts::herdr_endpoint(channel).is_some()
-src/services/discord/turn_presence/activity/unbound/herdr_bound.rs:18:    let endpoint = crate::config::session_hosts::herdr_endpoint(channel.get())?;
-src/services/discord/turn_presence/activity/unbound/herdr_bound_tests.rs:62:    let endpoint = crate::config::session_hosts::herdr_endpoint(rig.channel.get()).unwrap();
-src/services/discord/turn_presence/activity/unbound/herdr_chain_tests.rs:25:        let at = crate::config::session_hosts::herdr_endpoint(id).unwrap();
+src/services/chat/watch/activity/unbound/completed_scheduled.rs:162:                    || crate::config::session_hosts::herdr_endpoint(channel).is_some()
+src/services/chat/watch/activity/unbound/herdr_bound.rs:18:    let endpoint = crate::config::session_hosts::herdr_endpoint(channel.get())?;
+src/services/chat/watch/activity/unbound/herdr_bound_tests.rs:62:    let endpoint = crate::config::session_hosts::herdr_endpoint(rig.channel.get()).unwrap();
+src/services/chat/watch/activity/unbound/herdr_chain_tests.rs:25:        let at = crate::config::session_hosts::herdr_endpoint(id).unwrap();
 [T3 이전 legacy divergence entry tests](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_presence/activity/unbound/legacy_divergence_entry_tests.rs#L168):    let api = discord::admin_host_guard::tests::Recorder::start().await;
-src/services/discord/turn_presence/activity/unbound/live_review_tests.rs:52:        let endpoint = boot.herdr_endpoint(self.channel.get()).unwrap();
-src/services/discord/turn_presence/activity/unbound/retired_codex_runtime_marker_tests.rs:53:        let endpoint = crate::config::session_hosts::herdr_endpoint(id).unwrap();
-src/services/discord/turn_presence/activity/unbound/retired_codex_runtime_marker_tests.rs:145:    let endpoint = crate::config::session_hosts::herdr_endpoint(channel.get()).unwrap();
-src/services/dispatched_sessions/output.rs:171:    let refusal = crate::services::discord::admin_host_guard::session_key_refusal;
+src/services/chat/watch/activity/unbound/live_review_tests.rs:52:        let endpoint = boot.herdr_endpoint(self.channel.get()).unwrap();
+src/services/chat/watch/activity/unbound/retired_codex_runtime_marker_tests.rs:53:        let endpoint = crate::config::session_hosts::herdr_endpoint(id).unwrap();
+src/services/chat/watch/activity/unbound/retired_codex_runtime_marker_tests.rs:145:    let endpoint = crate::config::session_hosts::herdr_endpoint(channel.get()).unwrap();
+src/services/dispatched_sessions/output.rs:171:    let refusal = crate::services::chat::admin_host_guard::session_key_refusal;
 src/services/herdr_launch.rs:59:pub(crate) fn herdr_configured_for_tui_launch(channel_id: Option<u64>) -> bool {
 src/services/herdr_launch.rs:65:    crate::config::session_hosts::herdr_endpoint(channel).is_some()
-src/services/provider/cancel_token_cleanup/executor.rs:162:        let marker = crate::services::discord::admin_host_guard::marker_refusal;
-src/services/provider_cli/session_guard.rs:199:        let refusal = crate::services::discord::admin_host_guard::marker_refusal;
-src/services/routines/session_control.rs:8:use crate::services::discord::admin_host_guard::ManagedReset;
-src/services/session_activity.rs:49:            let refusal = crate::services::discord::admin_host_guard::marker_refusal;
-src/services/session_resume.rs:404:    let configured_refusal = crate::services::discord::admin_host_guard::configured_refusal;
+src/services/provider/cancel_token_cleanup/executor.rs:162:        let marker = crate::services::chat::admin_host_guard::marker_refusal;
+src/services/provider_cli/session_guard.rs:199:        let refusal = crate::services::chat::admin_host_guard::marker_refusal;
+src/services/routines/session_control.rs:8:use crate::services::chat::admin_host_guard::ManagedReset;
+src/services/session_activity.rs:49:            let refusal = crate::services::chat::admin_host_guard::marker_refusal;
+src/services/session_resume.rs:404:    let configured_refusal = crate::services::chat::admin_host_guard::configured_refusal;
 src/services/tui_o/writer/actor.rs:423:        let herdr = crate::config::session_hosts::herdr_endpoint(channel).is_some();
 [pre-T3 fresh scope negative tests L138](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tui_o/writer/fresh_scope_negative_tests.rs#L138):                crate::services::herdr_launch::herdr_configured_for_tui_launch(Some(
 src/services/tui_o/writer/input_notices/admission.rs:104:        match crate::config::session_hosts::herdr_endpoint(store.init().channel) {
@@ -555,22 +555,22 @@ src/server/routes/health_api/runtime_profile.rs:61:        with_boot(|boot| matc
 src/server/routes/health_api/runtime_profile.rs:143:        live.session_hosts = with_boot(|b| b.unwrap().config().clone());
 src/server/routes/health_api/runtime_profile.rs:173:        booted.session_hosts = with_boot(|boot| boot.unwrap().config().clone());
 https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/server/routes/health_api/runtime_profile/managed_herdr_tests.rs#L94    live.session_hosts = with_boot(|boot| boot.unwrap().config().clone());
-src/services/discord/commands/control/codex_clear_relaunch_tests.rs:182:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
+src/services/chat/actions/control/codex_clear_relaunch_tests.rs:182:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 [pre-T3 codex clear retirement tests L372](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/commands/control/codex_clear_retirement_tests.rs#L372):                crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
-src/services/discord/router/herdr_consent.rs:32:    session_hosts::with_boot(|boot| {
-src/services/discord/router/herdr_consent.rs:395:    let enabled = session_hosts::with_boot(|boot| {
-src/services/discord/router/herdr_consent/admission_tests.rs:    let boot = session_hosts::with_boot(|boot| boot.cloned()).unwrap();
-src/services/discord/router/herdr_consent/return_input.rs:171:        let approved = || session_hosts::with_boot(|boot| binding_digest(boot?.config(), channel));
-src/services/discord/router/herdr_consent/return_input_tests.rs:272:    let hosts = session_hosts::with_boot(|boot| boot.unwrap().clone());
-src/services/discord/router/herdr_consent/startup.rs:27:    session_hosts::with_boot(|boot| {
+src/services/chat/input/herdr_consent.rs:32:    session_hosts::with_boot(|boot| {
+src/services/chat/input/herdr_consent.rs:395:    let enabled = session_hosts::with_boot(|boot| {
+src/services/chat/input/herdr_consent/admission_tests.rs:    let boot = session_hosts::with_boot(|boot| boot.cloned()).unwrap();
+src/services/chat/input/herdr_consent/return_input.rs:171:        let approved = || session_hosts::with_boot(|boot| binding_digest(boot?.config(), channel));
+src/services/chat/input/herdr_consent/return_input_tests.rs:272:    let hosts = session_hosts::with_boot(|boot| boot.unwrap().clone());
+src/services/chat/input/herdr_consent/startup.rs:27:    session_hosts::with_boot(|boot| {
 [pre-T3 codex resume companion queue tests L66](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/router/message_handler/codex_resume_companion_queue_tests.rs#L66):            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
-src/services/discord/router/message_handler/root_replaced_recovery_tests.rs:42:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
-src/services/discord/tui_prompt_relay/relay_e2e/prompt_identity_e2e_tests/herdr_direct_roundtrip_tests.rs:461:        crate::config::session_hosts::with_boot(|boot| boot == Some(&disk_boot)),
+src/services/chat/input/start/root_replaced_recovery_tests.rs:42:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
+src/services/chat/terminal/relay_e2e/prompt_identity_e2e_tests/herdr_direct_roundtrip_tests.rs:461:        crate::config::session_hosts::with_boot(|boot| boot == Some(&disk_boot)),
 [T3 이전 clear owner race tests](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_presence/activity/unbound/clear_owner_race_tests.rs#L694):            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
-src/services/discord/turn_presence/activity/unbound/collection_publication_tests.rs:37:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
-src/services/discord/turn_presence/activity/unbound/herdr_bound_tests.rs:117:        crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
-src/services/discord/turn_presence/activity/unbound/stale_binding_tests.rs:54:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
-src/services/discord/turn_presence/activity/unbound/stale_binding_tests.rs:                    crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
+src/services/chat/watch/activity/unbound/collection_publication_tests.rs:37:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
+src/services/chat/watch/activity/unbound/herdr_bound_tests.rs:117:        crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
+src/services/chat/watch/activity/unbound/stale_binding_tests.rs:54:            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
+src/services/chat/watch/activity/unbound/stale_binding_tests.rs:                    crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 [pre-T3 resume companion restore tests L719](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/watchers/lifecycle/resume_companion_restore_tests.rs#L719):            crate::config::session_hosts::with_boot(|boot| boot.unwrap().config().clone());
 https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/session_host/herdr/managed_config/maintenance.rs#L279    if let Some(boot) = with_boot(|boot| boot.cloned()) {
 https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/services/session_host/herdr/managed_config/maintenance.rs#L286    let Some(boot) = with_boot(|boot| boot.cloned()) else {
@@ -585,9 +585,9 @@ src/services/session_host/herdr_registry.rs:436:    crate::config::session_hosts
 O 직접 channels() 5파일 (`logs/r2-o-direct-channels.txt`):
 
 ```text
-src/services/discord/runtime_bootstrap/o_writer_host.rs:447:                        .channels()
-src/services/discord/runtime_bootstrap/owner_execution.rs:80:        .channels()
-src/services/discord/runtime_bootstrap/owner_execution.rs:157:    for &channel in snapshot.channels() {
+src/services/discord/answer_host.rs:447:                        .channels()
+src/services/chat/recovery/boot/owner_execution.rs:80:        .channels()
+src/services/chat/recovery/boot/owner_execution.rs:157:    for &channel in snapshot.channels() {
 src/services/tui_o/cutover.rs:35:        let channels = snapshot.channels();
 src/services/tui_o/cutover.rs:59:        snapshot.channels().iter().filter_map(owned).collect()
 src/services/tui_o/cutover.rs:73:    let hosted = channel_policy::owns_output(snapshot.channels(), channel, kind);
@@ -609,7 +609,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:59:        if probe
 src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delete_stale_thread_cleanup_row_pg(pool, &row)
 ```
 
-<!-- doc-path-refs: removed src/services/discord/tui_prompt_relay/relay_e2e/prompt_identity_e2e_tests/herdr_direct_roundtrip_tests.rs src/services/discord/tui_prompt_relay/relay_e2e/thread_guard_host_e2e_tests.rs src/services/discord/tui_prompt_relay/tests/synthetic_bridge_handoff_pg_tests/herdr_synthetic_identity_pg_tests.rs -->
+<!-- doc-path-refs: removed src/services/chat/terminal/relay_e2e/prompt_identity_e2e_tests/herdr_direct_roundtrip_tests.rs src/services/chat/terminal/relay_e2e/thread_guard_host_e2e_tests.rs src/services/chat/terminal/tests/synthetic_bridge_handoff_pg_tests/herdr_synthetic_identity_pg_tests.rs -->
 
 <!-- doc-path-refs: removed agent_executor/launch.rs src/services/routines/session_control.rs -->
 
@@ -834,8 +834,8 @@ for title, table, skip in (
 
 | 실행 | 진입점에서 마지막 효과까지 |
 |---|---|
-| `CoreExecution`: hc·rex Claude 채널의 이어지는 글 | `src/services/discord/router/message_handler/provider_dispatch.rs:325` → `src/services/session_host/hosted_turn_launch.rs:111` → `src/services/session_host/hosted_turn_launch.rs:520` → `src/services/session_host/registry.rs:574` → hc `terminal.send` `src/services/session_host/hc/host.rs:115`, rex `block.event`와 `send-key enter` `src/services/session_host/rex/host.rs:190` |
-| `HerdrTarget`: Herdr 채널의 `/stop` | `src/services/discord/turn_stop/judged_stop.rs:217` → `src/services/discord/turn_stop/codex_stop_delivery.rs:401` → `src/services/discord/turn_stop/codex_stop_delivery.rs:683` → `src/services/discord/turn_stop/codex_stop_delivery.rs:899` → `src/services/session_host/hosted_run.rs:70` → Escape `PaneSendKeys` `src/services/session_host/herdr_gate.rs:655` |
+| `CoreExecution`: hc·rex Claude 채널의 이어지는 글 | `src/services/chat/input/start/provider_dispatch.rs:325` → `src/services/session_host/hosted_turn_launch.rs:111` → `src/services/session_host/hosted_turn_launch.rs:520` → `src/services/session_host/registry.rs:574` → hc `terminal.send` `src/services/session_host/hc/host.rs:115`, rex `block.event`와 `send-key enter` `src/services/session_host/rex/host.rs:190` |
+| `HerdrTarget`: Herdr 채널의 `/stop` | `src/services/chat/stop/judged_stop.rs:217` → `src/services/chat/stop/codex_stop_delivery.rs:401` → `src/services/chat/stop/codex_stop_delivery.rs:683` → `src/services/chat/stop/codex_stop_delivery.rs:899` → `src/services/session_host/hosted_run.rs:70` → Escape `PaneSendKeys` `src/services/session_host/herdr_gate.rs:655` |
 
 ### 2. 호스트마다 마지막에 보내는 것
 
@@ -862,12 +862,12 @@ hc·rex 칸은 모두 통과다. Herdr 칸은 통과라고 적은 것 말고는 
 
 | 경로 | 운영 진입점 | hc·rex | Herdr | 지울 때 / 남길 것 |
 |---|---|---|---|---|
-| C1 Claude 새 실행·이어받기 | `src/services/discord/router/message_handler/provider_dispatch.rs:316` → `src/services/session_host/hosted_turn_launch.rs:56` | `src/services/session_host/hosted_turn_launch.rs:286` → `src/services/session_host/hosted_turn_launch.rs:467` | `src/services/claude/herdr_turn/dispatch.rs:32` → `src/services/claude/herdr_turn/handoff.rs:308` → `src/services/herdr_launch.rs:780` → `src/services/herdr_launch/prepared.rs:50` | Claude 업무 채널과 그 스레드가 모두 hc·rex로 옮긴 뒤 / `src/services/claude/herdr_turn/dispatch.rs:59`, `src/services/claude/herdr_turn/handoff.rs:327`, 예약과 채널 잠금 `src/services/herdr_launch.rs:604` |
-| C2 Codex 새 실행·이어받기 | `src/services/discord/router/message_handler/provider_dispatch.rs:310` → `src/services/session_host/hosted_turn_launch.rs:116` | C1과 같은 `Place::create` | `src/services/codex/herdr_turn.rs:193` → `launch_as`(C1과 같음) | Codex 업무 채널과 그 스레드가 모두 옮긴 뒤 / `src/services/codex/herdr_turn.rs:220`, `src/services/codex/herdr_turn/replacement.rs:56` |
-| C3 자리를 못 찾은 생성 회수 | 다음 턴(C1·C2), 재시작 복구 `src/services/discord/recovery_engine/herdr_reader.rs:207` | `src/services/session_host/hosted_turn_launch.rs:365` → `src/services/session_host/hosted_turn_launch.rs:385` | `src/services/claude/herdr_turn/pending.rs:106`, `src/services/codex/herdr_turn.rs:543`, `src/services/discord/recovery_engine/herdr_reader.rs:443` → `src/services/herdr_launch/unplaced.rs:268` | C1·C2와 함께 / 생성 키로 다시 찾는 `find_by_idempotency_key`, `src/services/herdr_launch/unplaced.rs:34` |
-| C4 agy 중계 프로세스 | `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:237` → `src/services/tui_o/writer/agy_delivery/producer.rs:392` | 해당 없음. agy 채널은 `/terminal`을 거절한다 `src/services/session_host/terminal_switch.rs:121` | `src/services/tui_o/writer/agy_delivery/producer.rs:664` → `launch_as`(C1과 같음) | agy 중계를 Herdr 없이 띄우기로 정한 뒤. 지금 그 결정이 없다 / ACP 중계 자체(`src/services/agy_acp/relay/`)는 호스트 효과가 아니므로 남는다 |
-| C5 외부 세션 입양 | `src/server/routes/herdr_terminate.rs:236` → `src/services/discord/external_adopt.rs`, 부팅 `src/services/discord/runtime_bootstrap/owner_execution.rs:157` | 찾기 `src/services/session_host/herdr/external_probe.rs:200` → 증거 읽기 `src/services/session_host/registry.rs:409`, 연결과 부팅 `src/services/session_host/registry.rs:728`. Claude만 된다. Codex는 거절한다 `src/services/session_host/herdr/external_probe.rs:140` | 찾기 `src/services/session_host/herdr/external_probe.rs:168`(어댑터 안) → 승인 저장 `src/services/discord/external_adopt.rs` → 연결과 부팅 `src/services/session_host/registry.rs:730` | 묶어 둔 Herdr 세션이 모두 풀리고 Codex도 hc·rex에서 묶을 수 있게 된 뒤(#11414) / 입양 기록 `adopt_external_pg`, `src/services/session_host/adopted.rs` |
-| C6 서버 띄우기·정책 확인 | 입력 보류 확인 `src/services/discord/recovery_engine/herdr_server_replaced.rs:447`, 회수 `src/services/discord/recovery_engine/herdr_server_replaced.rs:308` | hc는 소켓이 없으면 `hc ls`로 깨운다 `src/services/session_host/hc/transport.rs:58`. rex는 스스로 띄우지 않는다 `src/services/session_host/rex/cli.rs:64` | `src/services/discord/recovery_engine/herdr_server_replaced.rs:232`, `src/services/discord/recovery_engine/herdr_server_replaced.rs:100` | Herdr 실행 행이 하나도 남지 않은 뒤 / 없음 |
+| C1 Claude 새 실행·이어받기 | `src/services/chat/input/start/provider_dispatch.rs:316` → `src/services/session_host/hosted_turn_launch.rs:56` | `src/services/session_host/hosted_turn_launch.rs:286` → `src/services/session_host/hosted_turn_launch.rs:467` | `src/services/claude/herdr_turn/dispatch.rs:32` → `src/services/claude/herdr_turn/handoff.rs:308` → `src/services/herdr_launch.rs:780` → `src/services/herdr_launch/prepared.rs:50` | Claude 업무 채널과 그 스레드가 모두 hc·rex로 옮긴 뒤 / `src/services/claude/herdr_turn/dispatch.rs:59`, `src/services/claude/herdr_turn/handoff.rs:327`, 예약과 채널 잠금 `src/services/herdr_launch.rs:604` |
+| C2 Codex 새 실행·이어받기 | `src/services/chat/input/start/provider_dispatch.rs:310` → `src/services/session_host/hosted_turn_launch.rs:116` | C1과 같은 `Place::create` | `src/services/codex/herdr_turn.rs:193` → `launch_as`(C1과 같음) | Codex 업무 채널과 그 스레드가 모두 옮긴 뒤 / `src/services/codex/herdr_turn.rs:220`, `src/services/codex/herdr_turn/replacement.rs:56` |
+| C3 자리를 못 찾은 생성 회수 | 다음 턴(C1·C2), 재시작 복구 `src/services/chat/recovery/herdr_reader.rs:207` | `src/services/session_host/hosted_turn_launch.rs:365` → `src/services/session_host/hosted_turn_launch.rs:385` | `src/services/claude/herdr_turn/pending.rs:106`, `src/services/codex/herdr_turn.rs:543`, `src/services/chat/recovery/herdr_reader.rs:443` → `src/services/herdr_launch/unplaced.rs:268` | C1·C2와 함께 / 생성 키로 다시 찾는 `find_by_idempotency_key`, `src/services/herdr_launch/unplaced.rs:34` |
+| C4 agy 중계 프로세스 | `src/services/chat/input/start/intake_turn/agy_recorded.rs:237` → `src/services/tui_o/writer/agy_delivery/producer.rs:392` | 해당 없음. agy 채널은 `/terminal`을 거절한다 `src/services/session_host/terminal_switch.rs:121` | `src/services/tui_o/writer/agy_delivery/producer.rs:664` → `launch_as`(C1과 같음) | agy 중계를 Herdr 없이 띄우기로 정한 뒤. 지금 그 결정이 없다 / ACP 중계 자체(`src/services/agy_acp/relay/`)는 호스트 효과가 아니므로 남는다 |
+| C5 외부 세션 입양 | `src/server/routes/herdr_terminate.rs:236` → `src/services/chat/session/adopt.rs`, 부팅 `src/services/chat/recovery/boot/owner_execution.rs:157` | 찾기 `src/services/session_host/herdr/external_probe.rs:200` → 증거 읽기 `src/services/session_host/registry.rs:409`, 연결과 부팅 `src/services/session_host/registry.rs:728`. Claude만 된다. Codex는 거절한다 `src/services/session_host/herdr/external_probe.rs:140` | 찾기 `src/services/session_host/herdr/external_probe.rs:168`(어댑터 안) → 승인 저장 `src/services/chat/session/adopt.rs` → 연결과 부팅 `src/services/session_host/registry.rs:730` | 묶어 둔 Herdr 세션이 모두 풀리고 Codex도 hc·rex에서 묶을 수 있게 된 뒤(#11414) / 입양 기록 `adopt_external_pg`, `src/services/session_host/adopted.rs` |
+| C6 서버 띄우기·정책 확인 | 입력 보류 확인 `src/services/chat/recovery/herdr_server_replaced.rs:447`, 회수 `src/services/chat/recovery/herdr_server_replaced.rs:308` | hc는 소켓이 없으면 `hc ls`로 깨운다 `src/services/session_host/hc/transport.rs:58`. rex는 스스로 띄우지 않는다 `src/services/session_host/rex/cli.rs:64` | `src/services/chat/recovery/herdr_server_replaced.rs:232`, `src/services/chat/recovery/herdr_server_replaced.rs:100` | Herdr 실행 행이 하나도 남지 않은 뒤 / 없음 |
 
 #### 입력
 
@@ -875,49 +875,49 @@ hc·rex 칸은 모두 통과다. Herdr 칸은 통과라고 적은 것 말고는 
 |---|---|---|---|---|
 | I1 첫 입력 | C1·C2의 새 실행 | Claude `src/services/session_host/hosted_turn_launch.rs:505`, Codex `src/services/session_host/hosted_turn_launch.rs:569` → `src/services/session_host/hosted_turn_launch.rs:598` → `src/services/session_host/registry.rs:572` | Claude `src/services/claude/herdr_turn/first_input.rs:404`, Codex `src/services/codex/herdr_turn.rs:167` → `src/services/claude_tui/host_input.rs:213` | C1·C2와 함께 / 받음 기록 `prompt_recorded`·`hook_logged`, 첫 글을 한 번만 내는 `src/services/session_host/event_stream.rs:134` |
 | I2 쉬는 중에 이어지는 글 | C1·C2의 묶인 실행 | `src/services/session_host/hosted_turn_launch.rs:520`, `src/services/session_host/hosted_turn_launch.rs:585` | `src/services/claude/herdr_turn/composer.rs:106`, Codex는 I1과 같은 `type_in` | I1과 같음 / 입력창 잠금 `composer_lock` |
-| I3 답하는 중에 보낸 글 | `src/services/discord/queue_io/input_owner/claude_handoff.rs:18` → Claude `src/services/claude_tui/host_input/busy/herdr.rs:93`, Codex `src/services/codex/herdr_turn/busy.rs:19` | `src/services/session_host/hosted_run.rs:133` | `src/services/session_host/hosted_run.rs:99` | Herdr 실행 행이 없어진 뒤 / `HostedPane`·`CodexPane`을 받는 두 주입기 |
-| I4 `/effort`·`/fast`·`/compact`·모델 | `src/services/discord/commands/tui_passthrough/herdr_settings.rs:265`, `src/services/discord/commands/tui_passthrough/compact.rs:94`, Codex 모델·속도 `src/services/codex/herdr_turn/replacement.rs:174` | `src/services/session_host/hosted_run.rs:194`, `src/services/session_host/hosted_run.rs:202`, `src/services/session_host/hosted_turn_launch.rs:565` | `src/services/session_host/hosted_run.rs:73`, `src/services/session_host/hosted_run.rs:78`. Codex 모델·속도는 살아 있는 채 바꾸지 못하고 새로 띄운다 | 〃 / `src/services/session_host/hosted_run.rs:256` |
-| I5 중단 뒤 입력창에 돌아온 글 지우기 | `src/services/discord/turn_stop/codex_stop_delivery.rs:727` → `src/services/claude/herdr_stop_restored.rs:17` | `src/services/session_host/hosted_run.rs:140` | `src/services/session_host/hosted_run.rs:110` | 〃 / `clear_put_back` |
+| I3 답하는 중에 보낸 글 | `src/services/chat/queue/input_owner/claude_handoff.rs:18` → Claude `src/services/claude_tui/host_input/busy/herdr.rs:93`, Codex `src/services/codex/herdr_turn/busy.rs:19` | `src/services/session_host/hosted_run.rs:133` | `src/services/session_host/hosted_run.rs:99` | Herdr 실행 행이 없어진 뒤 / `HostedPane`·`CodexPane`을 받는 두 주입기 |
+| I4 `/effort`·`/fast`·`/compact`·모델 | `src/services/chat/actions/tui_passthrough/herdr_settings.rs:265`, `src/services/chat/actions/tui_passthrough/compact.rs:94`, Codex 모델·속도 `src/services/codex/herdr_turn/replacement.rs:174` | `src/services/session_host/hosted_run.rs:194`, `src/services/session_host/hosted_run.rs:202`, `src/services/session_host/hosted_turn_launch.rs:565` | `src/services/session_host/hosted_run.rs:73`, `src/services/session_host/hosted_run.rs:78`. Codex 모델·속도는 살아 있는 채 바꾸지 못하고 새로 띄운다 | 〃 / `src/services/session_host/hosted_run.rs:256` |
+| I5 중단 뒤 입력창에 돌아온 글 지우기 | `src/services/chat/stop/codex_stop_delivery.rs:727` → `src/services/claude/herdr_stop_restored.rs:17` | `src/services/session_host/hosted_run.rs:140` | `src/services/session_host/hosted_run.rs:110` | 〃 / `clear_put_back` |
 
 #### 관찰
 
 | 경로 | 운영 진입점 | hc·rex | Herdr | 지울 때 / 남길 것 |
 |---|---|---|---|---|
 | O1 턴 시작 전 묶인 실행 확인 | `src/services/session_host/thread_launch.rs:118` | 보지 않고 넘긴다. 다음 단계 C1·C2가 확인한다 | `src/services/session_host/thread_launch.rs:190` | 마지막 Herdr 채널을 옮긴 뒤 / `judge` |
-| O2 살아 있나 | `src/services/discord/health/thread_turn.rs:315`, `src/services/discord/shared_data.rs:61` | `src/services/session_host/registry.rs:827` | `src/services/session_host/registry.rs:828` | 〃 / `registry::execution_alive` |
-| O3 작업 폴더 | `src/services/discord/session_runtime/restore_cwd.rs:352`, `src/services/discord/commands/tui_passthrough/herdr_settings.rs:199`, 정리 보호 `src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs:23` | `src/services/session_host/registry.rs:740` | 같은 함수의 trait 구현(통과). 서버 전체 목록만 우회 `src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs:56` | 〃 / `RecordedExecution` |
-| O4 재시작 뒤 다시 붙기 | `src/services/discord/recovery_engine/herdr_reader.rs:729` | `src/services/session_host/registry.rs:929` | `src/services/session_host/recover.rs:103` | 〃 / 비교 함수 `src/services/session_host/recover.rs:194` |
-| O5 끝났나 | 다음 글 `src/services/discord/router/message_handler/intake_turn/owned_busy/dead_bound.rs:79`, 대기 중 화면 `src/services/discord/router/message_handler/intake_turn/owned_busy/missing_watch.rs:30`, 답 도중 종료 `src/services/discord/turn_finalizer/active_supply.rs:1068`, 명령 전 확인 `src/services/discord/herdr_terminate.rs:339` | `src/services/session_host/registry.rs:835`, `src/services/discord/herdr_terminate.rs:328` | `src/services/session_host/registry.rs:845`, `src/services/discord/herdr_terminate.rs:285` | 〃 / `registry::prove`, `registry::retire` |
+| O2 살아 있나 | `src/services/chat/status/thread_turn.rs:315`, `src/services/chat/state.rs:61` | `src/services/session_host/registry.rs:827` | `src/services/session_host/registry.rs:828` | 〃 / `registry::execution_alive` |
+| O3 작업 폴더 | `src/services/chat/session/runtime/restore_cwd.rs:352`, `src/services/chat/actions/tui_passthrough/herdr_settings.rs:199`, 정리 보호 `src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs:23` | `src/services/session_host/registry.rs:740` | 같은 함수의 trait 구현(통과). 서버 전체 목록만 우회 `src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs:56` | 〃 / `RecordedExecution` |
+| O4 재시작 뒤 다시 붙기 | `src/services/chat/recovery/herdr_reader.rs:729` | `src/services/session_host/registry.rs:929` | `src/services/session_host/recover.rs:103` | 〃 / 비교 함수 `src/services/session_host/recover.rs:194` |
+| O5 끝났나 | 다음 글 `src/services/chat/input/start/intake_turn/owned_busy/dead_bound.rs:79`, 대기 중 화면 `src/services/chat/input/start/intake_turn/owned_busy/missing_watch.rs:30`, 답 도중 종료 `src/services/chat/finish/active_supply.rs:1068`, 명령 전 확인 `src/services/chat/herdr_terminate.rs:339` | `src/services/session_host/registry.rs:835`, `src/services/chat/herdr_terminate.rs:328` | `src/services/session_host/registry.rs:845`, `src/services/chat/herdr_terminate.rs:285` | 〃 / `registry::prove`, `registry::retire` |
 | O6 운영자가 보는 화면과 상태 | 당시 `/status`와 Herdr CLI | 두 호스트 모두 화면 없음 | 당시 CLI만 우회 | #7583에서 화면 API를 제거했다 |
-| O7 주인 없는 활동 판정 | `src/services/discord/turn_presence/activity/unbound/live.rs:99` | 저장된 표식과 행만 본다 | 위 두 가지에 더해 떠 있는 Herdr 서버에 못 적은 실행이 있는지 본다 `src/services/discord/turn_presence/activity/unbound/live.rs:301` | C6과 함께 / 판정표 `src/services/discord/turn_presence/activity/unbound/live_scope.rs:115` |
+| O7 주인 없는 활동 판정 | `src/services/chat/watch/activity/unbound/live.rs:99` | 저장된 표식과 행만 본다 | 위 두 가지에 더해 떠 있는 Herdr 서버에 못 적은 실행이 있는지 본다 `src/services/chat/watch/activity/unbound/live.rs:301` | C6과 함께 / 판정표 `src/services/chat/watch/activity/unbound/live_scope.rs:115` |
 
 #### 중단
 
 | 경로 | 운영 진입점 | hc·rex | Herdr | 지울 때 / 남길 것 |
 |---|---|---|---|---|
-| S1 진행 중인 턴 | `/stop` `src/services/discord/commands/stop.rs:97`, 글·반응 `src/services/discord/commands/text_commands/native_stop.rs:5`, HTTP `src/services/queue.rs:527` → `src/services/discord/turn_stop/codex_stop_delivery.rs:634` | `src/services/session_host/hosted_run.rs:186` → `src/services/session_host/registry.rs:594` | `src/services/session_host/hosted_run.rs:69` | Herdr 실행 행이 없어진 뒤 / 한 번만 보내는 `ClaudeStopDeliveryReservation`, 턴 신원 재확인 `src/services/discord/turn_stop/codex_stop_delivery.rs:755` |
-| S2 서버가 다시 뜬 뒤 남은 턴 | `src/services/discord/turn_stop/judged_stop.rs:302` → `src/services/discord/turn_stop/codex_stop_delivery.rs:187` | 〃 | 〃 | 〃 / `stop_restarted` |
+| S1 진행 중인 턴 | `/stop` `src/services/chat/actions/stop.rs:97`, 글·반응 `src/services/discord/commands/text_commands/native_stop.rs:5`, HTTP `src/services/queue.rs:527` → `src/services/chat/stop/codex_stop_delivery.rs:634` | `src/services/session_host/hosted_run.rs:186` → `src/services/session_host/registry.rs:594` | `src/services/session_host/hosted_run.rs:69` | Herdr 실행 행이 없어진 뒤 / 한 번만 보내는 `ClaudeStopDeliveryReservation`, 턴 신원 재확인 `src/services/chat/stop/codex_stop_delivery.rs:755` |
+| S2 서버가 다시 뜬 뒤 남은 턴 | `src/services/chat/stop/judged_stop.rs:302` → `src/services/chat/stop/codex_stop_delivery.rs:187` | 〃 | 〃 | 〃 / `stop_restarted` |
 
 agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 
 #### 종료
 
-아래 T1–T6은 모두 `src/services/discord/herdr_terminate.rs:593`로 모인다. 거기서 `src/services/discord/herdr_terminate.rs:941`가 코어와 Herdr를 가르고, 코어는 `src/services/discord/herdr_terminate.rs:347` → `src/services/session_host/registry.rs:636` → `src/services/session_host/registry.rs:495`로, Herdr는 `src/services/discord/herdr_terminate.rs:1137` → `src/services/discord/herdr_terminate.rs:1281` → `src/services/termination_audit/host_terminate.rs:162`로 간다.
+아래 T1–T6은 모두 `src/services/chat/herdr_terminate.rs:593`로 모인다. 거기서 `src/services/chat/herdr_terminate.rs:941`가 코어와 Herdr를 가르고, 코어는 `src/services/chat/herdr_terminate.rs:347` → `src/services/session_host/registry.rs:636` → `src/services/session_host/registry.rs:495`로, Herdr는 `src/services/chat/herdr_terminate.rs:1137` → `src/services/chat/herdr_terminate.rs:1281` → `src/services/termination_audit/host_terminate.rs:162`로 간다.
 
 기록한 프로그램이 끝나면 호스트에 남은 셸이 있는지 확인한다(`src/services/session_host/registry.rs:564`). rex는 블록이 없으면 빈 세션을 지운다. 떼어 놓은 블록까지 합쳐 하나만 남았다면 기록한 블록 번호와 같고 셸이 쉬고 있을 때만 세션을 지운다(`src/services/session_host/rex/host.rs:261`). 다른 블록이 있으면 세션을 그대로 두고 행만 정리한다. hc는 남은 셸이 없다고 답한다(`src/services/session_host/traits.rs:113`).
 
 | 경로 | 운영 진입점 | hc·rex | Herdr에서 다른 점 | 지울 때 / 남길 것 |
 |---|---|---|---|---|
-| T1 `/clear` | `src/services/discord/commands/control/clear_teardown.rs:271`, `src/services/discord/commands/control/native/settlement.rs:619`, 남은 실행 `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs:7` | 위 길 | 자식 판 확인 `src/services/discord/herdr_terminate/authority.rs:78` | Herdr 실행 행이 없어진 뒤 / 턴 정산과 행 은퇴 `src/services/discord/herdr_terminate.rs:362` |
-| T2 `/restart`·`/effort` 재시작·`/terminal`·전체 정지 | `src/services/discord/commands/restart/herdr.rs:334`, `src/services/discord/commands/effort_restart/herdr.rs:221`, `src/services/discord/commands/restart.rs:410`, `src/services/discord/global_stop.rs:55` | 위 길. 이미 끝난 실행은 `src/services/discord/herdr_terminate/restart_recovery.rs:46`이고, 남은 빈 셸은 끝내지 않는다 | 〃 | 〃 / `src/services/discord/herdr_terminate/restart_recovery.rs:310` |
-| T3 HTTP·CLI 종료 요청 | `src/server/routes/herdr_terminate.rs:42` | 위 길 | 판만 확인하는 `verified_by_pane` | 〃 / `src/services/discord/herdr_terminate.rs:1364` |
-| T4 강제 취소(`http_force`) | `src/services/queue/http_force.rs:61`, `src/services/dispatched_sessions/herdr_kill.rs:36` → `src/services/discord/herdr_terminate/http_force.rs:13` | 위 길 | 없음 | 〃 / `terminate_for_http` |
-| T5 오래 쉰 실행 정리 | `src/services/dispatched_sessions/idle_candidates.rs:303` → `src/services/discord/herdr_terminate.rs:1426` | hc는 실행 키로 찾은 주소를 대조한다(`src/services/session_host/traits.rs:102`). rex는 기록한 세션에서 블록 번호로만 대상을 찾아 닫고, 빈 세션만 지운다(`src/services/session_host/rex/host.rs:239`). | 판의 실행 정보를 다시 확인한다 `src/services/discord/herdr_terminate.rs:1130` | 종료를 확인한 뒤 실행을 정산한다 `src/services/discord/herdr_terminate.rs:1167` |
-| T6 첫 키 전에 멈춘 실행 | `src/services/discord/queue_io/input_owner/pending_recovery.rs:53` | 위 길(잠금만 추가 확인) | 자리만 잡힌 판 `src/services/discord/herdr_terminate/never_started.rs:129` | 〃 / `src/services/discord/herdr_terminate/never_started.rs:31` |
-| T7 서버가 바뀐 뒤 회수 | `src/services/discord/recovery_engine/herdr_reader.rs:342`, 다음 글 전 `src/services/discord/herdr_terminate/root_replaced/preclaim.rs:11` | 끝난 실행은 `src/services/discord/recovery_engine/herdr_reader.rs:738`로 은퇴한다. 은퇴하기 전에 `src/services/session_host/registry.rs:868` → `src/services/session_host/registry.rs:645` → `src/services/session_host/registry.rs:495`로 남은 빈 셸을 끝낸다. 도는 프로그램은 끝내지 않는다. 셸을 끝내지 못하면 행을 남겨 다음에 다시 한다 | `src/services/discord/herdr_terminate/root_replaced.rs:343` | C6과 함께 / `registry::retire` |
-| T8 실행 넘기기·이전 provider 세션 닫기 | `src/services/discord/herdr_owner_port.rs:27`, `src/services/discord/previous_provider_session.rs:956` | `src/services/discord/herdr_terminate.rs:1342` | `src/services/discord/herdr_terminate.rs:1351` | Herdr 실행 행이 없어진 뒤 / `src/services/discord/herdr_terminate.rs:1309` |
+| T1 `/clear` | `src/services/chat/actions/control/clear_teardown.rs:271`, `src/services/chat/actions/control/native/settlement.rs:619`, 남은 실행 `src/services/chat/actions/control/clear_teardown/execution_cleanup.rs:7` | 위 길 | 자식 판 확인 `src/services/chat/herdr_terminate/authority.rs:78` | Herdr 실행 행이 없어진 뒤 / 턴 정산과 행 은퇴 `src/services/chat/herdr_terminate.rs:362` |
+| T2 `/restart`·`/effort` 재시작·`/terminal`·전체 정지 | `src/services/chat/actions/restart_hosted.rs`, `src/services/chat/actions/effort_restart/hosted.rs`, `src/services/discord/commands/restart/channel.rs`, `src/services/chat/stop/everything.rs` | 위 길 | 이미 끝난 실행은 `src/services/chat/session/terminate/restart_recovery.rs`에서 처리한다. 남은 빈 셸은 끝내지 않는다 | 〃 |
+| T3 HTTP·CLI 종료 요청 | `src/server/routes/herdr_terminate.rs:42` | 위 길 | 판만 확인하는 `verified_by_pane` | 〃 / `src/services/chat/herdr_terminate.rs:1364` |
+| T4 강제 취소(`http_force`) | `src/services/queue/http_force.rs:61`, `src/services/dispatched_sessions/herdr_kill.rs:36` → `src/services/chat/herdr_terminate/http_force.rs:13` | 위 길 | 없음 | 〃 / `terminate_for_http` |
+| T5 오래 쉰 실행 정리 | `src/services/dispatched_sessions/idle_candidates.rs:303` → `src/services/chat/herdr_terminate.rs:1426` | hc는 실행 키로 찾은 주소를 대조한다(`src/services/session_host/traits.rs:102`). rex는 기록한 세션에서 블록 번호로만 대상을 찾아 닫고, 빈 세션만 지운다(`src/services/session_host/rex/host.rs:239`). | 판의 실행 정보를 다시 확인한다 `src/services/chat/herdr_terminate.rs:1130` | 종료를 확인한 뒤 실행을 정산한다 `src/services/chat/herdr_terminate.rs:1167` |
+| T6 첫 키 전에 멈춘 실행 | `src/services/chat/queue/input_owner/pending_recovery.rs:53` | 위 길(잠금만 추가 확인) | 자리만 잡힌 판 `src/services/chat/herdr_terminate/never_started.rs:129` | 〃 / `src/services/chat/herdr_terminate/never_started.rs:31` |
+| T7 서버가 바뀐 뒤 회수 | `src/services/chat/recovery/herdr_reader.rs:342`, 다음 글 전 `src/services/chat/herdr_terminate/root_replaced/preclaim.rs:11` | 끝난 실행은 `src/services/chat/recovery/herdr_reader.rs:738`로 은퇴한다. 은퇴하기 전에 `src/services/session_host/registry.rs:868` → `src/services/session_host/registry.rs:645` → `src/services/session_host/registry.rs:495`로 남은 빈 셸을 끝낸다. 도는 프로그램은 끝내지 않는다. 셸을 끝내지 못하면 행을 남겨 다음에 다시 한다 | `src/services/chat/herdr_terminate/root_replaced.rs:343` | C6과 함께 / `registry::retire` |
+| T8 실행 넘기기·이전 provider 세션 닫기 | `src/services/chat/herdr_owner_port.rs:27`, `src/services/chat/session/previous.rs:956` | `src/services/chat/herdr_terminate.rs:1342` | `src/services/chat/herdr_terminate.rs:1351` | Herdr 실행 행이 없어진 뒤 / `src/services/chat/herdr_terminate.rs:1309` |
 | T9 빈 워크스페이스 정리 | `src/server/mod.rs:156` | 해당 없음 | `src/services/session_host/idle_workspaces.rs:94` → `WorkspaceClose` | Herdr 서버를 내린 뒤 / 없음 |
-| T10 agy 중계 종료 | `src/services/discord/session_idle_cleanup.rs:558`, 부팅 `src/services/tui_o/writer/agy_delivery/boot_recovery.rs:79` | 해당 없음 | 중계는 소켓으로 끝내고, 자리만 잡힌 판은 `src/services/tui_o/writer/agy_delivery/producer.rs:159` | C4와 함께 / 중계 종료(ACP) |
+| T10 agy 중계 종료 | `src/services/chat/session/idle_cleanup.rs:558`, 부팅 `src/services/tui_o/writer/agy_delivery/boot_recovery.rs:79` | 해당 없음 | 중계는 소켓으로 끝내고, 자리만 잡힌 판은 `src/services/tui_o/writer/agy_delivery/producer.rs:159` | C4와 함께 / 중계 종료(ACP) |
 
 사람이 띄워 묶은 세션은 어느 길로도 닫지 않는다. hc·rex는 `src/services/session_host/registry.rs:613`이 거절하고, 중단 요청에는 Escape 한 번만 보낸다 `src/services/session_host/registry.rs:599`.
 
@@ -966,29 +966,29 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 | `src/services/codex/herdr_turn.rs:563,571` | `pending_launch` | 대상 2 | C3 |
 | `src/services/codex_tui/signal.rs:19` | `asks_approval` | 관찰 1 | I3·S1 |
 | `src/services/codex_tui/signal.rs:43` | `started` | 관찰 1 | C2 |
-| `src/services/discord/external_adopt.rs,450` | `commit` | 준비 1 대상 1 | C5 |
-| `src/services/discord/herdr_owner_port.rs:89` | `agy_boot_host` | 대상 1 | C4 |
-| `src/services/discord/herdr_terminate/authority.rs:103` | `check_child_clear` | 준비 1 | T1 |
-| `src/services/discord/herdr_terminate/never_started.rs:152` | `end_placed` | 종료 1 | T6 |
-| `src/services/discord/herdr_terminate/restart_recovery.rs:88,97,139` | `recover_ended_with_transition` | 관찰 1 대상 2 | T2·T7 |
-| `src/services/discord/herdr_terminate/root_replaced/preclaim.rs:69,76` | `before_idle` | 준비 1 대상 1 | T7 |
-| `src/services/discord/herdr_terminate/root_replaced.rs:390,401,407,414,428,442` | `recover_inner` | 관찰 2 준비 2 대상 2 | T7 |
-| `src/services/discord/herdr_terminate.rs:281,285,286,290,293` | `read_end_within` | 관찰 4 대상 1 | O5·T7 |
-| `src/services/discord/herdr_terminate.rs:966,975,993,1002,1006` | `fenced` | 준비 2 대상 3 | T1–T6 |
-| `src/services/discord/herdr_terminate.rs:1151,1156,1159` | `end_recorded` | 관찰 2 대상 1 | T1–T5 |
-| `src/services/discord/herdr_terminate.rs:1288` | `close_fenced` | 종료 1 | T1–T8 |
-| `src/services/discord/herdr_terminate.rs:1346` | `close_target_execution` | 관찰 1 | T8 |
-| `src/services/discord/herdr_terminate.rs:1502,1506` | `terminate_unowned_idle` | 준비 1 대상 1 | T5 |
-| `src/services/discord/recovery_engine/herdr_reader.rs:45` | `prepare_root_replaced_candidate` | 대상 1 | T7 |
-| `src/services/discord/recovery_engine/herdr_reader.rs:483` | `resolve_unplaced_rows` | 대상 1 | C3 |
-| `src/services/discord/recovery_engine/herdr_server_replaced.rs:36` | `demand` | 준비 1 | C6 |
-| `src/services/discord/recovery_engine/herdr_server_replaced.rs:105,109,110` | `granted_server` | 준비 1 대상 2 | C6·T7 |
-| `src/services/discord/recovery_engine/herdr_server_replaced.rs:118` | `absent` | 준비 1 | C6 |
-| `src/services/discord/recovery_engine/herdr_server_replaced.rs:233,235,238` | `prepare_server` | 준비 2 대상 1 | C6 |
-| `src/services/discord/recovery_engine/herdr_server_replaced.rs:351` | `unplaced` | 대상 1 | C3 |
-| `src/services/discord/recovery_engine/herdr_server_replaced.rs:386,388` | `rebooted_pending` | 관찰 1 대상 1 | C3·T7 |
-| `src/services/discord/router/message_handler/provider_dispatch.rs:384,468` | `launch_host` | 대상 2 | C1·C2 |
-| `src/services/discord/turn_presence/activity/unbound/live.rs:301` | `unrecorded_pane` | 관찰 1 | O7 |
+| `src/services/chat/session/adopt.rs,450` | `commit` | 준비 1 대상 1 | C5 |
+| `src/services/chat/herdr_owner_port.rs:89` | `agy_boot_host` | 대상 1 | C4 |
+| `src/services/chat/herdr_terminate/authority.rs:103` | `check_child_clear` | 준비 1 | T1 |
+| `src/services/chat/herdr_terminate/never_started.rs:152` | `end_placed` | 종료 1 | T6 |
+| `src/services/chat/herdr_terminate/restart_recovery.rs:88,97,139` | `recover_ended_with_transition` | 관찰 1 대상 2 | T2·T7 |
+| `src/services/chat/herdr_terminate/root_replaced/preclaim.rs:69,76` | `before_idle` | 준비 1 대상 1 | T7 |
+| `src/services/chat/herdr_terminate/root_replaced.rs:390,401,407,414,428,442` | `recover_inner` | 관찰 2 준비 2 대상 2 | T7 |
+| `src/services/chat/herdr_terminate.rs:281,285,286,290,293` | `read_end_within` | 관찰 4 대상 1 | O5·T7 |
+| `src/services/chat/herdr_terminate.rs:966,975,993,1002,1006` | `fenced` | 준비 2 대상 3 | T1–T6 |
+| `src/services/chat/herdr_terminate.rs:1151,1156,1159` | `end_recorded` | 관찰 2 대상 1 | T1–T5 |
+| `src/services/chat/herdr_terminate.rs:1288` | `close_fenced` | 종료 1 | T1–T8 |
+| `src/services/chat/herdr_terminate.rs:1346` | `close_target_execution` | 관찰 1 | T8 |
+| `src/services/chat/herdr_terminate.rs:1502,1506` | `terminate_unowned_idle` | 준비 1 대상 1 | T5 |
+| `src/services/chat/recovery/herdr_reader.rs:45` | `prepare_root_replaced_candidate` | 대상 1 | T7 |
+| `src/services/chat/recovery/herdr_reader.rs:483` | `resolve_unplaced_rows` | 대상 1 | C3 |
+| `src/services/chat/recovery/herdr_server_replaced.rs:36` | `demand` | 준비 1 | C6 |
+| `src/services/chat/recovery/herdr_server_replaced.rs:105,109,110` | `granted_server` | 준비 1 대상 2 | C6·T7 |
+| `src/services/chat/recovery/herdr_server_replaced.rs:118` | `absent` | 준비 1 | C6 |
+| `src/services/chat/recovery/herdr_server_replaced.rs:233,235,238` | `prepare_server` | 준비 2 대상 1 | C6 |
+| `src/services/chat/recovery/herdr_server_replaced.rs:351` | `unplaced` | 대상 1 | C3 |
+| `src/services/chat/recovery/herdr_server_replaced.rs:386,388` | `rebooted_pending` | 관찰 1 대상 1 | C3·T7 |
+| `src/services/chat/input/start/provider_dispatch.rs:384,468` | `launch_host` | 대상 2 | C1·C2 |
+| `src/services/chat/watch/activity/unbound/live.rs:301` | `unrecorded_pane` | 관찰 1 | O7 |
 | `src/services/herdr_launch/prepared.rs:50` | `create` | 생성 1 | C1–C4 |
 | `src/services/herdr_launch/unplaced.rs:312,313,322` | `resolve` | 준비 3 | C3 |
 | `src/services/herdr_launch/unplaced.rs:459` | `dispose` | 종료 1 | C3 |
@@ -1037,15 +1037,15 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 | 좌표 | 함수 | 판정 | 무엇을 묻나 |
 |---|---|---|---|
 | 당시 Herdr CLI | `listed` | 질문 | Herdr 행만 선택했다 |
-| `src/services/discord/herdr_terminate/restart_recovery.rs:84,134` | `recover_ended_with_transition` | 질문 | 끝난 실행을 확인하는 법이 코어와 Herdr에서 다르다 |
-| `src/services/discord/herdr_terminate.rs:328,334` | `ended_as` | 질문 | 끝났는지 읽는 법을 고른다 |
-| `src/services/discord/herdr_terminate.rs:941` | `fenced` | 질문 | 닫을 대상을 고르고 코어의 유휴 종료를 거절한다 |
-| `src/services/discord/herdr_terminate.rs:1318,1322` | `close_execution` | 질문 | 넘길 실행의 손잡이를 고른다 |
-| `src/services/discord/herdr_terminate.rs:1342,1343` | `close_target_execution` | 질문 | 닫는 함수를 고른다 |
-| `src/services/discord/recovery_engine/herdr_reader.rs:215` | `reconnect_pass` | 질문 | Codex의 Herdr 스위치가 켜졌는지 묻는다 |
-| `src/services/discord/recovery_engine/herdr_server_replaced.rs:432` | `holds_input` | 질문 | 〃 |
-| `src/services/discord/turn_finalizer/active_supply.rs:322` | `active_herdr` | 질문 | 진행 중인 턴 중 Herdr 것만 고른다. **hc·rex가 빠진다(아래 결함)** |
-| `src/services/discord/turn_presence/activity.rs:586` | `observe` | 질문 | 코어의 실행일 때만 프로그램이 낸 상태 신호를 읽는다 |
+| `src/services/chat/herdr_terminate/restart_recovery.rs:84,134` | `recover_ended_with_transition` | 질문 | 끝난 실행을 확인하는 법이 코어와 Herdr에서 다르다 |
+| `src/services/chat/herdr_terminate.rs:328,334` | `ended_as` | 질문 | 끝났는지 읽는 법을 고른다 |
+| `src/services/chat/herdr_terminate.rs:941` | `fenced` | 질문 | 닫을 대상을 고르고 코어의 유휴 종료를 거절한다 |
+| `src/services/chat/herdr_terminate.rs:1318,1322` | `close_execution` | 질문 | 넘길 실행의 손잡이를 고른다 |
+| `src/services/chat/herdr_terminate.rs:1342,1343` | `close_target_execution` | 질문 | 닫는 함수를 고른다 |
+| `src/services/chat/recovery/herdr_reader.rs:215` | `reconnect_pass` | 질문 | Codex의 Herdr 스위치가 켜졌는지 묻는다 |
+| `src/services/chat/recovery/herdr_server_replaced.rs:432` | `holds_input` | 질문 | 〃 |
+| `src/services/chat/finish/active_supply.rs:322` | `active_herdr` | 질문 | 진행 중인 턴 중 Herdr 것만 고른다. **hc·rex가 빠진다(아래 결함)** |
+| `src/services/chat/watch/activity.rs:586` | `observe` | 질문 | 코어의 실행일 때만 프로그램이 낸 상태 신호를 읽는다 |
 | `src/services/herdr_launch.rs:92` | `herdr_canary` | 질문 | 채널에 Herdr 자리가 있는지 묻는다 |
 | `src/services/herdr_launch.rs:688` | `reserve` | 질문 | 코어가 없으면 Herdr로 적는다 |
 | `src/services/herdr_launch.rs:1240` | `pane_location` | 고정값 | Herdr 실행기가 제 위치를 적는다 |
@@ -1067,11 +1067,11 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 | `src/services/tui_prompt_dedupe/runtime_binding.rs:158` | `herdr_bootstrap_vacant` | 질문 | 채널에 Herdr 자리가 있는지 묻는다 |
 | `src/services/turn_host.rs:766,767` | `bootstrap_watched` | 질문 | Codex Herdr 첫 실행을 지켜볼지 묻는다 |
 
-**이 표를 만들다 찾은 결함(고치지 않음).** `src/services/discord/turn_finalizer/active_supply.rs:302`는 진행 중인 턴 가운데 `host`가 `"herdr"`인 것만 고른다. 그런데 `b63ce3d638`(12-24)부터 턴을 적는 쪽은 실행의 실제 호스트(`herdr_core`, `rex`)를 적는다(`src/services/claude/herdr_turn/first_input.rs:171`, `src/services/codex/herdr_turn/first_input.rs:49`). 그래서 hc·rex 채널에서 답 도중 Claude나 Codex 프로세스가 죽으면 `src/services/discord/turn_finalizer/active_supply.rs:1068`가 바로 돌아가고, 턴을 끝내고 종료를 알리는 `src/services/discord/turn_finalizer/provider_exit.rs:25`에 닿지 않는다. Codex에서는 그 함수가 다음 글에서 같은 대화를 잇도록 남기는 표시(`src/services/discord/turn_finalizer/provider_exit.rs:55`)도 빠지므로 다음 글이 새 대화로 간다. Herdr에서 이 두 동작을 증명하는 시험은 `src/services/discord/turn_finalizer/native_root_tests.rs:2085`이다. 코드로 확인했고 실물로 재현하지는 않았다. 같은 파일의 다른 곳처럼 `target.execution()`이 `Execution::Hosted`인지 보면 셋을 모두 고른다. 이 조각은 코드를 바꾸지 않으므로 후속 수리가 필요하다.
+**이 표를 만들다 찾은 결함(고치지 않음).** `src/services/chat/finish/active_supply.rs:302`는 진행 중인 턴 가운데 `host`가 `"herdr"`인 것만 고른다. 그런데 `b63ce3d638`(12-24)부터 턴을 적는 쪽은 실행의 실제 호스트(`herdr_core`, `rex`)를 적는다(`src/services/claude/herdr_turn/first_input.rs:171`, `src/services/codex/herdr_turn/first_input.rs:49`). 그래서 hc·rex 채널에서 답 도중 Claude나 Codex 프로세스가 죽으면 `src/services/chat/finish/active_supply.rs:1068`가 바로 돌아가고, 턴을 끝내고 종료를 알리는 `src/services/chat/finish/provider_exit.rs:25`에 닿지 않는다. Codex에서는 그 함수가 다음 글에서 같은 대화를 잇도록 남기는 표시(`src/services/chat/finish/provider_exit.rs:55`)도 빠지므로 다음 글이 새 대화로 간다. Herdr에서 이 두 동작을 증명하는 시험은 `src/services/chat/finish/native_root_tests.rs:2085`이다. 코드로 확인했고 실물로 재현하지는 않았다. 같은 파일의 다른 곳처럼 `target.execution()`이 `Execution::Hosted`인지 보면 셋을 모두 고른다. 이 조각은 코드를 바꾸지 않으므로 후속 수리가 필요하다.
 
 종류를 묻는 것처럼 보이지만 아닌 것:
 
-- 어느 호스트든 같은 답을 내는 표식 확인: `names_a_session_host()`(`src/services/discord/turn_stop/codex_stop_delivery.rs:367`, `src/services/herdr_launch/runtime_marker.rs:89`, `src/services/discord/turn_presence/activity/unbound/live.rs:384`, `src/services/discord/turn_presence/activity/unbound/live_scope.rs:91`)와 `hosts_sessions()`(`src/db/dispatched_sessions/hosted_execution/record.rs:243`, `src/domain/human_input/native_source.rs:59`, `src/services/tui_o/ownership/execution.rs:348`). 이름에 `herdr`가 남은 `herdr_marked`도 세 호스트에 모두 참이다.
+- 어느 호스트든 같은 답을 내는 표식 확인: `names_a_session_host()`(`src/services/chat/stop/codex_stop_delivery.rs:367`, `src/services/herdr_launch/runtime_marker.rs:89`, `src/services/chat/watch/activity/unbound/live.rs:384`, `src/services/chat/watch/activity/unbound/live_scope.rs:91`)와 `hosts_sessions()`(`src/db/dispatched_sessions/hosted_execution/record.rs:243`, `src/domain/human_input/native_source.rs:59`, `src/services/tui_o/ownership/execution.rs:348`). 이름에 `herdr`가 남은 `herdr_marked`도 세 호스트에 모두 참이다.
 - 등록부에 묻는 성질: `takes_turns`, `input_waits_for_still_screen`, `local_hosts`. 차이를 등록부의 값으로 두었으므로 호출부는 종류를 모른다.
 - 이름만 같은 함수: `is_hosted`(`src/services/tui_o/writer/host.rs:286`)는 채널을 출력 writer가 맡고 있는지를 답한다. 세션 호스트의 종류와 무관하다. 호출 줄 7곳은 이 표에 넣지 않았다.
 
@@ -1083,13 +1083,13 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 
 | 댓글 항목 | 지금 코드 | hc·rex | 남은 Herdr 쪽 |
 |---|---|---|---|
-| 강제 종료 `http_force`(#8128) | `src/services/discord/herdr_terminate/http_force.rs:28` | 통과(T4) | T4의 Herdr 갈래 |
-| 묶인 실행 대체 경로(#8426) | tmux 전용 대체는 없어졌다. 지금은 `src/services/discord/queue_io/input_owner/claude_handoff.rs:10`와 `src/services/discord/router/message_handler/provider_dispatch/owner_input/busy_source.rs:4` | 통과(I3) | 없음. 이름만 `herdr`다 |
+| 강제 종료 `http_force`(#8128) | `src/services/chat/herdr_terminate/http_force.rs:28` | 통과(T4) | T4의 Herdr 갈래 |
+| 묶인 실행 대체 경로(#8426) | tmux 전용 대체는 없어졌다. 지금은 `src/services/chat/queue/input_owner/claude_handoff.rs:10`와 `src/services/chat/input/start/provider_dispatch/owner_input/busy_source.rs:4` | 통과(I3) | 없음. 이름만 `herdr`다 |
 | 부모에서 고르는 스레드 호스트(#8118 S2b-1) | `src/services/session_host/thread_host.rs:107`, `src/services/session_host/thread_launch.rs:118` | 정책 결정은 공통이고 실행은 C1·C2 | 종류 질문 `src/services/session_host/thread_host.rs:138`, `src/services/session_host/thread_launch.rs:187` |
-| 죽은 실행의 합성 입력 주인(#8422) | `src/services/discord/router/message_handler/intake_turn/owned_busy/dead_bound.rs:40` | 공통 창구 `registry::prove`(O5) | O5의 Herdr 갈래 |
-| 끝난 턴의 임대 정리(#8432) | `src/services/discord/host_liveness/herdr_turn_end.rs:9` | 공통 창구 `execution_end`(O5) | 종류 질문 `src/services/discord/herdr_terminate.rs:325` |
-| 은퇴한 실행의 턴 끝맺기(#8435) | `src/services/session_host/registry.rs:463` ← `src/services/discord/herdr_terminate/root_replaced.rs:374` | 공통 창구 | T7의 Herdr 갈래 |
-| 첫 키 전에 끝난 시작의 정리(#8441) | `src/services/discord/router/message_handler/provider_dispatch/start_failure.rs:161`, `src/services/discord/queue_io/input_owner/pending_recovery.rs:23` | 통과(T6), 첫 글이 안 들어가면 `src/services/session_host/hosted_turn_launch.rs:629` | T6의 `end_placed` |
+| 죽은 실행의 합성 입력 주인(#8422) | `src/services/chat/input/start/intake_turn/owned_busy/dead_bound.rs:40` | 공통 창구 `registry::prove`(O5) | O5의 Herdr 갈래 |
+| 끝난 턴의 임대 정리(#8432) | `src/services/chat/host/liveness/herdr_turn_end.rs:9` | 공통 창구 `execution_end`(O5) | 종류 질문 `src/services/chat/herdr_terminate.rs:325` |
+| 은퇴한 실행의 턴 끝맺기(#8435) | `src/services/session_host/registry.rs:463` ← `src/services/chat/herdr_terminate/root_replaced.rs:374` | 공통 창구 | T7의 Herdr 갈래 |
+| 첫 키 전에 끝난 시작의 정리(#8441) | `src/services/chat/input/start/provider_dispatch/start_failure.rs:161`, `src/services/chat/queue/input_owner/pending_recovery.rs:23` | 통과(T6), 첫 글이 안 들어가면 `src/services/session_host/hosted_turn_launch.rs:629` | T6의 `end_placed` |
 
 일곱 항목 모두 hc·rex에서 trait을 지난다. Herdr 구현을 trait으로 옮기지는 않았고 T·I·O 경로의 Herdr 갈래로 남아 있다.
 
@@ -1100,7 +1100,7 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 | 글자 | 곳 | 하는 일 |
 |---|---|---|
 | `"tmux"` | `src/domain/human_input/native_source.rs:64`, `src/services/turn_orchestrator/native_settlement/effects_and_delivery.rs:70` | 옛 턴 기록의 호스트를 읽는다 |
-| `"tmux"` | `src/services/discord/turn_presence/activity/unbound/live.rs:51` | 옛 표식을 없는 것으로 읽는다 |
+| `"tmux"` | `src/services/chat/watch/activity/unbound/live.rs:51` | 옛 표식을 없는 것으로 읽는다 |
 | `"process"`·`"tmux"` | `src/services/cluster/readiness.rs:693` | 노드 능력 보고의 이름 |
 | `tmux_name`, `AgentDesk-…` | `docs/session-naming.design.md`의 표 | 이름 안의 글자다. 지금은 논리 키로만 쓴다 |
 
@@ -1156,13 +1156,13 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 
 tmux·Process 시대의 조사(기준 `f7730305c8`, 2026-11-14)는 [지난 표](https://github.com/itismyfield/AgentDesk/blob/31658ab9369708197ce6f0cfa0d90ff681abce33/docs/session-host-parity.design.md)의 615–978행에 있다. 당시 수는 tmux 자동 검출 69좌표, 추가 직접 호출 15, 구체 `TmuxHost` 수신자 81(trait 밖 51), 구체 Herdr 관찰·인가 53, Process 정확 문자열 0이었다. 센 단위가 달라 위 수와 빼거나 더하지 않는다.
 
-<!-- doc-path-refs: removed src/services/discord/queue_io/input_owner/hold_bound/witness.rs -->
+<!-- doc-path-refs: removed src/services/chat/queue/input_owner/hold_bound/witness.rs -->
 
-<!-- doc-path-refs: removed src/config/session_hosts/migration/consent_holds_tests.rs src/config/session_hosts/migration/consent_returns_tests.rs src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/return_input.rs src/services/discord/router/herdr_consent/return_input_tests.rs src/services/discord/router/herdr_consent/startup.rs -->
+<!-- doc-path-refs: removed src/config/session_hosts/migration/consent_holds_tests.rs src/config/session_hosts/migration/consent_returns_tests.rs src/services/chat/input/herdr_consent.rs src/services/chat/input/herdr_consent/return_input.rs src/services/chat/input/herdr_consent/return_input_tests.rs src/services/chat/input/herdr_consent/startup.rs -->
 
-<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject/herdr.rs src/services/discord/health/turn_deliver/inject.rs -->
+<!-- doc-path-refs: removed src/services/chat/status/turn_deliver/inject/herdr.rs src/services/chat/status/turn_deliver/inject.rs -->
 
-<!-- doc-path-refs: removed src/services/discord/monitoring_status_inline_tests.rs -->
+<!-- doc-path-refs: removed src/services/chat/monitoring_status_inline_tests.rs -->
 
 ## #7583 63번 표시 이름 보완
 

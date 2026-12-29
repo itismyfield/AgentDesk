@@ -31,7 +31,7 @@ impl LegacyDiscordSender for ServiceLegacyDiscordSender {
         channel_id: u64,
         path: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        services::discord::discord_io::send_file_to_channel(token, channel_id, path).await
+        services::chat::discord_io::send_file_to_channel(token, channel_id, path).await
     }
 
     async fn send_channel_message(
@@ -40,7 +40,7 @@ impl LegacyDiscordSender for ServiceLegacyDiscordSender {
         channel_id: u64,
         message: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        services::discord::discord_io::send_message_to_channel(token, channel_id, message).await
+        services::chat::discord_io::send_message_to_channel(token, channel_id, message).await
     }
 }
 
@@ -93,9 +93,9 @@ fn resolve_legacy_discord_tokens(
 ) -> Result<Vec<String>, String> {
     resolve_legacy_discord_tokens_with(
         selection,
-        crate::services::discord::resolve_discord_token_by_hash,
+        crate::services::chat::resolve_discord_token_by_hash,
         || {
-            crate::services::discord::load_discord_bot_launch_configs(
+            crate::services::chat::load_discord_bot_launch_configs(
                 &crate::config::runtime_config_optional().unwrap_or_default(),
             )
             .into_iter()

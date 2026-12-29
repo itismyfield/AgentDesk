@@ -1,6 +1,6 @@
 # Discord / TUI-direct relay unification — design + open-incident root causes
-<!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs -->
-<!-- doc-path-refs: removed src/services/discord/inflight.rs src/services/discord/session_relay_sink.rs src/services/discord/turn_bridge/mod.rs -->
+<!-- doc-path-refs: removed src/services/chat/recovery/restore_inflight.rs -->
+<!-- doc-path-refs: removed src/services/chat/inflight.rs src/services/chat/session_relay_sink.rs src/services/chat/turn_bridge/mod.rs -->
 
 Tracking issue: **#2855**. Related incidents: **#2853**, **#2854**.
 Status: design / investigation plus first implementation step. Branch

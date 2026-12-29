@@ -1,0 +1,138 @@
+use super::RelayE2eHarness;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dispatched_sessions_inline_media_clear_invalidates_only_matching_selector_pg() {
+    use crate::services::chat::{
+        adk_session, rebind_channel_session, resume_launch_state_for_tests,
+    };
+
+    let name = concat!(
+        module_path!(),
+        "::dispatched_sessions_inline_media_clear_invalidates_only_matching_selector_pg"
+    );
+    if !crate::services::tui_o::cutover::test_override::in_empty_list_process(name) {
+        return;
+    }
+    let (harness, database) = agy_with_storage().await;
+    let shared = &harness.shared;
+    let pool = shared.pg_pool.clone().unwrap();
+    let channel = harness.channel_id;
+    let other = super::ChannelId::new(channel.get() + 1);
+    let provider = &harness.data.provider;
+    for (index, target) in [channel, other].into_iter().enumerate() {
+        let key = adk_session::build_namespaced_session_key(
+            &shared.token_hash,
+            provider,
+            &format!("AgentDesk-antigravity-media-{index}"),
+        );
+        rebind_channel_session(
+            shared,
+            target,
+            harness.root.path().to_str().unwrap(),
+            super::SESSION_UUID,
+        )
+        .await;
+        sqlx::query("INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash, channel_id, claude_session_id, raw_provider_session_id)
+                     VALUES ($1, 'antigravity', 'discord_channel', $2, $3, $4, $4)")
+            .bind(key).bind(&shared.token_hash).bind(target.get().to_string()).bind(super::SESSION_UUID)
+            .execute(&pool).await.unwrap();
+    }
+    let key = adk_session::build_namespaced_session_key(
+        &shared.token_hash,
+        provider,
+        "AgentDesk-antigravity-media-0",
+    );
+    clear_selector(&harness, &key).await;
+    assert_eq!(
+        resume_launch_state_for_tests(shared, channel)
+            .await
+            .unwrap()
+            .0,
+        None
+    );
+    let snapshot = format!("{key}-scheduled");
+    insert_selector(&harness, &snapshot, "scheduled_snapshot").await;
+    clear_selector(&harness, &snapshot).await;
+    assert_eq!(
+        resume_launch_state_for_tests(shared, other)
+            .await
+            .unwrap()
+            .0
+            .as_deref(),
+        Some(super::SESSION_UUID)
+    );
+    clear_selector(&harness, &key).await;
+    let replacement = "48740000-0000-4000-8000-000000000003";
+    rebind_channel_session(
+        shared,
+        channel,
+        harness.root.path().to_str().unwrap(),
+        replacement,
+    )
+    .await;
+    clear_selector(&harness, &key).await;
+    assert_eq!(
+        resume_launch_state_for_tests(shared, channel)
+            .await
+            .unwrap()
+            .0
+            .as_deref(),
+        Some(replacement)
+    );
+    pool.close().await;
+    drop(database);
+}
+
+async fn clear_selector(harness: &RelayE2eHarness, key: &str) {
+    use crate::services::chat::status::HealthRegistry;
+    use std::sync::Arc;
+    let shared = &harness.shared;
+    let pool = shared.pg_pool.clone().unwrap();
+    let provider = &harness.data.provider;
+    let registry = Arc::new(HealthRegistry::new());
+    registry
+        .register(provider.as_str().into(), shared.clone())
+        .await;
+    let app = crate::server::routes::cancel_route_test_app(
+        Default::default(),
+        Some(pool.clone()),
+        Some(registry),
+        "e2e",
+    );
+    let (status, body) = crate::server::routes::cancel_route_test_post(
+        &app,
+        "/dispatched-sessions/clear-session-id",
+        &[("content-type", "application/json")],
+        &serde_json::json!({"session_key": key}).to_string(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["cleared"], 1);
+    assert!(sqlx::query_scalar::<_, bool>("SELECT claude_session_id IS NULL AND raw_provider_session_id IS NULL FROM sessions WHERE session_key=$1")
+            .bind(key).fetch_one(&pool).await.unwrap());
+}
+
+async fn insert_selector(harness: &RelayE2eHarness, key: &str, kind: &str) {
+    sqlx::query("INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash, channel_id, claude_session_id, raw_provider_session_id)
+                 VALUES ($1, 'antigravity', $2, $3, $4, $5, $5)")
+        .bind(key).bind(kind).bind(&harness.shared.token_hash).bind(harness.channel_id.get().to_string()).bind(super::SESSION_UUID)
+        .execute(harness.shared.pg_pool.as_ref().unwrap()).await.unwrap();
+}
+
+async fn agy_with_storage() -> (RelayE2eHarness, crate::db::test_postgres_db::TestPostgresDb) {
+    let mut database = None;
+    let harness = Box::pin(RelayE2eHarness::start_inner(
+        super::ProviderKind::Antigravity,
+        false,
+        async {
+            let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+            let pool = fixture.connect_and_migrate().await;
+            database = Some(fixture);
+            Some(pool)
+        },
+        true,
+    ))
+    .await;
+    harness.cache_relay_transport();
+    (harness, database.unwrap())
+}

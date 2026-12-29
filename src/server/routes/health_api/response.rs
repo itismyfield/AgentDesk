@@ -19,7 +19,7 @@ pub(super) async fn health_response(state: &AppState, detailed: bool) -> Respons
 }
 
 pub(super) enum RegistrySnapshot {
-    Live(Box<health::DiscordHealthSnapshot>),
+    Live(Box<status::DiscordHealthSnapshot>),
     #[cfg(test)]
     Injected(serde_json::Value),
 }
@@ -35,12 +35,12 @@ impl RegistrySnapshot {
         }
     }
 
-    fn provider_status(self, expected_standby: bool) -> (health::HealthStatus, bool) {
+    fn provider_status(self, expected_standby: bool) -> (status::HealthStatus, bool) {
         match self {
             Self::Live(snapshot) => snapshot.provider_status(expected_standby),
             #[cfg(test)]
             Self::Injected(json) => (
-                health::HealthStatus::Healthy,
+                status::HealthStatus::Healthy,
                 json["fully_recovered"].as_bool().unwrap_or(false),
             ),
         }
@@ -49,7 +49,7 @@ impl RegistrySnapshot {
 
 pub(super) async fn registry_response(
     state: &AppState,
-    registry: &health::HealthRegistry,
+    registry: &status::HealthRegistry,
     detailed: bool,
     deadline: tokio::time::Instant,
     snapshot: impl std::future::Future<Output = RegistrySnapshot>,
@@ -83,7 +83,7 @@ pub(super) async fn registry_response(
 
 pub(in crate::server) async fn ops_sample(
     pool: &sqlx::PgPool,
-    registry: &health::HealthRegistry,
+    registry: &status::HealthRegistry,
     config: &crate::config::Config,
     recipient: u64,
     db_elapsed: std::time::Duration,
@@ -105,13 +105,13 @@ fn assess_health(
     detailed: bool,
     initial: &Initial,
     late: Option<&LateReads>,
-    provider_status: impl FnOnce(bool) -> (health::HealthStatus, bool),
+    provider_status: impl FnOnce(bool) -> (status::HealthStatus, bool),
 ) -> (bool, Option<bool>) {
     use crate::config::test_instance::lifecycle::health_witness;
-    use health::HealthStatus::{Degraded, Healthy, Unhealthy};
+    use status::HealthStatus::{Degraded, Healthy, Unhealthy};
     let server_up = initial.server_up == Some(true);
     let standby = server_up && late.is_some_and(|read| read.standby_without_gateway);
-    let runner = late.is_some() && health::role_expected::configured_runner();
+    let runner = late.is_some() && status::role_expected::configured_runner();
     let expected = runner && standby;
     let (mut status, recovered) = provider_status(expected);
     let mut reasons = json["degraded_reasons"]
@@ -119,7 +119,7 @@ fn assess_health(
         .map(std::mem::take)
         .unwrap_or_default();
     if late.is_some() {
-        health::attach_turn_presence_unknown(&mut status, &mut reasons, json, detailed);
+        status::attach_turn_presence_unknown(&mut status, &mut reasons, json, detailed);
         if expected {
             reasons.retain(|reason| reason != "no_providers_registered");
         }
@@ -166,7 +166,7 @@ fn assess_health(
             .then(|| json!("gateway_standby"))
             .into_iter()
             .collect();
-        health::role_expected::attach(json, cluster_standby, runner, role_reasons);
+        status::role_expected::attach(json, cluster_standby, runner, role_reasons);
     } else {
         json["ok"] = json!(status == Healthy);
     }
@@ -180,7 +180,7 @@ fn assess_health(
 }
 
 type Snapshot<'a> = (
-    &'a health::HealthRegistry,
+    &'a status::HealthRegistry,
     (RegistrySnapshot, Value, LateReads),
 );
 
@@ -212,7 +212,7 @@ async fn assemble(
         });
         let health = assess_health(&mut json, detailed, &initial, None, |_| {
             (
-                health::HealthStatus::Healthy,
+                status::HealthStatus::Healthy,
                 initial.server_up == Some(true),
             )
         });

@@ -1,4 +1,4 @@
-<!-- doc-path-refs: removed src/services/discord/dispatch_policy.rs -->
+<!-- doc-path-refs: removed src/services/chat/dispatch_policy.rs -->
 # Discord 테스트 채널 E2E 상시 실행 설계
 
 <!-- doc-path-refs: removed src/services/cluster/execution_capacity.rs -->
@@ -37,7 +37,7 @@ S0는 두 맥의 보존 deploy 로그를 읽기 전용 복사본으로 집계하
 (`docs/test-infra.design.md:38`, :192). 부모 채널을 시험 allowlist에 넣고, 매번 새 thread의
 실제 parent가 그 부모인지 확인한 뒤에만 Driver 전송을 허용한다. 이름/category 표시만으로 허용하지 않는다.
 Notify는 turn sender로 허용하지 않고, Announce의 일반 입력은 기존 announce 분기를 사용한다
-(`src/services/discord/dispatch_policy.rs:233`). 결과 알림을 provider가 받는 채널에 보내 재귀 실행시키지 않는다.
+(`src/services/chat/dispatch_policy.rs:233`). 결과 알림을 provider가 받는 채널에 보내 재귀 실행시키지 않는다.
 
 ### 1.2 코드에서 확인한 현재 단언
 
@@ -57,7 +57,7 @@ Notify는 turn sender로 허용하지 않고, Announce의 일반 입력은 기�
 | host API | `src/db/session_evidence.rs:8`에는 host 없음; :64는 thread 제외. `herdr.py:187`은 channel/provider/bound/pane/nonce 확인 | thread host는 새 exact identity join 필요. 세션 이름/기존 session-evidence API만으로 해결 불가 |
 
 위 YAML들의 경로는 `tests/e2e/tui_relay/scenarios/`, Python child는 `scripts/e2e/tui_relay/`다.
-이미 있는 **queued_head의 Herdr gate 포함**(`src/services/discord/router/intake_gate/busy_inject.rs:90`)과
+이미 있는 **queued_head의 Herdr gate 포함**(`src/services/chat/input/busy_send.rs:90`)과
 **#8115 제품 수정**은 다시 구현하지 않는다. #8115는 main에 포함된 `135a168e6`(#8129)가
 `src/services/cluster/execution_capacity.rs:57`에서 슬롯 미광고 primary만 보존하도록 고쳤다.
 대상 PG 시험도 `src/services/cluster/intake_router_hook/agent_execution_node_tests.rs`의
@@ -171,7 +171,7 @@ runtime witness가 있어야 한다. witness가 없으면 `UNEVALUABLE(precondit
 무조건 적용하지 않고, runtime capability가 없는 칸은 queue 동작 대조 또는 명시 gap으로 둔다.
 
 **무인 Driver의 bot 입력은 사람 입력 원증상을 그대로 재현하지 못한다.**
-`src/services/discord/router/intake_gate.rs:491`, :527은 Announce/allowed bot과 human을 구분한다.
+`src/services/discord/receive.rs:491`, :527은 Announce/allowed bot과 human을 구분한다.
 `DISPATCH:`로 바꿔도 같은 경로가 되지 않는다.
 봇을 사람으로 위장하거나 `/turn/deliver` 성공을 Discord reaction 검증으로 치환하지 않는다.
 
@@ -205,7 +205,7 @@ actor 없는 두 bulk 이벤트 replay와 이를 버리는 뮤턴트는 제거 �
 
 관측 구현은 #8124 설계(:275)의 **serenity observer example + Python NDJSON 소비**를 따른다.
 Notify observer에만 GUILDS/GUILD_MESSAGES/GUILD_MESSAGE_REACTIONS의 필요한 intent를 부여한다.
-제품 Gateway intent는 그대로 둔다(`src/services/discord/runtime_bootstrap.rs:103`, :681).
+제품 Gateway intent는 그대로 둔다(`src/services/discord/connect.rs:103`, :681).
 Cargo.lock:2928의 serenity 0.12.5 `RawEventHandler`는 Event만 넘기며 callback을 별도 task로 dispatch한다
 (SDK `src/client/event_handler.rs:507`, `src/client/dispatch.rs:54`). callback counter/시각을
 원시 Gateway sequence/수신 순서로 부르면 안 된다. SDK `src/gateway/ws.rs:119`의 recv_json도 crate-private다.

@@ -194,8 +194,8 @@ fn dispatch_startup<I: Iterator<Item = String>>(
     })
     .map_err(anyhow::Error::msg)?;
     services::process_boot::initialize();
-    services::discord::outbound::install_engine_ports();
-    services::discord::outbound::registry::install();
+    services::chat::outbound::install_engine_ports();
+    services::chat::outbound::registry::install();
     if let Some(worker_result) =
         services::claude_tui::hook_relay::run_failure_marker_worker_from_env()
     {
@@ -208,7 +208,7 @@ fn dispatch_startup<I: Iterator<Item = String>>(
     }
     #[cfg(windows)]
     {
-        use adk_discord::services::discord::outbound::ports::{WINDOWS_RELAY, WindowsRelay};
+        use adk_chat::services::chat::outbound::ports::{WINDOWS_RELAY, WindowsRelay};
         WINDOWS_RELAY.get_or_init(|| WindowsRelay {
             ready: |provider| Box::pin(cli::direct::relay_ready(provider)),
         });
