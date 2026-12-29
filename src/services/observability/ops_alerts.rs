@@ -107,7 +107,7 @@ impl Visit for Message {
     }
 }
 
-fn signature(target: &str, message: &str) -> String {
+fn signatures(message: &str, legacy_target: &str) -> [String; 2] {
     static VARIABLE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r#"(?x)
@@ -120,13 +120,15 @@ fn signature(target: &str, message: &str) -> String {
     });
     let text = redact_known_secrets(message);
     let normalized = VARIABLE.replace_all(&text, "");
-    let mut digest = blake3::Hasher::new();
-    digest.update(target.as_bytes());
-    for part in normalized.split_whitespace() {
-        digest.update(&[0]);
-        digest.update(part.as_bytes());
-    }
-    digest.finalize().to_hex().to_string()
+    ["", legacy_target].map(|prefix| {
+        let mut digest = blake3::Hasher::new();
+        digest.update(prefix.as_bytes());
+        for part in normalized.split_whitespace() {
+            digest.update(&[0]);
+            digest.update(part.as_bytes());
+        }
+        digest.finalize().to_hex().to_string()
+    })
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -139,13 +141,21 @@ struct Bucket {
 #[derive(Default, Serialize, Deserialize)]
 struct Signature {
     #[serde(skip)]
-    target: String,
+    targets: BTreeMap<String, String>,
     last: i64,
     burst: bool,
     minutes: BTreeMap<i64, Bucket>,
 }
 
 impl Signature {
+    fn merge(&mut self, mut other: Self) {
+        self.targets.append(&mut other.targets);
+        self.burst |= other.burst;
+        for bucket in other.minutes.into_values() {
+            self.add(bucket);
+        }
+    }
+
     fn add(&mut self, bucket: Bucket) {
         self.last = self.last.max(bucket.last);
         self.minutes
@@ -163,10 +173,7 @@ fn trim(history: &mut History) {
     if history.len() > LIMIT {
         let mut by_time: Vec<_> = history.iter().map(|(key, s)| (s.last, key)).collect();
         let (oldest, _, _) = by_time.select_nth_unstable(history.len() - LIMIT);
-        let evicted: Vec<_> = oldest
-            .iter()
-            .map(|(_, key)| key.as_str().to_owned())
-            .collect();
+        let evicted: Vec<_> = oldest.iter().map(|(_, key)| (*key).clone()).collect();
         for key in evicted {
             history.remove(&key);
         }
@@ -192,15 +199,13 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ErrorLayer {
         if message.outbox {
             return;
         }
-        let hash = signature(target, &message.text);
+        let [hash, legacy] = signatures(&message.text, target);
         let now = Utc::now().timestamp_micros();
         let Some(mut pending) = self.pending(since) else {
             return;
         };
-        let entry = pending.errors.entry(hash).or_insert_with(|| Signature {
-            target: target.into(),
-            ..Default::default()
-        });
+        let entry = pending.errors.entry(hash).or_default();
+        entry.targets.insert(target.into(), legacy);
         entry.add(Bucket {
             first: now,
             last: now,
@@ -231,53 +236,56 @@ impl Drop for Batch {
         if let Some(mut pending) = self.layer.pending(self.entries.since) {
             pending.held.append(&mut self.entries.held);
             for (hash, error) in std::mem::take(&mut self.entries.errors) {
-                let entry = pending.errors.entry(hash).or_default();
-                entry.target = error.target;
-                for bucket in error.minutes.into_values() {
-                    entry.add(bucket);
-                }
+                pending.errors.entry(hash).or_default().merge(error);
             }
             trim(&mut pending.errors);
         }
     }
 }
 
+fn kst(at: DateTime<Utc>) -> DateTime<chrono_tz::Tz> {
+    at.with_timezone(&chrono_tz::Asia::Seoul)
+}
+
 fn errors(history: &mut History, batch: &Batch, node: &str, alerts: &mut Alerts) {
     let warm = batch.layer.boot.elapsed().as_secs() >= 420;
     for (hash, incoming) in &batch.entries.errors {
-        let new = !history.contains_key(hash);
-        let state = history.entry(hash.clone()).or_default();
+        let targets = &incoming.targets;
         let minute = incoming.last / 60_000_000;
-        if minute - state.last / 60_000_000 >= 15 {
-            state.burst = false;
+        let mut take = |key: &String| {
+            let mut old = history.remove(key)?;
+            old.burst &= minute - old.last / 60_000_000 < 15;
+            Some(old)
+        };
+        let mut previous = take(hash);
+        for old in targets.values().filter_map(take) {
+            previous.get_or_insert_default().merge(old);
         }
+        let new = previous.is_none();
+        let mut state = previous.unwrap_or_default();
         for &bucket in incoming.minutes.values() {
             state.add(bucket);
         }
         state.minutes.retain(|at, _| *at > minute - 30);
-        let prior: u64 = state
-            .minutes
-            .range(..=minute - 15)
-            .map(|(_, b)| b.count)
-            .sum();
-        let mut recent = state.minutes.range(minute - 14..).map(|(_, b)| b);
+        let minutes = &state.minutes;
+        let prior: u64 = minutes.range(..=minute - 15).map(|(_, b)| b.count).sum();
+        let mut recent = minutes.range(minute - 14..).map(|(_, b)| b);
         let count: u64 = recent.clone().map(|b| b.count).sum();
         let burst = count >= 20 && count >= prior.saturating_mul(5);
         if new || (warm && burst && !state.burst) {
             let first = recent.next().unwrap().first;
-            let start = DateTime::from_timestamp_micros(first).unwrap();
-            let end = DateTime::from_timestamp_micros(state.last).unwrap();
+            let start = kst(DateTime::from_timestamp_micros(first).unwrap());
+            let end = kst(DateTime::from_timestamp_micros(state.last).unwrap());
             let kind = if new { "error" } else { "burst" };
             let what = if new { "새 오류" } else { "오류 급증" };
+            let paths = targets.keys().cloned().collect::<Vec<_>>().join(", ");
             alerts.push((
                 format!("{kind}:{node}:{hash}:{first}"),
-                format!(
-                    "{what} · ERROR {} · {count}건 · 처음 {start} · 마지막 {end}",
-                    incoming.target
-                ),
+                format!("{what} · ERROR {paths} · {count}건 · 처음 {start} · 마지막 {end}"),
             ));
         }
         state.burst = burst && (warm || new || state.burst);
+        history.insert(hash.clone(), state);
     }
     trim(history);
 }
@@ -417,7 +425,7 @@ async fn retained(
             .unwrap_or_default();
         alerts.push((
             format!("retained:{id}:{}", created.timestamp_micros()),
-            format!("{message}{channel} · {created}{owner}"),
+            format!("{message}{channel} · {}{owner}", kst(created)),
         ));
     }
     if !deferred.is_empty() {
@@ -454,27 +462,27 @@ async fn health(
     let mut health =
         decode::<Health>(shared_config::value(&mut **tx, key).await?)?.unwrap_or_default();
     let previous = health.nodes.entry(node.to_owned()).or_default();
+    let channels = &mut health.channels;
     let baseline = previous.activation == 0 || (!boot && previous.activation != since);
     if baseline {
         previous.current.clear();
-        health
-            .channels
-            .retain(|_, episode| episode.node != node || episode.alerted);
+        channels.retain(|_, episode| episode.node != node || episode.alerted);
     }
     let stamp = now.timestamp_micros();
-    let at = now.format("%F %T UTC");
+    let at = kst(now).format("%F %T KST");
+    let lasted_five_minutes = |first: i64| stamp - first >= 300_000_000;
     if !sample.blocked.is_empty() {
-        let channels: Vec<_> = sample.blocked.keys().map(|(_, id)| id.as_str()).collect();
+        let ids: Vec<_> = sample.blocked.keys().map(|(_, id)| id.as_str()).collect();
         let foreign: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT provider,raw_channel_id,owner_instance_id FROM intake_session_owners
              WHERE status='active' AND raw_channel_id=ANY($1) AND owner_instance_id<>$2",
         )
-        .bind(channels)
+        .bind(ids)
         .bind(instance)
         .fetch_all(&mut **tx)
         .await?;
         for (provider, id, owner) in foreign {
-            if let Some(episode) = health.channels.get_mut(&format!("{provider}:{id}")) {
+            if let Some(episode) = channels.get_mut(&format!("{provider}:{id}")) {
                 episode.node = owner;
             }
             sample.blocked.remove(&(provider, id));
@@ -484,13 +492,13 @@ async fn health(
     for ((provider, channel), label) in sample.blocked {
         let id = format!("{provider}:{channel}");
         stalled.insert(id.clone());
-        let episode = health.channels.entry(id.clone()).or_insert(Episode {
+        let episode = channels.entry(id.clone()).or_insert(Episode {
             node: String::new(),
             since: stamp,
             alerted: false,
         });
         node.clone_into(&mut episode.node);
-        if !episode.alerted && stamp - episode.since >= 300_000_000 {
+        if !episode.alerted && lasted_five_minutes(episode.since) {
             alerts.push((
                 format!("stall:{id}:{}", episode.since),
                 format!("{at} · {label} ({provider}) 채널이 5분 이상 막혀 있습니다."),
@@ -499,25 +507,17 @@ async fn health(
         }
     }
     if sample.complete {
-        health
-            .channels
-            .retain(|id, episode| episode.node != node || stalled.contains(id));
+        channels.retain(|id, episode| episode.node != node || stalled.contains(id));
     }
     let mut reasons = BTreeMap::new();
+    let initial = if baseline { stamp } else { -stamp };
     for reason in sample.reasons.iter().filter_map(|r| normalize(r)) {
         let reason = redact_known_secrets(reason);
         let hash = blake3::hash(reason.as_bytes()).to_hex().to_string();
-        let connecting =
-            reason.ends_with(":disconnected") || reason.ends_with(":reconcile_in_progress");
-        let seen = previous.current.get(&hash).copied();
-        if connecting && sample.uptime_secs < 300 && seen.is_none() {
-            continue;
-        }
-        let first = seen.unwrap_or(stamp);
-        if reasons.insert(hash.clone(), first).is_none()
-            && (!baseline || connecting)
-            && seen.is_none()
-        {
+        let stored = previous.current.get(&hash).copied().unwrap_or(initial);
+        let first = reasons.entry(hash.clone()).or_insert(stored);
+        if first.is_negative() && lasted_five_minutes(first.abs()) {
+            *first = first.abs();
             let what = match reason.rsplit(':').next() {
                 Some("disconnected") => "봇이 연결되지 않았습니다.",
                 Some("reconcile_in_progress") => "세션 복구가 진행 중입니다.",

@@ -293,9 +293,6 @@ impl HealthRegistry {
                 .await
                 .ok_or("ACP channel owner is unconfirmed")?;
                 Self::live_delivery_runtime(&shared)?;
-                if agy_gateway_restarting(&shared) {
-                    return Err("ACP gateway is restarting");
-                }
                 super::input::start::agy_recorded_input_readiness(&shared, channel)
             };
             (id, timeout_at(deadline, check).await.unwrap_or(expired))

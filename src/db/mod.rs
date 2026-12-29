@@ -1,3 +1,28 @@
+macro_rules! stored_labels {
+    (
+        $(#[$attr:meta])*
+        pub enum $name:ident { $($variant:ident => $label:literal),+ $(,)? }
+        $vis:vis fn $parse:ident;
+        $($as_str:tt)+
+    ) => {
+        enum_labels!(
+            $(#[$attr])*
+            pub enum $name { $($variant => $label,)+ }
+            $($as_str)+
+        );
+
+        impl $name {
+            $vis fn $parse(raw: &str) -> Option<Self> {
+                match raw {
+                    $($label => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+pub(crate) use stored_labels;
+
 pub mod agent_read;
 pub mod agents;
 pub mod calendar;

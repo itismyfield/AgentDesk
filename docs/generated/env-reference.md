@@ -12,14 +12,14 @@ file. `Description` comes from the variable-name table in
 
 Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this file drifts.
 
-- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 55
+- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 54
 - Platform and third-party variables: 38
 
 ## AgentDesk variables
 
 | Variable | Defined at | Description |
 |---|---|---|
-| `ADK_BUSY_INJECT_DISCORD_CHANNELS` | `src/services/discord/router/intake_gate/busy_inject.rs` | `ADK_BUSY_INJECT_DISCORD_CHANNELS` opens busy-turn injection of admitted Discord text, read once per process: `*` or channel ids split by commas or spaces, thr… |
+| `ADK_BUSY_INJECT_DISCORD_CHANNELS` | `src/services/chat/input/busy_send.rs` | `ADK_BUSY_INJECT_DISCORD_CHANNELS` opens busy-turn injection of admitted Discord text, read once per process: `*` or channel ids split by commas or spaces, thr… |
 | `ADK_FORCE_LOCAL_MEMORY` | `src/server/routes/memory_api.rs` | `ADK_FORCE_LOCAL_MEMORY=1` → always Local (testing / escape hatch). |
 | `ADK_HOSTED_ADMISSION` | `src/services/hosted_admission.rs` | Hosted admission kill switch: `ADK_HOSTED_ADMISSION`, read once, and a stop file that, once seen, keeps admission stopped until restart. |
 | `ADK_IMSG_OBLIGATIONS` | `src/services/imsg_reply/mod.rs` |  |
@@ -29,17 +29,17 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `ADK_OBSERVABILITY_EVENTS_PATH` | `src/services/observability/events.rs` | Honors `ADK_OBSERVABILITY_EVENTS_PATH` for tests. |
 | `ADK_OBSERVABILITY_EVENT_RETENTION_DAYS` | `src/services/observability/retention.rs` |  |
 | `ADK_OBSERVABILITY_QUALITY_RETENTION_DAYS` | `src/services/observability/retention.rs` |  |
-| `ADK_TURN_PRESENCE_TAIL` | `src/services/discord/turn_presence/activity/tail.rs` |  |
+| `ADK_TURN_PRESENCE_TAIL` | `src/services/chat/watch/activity/tail.rs` |  |
 | `AGENTDESK_AGY_ACP_DETACH` | `src/services/agy_acp/relay/launch.rs` |  |
 | `AGENTDESK_AGY_ACP_RELAY_SPEC` | `src/services/agy_acp/relay/launch.rs` | The spec handoff the pane command gives this binary; `run_from_args` serves it before parsing arguments, so the relay needs no CLI surface and no server initia… |
 | `AGENTDESK_API_URL` | `src/cli/client.rs` |  |
 | `AGENTDESK_BINDING_CONTEXT` | `src/services/tui_prompt_dedupe/binding_context.rs` | Hook capture reads this value without consulting mutable markers. |
-| `AGENTDESK_CATCH_UP_POLL_SECS` | `src/services/discord/runtime_bootstrap/spawns.rs` |  |
+| `AGENTDESK_CATCH_UP_POLL_SECS` | `src/services/discord/connect/spawns.rs` |  |
 | `AGENTDESK_CATCH_UP_SCAN_PACE_MS` | `src/services/discord/catch_up.rs` | `AGENTDESK_CATCH_UP_SCAN_PACE_MS` overrides the gap (0 disables — used by tests and by operators who want the old unthrottled behaviour). |
 | `AGENTDESK_CLUSTER_API_BASE_URL` | `src/services/cluster/session_routing.rs` |  |
 | `AGENTDESK_CODEX_DIRECT_TUI_HOOKS` | `src/services/codex.rs` | Direct TUI hooks are on unless `AGENTDESK_CODEX_DIRECT_TUI_HOOKS` is "0", "false", "off" or "no". |
 | `AGENTDESK_CODEX_REASONING_EFFORT` | `src/services/codex/effort.rs` |  |
-| `AGENTDESK_COMMAND_BOT` | `src/services/discord/runtime_bootstrap.rs` |  |
+| `AGENTDESK_COMMAND_BOT` | `src/services/discord/connect.rs` |  |
 | `AGENTDESK_CONFIG` | `src/config/config_path/selection.rs`, `src/config/test_instance.rs` | `$AGENTDESK_CONFIG` selects an explicit config path before the normal root search. |
 | `AGENTDESK_CSWAP_PATH` | `src/services/cswap.rs` |  |
 | `AGENTDESK_DCSERVER_LABEL` | `src/cli/dcserver.rs` |  |
@@ -47,10 +47,9 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `AGENTDESK_DCSERVER_LOG_MAX_FILES` | `src/logging.rs` |  |
 | `AGENTDESK_DEPLOY_LOCK_FILE` | `src/server/routes/desktop_handoff/mod.rs` |  |
 | `AGENTDESK_DISCORD_API_BASE_URL` | `src/services/discord_http.rs` |  |
-| `AGENTDESK_E2E_CHANNEL_IDS` | `src/services/discord/e2e_channels.rs` | The HTTP route subtree is mounted only when `AGENTDESK_E2E_CONTROL=1` was present when dcserver started, and every operation is restricted to channel IDs captu… |
-| `AGENTDESK_E2E_CONTROL` | `src/services/discord/e2e_channels.rs` | The HTTP route subtree is mounted only when `AGENTDESK_E2E_CONTROL=1` was present when dcserver started, and every operation is restricted to channel IDs captu… |
+| `AGENTDESK_E2E_CHANNEL_IDS` | `src/services/chat/e2e/channels.rs` | The HTTP route subtree is mounted only when `AGENTDESK_E2E_CONTROL=1` was present when dcserver started, and every operation is restricted to channel IDs captu… |
+| `AGENTDESK_E2E_CONTROL` | `src/services/chat/e2e/channels.rs` | The HTTP route subtree is mounted only when `AGENTDESK_E2E_CONTROL=1` was present when dcserver started, and every operation is restricted to channel IDs captu… |
 | `AGENTDESK_GH_PATH` | `src/github/mod.rs` |  |
-| `AGENTDESK_HEADLESS_DISCORD_NONCE` | `src/services/discord/outbound/manual_delivery/headless_nonce.rs` |  |
 | `AGENTDESK_HOOK_RELAY_FAILURE_MARKER_WORKER` | `src/services/claude_tui/hook_relay.rs` |  |
 | `AGENTDESK_HOOK_RELAY_NON_WAIT_WORKER` | `src/services/claude_tui/hook_relay.rs` |  |
 | `AGENTDESK_IDENTITY` | `src/domain/session_identity/managed.rs` |  |
@@ -59,12 +58,12 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `AGENTDESK_OBSIDIAN_AGENTS_SRC` | `src/services/operator_connectors.rs` | Optional explicit prompt source. Missing configuration leaves the deployed prompt mirror unchanged. |
 | `AGENTDESK_OBSIDIAN_SKILL_ROOT` | `src/services/operator_connectors.rs`, `src/services/skills_manifest_audit.rs` | Optional explicit skill source for connector and manifest checks. |
 | `AGENTDESK_RELEASE_TMUX_SESSION` | `src/cli/dcserver.rs` |  |
-| `AGENTDESK_REPORT_CHANNEL_ID` | `src/services/provider/restart_report_env.rs`, `src/services/discord/restart_report.rs` |  |
-| `AGENTDESK_REPORT_PROVIDER` | `src/services/provider/restart_report_env.rs`, `src/services/discord/restart_report.rs` |  |
+| `AGENTDESK_REPORT_CHANNEL_ID` | `src/services/provider/restart_report_env.rs`, `src/services/chat/recovery/restart_report.rs` |  |
+| `AGENTDESK_REPORT_PROVIDER` | `src/services/provider/restart_report_env.rs`, `src/services/chat/recovery/restart_report.rs` |  |
 | `AGENTDESK_REPO_DIR` | `src/services/git/repo_resolver.rs` | Priority: `AGENTDESK_REPO_DIR` env -> scan all known roots for a git workspace -> `~/AgentDesk`. |
 | `AGENTDESK_ROOT_DIR` | `src/config.rs`, `src/config/runtime_root_guard.rs`, `src/config/test_instance.rs`, `src/services/codex.rs`, `src/services/dcserver_singleton.rs` | Write a debug message to a specific log file under $AGENTDESK_ROOT_DIR/debug/. |
 | `AGENTDESK_SCHEMA_AHEAD_HOLD` | `src/cli/dcserver_pg_bootstrap.rs` | Whether the launchd environment leaves the schema-ahead hold on (default on). |
-| `AGENTDESK_SELF_WATCHDOG_MODE` | `src/services/discord/health/recovery/self_watchdog.rs` |  |
+| `AGENTDESK_SELF_WATCHDOG_MODE` | `src/services/chat/status/recovery/self_watchdog.rs` |  |
 | `AGENTDESK_SESSION_STATE_HOOK` | `src/services/claude_tui/hook_bundle/session_state.rs` |  |
 | `AGENTDESK_SIDECAR_HOSTS` | `src/services/discord/sidecar_interaction.rs` | Allowed instance-id=SSH-alias pairs, separated by commas. Empty disables the picker. |
 | `AGENTDESK_SIDECAR_LAUNCHER` | `src/services/discord/sidecar_interaction.rs` | Absolute path for the verified local macOS launcher. Omit to use the installed launcher in the current home bin. |

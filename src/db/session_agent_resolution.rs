@@ -101,25 +101,6 @@ pub struct SessionAgentEvidence<'a> {
     pub parent_channel_id: Option<&'a str>,
 }
 
-pub(super) async fn resolve_agent_id_for_session_pg(
-    pool: &PgPool,
-    explicit_agent_id: Option<&str>,
-    session_key: Option<&str>,
-    session_name: Option<&str>,
-    thread_channel_id: Option<&str>,
-    channel_id: Option<&str>,
-) -> Option<String> {
-    let evidence = SessionAgentEvidence {
-        explicit_agent_id,
-        session_key,
-        session_name,
-        thread_channel_id,
-        channel_id,
-        parent_channel_id: None,
-    };
-    resolve_session_agent_pg(pool, evidence).await
-}
-
 pub async fn resolve_session_agent_pg(
     pool: &PgPool,
     evidence: SessionAgentEvidence<'_>,

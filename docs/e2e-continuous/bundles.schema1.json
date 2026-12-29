@@ -177,7 +177,7 @@
     },
     "E-19": {
       "path": "tests/e2e/tui_relay/scenarios/E-19-session-continuity-after-restart.yaml",
-      "sha256": "5168fbdcc919039fbe20e8621f360a5130ea6a797fa1a6ce086cdb77c9a56c66",
+      "sha256": "8f55b07a5a908f464a6c55f3507a901cb5ec707a3c921efb05f13457e74712b1",
       "coverage_class": "live",
       "cells": [
         "claude-hc",
@@ -236,7 +236,7 @@
     },
     "E-3": {
       "path": "tests/e2e/tui_relay/scenarios/E-3-utf8-multiline.yaml",
-      "sha256": "ab7b8830eb94069ff7acad66f81872d91d397913116f8433ab29131d4bbb7661",
+      "sha256": "b3c1b79ae478701c5ca925e6cfb2804ce195e3983a16b47357c848a0bfd2a9c3",
       "coverage_class": "live",
       "cells": [
         "claude-hc",
@@ -297,7 +297,7 @@
     },
     "E-53": {
       "path": "tests/e2e/tui_relay/scenarios/E-53-claude-autonomous-background-turn.yaml",
-      "sha256": "913a6a03ad7df20ede987a8665b0ccbf61b5106473c96be9e662c7f26f97341b",
+      "sha256": "4d451d9b6a1fe28bb6be749997c4d228450f5bfa577d33fc1e2d02ae33c95fe4",
       "coverage_class": "live",
       "cells": [
         "claude-hc"
@@ -313,7 +313,7 @@
     },
     "E-63": {
       "path": "tests/e2e/tui_relay/scenarios/E-63-input-order-across-restart.yaml",
-      "sha256": "f1685f1d998a71866ec8ac8208914bd06fc10701a0cec2fab47260209d00396c",
+      "sha256": "cb7800707a45a651ad20c9c9121dcf74eb81503ab04f4bcec2b99889bea2adf6",
       "coverage_class": "live",
       "cells": [
         "claude-hc"
@@ -329,7 +329,7 @@
     },
     "E-66": {
       "path": "tests/e2e/tui_relay/scenarios/E-66-agy-stop-and-steer.yaml",
-      "sha256": "03c5f4b63dc578c5302337a04392bf8d912ebd8fba37584095957147c7300c8c",
+      "sha256": "489b331de848552701c52107afe7f7e63d13324824c909960c12f3ff9c08e875",
       "coverage_class": "live",
       "cells": [
         "antigravity-acp"
@@ -337,7 +337,7 @@
     },
     "E-8": {
       "path": "tests/e2e/tui_relay/scenarios/E-8-restart-between-turns.yaml",
-      "sha256": "95c775e84804a63b20ce2f5819242757ca8a06a2eeea4f2191bcd337a2c2fc23",
+      "sha256": "9503fda0466d6b834286206c65052872537782190fced2f6836b02e9cfdf47b0",
       "coverage_class": "live",
       "cells": [
         "claude-hc",

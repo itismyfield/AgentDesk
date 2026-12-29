@@ -236,6 +236,13 @@ pub fn subscribe(pool: &PgPool, topic: Topic) -> Subscription {
     Subscription::new(hub(pool), SubscriptionSource::Topic(topic))
 }
 
+pub(super) fn wake_local(topic: Topic) {
+    let hubs = HUBS.lock().unwrap_or_else(|err| err.into_inner());
+    for hub in hubs.iter().filter_map(Weak::upgrade) {
+        hub.topics[topic as usize].pulse();
+    }
+}
+
 pub fn wake_intake(pool: &PgPool, target: &str, provider: &str) {
     hub(pool).wake_intake(Some(&(target.into(), provider.into())));
 }
