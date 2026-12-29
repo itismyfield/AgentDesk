@@ -109,7 +109,7 @@ async fn configured_o_home_admission_waits_for_matching_execution_writer_pg() {
         .map_err(|error| error.reason)
         .unwrap()
         .unwrap();
-    let (fence, facts, _) = crate::db::o_channel_activation::owner::facts(
+    let (fence, facts) = crate::db::o_channel_activation::owner::facts(
         &f.pool,
         "claude",
         &f.channel,

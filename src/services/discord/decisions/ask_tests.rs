@@ -1247,7 +1247,9 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
     async fn decision_lost_post_is_adopted_and_one_owner_choice_closes_the_thread_pg() {
         let rig = Rig::new().await;
         rig.mock.lock().unwrap().lose_post = true;
-        let id = rig.ask().await;
+        let options = [("진행", 70), ("축소", 30), ("보류", 0), ("취소", 0)]
+            .map(|(label, percent)| json!({"label":label, "recommendation_percent":percent}));
+        let id = rig.ask_with(json!({"options":options})).await;
         rig.sweep().await;
         rig.sweep().await;
         let open = rig.read(id).await;
@@ -1259,12 +1261,14 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             "배경",
             "**1. 진행** · 추천 70%",
             "**2. 축소** · 추천 30%",
+            "**3. 보류** · 추천 0%",
+            "**4. 취소** · 추천 0%",
             "-# asker · ref=r1",
             "-# 선택 대기 중",
             &format!("-# Decision {id}"),
         ];
         assert_eq!(text, lines.join("\n"));
-        assert_eq!(disabled, [false, false]);
+        assert_eq!(disabled, [false; 4]);
         assert!(rig.controls().is_empty());
 
         let second = open.button_handles[1].clone();
@@ -1308,7 +1312,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         let (text, disabled) = rig.starter();
         assert!(text.contains("선택: 2. 축소"), "{text}");
         assert!(text.contains("세션에 전달됨"), "{text}");
-        assert_eq!(disabled, [true, true]);
+        assert_eq!(disabled, [true; 4]);
         let refused = rig.read(id).await;
         assert_eq!(refused.lifecycle, Lifecycle::Closed);
         assert!(refused.moderation_error.is_some());

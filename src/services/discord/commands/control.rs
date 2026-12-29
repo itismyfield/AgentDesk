@@ -65,6 +65,11 @@ async fn clear_channel_session_state_with_audit(
     {
         anyhow::bail!(refusal);
     }
+    if audit.is_some() && matches!(clear_source, "/clear" | "!clear") {
+        super::super::queue_io::input_owner::ingress::adopt_command(shared, channel_id)
+            .await
+            .map_err(anyhow::Error::msg)?;
+    }
     if let Some(mailbox) = shared.mailbox_peek(channel_id) {
         let snapshot = mailbox
             .try_snapshot()
@@ -282,6 +287,7 @@ async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> 
     use crate::domain::ids::ChannelId;
     use crate::services::discord::outbound::ports::check_idle;
     use crate::services::hosted_launch::runtime_marker::{Release, release};
+    use crate::services::session_host::thread_host::{Mode, switching_to};
     use clear_audit::ClearAudit;
     use native::settlement::{prepare, settle};
     let pool = shared.pg_pool.as_ref().ok_or(false)?;
@@ -297,6 +303,9 @@ async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> 
     for (&id, owner) in &family {
         let channel = ChannelId::new(id);
         let order = crate::services::session_host::thread_host::order(id).await;
+        if super::super::queue_io::input_owner::restart_gate::held(shared, channel).is_some() {
+            return Err(blocked(id, "transition"));
+        }
         let driver = owner
             .clear_driver
             .try_lock()
@@ -332,6 +341,14 @@ async fn clear_idle(shared: &Arc<SharedData>, channels: &[u64], actor: &str) -> 
         audit.finish(&report).await;
         if !report.confirmed() || !report.conversation_reset {
             return Err(true.into());
+        }
+        if crate::services::session_host::terminal_choice::switch_mode(id).is_some() {
+            let settle_move = crate::services::discord::runtime_store::channel_prefs::settle_move;
+            let arrived = switching_to(id, Mode::Stream).map(|host| host.as_str());
+            settle_move(pool, id, arrived).await.map_err(|error| {
+                tracing::warn!(id, error, "idle mode settlement failed");
+                true
+            })?;
         }
         let host =
             crate::services::discord::native_owners::ended_host(&progress).map_err(|_| true)?;

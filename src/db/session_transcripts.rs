@@ -764,7 +764,8 @@ fn validate_memento_feedback_turn_stat(stat: &MementoFeedbackTurnStat) -> Result
     Ok(())
 }
 
-fn prepare_persist_entry_base(
+async fn prepare_persist_entry_pg(
+    pool: &PgPool,
     entry: &PersistSessionTranscript<'_>,
 ) -> Result<Option<PreparedSessionTranscript>> {
     let turn_id = entry.turn_id.trim();
@@ -781,11 +782,22 @@ fn prepare_persist_entry_base(
 
     let events_json = serde_json::to_string(&events)?;
 
+    let session_key = normalized_opt(entry.session_key);
+    let agent_id = resolve_agent_id_for_session_pg(
+        pool,
+        entry.agent_id,
+        session_key.as_deref(),
+        None,
+        None,
+        None,
+    )
+    .await;
+
     Ok(Some(PreparedSessionTranscript {
         turn_id: turn_id.to_string(),
-        session_key: normalized_opt(entry.session_key),
+        session_key,
         channel_id: normalized_opt(entry.channel_id),
-        agent_id: None,
+        agent_id,
         provider: normalized_opt(entry.provider),
         user_message,
         assistant_message,
@@ -794,27 +806,6 @@ fn prepare_persist_entry_base(
         channel_context: true,
         record_ids: Vec::new(),
     }))
-}
-
-async fn prepare_persist_entry_pg(
-    pool: &PgPool,
-    entry: &PersistSessionTranscript<'_>,
-) -> Result<Option<PreparedSessionTranscript>> {
-    let Some(mut prepared) = prepare_persist_entry_base(entry)? else {
-        return Ok(None);
-    };
-
-    prepared.agent_id = resolve_agent_id_for_session_pg(
-        pool,
-        entry.agent_id,
-        prepared.session_key.as_deref(),
-        None,
-        None,
-        None,
-    )
-    .await;
-
-    Ok(Some(prepared))
 }
 
 fn storable(text: &str) -> String {

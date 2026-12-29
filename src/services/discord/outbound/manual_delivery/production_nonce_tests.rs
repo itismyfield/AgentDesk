@@ -8,7 +8,7 @@ use axum::routing::any;
 use axum::{Json, Router};
 use serde_json::Value;
 
-use super::resolved::origin_tests::send_resolved_manual_message;
+use super::discord_units_tests::send_resolved_manual_message;
 use super::{DiscordOutboundClient, ManualOutboundDeliveryId};
 use crate::domain::outbound::port::DispatchMessagePostErrorKind;
 use crate::services::discord::outbound::send_gate::production_manual_outbound_client;
@@ -100,7 +100,7 @@ async fn manual_delivery_reports_missing_access_as_a_permanent_refusal() {
             bot: "antigravity",
             summary: None,
             delivery_id: None,
-            headless_nonce_enabled: false,
+            routine_nonce_enabled: false,
         },
     };
     let (status, body) = await_within(
@@ -157,7 +157,7 @@ async fn oversize_manual_delivery_distinguishes_discord_refusal_from_retry() {
                             bot,
                             summary: None,
                             delivery_id: None,
-                            headless_nonce_enabled: false,
+                            routine_nonce_enabled: false,
                         },
                     },
                 ),
@@ -205,8 +205,9 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
         content: &str,
         enabled: bool,
     ) {
-        let correlation_id =
-            format!("message_outbox:{source}:{correlation_variant}session-{row_id_spelling}");
+        let correlation_id = format!(
+            "message_outbox:{source}:routine_input:{correlation_variant}session-{row_id_spelling}"
+        );
         let semantic_event_id = format!("message_outbox:{row_id_spelling}:deliver");
         let dedup = OutboundDeduper::new();
         let request = super::ResolvedManualMessage {
@@ -225,7 +226,7 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
                     correlation_id: &correlation_id,
                     semantic_event_id: &semantic_event_id,
                 }),
-                headless_nonce_enabled: enabled,
+                routine_nonce_enabled: enabled,
             },
         };
         let result = send_resolved_manual_message(client, &dedup, request).await;
@@ -234,7 +235,7 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
 
     send(
         &client,
-        "headless_turn",
+        "routine-runtime",
         "41",
         "terminal-a:",
         "first content",
@@ -243,7 +244,7 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
     .await;
     send(
         &client,
-        "headless_turn",
+        "routine-runtime",
         "041",
         "retry-b:",
         "changed retry content",
@@ -252,7 +253,7 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
     .await;
     send(
         &client,
-        "headless_turn",
+        "routine-runtime",
         "42",
         "terminal-a:",
         "distinct row",
@@ -261,10 +262,10 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
     .await;
     send(
         &client,
-        "headless_turn",
+        "routine-runtime",
         "43",
         "terminal-a:",
-        "rollout disabled",
+        "untrusted delivery",
         false,
     )
     .await;
@@ -281,8 +282,8 @@ async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces
 
     let payloads = payloads.lock().expect("payload lock");
     assert_eq!(payloads.len(), 5);
-    let expected_41 = outbound_fingerprint(&["headless-message-outbox-delivery", "41"]);
-    let expected_42 = outbound_fingerprint(&["headless-message-outbox-delivery", "42"]);
+    let expected_41 = outbound_fingerprint(&["routine-input-message-outbox-delivery", "41"]);
+    let expected_42 = outbound_fingerprint(&["routine-input-message-outbox-delivery", "42"]);
     assert_eq!(payloads[0]["nonce"], expected_41);
     assert_eq!(payloads[0]["enforce_nonce"], true);
     assert_eq!(payloads[1]["nonce"], expected_41);
@@ -337,7 +338,7 @@ async fn oversize_routine_incident_attachment_and_chunked_delivery_carry_durable
                             source: "routine-runtime",
                             summary: None,
                             delivery_id: Some(delivery_id),
-                            headless_nonce_enabled: false,
+                            routine_nonce_enabled: false,
                         },
                     },
                     &options,
@@ -418,13 +419,13 @@ async fn text_mentions_on_wire(
                 channel_id: "7001",
                 content,
                 bot,
-                source: "headless_turn",
+                source: "routine-runtime",
                 summary,
                 delivery_id: nonce.then_some(ManualOutboundDeliveryId {
-                    correlation_id: "message_outbox:headless_turn:test:channel:7001",
+                    correlation_id: "message_outbox:routine-runtime:routine_input:test:channel:7001",
                     semantic_event_id: "message_outbox:41:deliver",
                 }),
-                headless_nonce_enabled: nonce,
+                routine_nonce_enabled: nonce,
             },
         },
     )
@@ -469,13 +470,13 @@ async fn lost_text_receipt_retries_with_same_nonce_and_reservation() {
                     channel_id: "7001",
                     content,
                     bot: "notify",
-                    source: "headless_turn",
+                    source: "routine-runtime",
                     summary: None,
                     delivery_id: Some(ManualOutboundDeliveryId {
-                        correlation_id: "message_outbox:headless_turn:retry:channel:7001",
+                        correlation_id: "message_outbox:routine-runtime:routine_input:retry:channel:7001",
                         semantic_event_id: "message_outbox:99:deliver",
                     }),
-                    headless_nonce_enabled: true,
+                    routine_nonce_enabled: true,
                 },
             },
         )
@@ -488,7 +489,7 @@ async fn lost_text_receipt_retries_with_same_nonce_and_reservation() {
     assert_eq!(payloads[0].0["content"], "fixed text");
     assert_eq!(
         payloads[0].0["nonce"],
-        outbound_fingerprint(&["headless-message-outbox-delivery", "99"])
+        outbound_fingerprint(&["routine-input-message-outbox-delivery", "99"])
     );
     assert_eq!(payloads[0].0["nonce"], payloads[1].0["nonce"]);
     assert_eq!(payloads[0].0["enforce_nonce"], true);

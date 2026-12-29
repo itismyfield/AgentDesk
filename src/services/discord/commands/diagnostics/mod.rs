@@ -185,13 +185,22 @@ pub(super) async fn run_status(ctx: Context<'_>) -> Result<(), Error> {
         && let Some((next, Some(old))) =
             crate::db::agents::channel_selection(pool, ctx.channel_id().get()).await?
     {
-        text = format!(
-            "현재 답변은 {}, 다음 글부터는 {}입니다.\n{text}",
+        text.state = format!(
+            "현재 답변은 {}, 다음 글부터는 {}입니다.\n{}",
             old.display_name(),
-            next.display_name()
+            next.display_name(),
+            text.state
         );
     }
-    reply(ctx, &text, Some(details), vec![]).await.map(drop)
+    super::super::a2ui::command::report(
+        ctx,
+        &text.state,
+        Some(&text.environment),
+        Some(details),
+        vec![],
+    )
+    .await
+    .map(drop)
 }
 
 #[doc = "처리를 기다리는 글을 확인합니다"]

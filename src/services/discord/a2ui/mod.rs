@@ -12,6 +12,18 @@ pub use render::{Control, DiscordMessage, OPENUI, Phase, RenderedSurface};
 
 pub const CATALOG: &str = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 
+fn overflow(mut items: Vec<Value>) -> Value {
+    for item in &mut items {
+        item["type"] = json!(26);
+        item["style"] = json!(match item["style"].as_u64() {
+            Some(4) => 2,
+            Some(5) => 3,
+            _ => 1,
+        });
+    }
+    json!({"type":25,"groups":[{"components":items}]})
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct SurfaceError(&'static str);

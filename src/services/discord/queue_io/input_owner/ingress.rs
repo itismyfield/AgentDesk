@@ -4,10 +4,15 @@ use super::admission::AdmissionTicket;
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::provider::ProviderKind;
 use crate::services::cluster::intake_turn::IntakeExecution;
-use crate::services::discord::{Intervention, MailboxEnqueueOutcome, SharedData};
+use crate::services::discord::{
+    Intervention, MailboxEnqueueOutcome, SharedData, session_runtime::intake_parent_id,
+    shared_state::TurnIo,
+};
+use crate::services::session_host::surface_policy::{Relation, relation};
+use crate::services::tui_o::cutover::with_boot_channels;
 use crate::services::tui_o::ownership::{GatewayOwnership, OwnershipGate};
 use crate::services::turn_orchestrator::{
-    ChannelMailboxHandle, EnqueueRefusalReason, PendingQueueItem,
+    ChannelMailboxHandle, EnqueueRefusalReason, PendingQueueItem, QueuePersistenceContext,
     queued_head::v2_types::InputLocation,
 };
 use serde_json::json;
@@ -436,6 +441,28 @@ pub fn takes_start(provider: &ProviderKind, channel: u64) -> bool {
         && exec.owner_takes(InputOrigin::HttpStart)
 }
 
+pub async fn command_thread(io: &TurnIo, channel: ChannelId) -> anyhow::Result<()> {
+    let id = channel.get();
+    if !matches!(relation(id), Relation::Child { .. })
+        && with_boot_channels(|boot| boot.is_some_and(|boot| !boot.configured_binding(id)))
+    {
+        intake_parent_id(io, channel, true).await?;
+        anyhow::ensure!(relation(id) != Relation::Unresolved, "unresolved parent");
+    }
+    Ok(())
+}
+
+pub async fn adopt_command(shared: &SharedData, channel: ChannelId) -> Result<bool, String> {
+    if !matches!(relation(channel.get()), Relation::Child { .. }) {
+        return Ok(false);
+    }
+    let adopted = adopt(shared, &shared.provider, channel).await;
+    adopted.map_err(|why| {
+        tracing::warn!(%channel, why, "command input owner unavailable");
+        "입력 대기열을 열지 못했어요".into()
+    })
+}
+
 pub async fn adopt(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -444,23 +471,21 @@ pub async fn adopt(
     shared
         .mailboxes
         .with_current_mailbox(channel, |handle| async move {
-            adopt_on(shared, provider, channel, &handle).await
+            adopt_on(shared.queue_persistence_context(provider), channel, &handle).await
         })
         .await
 }
 
 async fn adopt_on(
-    shared: &SharedData,
-    provider: &ProviderKind,
+    persistence: QueuePersistenceContext,
     channel: ChannelId,
     handle: &ChannelMailboxHandle,
 ) -> Result<bool, String> {
     use super::origin::Execution::{Acp, LocalTui};
-    let execution = execution(provider, channel.get());
+    let execution = execution(&persistence.provider, channel.get());
     if !matches!(execution, LocalTui | Acp) {
         return Ok(false);
     }
-    let persistence = shared.queue_persistence_context(provider);
     handle.v2_ensure_channel(&persistence, channel).await?;
     installed(handle).await
 }
@@ -539,7 +564,7 @@ async fn admit_raw(
     let admission = shared
         .mailboxes
         .with_current_mailbox(channel, |handle| async move {
-            if !adopt_on(shared, provider, channel, &handle).await? {
+            if !adopt_on(shared.queue_persistence_context(provider), channel, &handle).await? {
                 return Ok(None);
             }
             let original = original(provider, channel, None, raw)?;
