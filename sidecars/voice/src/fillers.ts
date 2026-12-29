@@ -20,7 +20,7 @@ export const phraseList = Object.freeze([...Object.values(phrases).flat(), goodb
   '잘 못 들었어. 한 번만 다시 말해 줘.', '요청을 넘겼어. 진행 여부는 아직 몰라.', sample, secondSample])
 
 export function fillerCycle(cached: (text: string) => Buffer | undefined) {
-  const next = { check: 0, think: 0, work: 0, late: 0 }
+  const next = { check: 0, think: 0, work: 0, late: 0, neutral: 0, wait: 0 }
   return (group: FillerGroup) => {
     const list = phrases[group]
     for (let count = 0; count < list.length; count++) {
