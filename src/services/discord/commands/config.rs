@@ -345,11 +345,11 @@ enum AllowAllAction {
     Status,
 }
 
-/// /allowall <on|off|status> — Allow every Discord user to use this bot (owner only)
+#[doc = "모든 사용자의 봇 사용을 허용하거나 차단합니다 (소유자 전용)"]
 #[poise::command(slash_command, rename = "allowall")]
 pub(in crate::services::discord) async fn cmd_allowall(
     ctx: Context<'_>,
-    #[description = "on, off, or status (show the current setting)"] action: AllowAllAction,
+    #[description = "공개 접근 허용(on), 차단(off), 현재 설정 확인(status)"] action: AllowAllAction,
 ) -> Result<(), Error> {
     let author_id = id_bridge::user_id(ctx.author().id);
     let author_name = &ctx.author().name;
@@ -364,7 +364,7 @@ pub(in crate::services::discord) async fn cmd_allowall(
         return Ok(());
     }
     if !check_owner(author_id, &ctx.data().shared).await {
-        text_reply::say(ctx, "Only the owner can change public access.").await?;
+        text_reply::say(ctx, "공개 접근 권한은 소유자만 바꿀 수 있어요.").await?;
         return Ok(());
     }
 
@@ -377,23 +377,14 @@ pub(in crate::services::discord) async fn cmd_allowall(
 
     let response = {
         let mut settings = ctx.data().shared.settings.write().await;
-        match action {
-            AllowAllAction::Status if settings.allow_all_users => {
-                "Public access is enabled. Any Discord user can talk to this bot in allowed channels."
-            }
-            AllowAllAction::Status => {
-                "Public access is disabled. Only the owner and authorized users can talk to this bot."
-            }
-            AllowAllAction::On | AllowAllAction::Off => {
-                let enabled = action == AllowAllAction::On;
-                settings.allow_all_users = enabled;
-                save_bot_settings(&ctx.data().token, &settings);
-                if enabled {
-                    "Public access enabled. Any Discord user can talk to this bot in allowed channels."
-                } else {
-                    "Public access disabled. Only the owner and authorized users can talk to this bot."
-                }
-            }
+        if action != AllowAllAction::Status {
+            settings.allow_all_users = action == AllowAllAction::On;
+            save_bot_settings(&ctx.data().token, &settings);
+        }
+        if settings.allow_all_users {
+            "공개 접근이 켜져 있어요. 허용된 채널에서는 누구나 이 봇과 대화할 수 있어요."
+        } else {
+            "공개 접근이 꺼져 있어요. 소유자와 허용된 사용자만 이 봇과 대화할 수 있어요."
         }
     };
 
@@ -417,9 +408,7 @@ pub(in crate::services::discord) async fn cmd_allowall(
 }
 
 fn build_allowall_policy_note() -> &'static str {
-    "**Note:** this setting applies only to this bot on this node. Agents run with \
-     permission prompts bypassed, so anyone who can chat here can make the agent run \
-     commands on this host. `/allowall` itself stays owner-only."
+    "**주의** 이 설정은 이 컴퓨터의 이 봇에만 적용됩니다. 에이전트는 권한을 다시 묻지 않으므로 대화할 수 있는 사람은 누구나 이 컴퓨터에서 명령을 실행시킬 수 있습니다. `/allowall`은 소유자만 사용할 수 있습니다."
 }
 
 #[cfg(all(test, unix))]

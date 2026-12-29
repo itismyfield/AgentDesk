@@ -6,6 +6,8 @@ use super::Context;
 use crate::services::discord::http::dispatch_channel_message;
 use crate::services::discord::id_bridge::channel_id;
 
+pub(in crate::services::discord) use super::tool_markdown::command_reason;
+
 pub fn response() -> discord::CreateInteractionResponseMessage {
     discord::CreateInteractionResponseMessage::new()
         .flags(discord::InteractionResponseFlags::SUPPRESS_EMBEDS)

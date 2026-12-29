@@ -327,7 +327,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     }
 }
 
-fn greeting(status: SeedStatus) -> &'static str {
+pub fn greeting(status: SeedStatus) -> &'static str {
     match status {
         SeedStatus::Queued | SeedStatus::Attempt => "인사말을 대기열에 등록했습니다.",
         SeedStatus::Settled => "인사말 turn이 시작됐습니다.",

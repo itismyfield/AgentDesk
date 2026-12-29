@@ -79,7 +79,7 @@ pub mod channel_settings {
             let provider = provider.display_name();
             let name = COMPACT;
             format!(
-                "{name} needs a live {provider} session for this channel. Start or resume the {provider} session first."
+                "{name}을 사용하려면 이 채널에서 먼저 {provider} 대화를 시작하거나 이어 주세요."
             )
         }
     }
@@ -125,7 +125,10 @@ pub mod channel_settings {
             ),
             Err(error) => (
                 SettingOutcome::Failed,
-                format!("effort 설정을 저장하지 못했습니다: {error}"),
+                format!(
+                    "추론 강도를 저장하지 못했어요. {}",
+                    crate::services::discord::formatting::tool_markdown::command_reason(error)
+                ),
             ),
         }
     }

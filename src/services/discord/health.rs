@@ -60,18 +60,6 @@ pub use super::turn_presence::supervisor::tests::seed_presence_for_tests;
 pub use super::turn_presence::supervisor::{status as turn_presence_status, turn_busy};
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
-#[derive(Clone, Debug, Default)]
-pub struct ManualOutboundOptions {
-    pub command_audit_actor: Option<crate::services::discord::command_audit::CommandActor>,
-    pub output_origin:
-        Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
-    pub allow_unbound_internal_channel: bool,
-    pub trusted_internal_outbox: bool,
-    pub channel_owner_provider: Option<ProviderKind>,
-    pub record_transcript: bool,
-    pub transcript_source_label: Option<String>,
-}
-
 pub use headless_turn::HttpStart;
 pub use headless_turn::start_headless_agent_turn;
 pub use mailbox::purge_idle_channel_mailbox_registry_entry;

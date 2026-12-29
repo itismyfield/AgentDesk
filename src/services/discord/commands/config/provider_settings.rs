@@ -75,8 +75,7 @@ mod access {
         let Some(io) = shared.turn_io() else {
             return Ok((channel_name, parent, false));
         };
-        let refuse =
-            || String::from("the Discord channel and its thread parent could not be verified");
+        let refuse = || String::from("디스코드 채널과 스레드의 부모 채널을 확인하지 못했어요.");
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             let parent_id = parent.as_ref().map(|(id, _)| *id);
             let (channel_name, checked_parent) = if channel_name.is_none() || parent_id.is_none() {

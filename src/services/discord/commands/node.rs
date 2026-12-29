@@ -4,8 +4,9 @@ use crate::services::discord::outbound::bot_http::provider_http;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use poise::CreateReply;
+use crate::services::discord::a2ui::{DiscordMessage, command::reply};
 use poise::serenity_prelude as serenity;
+use serde_json::json;
 
 use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::inherited_settings_parent;
@@ -42,25 +43,14 @@ fn node_option(
     node: &NodeChoice,
     selected_instance_id: Option<&str>,
 ) -> serenity::CreateSelectMenuOption {
-    let label = match node.hostname.as_deref() {
-        Some(hostname) if !hostname.trim().is_empty() => {
-            format!("{} ({})", hostname.trim(), node.instance_id)
-        }
-        _ => node.instance_id.clone(),
-    };
-    let labels = if node.labels.is_empty() {
-        "labels: none".to_string()
-    } else {
-        format!("labels: {}", node.labels.join(", "))
-    };
-    let option = serenity::CreateSelectMenuOption::new(
-        super::super::formatting::truncate_chars(&label, 100),
-        node.instance_id.clone(),
-    )
-    .description(super::super::formatting::truncate_chars(
-        &format!("{} · {labels}", node.status),
-        100,
-    ));
+    let name = node.name();
+    let end = super::super::formatting::byte_index_at_discord_message_units(&name, 100);
+    let option = serenity::CreateSelectMenuOption::new(&name[..end], node.instance_id.clone())
+        .description(if node.status == "online" {
+            "연결됨"
+        } else {
+            "연결 확인 필요"
+        });
     if selected_instance_id == Some(node.instance_id.as_str()) {
         option.default_selection(true)
     } else {
@@ -73,87 +63,94 @@ fn build_node_picker_components(
     selected_instance_id: Option<&str>,
 ) -> Vec<serenity::CreateActionRow> {
     let mut options = vec![
-        serenity::CreateSelectMenuOption::new("기본 라우팅", NODE_PICKER_RESET_VALUE)
-            .description("채널/에이전트 설정과 로컬 fallback을 사용합니다.")
+        serenity::CreateSelectMenuOption::new("자동 선택", NODE_PICKER_RESET_VALUE)
+            .description("채널과 에이전트의 기본 설정을 따릅니다.")
             .default_selection(selected_instance_id.is_none()),
     ];
     options.extend(
         nodes
             .iter()
+            .take(NODE_PICKER_MAX_OPTIONS - 1)
             .map(|node| node_option(node, selected_instance_id)),
     );
     let menu = serenity::CreateSelectMenu::new(
         NODE_PICKER_CUSTOM_ID,
         serenity::CreateSelectMenuKind::String { options },
     )
-    .placeholder("세션을 시작할 노드 선택")
+    .placeholder("실행할 컴퓨터 선택")
     .min_values(1)
     .max_values(1);
     vec![serenity::CreateActionRow::SelectMenu(menu)]
 }
 
-/// /node — Pick the cluster node that should run this channel's session
+#[doc = "이 채널에서 대화를 실행할 컴퓨터를 고릅니다"]
 #[poise::command(slash_command, rename = "node")]
 pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, "/node");
 
-    let intake_routing = effective_intake_routing_config();
-    if !intake_routing.mode_is_enforce() {
-        text_reply::say(ctx, intake_routing_unavailable_message(&intake_routing)).await?;
-        return Ok(());
-    }
-
+    ctx.defer().await?;
+    let (shared, provider) = (&ctx.data().shared, &ctx.data().provider);
     let channel_id = id_bridge::channel_id(ctx.channel_id());
-    if inherited_settings_parent(channel_id).is_some() {
-        text_reply::say(
-            ctx,
-            "스레드는 부모 채널의 노드를 따릅니다. 부모 채널에서 /node를 실행해 주세요.",
-        )
-        .await?;
-        return Ok(());
-    }
-    let nodes = match list_online_node_choices(&ctx.data().shared, &ctx.data().provider).await {
-        Ok(nodes) => nodes,
-        Err(error) => {
-            text_reply::say(
-                ctx,
-                format!("클러스터 노드 목록을 읽을 수 없습니다: {error}"),
-            )
-            .await?;
-            return Ok(());
-        }
+    let parent = inherited_settings_parent(channel_id).map(|(id, _)| id);
+    let identity = OwnerIdentity::new(provider.as_str(), &parent.unwrap_or(channel_id).to_string());
+    let preference = match shared.pg_pool.as_ref() {
+        Some(pool) => homes::read(pool, &identity).await.ok(),
+        None => None,
     };
-    if nodes.is_empty() {
-        text_reply::say(
-            ctx,
-            "현재 provider의 intake worker를 광고하는 등록된 cluster node가 없습니다.",
-        )
-        .await?;
+    let running = super::diagnostics::reports::diagnostic_keys(
+        shared.pg_pool.as_ref(),
+        &shared.token_hash,
+        super::super::mailbox_probe::observed_channel_turn(shared, channel_id).await,
+        provider,
+        channel_id,
+        None,
+    )
+    .await;
+    let registry = registry_nodes(shared.pg_pool.as_ref()).await;
+    let name = |id: &str| computer_name(id, registry.as_deref().ok());
+    let saved = preference.as_ref().and_then(|p| p.as_ref());
+    let selected = saved.and_then(|row| row.home_instance_id.as_deref());
+    let setting = match preference.as_ref() {
+        None => "읽지 못했어요".into(),
+        Some(_) => selected.map_or_else(|| "자동 선택".into(), name),
+    };
+    let mut text = format!(
+        "**실행 컴퓨터 {}**\n고른 설정 {setting}",
+        name(&running.node)
+    );
+    let nodes = choices(registry.as_deref().unwrap_or_default(), provider);
+    let mut rows = Vec::new();
+    use crate::services::session_host::surface_policy::{Relation, known_thread_parent, relation};
+    if parent.is_some()
+        || known_thread_parent(channel_id).is_some()
+        || matches!(relation(channel_id.get()), Relation::Child { .. })
+    {
+        text.push_str("\n바꾸려면 부모 채널에서 /node를 실행해 주세요.");
+    } else if registry.is_err() {
+        text.push_str("\n컴퓨터 목록을 읽지 못했어요.");
+    } else if !effective_intake_routing_config().mode_is_enforce() {
+        text.push_str(&format!("\n{DISABLED}"));
+    } else if nodes.is_empty() {
+        text.push_str("\n이 AI를 실행할 수 있는 컴퓨터가 없어요.");
+    } else if preference.is_some() {
+        text.push_str(
+            "\n선택하면 이 채널과 스레드의 대화를 비우고 아직 시작하지 않은 글도 새 컴퓨터에서 처리합니다.",
+        );
+        rows = build_node_picker_components(&nodes, selected);
+    }
+    let details = (nodes.len() >= NODE_PICKER_MAX_OPTIONS).then(|| {
+        nodes
+            .iter()
+            .map(NodeChoice::name)
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    let editable = !rows.is_empty();
+    let posted = reply(ctx, &text, details, rows).await?;
+    if !editable {
         return Ok(());
     }
-
-    let pool = ctx
-        .data()
-        .shared
-        .pg_pool
-        .as_ref()
-        .ok_or("shared home requires PG")?;
-    let identity = OwnerIdentity::new(ctx.data().provider.as_str(), &channel_id.get().to_string());
-    let preference = homes::read(pool, &identity).await?;
-    let revision = preference.as_ref().map_or(0, |row| row.revision);
-    let selected = preference.and_then(|row| row.home_instance_id);
-    let current = selected.as_deref().unwrap_or("기본 라우팅");
-    let count = nodes.len();
-    let components = build_node_picker_components(&nodes, selected.as_deref());
-    let posted = text_reply::send(
-        ctx,
-        CreateReply::default()
-            .content(format!("현재 선택: `{current}` · 노드 {count}개\n선택하면 현재 채널과 스레드의 대화를 비우고 아직 시작하지 않은 글도 새 컴퓨터에서 처리합니다."))
-            .components(components),
-    )
-    .await?
-    .id()
-    .await?;
+    let revision = saved.map_or(0, |row| row.revision);
     prune_node_picker_pending();
     NODE_PICKER_PENDING.insert(
         posted,
@@ -177,7 +174,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     let user_id = id_bridge::user_id(component.user.id);
     let user_name = &component.user.name;
     if !check_auth(user_id, user_name, &data.shared, &data.token).await {
-        return ephemeral_reply(ctx, component, "Not authorized for this bot.").await;
+        return ephemeral_reply(ctx, component, "이 봇을 사용할 권한이 없어요.").await;
     }
 
     let message_id = component.message.id;
@@ -193,7 +190,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         return ephemeral_reply(
             ctx,
             component,
-            "이 node picker가 만료됐습니다. `/node`를 다시 실행하세요.",
+            "컴퓨터 선택 기한이 지났어요. `/node`를 다시 실행하세요.",
         )
         .await;
     };
@@ -207,14 +204,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     let intake_routing = effective_intake_routing_config();
     if !intake_routing.mode_is_enforce() {
         NODE_PICKER_PENDING.remove(&message_id);
-        component
-            .edit_response(
-                ctx,
-                text_reply::edit()
-                    .content(intake_routing_unavailable_message(&intake_routing))
-                    .components(Vec::new()),
-            )
-            .await?;
+        finish(ctx, component, DISABLED).await?;
         return Ok(());
     }
     let Some(selected) = selected_string_value(&component.data.kind) else {
@@ -257,35 +247,63 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     )
     .await;
     let content = match result {
-        Ok(outcome) => format!("`/node` {} · `{target}`", home_write_note(&outcome)),
+        Ok(outcome) => format!("{} · {}", node.name(), home_write_note(&outcome)),
         Err(error) => {
             tracing::warn!(channel_id = %pending.target_channel_id, %error, "node selection refused");
             let at = error.downcast_ref::<IdleBlock>();
             let message = at.map_or(UNCLEAR, |at| movement::message(&at.reason));
             match at {
                 _ if cleared => {
-                    "대화는 비웠지만 옮기지 못했어요. 노드 상태를 확인해 주세요.".to_owned()
+                    "대화는 비웠지만 옮기지 못했어요. 컴퓨터 연결을 확인해 주세요.".to_owned()
                 }
                 Some(at) if at.channel != channel => format!("<#{}> 스레드: {message}", at.channel),
                 _ => message.to_owned(),
             }
         }
     };
-    component
-        .edit_response(
-            ctx,
-            serenity::EditInteractionResponse::new()
-                .content(content)
-                .components(vec![]),
-        )
-        .await?;
+    finish(ctx, component, &content).await?;
     NODE_PICKER_PENDING.remove(&message_id);
+    Ok(())
+}
+
+async fn finish(
+    ctx: &serenity::Context,
+    component: &serenity::ComponentInteraction,
+    text: &str,
+) -> Result<(), Error> {
+    if component.message.content.is_empty() {
+        let card =
+            DiscordMessage::container(vec![json!({"type":10,"content":text})], json!({"parse":[]}));
+        if ctx
+            .http
+            .edit_original_interaction_response(&component.token, &card, vec![])
+            .await
+            .is_err()
+        {
+            return private_followup(ctx, component, text).await;
+        }
+    } else {
+        component
+            .edit_response(ctx, text_reply::edit().content(text).components(vec![]))
+            .await?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_computer_has_a_name_without_a_worker_row() {
+        crate::services::platform::shell::with_hostname_for_test("desk.local", || {
+            assert_eq!(choice::computer_name("single-node", Some(&[])), "desk");
+            assert_eq!(
+                choice::computer_name("missing-worker", Some(&[])),
+                "이름 확인 불가"
+            );
+        });
+    }
 
     #[test]
     fn node_choice_checks_current_status_and_endpoint_before_write() {

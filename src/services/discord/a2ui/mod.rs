@@ -1,4 +1,5 @@
 mod chart;
+pub(crate) mod command;
 mod fallback;
 mod render;
 #[cfg(test)]

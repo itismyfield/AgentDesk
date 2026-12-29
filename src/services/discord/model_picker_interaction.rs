@@ -48,8 +48,8 @@ pub(super) async fn handle_model_picker_interaction(
     component: &serenity::ComponentInteraction,
     data: &Data,
 ) -> Result<(), Error> {
-    const UNSUPPORTED: &str = "Unsupported model picker interaction.";
-    const EXPIRED: &str = "This model picker has expired. Run `/model` again.";
+    const UNSUPPORTED: &str = "지원하지 않는 모델 선택 동작이에요.";
+    const EXPIRED: &str = "모델 선택 기한이 지났어요. `/model`을 다시 실행해 주세요.";
 
     let ts = chrono::Local::now().format("%H:%M:%S");
     let display_channel_id = id_bridge::channel_id(component.channel_id);
@@ -62,14 +62,14 @@ pub(super) async fn handle_model_picker_interaction(
     );
 
     if !check_auth(user_id, user_name, &data.shared, &data.token).await {
-        return ephemeral_reply(ctx, component, "Not authorized for this bot.").await;
+        return ephemeral_reply(ctx, component, "이 봇을 사용할 권한이 없어요.").await;
     }
 
     if !super::commands::provider_supports_model_override(&data.provider) {
         return ephemeral_reply(
             ctx,
             component,
-            "Model override is unavailable for this channel’s provider.",
+            "이 채널의 AI는 모델 변경을 지원하지 않아요.",
         )
         .await;
     }
@@ -97,21 +97,11 @@ pub(super) async fn handle_model_picker_interaction(
     }
 
     if state_snapshot.owner_user_id != user_id {
-        return ephemeral_reply(
-            ctx,
-            component,
-            "Only the original requester can use this model picker.",
-        )
-        .await;
+        return ephemeral_reply(ctx, component, "목록을 연 사람만 모델을 선택할 수 있어요.").await;
     }
 
     if state_snapshot.target_channel_id != target_channel_id {
-        return ephemeral_reply(
-            ctx,
-            component,
-            "This picker no longer matches the target channel.",
-        )
-        .await;
+        return ephemeral_reply(ctx, component, "이 목록은 현재 채널에서 사용할 수 없어요.").await;
     }
 
     component

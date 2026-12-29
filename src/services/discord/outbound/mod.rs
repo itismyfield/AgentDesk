@@ -106,7 +106,8 @@ pub mod registry {
                         .map_err(|error| error.to_string())
                 })
             },
-            handoff: |r, pool, text, id, actor| {
+            handoff: |r, pool, text, id, actor, visible| {
+                let post = super::manual_delivery::HandoffPost::new(pool, id, text.1, visible);
                 Box::pin(send_manual_message(
                     r,
                     Some(pool),
@@ -114,6 +115,7 @@ pub mod registry {
                     (None, id),
                     ManualOutboundOptions {
                         command_audit_actor: Some(actor),
+                        handoff: Some(post),
                         ..Default::default()
                     },
                     SendCallerClass::LoopbackInternal,

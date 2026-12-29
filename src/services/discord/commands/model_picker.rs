@@ -10,7 +10,7 @@ use super::config::{
     effective_model_snapshot, remember_model_picker_pending,
 };
 
-/// /model — Open the interactive model picker for this channel
+#[doc = "이 채널에서 사용할 모델을 고릅니다"]
 #[poise::command(slash_command, rename = "model")]
 pub(in crate::services::discord) async fn cmd_model(ctx: Context<'_>) -> Result<(), Error> {
     let user_id = id_bridge::user_id(ctx.author().id);
@@ -31,11 +31,7 @@ pub(in crate::services::discord) async fn cmd_model(ctx: Context<'_>) -> Result<
             provider = provider.as_str(),
             status = "unsupported",
         );
-        text_reply::say(
-            ctx,
-            "Model override is unavailable for this channel’s provider.",
-        )
-        .await?;
+        text_reply::say(ctx, "이 채널의 AI는 모델 변경을 지원하지 않아요.").await?;
         return Ok(());
     }
 

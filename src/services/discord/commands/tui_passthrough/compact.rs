@@ -75,7 +75,7 @@ impl Approved {
                 Err(reason) => return Outcome::Refused(reason.into()),
             };
             let Some(run) = hosted_run::of(&self.record) else {
-                return Outcome::Refused("pane endpoint 미확인".into());
+                return Outcome::Refused("세션의 실행 컴퓨터를 확인하지 못했어요".into());
             };
             let logical = self.record.owner.logical_key.clone();
             let original = std::cell::RefCell::new(self);

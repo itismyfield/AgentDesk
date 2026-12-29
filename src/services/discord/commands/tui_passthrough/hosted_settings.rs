@@ -1,3 +1,4 @@
+use crate::services::discord::formatting::tool_markdown::command_reason;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,7 +33,7 @@ async fn recorded(
     channel: ChannelId,
 ) -> HostedLookup {
     let Some(pool) = shared.pg_pool.as_ref() else {
-        return HostedLookup::Unknown("pane 소유 기록 DB 없음".into());
+        return HostedLookup::Unknown("세션 기록에 연결할 수 없어요".into());
     };
     canonical_lookup(pool, &shared.token_hash, provider, channel).await
 }
@@ -76,25 +77,28 @@ async fn identity(
             let id = &session.session_id;
             if id.is_some() || session.current_path.is_some() {
                 if !wait_for_id && id.is_none() {
-                    return Err("pane session_id 없음".into());
+                    return Err("실행 중인 세션의 번호를 찾지 못했어요".into());
                 }
-                let cwd = session.current_path.as_ref().ok_or("채널 cwd 없음")?;
+                let cwd = session
+                    .current_path
+                    .as_ref()
+                    .ok_or("채널 작업 폴더를 찾지 못했어요")?;
                 let name = session
                     .channel_name
                     .as_ref()
-                    .ok_or("pane logical key 없음")?;
+                    .ok_or("세션에 연결된 채널을 찾지 못했어요")?;
                 return Ok((id.clone(), Some(cwd.clone()), name.clone()));
             }
         }
     }
     let HostedLookup::Found(row) = recorded(shared, provider, channel).await else {
-        return Err("live pane 세션 없음".into());
+        return Err("실행 중인 세션이 없어요".into());
     };
     let HostedRecord::Known(record) = row.record else {
-        return Err("pane 실행 기록 미확인".into());
+        return Err("세션 실행 기록을 확인하지 못했어요".into());
     };
     let parse = crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
-    let (_, name) = parse(&record.owner.logical_key).ok_or("pane logical key 없음")?;
+    let (_, name) = parse(&record.owner.logical_key).ok_or("세션에 연결된 채널을 찾지 못했어요")?;
     Ok((None, None, name))
 }
 
@@ -111,7 +115,10 @@ pub async fn target_at(
     let wait_for_id = endpoint.is_some() && *provider == ProviderKind::Claude;
     let (cached_id, cached_cwd, name) = identity(shared, provider, channel, wait_for_id).await?;
     let logical = provider.build_tmux_session_name(&name);
-    let pool = shared.pg_pool.as_ref().ok_or("pane 소유 기록 DB 없음")?;
+    let pool = shared
+        .pg_pool
+        .as_ref()
+        .ok_or("세션 기록에 연결할 수 없어요")?;
     let lookup = crate::services::discord::host_key_derivation::derive_hosted_lookup(
         pool,
         std::slice::from_ref(&shared.token_hash),
@@ -121,10 +128,10 @@ pub async fn target_at(
     )
     .await;
     let HostedLookup::Found(found) = lookup else {
-        return Err("채널 소유 pane 조회 실패".into());
+        return Err("채널에 연결된 세션을 읽지 못했어요".into());
     };
     let HostedRecord::Known(ref record) = found.record else {
-        return Err("pane 실행 기록 미확인".into());
+        return Err("세션 실행 기록을 확인하지 못했어요".into());
     };
     let owner = &record.owner;
     let pending = wait_for_id && record.state == HostedState::Pending && record.expected.is_some();
@@ -134,7 +141,7 @@ pub async fn target_at(
         || owner.channel_id != channel.get().to_string()
         || owner.logical_key != logical
     {
-        return Err("채널 소유 Bound pane 불일치".into());
+        return Err("현재 세션이 채널과 일치하지 않아요".into());
     }
     if let Some((key, node)) = endpoint
         && (owner.owner_node != node
@@ -142,7 +149,7 @@ pub async fn target_at(
                 location.endpoint_config_key != key || location.execution_node != node
             }))
     {
-        return Err("채널의 현재 pane endpoint 불일치".into());
+        return Err("현재 세션의 실행 컴퓨터가 바뀌었어요".into());
     }
     let agent = crate::services::discord::settings::direct_role_binding(channel, Some(&name))
         .map(|b| b.role_id);
@@ -163,27 +170,27 @@ pub async fn target_at(
     .bind(provider.as_str())
     .fetch_one(pool)
     .await
-    .map_err(|e| format!("pane 실행 메타데이터: {e}"))?;
+    .map_err(|e| format!("세션 정보를 읽지 못했어요. {}",command_reason(e)))?;
     let (cwd, recorded_agent, native) = metadata;
-    let cwd = cwd.ok_or("채널 cwd 없음")?;
+    let cwd = cwd.ok_or("채널 작업 폴더를 찾지 못했어요")?;
     if !wait_for_id && native.is_none() {
-        return Err("pane session_id 없음".into());
+        return Err("실행 중인 세션의 번호를 찾지 못했어요".into());
     }
     if recorded_agent != agent
         || cached_cwd.is_some_and(|path| path != cwd)
         || cached_id.is_some() && cached_id != native
     {
-        return Err("pane cwd·agent·session_id가 채널 현재 값과 다릅니다".into());
+        return Err("작업 폴더, 에이전트 또는 세션이 채널 설정과 달라요".into());
     }
-    let pane = registry::execution_host(record).ok_or("pane endpoint 미확인")?;
+    let pane = registry::execution_host(record).ok_or("세션의 실행 컴퓨터를 확인하지 못했어요")?;
     if pending {
         if pane.presence() != Some(HostPresence::Present) {
-            return Err("실행 중인 pane 미확인".into());
+            return Err("세션 실행 여부를 확인하지 못했어요".into());
         }
         return Ok(((**record).clone(), logical, cached_id));
     }
     if pane.working_dir().as_deref() != Some(std::path::Path::new(&cwd)) {
-        return Err("pane cwd가 채널 현재 값과 다릅니다".into());
+        return Err("세션 작업 폴더가 채널 설정과 달라요".into());
     }
     Ok(((**record).clone(), logical, native))
 }
@@ -234,17 +241,18 @@ impl Command {
                 || handle.block_on(target_at(&reader, &ProviderKind::Claude, channel, None));
             let original = target()?;
             let (record, logical, native) = &original;
-            let run = hosted_run::of(record).ok_or_else(|| "pane endpoint 미확인".to_owned())?;
+            let run = hosted_run::of(record)
+                .ok_or_else(|| "세션의 실행 컴퓨터를 확인하지 못했어요".to_owned())?;
             let request = SettingRequest {
                 setting,
                 channel_model: model.as_deref(),
                 logical_key: logical,
                 provider_session: native
                     .as_deref()
-                    .ok_or_else(|| "pane session_id 없음".to_owned())?,
+                    .ok_or_else(|| "실행 중인 세션의 번호를 찾지 못했어요".to_owned())?,
                 current: &|| match target()? {
                     now if now == original => Ok(()),
-                    _ => Err("pane 소유 실행 변경".into()),
+                    _ => Err("채널의 실행 세션이 바뀌었어요".into()),
                 },
                 timeout,
             };
@@ -269,7 +277,12 @@ impl Command {
         save(applied.setting, &mut candidate);
         candidate
             .try_save_bot_settings(token)
-            .map_err(|e| format!("pane에는 적용했지만 채널 설정 저장 실패: {e}"))
+            .map_err(|e| {
+                format!(
+                    "세션에 적용했지만 채널 설정 저장 실패로 다음 실행에 반영되지 않아요. {}",
+                    command_reason(e)
+                )
+            })
             .map_err(SettingError::Unconfirmed)?;
         *settings = candidate;
         Ok(applied)
@@ -308,7 +321,8 @@ impl Command {
 }
 
 pub fn with_next_step(error: SettingError) -> String {
+    let error = command_reason(error);
     format!(
-        "{error}. 채널의 Claude 화면에 뜬 안내를 확인하고 입력을 받을 수 있게 되면 같은 명령을 다시 실행해 주세요."
+        "설정 변경을 확인하지 못했어요. {error}. 채널의 Claude 화면에 뜬 안내를 확인하고 입력을 받을 수 있게 되면 같은 명령을 다시 실행해 주세요."
     )
 }

@@ -14,14 +14,14 @@ use super::super::{Error, check_auth, formatting::Context};
 
 const RESUME_SESSION_KEY_UNRESOLVED: &str = "이 채널의 session_key를 만들 수 없어요. agentdesk.yaml 채널 바인딩에 이 채널의 이름이나 별칭이 있는지 확인하거나, 일반 메시지를 한 번 보내 세션을 연 뒤 다시 시도해 주세요.";
 
-/// Rebind this channel to a previous provider session (empty = auto-select).
+#[doc = "이 채널에서 이전 대화를 이어갑니다"]
 #[poise::command(slash_command, rename = "resume")]
 pub(in crate::services::discord) async fn cmd_resume(
     ctx: Context<'_>,
-    #[description = "Provider session id to resume (empty = auto-select previous)"]
+    #[description = "이어갈 세션 번호 (비우면 직전 세션을 선택해요)"]
     #[autocomplete = "autocomplete_session"]
     session_id: Option<String>,
-    #[description = "Worktree path (empty = locate the selected session transcript)"]
+    #[description = "작업 폴더 경로 (비우면 선택한 세션의 기록에서 찾아요)"]
     #[autocomplete = "autocomplete_cwd"]
     cwd: Option<String>,
 ) -> Result<(), Error> {
@@ -51,7 +51,11 @@ pub(in crate::services::discord) async fn cmd_resume(
     };
 
     let Some(pool) = shared.pg_pool.clone() else {
-        text_reply::say(ctx, "Error: postgres pool unavailable.").await?;
+        text_reply::say(
+            ctx,
+            "데이터베이스에 연결할 수 없어 이전 세션을 열지 못했어요.",
+        )
+        .await?;
         return Ok(());
     };
     let registry = shared.health_registry();
@@ -98,9 +102,9 @@ pub(in crate::services::discord) async fn cmd_resume(
             status = "completed",
         );
     } else {
-        let message = body["error"]
-            .as_str()
-            .unwrap_or("세션 재바인딩에 실패했어요.");
+        let message = body["command_error"].as_str().unwrap_or(
+            "세션을 이어받지 못했어요. 실행 컴퓨터와의 연결을 확인하고 다시 시도해 주세요.",
+        );
         text_reply::say(ctx, format!("⚠ /resume 실패: {message}")).await?;
     }
 

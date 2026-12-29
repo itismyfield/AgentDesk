@@ -10,7 +10,7 @@ use sqlx::Row;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-pub(super) async fn report(ctx: Context<'_>) -> Result<String, Error> {
+pub(super) async fn report(ctx: Context<'_>) -> Result<(String, Option<String>), Error> {
     let gid = ctx.guild_id().ok_or("guild")?;
     let pool = ctx.data().shared.pg_pool.as_ref().ok_or("pool")?;
     let health = ctx.data().shared.health_registry().ok_or("health")?;
@@ -25,7 +25,7 @@ async fn for_member(
     gid: GuildId,
     user: UserId,
     cluster: &crate::config::ClusterConfig,
-) -> Result<String, Error> {
+) -> Result<(String, Option<String>), Error> {
     let bots = all
         .entries
         .into_iter()
@@ -52,7 +52,7 @@ async fn for_member(
     Ok(render(sessions, &nodes, standalone.as_ref()))
 }
 
-async fn visible_channels(
+pub(super) async fn visible_channels(
     bots: impl IntoIterator<Item = Arc<Http>>,
     gid: GuildId,
     user: UserId,
@@ -87,7 +87,11 @@ async fn visible_channels(
 
 type Sessions<'a> = HashMap<&'a str, (Option<&'a str>, Option<&'a str>, &'a str)>;
 
-fn render(sessions: Sessions<'_>, nodes: &[Value], standalone: Option<&Value>) -> String {
+fn render(
+    sessions: Sessions<'_>,
+    nodes: &[Value],
+    standalone: Option<&Value>,
+) -> (String, Option<String>) {
     let mut lines = BTreeSet::new();
     let (mut idle, mut unknown) = (0, 0);
     for (id, (_, owner, status)) in sessions {
@@ -119,15 +123,17 @@ fn render(sessions: Sessions<'_>, nodes: &[Value], standalone: Option<&Value>) -
         let since = at.map_or(String::new(), |at| format!(" <t:{at}:R>"));
         lines.insert((order, format!("<#{id}> {label}{since}\n")));
     }
-    let mut text = String::new();
+    let mut text = String::from("## 전체 채널 상태\n");
+    let summary = format!("쉬는 채널 {idle}개, 확인 안 된 채널 {unknown}개");
     for (i, (_, line)) in lines.iter().enumerate() {
-        if text.len() + line.len() > 1900 {
+        if text.len() + line.len() > 1800 {
+            let full = lines.iter().map(|(_, s)| s.as_str()).collect::<String>() + &summary;
             text.push_str(&format!("외 {}개\n", lines.len() - i));
-            break;
+            return (text + &summary, Some(full));
         }
         text.push_str(line);
     }
-    format!("{text}쉬는 채널 {idle}개, 확인 안 된 채널 {unknown}개")
+    (text + &summary, None)
 }
 
 #[cfg(test)]

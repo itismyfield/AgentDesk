@@ -24,7 +24,7 @@ fn provider_preflight_notice(provider: &ProviderKind) -> Option<String> {
         .map(str::to_owned)
 }
 
-#[doc = "/compact — Compact the conversation in the current provider session."]
+#[doc = "지금까지의 대화를 요약합니다"]
 #[poise::command(slash_command, rename = "compact")]
 pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, COMPACT);

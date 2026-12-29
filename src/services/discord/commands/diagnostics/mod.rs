@@ -1,4 +1,4 @@
-use super::super::formatting::send_long_message_ctx;
+use super::super::a2ui::command::reply;
 use super::super::{Error, formatting::Context};
 use crate::services::discord::id_bridge;
 
@@ -45,32 +45,33 @@ mod report_tests {
                     .collect::<Vec<_>>(),
             );
 
-            let report = build_queue_report_sync(
-                &queues,
-                &ProviderKind::Claude,
-                "queue-report-test-token",
-                channel_id,
-                false,
-            );
-            let rendered_ids = report
-                .split('`')
-                .skip(1)
-                .step_by(2)
-                .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-
-            assert_eq!(rendered_ids.len(), expected_ids.len());
-            assert_eq!(rendered_ids.last().map(String::as_str), Some("1029"));
-            assert!(
-                rendered_ids.iter().all(|id| parse_queued_message_id(id)
-                    .is_some_and(|parsed| parsed.get().to_string() == *id)),
-                "every rendered primary ID must be accepted by /cancel-queued"
-            );
-            assert!(
-                report.len() <= 2_000,
-                "a maximum-size queue report must fit Discord's message limit"
-            );
+            let items = queues.get_mut(&channel_id).unwrap();
+            items[0].text =
+                "운영 알림을 확인해 주세요.\n근거 (서버): /private/logs/dcserver.stdout.log".into();
+            items[1].text = "루틴의 고정 지시\n[감지 내용]\n새 글 두 건".into();
+            items[2].text = "[iMessage reply contract v1]\n비밀키\n[/iMessage reply contract]\n\n사용자가 쓴 말\n답장 대상 원문: python3 /tmp/imsg_reply.py --show\n회신: python3 /tmp/imsg_reply.py".into();
+            items[3].text = "요청 본문\n\n──────────\n📨 **회신 필수 계약**: 숨길 내용".into();
+            assert!(queue_report(&queues, true, "42", false).0.contains("<#7>"));
+            let (front, full) = queue_report(&queues, false, "42", false);
+            assert!(!front.contains("<#7>"));
+            let full = full.unwrap();
+            for view in [&front, &full] {
+                assert!(view.contains("사용자가 쓴 말") && view.contains("요청 본문"));
+                assert!(
+                    !view.contains("imsg_reply")
+                        && !view.contains("비밀키")
+                        && !view.contains("회신 필수 계약")
+                );
+                assert!(view.contains("운영 알림") && view.contains("새 글 두 건"));
+                assert!(!view.contains("dcserver.stdout.log") && !view.contains("고정 지시"));
+            }
+            assert!(front.contains("외 25개") && front.encode_utf16().count() <= 2000);
+            assert!(!front.contains("message_id") && !front.contains("1029"));
+            for id in expected_ids {
+                let link = format!("https://discord.com/channels/42/7/{id}");
+                assert!(full.contains(&link));
+                assert_eq!(parse_queued_message_id(&link), Some(MessageId::new(id)));
+            }
         }
 
         #[tokio::test(flavor = "current_thread")]
@@ -95,9 +96,8 @@ mod report_tests {
             )
             .unwrap();
 
-            let empty = build_queue_report(&shared, &provider, channel, false).await;
-            assert!(empty.contains("In-memory: (empty)"), "{empty}");
-            assert!(empty.contains("Disk: (empty)"), "{empty}");
+            let (empty, _) = build_queue_report(&shared, &provider, channel, None, "42").await;
+            assert!(empty.contains("대기 중인 글 없음"), "{empty}");
 
             let item: crate::services::turn_orchestrator::PendingQueueItem =
                 serde_json::from_value(json!({
@@ -116,39 +116,22 @@ mod report_tests {
             let snapshot = handle.snapshot().await;
             assert_eq!(snapshot.queue_depth(), 1);
 
-            let health = build_health_report(&shared, &provider, channel).await;
-            let status = build_status_report(&shared, &provider, channel).await;
-            assert!(health.contains("queued `1/1`"), "{health}");
-            assert!(health.contains("interventions `1`"), "{health}");
+            let health = build_health_report(&shared, &provider).await;
+            let (_, status) = build_status_report(&shared, &provider, channel).await;
+            assert!(
+                health.contains("대기 중인 글 1개") && !health.contains("interventions"),
+                "{health}"
+            );
             assert!(status.contains("interventions `1`"), "{status}");
-            let report = build_queue_report(&shared, &provider, channel, false).await;
-            assert_eq!(
-                (
-                    report.contains("In-memory: 1 item(s)") && report.contains("message_id `1234`"),
-                    report.contains("Disk total: 1 item(s)")
-                        && report.contains("`<@2>`: waiting V2 prompt"),
-                ),
-                (true, true),
+            let (report, _) = build_queue_report(&shared, &provider, channel, None, "42").await;
+            assert!(
+                report.contains("<@2>")
+                    && report.contains("<t:")
+                    && report.contains("/42/7273091/1234)"),
                 "{report}"
             );
-            handle
-                .v2_request(|slot| {
-                    let snapshot = &mut slot.as_mut().unwrap().snapshot;
-                    for id in 1235..=1264 {
-                        let mut item = snapshot.items[0].clone();
-                        item.message_id = id;
-                        snapshot.items.push(item);
-                    }
-                    Ok(())
-                })
-                .await
-                .unwrap();
-            let full = build_queue_report(&shared, &provider, channel, false).await;
-            assert!(full.contains("In-memory: 31 item(s)"), "{full}");
-            assert!(
-                full.contains("message_id `1234`") && full.contains("`1264`"),
-                "{full}"
-            );
+            assert_eq!(report.matches("waiting V2 prompt").count(), 1);
+            assert!(!report.contains("Disk") && !report.contains(&shared.token_hash));
         }
     }
 }
@@ -157,7 +140,7 @@ mod status_all;
 
 pub use reports::{build_health_report, build_queue_report, build_status_report};
 
-/// /health — Show runtime health summary
+#[doc = "서버 전체 상태를 확인합니다"]
 #[poise::command(slash_command, rename = "health")]
 pub(in crate::services::discord) async fn cmd_health(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, "/health");
@@ -167,30 +150,24 @@ pub(in crate::services::discord) async fn cmd_health(ctx: Context<'_>) -> Result
 
 pub(super) async fn run_health(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;
-    let text = build_health_report(
-        &ctx.data().shared,
-        &ctx.data().provider,
-        id_bridge::channel_id(ctx.channel_id()),
-    )
-    .await;
-    send_long_message_ctx(ctx, &text).await
+    let text = build_health_report(&ctx.data().shared, &ctx.data().provider).await;
+    reply(ctx, &text, None, vec![]).await.map(drop)
 }
 
-/// /status — Show concise per-channel runtime state
+#[doc = "이 채널의 실행 컴퓨터와 현재 상태를 확인합니다"]
 #[poise::command(slash_command, rename = "status")]
 pub(in crate::services::discord) async fn cmd_status(
     ctx: Context<'_>,
-    #[description = "Show all visible channels"] all: Option<bool>,
+    #[description = "볼 수 있는 채널 전체 보기"] all: Option<bool>,
 ) -> Result<(), Error> {
     authorize_command!(ctx, "/status");
     if all == Some(true) {
         ctx.defer_ephemeral().await?;
-        let text = status_all::report(ctx)
+        let (text, details) = status_all::report(ctx)
             .await
             .inspect_err(|error| tracing::warn!(%error, "status all could not read channels"))
-            .unwrap_or_else(|_| "채널 상태를 읽지 못했습니다.".into());
-        let reply = poise::CreateReply::default().content(text).ephemeral(true);
-        crate::services::discord::formatting::text_reply::send(ctx, reply).await?;
+            .unwrap_or_else(|_| ("채널 상태를 읽지 못했습니다.".into(), None));
+        reply(ctx, &text, details, vec![]).await?;
         return Ok(());
     }
     run_status(ctx).await
@@ -198,32 +175,63 @@ pub(in crate::services::discord) async fn cmd_status(
 
 pub(super) async fn run_status(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;
-    let text = build_status_report(
+    let (text, details) = build_status_report(
         &ctx.data().shared,
         &ctx.data().provider,
         id_bridge::channel_id(ctx.channel_id()),
     )
     .await;
-    send_long_message_ctx(ctx, &text).await
+    reply(ctx, &text, Some(details), vec![]).await.map(drop)
 }
 
-/// /queue — Show pending intervention queue state
+#[doc = "처리를 기다리는 글을 확인합니다"]
 #[poise::command(slash_command, rename = "queue")]
 pub(in crate::services::discord) async fn cmd_queue(
     ctx: Context<'_>,
-    #[description = "Show all channels (omit for current channel only)"] all: Option<bool>,
+    #[description = "모든 채널 보기"] all: Option<bool>,
 ) -> Result<(), Error> {
     authorize_command!(ctx, "/queue");
 
-    let show_all = all.unwrap_or(false);
-    let text = build_queue_report(
+    let visible = if all == Some(true) {
+        ctx.defer_ephemeral().await?;
+        let Some(gid) = ctx.guild_id() else {
+            return reply(ctx, "서버에서만 전체 대기열을 볼 수 있어요.", None, vec![])
+                .await
+                .map(drop);
+        };
+        let Ok(channels) = status_all::visible_channels(
+            [ctx.serenity_context().http.clone()],
+            gid,
+            ctx.author().id,
+        )
+        .await
+        else {
+            return reply(ctx, "읽을 수 있는 채널을 확인하지 못했어요.", None, vec![])
+                .await
+                .map(drop);
+        };
+        Some(
+            channels
+                .into_iter()
+                .filter_map(|(id, p)| p.read_message_history().then_some(id))
+                .collect(),
+        )
+    } else {
+        ctx.defer().await?;
+        None
+    };
+    let guild = ctx
+        .guild_id()
+        .map_or_else(|| "@me".into(), |g| g.to_string());
+    let (text, details) = build_queue_report(
         &ctx.data().shared,
         &ctx.data().provider,
         id_bridge::channel_id(ctx.channel_id()),
-        show_all,
+        visible.as_ref(),
+        &guild,
     )
     .await;
-    send_long_message_ctx(ctx, &text).await?;
+    reply(ctx, &text, details, vec![]).await?;
     Ok(())
 }
 

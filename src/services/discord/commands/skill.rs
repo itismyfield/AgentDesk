@@ -57,7 +57,7 @@ pub(in crate::services::discord) fn build_provider_skill_prompt(
         ProviderKind::Codex => Ok(format_local_skill_prompt("Codex", skill, args_str)),
         ProviderKind::Antigravity => Ok(slash_input(skill, args_str)),
         ProviderKind::Unsupported(name) => Err(format!(
-            "Provider '{}' is not installed. This skill cannot run.",
+            "{}이 설치되어 있지 않아 스킬을 실행할 수 없어요.",
             name
         )),
     }
@@ -72,10 +72,10 @@ async fn autocomplete_skill<'a>(
             return Vec::new();
         }
         let builtins = [
-            ("health", "Show runtime health summary"),
-            ("status", "Show this channel session status"),
-            ("stop", "Stop current AI request"),
-            ("help", "Show command help"),
+            ("health", "서버 상태 보기"),
+            ("status", "채널 상태 보기"),
+            ("stop", "진행 중인 작업 중지"),
+            ("help", "명령 안내 보기"),
         ];
         let skills = ctx.data().shared.skills_cache.read().await;
         builtins
@@ -117,7 +117,7 @@ async fn run_skill_slash_command(
         "health" => return super::diagnostics::run_health(ctx).await,
         "status" => return super::diagnostics::run_status(ctx).await,
         "help" => {
-            text_reply::say(ctx, "Use `/help` to see all commands.").await?;
+            text_reply::say(ctx, "전체 명령은 `/help`에서 볼 수 있어요.").await?;
             return Ok(());
         }
         _ => {}
@@ -152,7 +152,7 @@ async fn run_skill_slash_command(
             &data.token,
             channel_id,
             format!(
-                "↪ Asking the AI provider to run unlisted skill `{}`.",
+                "목록에 없는 스킬 `{}` 실행을 AI에 요청했어요.",
                 slash_input(&skill, args_str)
             ),
         )
@@ -176,7 +176,7 @@ async fn run_skill_slash_command(
     }
 
     if channel_runs_turn(&ctx.data().shared, id_bridge::channel_id(ctx.channel_id())).await {
-        text_reply::say(ctx, "AI request in progress. Use `/stop` to cancel.").await?;
+        text_reply::say(ctx, "이미 작업 중이에요. 멈추려면 `/stop`을 실행해 주세요.").await?;
         return Ok(());
     }
 
@@ -185,7 +185,7 @@ async fn run_skill_slash_command(
     let confirm_id = send_command_confirmation_message(
         &data.token,
         id_bridge::channel_id(ctx.channel_id()),
-        format!("⚡ Skill request: `/{skill}`"),
+        format!("스킬 실행 요청 · `/{skill}`"),
     )
     .await?;
 
@@ -222,14 +222,14 @@ async fn dispatch_confirmed_skill(
     Ok(())
 }
 
-/// /skill <skill> [args] — Run a provider skill
+#[doc = "선택한 스킬을 실행합니다"]
 #[poise::command(slash_command, rename = "skill")]
 pub(in crate::services::discord) async fn cmd_skill(
     ctx: Context<'_>,
-    #[description = "Skill name"]
+    #[description = "실행할 스킬 이름"]
     #[autocomplete = "autocomplete_skill"]
     skill: String,
-    #[description = "Additional arguments for the skill"] args: Option<String>,
+    #[description = "스킬에 넘길 추가 인수"] args: Option<String>,
 ) -> Result<(), Error> {
     run_skill_slash_command(ctx, skill, args).await
 }

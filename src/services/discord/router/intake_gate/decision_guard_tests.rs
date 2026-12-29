@@ -382,6 +382,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         registry.register("claude".into(), shared).await;
         let target = config.remote_agents.bindings[0].service.as_str();
         let request = AgentCommandRequest {
+            from_channel_id: None,
             from_agent_id: "fixture", to_agent_id: target, message: "hello",
             channel_kind: AgentHandoffChannelKind::Cc, prefix: false,
             expect_reply: Some(false), delivery_id: None,

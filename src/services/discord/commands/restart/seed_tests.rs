@@ -24,19 +24,19 @@ async fn busy_seed_retries_once_then_reports_busy() {
         (
             "retry failed",
             vec![busy(), Err(launch.clone())],
-            RetryFailed(launch.to_string()),
+            RetryFailed("내부 오류가 발생했어요. 잠시 후 다시 시도해 주세요.".into()),
             None,
         ),
         (
             "internal",
             vec![Err(internal.clone())],
-            Failed(internal.to_string()),
+            Failed("내부 오류가 발생했어요. 잠시 후 다시 시도해 주세요.".into()),
             None,
         ),
         (
             "invalid target",
             vec![Err(target.clone())],
-            Failed(target.to_string()),
+            Failed("대상 채널을 확인해 주세요.".into()),
             None,
         ),
     ] {
@@ -57,7 +57,8 @@ async fn busy_seed_retries_once_then_reports_busy() {
                 &status,
             );
             assert!(
-                response.contains("1회 재시도 후 실패: launch refused"),
+                response.contains("1회 재시도 후 실패: 내부 오류")
+                    && !response.contains("launch refused"),
                 "{response}"
             );
             assert!(!response.contains("세션 재시작됨"), "{response}");

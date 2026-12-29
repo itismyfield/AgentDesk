@@ -159,12 +159,10 @@ pub fn provider_supports_model_override(provider: &ProviderKind) -> bool {
 
 pub fn model_hint(provider: &ProviderKind) -> String {
     match provider {
-        ProviderKind::Claude => "default + curated Claude models + custom model id".to_string(),
-        ProviderKind::Codex => {
-            "default + models resolved from local Codex catalog + custom model id".to_string()
-        }
+        ProviderKind::Claude => "기본값, 추천 Claude 모델, 직접 입력한 모델 이름".to_string(),
+        ProviderKind::Codex => "기본값, 이 컴퓨터의 Codex 목록, 직접 입력한 모델 이름".to_string(),
         ProviderKind::Antigravity => {
-            "default + models last advertised by agy + custom model id".to_string()
+            "기본값, 최근 agy 모델 목록, 직접 입력한 모델 이름".to_string()
         }
         ProviderKind::Unsupported(_) => "모델 이름 또는 default".to_string(),
     }
@@ -228,11 +226,11 @@ pub fn is_valid_discord_select_option_value(raw: &str) -> bool {
 pub fn validate_model_input(provider: &ProviderKind, raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("Model name cannot be empty.".to_string());
+        return Err("모델 이름을 입력해 주세요.".to_string());
     }
     if !is_valid_discord_select_option_value(trimmed) {
         return Err(format!(
-            "Model name cannot exceed {DISCORD_SELECT_OPTION_VALUE_LIMIT} characters."
+            "모델 이름은 {DISCORD_SELECT_OPTION_VALUE_LIMIT}자 이하여야 해요."
         ));
     }
 
@@ -245,7 +243,7 @@ pub fn validate_model_input(provider: &ProviderKind, raw: &str) -> Result<String
     }
 
     Err(format!(
-        "Unrecognized model `{}` for {}.\n{}\nUse `/model` to open the interactive picker.",
+        "`{}`은 {}에서 확인할 수 없는 모델이에요.\n{}\n`/model`에서 모델을 골라 주세요.",
         trimmed,
         provider.display_name(),
         model_hint(provider)
@@ -270,7 +268,7 @@ mod tests {
         let invalid = format!("provider/{}", "x".repeat(92));
 
         assert_eq!(valid.chars().count(), DISCORD_SELECT_OPTION_VALUE_LIMIT);
-        let limit = "cannot exceed";
+        let limit = "자 이하여야";
         let invalid_error = validate_model_input(&ProviderKind::Antigravity, &invalid).unwrap_err();
         assert!(invalid_error.contains(limit), "{invalid_error}");
         let valid_error = validate_model_input(&ProviderKind::Antigravity, &valid).unwrap_err();
@@ -291,7 +289,7 @@ pub(in crate::services::discord) mod settings {
         if !crate::services::discord::commands::provider_supports_model_override(provider) {
             return (
                 Refused,
-                "Model override is unavailable for this channel’s provider.".into(),
+                "이 채널의 AI는 모델 변경을 지원하지 않아요.".into(),
             );
         }
         let model = if value.trim() == "default" {
