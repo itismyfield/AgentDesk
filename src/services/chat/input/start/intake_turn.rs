@@ -975,8 +975,8 @@ impl TurnStart<'_> {
                     } else {
                         agy_resume.as_deref().or(session.session_id.as_deref())
                     },
-                    message.get(),
-                    &turn.source_message_ids,
+                    (message.get(), &turn.source_message_ids),
+                    crate::services::chat::actions::text_command_match::is_text_command,
                 )
                 .await
                 .map_err(|e| {

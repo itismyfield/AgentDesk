@@ -295,15 +295,14 @@ use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{GetMessages, MessageId};
 use std::collections::BTreeMap;
 
-fn channel_bot_post(body: &str, reply_to: Option<&str>) -> bool {
-    use crate::services::chat::actions::is_text_command;
+fn channel_bot_post(body: &str, reply_to: Option<&str>, is_command: fn(&str) -> bool) -> bool {
     use crate::services::tui_o::shadow::THINKING_LABEL;
     let body = body.trim_start();
     !(body.starts_with(THINKING_LABEL)
         || body.starts_with("-# ⌨️ ")
         || body.starts_with("-# ⏰ scheduled prompt")
         || body.starts_with("-# ⏱️ ") && !body.contains('\n')
-        || reply_to.is_some_and(is_text_command))
+        || reply_to.is_some_and(is_command))
 }
 
 type History = BTreeMap<u64, (bool, String)>;
@@ -385,8 +384,8 @@ impl ChannelRecentContextManifestInput {
         http: Option<&poise::serenity_prelude::Http>,
         channel: ChannelId,
         session: Option<&str>,
-        id: u64,
-        sources: &[u64],
+        (id, sources): (u64, &[u64]),
+        is_command: fn(&str) -> bool,
     ) -> anyhow::Result<Option<Self>> {
         let Some(pool) = pool else {
             return Ok(None);
@@ -440,6 +439,7 @@ impl ChannelRecentContextManifestInput {
                             || !channel_bot_post(
                                 &m.content,
                                 m.referenced_message.as_ref().map(|r| r.content.as_str()),
+                                is_command,
                             )
                         {
                             continue;
