@@ -20,6 +20,30 @@ pub async fn execute_claimed_script_run(
     if has_deadline && store.expire_run_if_due(&claimed.run_id).await? {
         return Ok(Some(expired_outcome(claimed)));
     }
+    let finish_tick = |claimed: ClaimedRoutineRun, action: Result<RoutineAction>, quiet_until| async move {
+        if has_deadline && store.expire_run_if_due(&claimed.run_id).await? {
+            return Ok(Some(expired_outcome(claimed)));
+        }
+        let mut action = match action {
+            Ok(action) => action,
+            Err(error) => {
+                return fail_tick(store, claimed, error, pause_on_terminal_failure).await;
+            }
+        };
+        run_diagnostics::action(
+            store,
+            &claimed,
+            action.action_name(),
+            action_detail(&action).as_deref(),
+            action_prompt(&action),
+            action_has_checkpoint(&action),
+        )
+        .await;
+
+        check_window::stage_agent_checkpoint(&mut action, quiet_until);
+        close_action(store, bot_http, claimed, action, pause_on_terminal_failure).await
+    };
+
     let state = store.check_state(&claimed.routine_id).await?;
     if has_runner && crate::services::routines::builtin_check::recognizes(&claimed.script_ref) {
         let action = crate::services::routines::builtin_check::evaluate(
@@ -28,16 +52,7 @@ pub async fn execute_claimed_script_run(
             state,
         )
         .await;
-        return finish_tick(
-            store,
-            bot_http,
-            claimed,
-            pause_on_terminal_failure,
-            has_deadline,
-            action,
-            None,
-        )
-        .await;
+        return finish_tick(claimed, action, None).await;
     }
     let mut script = if has_runner {
         loader.get_script(&claimed.script_ref).and_then(|script| {
@@ -70,16 +85,7 @@ pub async fn execute_claimed_script_run(
             }
             Err(error) => Err(error),
         };
-        return finish_tick(
-            store,
-            bot_http,
-            claimed,
-            pause_on_terminal_failure,
-            has_deadline,
-            action,
-            None,
-        )
-        .await;
+        return finish_tick(claimed, action, None).await;
     }
     let from_hook = hook_trigger.is_some();
     let mut trigger = match (claimed.screen_generation, hook_trigger) {
@@ -128,74 +134,52 @@ pub async fn execute_claimed_script_run(
         .clone()
         .and_then(checkpoint::script_checkpoint);
     let agent = load_tick_agent_context(store, claimed.agent_id.as_deref()).await?;
-    let observations = if script.as_ref().is_ok_and(|s| s.needs_observations) {
-        match store
-            .fetch_recent_run_observations(
-                Some(&claimed.script_ref),
-                MAX_OBSERVATIONS_PER_TICK,
-                MAX_OBSERVATION_PAYLOAD_BYTES,
-            )
-            .await
-        {
-            Ok(observations) => observations,
-            Err(error) => {
-                tracing::warn!(
-                    error = %error,
-                    routine_script = %claimed.script_ref,
-                    "routine observation provider failed"
-                );
-                Vec::new()
-            }
-        }
-    } else {
-        Vec::new()
-    };
-    let observation_count = observations.len();
-    let observations = (!observations.is_empty()).then_some(observations);
-    let automation_inventory = if script.as_ref().is_ok_and(|s| s.needs_inventory) {
-        let mut automation_inventory = match store
-            .fetch_active_routine_automation_inventory(
-                MAX_AUTOMATION_INVENTORY_ITEMS,
-                MAX_AUTOMATION_INVENTORY_PAYLOAD_BYTES,
-            )
-            .await
-        {
-            Ok(inventory) => inventory,
-            Err(error) => {
-                tracing::warn!(
-                    error = %error,
-                    routine_script = %claimed.script_ref,
-                    "routine automation inventory provider failed"
-                );
-                Vec::new()
-            }
+    let mut observations = Vec::new();
+    let mut automation_inventory = Vec::new();
+    if let Ok(script) = &script {
+        let warn = |error: anyhow::Error, message: &str| {
+            tracing::warn!(error = %error, routine_script = %claimed.script_ref, "{message}");
         };
-        match loader.inventory_refs(crate::services::routines::builtin_check::available()) {
-            Ok(script_refs) => merge_loaded_script_automation_inventory(
-                &mut automation_inventory,
-                script_refs,
-                MAX_AUTOMATION_INVENTORY_ITEMS,
-                MAX_AUTOMATION_INVENTORY_PAYLOAD_BYTES,
-            ),
-            Err(error) => {
-                tracing::warn!(
-                    error = %error,
-                    routine_script = %claimed.script_ref,
-                    "loaded routine script inventory unavailable"
-                );
+        if script.needs_observations {
+            match store
+                .fetch_recent_run_observations(
+                    Some(&claimed.script_ref),
+                    MAX_OBSERVATIONS_PER_TICK,
+                    MAX_OBSERVATION_PAYLOAD_BYTES,
+                )
+                .await
+            {
+                Ok(items) => observations = items,
+                Err(error) => warn(error, "routine observation provider failed"),
             }
         }
-        automation_inventory
-    } else {
-        Vec::new()
-    };
-    let automation_inventory_count = automation_inventory.len();
-    let automation_inventory = (!automation_inventory.is_empty()).then_some(automation_inventory);
+        if script.needs_inventory {
+            match store
+                .fetch_active_routine_automation_inventory(
+                    MAX_AUTOMATION_INVENTORY_ITEMS,
+                    MAX_AUTOMATION_INVENTORY_PAYLOAD_BYTES,
+                )
+                .await
+            {
+                Ok(items) => automation_inventory = items,
+                Err(error) => warn(error, "routine automation inventory provider failed"),
+            }
+            match loader.inventory_refs(crate::services::routines::builtin_check::available()) {
+                Ok(script_refs) => merge_loaded_script_automation_inventory(
+                    &mut automation_inventory,
+                    script_refs,
+                    MAX_AUTOMATION_INVENTORY_ITEMS,
+                    MAX_AUTOMATION_INVENTORY_PAYLOAD_BYTES,
+                ),
+                Err(error) => warn(error, "loaded routine script inventory unavailable"),
+            }
+        }
+    }
     run_diagnostics::inputs(
         store,
         &claimed,
-        observation_count,
-        automation_inventory_count,
+        observations.len(),
+        automation_inventory.len(),
         checkpoint.as_ref(),
         trigger.as_ref(),
     )
@@ -215,8 +199,8 @@ pub async fn execute_claimed_script_run(
         checkpoint,
         trigger,
         now: check_window::clock_override().unwrap_or_else(chrono::Utc::now),
-        observations,
-        automation_inventory,
+        observations: (!observations.is_empty()).then_some(observations),
+        automation_inventory: (!automation_inventory.is_empty()).then_some(automation_inventory),
         limits: ObservationLimits::default(),
     };
 
@@ -231,47 +215,7 @@ pub async fn execute_claimed_script_run(
         }
         loader.execute_loaded_tick(&script, context)
     });
-    finish_tick(
-        store,
-        bot_http,
-        claimed,
-        pause_on_terminal_failure,
-        has_deadline,
-        action,
-        quiet_until,
-    )
-    .await
-}
-async fn finish_tick(
-    store: &RoutineStore,
-    bot_http: Option<&dyn RoutineBotHttpPort>,
-    claimed: ClaimedRoutineRun,
-    pause_on_terminal_failure: bool,
-    has_deadline: bool,
-    action: Result<RoutineAction>,
-    quiet_until: Option<chrono::DateTime<chrono::Utc>>,
-) -> Result<Option<RoutineRunOutcome>> {
-    if has_deadline && store.expire_run_if_due(&claimed.run_id).await? {
-        return Ok(Some(expired_outcome(claimed)));
-    }
-    let mut action = match action {
-        Ok(action) => action,
-        Err(error) => {
-            return fail_tick(store, claimed, error, pause_on_terminal_failure).await;
-        }
-    };
-    run_diagnostics::action(
-        store,
-        &claimed,
-        action.action_name(),
-        action_detail(&action).as_deref(),
-        action_prompt(&action),
-        action_has_checkpoint(&action),
-    )
-    .await;
-
-    check_window::stage_agent_checkpoint(&mut action, quiet_until);
-    close_action(store, bot_http, claimed, action, pause_on_terminal_failure).await
+    finish_tick(claimed, action, quiet_until).await
 }
 
 pub(super) async fn fail_tick(
