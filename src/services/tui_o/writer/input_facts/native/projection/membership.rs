@@ -78,7 +78,7 @@ impl Projection {
         let receipts: Vec<_> = self
             .facts
             .iter()
-            .filter_map(|f| f.receipt.as_ref())
+            .filter_map(|f| f.receipt.as_deref())
             .collect();
         let mut members: Vec<(String, Ticket, Option<u64>)> = Vec::new();
         let mut ticketed = std::collections::HashSet::new();
@@ -110,7 +110,7 @@ impl Projection {
             }),
         )?;
         let mut runs: Vec<RunAnchor> = Vec::new();
-        for edge in self.facts.iter().flat_map(|fact| &fact.boundaries) {
+        for edge in self.facts.iter().flat_map(|fact| fact.boundaries.iter()) {
             match edge {
                 Edge::Opened { range, .. } => runs.push(RunAnchor::opened(range.0)),
                 Edge::Closed {

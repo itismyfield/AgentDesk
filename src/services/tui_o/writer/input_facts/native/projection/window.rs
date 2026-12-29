@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn absorbed_hashes(value: &Value) -> Option<Vec<String>> {
+pub(super) fn absorbed_hashes(value: &Value) -> Option<Hashes> {
     if value["type"] != "queue-operation"
         || value["operation"] != "remove"
         || value["reason"] != "absorbed_mid_turn"
@@ -9,7 +9,7 @@ pub(super) fn absorbed_hashes(value: &Value) -> Option<Vec<String>> {
     {
         return None;
     }
-    Some(receipt::exact_hashes(&exact_body(&value["content"])?))
+    Some(receipt::exact_hashes(&exact_body(&value["content"])?).into())
 }
 
 pub(super) fn accepts_row(registration: &Registration, value: &Fact) -> bool {

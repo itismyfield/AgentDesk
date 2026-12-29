@@ -7,7 +7,7 @@ use super::*;
 use crate::services::tui_o::shadow::{SourceId, UnitKind};
 use crate::services::tui_o::store::ledger::exclusion_reason::OUTPUT_EXPIRED;
 use crate::services::tui_o::store::ledger::input_notices::{
-    NoticeEntry, RetainedNoticeEvidence, Settled, Settlement,
+    NoticeEntry, RecordId, RetainedNoticeEvidence, Settled, Settlement,
 };
 use crate::services::tui_o::store::ledger::{LedgerEntry, LedgerState, SettledCoord};
 
@@ -28,13 +28,13 @@ fn replied_at(item: &Derived) -> Option<SettledCoord> {
 fn unsettled_notices<'a>(
     ledger: &'a LedgerState,
     sources: &'a HashSet<SourceId>,
-) -> impl Iterator<Item = &'a RetainedNoticeEvidence> {
+) -> impl Iterator<Item = (&'a RecordId, &'a RetainedNoticeEvidence)> {
     let state = ledger.input_notices();
     state.evidence.iter().filter_map(move |(id, evidence)| {
         let open = sources.contains(&id.0)
             && !state.unresolved.contains_key(id)
             && !state.terminal(ledger, id, evidence);
-        open.then_some(evidence)
+        open.then_some((id, evidence.as_ref()))
     })
 }
 
@@ -64,7 +64,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             Err(undecided) => {
                 let mut held: HashSet<_> = self.unposted_of(&undecided).into_keys().collect();
                 let notices = unsettled_notices(self.writer.store().ledger(), &undecided);
-                held.extend(notices.filter_map(|evidence| evidence.unit_key.clone()));
+                held.extend(notices.filter_map(|(_, evidence)| evidence.unit_key.clone()));
                 self.writer.undecided = held;
                 return;
             }
@@ -77,13 +77,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 reason: OUTPUT_EXPIRED.into(),
                 settled_coord: Some(coord),
             });
-        let notices = unsettled_notices(self.writer.store().ledger(), &expired).map(|evidence| {
+        let notices = unsettled_notices(self.writer.store().ledger(), &expired).map(|(id, _)| {
             let settlement = Settlement {
                 proof: Settled::Retention,
                 expired_after: None,
             };
             let entry = NoticeEntry::Settled {
-                record: evidence.record.clone(),
+                record: id.into(),
                 settlement: Box::new(settlement),
             };
             LedgerEntry::InputNotice {
