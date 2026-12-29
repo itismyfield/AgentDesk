@@ -1,4 +1,4 @@
-use super::super::poll_events::envelopes;
+use super::super::poll_events::{envelopes, settled_wake};
 use super::native::{QueueRecord as Record, classify, dequeue_target};
 use serde_json::Value;
 
@@ -20,6 +20,13 @@ struct Input {
 }
 
 impl Input {
+    fn pending_event(&self) -> Option<&str> {
+        match self.stage {
+            Stage::Waiting | Stage::Dequeued if self.exact => self.body.as_deref(),
+            _ => None,
+        }
+    }
+
     fn holds(&self, body: &str) -> bool {
         self.body.as_deref().map(str::trim) == Some(body)
     }
@@ -92,17 +99,7 @@ impl QueuedInputs {
                     None => self.inputs.push(input),
                 }
             }
-            None if open && value["type"] == "attachment" => {
-                for event in envelopes(value).into_iter().flatten() {
-                    if let Some(input) = self.inputs.iter_mut().find(|i| {
-                        matches!(i.stage, Stage::Waiting | Stage::Dequeued)
-                            && i.exact
-                            && i.body.as_deref() == Some(event)
-                    }) {
-                        input.stage = Stage::Running;
-                    }
-                }
-            }
+            None if open && value["type"] == "attachment" => self.poll(value),
             Some(Record::Prompt(body)) if open => {
                 if let Some((_, head)) = prior
                     && let Some(exact) = dequeue_text(value)
@@ -141,6 +138,25 @@ impl QueuedInputs {
     pub(super) fn closed(&mut self) {
         self.dequeue = None;
         self.inputs.retain(|input| input.stage != Stage::Running);
+    }
+
+    fn poll(&mut self, value: &Value) {
+        let Some(events) = envelopes(value) else {
+            return;
+        };
+        for event in events {
+            if let Some(at) = self.find(|i| i.pending_event() == Some(event)) {
+                self.inputs[at].stage = Stage::Running;
+            }
+        }
+        let poll = &value["attachment"];
+        if poll["envelopes"].is_array() && poll["remainingWakeCount"].as_u64() == Some(0) {
+            for input in &mut self.inputs {
+                if input.pending_event().is_some_and(settled_wake) {
+                    input.stage = Stage::Running;
+                }
+            }
+        }
     }
 
     fn withdraw(&mut self, body: &str) {
