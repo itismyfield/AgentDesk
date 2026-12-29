@@ -5,7 +5,7 @@ use std::time::Duration;
 use super::super::ids::{sdk_channel, sdk_message};
 use super::rest::{bucket, execute, is_loopback_override, post_hook, retry_after};
 use crate::domain::ids::{ChannelId, MessageId, UserId};
-use crate::services::chat::http::relay_allowed_mentions;
+use crate::services::chat::http::{card_text, message_payload, outbound_text, post_request};
 use adk_runtime::services::discord_http::{REQUEST_LIMIT, rest_admission::admitted};
 use poise::serenity_prelude as serenity;
 use reqwest::StatusCode;
@@ -40,10 +40,7 @@ pub struct RepostHttp {
 
 impl RepostHttp {
     pub async fn send_message(&self, channel: u64, multipart: Multipart) -> PostOutcome {
-        let route = Route::ChannelMessages {
-            channel_id: serenity::ChannelId::new(channel),
-        };
-        let request = Request::new(route, LightMethod::Post);
+        let request = post_request(ChannelId::new(channel));
         let response = match self.request_once(request.multipart(Some(multipart))).await {
             Ok(response) => response,
             Err(error) => return PostOutcome::Uncertain(error),
@@ -124,8 +121,12 @@ struct Posted {
     author: Author,
     #[serde(default)]
     content: String,
-    #[serde(flatten)]
-    evidence: MessageEvidence,
+    #[serde(default)]
+    embeds: Vec<Embed>,
+    #[serde(default)]
+    components: serde_json::Value,
+    #[serde(default)]
+    nonce: Option<serde_json::Value>,
 }
 
 #[derive(serde::Deserialize)]
@@ -145,17 +146,14 @@ struct Footer {
     text: String,
 }
 
-#[derive(serde::Deserialize)]
-struct MessageEvidence {
-    #[serde(default)]
-    embeds: Vec<Embed>,
-    #[serde(default)]
-    components: serde_json::Value,
-    #[serde(default)]
-    nonce: Option<serde_json::Value>,
-}
-
-impl MessageEvidence {
+impl Posted {
+    fn text(&self) -> String {
+        if self.content.is_empty() {
+            card_text(&self.components).unwrap_or_default().to_owned()
+        } else {
+            self.content.clone()
+        }
+    }
     fn markers(self, history: bool) -> (usize, Vec<String>, Option<String>) {
         let nonce = self.nonce.and_then(|nonce| match nonce {
             serde_json::Value::String(text) => Some(text),
@@ -187,8 +185,8 @@ async fn settle(response: reqwest::Response) -> WireOutcome {
             Ok(posted) => WireOutcome::Created(CreatedMessage {
                 id: posted.id.get(),
                 author_id: posted.author.id.get(),
-                content: posted.content,
-                footers: posted.evidence.markers(false).1,
+                content: posted.text(),
+                footers: posted.markers(false).1,
             }),
             Err(error) => WireOutcome::Uncertain(format!("unreadable success body: {error}")),
         };
@@ -213,10 +211,7 @@ pub async fn create_message(
     guard: &AttemptGuard,
     deadline: Option<Instant>,
 ) -> Result<reqwest::Response, WireOutcome> {
-    let route = Route::ChannelMessages {
-        channel_id: sdk_channel(channel_id),
-    };
-    let request = Request::new(route, LightMethod::Post).body(Some(body));
+    let request = post_request(channel_id).body(Some(body));
     let build = || {
         let built = request.clone().build(client, http.token(), base);
         let built = built.map_err(|error| error.to_string())?.build();
@@ -294,24 +289,16 @@ pub async fn acquire_output(
 pub fn repost_message(
     envelope: &RepostEnvelope,
     flags: serenity::MessageFlags,
-) -> serenity::CreateMessage {
+) -> serde_json::Value {
     let nonce = envelope.ids.nonce();
-    let message = serenity::CreateMessage::new()
-        .flags(flags)
-        .content(envelope.payload())
-        .allowed_mentions(relay_allowed_mentions())
-        .nonce(serenity::model::channel::Nonce::String(nonce.to_owned()))
-        .enforce_nonce(true);
-    let message = match envelope.reply_to {
-        Some(id) => message.reference_message(
-            serenity::MessageReference::from((
-                serenity::ChannelId::new(envelope.channel),
-                serenity::MessageId::new(id),
-            ))
-            .fail_if_not_exists(false),
-        ),
-        None => message,
-    };
+    let reference = envelope
+        .reply_to
+        .map(|id| (ChannelId::new(envelope.channel), MessageId::new(id)));
+    let mut message = message_payload(
+        outbound_text(envelope.payload(), flags, reference, false, Some(nonce)),
+        None,
+        false,
+    );
     if !envelope.additional {
         return message;
     }
@@ -319,7 +306,14 @@ pub fn repost_message(
         .label(REPOST_NOTE)
         .style(serenity::ButtonStyle::Secondary)
         .disabled(true);
-    message.components(vec![serenity::CreateActionRow::Buttons(vec![button])])
+    let row = serenity::CreateActionRow::Buttons(vec![button]);
+    if !message["components"].is_array() {
+        message["components"] = serde_json::json!([]);
+    }
+    if let Some(rows) = message["components"].as_array_mut() {
+        rows.push(serde_json::json!(row));
+    }
+    message
 }
 
 impl BoundedTransport for RepostHttp {
@@ -377,23 +371,21 @@ impl BoundedTransport for RepostHttp {
 
 #[derive(serde::Deserialize)]
 struct Seen {
-    id: MessageId,
     channel_id: ChannelId,
-    author: Author,
-    #[serde(default)]
-    content: String,
     #[serde(flatten)]
-    evidence: MessageEvidence,
+    posted: Posted,
 }
 
 impl Seen {
     fn observed(self) -> ObservedMessage {
-        let (rich_embeds, footers, nonce) = self.evidence.markers(true);
+        let posted = self.posted;
+        let (id, author_id, content) = (posted.id.get(), posted.author.id.get(), posted.text());
+        let (rich_embeds, footers, nonce) = posted.markers(true);
         ObservedMessage {
-            id: self.id.get(),
+            id,
             channel_id: self.channel_id.get(),
-            author_id: self.author.id.get(),
-            content: self.content,
+            author_id,
+            content,
             rich_embeds,
             footers,
             nonce,

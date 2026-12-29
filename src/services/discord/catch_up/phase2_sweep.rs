@@ -75,7 +75,8 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         fully_read_channels.remove(&channel_id);
     }
     let Some(last_bot_idx) = recent.iter().position(|m| {
-        Some(m.author.id.get()) == current_bot_user_id && !m.content.trim().is_empty()
+        Some(m.author.id.get()) == current_bot_user_id
+            && (!m.content.trim().is_empty() || api.notice(m).is_some())
     }) else {
         return 0;
     };

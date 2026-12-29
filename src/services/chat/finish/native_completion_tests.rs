@@ -277,15 +277,15 @@ mod work_dispatch {
         } else {
             "next#safety_classifier"
         };
-        refused(channel, next, Some(api.http.clone()))
+        refused(channel, next, Some((api.http.clone(), 900_001)))
             .unwrap()
             .await
             .unwrap();
         assert!(
             api.requests_for(channel)
                 .iter()
-                .any(|call| call.starts_with("POST ")
-                    && call.contains(&format!("/channels/{channel}/messages")))
+                .any(|call| call.starts_with("PATCH ")
+                    && call.contains(&format!("/channels/{channel}/messages/900001")))
         );
         if observe {
             let state = shared.mailbox(key.channel_id).snapshot().await;
@@ -906,7 +906,7 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
     use crate::services::chat::safety_refusal_card::refused;
     let api = MockDiscord::start().await;
     refused(run.channel_id, "before", None);
-    refused(run.channel_id, "second", Some(api.http.clone()))
+    refused(run.channel_id, "second", Some((api.http.clone(), 900_001)))
         .unwrap()
         .await
         .unwrap();
@@ -924,7 +924,7 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
             .any(|call| call.starts_with("PATCH ")
                 && call.contains(&format!("/channels/{}/messages/900001", run.channel_id)))
     );
-    assert!(refused(run.channel_id, "after", Some(api.http.clone())).is_none());
+    assert!(refused(run.channel_id, "after", Some((api.http.clone(), 900_001))).is_none());
     for _ in 0..3 {
         assert!(
             await_within(

@@ -48,12 +48,14 @@ async fn deliver_marked(
         Ok(notice) => notice,
         Err(error) => return unavailable(format!("invalid session notice: {error}")),
     };
+    let card = super::card_notice(row);
     if notice.version != 1
-        || !notice.content.starts_with("-# ")
-        || notice
-            .content
-            .chars()
-            .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+        || (!card
+            && (!notice.content.starts_with("-# ")
+                || notice
+                    .content
+                    .chars()
+                    .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))))
     {
         return unavailable("session notice requires version 1 and one inline subtext line");
     }
@@ -77,12 +79,15 @@ async fn deliver_marked(
         Err(error) => return unavailable(error),
     };
     let options = ManualOutboundOptions {
+        notice: card,
         allow_unbound_internal_channel: true,
         trusted_internal_outbox: true,
         channel_owner_provider: Some(provider.clone()),
         ..Default::default()
     };
-    let content = if crate::services::message_outbox::is_non_turn_operational_alert(
+    let content = if card {
+        super::delivery_content(&row.content, &row.source, row.reason_code.as_deref())
+    } else if crate::services::message_outbox::is_non_turn_operational_alert(
         &row.source,
         row.reason_code.as_deref(),
     ) {

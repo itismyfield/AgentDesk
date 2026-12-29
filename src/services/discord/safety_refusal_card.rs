@@ -1,19 +1,13 @@
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 
-use super::ids::message_id;
 use crate::domain::ids::{ChannelId, MessageId};
 use dashmap::DashMap;
 use poise::serenity_prelude::{ButtonStyle, CreateButton, Http};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{
-    a2ui::DiscordMessage,
-    http::{dispatch_channel_card, dispatch_channel_edit},
-};
-
-const PROMPT: &str = "**안전 검토 중단**\n두 번 연속 Claude 안전 검토로 답변이 중단됐어요. 아래에서 선택하거나 `/model`로 모델을 바꿔 이어갈 수 있어요.";
+use super::http::{dispatch_channel_edit, message_payload};
 
 #[derive(Default)]
 struct Refusals {
@@ -24,8 +18,10 @@ struct Refusals {
 
 static REFUSALS: LazyLock<DashMap<u64, Refusals>> = LazyLock::new(DashMap::new);
 
-fn render(choice: Option<Uuid>) -> DiscordMessage {
-    let mut parts = vec![json!({"type":10, "content":PROMPT})];
+fn render(choice: Option<Uuid>) -> serde_json::Value {
+    let text =
+        crate::domain::outbound::alert_origin::notice("답변 제한\n요청 내용을 고쳐서 보내 주세요.");
+    let mut body = json!({"content":text});
     if let Some(choice) = choice {
         let button = |action, label, style| {
             CreateButton::new(format!("sr:{choice}:{action}"))
@@ -36,15 +32,15 @@ fn render(choice: Option<Uuid>) -> DiscordMessage {
             button("clear", "새 세션으로 시작 (/clear)", ButtonStyle::Primary),
             button("continue", "현재 세션 계속 사용", ButtonStyle::Secondary),
         ];
-        parts.push(json!({"type":1, "components":buttons}));
+        body["components"] = json!([{"type":1,"components":buttons}]);
     }
-    DiscordMessage::container(parts, json!({"parse":[]}))
+    message_payload(body, None, true)
 }
 
 pub fn refused(
     channel: u64,
     key: &str,
-    http: Option<Arc<Http>>,
+    posted: Option<(Arc<Http>, u64)>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let mut state = REFUSALS.entry(channel).or_default();
     if state.keys.len() < 2 {
@@ -53,18 +49,19 @@ pub fn refused(
     if state.keys.len() < 2 || state.card.is_some() {
         return None;
     }
-    let http = http?;
+    let (http, message) = posted?;
+    let message = MessageId::new(message);
     let choice = Uuid::new_v4();
     state.card = Some(choice);
     Some(tokio::spawn(async move {
         let id = ChannelId::new(channel);
         let body = render(Some(choice));
-        let sent = dispatch_channel_card(&http, id, &body).await;
+        let sent = dispatch_channel_edit(&http, id, message, body).await;
         if let Some(mut state) = REFUSALS.get_mut(&channel)
             && state.card == Some(choice)
         {
             match sent {
-                Ok(message) => state.posted = Some((http, message_id(message.id))),
+                Ok(_) => state.posted = Some((http, message)),
                 Err(error) => {
                     tracing::warn!(channel, %error, "safety refusal card not posted");
                     state.card = None;
@@ -72,8 +69,8 @@ pub fn refused(
             }
             return;
         }
-        if let Ok(message) = sent {
-            retire(&http, channel, message_id(message.id)).await;
+        if sent.is_ok() {
+            retire(&http, channel, message).await;
         }
     }))
 }

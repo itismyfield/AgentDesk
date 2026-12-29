@@ -2,19 +2,18 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::delivery::{deliver_outbound, post_failure_result};
+use super::delivery::deliver_outbound;
 use super::message::DiscordOutboundMessage;
 use super::raw_output::certainly_unsent;
 use crate::services::chat::http::{
-    delete_channel_message, dispatch_channel_edit, dispatch_channel_message, is_unknown_message,
-    link_preview_flags, post_message,
+    delete_channel_message, dispatch_channel_edit, is_unknown_message, link_preview_flags,
+    message_payload, outbound_text, post_message,
 };
-use adk_runtime::services::discord_http::{Edit, HttpOutbound};
+use adk_runtime::services::discord_http::HttpOutbound;
 use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 use tokio::sync::Notify;
 
-use super::super::ids::{sdk_channel, sdk_message};
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::outbound::intent::OutboundIntent;
 use crate::domain::outbound::key::OutboundOperationKey;
@@ -210,33 +209,6 @@ impl SerenityOutboundClient {
         }
     }
 
-    async fn post_with_footer(
-        &self,
-        message: &DiscordOutboundMessage,
-        footer: &str,
-    ) -> DeliveryResult {
-        let footer = serenity::CreateEmbedFooter::new(footer);
-        let mut create = serenity::CreateMessage::new()
-            .content(&message.content)
-            .embed(serenity::CreateEmbed::new().footer(footer));
-        if let Some(nonce) = &message.create_nonce {
-            create = create
-                .nonce(serenity::model::channel::Nonce::String(nonce.clone()))
-                .enforce_nonce(true);
-        }
-        self.pace(message.target).await;
-        match dispatch_channel_message(&self.http, message.target, create).await {
-            Ok(posted) => {
-                let id = posted.id.get().to_string();
-                sent(
-                    message,
-                    vec![DeliveredMessage::single_raw(message.target, id)],
-                )
-            }
-            Err(error) => post_failure_result(classify_discord_post_error(error)),
-        }
-    }
-
     async fn post(
         &self,
         target_channel: &str,
@@ -248,46 +220,23 @@ impl SerenityOutboundClient {
         let reference = reference
             .map(|(channel, message)| parse_reference(channel, message))
             .transpose()?;
-        let mut message = crate::services::chat::http::text_message(None)
-            .content(content)
-            .allowed_mentions(crate::services::chat::http::relay_allowed_mentions());
-        if let Some(nonce) = nonce {
-            message = message
-                .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
-                .enforce_nonce(true);
-        }
-        if let Some((reference_channel, reference_message)) = reference {
-            message = message.reference_message(
-                serenity::MessageReference::from((
-                    sdk_channel(reference_channel),
-                    sdk_message(reference_message),
-                ))
-                .fail_if_not_exists(self.reply_required),
-            );
-        }
+        let message = outbound_text(
+            content,
+            link_preview_flags(None),
+            reference,
+            self.reply_required,
+            nonce,
+        );
         self.pace(channel_id).await;
-        if let Some(status) = self.task_status {
-            let mut payload = task_card(content, status);
-            if let Some(nonce) = nonce {
-                payload["nonce"] = serde_json::json!(nonce);
-                payload["enforce_nonce"] = serde_json::json!(true);
-            }
-            return post_message(&self.http, channel_id, payload)
-                .await
-                .map(|m| m.id.to_string())
-                .map_err(classify_discord_post_error);
-        }
-        post_message(&self.http, channel_id, message)
-            .await
-            .map(|message| message.id.get().to_string())
-            .map_err(classify_discord_post_error)
+        post_message(
+            &self.http,
+            channel_id,
+            message_payload(message, self.task_status, false),
+        )
+        .await
+        .map(|message| message.id.get().to_string())
+        .map_err(classify_discord_post_error)
     }
-}
-
-fn task_card(content: &str, status: &str) -> serde_json::Value {
-    serde_json::json!(super::super::status_panel_orphan_store::subagent_message(
-        content, status, None
-    ))
 }
 
 impl DiscordOutboundClient for SerenityOutboundClient {
@@ -350,22 +299,19 @@ impl DiscordOutboundClient for SerenityOutboundClient {
         let channel_id = parse_channel_id(target_channel)?;
         let message_id = parse_message_id(message_id).map_err(refused)?;
         self.pace(channel_id).await;
-        if let Some(status) = self.task_status {
-            let mut payload = task_card(content, status);
-            payload["content"] = serde_json::Value::Null;
-            return dispatch_channel_edit(&self.http, channel_id, message_id, payload)
-                .await
-                .map(|m| m.id.to_string())
-                .map_err(classify_discord_post_error);
-        }
         let edit = serenity::EditMessage::new()
             .suppress_embeds(true)
             .content(content)
             .allowed_mentions(crate::services::chat::http::relay_allowed_mentions());
-        dispatch_channel_edit(&self.http, channel_id, message_id, edit)
-            .await
-            .map(|message| message.id.get().to_string())
-            .map_err(classify_discord_post_error)
+        dispatch_channel_edit(
+            &self.http,
+            channel_id,
+            message_id,
+            message_payload(edit, self.task_status, true),
+        )
+        .await
+        .map(|message| message.id.get().to_string())
+        .map_err(classify_discord_post_error)
     }
 }
 
@@ -379,14 +325,12 @@ impl OutboundDelivery for SerenityOutboundClient {
             task_status: self.task_status,
         };
         Box::pin(async move {
-            let footer = intent.footer.clone();
             let message = DiscordOutboundMessage::from(intent);
-            match (message.operation, footer) {
-                (OutboundOperationKey::Delete { message_id }, _) => {
+            match message.operation {
+                OutboundOperationKey::Delete { message_id } => {
                     client.delete(&message, message_id).await
                 }
-                (OutboundOperationKey::React { .. }, _) => client.react(&message).await,
-                (_, Some(footer)) => client.post_with_footer(&message, &footer).await,
+                OutboundOperationKey::React { .. } => client.react(&message).await,
                 _ => deliver_outbound(&client, super::shared_outbound_deduper(), message).await,
             }
         })
@@ -567,7 +511,7 @@ pub(super) fn engine_http_deliver(
     intent: OutboundIntent,
 ) -> BoxFuture<'static, DeliveryResult> {
     Box::pin(async move {
-        if intent.reference.is_some() || intent.nonce.is_some() || intent.footer.is_some() {
+        if intent.reference.is_some() || intent.nonce.is_some() {
             return DeliveryResult::PermanentFailure {
                 reason: "token outbound cannot carry a reply target or nonce".into(),
                 unsent: true,
@@ -578,14 +522,6 @@ pub(super) fn engine_http_deliver(
             .await
     })
 }
-
-pub(super) const ENGINE_HTTP_EDIT: Edit = |conn, channel_id, message_id, content| {
-    Box::pin(async move {
-        HttpOutboundClient::new(conn.client, conn.token, conn.discord_api_base)
-            .edit_message(channel_id, message_id, content)
-            .await
-    })
-};
 
 impl DiscordOutboundClient for HttpOutboundClient {
     async fn post_message(

@@ -162,27 +162,86 @@ pub(in crate::services::chat) fn discord_content_or_zwsp(
     Ok(content)
 }
 
+pub(super) fn outbound_text(
+    content: &str,
+    flags: MessageFlags,
+    reference: Option<(ChannelId, MessageId)>,
+    required: bool,
+    nonce: Option<&str>,
+) -> CreateMessage {
+    let mut message = CreateMessage::new()
+        .flags(flags)
+        .content(content)
+        .allowed_mentions(relay_allowed_mentions());
+    if let Some((channel, id)) = reference {
+        message = message.reference_message(
+            serenity::MessageReference::from((sdk_channel(channel), sdk_message(id)))
+                .fail_if_not_exists(required),
+        );
+    }
+    if let Some(nonce) = nonce {
+        message = message
+            .nonce(serenity::Nonce::String(nonce.into()))
+            .enforce_nonce(true);
+    }
+    message
+}
+
+pub(super) fn message_payload(
+    message: impl serde::Serialize,
+    status: Option<&str>,
+    edit: bool,
+) -> serde_json::Value {
+    use serde_json::json;
+    let mut payload = json!(message);
+    let Some(text) = payload["content"].as_str() else {
+        return payload;
+    };
+    if status.is_none() && crate::domain::outbound::alert_origin::notice_body(text).is_none() {
+        return payload;
+    }
+    let mut card = json!(super::status_panel_orphan_store::subagent_message(
+        text,
+        status.unwrap_or_default(),
+        payload["components"][0].as_object().map(|row| json!(row))
+    ));
+    for key in ["nonce", "enforce_nonce", "message_reference"] {
+        if let Some(value) = payload.get_mut(key) {
+            card[key] = value.take();
+        }
+    }
+    if edit {
+        card["content"] = json!(null);
+        card["poll"] = json!(null);
+        card["embeds"] = json!([]);
+        card["sticker_ids"] = json!([]);
+    }
+    card
+}
+
 fn channel_message_builder(
     agent_channel: Option<ChannelId>,
     content: &str,
     reference: Option<(ChannelId, MessageId)>,
     nonce: Option<&str>,
 ) -> Result<CreateMessage, &'static str> {
-    let mut message = text_message(agent_channel)
-        .content(discord_content_or_zwsp(content)?)
-        .allowed_mentions(relay_allowed_mentions());
-    if let Some((reference_channel_id, reference_message_id)) = reference {
-        message = message.reference_message((
-            sdk_channel(reference_channel_id),
-            sdk_message(reference_message_id),
-        ));
-    }
-    if let Some(nonce) = nonce {
-        message = message
-            .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
-            .enforce_nonce(true);
-    }
-    Ok(message)
+    Ok(outbound_text(
+        discord_content_or_zwsp(content)?,
+        link_preview_flags(agent_channel),
+        reference,
+        true,
+        nonce,
+    ))
+}
+
+pub(super) async fn send_notice(
+    http: &serenity::Http,
+    channel_id: ChannelId,
+    content: &str,
+) -> serenity::Result<Message> {
+    let message =
+        channel_message_builder(None, content, None, None).map_err(serenity::Error::Other)?;
+    post_message(http, channel_id, message_payload(message, None, false)).await
 }
 
 pub async fn send_channel_message(
@@ -204,7 +263,12 @@ pub async fn send_channel_message_reply(
         .content(content)
         .reference_message(original)
         .allowed_mentions(relay_allowed_mentions().replied_user(false));
-    post_message(http, channel_id(original.channel_id), reply).await
+    post_message(
+        http,
+        channel_id(original.channel_id),
+        message_payload(reply, None, false),
+    )
+    .await
 }
 
 pub async fn send_channel_message_pinging_only(
@@ -274,7 +338,7 @@ pub(in crate::services::chat) async fn send_notice_with_reference(
 ) -> serenity::Result<Message> {
     let notice = channel_message_builder(None, content, Some((reference_channel, message)), None)
         .map_err(serenity::Error::Other)?;
-    post_message(http, channel, notice).await
+    post_message(http, channel, message_payload(notice, None, false)).await
 }
 
 pub async fn send_channel_message_with_components(
@@ -333,6 +397,87 @@ pub async fn edit_channel_message(
 ) -> serenity::Result<Message> {
     let edit = channel_edit_builder(Some(content), None).map_err(serenity::Error::Other)?;
     dispatch_channel_edit(http, channel_id, message_id, edit).await
+}
+
+pub(super) async fn resend_input(http: &serenity::Http, channel: u64, id: u64) -> Option<Message> {
+    let message: Message = serde_json::from_value(
+        channel_message_value(http, ChannelId::new(channel), MessageId::new(id))
+            .await
+            .ok()?,
+    )
+    .ok()?;
+    (message.channel_id.get() == channel
+        && message.id.get() == id
+        && !message.author.bot
+        && message.webhook_id.is_none()
+        && !message.content.trim().is_empty()
+        && message.attachments.is_empty())
+    .then_some(message)
+}
+
+pub(super) fn notice_title(raw: &serde_json::Value) -> Option<&str> {
+    crate::domain::outbound::alert_origin::notice_body(card_text(&raw["components"])?)
+        .and_then(|body| body.lines().next())
+        .filter(|title| !title.is_empty())
+}
+
+pub(super) fn card_text(components: &serde_json::Value) -> Option<&str> {
+    let first = &components[0];
+    let text = &first["components"][0];
+    (first["type"] == 17 && text["type"] == 10)
+        .then(|| text["content"].as_str())
+        .flatten()
+}
+
+pub(super) fn observed_message(mut raw: serde_json::Value) -> serenity::Result<Message> {
+    if raw["content"] == ""
+        && let Some(text) = card_text(&raw["components"])
+    {
+        raw["content"] = text.into();
+    }
+    Ok(serde_json::from_value(raw)?)
+}
+
+pub(super) async fn observed(
+    http: &serenity::Http,
+    channel: u64,
+    id: std::num::NonZeroU64,
+) -> serenity::Result<Message> {
+    observed_message(
+        channel_message_value(http, ChannelId::new(channel), MessageId::new(id.get())).await?,
+    )
+}
+
+pub(super) async fn raw_history(
+    http: &serenity::Http,
+    channel: u64,
+    cursor: Option<(&'static str, u64)>,
+    limit: usize,
+) -> serenity::Result<Vec<serde_json::Value>> {
+    let mut params = vec![("limit", limit.min(100).to_string())];
+    params.extend(cursor.map(|(key, id)| (key, id.to_string())));
+    let route = Route::ChannelMessages {
+        channel_id: serenity::ChannelId::new(channel),
+    };
+    discord_json(
+        http,
+        Request::new(route, LightMethod::Get).params(Some(params)),
+        "history",
+    )
+    .await
+}
+
+pub(super) async fn history(
+    http: &serenity::Http,
+    channel: u64,
+    cursor: Option<(&'static str, u64)>,
+    limit: usize,
+) -> serenity::Result<Vec<Message>> {
+    raw_history(http, channel, cursor, limit)
+        .await?
+        .into_iter()
+        .map(observed_message)
+        .collect()
 }
 
 pub async fn channel_message_value(
@@ -444,19 +589,22 @@ pub async fn dispatch_channel_card(
     post_message(http, channel_id, without_link_previews(card)?).await
 }
 
+pub(super) fn post_request(channel_id: ChannelId) -> Request<'static> {
+    Request::new(
+        Route::ChannelMessages {
+            channel_id: sdk_channel(channel_id),
+        },
+        LightMethod::Post,
+    )
+}
+
 pub(super) fn post_message<'a>(
     http: &'a serenity::Http,
     channel_id: ChannelId,
     message: impl serde::Serialize,
 ) -> BoxFuture<'a, serenity::Result<Message>> {
-    let request = Request::new(
-        Route::ChannelMessages {
-            channel_id: sdk_channel(channel_id),
-        },
-        LightMethod::Post,
-    );
     let payload = serde_json::to_value(message);
-    Box::pin(async move { write_message(http, request, payload?).await })
+    Box::pin(async move { write_message(http, post_request(channel_id), payload?).await })
 }
 
 fn text_flags(
@@ -507,8 +655,34 @@ async fn write_message(
             );
         }
     }
-    let request = request.body(Some(serde_json::to_vec(&payload)?));
-    discord_json(http, request, "post").await
+    let send = |payload: &serde_json::Value| {
+        discord_json(
+            http,
+            request
+                .clone()
+                .body(Some(serde_json::to_vec(payload).expect("JSON value"))),
+            "post",
+        )
+    };
+    let raw = match send(&payload).await {
+        Err(serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(ref e)))
+            if e.status_code.as_u16() == 400
+                && e.error.code == 50035
+                && request.method_ref() == &LightMethod::Post
+                && payload["components"][1].is_null()
+                && payload["components"][0]["components"][1].is_null()
+                && let Some(text) = card_text(&payload["components"])
+                && crate::domain::outbound::alert_origin::notice_body(text).is_some() =>
+        {
+            let mut plain = payload.clone();
+            plain["content"] = text.into();
+            plain["flags"] = NO_LINK_PREVIEWS.bits().into();
+            plain["components"] = serde_json::json!([]);
+            send(&plain).await?
+        }
+        result => result?,
+    };
+    observed_message(raw)
 }
 
 pub async fn delete_channel_message(

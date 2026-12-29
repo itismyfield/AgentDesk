@@ -48,7 +48,7 @@ async fn report_queue_save_failure(
         return Ok(());
     }
     rate_limit_wait(&data.shared.api_timestamps, commit.channel_id).await;
-    let _ = crate::services::chat::http::send_channel_message(
+    let _ = crate::services::chat::http::send_notice(
         &ctx.http,
         commit.channel_id,
         "⚠️ 메시지 큐 저장 중 오류가 감지되어 접수 표시를 생략했어.",
@@ -222,6 +222,12 @@ pub async fn handle_event(
             #[cfg(unix)]
             if super::super::subagent_card::is_output_thread(channel_id) {
                 return Ok(());
+            }
+            if new_message.author.bot && new_message.content.is_empty() && !new_message.attachments.is_empty() {
+                let raw = http::channel_message_value(&ctx.http, channel_id, ids::message_id(new_message.id)).await?;
+                if http::notice_title(&raw).is_some() {
+                    return Ok(());
+                }
             }
             let message = new_message.id.get();
             let dedup = Span::start(message, "dedup");

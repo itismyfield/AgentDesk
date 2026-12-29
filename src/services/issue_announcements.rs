@@ -415,24 +415,17 @@ pub async fn send_issue_announcement_message(
     let channel_id_num = channel_id
         .parse::<u64>()
         .map_err(|error| format!("invalid issue announcement channel id {channel_id}: {error}"))?;
-    if let Some(message_id) = edit_message_id {
-        let message_id = message_id.trim();
-        message_id.parse::<u64>().map_err(|error| {
-            format!("invalid issue announcement edit message id {message_id}: {error}")
-        })?;
-        return client
-            .edit_message(channel_id, message_id, content)
-            .await
-            .map_err(|error| error.to_string());
-    }
-
-    let message = OutboundIntent::new(
+    let mut message = OutboundIntent::new(
         correlation_id,
         event_id,
         content,
         OutboundTargetKey::channel(channel_id_num),
         DiscordOutboundPolicy::review_notification(),
     );
+    if let Some(message_id) = edit_message_id {
+        let message_id = crate::domain::outbound::result::parse_message_id(message_id.trim())?;
+        message.operation = crate::domain::outbound::OutboundOperationKey::Edit { message_id };
+    }
     match client.deliver(message).await {
         DeliveryResult::Sent { messages, .. }
         | DeliveryResult::Fallback { messages, .. }

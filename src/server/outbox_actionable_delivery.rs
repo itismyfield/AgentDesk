@@ -68,6 +68,45 @@ fn delivery_content(content: &str, source: &str, reason_code: Option<&str>) -> S
     }
 }
 
+fn card_notice(row: &PendingMessageOutboxRow) -> bool {
+    matches!(
+        (row.source.as_str(), row.reason_code.as_deref()),
+        ("queue_overflow_notice", Some("queue_overflow.evict"))
+            | (
+                "retained_input_notice",
+                Some(
+                    "refused.readiness_unproven"
+                        | "retained.unconfirmed"
+                        | "provider.exit"
+                        | "pending.unproven"
+                )
+            )
+            | (
+                "lifecycle_notifier",
+                Some(
+                    "lifecycle.session_resume_failed"
+                        | "session_rotation.kept"
+                        | "effort.restart_interrupted"
+                )
+            )
+            | ("tui_o_alarm", Some("tui_o.writer_alarm"))
+            | (
+                "system",
+                Some(
+                    "project_done"
+                        | "project_engine"
+                        | "remote_agent.timeout"
+                        | "remote_agent.registration_failed"
+                        | "remote_agent.delivery_unknown"
+                )
+            )
+            | (
+                "routine-runtime",
+                Some("routine_run_attention" | "routine_paused")
+            )
+    )
+}
+
 pub(super) fn delivery_options(
     row: &PendingMessageOutboxRow,
 ) -> Result<crate::services::chat::outbound::send_gate::ManualOutboundOptions, &'static str> {
@@ -75,6 +114,7 @@ pub(super) fn delivery_options(
         crate::services::chat::outbound::send_gate::ManualOutboundOptions {
             allow_unbound_internal_channel: true,
             trusted_internal_outbox: true,
+            notice: card_notice(row),
             channel_owner_provider: if row.source
                 == crate::services::message_outbox::LIFECYCLE_NOTIFIER_SOURCE
                 && row.reason_code.as_deref() == Some("lifecycle.background_task_complete")

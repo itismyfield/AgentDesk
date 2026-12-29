@@ -74,7 +74,8 @@ pub async fn post_raw_message_once(
     flags: MessageFlags,
 ) -> Result<String, DispatchMessagePostError> {
     let message_url = discord_api_url(base_url, &format!("/channels/{channel_id}/messages"));
-    let payload = relay_message_payload(message, flags);
+    let payload =
+        super::super::http::message_payload(relay_message_payload(message, flags), None, false);
     let response = send_with_rate_limit_retry(|| {
         client
             .post(&message_url)
@@ -115,7 +116,11 @@ pub async fn edit_raw_message_once(
         client
             .patch(&url)
             .header("Authorization", format!("Bot {}", token))
-            .json(&serde_json::json!({ "content": content, "flags": flags.bits() }))
+            .json(&super::super::http::message_payload(
+                serde_json::json!({"content":content,"flags":flags.bits()}),
+                None,
+                true,
+            ))
     })
     .await
     .map_err(|error| {

@@ -263,12 +263,8 @@ mod turn {
                             channel,
                         )
                         .await;
-                        let _ = crate::services::chat::http::dispatch_channel_message(
-                            &http,
-                            channel,
-                            serenity::CreateMessage::new().content(text),
-                        )
-                        .await;
+                        let _ =
+                            crate::services::chat::http::send_notice(&http, channel, &text).await;
                     })
                 }),
                 delete_recap: Arc::new(move |channel, message| {

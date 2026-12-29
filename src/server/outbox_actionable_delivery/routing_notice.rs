@@ -136,7 +136,14 @@ pub(super) async fn deliver_owned(
         }
         let message = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            send_gate::mailbox_receipt(http, (owner.channel, owner.bot), &content, &nonce, started),
+            send_gate::mailbox_receipt(
+                http,
+                (owner.channel, owner.bot),
+                &content,
+                &nonce,
+                started,
+                super::card_notice(row),
+            ),
         )
         .await
         .map_err(retryable)??;

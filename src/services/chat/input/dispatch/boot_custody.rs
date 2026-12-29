@@ -415,8 +415,8 @@ mod retry {
                     _ => NOTICE_TEXT,
                 };
                 let mut message = direct_intent(channel, text, false);
-                message.nonce = Some(marker.clone());
-                message.footer = Some(marker);
+                message.nonce = Some(marker);
+                message.reference = Some((channel, input));
                 match shared.outbound()?.deliver(message).await {
                     DeliveryResult::TransientFailure {
                         reason: error,

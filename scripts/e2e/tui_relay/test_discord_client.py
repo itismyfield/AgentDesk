@@ -346,6 +346,17 @@ class DiscordClientFetchMessages(unittest.TestCase):
         self.addCleanup(error.close)
         return error
 
+    def test_empty_content_reads_card_without_replacing_plain_replies(self):
+        body = {"type": 10, "content": "visible failure"}
+        rows = [{"type": 17, "components": [body]}]
+        self.urlopen.side_effect = [_Response({"messages": [
+            {"content": "", "components": rows},
+            {"content": "plain", "components": rows},
+            {"content": "", "components": [{"type": 1, "components": [body]}]},
+        ]})]
+        observed = self.client.fetch_messages("channel")
+        self.assertEqual([m["content"] for m in observed], ["visible failure", "plain", ""])
+
     def test_wrapped_rate_limit_then_final_refetch_ingests_messages(self):
         message = {"id": "10", "content": "final [E2E:EDIT]"}
         self.urlopen.side_effect = [

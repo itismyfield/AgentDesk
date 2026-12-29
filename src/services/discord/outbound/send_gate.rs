@@ -24,6 +24,7 @@ pub(super) fn production_manual_outbound_client(
 ) -> SerenityManualOutboundClient {
     SerenityManualOutboundClient {
         http,
+        notice: false,
         untrusted_text: false,
         preview_parent: None,
         handoff: None,
@@ -36,6 +37,7 @@ pub struct ManualOutboundOptions {
     pub command_audit_actor: Option<crate::services::chat::command_audit::CommandActor>,
     pub allow_unbound_internal_channel: bool,
     pub trusted_internal_outbox: bool,
+    pub notice: bool,
     pub channel_owner_provider: Option<ProviderKind>,
     pub record_transcript: bool,
     pub transcript_source_label: Option<String>,
@@ -64,7 +66,7 @@ pub async fn post_routing_notice(
 ) -> Result<String, (&'static str, String)> {
     let channel = ChannelId::new(channel_id);
     let http = resolve_manual_bot_http(registry, bot, channel, &Default::default()).await?;
-    post_stored_notice(http, channel_id, content, nonce, false)
+    post_stored_notice(http, channel_id, content, nonce, false, true)
         .await
         .map_err(|(_, reason)| ("500 Internal Server Error", reason))
 }
@@ -75,9 +77,11 @@ pub async fn post_stored_notice(
     content: &str,
     nonce: &str,
     untrusted_text: bool,
+    notice: bool,
 ) -> Result<String, (&'static str, String)> {
     super::manual_delivery::post_with_stored_nonce(
         &SerenityManualOutboundClient {
+            notice,
             untrusted_text,
             ..production_manual_outbound_client(http)
         },
@@ -94,12 +98,13 @@ pub async fn mailbox_receipt(
     content: &str,
     nonce: &str,
     started: Option<chrono::DateTime<chrono::Utc>>,
+    notice: bool,
 ) -> Result<String, (&'static str, String)> {
     use super::super::cards::{
         CardPostReconcile, content_hash, gateway::reconcile_post, nonce_retry_allowed,
     };
     let Some(start) = started.filter(|t| !nonce_retry_allowed(*t, chrono::Utc::now())) else {
-        return post_stored_notice(http, channel, content, nonce, true).await;
+        return post_stored_notice(http, channel, content, nonce, true, notice).await;
     };
     match reconcile_post(
         &http,
@@ -442,6 +447,7 @@ pub async fn send_manual_message<'a>(
         Err((status, body)) => return ManualSend::BotUnavailable(status, body),
     };
     let outbound_client = SerenityManualOutboundClient {
+        notice: options.trusted_internal_outbox && options.notice,
         preview_parent,
         handoff: options.handoff.take(),
         ..production_manual_outbound_client(http)

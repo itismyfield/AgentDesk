@@ -10,7 +10,6 @@ pub struct OutboundIntent {
     pub operation: OutboundOperationKey,
     pub reference: Option<(ChannelId, MessageId)>,
     pub nonce: Option<String>,
-    pub footer: Option<String>,
     pub policy: DiscordOutboundPolicy,
 }
 
@@ -29,7 +28,6 @@ impl OutboundIntent {
             operation: OutboundOperationKey::Send,
             reference: None,
             nonce: None,
-            footer: None,
             policy,
         }
     }

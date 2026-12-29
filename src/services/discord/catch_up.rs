@@ -322,7 +322,10 @@ pub async fn catch_up_missed_messages(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) {
-    let api = SerenityCatchUpDiscordApi { http };
+    let api = SerenityCatchUpDiscordApi {
+        http,
+        notices: Default::default(),
+    };
     catch_up_missed_messages_with_api(&api, shared, provider).await;
 }
 
@@ -383,7 +386,10 @@ pub(super) async fn boot_catch_up<R: Future>(
     register_candidates: RegisterCandidates,
     restore: R,
 ) -> R::Output {
-    let api = SerenityCatchUpDiscordApi { http };
+    let api = SerenityCatchUpDiscordApi {
+        http,
+        notices: Default::default(),
+    };
     boot_catch_up_with_api(
         http,
         gateway,
