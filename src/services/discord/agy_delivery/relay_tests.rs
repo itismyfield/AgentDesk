@@ -357,12 +357,14 @@ struct Peer(Lines<BufReader<OwnedReadHalf>>, OwnedWriteHalf);
 
 impl Peer {
     async fn start(root: &Path) -> (TestRelay, Self) {
-        Self::start_as(root, Dialect::Agy.id()).await
+        Self::start_as(root, Dialect::Agy.id(), 41).await
     }
 
-    async fn start_as(root: &Path, provider: &str) -> (TestRelay, Self) {
+    async fn start_as(root: &Path, provider: &str, channel: u64) -> (TestRelay, Self) {
         let listener = UnixListener::bind(root.join("fake-acp")).unwrap();
         let mut plan = TestRelay::plan();
+        plan.logical_channel = channel;
+        plan.owner.channel_id = channel.to_string();
         plan.owner.provider = provider.into();
         plan.owner.runtime_root = root.display().to_string();
         let relay = TestRelay::start_approved(
