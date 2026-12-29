@@ -34,7 +34,7 @@ function* encode(pcm16: Buffer, rate: number, tail: boolean, encoder: Encoder) {
 
 export function connectAudio(
   link: AudioLink, generation: number, bots: Set<string>,
-  emit: (event: VoiceEvent) => void, stalled: () => void,
+  emit: (event: VoiceEvent) => void, stalled: () => void, owner?: string,
 ) {
   const { speaking } = link.receiver
   const inputs = new Map<string, {
@@ -48,7 +48,7 @@ export function connectAudio(
   const watch = () => setTimeout(stalled, 6000)
 
   function start(userId: string) {
-    if (bots.has(userId) || inputs.has(userId)) return
+    if ((owner && owner !== userId) || bots.has(userId) || inputs.has(userId)) return
     const stream = link.receiver.subscribe(userId)
     const input = { stream, deadline: watch(), decoded: false }
     inputs.set(userId, input)

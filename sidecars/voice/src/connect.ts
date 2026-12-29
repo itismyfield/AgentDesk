@@ -1,15 +1,16 @@
 import { randomBytes } from 'node:crypto'
 import { answer } from './answer.ts'
 import type { VoiceBudget } from './budget.ts'
-import { classify, turnRequest, VoiceScope, type Classified, type Said } from './classify.ts'
+import { classify, turnRequest, VoiceScope, type Classified } from './classify.ts'
 import type { VoiceCall, VoiceEvent } from './events.ts'
-import { goodbye, phraseClips } from './fillers.ts'
+import { goodbye, notice, phraseClips, unanswered, written } from './fillers.ts'
 import { listen, type Settle, type Turn } from './listen.ts'
 import { modelConfig, ttsModels, type ModelConfig, type VoiceTransport } from './model_config.ts'
+import { recording, recent, said, handoff } from './record.ts'
 import { voicePlayer } from './player.ts'
 import { results, snowflake, statusText, type Api, type Speech, type Target } from './results.ts'
 import { voiceTransport } from './transport.ts'
-import { synthesize, type SpokenClip, type Synthesis } from './tts.ts'
+import { synthesize, type SpokenClip } from './tts.ts'
 
 interface Binding extends Target {
   callId: string; generation: number; guildId: string; ownerId: string; ownerVerified: boolean; externalConsent: boolean
@@ -17,13 +18,13 @@ interface Binding extends Target {
 interface Ports {
   config?: ModelConfig; split?: boolean; lateMs?: number; budget: VoiceBudget; call: VoiceCall; api: Api; interaction: VoiceTransport['interaction']
   authorized(binding: Readonly<Binding>): boolean
-  phrasesAuthorized?(): boolean
+  changed?(): void
+  prepared: Parameters<typeof listen>[2]
   failed(): void
-  models?: Parameters<typeof listen>[2]
 }
 type Play = ReturnType<ReturnType<typeof voicePlayer>['stream']>
-type Pending = { ref: string; content: string; id: string; announced: boolean; play?: Play }
-type Instruction = Classified & { foreground: Promise<string | undefined> }
+type Pending = { ref: string; name: string; content: string; id: string; announced: boolean; play?: Play }
+type Instruction = Classified & { foreground: Promise<string | undefined>; unconfirmed?: boolean }
 type Decision = {
   ok: boolean; multiple: boolean; expires_at?: string
   request_id: string; ref: string; agent_id: string; target_channel_id: string; logical_channel_id: string
@@ -32,9 +33,6 @@ type Decision = {
   options: { label: string }[]
 }
 const options = ['승인', '거절'].map(label => ({ label, recommendation_percent: 50 }))
-const notice = '이 방에서 하는 말은 이 기기에 글로 기록하고 30일 동안 보관해. 주인이 한 말과 내 대답은 외부 서비스로 보낼 수 있어.'
-const written = '지금은 소리로 읽을 수 없어서 글로 남겼어.'
-const unanswered = '지금은 답을 못 했어.'
 const unknown = '음성 요청을 보냈는지 확인 못 했어. 글방을 봐 줘. 다시 보내지는 않을게.'
 const murmur = /^\s*(?:(?:응|네|예|그래|으?음|어|아하?|오|와|흠|맞아|좋아|알았어|알겠어|그렇지|그렇구나|그렇네|콜록)[\s,.!~…]*)+(?:(?:진행)?해(?:\s*줘)?[\s.!]*)?$/
 const halt = /^\s*(그만|멈춰|멈추|조용|스톱|잠깐)/
@@ -48,19 +46,17 @@ export function connectVoice(input: Binding, ports: Ports) {
   if (!callId || !agentId || ![ownerId, channelId, guildId, parentId ?? channelId].every(snowflake)) throw new Error('invalid voice binding')
   const scope = new VoiceScope(binding, ports.budget)
   const capability = randomBytes(32).toString('hex')
-  let clip = 0
-  const log = db.prepare('INSERT INTO voice_log(ref,speaker,transcript,confidence) VALUES(?,?,?,?)')
-  const config = modelConfig(ports.config), phrases = phraseClips(ports.budget, config)
-  const cached = (text: string) => {
-    if (!valid() || ports.phrasesAuthorized?.() === false) return
-    try { return savedClip(text, true)?.pcm16 } catch { failed() }
+  const log = recording(db, callId, generation, ports.changed)
+  const { reference } = log
+  const config = modelConfig(ports.config)
+  const sets = new Map(ttsModels.map(tts => [tts, phraseClips(ports.budget, { ...config, tts })]))
+  ports.budget.ttsModel(config.tts)
+  const savedClip = (text: string): SpokenClip | undefined => {
+    const pcm16 = sets.get(ports.budget.voiceModel!)?.read(text)
+    if (pcm16) return { text, pcm16, stream: 'end' }
   }
-  const player = voicePlayer(call, cached, ports.lateMs, text => {
-    log.run(`voice-${callId}-${generation}-reply-${++clip}`, 'assistant', text, null)
-  })
-  const clipSettings = (model?: string) => JSON.stringify([model, config.voice])
-  const readClip = db.prepare('SELECT pcm, settings FROM voice_clips WHERE text=?')
-  const saveClip = db.prepare('INSERT OR REPLACE INTO voice_clips(text,settings,pcm) VALUES(?,?,?)')
+  const cached = (text: string) => valid() ? savedClip(text)?.pcm16 : undefined
+  const player = voicePlayer(call, cached, ports.lateMs, log.heard, log.first)
   const speaker = { userId: ownerId, generation, text: '안내', confidence: 1 }
   function valid() {
     return joined && !left && scope.accepts(speaker) && ports.authorized(binding) === true
@@ -68,15 +64,9 @@ export function connectVoice(input: Binding, ports: Ports) {
   const work = results(binding, read, say, () => !composing && player.idle())
   let pending: Pending | undefined, timer: NodeJS.Timeout | undefined
   let joined = false, left = false, polling = false
-  let speech = Promise.resolve(), noticeAudio: Buffer | undefined
-  const talk: Said[] = []
-  let composing: { asked: Said[]; uncertain?: string; signal: AbortSignal; cut(): void } | undefined
-  const timed = db.prepare('INSERT OR IGNORE INTO voice_answers(ref,first_text_ms,first_clip_ms,requests,rejected,audio) VALUES(?,?,?,?,?,?)')
-  function hear(text = '(말하다가 끊김)') {
-    const last = talk.at(-1)
-    if (last?.role === 'assistant') last.text += ' ' + text
-    else talk.push({ role: 'assistant', text })
-  }
+  let speech = Promise.resolve(), intro: Play | undefined
+  let composing: { asked: string[]; uncertain?: string; signal: AbortSignal; cut(): void } | undefined
+  const timed = db.prepare(`UPDATE voice_answers SET first_text_ms=?,first_clip_ms=?,requests=?,rejected=?,audio=? WHERE ref=?`)
   function request(path: string, body?: unknown, signal?: AbortSignal) {
     const signals = [AbortSignal.timeout(10_000)]
     if (!path.endsWith('/close')) {
@@ -99,21 +89,6 @@ export function connectVoice(input: Binding, ports: Ports) {
       typeof value === 'number' && key.endsWith('_id') ? context?.source : value)
   }
   const io: VoiceTransport = { interaction: ports.interaction, decision: voiceTransport(request).decision }
-  function savedClip(text: string, prepared = false, replaying = false): SpokenClip | undefined {
-    const exact = phrases.read(text)
-    if (exact) return { text, pcm16: exact, stream: 'end' }
-    if (prepared) return
-    const saved = readClip.get(text), models = replaying || ports.budget.ttsModel(config.tts) !== config.tts ? ttsModels : [config.tts]
-    if (saved && models.some(model => clipSettings(model) === saved.settings))
-      return { text, pcm16: Buffer.from(saved.pcm as Uint8Array), stream: 'end' }
-  }
-  async function speak(text: string, fixed: boolean, play?: Play): Promise<Synthesis> {
-    const saved = fixed ? savedClip(text) : undefined
-    if (saved) { play?.(saved); return { clip: saved } }
-    const result = await synthesize(scope, speaker, config, text, io, { signal: play?.signal, play(clip) { if (valid()) play?.(clip) } })
-    if (fixed && 'clip' in result && valid()) saveClip.run(text, clipSettings(result.clip.model), result.clip.pcm16)
-    return result
-  }
   async function unheard(text: string, posted = false) {
     failed()
     const sent = posted || !!text && await send('notify', text).then(() => true, () => false)
@@ -121,20 +96,25 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (!text && valid()) await send('notify', unanswered)
   }
   function replay(text: string) {
-    const play = player.stream(generation, ownerId), saved = savedClip(text, false, true)
+    const play = player.stream(generation, ownerId, { kind: 'notice' }), saved = savedClip(text)
     if (saved && valid()) play(saved)
     play.close()
   }
-  function say(text: string, kind: Speech = 'notice', play = player.stream(generation, ownerId, kind === 'reply' || kind === 'result' ? hear : undefined)) {
+  function say(text: string, kind: Speech = 'notice', play = player.stream(generation, ownerId, { kind })) {
+    if (kind === 'intro') intro = play
+    const saved = kind !== 'result' && savedClip(text)
+    if (saved && valid()) {
+      play(saved)
+      play.close()
+      return Promise.resolve()
+    }
     speech = speech.then(async () => {
       if (!valid() || play.signal.aborted) return
       try {
-        const result = await speak(text, kind !== 'result', play)
-        if ('clip' in result && valid()) {
-          if (text === notice) noticeAudio = result.clip.pcm16
-        } else if ('error' in result && valid() && !play.signal.aborted) {
+        const result = await synthesize(scope, speaker, config, text, io, { signal: play.signal, play(clip) { if (valid()) play(clip) } })
+        if ('error' in result && valid() && !play.signal.aborted) {
           play.close()
-          await (kind === 'progress' ? failed() : unheard(text, kind === 'result'))
+          await (kind === 'progress' || kind === 'intro' || kind === 'arrival' ? failed() : unheard(text, kind === 'result'))
         }
       } finally { if (valid()) play.close() }
     }).catch(failed)
@@ -158,8 +138,8 @@ export function connectVoice(input: Binding, ports: Ports) {
     try {
       const id = await send('command', p.content)
       db.prepare("UPDATE voice_requests SET state='sent', message=? WHERE ref=?").run(id, p.ref)
-      work.track(id, p.content.slice(p.content.indexOf('\n') + 1))
-      if (!p.id) respond(p, '찾아볼게.')
+      work.track(id, p.name)
+      if (!p.id) p.play?.close()
     } catch { respond(p, unknown); failed() }
   }
   async function close(p: Pending) {
@@ -191,24 +171,28 @@ export function connectVoice(input: Binding, ports: Ports) {
       await send('notify', '음성 요청 확인 https://discord.com/channels/' + guildId + '/' + d.forum_thread_id)
     }
   }
-  async function converse(u: Turn, said: Said, instruction: Instruction, fill?: 'check' | 'think') {
+  async function converse(u: Turn, instruction: Instruction, fill?: 'check' | 'think') {
     const hint = actions.find(x => x === instruction.uncertain)
     const open = composing?.signal.aborted ? undefined : composing
-    const asked = [...open?.asked ?? [], said], uncertain = hint ?? open?.uncertain
+    const asked = [...open?.asked ?? [], reference(u)], uncertain = hint ?? open?.uncertain
     open?.cut()
-    const play = player.stream(generation, ownerId, hear, fill)
+    const play = player.stream(generation, ownerId, { kind: 'reply', refs: asked }, fill)
     const mine = composing = { asked, uncertain, signal: play.signal, cut: play.cut }
     try {
       const tasks = work.tasks(await instruction.foreground)
       if (!valid() || play.signal.aborted) return
       const status = instruction.intent === 'status' && !open ? statusText(tasks) : undefined
       if (status && !tasks.some(task => task.name)) return await say(status, 'reply', play)
-      const result = await answer(scope, { ...u, text: asked.map(x => x.text).join('\n') }, config, io, clip => {
+      const lines = log.read()
+      const text = lines.filter(l => asked.includes(l.ref)).map(l => l.text).join('\n')
+      const result = await answer(scope, { ...u, text }, config, io, clip => {
         if (composing === mine) composing = undefined
         if (valid()) play(clip)
-      }, ports.split, play.signal, { conversation: talk.filter(x => !asked.includes(x)), tasks,
-        waiting_decision: pending?.content, uncertain_intent: uncertain })
-      timed.run(reference(u), result.firstTextMs ?? null, result.firstClipMs ?? null, result.requests, result.rejected, result.audio)
+      }, ports.split, play.signal, { conversation: lines.filter(x => !asked.includes(x.ref)).map(said), tasks,
+        waiting_decision: pending?.name, uncertain_intent: uncertain, tasks_unconfirmed: instruction.unconfirmed }, () => {
+          if (valid()) for (const ref of asked) db.prepare('UPDATE voice_answers SET text_ms=?-end_ms WHERE ref=?').run(Date.now(), ref)
+        })
+      if (!left) timed.run(result.firstTextMs ?? null, result.firstClipMs ?? null, result.requests, result.rejected, result.audio, reference(u))
       if (!valid() || play.signal.aborted || result.audio === 'ready') return
       if (status && result.firstClipMs === undefined) {
         if (!result.completed) { failed(); return await say(status, 'reply', play) }
@@ -239,24 +223,22 @@ export function connectVoice(input: Binding, ports: Ports) {
     const { intent, uncertain } = result
     if (intent === 'not_for_me') return settle()
     settle(intent === 'stop' || intent === 'stop_speaking' || (uncertain && halted) ? 'stop' : 'continued')
-    const said: Said = { role: 'user', text: u.text }
-    talk.push(said)
     if (intent === 'stop_speaking') return
     if (intent === 'stop') return work.cancel(await result.foreground)
-    if (intent === 'status') return converse(u, said, result, 'check')
-    if (result.route === 'conversation') return converse(u, said, result, uncertain && halted ? undefined : 'think')
+    if (intent === 'status') return converse(u, result, 'check')
+    if (result.route === 'conversation') return converse(u, result, uncertain && halted ? undefined : 'think')
     if (intent === 'approval') return say(pending ? '승인이나 거절은 결정 글에서 골라 줘.' : '지금 기다리는 결정은 없어. 맡길 일이 있으면 무슨 일인지 말해 줘.', 'reply')
     if (pending) return say('아직 고르지 않은 결정 글이 있어. 그것부터 골라 주고 새 일은 다시 말해 줘.', 'reply')
     const draft = turnRequest(scope, u, result)
     if (!draft) return
     const ref = reference(u)
     const direct = result.route === 'direct' && result.intent === 'research'
-    const content = (direct ? draft.note : '음성에서 온 요청, 잘못 들었을 수 있음.') + '\n' + draft.request
+    const content = handoff(log.read().filter(l => l.ref !== ref), direct ? draft.note : '음성에서 온 요청, 잘못 들었을 수 있음.', draft.request)
     if (content.length > 1200) return say('요청이 너무 길어. 글로 남겨 줘.')
-    const p: Pending = { ref, content, id: '', announced: false }
+    const p: Pending = { ref, name: draft.request, content, id: '', announced: false }
     const insert = db.prepare("INSERT OR IGNORE INTO voice_requests(ref,owner,channel,agent,content,state) VALUES(?,?,?,?,?,'waiting')")
     if (!insert.run(ref, ownerId, channelId, agentId, content).changes) return
-    p.play = player.stream(generation, ownerId, undefined, 'work')
+    p.play = player.stream(generation, ownerId, { kind: 'notice', refs: [ref] }, 'work')
     if (direct) return deliver(p)
     pending = p
     try {
@@ -276,46 +258,64 @@ export function connectVoice(input: Binding, ports: Ports) {
     }
   }
   function context() {
-    const speaking = player.playing(), last = talk.at(-1)
-    const asked = /[?？]\s*$/.test(speaking) || (last?.role === 'assistant' && /[?？]\s*$/.test(last.text))
-    const scene = { recent: talk.slice(-6), speaking: !!speaking, assistant_asked: asked, waiting_decision: !!pending }
+    const speaking = player.playing(), lines = log.read()
+    const last = lines.findLast(l => l.role === 'user' || l.kind === 'reply' || l.kind === 'result')
+    const question = /[?？]\s*$/
+    const asked = question.test(speaking) || (last?.role === 'assistant' && question.test(last.text))
+    const scene = { recent: recent(lines).map(said), opening: log.opening(), speaking: !!speaking, assistant_asked: asked, waiting_decision: !!pending }
     return { scene, key: JSON.stringify([scene, speaking, pending?.ref]) }
   }
-  async function decide(turn: Turn, signal: AbortSignal, observed?: ReturnType<typeof work.snapshot>) {
+  let lastActive: string | undefined
+  function observeWork() {
+    let ready: (() => string | undefined) | undefined
+    const pending = work.snapshot().then(read => ready = read, () => undefined)
+    return { pending, current: () => ready }
+  }
+  async function decide(turn: Turn, signal: AbortSignal, observed?: ReturnType<typeof observeWork>) {
     const { scene, key } = context()
     if (!valid() || signal.aborted) return { key: '' }
-    if (murmur.test(turn.text) && !scene.assistant_asked && (scene.speaking || !pending)) return { key }
-    if (turn.confidence !== null && turn.confidence < 0.9) return { key, result: 'clarify' as const }
-    const foreground = observed ?? work.snapshot().catch(() => () => undefined)
+    if (!scene.opening && murmur.test(turn.text) && !scene.assistant_asked && (scene.speaking || !pending)) return { key }
+    if (!scope.accepts(turn)) return { key, result: 'clarify' as const }
+    const foreground = observed ?? observeWork()
     const result = await classify(scope, turn, io, scene, signal)
-    return { key, result, foreground }
+    return { key, result, foreground, ms: Date.now() - turn.endMs }
   }
-  const reference = (turn: Turn) => `voice-${callId}-${generation}-${turn.utterance}`
   const receiveAudio = listen(ownerId, {
     playing: player.playing, failed,
     speech(userId) {
       if (userId !== ownerId) return
       const id = player.observe({ type: 'speechStart', userId, generation })
       if (id !== undefined) return (decision = 'backchannel') => {
+        if (decision === 'continued' || decision === 'stop') intro?.cut()
         work.speechDecision(decision)
         player.speechDecision(generation, id, decision)
       }
     },
     record(turn) {
-      log.run(reference(turn), turn.userId, turn.text, turn.confidence)
+      if (turn.userId === ownerId && valid()) log.record(turn)
     },
     classify: (_, turn, signal) => decide(turn, signal),
     async accept(turn, guess, settle, signal) {
       if (!valid() || signal.aborted) return settle('stop')
       if (guess.key !== context().key) guess = await decide(turn, signal, guess.foreground)
       if (!valid() || signal.aborted) return settle('stop')
-      if (guess.key !== context().key) { settle(); return failed() }
+      const ms = guess.ms ?? Date.now() - turn.endMs
+      if (guess.key !== context().key) { log.classify(turn, ms, 4); settle(); return failed() }
       const result = guess.result
-      const foreground = guess.foreground?.then(observe => valid() ? observe() : undefined)
+      if (!result || result === 'clarify' || result.intent === 'not_for_me')
+        log.classify(turn, ms, !result ? 1 : result === 'clarify' ? 2 : 3)
+      else log.classify(turn, ms, result.intent === 'stop_speaking' ? 5 : 0, result.uncertain ? 1 : 2)
+      const read = guess.foreground?.current()
+      const wait = result && result !== 'clarify' && (result.intent === 'stop' || result.intent === 'status')
+      const observation = wait ? guess.foreground!.pending : Promise.resolve(read)
+      const foreground = observation.then(get => {
+        if (get && valid()) return lastActive = get()
+        if (!wait) return lastActive
+      })
       void accept(turn, result && result !== 'clarify'
-        ? { ...result, foreground: foreground ?? Promise.resolve(undefined) } : result, settle).catch(failed)
+        ? { ...result, foreground, unconfirmed: !wait && !read || undefined } : result, settle).catch(failed)
     },
-  }, ports.models)
+  }, ports.prepared)
 
   async function poll() {
     if (polling || left || !joined) return
@@ -344,8 +344,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       player.observe(event)
       if (await receiveAudio(event) === false) throw new Error('voice models unavailable')
       if (!valid()) return leave()
-      say(notice)
-      void speech.then(async () => { for (const text of [written, unanswered]) if (valid()) await speak(text, true) }).catch(failed)
+      say(notice, 'intro')
       timer = setInterval(poll, 3000).unref()
       const debts = db.prepare("SELECT ref FROM recent_voice_requests WHERE state='sending' AND owner=? AND channel=?")
       for (const { ref } of debts.all(ownerId, channelId))
@@ -355,14 +354,14 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (!valid()) return leave()
     if (event.type === 'participant') {
       if (!event.present && event.userId === ownerId) return leave()
-      if (event.present && noticeAudio) player.say({ text: notice, pcm16: noticeAudio }, generation, ownerId)
+      if (event.present) say(notice, 'arrival')
     }
     if (event.type !== 'speechStart') player.observe(event)
     await receiveAudio(event)
   }
-  return { receive, poll, leave, farewell() {
+  return { receive, poll, leave, heard: log.heard, farewell() {
     if (!joined || left || !binding.ownerVerified || !binding.externalConsent) return
-    const pcm16 = savedClip(goodbye, true)?.pcm16
+    const pcm16 = savedClip(goodbye)?.pcm16
     if (pcm16) return { generation, userId: ownerId, pcm16 }
   } }
 }
