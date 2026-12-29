@@ -15,6 +15,9 @@ pub(super) struct Mate {
 }
 
 pub fn admits(active: &mut BTreeSet<Uuid>, cap: usize, run: &Run) -> bool {
+    if !run.occupies_item_seat() {
+        return true;
+    }
     let admitted = active.len() < cap || active.contains(&run.item_uid);
     if admitted {
         active.insert(run.item_uid);
