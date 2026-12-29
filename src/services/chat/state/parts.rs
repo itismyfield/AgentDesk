@@ -143,7 +143,7 @@ impl RuntimeHttpCache {
     }
 }
 
-use crate::domain::provider::ProviderKind;
+use crate::domain::provider::{Feature, ProviderDescriptor, ProviderInput, ProviderKind};
 
 use super::finish::execution_context::ExecutionContext;
 use super::grant_fence::{GrantFence, GrantGate, ShutdownChange};
@@ -173,8 +173,15 @@ type ProviderSenderPort = for<'a> fn(
 type BotPort<A, T> = for<'a> fn(&'a RuntimeHttpCache, A) -> PortFuture<'a, T>;
 type OutboundPort = fn(&SharedData, Option<&str>) -> Option<Arc<dyn OutboundDelivery>>;
 
+impl SharedData {
+    pub fn require_input(&self, provider: &ProviderKind, input: ProviderInput) -> Feature<()> {
+        (self.runtime_ports.provider_descriptor)(provider)?.require(input)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct RuntimePorts {
+    pub provider_descriptor: fn(&ProviderKind) -> Feature<&'static ProviderDescriptor>,
     pub refresh_writers: for<'a> fn(
         &'a Arc<SharedData>,
         &'a ProviderKind,
