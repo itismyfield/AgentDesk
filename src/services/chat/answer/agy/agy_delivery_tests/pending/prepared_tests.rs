@@ -326,6 +326,7 @@ impl Rig {
         let lease = turn_lease(self.channel, message);
         let execution = placement.nonce();
         let transcript = TranscriptSource {
+            typing_bot: Some("fixture".into()),
             session_key: self.session_key(),
             logical_channel: self.channel,
             channel_name: None,
@@ -836,17 +837,31 @@ fn an_answer_without_a_terminal_continues_once_after_a_server_restart_pg() {
     direct_turns(async |rig: &mut Rig, log: Log| {
         let bound = stored(&rig.pool, &rig.owner).await;
         let hold = interrupted(rig, &log).await;
+        let gate = rig.gate.clone();
+        let channel = rig.channel;
+        let active = || {
+            crate::services::agy_acp::relay::launch::recorded_typing(channel, &gate, "fixture")
+                .is_some()
+        };
+        assert!(!active());
         tokio::join!(restarted(rig), async {
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            let mut changed = crate::services::agy_acp::relay::launch::TYPING_CHANGED.subscribe();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !active() {
+                    changed.changed().await.unwrap();
+                }
+            })
+            .await
+            .expect("typing on the reattached prompt");
             std::fs::remove_file(&hold).unwrap();
         });
+        assert!(!active());
         for text in ["before the pause", "after the pause"] {
             assert_eq!(posts_of(rig, text), 1, "{text}");
         }
         assert_eq!(log.sent().1, 2);
         assert_eq!(stored(&rig.pool, &rig.owner).await, bound);
         kill_direct(&bound).await;
-        assert_eq!(rig.wire.typing.load(Ordering::Relaxed), rig.channel);
     });
 }
 
@@ -1148,6 +1163,42 @@ fn claude_clear_unconfirmed_before_restart_starts_fresh_only_after_exit_pg() {
         );
         rig.end(&fresh).await;
     });
+}
+
+#[test]
+fn official_resume_without_its_file_opens_a_new_conversation_pg() {
+    for opens in [false, true] {
+        official_turns(async |rig: &Rig, log: Log| {
+            let known = rig.selector().await;
+            assert!(known.is_some());
+            rig.end(&log).await;
+            let mut shared = make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
+            Arc::get_mut(&mut shared).unwrap().provider = rig.dialect.provider();
+            let projection = AgyProjection(shared);
+            let request = rig.request("two");
+            let mut placement = rig.prepare(&request).await.unwrap();
+            rig.serve(&placement);
+            if opens {
+                let turn = turn_lease(rig.channel, rig.channel + 9).key;
+                let place = (&rig.pool, &rig.gate, id(rig.epoch));
+                let cancel = CancelToken::new();
+                let opened =
+                    open_recorded(&placement, &request, place, (turn, &cancel), &projection);
+                opened.await.unwrap();
+                placement = rig.prepare(&request).await.unwrap();
+                assert!(placement.reattach);
+            }
+            let sent = rig.produce_with(&request, placement, rig.channel + 11, &projection);
+            let plan = sent.await.unwrap();
+            let told = plan.footer.payload.contains("새 세션을 시작했습니다");
+            assert_eq!(told, !opens, "{}", plan.footer.payload);
+            assert!(rig.finish(&plan).await);
+            let opened = rig.selector().await;
+            assert!(opened.is_some() && opened != known);
+            assert_eq!(rig.received(), ["one", "two"]);
+            assert_eq!(rig.texts(), ["answer to one", "answer to two"]);
+        });
+    }
 }
 
 #[test]

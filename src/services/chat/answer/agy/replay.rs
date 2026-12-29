@@ -223,7 +223,6 @@ pub struct SteeredInputs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
     Resuming,
-    Resumed,
     Fresh,
 }
 
@@ -240,6 +239,15 @@ pub trait Projection {
         std::future::ready(Ok(()))
     }
 
+    fn holds_conversation(
+        &self,
+        _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+        _: &str,
+        _: EntryPlace<'_>,
+    ) -> impl Future<Output = Result<bool, String>> + Send {
+        std::future::ready(Ok(true))
+    }
+
     fn conversation_ready(
         &self,
         _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
@@ -250,8 +258,6 @@ pub trait Projection {
     fn usage_pool(&self) -> Option<&sqlx::PgPool> {
         None
     }
-
-    fn recorded_prompt_ended(&self, _: TurnLease) {}
 
     fn wait_for_login(
         &self,

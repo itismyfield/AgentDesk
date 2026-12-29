@@ -26,6 +26,10 @@ pub struct Observation {
 }
 
 impl RecordedObserver for Observation {
+    fn typing_bot(&self) -> Option<&str> {
+        Some("fixture")
+    }
+
     fn may_recover(&self) -> bool {
         self.recover
     }

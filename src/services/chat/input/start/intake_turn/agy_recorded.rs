@@ -403,6 +403,7 @@ impl Candidate {
                 origin,
                 inputs: state.input_origin_ids.clone(),
                 transcript: TranscriptSource {
+                    typing_bot: (!state.silent_turn).then(|| shared.token_hash.clone()),
                     session_key: session.to_owned(),
                     logical_channel: target.logical_channel(),
                     channel_name: state.channel_name.clone(),
@@ -549,7 +550,6 @@ impl<P: LatePort> Handoff<P> {
         });
         let unsent = async |error: SetupError| {
             tracing::warn!(channel, %error, "agy prompt failed before send");
-            projection.recorded_prompt_ended(lease);
             if gate.current().epoch() == Some(epoch.get())
                 && let Err(error) = projection
                     .apply(lease, Effect::SettleSession(Some(execution), None))

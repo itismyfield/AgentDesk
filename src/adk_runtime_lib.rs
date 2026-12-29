@@ -125,6 +125,7 @@ pub mod services {
     pub mod provider_auth;
     pub mod provider_auth_profile;
     pub mod provider_cli;
+    pub mod provider_exec;
     pub mod provider_hosting;
     pub mod provider_output_guard;
     pub mod provider_usage;
