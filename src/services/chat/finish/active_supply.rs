@@ -1092,12 +1092,7 @@ impl Port {
         let Ok(owner) = self.owner().await else {
             return;
         };
-        if let Err(detail) = owner.lock().await.resume_publication().await {
-            tracing::debug!(
-                channel_id = self.channel,
-                ?detail,
-                "native publication pending"
-            );
+        if owner.lock().await.resume_publication().await.is_err() {
             return;
         }
         if owner.lock().await.has_pending_reactions()

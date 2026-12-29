@@ -210,7 +210,7 @@ impl AlarmSink for AlarmRouter {
                 },
             );
         } else {
-            locked(&self.health.active).remove(&reason);
+            self.health.clear(channel, "reader_retention_stalled");
         }
     }
 

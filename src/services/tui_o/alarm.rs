@@ -29,7 +29,7 @@ pub trait AlarmNotifier: Send + Sync {
 
 #[derive(Default)]
 pub struct AlarmHealth {
-    raised: Mutex<BTreeMap<String, Option<String>>>,
+    raised: Mutex<BTreeMap<String, BTreeSet<Option<String>>>>,
     notifications: Mutex<HashMap<String, NotificationState>>,
     active: Mutex<BTreeMap<String, String>>,
     agy_posts: Mutex<HashMap<(u64, uuid::Uuid), BTreeSet<u64>>>,
@@ -119,9 +119,11 @@ fn within_window(hit: Instant, now: Instant) -> bool {
 }
 
 impl AlarmHealth {
-    fn latch(&self, reason: &str, detail: Option<&str>) -> bool {
-        let last = locked(&self.raised).insert(reason.to_owned(), detail.map(str::to_owned));
-        last.as_ref().map(Option::as_deref) != Some(detail)
+    fn latch(&self, reason: &str, incident: Option<&str>) -> bool {
+        locked(&self.raised)
+            .entry(reason.to_owned())
+            .or_default()
+            .insert(incident.map(str::to_owned))
     }
 
     fn activate(&self, reason: &str, incident: Option<String>) -> String {
@@ -158,11 +160,7 @@ impl AlarmHealth {
 
     fn clear_halted(&self, channel: u64) {
         let mut active = locked(&self.active);
-        let reason = format!("tui_o:halted:{channel}");
-        active.remove(&reason);
-        if let Some(last) = locked(&self.raised).get_mut(&reason) {
-            *last = None;
-        }
+        active.remove(&format!("tui_o:halted:{channel}"));
         active.remove(&format!("tui_o:blocked:{channel}"));
     }
 
@@ -348,29 +346,31 @@ impl AlarmRouter {
             WriterAlarm::HaltedMissingSource { source, .. } => halt(source_key(source)),
             _ => activate(None),
         };
-        let detail = match alarm {
-            WriterAlarm::Halted { detail } => Some(detail.as_str()),
-            _ => None,
+        let incident = match alarm {
+            WriterAlarm::RetiredSourceGrew {
+                cleanup_history: Some(job),
+                ..
+            } => Some(format!("transition_cleanup:{job}")),
+            _ => incident,
         };
-        if self.health.latch(&reason, detail) {
+        if self.health.latch(&reason, incident.as_deref()) {
             let message = match alarm {
                 WriterAlarm::BindingMissing => "[tui_o] no binding; writer not started",
                 _ => "[tui_o] writer alarm",
             };
-            tracing::warn!(channel, kind, ?alarm, "{message}");
+            tracing::warn!(
+                channel,
+                kind,
+                ?alarm,
+                alert_channel_is_failing = self.alert_channel == Some(channel),
+                "{message}"
+            );
         }
         let Some(notifier) = &self.notifier else {
             return;
         };
         let alert_channel = match self.alert_channel {
-            Some(target) if target == channel => {
-                tracing::warn!(
-                    channel,
-                    kind,
-                    "[tui_o] alert channel is the failing channel; not sent"
-                );
-                return;
-            }
+            Some(target) if target == channel => return,
             Some(target) => target,
             None if channel != 0
                 && user_alarm(kind)
@@ -386,13 +386,6 @@ impl AlarmRouter {
                 channel
             }
             None => return,
-        };
-        let incident = match alarm {
-            WriterAlarm::RetiredSourceGrew {
-                cleanup_history: Some(job),
-                ..
-            } => Some(format!("transition_cleanup:{job}")),
-            _ => incident,
         };
         let notification_key = match &incident {
             Some(id) => format!("{reason}:{id}"),
@@ -590,6 +583,23 @@ pub(super) mod tests {
 
     pub(in crate::services::tui_o) fn sent(recorder: &Recorder) -> Vec<(u64, String)> {
         recorder.0.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn a_new_gateway_loss_warns_once_even_without_a_notification_sink() {
+        let router = AlarmRouter::new(None, None, Arc::default());
+        let warnings = crate::logging::tests::capture_logs_with_default_filter(|| {
+            for _ in 0..2 {
+                router.raise(FAILING, WriterAlarm::PausedNoGateway);
+                router.raise(FAILING, WriterAlarm::PausedNoGateway);
+                router.clear_alarm(FAILING, PAUSED_NO_GATEWAY);
+            }
+        });
+        assert_eq!(
+            warnings.lines().filter(|l| l.contains("WARN")).count(),
+            2,
+            "{warnings}"
+        );
     }
 
     #[test]
