@@ -636,100 +636,163 @@ async fn project_card(pool: &sqlx::PgPool) -> serde_json::Value {
 #[cfg(unix)]
 #[test]
 fn project_first_input_survives_blocked_retry_cap_and_restart_pg() {
+    first_screen(86_030_034, true, Answer::Accept);
+}
+
+#[test]
+fn claude_first_screen_waits_for_start_once_after_restart_pg() {
+    first_screen(86_126_071, false, Answer::Accept);
+}
+
+#[test]
+fn claude_first_screen_refusal_and_close_release_the_input_pg() {
+    first_screen(86_126_072, false, Answer::Decline);
+    first_screen(86_126_073, false, Answer::Close);
+    first_screen(86_126_074, false, Answer::CloseSetup);
+    first_screen(86_126_075, false, Answer::CloseLogin);
+}
+
+#[derive(Clone, Copy)]
+enum Answer {
+    Accept,
+    Decline,
+    Close,
+    CloseSetup,
+    CloseLogin,
+}
+
+fn first_screen(id: u64, project: bool, answer: Answer) {
     use crate::services::claude::hosted_turn::retry_probe;
+    use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use crate::services::discord::recovery_engine::session_reader::reconnect_restarted_sessions_with_shared;
+    use crate::services::discord::router::intake_dispatch::boot_custody::test_support::clear_notice;
+    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
     use crate::services::discord::{
         chat_cards::fixtures::with_desk,
         queue_io::input_owner::{
             admission,
-            drive::Drive,
+            drive::{Drive, grant_stalled_for_tests, wake},
             effect::{Completion, PreparedPayload},
-            pump, recovery, routine,
+            notice, pump, recovery, routine,
         },
         turn_presence::activity::choice_window::CHOICE_WINDOWS,
     };
     use crate::services::session_host::HostKind;
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
     use axum::http::Method;
 
-    let id = 86_030_034;
+    let reboot = !matches!(answer, Answer::Decline);
     with_desk(
-        HostKind::HerdrCore,
-        (id, Some(86_030_035)),
+        if matches!(answer, Answer::Accept) {
+            HostKind::HerdrCore
+        } else {
+            HostKind::Rex
+        },
+        (id, Some(id + 10)),
         true,
         async |desk| {
             let pool = desk.rig.pool().clone();
-            let stage = project_stage(&pool, id).await;
+            let shared = desk.rig.shared.clone();
+            let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+            let supervisor = LiveSupervisor::new(shared.clone(), shared.provider.clone(), id);
+            let stage = if project {
+                Some(project_stage(&pool, id).await)
+            } else {
+                None
+            };
             let path = desk.rig.root.path().join("runtime/input.json");
-            let mut registry = ChannelMailboxRegistry::default();
-            let mut mailbox = registry.handle(id.into());
+            let registry = ChannelMailboxRegistry::default();
+            let mailbox = if reboot {
+                registry.handle(id.into())
+            } else {
+                shared.mailbox(id.into())
+            };
             mailbox
                 .v2_adopt(path.clone(), "owner".into())
                 .await
                 .unwrap();
-            let (first, ticket) =
-                routine::synthetic_original("turn:42", id, "original", 7).unwrap();
+            let (first, ticket) = if project {
+                routine::synthetic_original("turn:42", id, "original", 7).unwrap()
+            } else {
+                use crate::services::turn_orchestrator::test_support::queue_item;
+                (
+                    queue_item(id, 8_000_000_000_000_000_000 + id, 7, 1, "original"),
+                    admission::AdmissionTicket::new(),
+                )
+            };
+            let message = first.message_id;
             assert!(matches!(
                 admission::admit(&mailbox, &first, ticket).await,
                 admission::Admission::Accepted(_)
             ));
-            desk.ask("permission", "trust this folder").await;
-            desk.card(Method::POST, 1, "이 폴더를 신뢰").await;
+            let front = grant_stalled_for_tests(mailbox.clone(), id).await.unwrap();
+            let claim = claim_turn(&mailbox, message, &front)
+                .await
+                .unwrap()
+                .unwrap();
+            let (kind, text, hint) = match answer {
+                Answer::CloseSetup => ("other", "Continue?", "초기 설정"),
+                Answer::CloseLogin => ("auth", "sign in", "로그인"),
+                _ => ("permission", "trust this folder", "이 폴더를 신뢰"),
+            };
+            desk.core.world().sessions[0].ask(kind, text);
+            supervisor.tick().await;
+            let card = desk.card(Method::POST, 1, hint).await.to_string();
+            assert!(
+                card.contains("터미널 목록") && !card.contains("버튼이 생겨요"),
+                "{card}"
+            );
             desk.answerable(1).await;
             let owner = CHOICE_WINDOWS.borrow()[&id].as_ref().unwrap().owner.clone();
-            let cause = RetryWaitCause::PendingUnstarted {
-                nonce: desk.nonce.clone(),
-            };
-            let probe = || {
-                retry_probe::read(
-                    pool.clone(),
-                    owner.clone(),
-                    id,
-                    Some("parent".into()),
-                    cause.clone(),
-                )
+            let nonce = desk.nonce.clone();
+            let cause = if project {
+                RetryWaitCause::PendingUnstarted { nonce }
+            } else {
+                RetryWaitCause::OwnLaunchTimeout { nonce }
             };
             let start = chrono::Utc::now().timestamp_millis() as u64;
-            for n in 0..7 {
-                let now = start + n * 600_000;
-                if n == 4 {
-                    let drained = registry
-                        .restart_drain_all(
-                            &crate::domain::provider::ProviderKind::Claude,
-                            &desk.rig.shared.token_hash,
-                        )
-                        .await;
-                    assert_eq!(drained.queued_count, 1);
-                    desk.restart(|_| {}).await;
-                    desk.card(Method::PATCH, 1, "이 폴더를 신뢰").await;
-                    registry = ChannelMailboxRegistry::default();
-                    mailbox = registry.handle(id.into());
-                    recovery::recover_owner(
-                        &mailbox,
-                        (path.clone(), "owner".into()),
-                        None,
-                        ("claude", id, now),
-                    )
-                    .await
-                    .unwrap();
-                }
-                let front = mailbox
-                    .v2_request(move |slot| {
-                        let owner = slot.as_mut().unwrap();
-                        owner.tick(now)?;
-                        let front = owner.front().ok_or("lost input")?;
-                        assert!(owner.grant_front(&front)?);
-                        Ok(front)
-                    })
-                    .await
-                    .unwrap();
-                let claim = claim_turn(&mailbox, 42, &front).await.unwrap().unwrap();
-
-                let failure = Failure::claimed(&mailbox, &claim);
-                let (cause, read) = (cause.clone(), probe());
-                tokio::task::spawn_blocking(move || failure.wait_for_retry(id, cause, read))
-                    .await
-                    .unwrap();
-                desk.ask("permission", "trust this folder").await;
+            let failure = Failure::claimed(&mailbox, &claim);
+            let read = retry_probe::read(
+                pool.clone(),
+                owner,
+                id,
+                Some("parent".into()),
+                cause.clone(),
+            );
+            tokio::task::spawn_blocking(move || {
+                failure.wait_for_retry(id, &ProviderKind::Claude, cause, read)
+            })
+            .await
+            .unwrap();
+            let mailbox = if reboot {
+                let drained = registry
+                    .restart_drain_all(&ProviderKind::Claude, &desk.rig.shared.token_hash)
+                    .await;
+                assert_eq!(drained.queued_count, 1);
+                let mailbox = desk.rig.shared.mailbox(id.into());
+                recovery::recover_owner(
+                    &mailbox,
+                    (path, "owner".into()),
+                    None,
+                    ("claude", id, start + 3_600_000),
+                )
+                .await
+                .unwrap();
+                assert!(grant_stalled_for_tests(mailbox.clone(), id).await.is_none());
+                let runtime = shared.clone();
+                tokio::task::spawn_blocking(move || {
+                    reconnect_restarted_sessions_with_shared(&runtime, &ProviderKind::Claude)
+                })
+                .await
+                .unwrap();
+                desk.restart(|_| {}).await;
+                desk.card(Method::PATCH, 1, hint).await;
+                mailbox
+            } else {
+                mailbox
+            };
+            if let Some(stage) = stage {
                 let card = project_card(&pool).await;
                 assert_eq!(card["pending"]["reason"], "user_reply");
                 assert!(
@@ -738,30 +801,43 @@ fn project_first_input_survives_blocked_retry_cap_and_restart_pg() {
                         .unwrap()
                         .contains("터미널 목록")
                 );
+                assert_eq!(
+                    crate::db::projects::runs::get(&pool, stage)
+                        .await
+                        .unwrap()
+                        .attempt,
+                    1
+                );
+            } else {
+                let path = desk.rig.root.path().join("runtime/notice.json");
+                assert!(
+                    clear_notice(&path, &shared, id.into(), message.into())
+                        .await
+                        .unwrap()
+                );
             }
-            use crate::test_support::wait::{WAIT_CAP, await_within};
-            assert_eq!(
-                crate::db::projects::runs::get(&pool, stage)
-                    .await
-                    .unwrap()
-                    .attempt,
-                1
-            );
             assert_eq!(desk.posts(), 1);
             assert!(desk.keys().is_empty());
             let nonce = desk.nonce.clone();
             let target = mailbox.clone();
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let (pass, mut settled) = tokio::sync::mpsc::unbounded_channel();
             let drive = Arc::new(Drive {
                 channel: id,
                 mailbox: mailbox.clone(),
                 shutdown: None,
-                settled: None,
+                settled: Some(Arc::new(move || {
+                    let _ = pass.send(());
+                    Box::pin(async {})
+                })),
                 notice: None,
                 handoff: Arc::new(move |front| {
                     let (tx, mailbox, nonce) = (tx.clone(), target.clone(), nonce.clone());
                     Box::pin(async move {
-                        let claim = claim_turn(&mailbox, 42, &front).await.unwrap().unwrap();
+                        let claim = claim_turn(&mailbox, message, &front)
+                            .await
+                            .unwrap()
+                            .unwrap();
                         let prepared = PreparedPayload {
                             frame: front.1.text,
                             sources: vec![],
@@ -784,16 +860,46 @@ fn project_first_input_survives_blocked_retry_cap_and_restart_pg() {
                     })
                 }),
             });
-            let (_, wake) = held_watch::watch_observed(drive, 42);
-            desk.core.world().sessions[0].report("working");
+            for _ in 0..2 {
+                wake(drive.clone());
+                await_within(settled.recv(), WAIT_CAP).await.unwrap();
+                assert!(rx.try_recv().is_err());
+            }
+            let old =
+                set_owner_wake_for_tests(id.into(), Some(Arc::new(move || wake(drive.clone()))));
+            if !matches!(answer, Answer::Accept) {
+                let code = matches!(answer, Answer::Decline).then_some(1);
+                desk.core.world().sessions[0].end(code);
+                desk.tick().await;
+                await_within(settled.recv(), WAIT_CAP).await.unwrap();
+                assert_eq!(
+                    notice::drain(&pool, &mailbox, "claude", id, None)
+                        .await
+                        .unwrap(),
+                    1
+                );
+            } else {
+                desk.core.world().sessions[0].report("idle");
+                desk.tick().await;
+                assert!(grant_stalled_for_tests(mailbox.clone(), id).await.is_none());
+                let path = desk.rig.root.path().join("parent.jsonl");
+                desk.hook(
+                    "SessionStart",
+                    "",
+                    None,
+                    json!({"session_id":"parent","source":"startup","transcript_path":path}),
+                )
+                .await;
+                desk.tick().await;
+                await_within(settled.recv(), WAIT_CAP).await.unwrap();
+                assert_eq!(rx.try_recv().unwrap(), "original");
+                desk.card(Method::PATCH, 1, "창이 닫혔어요").await;
+                if project {
+                    assert!(project_card(&pool).await["pending"].is_null());
+                }
+            }
             desk.tick().await;
-            desk.card(Method::PATCH, 1, "창이 닫혔어요").await;
-            assert!(project_card(&pool).await["pending"].is_null());
-            assert_eq!(
-                await_within(wake, WAIT_CAP).await.unwrap().verdict,
-                held_watch::Verdict::Wake
-            );
-            assert_eq!(await_within(rx.recv(), WAIT_CAP).await.unwrap(), "original");
+            set_owner_wake_for_tests(id.into(), old);
             assert!(
                 mailbox
                     .v2_request(|s| Ok(s.as_ref().unwrap().front().is_none()))

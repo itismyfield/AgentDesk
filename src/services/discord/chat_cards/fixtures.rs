@@ -195,7 +195,7 @@ mod desk {
                 let hash = &rig.shared.token_hash;
                 let key = adk_session::build_namespaced_session_key(hash, &provider, &name);
                 seed_session_row_hashed(rig.pool(), &key, id, hash, None).await;
-                uuid::Uuid::new_v4().simple().to_string()
+                crate::services::tmux_common::spawn_markers::write_spawn_nonce(&name).unwrap()
             } else {
                 hosted_listing(&name).unwrap().0
             };
@@ -325,13 +325,7 @@ mod desk {
     }
 
     impl Desk<'_> {
-        pub(in crate::services::discord::chat_cards) async fn hook(
-            &self,
-            kind: &str,
-            tool: &str,
-            id: Option<&str>,
-            more: Value,
-        ) {
+        pub async fn hook(&self, kind: &str, tool: &str, id: Option<&str>, more: Value) {
             use crate::services::claude_tui::hook_server::{
                 HookServerState, hook_receiver_router_with_state, relay_receipts,
             };
