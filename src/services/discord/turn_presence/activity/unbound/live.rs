@@ -5,6 +5,7 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hos
 use crate::domain::ids::ChannelId;
 use crate::domain::runtime_handoff::LocalTrace;
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::claude_tui::{busy_inject::Screen, hook_server::HookEventKind};
 use crate::services::discord::pg_wakeup::{self, FALLBACK, Subscription, Topic};
 use crate::services::discord::session_canonical_identity::lookup_hosted;
 use crate::services::discord::{SharedData, runtime_store};
@@ -480,6 +481,29 @@ impl Snapshot {
             verdict
         }
     }
+
+    pub fn first_screen_signal(&self) -> Option<(&str, Screen)> {
+        let HostedLookup::Found(row) = &self.canonical else {
+            return None;
+        };
+        let HostedRecord::Known(record) = &row.record else {
+            return None;
+        };
+        let nonce = record.execution_nonce.as_str();
+        if record.state == HostedState::Retired {
+            return Some((nonce, Screen::Gone));
+        }
+        let (event, evidence) = self.files.bindings.iter().rev().find_map(|event| {
+            let BindingRecord::Bound { evidence, .. } = &event.record else {
+                return None;
+            };
+            (event.tmux_session == record.owner.logical_key).then_some((event, evidence))
+        })?;
+        (event.execution_nonce == nonce
+            && evidence.hook_event == HookEventKind::SessionStart.as_str())
+        .then_some((nonce, Screen::Ready))
+    }
+
     pub fn effective_owners(&self) -> &BTreeMap<String, Option<u64>> {
         &self.owners
     }

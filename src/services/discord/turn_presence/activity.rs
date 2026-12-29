@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::services::session_host::with_tmux_source_authority;
 #[cfg(unix)]
 use crate::services::session_host::{
@@ -512,9 +514,30 @@ async fn read_now(
     #[cfg(unix)]
     let tick = _quiet.map_or_else(Instant::now, |(_, now)| now.into_std());
     #[cfg(unix)]
+    use crate::services::claude_tui::busy_inject::Screen;
+    #[cfg(unix)]
+    let observe = async |nonce: &str, screen: Screen| {
+        let Some(mailbox) = shared.mailbox_peek(channel) else {
+            return;
+        };
+        let nonce = nonce.to_owned();
+        let observed = mailbox
+            .v2_request(move |slot| match slot {
+                Some(owner) => owner.observe_first_screen(&nonce, screen),
+                None => Ok(false),
+            })
+            .await;
+        match observed {
+            Ok(true) => shared.owner_wake(channel),
+            Err(error) => tracing::warn!(%channel, %error, "first screen observation not recorded"),
+            _ => {}
+        }
+    };
+    #[cfg(unix)]
+    let mut awaiting_start = None;
+    #[cfg(unix)]
     let (bound, admitted) = match _quiet {
         Some((quiet, now)) => {
-            use crate::db::dispatched_sessions::hosted_execution::HostedState;
             let mut run = quiet.hosted_view(shared, provider, channel, now).await;
             if let Some(pending) = run.take_if(|run| run.record.state == HostedState::Pending) {
                 if let Ok(read) =
@@ -522,8 +545,22 @@ async fn read_now(
                     && reattach_route(channel.get()).as_ref() == Some(&read.route)
                 {
                     choice_window::note(channel.get(), &read, None);
+                    if read.first_screen {
+                        use Osc7501State::Blocked;
+                        let nonce = read.nonce;
+                        match (read.liveness, read.status.map(|s| s.state)) {
+                            (SessionLiveness::Missing, _) => observe(&nonce, Screen::Gone).await,
+                            (_, Some(Blocked)) => observe(&nonce, Screen::Blocked).await,
+                            (SessionLiveness::ProbeFailed, _) => {}
+                            _ => awaiting_start = Some(nonce),
+                        }
+                    }
                 }
-            } else if run.is_none() {
+            } else if let Some(bound) = &run {
+                if *provider == ProviderKind::Claude {
+                    observe(&bound.record.execution_nonce, Screen::Ready).await;
+                }
+            } else {
                 choice_window::forget(channel.get(), &shared.token_hash, provider.as_str());
             }
             (
@@ -547,6 +584,15 @@ async fn read_now(
             {
                 let read = unbound::live::read(shared, provider, channel, watch.clone());
                 let (observed, stamp) = Box::pin(read).await;
+                if _quiet.is_some()
+                    && *provider == ProviderKind::Claude
+                    && observed.reason != "superseded"
+                    && let Some(snapshot) = &stamp.snapshot
+                    && let Some((nonce, signal)) = snapshot.first_screen_signal()
+                    && (awaiting_start.as_deref() == Some(nonce) || signal == Screen::Gone)
+                {
+                    observe(nonce, signal).await;
+                }
                 return Reading {
                     observed,
                     notice: stamp.notice.clone(),
@@ -601,6 +647,7 @@ async fn read_now(
 #[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 struct HostReading {
+    first_screen: bool,
     route: ReattachRoute,
     nonce: String,
     turn: Option<u64>,
@@ -635,6 +682,7 @@ impl HostReading {
         };
         let (status, liveness) = CoreExecution::of(&record).map_or((None, Unknown), read);
         Self {
+            first_screen: record.state == HostedState::Pending && record.owner.provider == "claude",
             nonce: record.execution_nonce,
             route,
             turn: status.as_ref().and_then(|r| r.turn),

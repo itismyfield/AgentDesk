@@ -361,10 +361,11 @@ impl Owner {
         Some(hold.due_at_ms)
     }
 
-    pub(super) fn retain_host_retry_front(
+    pub(super) fn retain_host_front(
         &mut self,
         front: &Front,
         now: u64,
+        cause: &str,
     ) -> Result<(), String> {
         if !self
             .front()
@@ -376,7 +377,7 @@ impl Owner {
         let hold = ReadinessHold {
             identity: member.identity,
             fingerprint: member.fingerprint,
-            cause: "host_retry_cap".into(),
+            cause: cause.into(),
             started_at_ms: now,
             due_at_ms: now,
             identity_held_at_ms: None,

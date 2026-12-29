@@ -114,6 +114,9 @@ pub async fn enqueue(
         _ if refused => {
             "⚠️ 세션이 끝내 준비되지 않아 이 입력은 전달하지 못했습니다. 원문은 보관하지 않으며 자동으로 다시 보내지 않습니다. 필요하면 같은 내용을 새 메시지로 보내 주세요."
         }
+        _ if entry["reason"]["reason"] == "readiness_cap: first_screen_closed" => {
+            "Claude 확인 창이 닫혀 이 글을 전달하지 못했어요. 다시 보내려면 새 글로 올려 주세요."
+        }
         _ if entry["disposition"] == "opaque_unsent" => {
             "⚠️ 일부 출처가 이미 접수되어 이 묶음은 추가로 전달하지 않고 보관했습니다. 다음 입력은 계속 처리합니다. 필요한 새 부분을 따로 보내 주세요. 전체를 다시 보내면 중복 실행될 수 있습니다."
         }

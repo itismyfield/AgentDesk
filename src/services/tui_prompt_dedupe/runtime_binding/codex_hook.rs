@@ -50,9 +50,7 @@ pub fn restore_pending_codex_hosted_source(
     ) {
         return false;
     }
-    if !crate::services::session_host::execution_closing(nonce)
-        && observe_spawn_nonce_marker(logical) == SpawnNonceMarker::Known(nonce.to_owned())
-        && runtime_binding_for_tmux_session_under_source_authority(authority).is_none()
+    if runtime_binding_for_tmux_session_under_source_authority(authority).is_none()
         && restore_hosted_execution_under_source_authority(authority, nonce)
     {
         register_placeholder(authority, channel);
