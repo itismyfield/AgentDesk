@@ -525,6 +525,15 @@ pub fn safe_section(raw: &str) -> Option<String> {
     Some(masked.replace('@', "@\u{200b}"))
 }
 
+pub fn permission_text(raw: &str) -> Option<String> {
+    static HOME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)/(?:users|home)/[\p{L}\p{N}_.-]+/").expect("home directory")
+    });
+    let text = safe_section(raw)?;
+    let expected = suppress_links(&HOME.replace_all(raw, "~/")).replace('@', "@\u{200b}");
+    (text == expected).then_some(text)
+}
+
 pub fn text(raw: &str, limit: usize) -> Option<String> {
     text_masked(&sanitized(raw)?, limit)
 }
