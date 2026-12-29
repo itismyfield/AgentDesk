@@ -954,7 +954,9 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
+        let path = dir.path().join("runtime/native-settlement/codex/42.json");
         for ordinal in 1..=2 {
+            let previous = std::fs::read(&path).unwrap();
             let fault = Watch::new(
                 &dir.path().canonicalize().unwrap(),
                 Plan {
@@ -972,6 +974,12 @@ mod tests {
                 store.wait_commit(),
                 Err(StoreError::Unconfirmed(_))
             ));
+            let fault = (ordinal == 1).then_some(fault);
+            let restore = fault.is_none().then(|| {
+                let published = std::fs::read(&path).unwrap();
+                std::fs::write(&path, previous).unwrap();
+                published
+            });
             let warnings = crate::logging::tests::capture_logs_with_default_filter(|| {
                 for _ in 0..2 {
                     assert!(matches!(
@@ -986,6 +994,9 @@ mod tests {
                 "{warnings}"
             );
             drop(fault);
+            if let Some(published) = restore {
+                std::fs::write(&path, published).unwrap();
+            }
             assert_eq!(
                 runtime.block_on(store.resume_publication()).unwrap(),
                 revision
