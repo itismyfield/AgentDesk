@@ -745,7 +745,11 @@ os._exit(0)"#;
 
     type Served = tokio::task::JoinHandle<std::io::Result<()>>;
 
-    async fn serve_recorded(root: &Path, script: &str) -> (HostedExecution, Served, Controller) {
+    async fn serve_recorded(
+        root: &Path,
+        script: &str,
+        name: &str,
+    ) -> (HostedExecution, Served, Controller) {
         let provider = super::Launch {
             program: "/bin/sh".into(),
             resolution: None,
@@ -754,7 +758,7 @@ os._exit(0)"#;
             env: Vec::new(),
             unset_env: Vec::new(),
         };
-        let launch = relay_launch(root, "antigravity", &provider);
+        let launch = relay_launch(root, name, &provider);
         let (plan, dir) = (launch.plan(), launch.dir().to_owned());
         let nonce = plan.execution_nonce.to_string();
         let mut record = test_support::record(&plan.owner, &nonce, HostedState::Bound);
@@ -781,7 +785,7 @@ os._exit(0)"#;
         let tmp = tempfile::tempdir_in("/tmp").unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let script = "sleep 600 >/dev/null & echo $! > tool; while read -r line; do :; done";
-        let (record, relay, mut client) = serve_recorded(&root, script).await;
+        let (record, relay, mut client) = serve_recorded(&root, script, "antigravity").await;
         let dir = relay_dir(&record);
         let cause = client.intent(json!("one")).await.unwrap().start;
         client.accept(action(cause, "one", b"one\n")).await.unwrap();
@@ -843,12 +847,20 @@ tmp = os.environ.get("CLAUDE_CODE_TMPDIR", "/tmp")
 def start(*argv, **env):
     return subprocess.Popen(argv, start_new_session=True, env={**os.environ, **env}).pid
 def tool_command(name):
+    if sys.argv[1] == "agy": return f"echo $$ > {name}; sleep 600 && :"
     return f"echo $$ > {name}; sleep 600 && pwd -P >| {tmp}/claude-ab12-cwd"
 other_claude = """import os, subprocess
-subprocess.run(["/bin/sh", "-c", os.environ["TOOL"]], start_new_session=True)"""
+child = subprocess.Popen(["/bin/sh", "-c", os.environ["TOOL"]], start_new_session=True)
+if "DETACH" not in os.environ: child.wait()"""
 tool = start("/bin/sh", "-c", tool_command("tool"))
 start(sys.executable, "-c", other_claude, TOOL=tool_command("other"))
-start("/bin/sh", "-c", "echo $$ > detached; exec sleep 600")
+if sys.argv[1] == "agy" and sys.platform == "darwin":
+    start(sys.executable, "-c", other_claude, DETACH="1",
+          TOOL=tool_command("detached"), CLAUDE_CODE_TMPDIR="", TMPDIR="")
+elif sys.argv[1] == "agy":
+    start("/bin/sh", "-c", tool_command("detached"), CLAUDE_CODE_TMPDIR="", TMPDIR="")
+else:
+    start("/bin/sh", "-c", "echo $$ > detached; exec sleep 600")
 def stop(*_):
     os.killpg(tool, signal.SIGKILL)
     os._exit(0)
@@ -863,14 +875,25 @@ while True: signal.pause()
             ("stuck", false),
             ("killed", false),
             ("killed", true),
+            ("agy", false),
         ] {
             let tmp = tempfile::tempdir_in("/tmp").unwrap();
             let root = tmp.path().canonicalize().unwrap();
             std::fs::write(root.join("claude.py"), CLAUDE).unwrap();
+            let hello = if claude == "agy" {
+                HELLO.replace("@agentclientprotocol/claude-agent-acp", "agy")
+            } else {
+                HELLO.to_owned()
+            };
             let script = format!(
-                "python3 claude.py {claude} >/dev/null & read -r line; echo '{HELLO}'; while read -r line; do :; done"
+                "python3 claude.py {claude} >/dev/null & read -r line; echo '{hello}'; while read -r line; do :; done"
             );
-            let (record, relay, mut client) = serve_recorded(&root, &script).await;
+            let name = if claude == "agy" {
+                "antigravity"
+            } else {
+                "claude"
+            };
+            let (record, relay, mut client) = serve_recorded(&root, &script, name).await;
             let cause = client.intent(json!("setup")).await.unwrap().start;
             client
                 .accept(action(cause, "setup:1", INITIALIZE))
@@ -882,7 +905,25 @@ while True: signal.pause()
             }
             let [cli, tool, other, detached] =
                 ["claude", "tool", "other", "detached"].map(|name| super::pid_file(&root, name));
-            if claude == "killed" {
+            #[cfg(target_os = "macos")]
+            if claude == "agy" {
+                let receipt = relay_dir(&record).with_file_name("child.json");
+                crate::test_support::wait::await_within(
+                    async {
+                        loop {
+                            let body = std::fs::read(&receipt).unwrap();
+                            let group: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                            if group["shells"].get(tool.to_string()).is_some() {
+                                break;
+                            }
+                            tokio::task::yield_now().await;
+                        }
+                    },
+                    WAIT_CAP,
+                )
+                .await;
+            }
+            if matches!(claude, "killed" | "agy") {
                 assert_eq!(unsafe { libc::kill(cli as i32, libc::SIGKILL) }, 0);
                 let parent = || crate::services::process::tree::parents().unwrap()[&tool];
                 assert!(super::eventually(WAIT_CAP, || parent() != cli));

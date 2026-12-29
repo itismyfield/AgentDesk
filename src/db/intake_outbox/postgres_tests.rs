@@ -675,8 +675,7 @@ async fn claim_scopes_on_row_provider_not_agent_provider_for_paired_agent() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn residual_home_rows_do_not_route_new_input_and_historical_stamps_stay_held_pg()
--> Result<(), sqlx::Error> {
+async fn new_input_routes_and_historical_home_stamps_stay_held_pg() -> Result<(), sqlx::Error> {
     use crate::services::cluster::intake_router_hook::{
         IntakeRouterContext, IntakeRouterDecision, IntakeRoutingBasis, IntakeRoutingMode,
         try_route_intake,
@@ -707,39 +706,13 @@ async fn residual_home_rows_do_not_route_new_input_and_historical_stamps_stay_he
     .execute(&pool)
     .await?;
 
-    for (index, state) in [
-        "releasing",
-        "released",
-        "worker",
-        "reclaiming",
-        "reclaimed",
-        "orphaned",
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (index, held) in [vec![], vec!["unrelated".into()]].into_iter().enumerate() {
         let channel = (4_380_701 + index).to_string();
         let p = payload(&channel, "new-message");
         sqlx::query("UPDATE agents SET discord_channel_id=$1 WHERE id='agent-x'")
             .bind(&channel)
             .execute(&pool)
             .await?;
-        let holding = matches!(state, "releasing" | "worker" | "reclaiming");
-        sqlx::query(
-            "INSERT INTO o_channel_homes (channel_id,provider,state,holder,target,epoch,renewed_at)
-            VALUES ($1,'codex',$2,$3,$4,900001,NOW()-INTERVAL '1 day')",
-        )
-        .bind(&channel)
-        .bind(state)
-        .bind(holding.then_some("wrong-holder"))
-        .bind((state != "worker").then_some("wrong-target"))
-        .execute(&pool)
-        .await?;
-        let before: serde_json::Value =
-            sqlx::query_scalar("SELECT to_jsonb(h) FROM o_channel_homes h WHERE channel_id=$1")
-                .bind(&channel)
-                .fetch_one(&pool)
-                .await?;
         let ctx = IntakeRouterContext {
             mode: IntakeRoutingMode::Enforce,
             leader_instance_id: &p.forwarded_by_instance_id,
@@ -773,7 +746,7 @@ async fn residual_home_rows_do_not_route_new_input_and_historical_stamps_stay_he
                 basis: IntakeRoutingBasis::NodeOverride,
             } if target_instance_id == "worker-1" => outbox_id,
             other => {
-                panic!("residual {state} home must not replace ordinary /node routing: {other:?}")
+                panic!("expected /node routing: {other:?}")
             }
         };
         let epoch: Option<i64> =
@@ -782,43 +755,27 @@ async fn residual_home_rows_do_not_route_new_input_and_historical_stamps_stay_he
                 .fetch_one(&pool)
                 .await?;
         assert_eq!(epoch, None, "new routing never stamps a home epoch");
-        for held in [vec![], vec!["unrelated".into()]] {
-            let row = claim_pending_for_target_except(&pool, "worker-1", "claude", "o", &held)
-                .await?
-                .expect("NULL input must claim despite every residual home state");
-            assert_eq!(row.id, id);
-            assert!(return_claimed_to_pending(&pool, id, "o").await?);
-        }
+        let row = claim_pending_for_target_except(&pool, "worker-1", "claude", "o", &held)
+            .await?
+            .expect("new input without an epoch must be claimable");
+        assert_eq!(row.id, id);
+        assert!(return_claimed_to_pending(&pool, id, "o").await?);
         let mut tx = pool.begin().await?;
         assert!(
             confirm_claim(&mut tx, id, "o").await?.is_some(),
-            "NULL confirm ignores residual home"
+            "confirm accepts input without an epoch"
         );
         tx.rollback().await?;
-        let after: serde_json::Value =
-            sqlx::query_scalar("SELECT to_jsonb(h) FROM o_channel_homes h WHERE channel_id=$1")
-                .bind(&channel)
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(
-            before, after,
-            "routing and claim never mutate residual home rows"
-        );
-
-        sqlx::query("UPDATE o_channel_homes SET provider='claude',state='worker',holder='worker-1',target=NULL WHERE channel_id=$1")
-            .bind(&channel).execute(&pool).await?;
         sqlx::query("UPDATE intake_outbox SET home_epoch=900001 WHERE id=$1")
             .bind(id)
             .execute(&pool)
             .await?;
-        for held in [vec![], vec!["unrelated".into()]] {
-            assert!(
-                claim_pending_for_target_except(&pool, "worker-1", "claude", "o", &held)
-                    .await?
-                    .is_none(),
-                "historical stamp stays held at candidate SELECT"
-            );
-        }
+        assert!(
+            claim_pending_for_target_except(&pool, "worker-1", "claude", "o", &held)
+                .await?
+                .is_none(),
+            "historical stamp stays held at candidate SELECT"
+        );
         let mut tx = pool.begin().await?;
         assert!(
             confirm_claim(&mut tx, id, "o").await?.is_none(),

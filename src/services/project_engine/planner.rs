@@ -551,10 +551,12 @@ impl Engine {
             self.plan_one(config, open, None, true, room, &mut next)
                 .await;
         }
+        let urgent = |open: &Open| open.item.priority == Some(Priority::Now);
         for queue in queues.values_mut() {
             queue.sort_by_key(|open| {
                 (
                     open.item.status == ItemStatus::Waiting || open.item.hold_condition.is_some(),
+                    !urgent(open),
                     open.item.pipeline_revision_id.is_none(),
                 )
             });
@@ -573,8 +575,7 @@ impl Engine {
                 let full = seats
                     .get(id)
                     .is_some_and(|used| *used >= open.project.max_active_items);
-                let urgent = open.item.priority == Some(Priority::Now);
-                Some(((full, !urgent, running(id), *id), *open))
+                Some(((full, !urgent(open), running(id), *id), *open))
             });
             let Some(((full, .., id), open)) = heads.min_by_key(|(rank, _)| *rank) else {
                 break;
