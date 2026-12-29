@@ -137,6 +137,7 @@ pub struct EffectClaim {
     attempt: AttemptId,
     channel: u64,
     episode: Option<Episode>,
+    delivery: Option<Delivery>,
     ticket: Ticket,
     superseded: bool,
     target: TargetIdentity,
@@ -158,6 +159,10 @@ impl EffectClaim {
 
     pub fn episode(&self) -> Option<&Episode> {
         self.episode.as_ref()
+    }
+
+    pub fn delivery(&self) -> Option<&Delivery> {
+        self.delivery.as_ref()
     }
 
     pub fn target(&self) -> &TargetIdentity {
@@ -406,34 +411,10 @@ impl ChannelSettlement {
                 if done {
                     debt.capture = None;
                 }
-                let ran = claim.outcome.disposition.ran();
-                if matches!(claim.step, TerminalReceipt | ObserveAck) {
-                    let primary = match claim.step {
-                        TerminalReceipt => Some(
-                            claim
-                                .episode()
-                                .ok_or(Refusal::EffectMismatch)?
-                                .user_message_id,
-                        ),
-                        _ => next
-                            .attempts
-                            .get(id)
-                            .and_then(|entry| delivery_primary(entry.attribution.as_ref()?)),
-                    };
-                    let delivery = primary
-                        .and_then(|key| next.deliveries.get(&key))
-                        .map(|debt| &debt.delivery)
-                        .filter(|d| {
-                            d.evidence == id.key && d.execution == claim.target.execution_nonce
-                        });
-                    if let Some(delivery) = delivery {
-                        next.delivery_event(
-                            self.channel,
-                            DeliveryEvent::Receipt(delivery.clone()),
-                        )?;
-                    } else if ran && claim.step == TerminalReceipt {
-                        return Err(Refusal::EffectMismatch);
-                    }
+                if let Some(delivery) = claim.delivery {
+                    next.delivery_event(self.channel, DeliveryEvent::Receipt(delivery))?;
+                } else if claim.step == TerminalReceipt && claim.outcome.disposition.ran() {
+                    return Err(Refusal::EffectMismatch);
                 }
                 if claim.step == WithdrawalNotice {
                     self.transition(next, id, &Command::AckWithdrawalNotice, Origin::Effect)?;
@@ -595,6 +576,18 @@ impl ChannelSettlement {
         let step = debt.next?;
         let attribution = input.attribution.as_ref()?;
         let capture = debt.capture.as_ref()?;
+        let target = &attribution.key.attempt.target;
+        let primary = match step {
+            EffectStep::TerminalReceipt => {
+                Some(attribution.owning_episode.as_ref()?.user_message_id)
+            }
+            EffectStep::ObserveAck => delivery_primary(attribution),
+            _ => None,
+        };
+        let delivery = primary
+            .and_then(|key| self.committed.deliveries.get(&key))
+            .map(|debt| &debt.delivery)
+            .filter(|d| d.evidence == id.key && d.execution == target.execution_nonce);
         (stamp.epoch == self.epoch
             && stamp.revision <= self.revision()
             && debt.digest(id, self.channel, input).ok().as_ref() == Some(&stamp.digest))
@@ -602,9 +595,10 @@ impl ChannelSettlement {
             attempt: id.clone(),
             channel: self.channel,
             episode: attribution.owning_episode.clone(),
+            delivery: delivery.cloned(),
             ticket: input.ticket,
             superseded: debt.superseded,
-            target: attribution.key.attempt.target.clone(),
+            target: target.clone(),
             step,
             outcome,
             capture: capture.clone(),

@@ -695,6 +695,133 @@ async fn restart_forwards_registered_thread_history_once_in_order_pg() {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn released_thread_recovers_only_unanswered_input_after_a_remote_followup_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, external, test_support};
+    use crate::services::chat::finish::test_support::native_turn as turn;
+    use crate::services::cluster::intake_router_hook::owner_record::{OwnerIdentity, plan};
+    use serde_json::json;
+
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let thread = ChannelId::new(id(1, 900).get());
+    let raw = thread.to_string();
+    let (first, second, missed) = (id(2, 120), id(3, 100), id(6, 30));
+    {
+        let root = scoped_runtime_root();
+        let path = root.path().canonicalize().unwrap();
+        let authority =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&path).unwrap();
+        let worker = turn::r3_boot(&path, &authority, &pool, 1);
+        worker
+            .turn_view_reconciler
+            .record_test_reactions(Arc::new(serenity::Http::new("")));
+        let mut owner = test_support::owner(&raw);
+        owner.discord_token_hash = worker.token_hash.clone();
+        owner.runtime_root = path.display().to_string();
+        owner.logical_key = "fixture-pane".into();
+        let mut tx = pool.begin().await.unwrap();
+        external::register(&mut tx, &owner, "worker:thread", "/work", "native", async {
+            Ok(())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let bound = test_support::record(&owner, turn::NONCE, HostedState::Bound);
+        test_support::seed_session_row_hashed(
+            &pool,
+            "worker:thread",
+            thread.get(),
+            &worker.token_hash,
+            Some(test_support::wire(&bound)),
+        )
+        .await;
+        let target = turn::target(&path, &owner.logical_key, turn::NONCE);
+        let (input, _, _) = turn::effect_fixture_at(
+            &worker,
+            &path.join("runtime/input.json"),
+            thread.get(),
+            first.get(),
+            true,
+            target,
+        )
+        .await;
+        turn::b2b_active(&input, &worker).await;
+        let mut log = turn::primary_rows(&input, false);
+        let mut capture = turn::SupplyCapture::new(&input, &path.join("writer"), true);
+        capture.poll(&worker).await;
+        let mut source = input.ticket.source.clone().unwrap();
+        source.offset = log.metadata().unwrap().len();
+        let (attempt, key) = turn::reserve_receipt(
+            &worker,
+            thread.get(),
+            second.get(),
+            &source,
+            "follow up",
+            false,
+        )
+        .await;
+        turn::r3_keyed(&worker, thread.get(), &attempt, &key).await;
+        let (prompt, answer, close) = (
+            turn::user("next", "follow up"),
+            turn::answer("reply", "second answer"),
+            turn::CLOSE,
+        );
+        writeln!(log, "{close}\n{prompt}\n{answer}\n{close}").unwrap();
+        capture.poll(&worker).await;
+        capture.poll(&worker).await;
+        while let Some(piece) = capture.owed.pop_front() {
+            capture.writer.deliver(&piece).await;
+        }
+        let replies = capture.posts.to(thread.get()).join(" ");
+        assert!(
+            replies.contains("the native answer") && replies.contains("second answer"),
+            "{replies}"
+        );
+        external::request_release(&pool, &raw).await.unwrap();
+        assert!(
+            plan::release_thread(&pool, OwnerIdentity::new("claude", &raw), "released")
+                .await
+                .unwrap()
+        );
+    }
+
+    let mut fx = Fixture::new().await;
+    fx.shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    fx.shared.settings.write().await.owner_user_id = Some(OWNER_ID);
+    fx.shared.settings.write().await.allow_all_users = true;
+    let parent = thread.get() - 1;
+    write_role_map(fx.root.path(), &fx.provider, ChannelId::new(parent));
+    fx.seed_checkpoint(thread, id(1, 200));
+    let (http, server) = serve_discord_api(axum::Router::new().fallback(move || async move {
+        axum::Json(
+            json!({"id":thread.to_string(),"type":11,"parent_id":parent.to_string(),
+            "guild_id":"42","name":"thread","thread_metadata":{"archived":true,"locked":false,
+            "auto_archive_duration":60,"archive_timestamp":chrono::Utc::now()}}),
+        )
+    }))
+    .await;
+    let mut api = StrictApi::new(&fx.shared).with_history(
+        thread,
+        vec![
+            discord_message(thread, first, HUMAN_ID, false, turn::FRAME),
+            discord_message(thread, second, HUMAN_ID, false, "follow up"),
+            own_reply(thread, id(4, 80)),
+            own_reply(thread, id(5, 70)),
+            human(thread, missed),
+        ],
+    );
+    api.binding_http = Some(http);
+    fx.sweep(&api).await;
+    server.abort();
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(api.enqueue_log(), [(missed.get(), true, None)]);
+}
+
+#[cfg(unix)]
 async fn retired_external_thread(pool: &sqlx::PgPool, thread: ChannelId) {
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
 
