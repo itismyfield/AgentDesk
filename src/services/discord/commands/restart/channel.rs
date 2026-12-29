@@ -69,15 +69,13 @@ pub(super) fn restart_resume_note(provider: &ProviderKind, action: &RestartActio
 
 pub(super) fn restart_seed_note(status: &RestartSeedStatus) -> String {
     match status {
-        RestartSeedStatus::Started => "인사말 turn이 시작됐습니다.".to_string(),
+        RestartSeedStatus::Started => "인사말 전송이 시작됐습니다.".to_string(),
         RestartSeedStatus::Busy => {
-            "1회 재시도 후에도 Busy 상태라 인사말 turn은 시작하지 못했습니다.".to_string()
+            "1회 재시도 후에도 처리 중이라 인사말 전송을 시작하지 못했습니다.".to_string()
         }
-        RestartSeedStatus::Failed(error) => {
-            format!("인사말 turn 시작 실패: {error}")
-        }
+        RestartSeedStatus::Failed(error) => format!("인사말 전송 실패: {error}"),
         RestartSeedStatus::RetryFailed(error) => {
-            format!("인사말 turn 1회 재시도 후 실패: {error}")
+            format!("인사말 전송 1회 재시도 후 실패: {error}")
         }
     }
 }
@@ -119,7 +117,14 @@ where
             Err(Conflict(_) | SetupFailed(_)) => {
                 return RestartSeedStatus::Busy;
             }
-            Err(Internal(error) | InvalidTarget(error)) => {
+            Err(cause @ (Internal(_) | InvalidTarget(_))) => {
+                tracing::warn!(%cause, "restart seed failed");
+                let error = if matches!(cause, InvalidTarget(_)) {
+                    "대상 채널을 확인해 주세요."
+                } else {
+                    "내부 오류가 발생했어요. 잠시 후 다시 시도해 주세요."
+                }
+                .to_owned();
                 return if attempt == 0 {
                     RestartSeedStatus::Failed(error)
                 } else {
@@ -304,7 +309,10 @@ where
         });
     let switch = match Switch::admit(of, engine, conversation, agy_screen).await {
         Ok(switch) => switch,
-        Err(why) => return say(format!("터미널 엔진을 바꾸지 않았어요: {why}.")).await,
+        Err(why) => {
+            let why = super::super::command_reason(why);
+            return say(format!("터미널 엔진을 바꾸지 않았어요. {why}")).await;
+        }
     };
     let by = (id, "/terminal", requester);
     let gate = Gate::begin(&data.shared, channel_id, false);

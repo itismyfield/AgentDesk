@@ -343,11 +343,11 @@ enum AllowAllAction {
     Status,
 }
 
-/// /allowall <on|off|status> — Allow every Discord user to use this bot (owner only)
+#[doc = "모든 사용자의 봇 사용을 허용하거나 차단합니다 (소유자 전용)"]
 #[poise::command(slash_command, rename = "allowall")]
 pub(in crate::services::discord) async fn cmd_allowall(
     ctx: Context<'_>,
-    #[description = "on, off, or status (show the current setting)"] action: AllowAllAction,
+    #[description = "공개 접근 허용(on), 차단(off), 현재 설정 확인(status)"] action: AllowAllAction,
 ) -> Result<(), Error> {
     let author_id = id_bridge::user_id(ctx.author().id);
     let author_name = &ctx.author().name;

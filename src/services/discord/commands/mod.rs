@@ -33,6 +33,15 @@ macro_rules! log_info_event {
     };
 }
 
+pub(in crate::services::discord) fn command_reason(error: impl std::fmt::Display) -> String {
+    let detail = error.to_string();
+    if detail.chars().any(|ch| ('가'..='힣').contains(&ch)) {
+        return detail;
+    }
+    tracing::warn!(%detail, "Discord command refused");
+    "내부 오류가 발생했어요. 잠시 뒤 다시 시도해 주세요".into()
+}
+
 pub(in crate::services::discord) mod autocomplete;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(super) mod cancel_backstop_tests;
@@ -105,7 +114,10 @@ pub mod channel_settings {
             ),
             Err(error) => (
                 SettingOutcome::Failed,
-                format!("effort 설정을 저장하지 못했습니다: {error}"),
+                format!(
+                    "추론 강도를 저장하지 못했어요. {}",
+                    super::command_reason(error)
+                ),
             ),
         }
     }

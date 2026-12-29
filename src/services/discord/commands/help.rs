@@ -32,12 +32,14 @@ fn guide(provider: &ProviderKind, commands: &[poise::Command<Data, Error>]) -> S
             "restart" => (2, "다시 시작"),
             "model" => (3, "모델"),
             "effort" => (3, "추론 강도"),
+            "fast" if matches!(provider, ProviderKind::Antigravity) => continue,
             "fast" => (3, "빠른 모드"),
             "tool-call" => (3, "도구 사용 표시"),
             "thinking" => (3, "생각 표시"),
             "usage-footer" => (3, "한도 표시"),
             "node" => (4, "실행 컴퓨터"),
             "sidecar" => (4, "화면 연결"),
+            "terminal" if !provider.supports_tui_hosting() => continue,
             "terminal" => (4, "터미널"),
             "tuimode" => (4, "통신 방식"),
             "allowall" => (5, "공개 접근 권한"),
@@ -78,7 +80,7 @@ fn guide(provider: &ProviderKind, commands: &[poise::Command<Data, Error>]) -> S
     lines.join("\n")
 }
 
-/// /help — Show every registered slash command and the command risk tiers
+#[doc = "사용할 수 있는 명령을 하는 일별로 살펴봅니다"]
 #[poise::command(slash_command, rename = "help")]
 pub(in crate::services::discord) async fn cmd_help(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;

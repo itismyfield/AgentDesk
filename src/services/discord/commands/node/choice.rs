@@ -70,6 +70,13 @@ pub fn computer_name(id: &str, nodes: Option<&[serde_json::Value]>) -> String {
                 return "확인 불가".into();
             };
             let node = nodes.iter().find(|n| n["instance_id"] == id);
+            use crate::services::cluster::node_registry::resolve_self_instance_id_without_config;
+            if node.is_none()
+                && (id == "single-node" || id == resolve_self_instance_id_without_config())
+            {
+                let local = crate::services::platform::hostname_short();
+                return hostname(Some(&local), nodes);
+            }
             hostname(node.and_then(|n| n["hostname"].as_str()), nodes)
         }
     }

@@ -345,8 +345,12 @@ pub(super) async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
             let error = anyhow::Error::from_boxed(error);
             let mut causes = error.chain().map(ToString::to_string).collect::<Vec<_>>();
             causes.dedup();
-            let content = causes.join(": ");
-            tracing::error!(%content, "Discord command failed");
+            tracing::error!(?causes, "Discord command failed");
+            let content = causes
+                .into_iter()
+                .map(crate::services::discord::commands::command_reason)
+                .collect::<Vec<_>>()
+                .join(": ");
             if matches!(ctx, poise::Context::Application(_))
                 && error.chain().any(|cause| {
                     matches!(cause.downcast_ref::<serenity::http::HttpError>(),

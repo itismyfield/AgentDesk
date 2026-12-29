@@ -34,7 +34,7 @@ pub(super) fn feature_scope_notice(shared_with_parent: bool) -> &'static str {
     }
 }
 
-/// /fast — Toggle native fast mode for the current provider session
+#[doc = "현재 대화의 빠른 모드를 켜거나 끕니다"]
 #[poise::command(slash_command, rename = "fast")]
 pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, "/fast");
@@ -60,7 +60,9 @@ pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(
     .await;
     text_reply::say(
         ctx,
-        notice.unwrap_or_else(|error| format!("설정을 저장하지 못했습니다: {error}")),
+        notice.unwrap_or_else(|error| {
+            format!("설정을 저장하지 못했어요. {}", super::command_reason(error))
+        }),
     )
     .await?;
     Ok(())

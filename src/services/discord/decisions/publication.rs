@@ -433,7 +433,7 @@ pub fn names(request: &RequestRow, picks: &[i16]) -> String {
         .map(|(n, option)| format!("{n}. {}", option.label))
         .collect();
     if names.is_empty() {
-        return "하나도 고르지 않음".into();
+        return "모두 제외".into();
     }
     names.join(", ")
 }
@@ -543,7 +543,7 @@ fn controls(request: &RequestRow, ids: &[String]) -> Result<[Value; 2], Error> {
         "dataModel":{"draft":draft.collect::<Vec<_>>()}}}))?;
     let mut menu = json!(surface.render(|_| ids[0].clone())?.message);
     let recommended = request.options.iter().any(|option| option.recommended);
-    let labels = ["이대로 결정", "추천대로", "하나도 고르지 않기"];
+    let labels = ["이대로 결정", "추천대로", "모두 제외"];
     let buttons: Vec<_> = (ids[1..].iter().zip(labels))
         .filter(|(_, label)| recommended || *label != "추천대로")
         .map(|(id, label)| discord::CreateButton::new(id).label(label))

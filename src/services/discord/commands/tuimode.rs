@@ -128,7 +128,10 @@ pub(in crate::services::discord) mod native {
         };
         match now {
             Ok(now) => format!("지금 모드: {} ({origin}).", now.label()),
-            Err(why) => format!("⚠ 저장된 모드를 확인하지 못했어요: {why}"),
+            Err(why) => format!(
+                "⚠ 저장된 모드를 확인하지 못했어요. {}",
+                super::super::command_reason(why)
+            ),
         }
     }
 
@@ -204,6 +207,7 @@ pub(in crate::services::discord) mod native {
         let switch = match admit(data, at, (wanted, old)).await {
             Ok(switch) => switch,
             Err(why) => {
+                let why = super::super::command_reason(why);
                 let why = why.trim_end_matches('.');
                 return say(format!("모드를 바꾸지 않았어요: {why}.")).await;
             }

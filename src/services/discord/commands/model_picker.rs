@@ -10,7 +10,7 @@ use super::config::{
     effective_model_snapshot, remember_model_picker_pending,
 };
 
-/// /model — Open the interactive model picker for this channel
+#[doc = "이 채널에서 사용할 모델을 고릅니다"]
 #[poise::command(slash_command, rename = "model")]
 pub(in crate::services::discord) async fn cmd_model(ctx: Context<'_>) -> Result<(), Error> {
     let user_id = id_bridge::user_id(ctx.author().id);

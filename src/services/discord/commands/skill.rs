@@ -220,14 +220,14 @@ async fn dispatch_confirmed_skill(
     Ok(())
 }
 
-/// /skill <skill> [args] — Run a provider skill
+#[doc = "선택한 스킬을 실행합니다"]
 #[poise::command(slash_command, rename = "skill")]
 pub(in crate::services::discord) async fn cmd_skill(
     ctx: Context<'_>,
-    #[description = "Skill name"]
+    #[description = "실행할 스킬 이름"]
     #[autocomplete = "autocomplete_skill"]
     skill: String,
-    #[description = "Additional arguments for the skill"] args: Option<String>,
+    #[description = "스킬에 넘길 추가 인수"] args: Option<String>,
 ) -> Result<(), Error> {
     run_skill_slash_command(ctx, skill, args).await
 }

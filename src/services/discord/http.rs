@@ -359,11 +359,11 @@ pub(super) async fn handoff_input(
     input: Option<&str>,
     message: Option<u64>,
 ) -> anyhow::Result<(String, Option<u64>)> {
-    use crate::db::postgres::shared_config::Setting;
+    use crate::db::postgres::shared_config::{Setting, insert_discord_handoff};
     let entry = Setting("discord_handoff", scope);
     if let Some(input) = input {
         let pending = serde_json::to_string(&(input, None::<u64>))?;
-        if entry.insert_if_absent(pool, &pending).await? {
+        if insert_discord_handoff(pool, scope, &pending).await? {
             return Ok((input.to_owned(), None));
         }
     }
@@ -384,38 +384,49 @@ pub(super) async fn handoff_input(
 
 pub(super) const HANDOFF_TAG: &str = "agentdesk:handoff:";
 
+pub(super) fn handoff_token(message: &Message) -> Option<&str> {
+    if !message.author.bot || message.webhook_id.is_some() || message.interaction_metadata.is_some()
+    {
+        return None;
+    }
+    let serenity::ActionRowComponent::Button(serenity::Button {
+        data: serenity::ButtonKind::NonLink { custom_id, .. },
+        disabled: true,
+        ..
+    }) = message.components.last()?.components.first()?
+    else {
+        return None;
+    };
+    custom_id.strip_prefix(HANDOFF_TAG)
+}
+
 pub(super) async fn original_handoff(
     pool: Option<&sqlx::PgPool>,
     message: &Message,
     command: Option<u64>,
 ) -> serenity::Result<Handoff> {
-    if !message.author.bot
-        || message.webhook_id.is_some()
-        || message.interaction_metadata.is_some()
-        || command != Some(message.author.id.get())
-    {
+    let Some(token) = handoff_token(message) else {
+        return Ok(Handoff::Ordinary);
+    };
+    if command != Some(message.author.id.get()) {
         return Ok(Handoff::Ordinary);
     }
-    let Some(serenity::ActionRowComponent::Button(serenity::Button {
-        data: serenity::ButtonKind::NonLink { custom_id, .. },
-        disabled: true,
-        ..
-    })) = message
-        .components
-        .last()
-        .and_then(|row| row.components.first())
-    else {
-        return Ok(Handoff::Ordinary);
-    };
-    let Some(token) = custom_id.strip_prefix(HANDOFF_TAG) else {
-        return Ok(Handoff::Ordinary);
-    };
     let unavailable = || serenity::Error::Other("요청 본문을 읽지 못했어요.");
     let scope = format!("{}:{token}", message.channel_id);
     let id = message.id.get();
-    let (text, posted) = handoff_input(pool.ok_or_else(unavailable)?, &scope, None, Some(id))
-        .await
-        .map_err(|_| unavailable())?;
+    use crate::db::postgres::shared_config::HANDOFF_DAYS;
+    let input = handoff_input(pool.ok_or_else(unavailable)?, &scope, None, Some(id)).await;
+    if let Err(e) = &input
+        && matches!(
+            e.downcast_ref::<sqlx::Error>(),
+            Some(sqlx::Error::RowNotFound)
+        )
+        && chrono::Utc::now() - *message.id.created_at()
+            > chrono::Duration::days(HANDOFF_DAYS.into())
+    {
+        return Ok(Handoff::Duplicate);
+    }
+    let (text, posted) = input.map_err(|_| unavailable())?;
     if posted != Some(id) {
         return Ok(Handoff::Duplicate);
     }

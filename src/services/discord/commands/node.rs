@@ -82,7 +82,7 @@ fn build_node_picker_components(
     vec![serenity::CreateActionRow::SelectMenu(menu)]
 }
 
-/// /node — Pick the cluster node that should run this channel's session
+#[doc = "이 채널에서 대화를 실행할 컴퓨터를 고릅니다"]
 #[poise::command(slash_command, rename = "node")]
 pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, "/node");
@@ -292,6 +292,17 @@ async fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_computer_has_a_name_without_a_worker_row() {
+        crate::services::platform::shell::with_hostname_for_test("desk.local", || {
+            assert_eq!(choice::computer_name("single-node", Some(&[])), "desk");
+            assert_eq!(
+                choice::computer_name("missing-worker", Some(&[])),
+                "이름 확인 불가"
+            );
+        });
+    }
 
     #[test]
     fn node_choice_checks_current_status_and_endpoint_before_write() {

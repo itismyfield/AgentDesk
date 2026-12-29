@@ -536,10 +536,14 @@ impl SerenityManualOutboundClient {
                 self.post(target, text, true).await?
             }
         };
-        let (_, bound) = handoff_input(&handoff.pool, &scope, None, message.parse().ok())
-            .await
-            .map_err(failed)?;
-        Ok(bound.map_or(message, |id| id.to_string()))
+        match handoff_input(&handoff.pool, &scope, None, message.parse().ok()).await {
+            Ok((_, Some(id))) => Ok(id.to_string()),
+            Ok(_) => Ok(message),
+            Err(error) => {
+                tracing::warn!(%channel, message_id=%message, %error,"handoff posted but receipt storage failed");
+                Ok(message)
+            }
+        }
     }
 
     async fn post(

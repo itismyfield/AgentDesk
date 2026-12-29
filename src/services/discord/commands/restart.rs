@@ -58,7 +58,7 @@ async fn start_restart_seed_turn(
     .await
 }
 
-/// Restart the current provider session immediately.
+#[doc = "현재 대화 세션을 다시 시작합니다"]
 #[poise::command(slash_command, rename = "restart")]
 pub(in crate::services::discord) async fn cmd_restart(ctx: Context<'_>) -> Result<(), Error> {
     let command_name = "/restart";
@@ -206,7 +206,7 @@ mod host_guard_tests {
         );
         let reason = restarted.expect_err("a configured channel refuses the restart");
         assert!(
-            reason.contains("no reset operation for a named session"),
+            reason.contains("이름이 지정된 세션은 초기화할 수 없어요"),
             "{reason}"
         );
         db.drop().await;

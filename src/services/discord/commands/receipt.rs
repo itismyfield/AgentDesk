@@ -11,7 +11,7 @@ enum UsagePeriod {
     Month,
 }
 
-/// /usage — Show a text summary of token/rate-limit usage
+#[doc = "토큰 사용량과 한도를 확인합니다"]
 #[poise::command(slash_command, rename = "usage")]
 pub(in crate::services::discord) async fn cmd_usage(
     ctx: Context<'_>,
@@ -43,7 +43,7 @@ pub(in crate::services::discord) async fn cmd_usage(
     let label_owned = label.to_string();
     let data = tokio::task::spawn_blocking(move || receipt::collect(start, now, &label_owned))
         .await
-        .map_err(|e| format!("사용량을 집계하지 못했어요. {e}"))?;
+        .map_err(|e| format!("사용량을 집계하지 못했어요. {}", super::command_reason(e)))?;
 
     reply(ctx, &build_usage_report(&data), None, vec![]).await?;
     Ok(())

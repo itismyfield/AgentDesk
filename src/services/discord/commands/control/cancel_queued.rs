@@ -32,9 +32,7 @@ pub(in crate::services::discord::commands) fn parse_queued_message_id(
         .map(MessageId::new)
 }
 
-/// /cancel-queued [message_id] — Pick one waiting input, or omit the ID to clear waiting inputs.
-///
-/// Running turns and inputs already being delivered continue normally.
+#[doc = "지정한 대기 글을 취소합니다. 번호를 비우면 기다리는 글만 모두 취소합니다"]
 #[poise::command(slash_command, rename = "cancel-queued")]
 pub(in crate::services::discord) async fn cmd_cancel_queued(
     ctx: Context<'_>,
@@ -80,7 +78,10 @@ pub(in crate::services::discord) async fn cmd_cancel_queued(
     if let Some(error) = result.persistence_error {
         text_reply::say(
             ctx,
-            format!("취소 결과를 저장했는지 확인하지 못했어요. {error}"),
+            format!(
+                "취소 결과를 저장했는지 확인하지 못했어요. {}",
+                super::super::command_reason(error)
+            ),
         )
         .await?;
     } else if result.removed.is_some() {
@@ -160,10 +161,12 @@ pub(super) fn clear_reply(report: &CancelAllReport) -> String {
     if report.error.is_some() || report.count_unknown {
         return format!(
             "대기열 비우기의 저장 완료를 확인하지 못했어요. 재시작 후 입력이 복원될 수 있어요. {}",
-            report
-                .error
-                .as_deref()
-                .unwrap_or("대기 입력 수가 불확정입니다.")
+            super::super::command_reason(
+                report
+                    .error
+                    .as_deref()
+                    .unwrap_or("대기 글 수를 확인하지 못했어요.")
+            )
         );
     }
     let mut lines = vec![format!(

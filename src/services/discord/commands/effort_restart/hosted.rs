@@ -1,3 +1,4 @@
+use super::super::command_reason;
 use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;
@@ -81,7 +82,8 @@ pub(in crate::services::discord) async fn notice(
         (restart, Some(Err(error))) => (
             Failed,
             format!(
-                "기존 TUI는 종료했지만 effort 설정을 저장하지 못했습니다: {error}. 같은 세션은 이전 값으로 이어집니다.{}",
+                "기존 TUI는 종료했지만 effort 설정을 저장하지 못했습니다: {}. 같은 세션은 이전 값으로 이어집니다.{}",
+                command_reason(error),
                 match restart {
                     Restart::Restarted {
                         continues: true, ..
@@ -197,23 +199,16 @@ async fn restart(
     let kept = |reason: String| (Restart::Kept(reason), None);
     let expect =
         crate::services::discord::session_termination::restart_recovery::expected_for_restart;
-    let expected = match expect(shared, &target.record, target.dispatch.clone()).await {
-        Ok(expected) => expected,
-        Err(result) => {
-            return kept(format!(
-                "기존 실행을 확인하지 못했습니다({})",
-                result.outcome().1
-            ));
-        }
+    let Ok(expected) = expect(shared, &target.record, target.dispatch.clone()).await else {
+        return kept("기존 실행을 확인하지 못했습니다".into());
     };
-    let native = match live_source(channel.get(), &target.record) {
-        Ok((_, source)) => source.session_id,
-        Err(reason) => return kept(format!("이어갈 세션을 특정하지 못했습니다({reason})")),
+    let Ok((_, source)) = live_source(channel.get(), &target.record) else {
+        return kept("이어갈 세션을 특정하지 못했습니다".into());
     };
+    let native = source.session_id;
     let capture = crate::services::discord::session_termination::capture_turn;
-    let turn = match capture(shared, provider, channel).await {
-        Ok(turn) => turn,
-        Err(reason) => return kept(format!("진행 중인 턴을 특정하지 못했습니다({reason})")),
+    let Ok(turn) = capture(shared, provider, channel).await else {
+        return kept("진행 중인 턴을 특정하지 못했습니다".into());
     };
     if idle_only && turn.is_some() {
         return kept("진행 중인 턴이 끝난 뒤 다시 시도해 주세요".into());
@@ -242,13 +237,9 @@ async fn restart(
         },
         None => None,
     };
-    let operation = match record_hosted(shared, channel, &target.record, native, episode).await {
-        Ok(operation) => operation,
-        Err(reason) => {
-            return kept(format!(
-                "자동 이어하기를 미리 기록하지 못했습니다({reason})"
-            ));
-        }
+    let Ok(operation) = record_hosted(shared, channel, &target.record, native, episode).await
+    else {
+        return kept("자동 이어하기를 미리 기록하지 못했습니다".into());
     };
     let Some(registry) = shared.health_registry() else {
         cancel_pending(shared, channel, &operation).await;
@@ -273,7 +264,7 @@ async fn restart(
         cancel_pending(shared, channel, &operation).await;
         return kept(format!(
             "기존 실행을 종료하지 못했습니다({})",
-            result.outcome().1
+            command_reason(result.outcome().1)
         ));
     };
     drop(gate);
@@ -291,10 +282,11 @@ async fn restart(
         },
         Step::Admitting { .. } => Restart::Admitting,
         Step::Unproven(reason) => Restart::Unfinished(format!(
-            "옛 TUI의 종료 지점을 아직 기록하지 못했습니다({reason}). 기록되는 대로 이어갑니다"
+            "옛 TUI의 종료 지점을 아직 기록하지 못했습니다({}). 기록되는 대로 이어갑니다",
+            command_reason(reason)
         )),
         Step::Cancelled => Restart::Unfinished("자동 이어하기가 취소되었습니다".into()),
-        Step::Refused(reason) => Restart::Unfinished(reason),
+        Step::Refused(reason) => Restart::Unfinished(command_reason(reason)),
     };
     (restart, Some(saved))
 }

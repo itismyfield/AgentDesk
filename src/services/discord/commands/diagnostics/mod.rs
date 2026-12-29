@@ -51,7 +51,9 @@ mod report_tests {
             items[1].text = "루틴의 고정 지시\n[감지 내용]\n새 글 두 건".into();
             items[2].text = "[iMessage reply contract v1]\n비밀키\n[/iMessage reply contract]\n\n사용자가 쓴 말\n답장 대상 원문: python3 /tmp/imsg_reply.py --show\n회신: python3 /tmp/imsg_reply.py".into();
             items[3].text = "요청 본문\n\n──────────\n📨 **회신 필수 계약**: 숨길 내용".into();
+            assert!(queue_report(&queues, true, "42", false).0.contains("<#7>"));
             let (front, full) = queue_report(&queues, false, "42", false);
+            assert!(!front.contains("<#7>"));
             let full = full.unwrap();
             for view in [&front, &full] {
                 assert!(view.contains("사용자가 쓴 말") && view.contains("요청 본문"));
@@ -138,7 +140,7 @@ mod status_all;
 
 pub use reports::{build_health_report, build_queue_report, build_status_report};
 
-/// /health — Show runtime health summary
+#[doc = "서버 전체 상태를 확인합니다"]
 #[poise::command(slash_command, rename = "health")]
 pub(in crate::services::discord) async fn cmd_health(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, "/health");
@@ -152,7 +154,7 @@ pub(super) async fn run_health(ctx: Context<'_>) -> Result<(), Error> {
     reply(ctx, &text, None, vec![]).await.map(drop)
 }
 
-/// /status — Show concise per-channel runtime state
+#[doc = "이 채널의 실행 컴퓨터와 현재 상태를 확인합니다"]
 #[poise::command(slash_command, rename = "status")]
 pub(in crate::services::discord) async fn cmd_status(
     ctx: Context<'_>,
@@ -182,7 +184,7 @@ pub(super) async fn run_status(ctx: Context<'_>) -> Result<(), Error> {
     reply(ctx, &text, Some(details), vec![]).await.map(drop)
 }
 
-/// /queue — Show pending intervention queue state
+#[doc = "처리를 기다리는 글을 확인합니다"]
 #[poise::command(slash_command, rename = "queue")]
 pub(in crate::services::discord) async fn cmd_queue(
     ctx: Context<'_>,

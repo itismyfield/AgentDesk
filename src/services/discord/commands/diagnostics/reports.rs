@@ -357,11 +357,14 @@ pub(super) fn queue_report(
     let mut full = front.clone();
     let mut more = false;
     for (i, (id, item)) in items.iter().enumerate() {
-        let author = if item.author_id.get() <= 1 {
+        let mut author = if item.author_id.get() <= 1 {
             "자동 요청".into()
         } else {
             format!("<@{}>", item.author_id)
         };
+        if show_all {
+            author = format!("<#{id}> · {author}");
+        }
         let message = item.message_id;
         let link = if super::super::super::is_synthetic_headless_message_id_raw(message.get()) {
             format!(

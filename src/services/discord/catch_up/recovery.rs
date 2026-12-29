@@ -247,7 +247,14 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                 break;
             }
         }
-        use super::super::http::{Handoff, original_handoff};
+        use super::super::http::{Handoff, handoff_token, original_handoff};
+        if !hold_expired
+            && bots.command == health::UtilityBotUserIdResolution::Unavailable
+            && handoff_token(msg).is_some()
+        {
+            pass.defer(context, channel_id, mid, &history, Block::Utility);
+            break;
+        }
         let handoff = original_handoff(shared.pg_pool.as_ref(), msg, bots.command.user_id()).await;
         let msg = match &handoff {
             Ok(Handoff::Ordinary) => msg,
