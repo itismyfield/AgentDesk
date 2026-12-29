@@ -105,7 +105,7 @@ async fn decision_forum_message_stops_at_the_gate_before_agent_intake_pg() {
 
 #[test]
 fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_pg() {
-    use crate::domain::{agent_handoff::AgentHandoffChannelKind, bot_role::UtilityBotRole};
+    use crate::domain::bot_role::UtilityBotRole;
     use crate::services::discord::agent_handoff::{AgentCommandRequest, send_agent_handoff};
     use crate::services::discord::command_audit::CommandActor;
     use crate::services::discord::mailbox_snapshot;
@@ -383,7 +383,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let target = config.remote_agents.bindings[0].service.as_str();
         let request = AgentCommandRequest {
             from_agent_id: "fixture", to_agent_id: target, message: "hello",
-            channel_kind: AgentHandoffChannelKind::Cc, prefix: false,
+            prefix: false,
             expect_reply: Some(false), delivery_id: None,
         };
         let missing = send_agent_handoff(&registry, &pool, request, CommandActor::ServerAdmin).await.unwrap_err();

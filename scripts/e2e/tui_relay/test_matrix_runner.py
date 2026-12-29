@@ -447,13 +447,13 @@ class CrossChannelMatrix(unittest.TestCase):
             def fetch_messages(self, channel_id, *, limit=50, after_id=None):  # noqa: ARG002
                 return []
 
-            def send_prompt(self, channel_id, content, *, channel_kind="cc"):
+            def send_prompt(self, channel_id, content, *, provider="claude"):
                 cls = type(self)
                 with cls.lock:
                     cls.active += 1
                     cls.max_active = max(cls.max_active, cls.active)
                     cls.sent.append(
-                        (self.handoff_to_agent, str(channel_id), channel_kind, content)
+                        (self.handoff_to_agent, str(channel_id), provider, content)
                     )
                 cls.dispatches.wait(timeout=60)
                 with cls.lock:
@@ -525,7 +525,7 @@ class CrossChannelMatrix(unittest.TestCase):
             (
                 "adk-claude-tui-e2e",
                 "111",
-                "cc",
+                "claude",
                 "응답에 정확히 한 줄로 [E2E:E11:CC-MARKER] 만 출력해줘.",
             ),
             FakeClient.sent,
@@ -534,7 +534,7 @@ class CrossChannelMatrix(unittest.TestCase):
             (
                 "adk-codex-tui-e2e",
                 "222",
-                "cdx",
+                "codex",
                 "응답에 정확히 한 줄로 [E2E:E11:CDX-MARKER] 만 출력해줘.",
             ),
             FakeClient.sent,
@@ -564,7 +564,7 @@ class CrossChannelMatrix(unittest.TestCase):
             def fetch_messages(self, channel_id, *, limit=50, after_id=None):  # noqa: ARG002
                 return []
 
-            def send_prompt(self, channel_id, content, *, channel_kind="cc"):  # noqa: ARG002
+            def send_prompt(self, channel_id, content, *, provider="claude"):  # noqa: ARG002
                 raise RuntimeError("provider send unavailable")
 
         args = Namespace(
@@ -667,7 +667,7 @@ class CrossChannelMatrix(unittest.TestCase):
             def fetch_messages(self, channel_id, *, limit=50, after_id=None):  # noqa: ARG002
                 return []
 
-            def send_prompt(self, channel_id, content, *, channel_kind="cc"):  # noqa: ARG002
+            def send_prompt(self, channel_id, content, *, provider="claude"):  # noqa: ARG002
                 return {"id": str(channel_id)}
 
             def wait_for_message(
@@ -785,8 +785,8 @@ class RestartGuardOrchestration(unittest.TestCase):
                 self.handoff_to_agent = handoff_to_agent
                 FakeClient.instances.append(self)
 
-            def send_prompt(self, channel_id, content, *, channel_kind="cc"):
-                sends.append((str(channel_id), channel_kind, content))
+            def send_prompt(self, channel_id, content, *, provider="claude"):
+                sends.append((str(channel_id), provider, content))
                 return {"id": "5001"}
 
         FakeClient.sends = sends

@@ -215,7 +215,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             let id = super::utils::encode_url_component(&args.to_agent_id);
             let mut body = serde_json::json!({
                 "from_agent_id": args.from_agent_id,
-                "channel_kind": args.channel_kind,
                 "prefix": !args.no_prefix,
                 "expect_reply": args.expect_reply,
             });

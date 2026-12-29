@@ -191,7 +191,7 @@ class DiscordClientSendPrompt(unittest.TestCase):
         )
 
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
-            response = client.send_prompt("1000000000000000002", "hello", channel_kind="cdx")
+            response = client.send_prompt("1000000000000000002", "hello", provider="codex")
 
         self.assertEqual(response["ok"], True)
         self.assertEqual(
@@ -218,7 +218,7 @@ class DiscordClientSendPrompt(unittest.TestCase):
         )
 
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
-            client.send_prompt("1000000000000000001", "hello", channel_kind="cc")
+            client.send_prompt("1000000000000000001", "hello", provider="claude")
 
         self.assertEqual(captured["body"]["provider"], "claude")
 
@@ -253,7 +253,7 @@ class DiscordClientSendPrompt(unittest.TestCase):
             mock.patch("urllib.request.urlopen", side_effect=fake_urlopen),
             mock.patch("time.sleep") as sleep,
         ):
-            response = client.send_prompt("1000000000000000001", "hello", channel_kind="cc")
+            response = client.send_prompt("1000000000000000001", "hello", provider="claude")
 
         self.assertEqual(response["turn_id"], "turn-2")
         self.assertEqual(len(attempts), 2)

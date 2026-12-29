@@ -163,8 +163,8 @@ fn secretary_channel_replaces_peer_directory() {
                 let before = format!(
                     "[Secretary Delegation]\n\
                      Answer questions, opinions, and design discussions directly in any agent's area, and delegate only when execution is needed, such as code changes or incident repair. For work that needs another specialist, choose the best fit by role and keywords without asking the user to name or approve one. If no agent with a mailbox clearly fits, delegate to yourself: put your own agent ID in the path, and the server runs it in a new thread under your identity.\n\
-                     Delegate with `POST /api/agents/{{id}}/handoff` with JSON such as `{{\"from_agent_id\": \"<your agent ID>\", \"prompt\": \"<task, context, limits, wanted result>\", \"channel_kind\": \"cc\", \"delegation\": true, \"requester_channel_id\": \"7378902\"}}`.\n\
-                     `channel_kind` is the target's mailbox: `cc` for Claude, `cdx` for Codex, either for agy. Report a failed handoff.\n\
+                     Delegate with `POST /api/agents/{{id}}/handoff` with JSON such as `{{\"from_agent_id\": \"<your agent ID>\", \"prompt\": \"<task, context, limits, wanted result>\", \"delegation\": true, \"requester_channel_id\": \"7378902\"}}`.\n\
+                     Report a failed handoff.\n\
                      The server posts both cards. `report_by` sets who reports the details: `server_card` (default, on the card), `secretary` (you are woken once), or `worker_direct`. Do not repeat details another reporter owns.\n\
                      Set `next_check_at` (RFC 3339) when a late result matters; you are woken once if work is still open. To reassign work, stop the earlier delegation first and pass its origin as `supersedes_origin_id`; if the stop is unconfirmed, start no replacement and tell the user.\n\
                      \"멈춰\" alone means all you started here: current work, schedules, watches, and delegations. Without asking, list them with `GET /api/automations?requester=me&caller_channel_id=7378902`, stop each with `POST /api/automations/control` `{{\"action\": \"stop\", \"scope\": \"item\", \"id\": \"<item id>\"}}`, then report.\n\
@@ -198,7 +198,7 @@ fn secretary_channel_replaces_peer_directory() {
                      Other specialist agents work in this AgentDesk. For requests mostly outside your scope:\n\
                      1. Name 1-2 peer agents that fit better and why.\n\
                      2. Ask \"해당 에이전트에게 전달할까요?\" and wait for approval.\n\
-                     3. On approval, call `agentdesk send-to-agent --from <self> --to <peer> --message \"...\" --expect-reply <true|false> [--channel-kind cc|cdx]` to forward context via the announce bot so the peer intake_gate can trigger. Use `true` when a reply is needed, otherwise `false`.\n\
+                     3. On approval, call `agentdesk send-to-agent --from <self> --to <peer> --message \"...\" --expect-reply <true|false>` to forward context via the announce bot so the peer intake_gate can trigger. Use `true` when a reply is needed, otherwise `false`.\n\
                      If the user wants your perspective anyway, answer within your scope and note the handoff option.\n\n\
                      Available peer agents:\n\
                      - {label} (Build Specialist) — best for: build-failures"

@@ -76,7 +76,7 @@ def _post(ctx, invoke, marker, expect_reply, timeout, quiet):
         bot = ctx.notify_bot_id
     else:
         response = _receipt(invoke(posts.handoff_args(ctx, marker, expect_reply)), {
-            "to_agent_id": ctx.to_agent, "channel_id": channel, "channel_kind": ctx.channel_kind,
+            "to_agent_id": ctx.to_agent, "channel_id": channel,
             "bot": "command", "prefixed": True,
         })
         expected = posts.handoff_content(ctx.from_agent, ctx.to_agent, marker, expect_reply)
@@ -150,7 +150,7 @@ def main(args, driver, *, admit=None, run=run) -> int:
     output_dir = driver.resolve_output_dir(args.output, args.cell)
     try:
         context = (admit or cli_cell_context.admit_cli_cell)(
-            args, provider=provider, kind=driver.cell_channel_kind(args.cell))
+            args, provider=provider)
         fd = _open_dir(context.root)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

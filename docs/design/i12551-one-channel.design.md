@@ -62,7 +62,7 @@ DB·수신 완료, 입력·명령 통합, 커밋 직전에 기준 대비 `git di
 - [ ] 바꾼 뒤 앞의 AI가 돌려 둔 백그라운드 작업이 끝나면 결과가 채널에 한 번 나오고, 지금 AI가 다음 글에서 그 결과를 안다(실측)
 - [ ] 답하는 중에 바꾸면 그 답이 끝난 뒤 바뀌고, 기다리던 글은 새 AI가 한 번씩 받는다(실측)
 - [ ] 서버를 다시 켜거나 다른 컴퓨터로 옮겨도 지금 AI와 어디까지 봤는지가 남는다(각 1회 실측)
-- [ ] /resume 에서 다른 AI의 대화를 고르면 AI도 함께 바뀌고, /clear 와 /status 가 지금 AI 기준으로 맞게 나온다(실측)
+- [ ] /resume 에서 다른 AI의 대화를 고르면 AI도 함께 바뀌고, /status 가 지금 AI 기준으로 맞게 나온다. /clear 뒤에는 어느 AI로 바꿔도 지운 대화가 되살아나지 않고, 돌고 있는 백그라운드 작업은 멈추지 않는다(실측)
 - [ ] 한 채널의 두 스레드에서 서로 다른 AI가 동시에 일하고, 루틴과 프로젝트는 정한 AI로 돈다(실측)
 - [ ] 새로 온보딩하면 에이전트마다 채널이 하나 생긴다(시험 서버 실측)
 - [ ] 에이전트가 모두 채널 하나로 옮겨지고, 채널을 cc 와 cdx 로 나누던 설정과 코드가 지워진다
@@ -75,7 +75,7 @@ DB·수신 완료, 입력·명령 통합, 커밋 직전에 기준 대비 `git di
 |4|`D/turn_finalizer/active_supply.rs:1468`, `D/agy_delivery/autonomous.rs:304,376`|E4 전환 전 시작한 작업의 예측 불가능한 시험 표식이 원래 봇 답에 1회, 게시 확인 뒤 지금 AI의 다음 답에도 정확히 등장|
 |5|`D/router/intake_gate.rs:671`, `D/model_picker_interaction.rs:183`|E5 응답 도중 선택 전후 한 글씩 쌓고 재시작한다. 옛 답 완료 → 적용 → 새 봇이 두 글 순서대로 각 1회|
 |6|`S/runtime_store/channel_prefs.rs:20`, `D/commands/node/movement.rs:245`|E6 재기동·다른 노드 이동 각각 1회, 전후 선택·AI별 경계 비교 후 누락·재전송 확인|
-|7|`D/commands/session.rs:19`, `D/commands/control.rs:34`, `D/commands/diagnostics/mod.rs:181`|E7 타사 대화 선택 뒤 상태·답·초기화 범위를 대조하고 나머지 두 세션도 다시 확인|
+|7|`D/commands/session.rs:19`, `D/commands/control.rs:34`, `D/commands/diagnostics/mod.rs:181`|E7 타사 대화 선택 뒤 상태·답 확인. 초기화 후 세 AI 전환·재시작 시 옛 표식 0개, 진행 중이던 작업 완료 1회|
 |8|`D/router/intake_gate/reply_context.rs:32`, `S/routines/provider_choice.rs:118`, `S/project_engine/agent.rs:309`|E8 두 스레드 실행 시간 겹침, 서로 다른 작성자, 형제 표식 노출 0건, 예약·프로젝트별 지정 AI 일치|
 |9|`S/onboarding/channel.rs:283`, `S/onboarding/mod.rs:1182,1675`|E9 시험 서버에서 생성 요청을 모의해 새 에이전트별 1회, 재시도 추가 0회. 실제 연결은 기존 시험 채널|
 |10|`db/agents.rs:10,259,459`, `D/agent_handoff.rs:246,543`, `R/agents.rs:537,596`|M 이행 전후 전체 명부와 쓰기 가능 채널을 1:1 대조한다. 옛 채널 쓰기·옛 설정·분기·현재 스키마 잔존 0건|
@@ -116,11 +116,11 @@ DB·수신 완료, 입력·명령 통합, 커밋 직전에 기준 대비 `git di
 |---|---|
 |바꾸기·한도|`D/commands/model_picker.rs:15`, `D/commands/model_ui.rs:108`, `D/model_picker_interaction.rs:48`에서 세 회사의 사용 가능한 모델을 한 목록으로 제시한다. 모델·AI를 함께 확정한다. 한도 시 사용자가 선택한다. 소비 전 거절이 입증된 글만 이어 보내고 이미 실행된 일은 자동 반복하지 않는다.|
 |답 도중·끊김|원래 담당이 이미 받은 글까지 답한다. 미시작은 새 AI 대기열로 보낸다. 준비 실패 시 변경 전이면 종전 선택을 유지하고, 변경 후면 새 대기열에서 재시도한다. `D/commands/text_commands.rs:25`의 정지는 실행 중인 턴에 보낸다.|
-|되돌아오기·재시작|`D/previous_provider_session.rs:101,489`에서 같은 원세션이면 차이만 붙인다. 시작 시 공유 선택과 영수증부터 읽는다. 원본 부재가 확정되면 새 세션임을 밝히고 그 AI의 초기화 경계 이후부터 다시 고른다. 일시 불명은 보류한다.|
+|되돌아오기·재시작|`D/previous_provider_session.rs:101,489`에서 같은 원세션이면 차이만 붙인다. 시작 시 공유 선택과 영수증부터 읽는다. 원본 부재가 확정되면 새 세션임을 밝히고 같은 채널의 초기화 경계 이후부터 다시 고른다. 일시 불명은 보류한다.|
 |컴퓨터 이동|`D/commands/node/movement.rs:120,245,356`의 진행·외부 연결 검사를 유지한다. 원세션이 다른 컴퓨터에 있으면 먼저 그 소유 노드로 전달한다. 명시 이동은 관련 AI·스레드의 미결 작업을 확인하고 이전 세대를 차단한 뒤 미시작분만 이동한다. 선택·읽은 위치는 공유 DB에 남긴다. 원본 접근 실패 시 위 복구 규칙을 쓴다.|
 |두 스레드|스레드 생성 선택창이나 첫 글 전 `/model`로 AI를 고르고 생략 시 부모의 현재 값을 한 번 복사한다. `D/session_runtime/channel_routing.rs:222`의 부모 검증 후 첫 글 전에 저장한다. `D/router/intake_gate/reply_context.rs:43`의 시작 글만 출처와 함께 인용한다. 부모와 형제의 위치·답·설정은 불변이다.|
 |`/resume`·bind|`D/commands/session/autocomplete.rs:24,47`에서 `S/session_resume/catalog.rs:162`를 회사별로 조회해 회사·폴더·ID를 표시한다. `db/dispatched_sessions/hosted_execution/resume_plan.rs:130,261`의 중복 소유 방지와 실제 연결 확인 뒤 선택·세션을 함께 확정한다. 다른 원세션이면 기존 위치를 승계하지 않고 초기화 하한부터 선별한다. 실패 시 종전 선택을 유지한다. `D/external_adopt.rs:38,148`의 외부 연결은 전용 스레드에 고정하고 해제 전 변경·종료·초기화를 거절한다. 외부 대화 전문은 공개하지 않는다.|
-|`/clear`·상태|`D/commands/control.rs:158–166`의 초기화 범위를 현재 (s,p)로 좁혀 그 시점의 실제 글 번호를 하한으로 둔다. 대기 원본·다른 AI의 세션은 보존한다. `D/commands/diagnostics/mod.rs:199`는 지금 답하는 AI와 이번 답 뒤의 선택을 구별한다.|
+|`/clear`·상태|채널 또는 스레드 s에 초기화 경계 하나를 쓴다. `D/commands/control.rs:150`에서 세 AI의 이전 대화를 모두 재개 대상에서 제외한다. 진행 중인 백그라운드 작업과 결과 전송은 유지한다. 이후 첫 글은 어느 AI든 새 대화로 시작한다. `D/commands/diagnostics/mod.rs:199`는 지금 답하는 AI와 이번 답 뒤의 선택을 구별한다.|
 |`/effort /fast /usage`|`D/commands/tui_passthrough.rs:114`, `D/commands/fast_mode.rs:39`, `D/commands/receipt.rs:16–43`에서 현재 AI로만 읽고 쓴다. 스레드 → 같은 AI의 부모 → 기본값, 미지원은 이유를 표시한다. 사용량도 집계 전부터 해당 AI로 제한한다.|
 |쉬는 AI·알림|`D/agy_delivery/autonomous.rs:138–161`은 같은 채널에서 뒤의 감시자가 앞을 교체한다. 같은 프로세스에서 E4의 두 감시자를 등록하면 매번 충돌하므로 감시 키를 (s,p)로 바꾼다. `D/turn_finalizer/native_completion.rs:303–391`, `D/agy_delivery/autonomous.rs:304–378`에서 질문 없이도 원세션·작업 ID로 원래 봇이 한 번 게시한다. `D/session_notice_delivery.rs:5`에서 발신자를 유지한다. 같은 원세션만 직렬화하고 현재 선택은 그대로 둔다. 게시 확인 뒤 지금 AI의 다음 입력에 더한다.|
 |루틴·프로젝트|`S/routines/provider_choice.rs:118,164`, `S/project_engine/agent.rs:41,309`에서 지정한 AI와 같은 부모를 결합한다. 미지정은 실행 접수 시 선택을 고정한다. 별도 작업 스레드의 원문은 거기에만 남기고 부모에는 실제 게시한 결과만 보인다.|
@@ -178,8 +178,8 @@ ADK E2E의 임대한 기존 부모 하나에서 Claude → Codex → Gemini → 
 - **재는 때** 입력·명령 통합 직후, 추가 수집을 넣기 전 기존 시험 채널에서 E2 전부를 한 번 잰다. 항목별로 원문·카드·폴더·기록 중 근거를 남긴다. 모든 방향이 9점 이상이면 여기서 끝낸다. 7만 빠지면 최대 9점이고 5–7 모두 빠지면 최대 7점이다. 합격 실측은 아직 없다.
 - 어느 방향이든 9점 미만이면 먼저 선별 누락과 증거 부재를 가른다. 이미 있으면 선별만 고친다. 5·6의 증거가 없으면 같은 작업 폴더 연결부터 고친다. 7의 증거 부족이 원인이면 기존 최종 답에 공개 가능한 실패 사례 한 줄과 종료값만 남기도록 작업 안내를 보완한다. 모든 명령의 출력을 자동 수집하지 않는다. 추가분은 실측 후 따로 산정하고 새 표식으로 여섯 방향 모두 다시 잰다. 앞 결과도 보존한다.
 
-## #11788 뒤 한 묶음으로 구현하고 확인할 순서
-1. [U] 기준 커밋과 원격 `docs/design/`에는 #11788 설계가 없다. `crates/adk-discord/Cargo.toml:9` → `src/adk_discord_lib.rs:161,299,303,360–374,396–413`에서 현재 소유를 확인했다. 예상 이관은 `D/{router,commands,settings,runtime_bootstrap,queue_io,session_runtime,prompt_builder,turn_finalizer,agy_delivery,agent_handoff}` → `adk-chat` 크레이트 안 `services::discord` 아래 동명 모듈이다. 합친 뒤 경로와 공개 포트를 다시 대조한다. DB는 저장소, AI 실행은 런타임, HTTP는 조립부에 두고 기능 크레이트 간 직접 의존을 늘리지 않는다.
+## 구현하고 확인할 순서
+1. 12월 29일 결정에 따라 #11788보다 먼저 현재 경로에서 구현한다. `crates/adk-discord/Cargo.toml:9` → `src/adk_discord_lib.rs:161,299,303,360–374,396–413`에서 현재 소유를 확인했다. 예상 이관은 `D/{router,commands,settings,runtime_bootstrap,queue_io,session_runtime,prompt_builder,turn_finalizer,agy_delivery,agent_handoff}` → `adk-chat` 크레이트 안 `services::discord` 아래 동명 모듈이다. 합친 뒤 경로와 공개 포트를 다시 대조한다. DB는 저장소, AI 실행은 런타임, HTTP는 조립부에 두고 기능 크레이트 간 직접 의존을 늘리지 않는다.
    - 작업 중 갱신된 `6fd7a0dc22`에서도 두 검색 합계는 같다. 이 판의 `D/router/message_handler/intake_turn.rs:1025`, `D/commands/control.rs:150`, `D/commands/config/provider_settings.rs:189`로 이동했다. `D/chat_cards.rs:367`의 ‘이어서 하기’도 원 요청의 영수증과 현재 배정을 대조한다.
 2. 단일 주소와 이행 검증 → 고정 수신·선택·대기 이동 → 글 조회와 입력 → 명령·스레드·세션 → 자동화·외부 입력·온보딩 → 구 분기 삭제와 동일 산출물 검증 순이다. 중간 호환 모드는 배포하지 않는다.
 3. `agentdesk.yaml`의 `agents[].channels.<AI>`를 `agents[].channel` 한 객체로 합친다. ID·이름·역할·폴더·소유자·스레드 정책은 공통, 모델·강도·실행 설정은 AI별로 보존한다. 기존 agent.provider는 최초 선택과 고정 수신용 봇을 정한다. 재시작·다시 읽기가 DB의 사용자 선택을 덮지 않는다. 역할·폴더가 충돌하면 자동 병합을 멈춘다.

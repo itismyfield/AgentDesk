@@ -25,7 +25,6 @@ const CLOSED: &str = "NotSent(\"decision_closed\")";
 
 #[tokio::test]
 async fn decision_handoff_service_entry_refuses_before_any_backend() {
-    use crate::domain::agent_handoff::AgentHandoffChannelKind;
     use crate::services::discord::agent_handoff::start_agent_handoff_turn;
     let registry = crate::services::discord::health::HealthRegistry::new();
     let pool = sqlx::postgres::PgPoolOptions::new()
@@ -42,7 +41,6 @@ async fn decision_handoff_service_entry_refuses_before_any_backend() {
             "from-agent",
             "to-agent",
             "prompt",
-            AgentHandoffChannelKind::Cc,
             Some(crate::domain::agent_handoff::HandoffMessageKind::Request),
             None,
             source,

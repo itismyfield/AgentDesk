@@ -56,11 +56,10 @@ pub struct StartAgentTurnBody {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentHandoffBody {
     pub from_agent_id: String,
     pub prompt: String,
-    #[serde(default)]
-    pub channel_kind: Option<String>,
     #[serde(default)]
     pub prefix: Option<bool>,
     #[serde(default)]
@@ -498,11 +497,10 @@ pub use transcripts::{
 };
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentMessageBody {
     pub from_agent_id: String,
     pub message: String,
-    #[serde(default)]
-    pub channel_kind: Option<String>,
     #[serde(default)]
     pub prefix: Option<bool>,
     #[serde(default)]
@@ -534,13 +532,6 @@ pub async fn agent_message(
         );
     };
 
-    let channel_kind = match crate::domain::agent_handoff::AgentHandoffChannelKind::parse(
-        body.channel_kind.as_deref(),
-    ) {
-        Ok(channel_kind) => channel_kind,
-        Err(error) => return bad_request(error),
-    };
-
     let (strength, claimed) = principal.map_or((AuthStrength::None, None), |p| {
         (p.0.auth_strength, p.0.claimed_caller())
     });
@@ -552,7 +543,6 @@ pub async fn agent_message(
             from_agent_id: &body.from_agent_id,
             to_agent_id: &to_agent_id,
             message: &body.message,
-            channel_kind,
             prefix: body.prefix.unwrap_or(true),
             expect_reply: body.expect_reply,
             delivery_id,
@@ -591,16 +581,6 @@ pub async fn agent_handoff(
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"error": "Discord not available (standalone mode)"})),
         );
-    };
-
-    let channel_kind = match crate::domain::agent_handoff::AgentHandoffChannelKind::parse(
-        body.channel_kind.as_deref(),
-    ) {
-        Ok(channel_kind) => channel_kind,
-        Err(error) => {
-            not_echoed("invalid_channel_kind");
-            return bad_request(error);
-        }
     };
 
     use crate::services::agents::delegation::{
@@ -740,7 +720,6 @@ pub async fn agent_handoff(
                 &body.from_agent_id,
                 &to_agent_id,
                 &body.prompt,
-                channel_kind,
                 header,
                 body.expect_reply,
                 body.source,

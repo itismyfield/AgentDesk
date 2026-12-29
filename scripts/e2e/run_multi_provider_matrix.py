@@ -359,10 +359,6 @@ def resolve_cross_channel_participants(
                 "provider": cell_driver.cell_provider(cell),
                 "runtime": cell_driver.cell_runtime(cell),
                 "channel_id": str(channel_id),
-                "channel_kind": str(
-                    raw_participant.get("channel_kind")
-                    or cell_driver.cell_channel_kind(cell)
-                ),
                 "handoff_to_agent": cell_driver.cell_default_agent(cell),
                 "provider_identity": cell_driver.provider_identity(cell, str(channel_id)),
                 "workspace_substring": cell_driver.cell_workspace_substring(cell),
@@ -873,7 +869,7 @@ def run_cross_channel_scenario(
             response = clients[key].send_prompt(
                 participant["channel_id"],
                 participant["prompt"],
-                channel_kind=participant["channel_kind"],
+                provider=participant["provider"],
             )
             return {
                 "cell": participant["cell"],
@@ -1121,9 +1117,6 @@ def resolve_restart_guard_roles(
             "provider": cell_driver.cell_provider(cell),
             "runtime": cell_driver.cell_runtime(cell),
             "channel_id": str(channel_id),
-            "channel_kind": str(
-                raw.get("channel_kind") or cell_driver.cell_channel_kind(cell)
-            ),
             "handoff_to_agent": cell_driver.cell_default_agent(cell),
             "workspace_substring": cell_driver.cell_workspace_substring(cell),
             "provider_identity": cell_driver.provider_identity(cell, str(channel_id)),
@@ -1433,7 +1426,7 @@ def run_foreign_active_restart_guard_scenario(
         send_response = foreign_client.send_prompt(
             foreign["channel_id"],
             hold_prompt,
-            channel_kind=foreign["channel_kind"],
+            provider=foreign["provider"],
         )
         cell_driver._mark_real_provider_contacted(  # noqa: SLF001
             result,
