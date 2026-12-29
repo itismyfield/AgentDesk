@@ -10,8 +10,8 @@ use crate::services::session_host::call_failure::{CallFailure, found};
 use crate::services::session_host::event_stream::ReconnectingOscStream;
 use crate::services::session_host::model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
-    HostMutation, HostSessionRef, HostStatusObservation, InterruptOutcome, Osc7501Record,
-    Osc7501State, SubmitAck, TerminateOutcome,
+    HostMutation, HostSessionRef, HostStatusObservation, InterruptOutcome, Osc7501State, SubmitAck,
+    TerminateOutcome,
 };
 use crate::services::session_host::traits::{
     HostOscEventStream, InteractiveSessionHost, SessionProcesses,
@@ -134,19 +134,6 @@ impl InteractiveSessionHost for HcHost {
         }
     }
 
-    fn viewport(&self, session: HostSessionRef<'_>) -> Option<String> {
-        let reply = self
-            .socket
-            .call(
-                "terminal.read",
-                json!({"terminal":session.name,"lines":0}),
-                READ_WAIT,
-            )
-            .ok()?;
-        (reply["complete"] == true && reply["how"] == "screen")
-            .then(|| reply["text"].as_str().map(str::to_owned))?
-    }
-
     fn send_keys(
         &self,
         session: HostSessionRef<'_>,
@@ -222,14 +209,11 @@ impl InteractiveSessionHost for HcHost {
         let Some(record) = self.record(session)?.filter(|it| it["state"] == "live") else {
             return Ok(None);
         };
-        let mut status = if tick.is_some() {
+        let status = if tick.is_some() {
             super::events::status(&record, record["turn"].as_u64())
         } else {
             None
         };
-        if let Some(seen) = &mut status {
-            seen.reported_at = record["status_ms"].as_i64();
-        }
         SessionProcesses::of(&record, &record["foreground"], status).map(Some)
     }
 }

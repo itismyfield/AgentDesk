@@ -300,9 +300,22 @@ fn status(reply: &Value) -> Result<Option<Osc7501Record>, HostError> {
     let records = reply["records"]
         .as_array()
         .ok_or_else(|| HostError::Protocol("rex status missing".into()))?;
-    Ok(records.iter().filter_map(root_status).max_by_key(|r| {
-        r.kind == Some(crate::services::session_host::model::BlockedKind::Permission)
-    }))
+    let blocked = records
+        .iter()
+        .filter(|r| r.get("record").unwrap_or(r)["state"] == "blocked")
+        .count();
+    let mut status = records.iter().filter_map(root_status).max_by_key(|r| {
+        (
+            r.state == crate::services::session_host::model::Osc7501State::Blocked,
+            r.status_id.is_none(),
+        )
+    });
+    if blocked > 1
+        && let Some(r) = status.as_mut()
+    {
+        r.reported_at = None;
+    }
+    Ok(status)
 }
 
 impl OscRawConnector for Connector {

@@ -147,152 +147,58 @@ fn whole(text: &str) -> (String, bool) {
     (shown, whole)
 }
 
-fn screen_prompt(window: &ChoiceWindow, core: &CoreExecution) -> Option<Prompt> {
+fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution) -> Option<Prompt> {
     let record = window.record.as_ref()?;
-    let name = match window.owner.provider.as_str() {
-        "claude" => "Claude",
-        "codex" => "Codex",
-        "antigravity" => "agy",
-        _ => return None,
-    };
     let stamp = record.reported_at?;
     if record.kind != Some(BlockedKind::Permission) || record.says("multiple prompts") {
         return None;
     }
-    let frame = core.host().viewport(core.session()).unwrap_or_default();
+    let claude = window.owner.provider == "claude";
     let mut prompt = Prompt {
-        title: format!("{name} 권한 요청"),
-        text: "전체 화면을 확인할 수 없어 거절만 가능해요. 터미널에서 넘겨받을 수 있어요.".into(),
-        request: Some((
-            stamp as u64,
-            blake3::hash(frame.as_bytes()).to_hex().to_string(),
-        )),
-        reported_at: Some(stamp),
+        title: format!("{} 권한 요청", if claude { "Claude" } else { "Codex" }),
         first_screen: window.first_screen,
-        choices: vec![Answer::Deny],
+        reported_at: Some(stamp),
+        request: Some((stamp as u64, String::new())),
         ..Default::default()
     };
-    if record.says("trust this folder") {
-        prompt.text = format!(
-            "{TRUST} 전체 화면을 확인할 수 없어 거절만 가능해요. 터미널 목록에서 넘겨받을 수 있어요."
-        );
-    } else if name == "Claude" {
-        let target = record
-            .message()
-            .strip_prefix("approve ")
-            .and_then(|m| m.split_once(": "));
-        let text = match target {
-            Some(("Bash" | "Update" | "Write" | "Read", target)) => whole(target).0,
-            _ => String::new(),
+    if window.folder_trust() && matches!(window.owner.provider.as_str(), "claude" | "codex") {
+        let dir = core.working_dir()?;
+        let path = dir.to_str()?;
+        let node = &window.owner.owner_node;
+        if !dir.is_absolute()
+            || node.is_empty()
+            || !whole(path).1
+            || !whole(node).1
+            || path.chars().chain(node.chars()).any(char::is_control)
+        {
+            return None;
+        }
+        let scope = if claude {
+            "저장소와 홈 폴더가 함께 포함될 수 있어요. "
+        } else {
+            ""
         };
+        prompt.text = format!(
+            "{TRUST}\n컴퓨터 {node}\n```\n{path}\n```\n{scope}신뢰하면 폴더 설정과 훅이 명령을 실행할 수 있어요."
+        );
+        prompt.text = prompt
+            .text
+            .replace('@', "@\u{200b}")
+            .replace("://", ":/\u{200b}/");
+        prompt.down = claude;
+        prompt.choices.push(Answer::Trust);
+    } else if claude && !window.first_screen && record.status_id.is_none() {
+        let target = record.message().strip_prefix("approve Bash: ")?;
+        let text = crate::domain::tool_summary::permission_text(target)
+            .filter(|_| whole(target).1)
+            .unwrap_or_default();
         prompt.text = format!(
             "요청을 전할 연결이 없어 거절만 누를 수 있어요. 터미널에서 답해 주세요.\n```\n{text}\n```"
         );
-        return Some(prompt);
+    } else {
+        return None;
     }
-    let lines: Vec<_> = frame
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    let compact = |line: &str| line.split_whitespace().collect::<String>();
-    let trust = |line: &str| match name {
-        "Claude" => matches!(
-            compact(line).as_str(),
-            "Trustthisfolder?" | "Trustthisrepositoryandyourhomefolder?"
-        ),
-        "Codex" => line == "Folder access",
-        _ => line == "Do you trust the contents of this project?",
-    };
-    let single = |form: &[&str]| {
-        form.iter()
-            .filter(|line| line.starts_with(['❯', '›', '>']))
-            .count()
-            == 1
-    };
-    let mut headings = lines.iter().enumerate().filter(|(_, l)| trust(l));
-    if let Some((start, _)) = headings.next() {
-        let form = &lines[start..];
-        let absolute = |l: &&str| std::path::Path::new(l.trim()).is_absolute();
-        let page = form.join("\n");
-        let menu = compact(&page);
-        let wide = menu.starts_with("Trustthisrepositoryandyourhomefolder?");
-        let choices = match name {
-            "Claude" => {
-                prompt.down = true;
-                let suffix = if wide {
-                    "❯No,exitYes,Itrustthisrepositoryandmyhomefolderentertoconfirmesctocancel"
-                } else {
-                    "❯No,exitYes,Itrustthisfolderentertoconfirmesctocancel"
-                };
-                menu.ends_with(suffix) && record.says("trust this folder")
-            }
-            "Codex" => {
-                menu.contains("Trustthisfolder?")
-                    && menu.contains("›1.Trustandcontinue2.BacktoAgentCommandCenter")
-                    && menu.ends_with("entercontinue·escback·^cquit")
-            }
-            _ => {
-                prompt.down = menu.contains(">1.No,exit2.Yes,Itrustthisfolder");
-                prompt.down || menu.contains(">1.Yes,Itrustthisfolder2.No,exit")
-            }
-        };
-        let scope = if wide {
-            "저장소와 홈 폴더를 함께 신뢰합니다."
-        } else {
-            "표시된 폴더를 신뢰합니다."
-        };
-        let text = format!(
-            "컴퓨터 {} · {scope}\n신뢰하면 폴더 설정과 훅이 명령을 실행할 수 있어요.\n```\n{page}\n```",
-            window.owner.owner_node
-        );
-        if choices
-            && headings.next().is_none()
-            && single(form)
-            && form.get(1).is_some_and(absolute)
-            && !page.contains('…')
-            && !page.contains("...")
-            && !window.owner.owner_node.is_empty()
-            && whole(&page).1
-            && whole(&window.owner.owner_node).1
-        {
-            prompt.text = text;
-            prompt.choices.insert(0, Answer::Trust);
-        }
-    } else if name != "Claude" && !record.says("trust this folder") {
-        let start = lines.iter().rposition(|l| {
-            l.starts_with("Would you like to ")
-                || l.starts_with("Do you want to ")
-                || l.starts_with("Allow ")
-                || l.starts_with("Run command?")
-                || l.starts_with("Apply these changes?")
-        });
-        if let Some(start) = start {
-            let page = lines[start..].join("\n");
-            let menu = compact(&page);
-            let once = [
-                "›1.Yes,proceed",
-                "›1.Yes,proceed(y)",
-                "›1.Yes,justthisonce",
-                ">1.Yes,allowonce",
-                ">1.Allowonce",
-            ];
-            if single(&lines[start..])
-                && lines[start..]
-                    .iter()
-                    .position(|l| once.contains(&compact(l).as_str()))
-                    .is_some_and(|n| n > 1)
-                && (menu.contains("No,") || menu.contains("Deny"))
-                && !page.contains('…')
-                && !page.contains("...")
-                && whole(&page).1
-                && lines.len() > start + 2
-            {
-                prompt.text = format!("실행 전에 확인이 필요해요.\n```\n{page}\n```");
-                prompt.choices.insert(0, Answer::AllowOnce);
-            }
-        }
-    }
+    prompt.choices.push(Answer::Deny);
     Some(prompt)
 }
 
@@ -311,7 +217,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     let (kind_name, action) = match kind {
         _ if !claude && !project && choice.is_none() && kind != Some(Permission) => return None,
         Some(Question) => ("질문", "질문에 답해 주세요."),
-        Some(Permission) if message == "trust this folder" => {
+        Some(Permission) if window.folder_trust() => {
             ("권한 요청", "이 폴더를 신뢰할지 직접 선택해 주세요.")
         }
         Some(Permission) => ("권한 요청", "권한을 허용할지 직접 선택해 주세요."),
@@ -336,20 +242,18 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         return Some(prompt);
     }
     prompt.waiting = (project && choice.is_none()).then(|| {
-        let msg = whole(message).0;
-        let tool = msg.strip_prefix("approve ").and_then(|s| s.split_once(':'));
-        let msg = match (kind, msg.as_str(), tool) {
-            (Some(Permission), "trust this folder", _) => TRUST.into(),
-            (Some(Permission), _, Some((name, _))) => {
-                format!("{name} 사용을 허용할지 확인해 주세요.")
-            }
-            _ => msg,
+        let msg = match kind {
+            Some(Permission) if window.folder_trust() => TRUST.to_owned(),
+            Some(Permission) => action.to_owned(),
+            _ => whole(message).0,
         };
         format!(
             "{kind_name} · {msg} 터미널 목록에서 이 스레드의 {provider} 세션을 열어 답해 주세요."
         )
     });
-    prompt.text = "터미널에서 답해 주세요. 어떤 요청인지 확인되면 여기에 버튼이 생겨요.".into();
+    prompt.text =
+        "터미널에서 이 세션을 넘겨받아 답해 주세요. 확인된 선택지가 있으면 여기에 버튼이 생겨요."
+            .into();
     let request = choice.cloned().map(|(seq, id, ask)| (seq, id, ask, None));
     let hook = || choice_request(&window.nonce, |asked| claude && asked_in(window, asked));
     let Some((seq, id, asked, agent)) = request.or_else(hook) else {
@@ -359,22 +263,31 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         let who = format!("Claude의 서브에이전트 {}", collapsed(&whole(&agent).0));
         prompt.title = format!("{} · {kind_name}", who.trim_end());
     }
-    let kept = keep_choice_request(&window.nonce, &id);
-    prompt.request = Some((seq, id));
+    prompt.request = Some((seq, id.clone()));
     match asked {
         ChoiceRequest::Permission(..) => return None,
-        ChoiceRequest::Approval { detail, allow, .. } => {
-            let visible = crate::domain::tool_summary::safe_section(&detail).unwrap_or_default();
-            let (text, complete) = whole(&visible);
-            let complete = complete && visible == detail && !text.trim().is_empty();
-            prompt.text = format!("```\n{text}\n```");
-            if complete && allow.is_some() {
+        ChoiceRequest::Approval {
+            detail,
+            private,
+            allow,
+            ..
+        } => {
+            let text = whole(&detail)
+                .1
+                .then(|| crate::domain::tool_summary::permission_text(&detail))
+                .flatten();
+            if text.is_some() && allow.is_some() {
                 prompt.choices.push(Answer::AllowOnce);
+                if private {
+                    prompt.note = Some("내용은 실행 컴퓨터의 창에서 볼 수 있어요.".into());
+                }
             } else {
                 prompt.note = Some(
-                    "전체 내용이나 한 번만 허용할 선택지를 확인할 수 없어 거절만 가능해요.".into(),
+                    "전체 명령이나 한 번만 허용할 선택지를 확인할 수 없어 거절만 가능해요.".into(),
                 );
             }
+            let text = text.as_deref().unwrap_or("표시할 수 없는 요청");
+            prompt.text = format!("실행 전에 확인이 필요해요.\n```\n{text}\n```");
             prompt.choices.push(Answer::Deny);
         }
         ChoiceRequest::Question { title, options } => {
@@ -388,7 +301,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             let (shown, complete) = whole(&text);
             prompt.text = shown;
             if complete {
-                prompt.kept = kept;
+                prompt.kept = keep_choice_request(&window.nonce, &id);
             } else {
                 prompt.choices.clear();
                 prompt.note = Some("질문이 다 보이지 않아 터미널에서만 답할 수 있어요.".into());
@@ -537,7 +450,9 @@ impl Row {
             let (channel, message) = (ChannelId::new(card.channel), MessageId::new(card.message));
             match dispatch_channel_edit(http, channel, message, card.body()?).await {
                 Ok(_) => {}
-                Err(error) if super::http::is_missing_message_or_channel(&error) => {}
+                Err(error)
+                    if super::http::is_missing_message_or_channel(&error)
+                        && card.state == State::Closed => {}
                 Err(error) => return Err(error.into()),
             }
             if !self.change(pool, |card| card.shown = card.revision).await? {
@@ -569,7 +484,8 @@ async fn guild(
     };
     let parent = info.parent_id.filter(|_| info.kind == ChannelKind::Thread);
     let settings = access.settings.read().await;
-    if user.is_some_and(|id| !settings.allows_human_input(id))
+    if settings.owner_user_id.is_none_or(|id| id == 0)
+        || user.is_some_and(|id| !settings.allows_human_input(id))
         || settings.provider.as_str() != provider
         || !(bot_settings_allow_channel(&settings, channel)
             || parent.is_some_and(|id| bot_settings_allow_channel(&settings, id)))
@@ -702,11 +618,8 @@ fn send<W: FnOnce()>(
     let Some(record) = &window.record else {
         let (label, message) = match choice {
             Answer::Option(_, label) => (label.as_str(), accepted(label)),
-            Answer::AllowOnce => (
-                "allow",
-                Sent::Confirmed("이번 한 번 허용 답을 보냈어요.".into()),
-            ),
-            Answer::Deny => ("deny", Sent::Confirmed("거절 답을 보냈어요.".into())),
+            Answer::AllowOnce => ("allow", accepted("이번 한 번 허용")),
+            Answer::Deny => ("deny", accepted("거절")),
             Answer::Trust => return Sent::Changed,
         };
         if window.location.is_some() {
@@ -768,7 +681,7 @@ fn send<W: FnOnce()>(
             if !matches!(choice, Answer::Option(..)) {
                 return same
                     && !hook_server::permission_open(&window.nonce)
-                    && screen_prompt(window, &core).as_ref() == Some(&card.prompt);
+                    && permission_prompt(window, &core).as_ref() == Some(&card.prompt);
             }
             if !same || window.question.is_some() {
                 return same && window.current_question(card.channel) == Some(true);
@@ -887,7 +800,7 @@ impl Worker {
         if self.provider == ProviderKind::Claude
             && let Some((seq, nonce, ask)) = hook_server::permission(self.channel)
             && let Some(run) =
-                admitted_execution(&self.shared, &self.provider, self.channel.into()).await
+                admitted_execution(&self.shared, &self.provider, self.channel.into(), None).await
             && run.execution_nonce == nonce
             && run.location.is_some()
             && run.external().is_none()
@@ -969,6 +882,21 @@ impl Worker {
             let retain = same.is_some_and(|(window, _)| window.answers_by_text() || uncertain)
                 || (uncertain && seen.is_none());
             if !row.settle(&self.pool, &http, retain).await? {
+                if let Some((w, _)) = same
+                    && w.location.is_none()
+                    && row.card.state == State::Open
+                    && row.card.shown == row.card.revision
+                    && let Some(q) = &w.question
+                    && matches!(q.request.2, ChoiceRequest::Approval { .. })
+                    && let Some(turn) = recorded_state(self.channel)
+                    && turn.execution == w.opened
+                    && turn.question.as_ref() == Some(&q.request)
+                    && let Some(access) = self.shared.choice_access()
+                    && guild(&access, self.channel.into(), self.provider.as_str(), None).await?
+                        == row.card.guild
+                {
+                    turn.permission_shown();
+                }
                 return Ok(Some(wait));
             }
         }
@@ -1004,14 +932,14 @@ impl Worker {
                 .is_some_and(|r| r.kind == Some(BlockedKind::Permission))
             && w.question.is_none()
             && let Some(run) =
-                admitted_execution(&self.shared, &self.provider, self.channel.into()).await
+                admitted_execution(&self.shared, &self.provider, self.channel.into(), Some(w)).await
             && run.execution_nonce == w.nonce
             && run.owner == w.owner
             && run.location == w.location
             && let Some(core) = CoreExecution::of(&run)
         {
             let snapshot = w.clone();
-            tokio::task::spawn_blocking(move || screen_prompt(&snapshot, &core))
+            tokio::task::spawn_blocking(move || permission_prompt(&snapshot, &core))
                 .await?
                 .or_else(|| describe(w, project))
         } else {
@@ -1190,7 +1118,12 @@ impl Worker {
                         channel,
                     ))
                 } else {
-                    runtime.block_on(admitted_execution(shared, &provider, channel))
+                    runtime.block_on(admitted_execution(
+                        shared,
+                        &provider,
+                        channel,
+                        Some(&window),
+                    ))
                 }
             };
             let claim = || {

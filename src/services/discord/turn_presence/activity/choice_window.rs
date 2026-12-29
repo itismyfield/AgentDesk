@@ -27,6 +27,16 @@ pub struct ChoiceWindow {
 }
 
 impl ChoiceWindow {
+    pub fn folder_trust(&self) -> bool {
+        self.record.as_ref().is_some_and(|r| {
+            r.kind == Some(BlockedKind::Permission)
+                && (r.status_id.as_deref() == Some("startup/trust")
+                    || self.owner.provider == "claude"
+                        && r.status_id.is_none()
+                        && r.says("trust this folder"))
+        })
+    }
+
     pub fn answers_by_text(&self) -> bool {
         self.question.as_ref().is_some_and(|q| q.by_text)
     }
@@ -179,10 +189,16 @@ pub async fn admitted_execution(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
+    window: Option<&ChoiceWindow>,
 ) -> Option<HostedExecution> {
     if *provider != ProviderKind::Antigravity {
         let (run, _) = unbound::hosted_bound::read_view(shared, provider, channel).await?;
-        return Some(*run.record);
+        let wanted = if window.is_some_and(|w| w.first_screen && w.folder_trust()) {
+            HostedState::Pending
+        } else {
+            HostedState::Bound
+        };
+        return (run.record.state == wanted).then_some(*run.record);
     }
     channel_execution(
         shared.pg_pool.as_ref()?,

@@ -189,7 +189,7 @@ pub async fn prompt_on(
         tokio::select! {
             biased;
             _ = update.changed() => Err("agy recorded turn authority changed".into()),
-            result = bounded_setup(launch.header(), deadline, setup, forward) => {
+            result = bounded_setup(deadline, setup, forward) => {
                 result.unwrap_or_else(|| Err("agy recorded turn awaits custody recovery".into()))
             }
         }
@@ -228,6 +228,7 @@ pub struct TurnDisplay {
     pub owner: Option<HostedOwner>,
     pub question: Option<(u64, String, ChoiceRequest)>,
     picked: Option<String>,
+    card_deadline: Option<Instant>,
 }
 
 static DISPLAYS: LazyLock<Mutex<BTreeMap<u64, TurnDisplay>>> = LazyLock::new(Default::default);
@@ -264,7 +265,11 @@ fn begin_display(
     let prior = entries.get(&header.destination);
     if gateway.borrow().epoch() != Some(epoch)
         || !fresh
-            && prior.is_some_and(|old| (old.key, old.execution) != owner || old.epoch == epoch)
+            && prior.is_some_and(|old| {
+                old.gateway.has_changed().is_ok()
+                    && old.gateway.borrow().epoch() == Some(old.epoch)
+                    && ((old.key, old.execution) != owner || old.epoch == epoch)
+            })
     {
         return true;
     }
@@ -297,6 +302,7 @@ fn begin_display(
         }),
         question: None,
         picked: None,
+        card_deadline: None,
     };
     let prior = entries.insert(header.destination, display);
     if prior.is_some_and(|old| old.question.is_some()) {
@@ -312,6 +318,17 @@ impl TurnDisplay {
             .is_some_and(|dir| matches!(exited(dir), Ok(false)))
     }
 
+    pub fn permission_shown(&self) {
+        if let Ok(mut entries) = DISPLAYS.lock()
+            && let Some(turn) = entries.get_mut(&self.key.destination.get())
+            && (turn.key, turn.execution, turn.epoch) == (self.key, self.execution, self.epoch)
+            && turn.question == self.question
+            && turn.card_deadline.is_some_and(|end| Instant::now() < end)
+        {
+            turn.card_deadline = Some(Instant::now() + Duration::from_secs(90));
+        }
+    }
+
     pub fn pick(&self, label: String, wake: impl FnOnce()) -> bool {
         let mut entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
         let Some(turn) = entries.get_mut(&self.key.destination.get()) else {
@@ -321,6 +338,7 @@ impl TurnDisplay {
             || turn.question.is_none()
             || turn.question != self.question
             || turn.picked.is_some()
+            || turn.card_deadline.is_some_and(|end| Instant::now() >= end)
             || !turn.live_form(true)
             || turn.gateway.borrow().epoch() != Some(turn.epoch)
         {
@@ -365,11 +383,16 @@ impl TurnDisplay {
         let meta = &p["_meta"]["codex"];
         let asynchronous = permission || meta["delivery"] == "async";
         let live = active && turn.live_form(asynchronous);
-        if live && turn.question.is_some() && turn.picked.is_none() {
+        if live
+            && turn.question.is_some()
+            && turn.picked.is_none()
+            && turn.card_deadline.is_none_or(|end| Instant::now() < end)
+        {
             return Some(None);
         }
         if !live || turn.question.is_some() {
             let (_, key, request) = turn.question.take()?;
+            turn.card_deadline = None;
             CHOICE_REQUESTS.send_modify(|_| {});
             let label = turn.picked.take().filter(|_| live)?;
             if let ChoiceRequest::Approval {
@@ -388,6 +411,7 @@ impl TurnDisplay {
         }
         if permission {
             turn.since.get_or_insert_with(chrono::Utc::now);
+            turn.card_deadline = Some(Instant::now() + Duration::from_secs(8));
             turn.question = Some((cause, cause.to_string(), wire::approval(p)));
             CHOICE_REQUESTS.send_modify(|_| {});
             return Some(None);
@@ -1656,7 +1680,7 @@ pub async fn recover_prompt(
     let (ready, setup) = oneshot::channel();
     let deadline = Instant::now() + Duration::from_secs(10);
     let run = reattach_prompt(relay, prompt, cancel, authority, observer, ready);
-    let read = bounded_setup(relay.1, deadline, setup, Box::pin(run));
+    let read = bounded_setup(deadline, setup, Box::pin(run));
     while_owned(updates, async { read.await.unwrap_or(Ok(None)) }).await
 }
 
@@ -2072,12 +2096,6 @@ async fn settle(
             Readiness::Handover if unanswered > 0 => {
                 driver.session.clone_from(&scan.setup.session);
                 driver.reply_pending(0, &mut scan.asked).await?;
-                if !scan.asked.is_empty() {
-                    tokio::time::sleep(POLL).await;
-                    end = driver.controller.frontier().await.map_err(error)?;
-                    deadline = Instant::now() + SETTLE;
-                    continue;
-                }
                 answered = true;
                 "activity_not_quiet"
             }
@@ -2442,6 +2460,7 @@ impl Driver<'_> {
                 .is_some_and(|q| !pending.contains_key(&q.0))
         {
             t.question = None;
+            t.card_deadline = None;
             t.picked = None;
             CHOICE_REQUESTS.send_modify(|_| {});
         }
@@ -2473,7 +2492,11 @@ impl Driver<'_> {
         let plan = wire::plan_exit(params);
         let source = (&self.header, self.authority.1);
         let reply = match method {
-            "session/request_permission" if plan.is_none() => {
+            "session/request_permission"
+                if plan.is_none()
+                    && (self.prompt_reader.is_some() || after != 0)
+                    && params["options"].as_array().is_some_and(|o| !o.is_empty()) =>
+            {
                 TurnDisplay::form(source, cause, params, active, true)
             }
             "elicitation/create" => {

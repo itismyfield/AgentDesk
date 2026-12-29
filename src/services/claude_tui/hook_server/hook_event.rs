@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
@@ -57,27 +57,10 @@ pub(super) fn original_context(headers: &axum::http::HeaderMap) -> Option<Bindin
     }
 }
 
-const KEPT_ANSWERS: usize = 64;
+const KEPT_CALLS: usize = 64;
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
 static EXECUTIONS: LazyLock<Mutex<HashMap<String, Execution>>> = LazyLock::new(Default::default);
-
-impl ChoiceRequest {
-    fn read(tool: &str, input: &Value) -> Option<Self> {
-        if tool != "AskUserQuestion" {
-            let fields = input.as_object()?;
-            let target = match tool {
-                "Bash" => fields.get("command"),
-                "Edit" | "Write" | "Read" => fields.get("file_path"),
-                "WebFetch" => fields.get("url"),
-                _ if tool.starts_with("mcp__") && fields.len() == 1 => fields.values().next(),
-                _ => None,
-            }?;
-            return Some(Self::Permission(tool.into(), target.as_str()?.into()));
-        }
-        Self::single(input, "label")
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Tool {
@@ -102,6 +85,7 @@ struct Execution {
     calls: Vec<(String, Tool)>,
     asked: Vec<(u64, Option<String>, Tool)>,
     answers: Vec<(u64, String, Option<String>, Value)>,
+    overflow: HashSet<Option<String>>,
 }
 
 impl Execution {
@@ -110,12 +94,20 @@ impl Execution {
         self.asked.retain(|(_, _, t)| t.agent.as_deref() != agent);
         self.answers
             .retain(|(_, _, owner, _)| owner.as_deref() != agent);
-        self.calls.is_empty() && self.asked.is_empty() && self.answers.is_empty()
+        self.overflow.remove(&agent.map(str::to_owned));
+        let empty = self.calls.is_empty() && self.asked.is_empty() && self.answers.is_empty();
+        empty && self.overflow.is_empty()
     }
 }
 
 fn executions() -> std::sync::MutexGuard<'static, HashMap<String, Execution>> {
     EXECUTIONS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn keep<T>(items: &mut Vec<T>, item: T) -> Option<T> {
+    let lost = (items.len() == KEPT_CALLS).then(|| items.remove(0));
+    items.push(item);
+    lost
 }
 
 pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
@@ -143,8 +135,11 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
     };
     let input = &payload["tool_input"];
     let tool = || {
+        if name != "AskUserQuestion" {
+            return None;
+        }
         Some(Tool {
-            detail: ChoiceRequest::read(name, input)?,
+            detail: ChoiceRequest::single(input, "label")?,
             input: INPUTS.hash_one((name, input)),
             agent: agent.map(str::to_owned),
             agent_type: payload["agent_type"].as_str().unwrap_or("").into(),
@@ -171,12 +166,14 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
             execution
                 .calls
                 .retain(|(known, call)| known != id || call.agent.as_deref() != agent);
-            execution.calls.push((id.to_owned(), tool));
+            let lost = keep(&mut execution.calls, (id.to_owned(), tool));
+            execution.overflow.extend(lost.map(|(_, t)| t.agent));
         }
         (HookEventKind::PermissionRequest, _) => {
             let Some(tool) = tool() else { return };
             let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-            execution.asked.push((seq, id.map(str::to_owned), tool));
+            let lost = keep(&mut execution.asked, (seq, id.map(str::to_owned), tool));
+            execution.overflow.extend(lost.map(|(_, _, t)| t.agent));
         }
         (HookEventKind::PostToolUse | HookEventKind::PostToolUseFailure, Some(id)) => {
             let same =
@@ -197,14 +194,10 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
                 ChoiceRequest::Question { title, .. } if name == "AskUserQuestion" => {
                     payload["tool_response"]["answers"][title].clone()
                 }
-                ChoiceRequest::Permission(tool, _) if name == tool => Value::Null,
                 _ => return,
             };
             if let Some(seq) = seq {
-                if execution.answers.len() == KEPT_ANSWERS {
-                    execution.answers.remove(0);
-                }
-                execution.answers.push((seq, id, call.agent, answer));
+                let _ = keep(&mut execution.answers, (seq, id, call.agent, answer));
             }
         }
         _ => return,
@@ -218,7 +211,7 @@ pub fn choice_request(
     shown: impl Fn(&ChoiceRequest) -> bool,
 ) -> Option<(u64, String, ChoiceRequest, Option<String>)> {
     let executions = executions();
-    let Execution { asked, calls, .. } = executions.get(nonce)?;
+    let Execution { asked, calls, .. } = executions.get(nonce).filter(|e| e.overflow.is_empty())?;
     let mut requests = asked.iter().filter(|(_, _, t)| shown(&t.detail));
     let mut matching = calls.iter().filter(|(_, t)| shown(&t.detail));
     let (seq, expected, asked) = requests.next()?;
@@ -250,7 +243,11 @@ pub fn restore_choice_request(nonce: &str, KeptChoice(prompt, id, tool): KeptCho
     if execution.prompt.is_null() {
         execution.prompt = prompt;
     }
-    if !execution.calls.iter().any(|(known, _)| *known == id) {
+    if matches!(tool.detail, ChoiceRequest::Question { .. })
+        && execution.calls.len() < KEPT_CALLS
+        && execution.asked.len() < KEPT_CALLS
+        && !execution.calls.iter().any(|(known, _)| *known == id)
+    {
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         execution.asked.push((seq, Some(id.clone()), tool.clone()));
         execution.calls.push((id, tool));
@@ -317,27 +314,13 @@ pub(super) async fn ask(nonce: &str, channel: u64, p: Value, current: impl Fn() 
     if !current() || !input.is_object() {
         return json!({});
     }
-    let who = p["agent_type"]
-        .as_str()
-        .or_else(|| p["agent_id"].as_str())
-        .unwrap_or("");
-    let reason = p["permission_reason"]
-        .as_str()
-        .unwrap_or("Claude가 실행 전에 확인을 요청했어요.");
-    let who: String = who
-        .chars()
-        .filter(|c| c.is_alphanumeric() || matches!(*c, '-' | '_' | '.'))
-        .collect();
-    let detail = format!("{who} {name} · {reason}\n{input}");
-    let question = ChoiceRequest::Approval {
-        detail,
-        allow: (name != "Bash"
-            || input["command"]
-                .as_str()
-                .is_some_and(|s| !s.trim().is_empty()))
-        .then(|| "allow".into()),
-        deny: Some("deny".into()),
-    };
+    let question = ChoiceRequest::approval(
+        name,
+        input,
+        p["agent_type"].as_str().unwrap_or_default(),
+        Some("allow".into()),
+        Some("deny".into()),
+    );
     let (sender, mut rx) = tokio::sync::oneshot::channel();
     let open = Open(SEQ.fetch_add(1, Ordering::Relaxed));
     CHOICE_REQUESTS.send_modify(|requests| {

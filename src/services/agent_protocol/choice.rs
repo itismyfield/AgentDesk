@@ -33,6 +33,7 @@ pub enum ChoiceRequest {
     Permission(String, String),
     Approval {
         detail: String,
+        private: bool,
         allow: Option<String>,
         deny: Option<String>,
     },
@@ -43,6 +44,47 @@ pub enum ChoiceRequest {
 }
 
 impl ChoiceRequest {
+    pub(crate) fn approval(
+        name: &str,
+        input: &Value,
+        agent: &str,
+        allow: Option<String>,
+        deny: Option<String>,
+    ) -> Self {
+        let command = matches!(name, "Bash" | "execute");
+        let label = |s: &str| {
+            s.chars()
+                .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                .take(80)
+                .collect::<String>()
+        };
+        let name = if name.is_empty() { "도구" } else { name };
+        let mut detail = format!("{} {}", label(agent), label(name))
+            .trim()
+            .to_owned();
+        let target = if command {
+            input["command"].as_str().filter(|c| !c.trim().is_empty())
+        } else if matches!(name, "Edit" | "Write" | "Read" | "edit" | "read") {
+            input["file_path"]
+                .as_str()
+                .and_then(|p| p.rsplit(['/', '\\']).next())
+        } else {
+            None
+        };
+        if let Some(value) = target {
+            detail.push('\n');
+            detail.push_str(value);
+        }
+        Self::Approval {
+            detail,
+            private: !command,
+            allow: allow.filter(|_| {
+                !command || target.is_some_and(|s| !s.contains("...") && !s.contains('…'))
+            }),
+            deny,
+        }
+    }
+
     pub(crate) fn single(input: &Value, field: &str) -> Option<Self> {
         let [q] = input["questions"].as_array()?.as_slice() else {
             return None;

@@ -157,11 +157,27 @@ where
             marker_dir: PathBuf::new(),
             response: None,
         };
-        let body = post_hook_event(&request, None, Duration::from_secs(86390), true)
-            .ok()
-            .and_then(|r| r.into_json::<Value>().ok())
-            .filter(|v| v["hookSpecificOutput"]["hookEventName"] == "PermissionRequest")
-            .unwrap_or_else(|| json!({}));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut refusals = 0;
+        let body = loop {
+            match post_hook_event(&request, None, Duration::from_secs(86390), true) {
+                Ok(response) => break Some(response),
+                Err(RelayFailure::Status(425 | 502..=504) | RelayFailure::Transport(_)) => {
+                    refusals += 1;
+                    let delay = too_early::delay(refusals);
+                    if std::time::Instant::now() + delay >= deadline
+                        || Utc::now() >= request.delivery_deadline
+                    {
+                        break None;
+                    }
+                    std::thread::sleep(delay);
+                }
+                Err(_) => break None,
+            }
+        }
+        .and_then(|r| r.into_json::<Value>().ok())
+        .filter(|v| v["hookSpecificOutput"]["hookEventName"] == "PermissionRequest")
+        .unwrap_or_else(|| json!({}));
         return write_hook_stdout(output, &body.to_string());
     }
     let guide = super::hook_bundle::guide_event(provider, event, &payload);

@@ -160,10 +160,6 @@ pub trait InteractiveSessionHost: Send + Sync {
         Ok(false)
     }
 
-    fn viewport(&self, _session: HostSessionRef<'_>) -> Option<String> {
-        None
-    }
-
     fn observe_status(&self, session: HostSessionRef<'_>) -> HostStatusObservation {
         match self.snapshot(session, Some(Instant::now())) {
             Ok(Some(now)) => now.status.map_or(

@@ -507,15 +507,9 @@ impl CoreExecution {
             match self.observed_status(Instant::now()) {
                 HostStatusObservation::Reported(r)
                     if r.state == super::model::Osc7501State::Blocked
-                        && (self.expected.binding_provider == "claude"
-                            || r.kind == Some(super::model::BlockedKind::Permission)) =>
+                        && r.kind == Some(super::model::BlockedKind::Permission) =>
                 {
                     return Err("waiting for a choice".into());
-                }
-                HostStatusObservation::Unavailable(_)
-                    if self.expected.binding_provider == "claude" =>
-                {
-                    return Err("Claude state unavailable".into());
                 }
                 _ => {}
             }

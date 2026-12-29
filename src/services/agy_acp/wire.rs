@@ -216,21 +216,19 @@ pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::Ch
             && options.iter().filter(|o| o["optionId"] == id).count() == 1)
             .then(|| id.to_owned())
     };
-    let reason = p["_meta"]["jetbrains"]["air"]["permission"]["description"]
+    let kind = call["kind"].as_str().unwrap_or_default();
+    let name = p["_meta"]["claudeCode"]["toolName"]
         .as_str()
-        .unwrap_or("도구 실행 전에 확인이 필요해요.");
-    let detail = format!("{reason}\n{call}");
-    let complete = call["toolCallId"].as_str().is_some_and(|id| !id.is_empty())
-        && !detail.contains('…')
-        && !detail.contains("...")
-        && (call["rawInput"].as_object().is_some_and(|o| !o.is_empty())
-            || call["rawInput"]
-                .as_str()
-                .is_some_and(|s| !s.trim().is_empty())
-            || call["content"].as_array().is_some_and(|c| !c.is_empty()));
-    crate::services::agent_protocol::choice::ChoiceRequest::Approval {
-        detail,
-        allow: once("allow_once").filter(|_| complete),
-        deny: once("reject_once"),
-    }
+        .or_else(|| call["_meta"]["claudeCode"]["toolName"].as_str())
+        .unwrap_or(kind);
+    let identified = call["toolCallId"]
+        .as_str()
+        .is_some_and(|s| !s.trim().is_empty());
+    crate::services::agent_protocol::choice::ChoiceRequest::approval(
+        name,
+        &call["rawInput"],
+        "",
+        once("allow_once").filter(|_| identified),
+        once("reject_once"),
+    )
 }

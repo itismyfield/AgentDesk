@@ -19,23 +19,28 @@ pub(super) fn status(record: &Value, turn: Option<u64>) -> Option<Osc7501Record>
         .filter(|(_, r)| r["state"] == "blocked")
         .collect();
     let mut status = record["status"].clone();
+    let mut source = None;
     let mut stamp = record["status_ms"].as_i64();
-    if let Some((id, child)) = active
-        .iter()
-        .copied()
-        .find(|(_, r)| r["kind"] == "permission")
-    {
-        if status["state"] == "blocked" || active.len() > 1 {
-            status = json!({"state":"blocked","kind":"permission","msg":"multiple prompts"});
-        } else {
-            status = child.clone();
-            status["title"] = format!("{}:{}", id, child["title"]).into();
-            if id == "startup/trust" {
-                stamp = stamp.or_else(|| record["created_ms"].as_i64());
-            }
+    let blocked = status["state"] == "blocked";
+    if active.len() + usize::from(blocked) > 1 {
+        status = json!({"state":"blocked","kind":"permission","msg":"multiple prompts"});
+        stamp = None;
+    } else if let Some(&(id, child)) = active.first().filter(|(_, r)| r["kind"] == "permission") {
+        if child["id"]
+            .as_str()
+            .is_some_and(|k| !k.is_empty() && k != id)
+        {
+            return None;
+        }
+        source = Some(id.clone());
+        status = child.clone();
+        status["id"] = Value::Null;
+        if id == "startup/trust" {
+            stamp = stamp.or_else(|| record["created_ms"].as_i64());
         }
     }
     let mut seen = Osc7501Record::root(&status, turn)?;
+    seen.status_id = source;
     seen.reported_at = stamp;
     Some(seen)
 }

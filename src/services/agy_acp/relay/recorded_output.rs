@@ -22,6 +22,13 @@ use crate::services::agy_acp::{
 };
 use crate::services::tui_o::store::agy_delivery::{TurnKey, TurnLease, survey};
 
+fn cancelled_permission(raw: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(raw)
+        .is_ok_and(|v| v["result"]["outcome"]["outcome"] == "cancelled")
+}
+
+const REFUSAL: &str = "\n권한을 확인할 수 없어 요청을 거절했어요.\n";
+
 impl Record {
     pub(in crate::services::agy_acp::relay) fn cancels(&self, session: Option<&str>) -> bool {
         matches!(self, Self::Accepted{action,..} if action.direction==Direction::Notification && session.is_some() && matches!(rpc::parse(&action.raw),Some(Inbound::Notification{method,params}) if method=="session/cancel" && params["sessionId"].as_str()==session))
@@ -681,12 +688,15 @@ impl Fold {
             }
             Record::Accepted { epoch, action } if entry.span.start != start => {
                 if action.direction == Direction::Response
-                    && let Some((id, _, _)) = self.pending.remove(&action.cause)
+                    && let Some((id, method, _)) = self.pending.remove(&action.cause)
                 {
                     if action.rpc_id.as_ref() != Some(&id)
                         || action.key != format!("reply:{}", action.cause)
                     {
                         return Err(invalid("agy recovered reply changed its cause"));
+                    }
+                    if method == "session/request_permission" && cancelled_permission(&action.raw) {
+                        self.session.turn.body.push_str(REFUSAL);
                     }
                     self.replies.insert(entry.span.start);
                 }
@@ -972,7 +982,18 @@ impl Segments {
         match &entry.record {
             Record::Intent { body, .. } if body["kind"] == AUTONOMOUS_STOP => self.stopping = true,
             Record::Accepted { action, .. } if action.direction == Direction::Response => {
-                self.unanswered.remove(&action.cause);
+                if let Some((_, method, _)) = self.unanswered.remove(&action.cause)
+                    && method == "session/request_permission"
+                    && cancelled_permission(&action.raw)
+                    && self.requests.is_empty()
+                    && self.foreground.is_some()
+                {
+                    if self.current.is_none() {
+                        self.start(entry.span.start);
+                        over = true;
+                    }
+                    self.session.turn.body.push_str(REFUSAL);
+                }
             }
             Record::Accepted { action, .. }
                 if action.key.starts_with("foreground-prompt:")

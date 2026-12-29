@@ -2,7 +2,6 @@ use super::*;
 use crate::services::agy_acp::dialect::Dialect;
 
 pub(super) async fn bounded_setup<T>(
-    header: &Header,
     deadline: Instant,
     setup: oneshot::Receiver<()>,
     forward: impl Future<Output = T>,
@@ -12,14 +11,7 @@ pub(super) async fn bounded_setup<T>(
         biased;
         result = &mut forward => Some(result),
         Ok(()) = setup => Some(forward.await),
-        _ = tokio::time::sleep_until(deadline) => {
-            if recorded_state(header.destination).is_some_and(|turn|
-                turn.execution == header.execution_nonce && turn.permission_pending) {
-                Some(forward.await)
-            } else {
-                None
-            }
-        },
+        _ = tokio::time::sleep_until(deadline) => None,
     }
 }
 

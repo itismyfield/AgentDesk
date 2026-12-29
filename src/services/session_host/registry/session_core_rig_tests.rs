@@ -92,7 +92,7 @@ pub struct World {
     pub after_status: Option<fn(&mut World)>,
     pub status_unavailable: bool,
     pub status_reply: Option<Value>,
-    pub viewport: Option<String>,
+    pub startup_trust: bool,
     pub missed_status: Option<&'static str>,
     pub calls: Vec<String>,
     pub pid: Option<u32>,
@@ -219,7 +219,7 @@ impl World {
 
     fn record(&self, index: usize) -> Value {
         let session = &self.sessions[index];
-        json!({
+        let mut value = json!({
             "address": format!("t{index}"), "name": session.name, "labels": session.labels,
             "argv": session.argv, "cwd": session.cwd, "pid": self.pid(index),
             "state": if session.live { "live" } else { "finished" },
@@ -227,7 +227,14 @@ impl World {
             "reported": session.status.is_some(), "turn": session.turn,
             "status_ms": session.status_ms,
             "foreground": self.foreground(index, &session.cwd),
-        })
+        });
+        if self.startup_trust && session.status == Some("blocked") {
+            let mut child = value["status"].take();
+            child["id"] = json!("startup/trust");
+            value["records"] = json!({"startup/trust":child});
+            value["created_ms"] = value["status_ms"].take();
+        }
+        value
     }
 
     fn hc(&mut self, method: &str, params: &Value) -> Result<Value, &'static str> {
@@ -261,11 +268,6 @@ impl World {
                     .filter(|record| wanted.is_null() || &record["labels"]["adk_op"] == wanted);
                 Ok(json!({"terminals": named.collect::<Vec<_>>(), "machines": []}))
             }
-            "terminal.read" => self
-                .viewport
-                .as_ref()
-                .map(|s| json!({"complete":true,"how":"screen","text":s}))
-                .ok_or("unsupported"),
             "terminal.get" => found.map(|index| self.record(index)).ok_or("not_found"),
             "events.subscribe" => found
                 .map(|index| json!({"seq": 1, "channel": null, "terminals": [self.record(index)]}))
