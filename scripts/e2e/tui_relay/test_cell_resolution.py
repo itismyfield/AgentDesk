@@ -33,7 +33,8 @@ class CellHelpers(unittest.TestCase):
         parent, other = "13000", "13001"
         notify, provider, command = "15001", "15002", "15003"
         instance = "58bc3957-0103-4be4-ac69-1602377bcf6e"
-        for fault in ("", "wrong-bot", "missing-post", "leak", "duplicate", "reordered-long", "ended-under-another-session"):
+        start_faults = ("missing-origin", "missing-card", "ended-under-another-session")
+        for fault in ("", "wrong-bot", "missing-post", "leak", "duplicate", "reordered-long", *start_faults):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
                 (root / "runtime/sessions").mkdir(parents=True)
@@ -110,6 +111,9 @@ class CellHelpers(unittest.TestCase):
                             provider_turn(parent, "13002", early, val("--message"))
                             reply = dict(ok=True, to_agent_id="claude", channel_id=parent,
                                          turn_id=f"discord:{parent}:13002", status="started")
+                            if fault != "missing-origin":
+                                reply["origin_id"] = "delegated-work"
+                            reply["accept_card"] = {"error": "unavailable"} if fault == "missing-card" else {"message_id": "13003"}
                         else:
                             mid = str(16000 + len(public))
                             text = f"**codex → claude** · 보낸 채널 미상\n{val('--message')}"
@@ -152,7 +156,7 @@ class CellHelpers(unittest.TestCase):
                 self.assertEqual(rc, int(bool(fault)), report)
                 steps = report["steps"]
                 self.assertEqual(set(steps), {"start-turn", "expect-true", "expect-false", "long-send"})
-                self.assertEqual(steps["start-turn"]["status"], "fail" if fault == "ended-under-another-session" else "pass", steps)
+                self.assertEqual(steps["start-turn"]["status"], "fail" if fault in start_faults else "pass", steps)
                 self.assertEqual(steps["long-send"]["status"], "fail" if fault == "reordered-long" else "pass", steps)
                 self.assertEqual(steps["expect-true"]["status"], "fail" if fault in {"wrong-bot", "missing-post", "leak", "duplicate"} else "pass", steps)
                 self.assertEqual(steps["expect-false"]["status"], "fail" if fault == "wrong-bot" else "pass", steps)

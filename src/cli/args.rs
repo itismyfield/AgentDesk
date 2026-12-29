@@ -1534,7 +1534,8 @@ echo '{"structuredContent":{"windows":[{"pid":41,"window_id":93,"title":"Editor 
                     "--start-turn --no-prefix",
                     "/api/agents/b%2Fc/handoff",
                     serde_json::json!({
-                        "from_agent_id":"a","prompt":"hi","prefix":false,"expect_reply":reply,"source":"cli:send-to-agent"
+                        "from_agent_id":"a","prompt":"hi","prefix":false,
+                        "expect_reply":reply,"source":"cli:send-to-agent","delegation":true
                     }),
                 ),
             ] {

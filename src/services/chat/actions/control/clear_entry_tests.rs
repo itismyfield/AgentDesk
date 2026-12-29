@@ -2040,9 +2040,10 @@ mod safety_refusal_choice {
             .collect();
         assert_eq!(posts.len(), 3);
         assert!(posts[..2].iter().all(|message| {
-            message["content"]
-                .as_str()
-                .is_some_and(|s| s.contains("안전 검토"))
+            message["content"] == ""
+                && message["embeds"][0]["description"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("안전 검토"))
         }));
         assert_eq!(posts[2]["components"][0]["type"], 17);
     }

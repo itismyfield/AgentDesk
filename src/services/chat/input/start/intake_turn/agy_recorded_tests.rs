@@ -3350,7 +3350,7 @@ async fn clear_active_prompt(
         }
 
         async fn post(&self, channel: u64, piece: &Piece) -> Post {
-            if piece.payload.starts_with("-# 중단했습니다") {
+            if piece.title == Some("답변 중단") {
                 let current = self
                     .shared
                     .mailbox(ChannelId::new(channel))
@@ -3627,7 +3627,7 @@ async fn clear_active_prompt(
         assert_eq!(
             posted
                 .iter()
-                .filter(|message| message.starts_with("-# 중단했습니다"))
+                .filter(|message| message.starts_with("답변을 멈췄어요."))
                 .count(),
             if normal_first { 0 } else { 1 }
         );

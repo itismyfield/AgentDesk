@@ -691,6 +691,9 @@ async fn remote_delegation(stop: bool) {
         requester_agent: Some("ask".into()),
         requester_provider: "claude".into(),
         requester_channel: channel,
+        title: crate::services::agents::delegation::request_title(
+            "Check the release\nOther details",
+        ),
         ..Default::default()
     };
     record_target(&pool, h.metadata.as_ref(), 7_340_822, &terms, None)
@@ -759,6 +762,8 @@ async fn remote_delegation(stop: bool) {
     publish(&pool, Some(worker.as_ref())).await.unwrap();
     let queued = queue_texts(&shared, channel).await;
     assert_eq!(queued.len(), 1, "{queued:?}");
+    assert!(queued[0].contains("work") && queued[0].contains("Check the release"));
+    assert!(!queued[0].contains("Other details"));
     assert!(
         queued[0].contains("(success)") && queued[0].contains("first result\nsecond result"),
         "{queued:?}"
@@ -863,7 +868,7 @@ async fn remote_delegation(stop: bool) {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let delegate = async |from: &str, origin: Option<&str>, prompt: &str| {
         let body = serde_json::from_value(json!({
-            "from_agent_id":"work", "requester_channel_id":from, "delegation":true,
+            "from_agent_id":"work", "requester_channel_id":from, "delegation":origin.is_some(),
             "parent_turn_id":format!("discord:{from}:123"), "prompt":prompt, "origin_id":origin
         }))
         .unwrap();

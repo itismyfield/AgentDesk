@@ -193,21 +193,19 @@ fn secretary_channel_replaces_peer_directory() {
                         None,
                     ),
                 );
-                let before = format!(
+                let expected = format!(
                     "[Peer Agent Directory]\n\
                      Other specialist agents work in this AgentDesk. For requests mostly outside your scope:\n\
                      1. Name 1-2 peer agents that fit better and why.\n\
                      2. Ask \"해당 에이전트에게 전달할까요?\" and wait for approval.\n\
-                     3. On approval, call `agentdesk send-to-agent --from <self> --to <peer> --message \"...\" --expect-reply <true|false>` to forward context via the announce bot so the peer intake_gate can trigger. Use `true` when a reply is needed, otherwise `false`.\n\
+                     3. On approval, call `agentdesk send-to-agent --from <self> --to <peer> --message \"...\" --expect-reply <true|false>`. Add `--start-turn` to assign new work and track it on a progress card. For a message or a request for a reply, leave it off. Set `--expect-reply true` when you need a reply or the result, otherwise use `false`.\n\
                      If the user wants your perspective anyway, answer within your scope and note the handoff option.\n\n\
                      Available peer agents:\n\
                      - {label} (Build Specialist) — best for: build-failures"
                 );
-                let after = before.replace("the announce bot", "the command bot");
-                assert_ne!(after, before);
                 assert_eq!(
                     layer.full_content.as_deref(),
-                    Some(format!("<adk:peers>\n{after}\n</adk:peers>").as_str())
+                    Some(format!("<adk:peers>\n{expected}\n</adk:peers>").as_str())
                 );
             }
         }

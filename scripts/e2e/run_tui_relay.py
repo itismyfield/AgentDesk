@@ -2991,7 +2991,7 @@ def run_one_cell(
                 not assertions.is_our_send(message)
                 and (current_clear_refusal(message) or (
                     clear_fresh_session.clear_reply(message, (needle,), after=int(clear_after), channel=channel_id)
-                    if clear_after is not None else needle in (message.get("content") or "")))
+                    if clear_after is not None else needle in (message.get("content") or assertions.turn_summary_body(message) or "")))
             )
             found, observed = client.wait_for_message(
                 channel_id,

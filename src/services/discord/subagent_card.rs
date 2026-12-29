@@ -255,6 +255,34 @@ pub(super) fn start_observing() {
     SINCE.get_or_init(Utc::now);
 }
 
+pub(super) async fn owns_notice(
+    channel: ChannelId,
+    path: PathBuf,
+    event: Option<&str>,
+    note: &adk_runtime::services::tui_task_card::TaskNotification,
+) -> bool {
+    let Some(tail) = TAILS.get(&(channel, path)).map(|t| t.clone()) else {
+        return false;
+    };
+    let tail = tail.lock().await;
+    if let Some(tool) = &note.tool_use_id {
+        return tail
+            .invocations
+            .get(tool)
+            .is_some_and(|agent| note.task_id.as_ref().is_none_or(|id| agent == id));
+    }
+    let Some(id) = event else {
+        return false;
+    };
+    tail.completed_notice_ids.contains(id)
+        || note
+            .task_id
+            .as_ref()
+            .and_then(|key| tail.agents.get(key))
+            .and_then(|agent| agent.running.as_ref().or(agent.early.as_ref()))
+            .is_some_and(|run| !run.source.resumed)
+}
+
 pub(super) fn observe(shared: &Arc<super::SharedData>, channel: ChannelId, path: &Path) {
     let since = *SINCE.get_or_init(Utc::now);
     let tail = TAILS.entry((channel, path.to_owned())).or_default().clone();
@@ -360,11 +388,13 @@ struct View {
 impl View {
     fn message(&self) -> DiscordMessage {
         let (title, status, detail) = (&self.title, self.status, &self.detail);
-        let help = match status {
-            "완료" | "진행 중" => "따로 하실 일은 없어요.",
-            _ => "작업 기록을 확인해 주세요.",
+        let name = if title == LABEL {
+            String::new()
+        } else {
+            format!("\n{title}")
         };
-        let text = format!("### {title}\n-# {LABEL} · {status} · {detail}\n{help}");
+        let help = status_panel_orphan_store::subagent_help(status);
+        let text = format!("### {LABEL}{name}\n-# 상태 · {status} · {detail}\n{help}");
         let button = self
             .connected
             .map(|connected| connect_row(format!("{CONNECT}:{}", self.source), connected));
@@ -1247,11 +1277,13 @@ mod tests {
                     let body: Value =
                         serde_json::from_str(&call[call.find('{').unwrap()..]).unwrap();
                     let text = body["components"][0]["components"][0]["content"].as_str()?;
-                    let (title, _) = text.split_once(&format!("\n-# {LABEL} · {status} · "))?;
-                    title.strip_prefix("### ").map(str::to_owned)
+                    let (header, _) = text.split_once(&format!("\n-# 상태 · {status} · "))?;
+                    header
+                        .strip_prefix("### 하위 작업")
+                        .map(|name| name.trim().to_owned())
                 })
                 .collect();
-            assert_eq!(shown, ["Skill audit", LABEL, LABEL, LABEL], "{status}");
+            assert_eq!(shown, ["Skill audit", "", "", ""], "{status}");
         }
     }
 }

@@ -1337,7 +1337,7 @@ async fn recording_thread(
             recorded
                 .lock()
                 .unwrap()
-                .push(sent["content"].as_str().unwrap_or_default().to_owned());
+                .push(sent["embeds"][0]["description"].as_str().or_else(|| sent["content"].as_str()).unwrap_or_default().to_owned());
             axum::Json(serde_json::json!({
                 "id":"990000000000000777","channel_id":thread.to_string(),"content":"",
                 "author":{"id":CURRENT_BOT_ID.to_string(),"username":"bot","discriminator":"0001","avatar":null},

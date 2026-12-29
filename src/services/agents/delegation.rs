@@ -993,15 +993,19 @@ async fn wake_requester(
             }
             _ => {}
         }
+        let title = state["title"].as_str().unwrap_or_default();
+        let assignment = format!("담당 에이전트 · {}\n{title}", origin.worker_agent);
         let wake = RequesterWake {
             requester_agent,
             channel: origin.requester_channel,
             origin_id: key.clone(),
             prompt: if state["mixed"] == true {
-                format!("위임 결과를 <#{worker}>에서 직접 확인하도록 요청자에게 알려 주세요.")
+                format!(
+                    "{assignment}\n위임 결과를 <#{worker}>에서 직접 확인하도록 요청자에게 알려 주세요."
+                )
             } else {
                 format!(
-                    "위임 결과 ({}). 요청자에게 알려 주세요.\n{}\n{}",
+                    "{assignment}\n위임 결과 ({}). 요청자에게 알려 주세요.\n{}\n{}",
                     state["phase"].as_str().unwrap_or_default(),
                     state["preview"].as_str().unwrap_or_default(),
                     state["action"].as_str().unwrap_or_default()

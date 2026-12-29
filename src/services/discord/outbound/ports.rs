@@ -102,7 +102,9 @@ async fn find_marked(
         let messages = admitted(sdk_channel(wanted.channel).messages(http, page)).await?;
         if let Some(posted) = messages.iter().find(|message| {
             message.author.id == bot_id
-                && wanted.texts.contains(&message.content.as_str())
+                && wanted
+                    .texts
+                    .contains(&crate::services::chat::http::message_text(message))
                 && message.embeds.iter().any(|embed| {
                     embed
                         .footer

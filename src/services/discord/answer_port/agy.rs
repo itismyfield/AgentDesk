@@ -6,6 +6,7 @@ use super::{DiscordPort, GatewayPort, PostOutcome, confirm, serenity};
 use crate::domain::ids::ChannelId;
 use crate::services::chat::agy_delivery::projection::execution_of;
 use crate::services::chat::agy_delivery::{Evidence, Piece, Post, Transport, hash, hash_echo};
+use crate::services::chat::http::message_text;
 use crate::services::cluster::intake_router_hook::owner_record::output::{Artifact, Scope};
 use adk_runtime::services::discord_http::admitted;
 use serenity::{Channel, ChannelType, GetMessages, Nonce, Permissions};
@@ -42,7 +43,7 @@ impl Correlation {
     ) -> bool {
         message.channel_id.get() == channel
             && message.author.id.get() == bot
-            && hash_echo(&message.content) == echo_hash
+            && hash_echo(message_text(message)) == echo_hash
     }
 }
 
@@ -51,7 +52,7 @@ fn evidence(message: serenity::Message) -> Evidence {
         id: message.id.into(),
         channel: message.channel_id.get(),
         bot: message.author.id.get(),
-        content: message.content,
+        content: message_text(&message).to_owned(),
     }
 }
 
@@ -486,6 +487,12 @@ mod tests {
         message.content = payload.trim().into();
         assert!(message.embeds.is_empty());
         message.nonce = Some(Nonce::String(piece.nonce.clone()));
+        assert!(expected.matches(&message, 7, 9));
+        message.content.clear();
+        message.embeds = serde_json::from_value(serde_json::json!([
+            {"type":"rich","title":"답변 중단","color":0x3498DB,"description":payload}
+        ]))
+        .unwrap();
         assert!(expected.matches(&message, 7, 9));
         message.nonce = Some(Nonce::String("agy:other".into()));
         assert!(!expected.matches(&message, 7, 9));

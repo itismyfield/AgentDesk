@@ -495,6 +495,29 @@ pub(super) fn notice_bytes(
     let embed = title.map(crate::domain::outbound::intent::notice_embed);
     serde_json::to_vec(&with_embed(serde_json::to_value(message)?, embed.as_ref()))
 }
+
+pub(super) fn notice_card(embeds: &[serenity::Embed]) -> Option<&serenity::Embed> {
+    use crate::domain::outbound::intent::NOTICE_COLOR;
+    let [card] = embeds else { return None };
+    (card.colour == Some(serenity::Colour::new(NOTICE_COLOR))
+        && card.title.is_some()
+        && card.kind.as_deref().is_none_or(|kind| kind == "rich"))
+    .then_some(card)
+}
+
+pub(super) fn message_text(message: &Message) -> &str {
+    visible_text(&message.content, &message.embeds)
+}
+
+pub(super) fn visible_text<'a>(text: &'a str, embeds: &'a [serenity::Embed]) -> &'a str {
+    if text.is_empty()
+        && let Some(card) = notice_card(embeds)
+    {
+        return card.description.as_deref().unwrap_or_default();
+    }
+    text
+}
+
 pub(super) fn with_embed(
     mut payload: serde_json::Value,
     embed: Option<&serde_json::Value>,
@@ -503,6 +526,7 @@ pub(super) fn with_embed(
         let flags = payload["flags"].as_u64().unwrap_or_default();
         payload["flags"] = (flags & !NO_LINK_PREVIEWS.bits()).into();
         payload["embeds"] = serde_json::json!([embed]);
+        payload["embeds"][0]["description"] = std::mem::replace(&mut payload["content"], "".into());
         payload["allowed_mentions"] = serde_json::json!({"parse":[],"replied_user":false});
     }
     payload
@@ -529,10 +553,11 @@ pub(super) async fn post_embedded(
                     .all(|err| err.path.split('.').next() == Some("embeds"))
                 && embed.get("footer").is_none()
                 && payload["components"].as_array().is_none_or(Vec::is_empty)
-                && payload["content"]
+                && payload["embeds"][0]["description"]
                     .as_str()
                     .is_some_and(|s| !s.trim().is_empty()) =>
         {
+            payload["content"] = payload["embeds"][0]["description"].take();
             payload["embeds"] = serde_json::json!([]);
             payload["flags"] =
                 (payload["flags"].as_u64().unwrap_or_default() | NO_LINK_PREVIEWS.bits()).into();
@@ -632,6 +657,48 @@ mod tests {
     use poise::serenity_prelude::{CreateActionRow, CreateButton, EditMessage, HttpBuilder};
 
     #[tokio::test]
+    async fn stopped_answer_keeps_one_body_in_the_card_and_on_text_fallback() {
+        use crate::services::chat::test_fixtures::discord_http::MockDiscord;
+        use crate::services::turn_summary_line::{Footer, Model, Outcome, render};
+        use serde_json::{Value, json};
+        let mock = MockDiscord::start_with_request(|_, _, bytes| {
+            let sent: Value = serde_json::from_slice(bytes).unwrap();
+            std::future::ready(sent["embeds"][0].is_object().then(|| (400, json!({
+                "code":50035,"message":"Invalid Form Body","errors":{"embeds":{"0":{"title":{
+                    "_errors":[{"code":"INVALID","message":"invalid title"}]}}}}
+            }))))
+        })
+        .await;
+        let text = render(
+            Outcome::Cancelled,
+            Footer {
+                elapsed_ms: Some(11000),
+                model: Model {
+                    name: Some("Haiku 5.5"),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        super::send_notice(&mock.http, ChannelId::new(4277), &text, "답변 중단", None)
+            .await
+            .unwrap();
+        let posts: Vec<Value> = mock
+            .every_write()
+            .iter()
+            .map(|call| serde_json::from_str(&call[call.find('{').unwrap()..]).unwrap())
+            .collect();
+        let expected = "답변을 멈췄어요. 따로 하실 일은 없어요.\n-# 작업 정보 · 11초 · Haiku 5.5";
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0]["content"], "");
+        assert_eq!(posts[0]["embeds"][0]["title"], "답변 중단");
+        assert_eq!(posts[0]["embeds"][0]["description"], expected);
+        assert_eq!(posts[1]["content"], expected);
+        assert_eq!(posts[1]["embeds"], json!([]));
+        assert_eq!(posts[1]["flags"], 4);
+    }
+
+    #[tokio::test]
     async fn notice_keeps_body_button_and_nonce_on_unrelated_form_rejection() {
         let (address, request) = recording_error_server();
         let http = HttpBuilder::new("test-token")
@@ -655,8 +722,10 @@ mod tests {
             matches!(error, super::serenity::Error::Http(super::serenity::http::HttpError::UnsuccessfulRequest(e)) if e.error.code == 50035)
         );
         let (_, body) = request.join().unwrap();
-        assert_eq!(body["content"], "확인해 주세요.");
-        assert_eq!(body["embeds"][0], embed);
+        assert_eq!(body["content"], "");
+        assert_eq!(body["embeds"][0]["description"], "확인해 주세요.");
+        assert_eq!(body["embeds"][0]["title"], "진행 확인");
+        assert_eq!(body["embeds"][0]["color"], 0x3498DB);
         assert_eq!(body["nonce"], "notice-5");
         assert_eq!(body["enforce_nonce"], true);
         assert_eq!(

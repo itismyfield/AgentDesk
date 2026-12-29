@@ -2117,7 +2117,7 @@ fn typed_screen(case: TypedCase) {
                 file.write_all(rows[5..].concat().as_bytes()).unwrap();
                 poll_within(
                     async || {
-                        (posts_of(rig, "중단했습니다") == 2)
+                        (posts_of(rig, "답변을 멈췄어요.") == 2)
                             .then_some(())
                             .ok_or("missing stop".into())
                     },
@@ -2141,7 +2141,7 @@ fn typed_screen(case: TypedCase) {
                 ] {
                     assert_eq!(posts_of(rig, word), 1, "{word}");
                 }
-                assert_eq!(posts_of(rig, "중단했습니다"), 2);
+                assert_eq!(posts_of(rig, "답변을 멈췄어요."), 2);
                 gate.lost();
                 end_switch(channel, false);
                 return;

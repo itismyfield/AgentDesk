@@ -160,7 +160,7 @@ fn seen(message: serenity::Message) -> SeenMessage {
     SeenMessage {
         id,
         author_id,
-        content: message.content,
+        content: crate::services::chat::http::message_text(&message).to_owned(),
     }
 }
 
@@ -516,7 +516,12 @@ mod tests {
         assert_eq!(replies, [None, None, None, Some("4242".into()), None, None]);
         for (i, (_, bytes)) in mock.requests().iter().enumerate() {
             let post: serde_json::Value = serde_json::from_slice(bytes).unwrap();
-            assert_eq!(post["content"], content);
+            if i == 2 {
+                assert_eq!(post["content"], "");
+                assert_eq!(post["embeds"][0]["description"], content);
+            } else {
+                assert_eq!(post["content"], content);
+            }
             assert_eq!(
                 post["embeds"][0]["title"].as_str(),
                 (i == 2).then_some("모델 확인")

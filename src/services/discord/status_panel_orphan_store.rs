@@ -277,6 +277,13 @@ fn load_pending_entries_in_root(
 
 pub const SUBAGENT_WAITING: &str = "기다리는 중";
 
+pub(super) fn subagent_help(status: &str) -> &'static str {
+    match status {
+        "완료" | "진행 중" | SUBAGENT_WAITING => "따로 하실 일은 없어요.",
+        _ => "작업 기록을 확인해 주세요.",
+    }
+}
+
 pub fn subagent_message(text: &str, status: &str, button: Option<Value>) -> DiscordMessage {
     let color = match status {
         "진행 중" => 0x3498DB,
@@ -497,7 +504,9 @@ async fn edit_projection(
     let boxed = parts[0]["content"].as_str();
     let start = if boxed.is_some() { "\n-# " } else { "**" };
     let text = boxed.or(raw["content"].as_str()).unwrap_or_default();
-    let name = if text.contains(&format!("{start}하위 작업 · ")) {
+    let name = if text.contains("\n-# 상태 · ") {
+        "상태"
+    } else if text.contains(&format!("{start}하위 작업 · ")) {
         "하위 작업"
     } else {
         "백그라운드 서브에이전트"
@@ -508,6 +517,11 @@ async fn edit_projection(
         states.find_map(|s| Some((s, text.split_once(&label(s))?)))
     else {
         return Some(true);
+    };
+    let detail = if boxed.is_some() {
+        detail.lines().next().unwrap_or_default()
+    } else {
+        detail
     };
     let terminal = matches!(status, "완료" | "실패" | "멈춤");
     let target = projection
@@ -527,6 +541,7 @@ async fn edit_projection(
     let detail = next;
     let text = format!("{header}{}{detail}", label(target));
     let edit = if boxed.is_some() {
+        let text = format!("{text}\n{}", subagent_help(target));
         let body = subagent_message(&text, target, parts.get(1).cloned());
         super::http::dispatch_channel_edit(http, channel, id, body).await
     } else {

@@ -51,7 +51,9 @@ fn shows_failure(footer: &str) -> bool {
 }
 
 fn shows_stop(footer: &str) -> bool {
-    footer.starts_with("-# ⏹ 중단") || footer.starts_with(CANCELLED_MARK)
+    footer.starts_with("-# ⏹ 중단")
+        || footer.starts_with("-# 중단했습니다")
+        || footer.starts_with(CANCELLED_MARK)
 }
 
 impl Plan {

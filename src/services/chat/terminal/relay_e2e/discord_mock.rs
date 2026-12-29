@@ -301,7 +301,8 @@ impl DiscordMockState {
             .or_insert_with(|| MintedMessage {
                 channel,
                 reply_to: None,
-                content: message["content"].as_str().unwrap_or_default().to_string(),
+                content: displayed_text(&message, message["content"].as_str().unwrap_or_default())
+                    .to_owned(),
             });
         self.history.lock().expect("mock history").push(message);
     }
@@ -504,6 +505,17 @@ fn history_page(history: &[Value], query: &HistoryQuery) -> Option<Vec<Value>> {
     Some(page)
 }
 
+pub(crate) fn displayed_text<'a>(payload: &'a Value, content: &'a str) -> &'a str {
+    if content.is_empty()
+        && let Some([card]) = payload["embeds"].as_array().map(Vec::as_slice)
+        && card["color"] == adk_runtime::domain::outbound::intent::NOTICE_COLOR
+        && card["title"].is_string()
+    {
+        return card["description"].as_str().unwrap_or_default();
+    }
+    content
+}
+
 fn mint_message(
     state: &DiscordMockState,
     payload: &Value,
@@ -528,16 +540,17 @@ fn mint_message(
         MintedMessage {
             channel: channel_id,
             reply_to,
-            content: content.to_string(),
+            content: displayed_text(payload, content).to_owned(),
         },
     );
     let mut message = discord_message_json(id, content);
+    for field in ["embeds", "components"] {
+        if let Some(value) = payload.get(field) {
+            message[field] = value.clone();
+        }
+    }
     message["channel_id"] = json!(channel_id.to_string());
     message["author"] = discord_user_json(bot, "queue-bot", true);
-    message["components"] = payload
-        .get("components")
-        .cloned()
-        .unwrap_or_else(|| json!([]));
     message["timestamp"] = json!(chrono::Utc::now());
     message["nonce"] = payload["nonce"].clone();
     if let Some(key) = key {
@@ -737,7 +750,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             .channel_posts
             .lock()
             .expect("channel posts")
-            .push((channel_id, content.clone()));
+            .push((channel_id, displayed_text(&payload, &content).to_owned()));
         if content.contains("**접수**") && state.hold_accept.swap(false, Ordering::SeqCst) {
             state.accept_started.notify_one();
             state.release_accept.notified().await;
@@ -873,7 +886,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         state.record(json!({"edit":payload,"id":id}));
         if payload.get("content").is_some() {
             if let Some(message) = state.messages.lock().expect("mock messages").get_mut(&id) {
-                message.content = content.to_string();
+                message.content = displayed_text(&payload, content).to_owned();
             } else if let Some(seeded) = state.seeded.lock().expect("seeded").get_mut(&id) {
                 *seeded = content.to_string();
             }
@@ -888,11 +901,10 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             .iter_mut()
             .find(|m| history_message_id(m) == id)
         {
-            if let Some(components) = payload.get("components") {
-                m["components"] = components.clone();
-            }
-            if payload.get("content").is_some() {
-                m["content"] = json!(content);
+            for field in ["content", "components", "embeds"] {
+                if let Some(value) = payload.get(field) {
+                    m[field] = value.clone();
+                }
             }
             m["edited_timestamp"] = json!(chrono::Utc::now());
             return Json(m.clone()).into_response();
