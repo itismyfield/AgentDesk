@@ -164,3 +164,5 @@ export function findRouteByPath(pathname: string): AppRouteEntry | null {
     ) ?? null
   );
 }
+
+export const DIAGNOSIS_PATH = "/agents/diagnosis";

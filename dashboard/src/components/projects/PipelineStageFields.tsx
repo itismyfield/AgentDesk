@@ -24,7 +24,7 @@ function Remove({ label, onClick }: { label: string; onClick: () => void }) {
 const section = "aui-workflow-builder-section";
 const pair = "grid grid-cols-[minmax(0,1fr)_auto] items-end gap-1";
 
-function Gates({ s, options, patch }: { s: Stage; options: PipelineOptions; patch: (changes: Partial<Stage>) => void }) {
+function Gates({ s, options, patch, creating }: { s: Stage; options: PipelineOptions; patch: (changes: Partial<Stage>) => void; creating: boolean }) {
   const measures = workOf(s, options)?.measures ?? [];
   const gates = s.pass ?? [];
   const update = (index: number, changes: Partial<Gate>) =>
@@ -33,7 +33,10 @@ function Gates({ s, options, patch }: { s: Stage; options: PipelineOptions; patc
     value: findChoice(measures, measure)?.boolean ? true : 0 });
   return <div className={section}>
     <h4>합격 조건{gates.length > 1 || Array.isArray(s.criteria) ? " · 모두 충족" : ""}</h4>
-    {Array.isArray(s.criteria) ? s.criteria.map((c, i) => <span key={c.id}>{i + 1}. {c.text}</span>)
+    {Array.isArray(s.criteria) ? s.criteria.map((c, i) => creating
+      ? <TextField key={c.id} label={`승인 조건 ${i + 1}`} aria-label={`승인 조건 ${i + 1}`} value={c.text}
+        onChange={e => patch({ criteria: (s.criteria as { id: string; text: string }[]).map(x => x.id === c.id ? { ...x, text: e.target.value } : x) })} />
+      : <span key={c.id}>{i + 1}. {c.text}</span>)
       : !gates.length && <span>{summary(s, options)}</span>}
     {gates.map((g, i) => <div className="grid gap-2" key={i}>
       <div className={pair}>
@@ -65,9 +68,10 @@ interface Props {
   connect: (from: string, to: string) => void;
   edit: (next: Definition) => void;
   replace: (next: Stage) => void;
+  creating?: boolean;
 }
 
-export function PipelineStageFields({ def, s, options, edit, replace, before, connect }: Props) {
+export function PipelineStageFields({ def, s, options, edit, replace, before, connect, creating = false }: Props) {
   const patch = (changes: Partial<Stage>) => replace({ ...s, ...changes });
   const action = workOf(s, options);
   const agent = s.run?.agent;
@@ -100,6 +104,14 @@ export function PipelineStageFields({ def, s, options, edit, replace, before, co
           return <Pick key={i} label={slots.length > 1 ? `모델 · ${slot}` : "모델"} value={modelKey(by)} choices={role.models}
             set={value => edit(changeModel(def, agent, i, findChoice(role.models, value)!.by))} />;
         })}
+        {creating && role && <Pick label="담당 후보 추가" choices={role.models.filter(model => !def.roles?.[agent]?.some(c => modelKey(c) === model.value))}
+          set={value => {
+            const chosen = findChoice(role.models, value);
+            if (chosen) edit({ ...def, roles: { ...def.roles, [agent]: [...def.roles?.[agent] ?? [], structuredClone(chosen.by)] } });
+          }} />}
+        {creating && def.roles?.[agent]?.map((by, i) => <Remove key={i} label={`담당 후보 ${i + 1} 삭제`}
+          onClick={() => edit({ ...def, roles: { ...def.roles, [agent]: def.roles![agent].filter((_, index) => index !== i) } })} />)}
+        {creating && !role?.models.length && <span>이 작업 공간에서 선택할 담당 후보가 없어요.</span>}
         <span className="text-xs text-[var(--fg-muted)]">모델을 바꾸면 같은 역할을 맡긴 모든 단계에 적용돼요.</span>
       </div>
     </>}
@@ -118,7 +130,11 @@ export function PipelineStageFields({ def, s, options, edit, replace, before, co
       {!!available.length && needs.length < 10 && <Pick label="앞 단계 추가" choices={available} set={id => patch({ needs: [...needs, id] })} />}
     </div>
     {!!following.length && <Pick label="다음 단계 연결" choices={following} set={to => connect(s.id, to)} />}
-    <Gates s={s} options={options} patch={patch} />
+    {creating && s.outputs && <div className={section}>
+      <h4>결과물</h4>
+      {Object.entries(s.outputs).map(([name, kind]) => <span key={name}>{name} · {kind}</span>)}
+    </div>}
+    <Gates s={s} options={options} patch={patch} creating={creating} />
     <div className={section}>
       <h4>실패했을 때</h4>
       {Object.entries(returns).map(([key, target]) => {

@@ -1,4 +1,9 @@
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { Link } from "react-router";
+import { PageFrame } from "../../app/PageFrame";
+import { useWorkspace } from "../../contexts/WorkspaceContext";
+import { localeName } from "../../i18n";
+import { startAccessDenied } from "../startActions";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Bot, Brain, ChevronDown, ChevronUp, CircleAlert, Copy, CornerDownRight, RefreshCw, Search, Wrench, X, type LucideIcon } from "lucide-react";
 import { formatElapsedCompact } from "../../agent-insights";
@@ -131,6 +136,7 @@ interface TurnTranscriptPanelProps {
   isKo: boolean;
   title?: string;
   embedded?: boolean;
+  diagnosis?: boolean;
 }
 
 const TONE_ICON: Record<TranscriptTone, LucideIcon> = {
@@ -225,6 +231,7 @@ export default function TurnTranscriptPanel({
   isKo,
   title,
   embedded = false,
+  diagnosis = false,
 }: TurnTranscriptPanelProps) {
   const id = useId();
   const [transcripts, setTranscripts] = useState<api.SessionTranscript[]>([]);
@@ -262,7 +269,9 @@ export default function TurnTranscriptPanel({
       } catch (fetchError) {
         if (!cancelled && requestSeqRef.current === requestId) {
           setError(
-            fetchError instanceof Error
+            diagnosis && startAccessDenied(fetchError)
+              ? tr("대화 기록을 볼 권한이 없어요. 운영자에게 접근 권한을 확인해 주세요.", "You cannot read this transcript. Check access with the operator.")
+              : fetchError instanceof Error
               ? fetchError.message
               : tr("턴 기록을 불러오지 못했어요.", "Failed to load transcripts."),
           );
@@ -301,7 +310,7 @@ export default function TurnTranscriptPanel({
       }
       window.removeEventListener("pcd-ws-event", handleWs as EventListener);
     };
-  }, [refreshNonce, source.id, source.limit, source.type, tr]);
+  }, [refreshNonce, source.id, source.limit, source.type, tr, diagnosis]);
 
   useEffect(() => {
     const targetKey = `${source.type}:${source.id}:${source.limit ?? ""}`;
@@ -478,7 +487,7 @@ export default function TurnTranscriptPanel({
         </p>
       ) : transcripts.length === 0 ? (
         <p className="m-0 py-4 text-sm text-(--fg-muted)">
-          {tr("보여 줄 턴 기록이 없어요.", "No transcript available yet.")}
+          {diagnosis ? tr("아직 볼 수 있는 턴 기록이 없어요. 에이전트 연결 상태를 확인하거나 새로고침해 주세요.", "No accessible turns yet. Check the agent connection or refresh.") : tr("보여 줄 턴 기록이 없어요.", "No transcript available yet.")}
         </p>
       ) : (
         <>
@@ -606,7 +615,7 @@ export default function TurnTranscriptPanel({
                     </p>
                   ) : null}
                 </div>
-              ) : null}
+              ) : diagnosis ? <p data-testid="turn-transcript-diagnostics">{tr("이 기록에서 특정 원인을 확인하지 못했어요. 다른 턴이나 연결 상태를 확인해 주세요.", "No specific cause identified in this record. Check another turn or the connection.")}</p> : null}
 
               {prompt && <CopyWell title={tr("사용자 요청", "Prompt")} value={prompt} tr={tr} testId="turn-transcript-prompt" />}
 
@@ -777,5 +786,30 @@ export default function TurnTranscriptPanel({
         </>
       )}
     </section>
+  );
+}
+
+export function ReplyDiagnosisPage({ isKo }: { isKo: boolean }) {
+  const { agents, agentsFailed, refreshAgents } = useWorkspace();
+  const tr = useCallback((ko: string, en: string) => isKo ? ko : en, [isKo]);
+  const targets = agents.filter((agent) => !agent.id.startsWith("dispatched:"));
+  const [choice, setChoice] = useState("");
+  const target = !agentsFailed && (targets.length === 1 ? targets[0] : targets.find((agent) => agent.id === choice));
+  return (
+    <PageFrame testId="reply-diagnosis-page" title={tr("대화 진단", "Diagnose a reply")}>
+      {agentsFailed ? <div role="alert">
+        <p>{tr("에이전트 목록을 읽지 못했어요. 연결과 접근 권한을 확인해 주세요.", "Could not read the agent list. Check connectivity and access.")}</p>
+        <Button onClick={refreshAgents}>{tr("다시 시도", "Retry")}</Button>
+      </div> : targets.length === 0 ? <p role="status">{tr("연결된 에이전트가 없어요.", "No agents are connected.")}{" "}<Link to="/agents">{tr("에이전트 연결 확인", "Check agent connections")}</Link></p> : <>
+        {targets.length > 1 && <label className="grid gap-2 text-sm">
+          {tr("답변을 확인할 에이전트", "Agent to diagnose")}
+          <select className="min-h-11 rounded border border-[var(--line)] bg-[var(--bg-1)] px-3" value={target ? target.id : ""} onChange={(event) => setChoice(event.target.value)}>
+            <option value="">{tr("선택해 주세요", "Choose an agent")}</option>
+            {targets.map((agent) => <option key={agent.id} value={agent.id}>{localeName(isKo ? "ko" : "en", agent)}</option>)}
+          </select>
+        </label>}
+        {target ? <TurnTranscriptPanel key={target.id} source={{ type: "agent", id: target.id }} tr={tr} isKo={isKo} diagnosis /> : null}
+      </>}
+    </PageFrame>
   );
 }

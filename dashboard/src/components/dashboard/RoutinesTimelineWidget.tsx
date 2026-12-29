@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { CalendarDays, ChevronRight, FileText, MessageSquare, Play, RefreshCw } from "lucide-react";
 import { getDiscordChannelInfo, getRoutineRuns, getRoutines, pauseRoutine, resumeRoutine, type RoutineRecord, type RoutineRunRecord } from "../../api";
 import { request } from "../../api/httpClient";
+import { startAccessDenied } from "../startActions";
 import { RoutineForm } from "./RoutineForm";
 import { RoutineSkipReason } from "./RoutineSkipReason";
 import { runNowResponse, type RoutineDisplayRecord } from "../../api/routines";
@@ -37,7 +38,7 @@ function useDiscordGuildId(sampleChannelId: string | null): string | null {
 
 type ReturnTarget = { element: HTMLElement | null; routineId: string | null };
 
-export function RoutinesTimelineWidget({ t, localeTag, language, archive = false }: { archive?: boolean; t: TFunction; localeTag: string; language: "ko" | "en" | "ja" | "zh" }) {
+export function RoutinesTimelineWidget({ t, localeTag, language, archive = false, autoOpenCreate = false, onAutoOpenConsumed }: { autoOpenCreate?: boolean; onAutoOpenConsumed?: () => void; archive?: boolean; t: TFunction; localeTag: string; language: "ko" | "en" | "ja" | "zh" }) {
   const m = (ko: string, en: string, ja = en, zh = en) => t({ ko, en, ja, zh });
   const [scheduleFilter, setFilter] = useState<RoutineFilter>("all");
   const filter = archive ? "all" : scheduleFilter;
@@ -47,6 +48,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
   const [routines, setRoutines] = useState<RoutineRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
+  const [denied, setDenied] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [selection, setSelection] = useState<{ id: string; archive: boolean } | null>(null);
@@ -90,9 +92,11 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
         const p = optimistic.current;
         setRoutines(p.size ? next.map((item) => (p.has(item.id) ? { ...item, status: p.get(item.id)! } : item)) : next);
         setError(false);
+        setDenied(false);
         setRefreshFailed(false);
-      } catch {
+      } catch (cause) {
         if (!mounted || requestId !== listGeneration.current) return;
+        setDenied(startAccessDenied(cause));
         if (keepRows) setRefreshFailed(true);
         else setError(true);
       } finally {
@@ -103,6 +107,15 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
     const stop = pollWhileVisible(() => void load(true), 60_000);
     return () => { mounted = false; stop(); };
   }, [filter, reloadKey]);
+
+  const consumed = useRef(false);
+  useEffect(() => {
+    if (!autoOpenCreate) { consumed.current = false; return; }
+    if (consumed.current || loading || archive) return;
+    consumed.current = true;
+    if (!error && !refreshFailed && !denied) setCreating(true);
+    onAutoOpenConsumed?.();
+  }, [autoOpenCreate, loading, archive, error, refreshFailed, denied, onAutoOpenConsumed]);
 
   const workspaceAgents = useWorkspaceAgents();
   const sortedRoutines = useMemo(() => {
@@ -270,7 +283,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
           <SegmentedControl variant="tray" size="sm" aria-label={m("상태로 거르기", "Filter by status", "状態で絞り込む", "按状态筛选")} value={filter} onChange={(v) => setFilter(v)} options={ROUTINE_FILTERS.map((item) => ({ value: item, label: filterLabel(item, t) }))} />
         </div>
         <div className="flex max-w-full flex-wrap items-center gap-2">
-          <Button size="sm" onClick={() => setCreating(true)}>{m("새 루틴", "New routine")}</Button>
+          <Button size="sm" disabled={denied} onClick={() => setCreating(true)}>{m("새 루틴", "New routine")}</Button>
           {loading && routines.length === 0 ? null : <Cap className="font-display tabular-nums" data-testid="routines-active-count">{m("켜짐", "Active", "有効", "活跃")} {activeCount}/{routines.length}</Cap>}
           <Button variant="secondary" size="sm" aria-label={refreshLabel} title={refreshLabel} icon={<RefreshCw size={14} aria-hidden className={loading ? "motion-safe:animate-spin" : ""} />} onClick={() => setReloadKey((v) => v + 1)}>
             {m("새로고침", "Refresh", "更新", "刷新")}
@@ -278,6 +291,9 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
         </div>
       </div>
 
+      {denied ? (
+        <p role="alert">{m("루틴을 읽을 권한이 없어요. 운영자에게 접근 권한을 확인해 주세요.", "You cannot read routines. Check access with the operator.")}</p>
+      ) : null}
       {refreshFailed && !error ? (
         <p role="alert" data-testid="routines-refresh-error" className="m-0 text-sm text-[var(--fg-muted)]">
           {m("목록을 새로 읽지 못했어요. 마지막 목록을 보여 드려요.", "Could not refresh the list. Showing the last one.", "一覧を更新できませんでした。最後の一覧を表示しています。", "无法刷新列表，仍显示上次的列表。")}
@@ -364,8 +380,8 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
           </SectionCard>
         </>
       )}
-      <Drawer open={creating} title={m("새 루틴", "New routine")} onClose={() => setCreating(false)}>
-        {creating && <RoutineForm t={t} language={language} onSaved={saved} onCancel={() => setCreating(false)} />}
+      <Drawer open={creating && !denied} title={m("새 루틴", "New routine")} onClose={() => setCreating(false)}>
+        {creating && !denied && <RoutineForm t={t} language={language} onSaved={saved} onCancel={() => setCreating(false)} />}
       </Drawer>
       {detail}
     </div>
