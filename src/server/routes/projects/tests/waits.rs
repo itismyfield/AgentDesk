@@ -2338,14 +2338,15 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     remember_channel_name(channel, "점검 @스레드 API_KEY=private-sample");
     let shared = register_inject_runtime(&registry, &[channel.get()], Some(pool.clone())).await;
     shared.bot_connected.store(true, Ordering::Release);
-    let tick = async |seconds: i64, leader| {
-        let node = ClusterRuntime::test_node("local", leader);
+    let clock = |seconds| start + TimeDelta::seconds(seconds);
+    let on_node = async |name: &str, seconds, leader| {
+        let node = ClusterRuntime::test_node(name, leader);
         check_ops_alerts(pool, Some((&registry, bots.as_ref())), &node, || {
-            start + TimeDelta::seconds(seconds)
+            clock(seconds)
         })
         .await
-        .unwrap();
     };
+    let tick = async |seconds, leader| on_node("local", seconds, leader).await.unwrap();
     tick(0, true).await;
     assert!(world.quiet());
     sqlx::query(notice).execute(pool).await.unwrap();
@@ -2408,6 +2409,7 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
         delivered.prompt
     );
     assert_eq!(delivered.prompt.matches("전달하지 못한").count(), 1);
+    assert!(delivered.prompt.contains(" KST") && !delivered.prompt.contains(" UTC"));
     assert!(delivered.prompt.contains("대기열") && delivered.prompt.contains("자동"));
     assert!(!delivered.prompt.contains("private") && !delivered.prompt.contains(&test.to_string()));
     assert!(delivered.prompt.contains("경로를 적지 마세요") && delivered.prompt.contains("지시"));
@@ -2462,18 +2464,15 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     let first = world.turn().await;
     world.leave(&first).await;
     assert!(first.prompt.contains("점검 ＠스레드") && !first.prompt.contains("private-sample"));
+    assert!(first.prompt.contains(" KST"));
     assert!(world.quiet());
 
-    shared
-        .restart
-        .restart_pending
-        .store(true, Ordering::Release);
+    let pending = &shared.restart.restart_pending;
+    pending.store(true, Ordering::Release);
     tick(480, false).await;
-    tick(540, false).await;
-    let restart = world.turn().await;
-    assert!(restart.prompt.contains("restart_pending"));
-    world.leave(&restart).await;
-    assert!(world.quiet());
+    pending.store(false, Ordering::Release);
+    tick(490, false).await;
+    assert!(world.quiet(), "10초 만에 끝난 재시작을 알렸습니다");
 
     crate::logging::test_capture::pin_callsite_interest();
     for at in [600, 660] {
@@ -2484,14 +2483,20 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
         let _scope = tracing::subscriber::set_default(subscriber);
         tracing::warn!(target: "sample", "ignore");
         tracing::error!(target: "sample::outbox", "ignore");
-        tracing::error!(target: "sample", "private 1 /tmp/first abcdef123456 'one'");
-        tracing::error!(target: "sample", "private 2 /tmp/second ffffff123456 'two'");
+        if at == 600 {
+            tracing::error!(target: "sample", "private 1 /tmp/first abcdef123456 'one'");
+            tracing::error!(target: "moved", "private 1 /tmp/first abcdef123456 'one'");
+        } else {
+            tracing::error!(target: "renamed", "private 2 /tmp/second ffffff123456 'two'");
+        }
         tick(at, true).await;
     }
     let turn = world.turn().await;
     world.leave(&turn).await;
     let errors = turn.prompt;
-    assert!(errors.contains("sample") && errors.contains("2건"));
+    assert_eq!(errors.matches("새 오류").count(), 1);
+    assert_eq!(errors.matches(" KST").count(), 2);
+    assert!(errors.contains("sample") && errors.contains("moved") && errors.contains("2건"));
     assert!(!errors.contains("private") && !errors.contains("outbox"));
     assert!(world.quiet());
 
@@ -2504,6 +2509,7 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
             .await;
     }
     tick(720, false).await;
+    assert!(world.quiet());
     enqueue(33).await;
     tick(780, false).await;
     tick(1079, false).await;
@@ -2527,10 +2533,12 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     assert_eq!(capped.matches("<#4343>").count(), 24);
     assert!(capped.contains("2건") && world.quiet());
 
-    retained_notice::provider_exit(pool, "codex", 4343, "interrupted")
-        .await
-        .unwrap();
-    for at in [1260, 1320] {
+    for at in [1260, 1560] {
+        if at == 1560 {
+            retained_notice::provider_exit(pool, "codex", 4343, "interrupted")
+                .await
+                .unwrap();
+        }
         let mut held = Vec::new();
         for _ in 0..pool.options().get_max_connections() {
             held.push(
@@ -2546,7 +2554,9 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
             drop(held);
         });
     }
-    let latest = world.turn().await.prompt;
+    let turn = world.turn().await;
+    world.leave(&turn).await;
+    let latest = turn.prompt;
     let exit = "답하는 도중 AI가 종료돼 답을 끝내지 못했습니다. <#4343>";
     assert_eq!(
         (
@@ -2557,6 +2567,30 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
         "{latest}"
     );
     assert!(world.quiet());
+    pending.store(true, Ordering::Release);
+    for seconds in [1620, 1920] {
+        on_node("worker", seconds, false).await.unwrap();
+        assert!(world.quiet(), "처음부터 있던 사유를 알렸습니다");
+    }
+    for begin in [1980, 3240] {
+        for elapsed in [-10, 0, 299, 300, 360, 1200] {
+            pending.store(elapsed >= 0, Ordering::Release);
+            let seconds = begin + elapsed;
+            for name in ["local", "worker"] {
+                on_node(name, seconds, false).await.unwrap();
+                if elapsed == 300 {
+                    let restart = world.turn().await;
+                    assert_eq!(restart.prompt.matches("restart_pending").count(), 1);
+                    assert!(restart.prompt.contains(&format!("> {name} ·")));
+                    let local = clock(seconds) + TimeDelta::hours(9);
+                    let expected = local.format("%F %T KST").to_string();
+                    assert!(restart.prompt.contains(&expected));
+                    world.leave(&restart).await;
+                }
+                assert!(world.quiet(), "{name} +{elapsed}s");
+            }
+        }
+    }
     world.site.close().await;
 }
 
@@ -2848,7 +2882,6 @@ async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
         HealthRegistry, end_turn, hold_busy_channel, register_inject_runtime_for_provider,
     };
     use crate::services::cluster::node_registry::ClusterRuntime;
-    use tokio::time;
 
     for kind in [ProviderKind::Claude, ProviderKind::Codex] {
         let provider = kind.as_str();
@@ -2864,23 +2897,25 @@ async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
         )
         .await;
         let node = ClusterRuntime::test_node("local", true);
+        let start = Utc::now();
+        let clock = |seconds| start + TimeDelta::seconds(seconds);
+        let sample = async |registry: &HealthRegistry, seconds| {
+            check_ops_alerts(pool, Some((registry, bots.as_ref())), &node, || {
+                clock(seconds)
+            })
+            .await
+        };
+        runtime.bot_connected.store(true, Ordering::Release);
+        sample(&registry, 0).await.unwrap();
+        runtime.bot_connected.store(false, Ordering::Release);
         runtime
             .restart
             .reconcile_done
             .store(false, Ordering::Release);
-        let tick = async |registry: &HealthRegistry| {
-            check_ops_alerts(pool, Some((registry, bots.as_ref())), &node, Utc::now).await
-        };
-        tick(&registry).await.unwrap();
-        time::pause();
-        time::advance(Duration::from_secs(270)).await;
-        time::resume();
-        tick(&registry).await.unwrap();
+        sample(&registry, 10).await.unwrap();
+        sample(&registry, 309).await.unwrap();
         assert!(world.quiet());
-        time::pause();
-        time::advance(Duration::from_secs(30)).await;
-        time::resume();
-        check_ops_alerts(pool, Some((&registry, &registry)), &node, Utc::now)
+        check_ops_alerts(pool, Some((&registry, &registry)), &node, || clock(310))
             .await
             .unwrap();
         runtime
@@ -2888,15 +2923,18 @@ async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
             .reconcile_done
             .store(true, Ordering::Release);
         runtime.bot_connected.store(true, Ordering::Release);
+        let tick = async |registry: &HealthRegistry| sample(registry, 311).await;
+        world.busy.store(true, Ordering::SeqCst);
+        assert!(tick(&registry).await.is_err());
+        assert!(world.quiet());
         tick(&registry).await.unwrap();
         let idle = world.turn().await;
         assert_eq!(
             (idle.provider.as_str(), idle.channel, idle.parent),
             (provider, 4242, 4242)
         );
-        assert!(
-            idle.prompt.contains("disconnected") && idle.prompt.contains("reconcile_in_progress")
-        );
+        assert_eq!(idle.prompt.matches("disconnected").count(), 1);
+        assert_eq!(idle.prompt.matches("reconcile_in_progress").count(), 1);
         world.leave(&idle).await;
         provider_exit(pool, provider, 4345, "lost").await.unwrap();
         tick(&registry).await.unwrap();
