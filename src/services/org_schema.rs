@@ -263,15 +263,14 @@ fn project_launch(
     held: Option<&str>,
 ) -> Option<Result<ProviderAuthOverlay, String>> {
     use tokio::runtime::{Builder, Handle};
-    let schema = schema?;
-    let saved = held.and_then(|id| schema.profiles.get(id));
+    let saved = held.and_then(|id| schema?.profiles.get(id));
     if held == Some("default") || saved.is_some_and(|p| p.cswap_account.is_none()) {
         return None;
     }
-    if held.is_some() && project_ids(schema).is_none() {
+    if held.is_some() && schema.and_then(project_ids).is_none() {
         return Some(Err(ProjectWait::Unavailable.to_string()));
     }
-    let choice = project_choice(Some(schema), held, None)?;
+    let choice = project_choice(schema, held, None)?;
     let selected = match Handle::try_current() {
         Ok(runtime) => runtime.block_on(choice),
         Err(_) => Builder::new_current_thread()
@@ -893,6 +892,21 @@ printf '%s\n' "$SELECTED" "$@""#,
                     .is_err()
             );
             assert!(preview(None).is_err());
+            schema["provider_auth_fallbacks"]["claude"]["project_profiles"] = json!([]);
+            fs::write(&org, schema.to_string()).unwrap();
+            assert!(
+                preview(Some(ids[3].clone()))
+                    .unwrap_err()
+                    .contains("사용량")
+            );
+            assert!(preview(None).unwrap().is_default());
+            fs::rename(&org, org.with_extension("saved")).unwrap();
+            assert!(
+                preview(Some(ids[3].clone()))
+                    .unwrap_err()
+                    .contains("사용량")
+            );
+            assert!(preview(Some("default".into())).unwrap().is_default());
         });
     }
 
