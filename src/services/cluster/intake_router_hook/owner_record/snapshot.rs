@@ -58,13 +58,14 @@ pub(super) async fn home_rows(
     id: &OwnerIdentity,
     policy_channel: &str,
 ) -> Result<Value, sqlx::Error> {
-    sqlx::query_scalar(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT jsonb_build_object(
-         'raw',(SELECT to_jsonb(h)-'updated_at' FROM channel_home_preferences h WHERE provider=$1 AND raw_channel_id=$2),
-         'parent',(SELECT to_jsonb(h)-'updated_at' FROM channel_home_preferences h WHERE provider=$1 AND raw_channel_id=$3 AND $2<>$3),
-         'agents',(SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'home',default_execution_node_id,'requirements',execution_requirements) ORDER BY id),'[]'::jsonb) FROM agents WHERE discord_channel_id=$3 OR discord_channel_alt=$3 OR discord_channel_cc=$3 OR discord_channel_cdx=$3))",
-    )
-    .bind(id.provider()).bind(id.raw_channel_id()).bind(policy_channel)
+         'raw',(SELECT to_jsonb(h)-'updated_at' FROM channel_home_preferences h WHERE provider=$3 AND raw_channel_id=$2),
+         'parent',(SELECT to_jsonb(h)-'updated_at' FROM channel_home_preferences h WHERE provider=$3 AND raw_channel_id=$1 AND $2<>$1),
+         'agents',(SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'home',default_execution_node_id,'requirements',execution_requirements) ORDER BY id),'[]'::jsonb) FROM {}))",
+        crate::db::agents::CHANNEL_AGENTS_SQL
+    )))
+    .bind(policy_channel).bind(id.raw_channel_id()).bind(id.provider())
     .fetch_one(&mut **tx).await
 }
 

@@ -75,6 +75,7 @@ mod submission {
             IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. }
                 | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. }
                 | IntakeBlockedReason::AttachmentUnavailable { .. }
+                | IntakeBlockedReason::StreamRequired
                 | IntakeBlockedReason::ExternalSessionUnbound
                 | IntakeBlockedReason::WriterStartupFailed
         )

@@ -13,6 +13,26 @@ Current contract:
 - Idle cleanup closes a session after `session_idle.close_minutes` (90 by default) without checking the terminal composer, so text typed there but not sent can be lost. The conversation is kept.
 - Repeated lifecycle alerts are deduped in `message_outbox` by `(target, reason_code, session_key)` within a short TTL.
 
+## Starting a conversation
+
+Claude, Codex and agy use [the agent’s default computer](operations/agent-execution-node.md)
+for new official-mode conversations. A thread can inherit its parent's mode and placement
+policy. The server checks ownership and tracks delivery separately for each thread.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Received
+    Received --> Continuing: Existing execution owner
+    Received --> NeedsOfficialMode: Screen mode with a Windows default
+    Received --> Assigned: New official conversation with a /node choice or agent default
+    Assigned --> Waiting: Target unavailable or incompatible
+    Waiting --> Assigned: Recheck the same target
+    Assigned --> Running: Worker verifies ownership and generation
+```
+
+Changing the agent default leaves running conversations on their current computer.
+After a screen-mode refusal, select official mode in `/tuimode` and resend the message.
+
 ## Turn state signals (Refs #8081, #8603)
 
 AgentDesk publishes `working`, `done`, `idle` or `blocked` in `channel_presence` on

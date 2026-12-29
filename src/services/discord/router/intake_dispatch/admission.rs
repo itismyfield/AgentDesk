@@ -183,15 +183,16 @@ pub(super) async fn admit_after_remote_check(
             }
         }
     }
-    if let Some(hold) = writer_hold::admit(deps, submission, &channel_id).await {
-        return hold;
-    }
+    let writer = writer_hold::admit(deps, submission, &channel_id).await;
     let effective_config =
         crate::services::cluster::intake_router_hook::effective_intake_routing_config();
     let mode = effective_config.mode;
     let user_msg_id = request.user_msg_id.get().to_string();
     let authority_channel_opt_in = effective_config.owner_authority_channel_opt_in(&channel_id);
     let Some(pool) = deps.shared.pg_pool.as_ref() else {
+        if let Some(hold) = writer {
+            return hold;
+        }
         let decision = if matches!(
             mode,
             crate::services::cluster::intake_router_hook::IntakeRoutingMode::Enforce
@@ -243,6 +244,17 @@ pub(super) async fn admit_after_remote_check(
         Ok(channel) => channel,
         Err(reason) => return dependency_refusal(reason),
     };
+    use crate::services::cluster::intake_router_hook::{
+        o_input::fallback_route::fixed_home, owner_record::OwnerIdentity,
+    };
+    if let Some(hold) = writer {
+        let identity = OwnerIdentity::new(submission.provider.as_str(), &channel_id);
+        match fixed_home(pool, &identity, &policy_channel_id, mode, false).await {
+            Err(reason) => return dependency_refusal(reason),
+            Ok(None) => return hold,
+            Ok(Some(_)) => {}
+        }
+    }
     let (prepared_uploads, attachment_refs) =
         match portable_uploads(deps, pool, submission, &channel_id).await {
             Ok(prepared) => prepared,

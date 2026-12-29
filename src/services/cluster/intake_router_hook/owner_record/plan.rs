@@ -175,14 +175,6 @@ pub(crate) async fn read_on_tx(
 #[cfg(any(test, feature = "test-support"))]
 pub static AFTER_REFRESH: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-pub(crate) async fn channel_proof(
-    pool: &sqlx::PgPool,
-    id: &OwnerIdentity,
-) -> Result<Option<Value>, sqlx::Error> {
-    sqlx::query_scalar("SELECT routing_plan->'home_proof' FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL AND routing_plan IS NOT NULL ORDER BY id DESC LIMIT 1")
-        .bind(id.provider()).bind(id.raw_channel_id()).fetch_optional(pool).await
-}
-
 pub async fn move_unstarted_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
