@@ -302,8 +302,14 @@ pub async fn read_observation_on(
     let managed: Option<bool> = sqlx::query_scalar("SELECT (routing_plan #>> '{home_proof,o_home}') IS NOT NULL FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL
         AND (routing_state='admitted' OR EXISTS(SELECT 1 FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2)) ORDER BY id DESC LIMIT 1")
         .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
-    let owner: Option<(String, i64)> = sqlx::query_as("SELECT owner_instance_id,generation FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND status='active'")
-        .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
+    let owner: Option<(String, i64)> = sqlx::query_as(
+        "SELECT owner_instance_id,generation FROM adk_latest_owner($1,$2) WHERE status='active'",
+    )
+    .bind(identity.provider())
+    .bind(identity.raw_channel_id())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ReadError::postgres)?;
     let requires_owner = managed.is_some() || selected && owner.is_some();
     if !requires_owner && owner.as_ref().is_none_or(|(executor, _)| executor == local) {
         return Ok(None);

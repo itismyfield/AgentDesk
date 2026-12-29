@@ -225,18 +225,18 @@ async fn prepare<'a, R>(
     let loaded = termination_db::load_force_kill_session_hosted_pg(pool, requested_key).await;
     let (session, record) = found_session(loaded)?;
     let session_key = record.session_key.clone();
-    let (_, runtime_channel_id, session_provider, owner_instance_id) = session;
+    let (_, runtime_channel_id, session_provider, _) = session;
 
     let forward_context = ForwardCallerContext::from(state);
-    let owner = owner_instance_id.as_deref();
+    let executor = record.execution.execution_node.as_deref();
     if let Some(permit) = permit {
         let local = forward_context.cluster_instance_id.as_deref();
-        session_forwarding::enforce_receiver_fence(headers, owner, local)?;
+        session_forwarding::enforce_receiver_fence(headers, executor, local)?;
         permit
             .route(&forward_context, &record.execution, pool, caller)
             .await?;
     } else if let ForwardResolution::Forward(target) =
-        resolve_forwarded_session(&forward_context, headers, owner, pool).await?
+        resolve_forwarded_session(&forward_context, headers, executor, pool).await?
     {
         if !permit_forward {
             return Err(changed());
@@ -252,11 +252,8 @@ async fn prepare<'a, R>(
     }
 
     let provider = session_provider.as_deref().and_then(ProviderKind::from_str);
-    let local = match (
-        record.execution.owner.as_deref(),
-        forward_context.cluster_instance_id.as_deref(),
-    ) {
-        (Some(owner), Some(instance)) => !owner.trim().is_empty() && owner == instance,
+    let local = match (executor, forward_context.cluster_instance_id.as_deref()) {
+        (Some(node), Some(instance)) => !node.trim().is_empty() && node == instance,
         (None, _) => !state.config.cluster.enabled,
         _ => false,
     };

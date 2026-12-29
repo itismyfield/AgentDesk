@@ -254,21 +254,18 @@ async fn resolve_target(pool: &PgPool, ctx: &Placement<'_>, check_owner: bool) -
     let agy_home =
         intake_route::agy_home_instance(ctx.provider, ctx.channel_id, ctx.leader_instance_id)
             .filter(|_| !ctx.command);
-    if let Some(owner_instance_id) = agy_home
-        .as_ref()
-        .filter(|id| id.as_str() != ctx.leader_instance_id)
-    {
-        return Err(blocked(IntakeBlockedReason::RemoteOWriter {
-            owner_instance_id: owner_instance_id.clone(),
-        }));
-    }
-    let owner = if check_owner && agy_home.is_none() {
+    let owner = if check_owner {
         session_owner::resolve(
             pool,
             ctx.provider,
             ctx.channel_id,
             ctx.leader_instance_id,
             ctx.preserve_on_cancel,
+            if agy_home.is_some() {
+                session_owner::Source::ActiveOwner
+            } else {
+                session_owner::Source::OwnerOrSessions
+            },
             ctx.nodes(pool),
         )
         .await
@@ -361,6 +358,14 @@ async fn resolve_target(pool: &PgPool, ctx: &Placement<'_>, check_owner: bool) -
             &requirements,
         )
         .await;
+    }
+    if let Some(owner_instance_id) = agy_home
+        .as_ref()
+        .filter(|id| id.as_str() != ctx.leader_instance_id)
+    {
+        return Err(blocked(IntakeBlockedReason::RemoteOWriter {
+            owner_instance_id: owner_instance_id.clone(),
+        }));
     }
     if agy_home.is_some() {
         return match check_required_target(pool, ctx, ctx.leader_instance_id, &requirements).await {

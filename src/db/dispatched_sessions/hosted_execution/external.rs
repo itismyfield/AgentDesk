@@ -146,15 +146,12 @@ pub async fn register(
     if let Err(refusal) = usable.await {
         return Ok(Err(refusal));
     }
-    sqlx::query(
-        "INSERT INTO intake_session_owners
-             (provider, raw_channel_id, owner_instance_id, generation, status, adopted_from_session)
-         VALUES ($1, $2, $3, 1, 'active', TRUE)",
+    channel_custody_lock::insert_owner(
+        tx,
+        &identity,
+        &owner.owner_node,
+        channel_custody_lock::Acquisition::External,
     )
-    .bind(identity.provider())
-    .bind(identity.raw_channel_id())
-    .bind(&owner.owner_node)
-    .execute(&mut **tx)
     .await?;
     sqlx::query(
         "INSERT INTO sessions

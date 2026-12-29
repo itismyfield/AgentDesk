@@ -245,13 +245,27 @@ pub(super) async fn get_agent(
     Ok((StatusCode::OK, Json(AgentResponse { agent })))
 }
 
+fn agent_taken(id: &str) -> AppError {
+    AppError::conflict("agent already_exists; use PATCH to update")
+        .with_context("reason", "already_exists")
+        .with_context("id", id)
+}
+
 async fn save_definition(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     mut edit: AgentDefinitionEdit,
+    write: agents::DefinitionWrite<'_>,
 ) -> AppResult<()> {
-    crate::services::settings::startup::upsert_agent_from_config_pg(&mut tx, edit.agent())
-        .await
-        .map_err(AppError::database)?;
+    if !crate::services::settings::startup::upsert_agent_from_config_pg(
+        &mut tx,
+        edit.agent(),
+        write,
+    )
+    .await
+    .map_err(AppError::database)?
+    {
+        return Err(agent_taken(&edit.agent().id));
+    }
     edit.save().map_err(config_error)?;
     tx.commit().await.map_err(database_error)
 }
@@ -263,23 +277,12 @@ pub(super) async fn create_agent(
     let id = body.id.trim();
     validate_agent_id(id).map_err(AppError::bad_request)?;
     let pool = require_db_pool(state.pg_pool_ref())?;
-    let taken = || {
-        AppError::conflict("agent already_exists; use PATCH to update")
-            .with_context("reason", "already_exists")
-            .with_context("id", id)
-    };
-    let mut tx = agents::begin_definition_edit_pg(pool)
+    let tx = agents::begin_definition_edit_pg(pool)
         .await
         .map_err(database_error)?;
-    if !agents::insert_agent_row_pg(&mut tx, id, &body.name)
-        .await
-        .map_err(database_error)?
-    {
-        return Err(taken());
-    }
     let mut edit = AgentDefinitionEdit::created(id)
         .map_err(config_error)?
-        .ok_or_else(taken)?;
+        .ok_or_else(|| agent_taken(id))?;
     let channels = [
         body.discord_channel_id.as_deref(),
         body.discord_channel_alt.as_deref(),
@@ -292,7 +295,7 @@ pub(super) async fn create_agent(
     agent.name = body.name;
     agent.name_ko = body.name_ko;
     agent.avatar_emoji = body.avatar_emoji;
-    save_definition(tx, edit).await?;
+    save_definition(tx, edit, agents::DefinitionWrite::Create).await?;
 
     let agent = load_agent_pg(pool, id)
         .await?
@@ -358,7 +361,7 @@ pub(super) async fn update_agent(
         agent.name = body.name.unwrap_or_else(|| std::mem::take(&mut agent.name));
         agent.name_ko = body.name_ko.or_else(|| agent.name_ko.take());
         agent.avatar_emoji = body.avatar_emoji.or_else(|| agent.avatar_emoji.take());
-        save_definition(tx, edit).await?;
+        save_definition(tx, edit, agents::DefinitionWrite::Refresh).await?;
     } else {
         tx.commit().await.map_err(database_error)?;
     }
