@@ -2,6 +2,52 @@ use sqlx::PgPool;
 
 use crate::domain::provider::ProviderKind;
 
+#[derive(sqlx::FromRow)]
+pub struct BootTurn {
+    id: i64,
+    version: String,
+    pub channel_id: String,
+    pub hosted_execution: Option<serde_json::Value>,
+}
+
+impl BootTurn {
+    pub async fn local_pg(
+        pool: &PgPool,
+        node: &str,
+        provider: &ProviderKind,
+        token_hash: &str,
+    ) -> Result<Vec<Self>, sqlx::Error> {
+        sqlx::query_as(
+            "SELECT id, xmin::text AS version, channel_id, hosted_execution FROM sessions
+              WHERE instance_id=$1 AND provider=$2 AND discord_token_hash=$3
+                AND identity_kind='discord_channel' AND channel_id IS NOT NULL
+                AND status IN ('turn_active','working') AND closed_at IS NULL
+                AND active_dispatch_id IS NULL",
+        )
+        .bind(node)
+        .bind(provider.as_str())
+        .bind(token_hash)
+        .fetch_all(pool)
+        .await
+    }
+
+    pub async fn settle_pg(self, pool: &PgPool) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE sessions SET
+                status=CASE WHEN hosted_execution->>'state'='retired'
+                            THEN session_idle_status(sessions, hosted_execution) ELSE 'idle' END,
+                active_turn_nonce=CASE WHEN hosted_execution->>'state'='retired' THEN active_turn_nonce END
+              WHERE id=$1 AND xmin::text=$2
+                AND NOT replay_session_held(current_replay_receipt_id, active_dispatch_id)",
+        )
+        .bind(self.id)
+        .bind(self.version)
+        .execute(pool)
+        .await
+        .map(drop)
+    }
+}
+
 pub struct RecordedTurn<'a> {
     pub channel_id: &'a str,
     pub discord_token_hash: &'a str,
