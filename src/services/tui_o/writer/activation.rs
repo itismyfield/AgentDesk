@@ -68,17 +68,14 @@ pub fn activate_with(
 pub(crate) fn activate_prelaunch(
     store: &OStore,
     channel: u64,
-    (facts, queued_bodies): (ActivationFacts, i64),
+    facts: ActivationFacts,
     precheck: impl FnOnce() -> Result<(), String>,
     candidate: &Candidate,
     settled: impl FnOnce() -> Result<(Vec<InitSource>, u64), String>,
 ) -> Result<(), String> {
     let plan = || {
         precheck()?;
-        match queued_bodies {
-            0 => settled().map(|(sources, floor)| (sources, Some(floor))),
-            queued => Err(format!("{queued} queued Legacy bodies")),
-        }
+        settled().map(|(sources, floor)| (sources, Some(floor)))
     };
     let origin = InitOrigin::Fresh;
     activate_as(store, channel, Ok(facts), candidate, plan, origin)
@@ -130,14 +127,13 @@ pub fn activate_codex_takeover(
     store: &OStore,
     channel: u64,
     facts: ActivationFacts,
-    queued_bodies: i64,
     candidate: &Candidate,
     sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
 ) -> Result<(), String> {
     activate_takeover(
         store,
         channel,
-        (facts, queued_bodies),
+        facts,
         candidate,
         sources,
         InitOrigin::LateCodexTakeover,
@@ -147,7 +143,7 @@ pub fn activate_codex_takeover(
 pub(crate) fn activate_takeover(
     store: &OStore,
     channel: u64,
-    (facts, queued_bodies): (ActivationFacts, i64),
+    facts: ActivationFacts,
     candidate: &Candidate,
     sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
     origin: InitOrigin,
@@ -156,10 +152,7 @@ pub(crate) fn activate_takeover(
         open_intake: 0,
         ..facts
     };
-    let plan = || match queued_bodies {
-        0 => Ok((sources()?, None)),
-        queued => Err(format!("{queued} queued Legacy bodies")),
-    };
+    let plan = || Ok((sources()?, None));
     activate_as(store, channel, Ok(facts), candidate, plan, origin)
 }
 

@@ -212,7 +212,7 @@ impl<I: HostIo> Takeover<'_, I> {
                 .map_err(Taken::Retry)?;
             Ok(())
         };
-        let write = |expected, facts: ActivationFacts, queued_bodies| {
+        let write = |expected, facts: ActivationFacts| {
             #[cfg(any(test, feature = "test-support"))]
             activation::test_hook::run(channel, activation::test_hook::Step::AfterFence)
                 .map_err(Taken::Retry)?;
@@ -232,7 +232,7 @@ impl<I: HostIo> Takeover<'_, I> {
                     activation::activate_takeover(
                         self.store,
                         channel,
-                        (facts, queued_bodies),
+                        facts,
                         self.candidate,
                         sources,
                         self.origin,
@@ -253,7 +253,7 @@ impl<I: HostIo> Takeover<'_, I> {
     async fn under_fence(
         &self,
         before: impl FnOnce() -> Result<(), Taken>,
-        write: impl FnOnce(u64, ActivationFacts, i64) -> Result<(), Taken>,
+        write: impl FnOnce(u64, ActivationFacts) -> Result<(), Taken>,
     ) -> Result<(), Taken> {
         let channel = self.channel;
         let expected =
@@ -261,16 +261,12 @@ impl<I: HostIo> Takeover<'_, I> {
                 Taken::Retry("gateway ownership changed before O activation".into())
             })?;
         before()?;
-        let FencedFacts {
-            hold,
-            facts,
-            queued_bodies,
-        } = self
+        let FencedFacts { hold, facts } = self
             .io
             .intake_fence(channel, self.provider)
             .await
             .map_err(Taken::Retry)?;
-        let taken = write(expected, facts, queued_bodies);
+        let taken = write(expected, facts);
         if let Err(error) = hold.release().await {
             tracing::warn!(channel, %error, "[tui_o] intake fence rollback failed");
         }

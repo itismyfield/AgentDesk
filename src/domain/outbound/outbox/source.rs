@@ -13,7 +13,6 @@ const POLICIES: &[(&str, u8)] = &[
     ("lifecycle_notifier", LOOPBACK),
     ("routing_transition", LOOPBACK),
     ("routine-runtime", LOOPBACK),
-    ("headless_turn", LOOPBACK),
     ("slo_alerter", LOOPBACK),
     ("auto-queue-monitor", LOOPBACK),
     ("inventory", LOOPBACK),
@@ -34,7 +33,12 @@ const POLICIES: &[(&str, u8)] = &[
     ("dashboard", DASHBOARD),
 ];
 
-pub const RETIRED_SEND_SOURCES: &[&str] = &["merge-automation", "scheduled_message"];
+pub const RETIRED_SEND_SOURCES: &[&str] = &[
+    "merge-automation",
+    "scheduled_message",
+    "headless_turn",
+    "turn_bridge_tmux_handoff",
+];
 
 pub(crate) fn is_allowed_static_source(source: &str, caller_mask: u8) -> bool {
     POLICIES

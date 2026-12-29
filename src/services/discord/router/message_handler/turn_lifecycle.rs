@@ -1,97 +1,4 @@
 use super::*;
-use crate::db::dispatched_sessions::termination::clear_delivery_marker_pg;
-
-type LockedMarker<'a> = (sqlx::Transaction<'static, sqlx::Postgres>, &'a str, String);
-
-async fn lock_delivery_marker<'a>(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    session_key: Option<&'a str>,
-) -> Option<LockedMarker<'a>> {
-    let pool = shared.pg_pool.as_ref()?;
-    let session_key = session_key
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    let thread_channel_id = channel_id.get().to_string();
-    let locked = async {
-        let mut tx = pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(1752, hashtext($1))")
-            .bind(&thread_channel_id)
-            .execute(&mut *tx)
-            .await?;
-        Ok::<_, sqlx::Error>(tx)
-    };
-    match locked.await {
-        Ok(tx) => Some((tx, session_key, thread_channel_id)),
-        Err(error) => {
-            tracing::warn!(
-                "[outbox] failed to lock terminal delivery marker at turn start for channel {}: {}",
-                channel_id,
-                error
-            );
-            None
-        }
-    }
-}
-
-async fn release_delivery_marker(
-    (mut tx, session_key, thread_channel_id): LockedMarker<'_>,
-    clear: bool,
-) {
-    if clear
-        && let Err(error) = clear_delivery_marker_pg(&mut tx, session_key, &thread_channel_id).await
-    {
-        tracing::warn!(
-            "[outbox] failed to clear terminal delivery marker after turn start for channel {}: {}",
-            thread_channel_id,
-            error
-        );
-    }
-    if let Err(error) = tx.commit().await {
-        tracing::warn!(
-            "[outbox] failed to commit terminal delivery marker cleanup after turn start for channel {}: {}",
-            thread_channel_id,
-            error
-        );
-    }
-}
-
-pub async fn mailbox_try_start_turn_with_terminal_marker_cleanup(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    cancel_token: Arc<CancelToken>,
-    request_owner: UserId,
-    user_msg_id: MessageId,
-    (session_key, front): (
-        Option<&str>,
-        Option<crate::services::turn_orchestrator::OwnerFront>,
-    ),
-) -> bool {
-    let marker = lock_delivery_marker(shared, channel_id, session_key).await;
-    let started = crate::services::discord::queue_io::mailbox_try_start_turn_behind_queue(
-        shared,
-        channel_id,
-        cancel_token,
-        request_owner,
-        user_msg_id,
-        front,
-    )
-    .await;
-    if let Some(marker) = marker {
-        release_delivery_marker(marker, started).await;
-    }
-    started
-}
-
-pub async fn cleanup_terminal_delivery_marker_after_turn_start(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    session_key: Option<&str>,
-) {
-    if let Some(marker) = lock_delivery_marker(shared, channel_id, session_key).await {
-        release_delivery_marker(marker, true).await;
-    }
-}
 
 pub async fn token_released(
     shared: &SharedData,
@@ -159,13 +66,13 @@ mod tests {
         .await
         .unwrap();
 
-        let started = mailbox_try_start_turn_with_terminal_marker_cleanup(
+        let started = crate::services::discord::queue_io::mailbox_try_start_turn_behind_queue(
             &shared,
             channel_id,
             Arc::new(CancelToken::new()),
             UserId::new(5_937),
             arrival,
-            (None, None),
+            None,
         )
         .await;
 
