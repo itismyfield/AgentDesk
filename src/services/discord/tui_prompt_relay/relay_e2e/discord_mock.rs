@@ -725,6 +725,11 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
         let content = payload
             .get("content")
+            .or_else(|| {
+                payload
+                    .pointer("/components/0/components/0/content")
+                    .filter(|v| v.as_str().is_some_and(|t| t.contains("**접수**")))
+            })
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
@@ -733,7 +738,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             .lock()
             .expect("channel posts")
             .push((channel_id, content.clone()));
-        if content.contains("위임 접수") && state.hold_accept.swap(false, Ordering::SeqCst) {
+        if content.contains("**접수**") && state.hold_accept.swap(false, Ordering::SeqCst) {
             state.accept_started.notify_one();
             state.release_accept.notified().await;
         }
