@@ -470,28 +470,38 @@ impl Data {
         target: &ProviderKind,
         prepare: impl std::future::Future<Output = Result<T, Error>>,
     ) -> Result<T, Error> {
-        use crate::db::agents::{channel_ai, channel_snapshot, check_channel_choice};
-        if target == &self.provider {
-            return prepare.await;
-        }
-        let pool = self
-            .shared
-            .pg_pool
-            .as_ref()
-            .ok_or("채널 저장소가 없습니다.")?;
+        use crate::db::agents::{channel_ai, check_channel_choice, resolve_channel_ai};
+        let Some(pool) = &self.shared.pg_pool else {
+            if target == &self.provider {
+                return prepare.await;
+            }
+            return Err("채널 저장소가 없습니다.".into());
+        };
         let id = channel.get();
+        let parent = session_runtime::known_thread_parent(channel).unwrap_or(id);
+        let receiver =
+            settings::direct_role_binding(ChannelId::new(parent), channel_name(parent).as_deref())
+                .and_then(|binding| binding.provider)
+                .unwrap_or_else(|| self.provider.clone());
         let guard = self
             .shared
             .session_transition_locks
             .lock(channel)
             .try_lock_owned()
             .map_err(|_| "대화 전환이 진행 중이에요. 잠시 후 다시 시도해 주세요.")?;
-        let state = channel_snapshot(pool, id)
+        let (current, state) = resolve_channel_ai(pool, id, parent, &receiver, None)
             .await
             .map_err(|_| "채널 담당을 확인하지 못했어요.")?;
-        check_channel_choice(pool, &id.to_string(), &state, &self.provider, target).await?;
+        if self.provider != receiver && current != self.provider {
+            return Err("채널 담당이 바뀌었습니다. 다시 선택해 주세요.".into());
+        }
+        if target == &current {
+            drop(guard);
+            return prepare.await;
+        }
+        check_channel_choice(pool, &id.to_string(), &state, &current, target).await?;
         let result = prepare.await?;
-        channel_ai(pool, id, id, &self.provider, Some(target))
+        channel_ai(pool, id, parent, &current, Some(target))
             .await
             .map_err(|error| {
                 tracing::warn!(%error, "channel selection commit failed");

@@ -312,6 +312,18 @@ pub async fn channel_ai(
     initial: &ProviderKind,
     change: Option<&ProviderKind>,
 ) -> Result<ProviderKind> {
+    resolve_channel_ai(pool, id, parent, initial, change)
+        .await
+        .map(|(provider, _)| provider)
+}
+
+pub async fn resolve_channel_ai(
+    pool: &PgPool,
+    id: u64,
+    parent: u64,
+    initial: &ProviderKind,
+    change: Option<&ProviderKind>,
+) -> Result<(ProviderKind, Value)> {
     let mut tx = pool.begin().await?;
     let key = id.to_string();
     let address = Setting("channel_ai", &key);
@@ -341,11 +353,15 @@ pub async fn channel_ai(
         state["provider"] = target.as_str().into();
         state["after"] = state["consumed"].as_u64().unwrap_or_default().into();
     }
-    if change.is_some() || missing {
+    let remember_parent = parent != id && state["parent"].as_u64() != Some(parent);
+    if remember_parent {
+        state["parent"] = parent.into();
+    }
+    if change.is_some() || missing || remember_parent {
         address.put(&mut *tx, &state.to_string(), true).await?;
     }
     tx.commit().await?;
-    Ok(change.cloned().unwrap_or(current))
+    Ok((change.cloned().unwrap_or(current), state))
 }
 
 use serde_json::Value;
@@ -360,8 +376,12 @@ pub async fn update_channel<T>(
     let setting = Setting("channel_ai", &key);
     let saved = setting.lock_preference(&mut tx).await?;
     let mut state: Value = serde_json::from_str(saved.as_deref().unwrap_or("{}"))?;
+    let switching = !state["previous"].is_null();
     let out = change(&mut state);
     setting.put(&mut *tx, &state.to_string(), true).await?;
+    if switching && state["previous"].is_null() {
+        wake_switch_receiver(&mut *tx, id).await?;
+    }
     tx.commit().await?;
     Ok(out)
 }
@@ -387,22 +407,21 @@ pub async fn answering(pool: &PgPool, channel: u64, p: &str) -> sqlx::Result<boo
     .bind(p).bind(channel.to_string()).fetch_one(pool).await
 }
 
-pub async fn wake_switch_receiver(pool: &PgPool, provider: &str) -> sqlx::Result<()> {
+pub async fn wake_switch_receiver(db: impl sqlx::PgExecutor<'_>, channel: u64) -> sqlx::Result<()> {
     sqlx::query(
         "SELECT pg_notify('adk_cluster_intake', json_build_array('channel-ai', $1::text)::text)",
     )
-    .bind(provider)
-    .execute(pool)
+    .bind(channel.to_string())
+    .execute(db)
     .await?;
     Ok(())
 }
 
-pub async fn switching_channels(pool: &PgPool, provider: &str) -> sqlx::Result<Vec<String>> {
+pub async fn switching_channels(pool: &PgPool) -> sqlx::Result<Vec<String>> {
     sqlx::query_scalar(
         "SELECT scope_key FROM kv_meta WHERE setting_name='channel_ai'
-        AND (CASE WHEN setting_name='channel_ai' THEN value::jsonb END)->>'previous'=$1",
+        AND (CASE WHEN setting_name='channel_ai' THEN value::jsonb END)->>'previous' IS NOT NULL",
     )
-    .bind(provider)
     .fetch_all(pool)
     .await
 }
@@ -470,14 +489,16 @@ pub async fn channel_selection(
     pool: &PgPool,
     channel: u64,
 ) -> Result<Option<(ProviderKind, Option<ProviderKind>)>> {
-    let state = channel_snapshot(pool, channel).await?;
+    selection_from(&channel_snapshot(pool, channel).await?)
+}
+
+pub fn selection_from(state: &Value) -> Result<Option<(ProviderKind, Option<ProviderKind>)>> {
     if state["provider"].is_null() {
         return Ok(None);
     }
     Ok(Some((
-        channel_provider(&state, "provider")
-            .ok_or_else(|| anyhow::anyhow!("invalid channel AI"))?,
-        channel_provider(&state, "previous"),
+        channel_provider(state, "provider").ok_or_else(|| anyhow::anyhow!("invalid channel AI"))?,
+        channel_provider(state, "previous"),
     )))
 }
 

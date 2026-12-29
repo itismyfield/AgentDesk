@@ -85,7 +85,6 @@ pub(super) async fn restore_worker_queues(shared: &Arc<SharedData>, provider: &P
     };
     restore_queued_work(shared, provider).await;
     complete_active_reconcile(shared).await;
-    spawn_turn_completion_idle_queue_listener(shared.clone(), provider.clone());
 }
 
 pub(super) async fn restore_standby_queues(shared: &Arc<SharedData>, provider: &ProviderKind) {
@@ -186,6 +185,7 @@ pub async fn restore_queued_work(shared: &Arc<SharedData>, provider: &ProviderKi
 
 pub(in crate::services::discord) async fn complete_active_reconcile(shared: &Arc<SharedData>) {
     mark_reconcile_complete(shared);
+    queue_io::backstop::resume_switches(shared, None).await;
     for channel in
         crate::services::turn_orchestrator::v2_channels(&shared.provider, &shared.token_hash)
     {

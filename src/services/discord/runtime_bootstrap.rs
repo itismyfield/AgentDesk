@@ -90,10 +90,6 @@ mod framework_setup {
             bot_http::clients(health_registry_for_setup).clone(),
         );
         super::super::user_pairing::spawn(&shared);
-        super::spawn_turn_completion_idle_queue_listener(
-            shared.clone(),
-            provider_for_setup.clone(),
-        );
         bot_http::clients(health_registry_for_setup)
             .register_http(provider_for_setup.as_str().to_string(), ctx.http.clone())
             .await;

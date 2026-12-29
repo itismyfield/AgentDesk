@@ -784,60 +784,101 @@ impl SharedData {
         }
     }
 
-    pub(in crate::services::discord) fn owns_switch(&self, channel: ChannelId) -> bool {
-        use crate::services::channel_roles::config_projection::channel_name;
-        use crate::services::discord::{session_runtime::known_thread_parent, settings};
+    fn switch_receiver(&self, channel: ChannelId) -> Option<ProviderKind> {
+        use crate::services::channel_roles::config_projection::{
+            channel_name, known_thread_parent,
+        };
+        use crate::services::discord::settings::direct_role_binding;
         let parent = known_thread_parent(channel).unwrap_or(channel.get());
-        let receiver =
-            settings::direct_role_binding(ChannelId::new(parent), channel_name(parent).as_deref())
-                .and_then(|r| r.provider)
-                .unwrap_or_else(|| self.provider.clone());
-        matches!(
-            crate::services::tui_o::ownership::gate(receiver.as_str()).current(),
-            GatewayOwnership::Owned { .. }
-        )
+        direct_role_binding(ChannelId::new(parent), channel_name(parent).as_deref())?.provider
     }
 
     pub(in crate::services::discord) async fn transfer_waiting(
         &self,
         channel: ChannelId,
     ) -> Result<(), Error> {
-        use crate::db::agents::{channel_selection, finish_switch, retire_transferred};
-        use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
+        self.transfer_channel(channel, false).await
+    }
+
+    pub(in crate::services::discord) async fn transfer_channel(
+        &self,
+        channel: ChannelId,
+        notice: bool,
+    ) -> Result<(), Error> {
+        if self.advance_switch(channel, notice).await?
+            && let Some(pool) = &self.pg_pool
+        {
+            crate::db::agents::wake_switch_receiver(pool, channel.get()).await?;
+        }
+        Ok(())
+    }
+
+    async fn advance_switch(&self, channel: ChannelId, notice: bool) -> Result<bool, Error> {
+        use crate::db::agents::{
+            channel_selection, channel_snapshot, finish_switch, retire_transferred, selection_from,
+        };
+        use crate::services::channel_roles::config_projection::remember_thread_parent;
         let Some(pool) = &self.pg_pool else {
-            return Ok(());
+            return Ok(false);
         };
-        let Some((next, prior)) = channel_selection(pool, channel.get()).await? else {
-            return Ok(());
+        let state = channel_snapshot(pool, channel.get()).await?;
+        let Some((next, prior)) = selection_from(&state)? else {
+            return Ok(false);
         };
+        if let Some(parent) = state["parent"].as_u64().filter(|id| *id != 0) {
+            remember_thread_parent(channel, ChannelId::new(parent));
+        }
+        let receiver = self.switch_receiver(channel);
+        let owned = || {
+            receiver.as_ref().is_some_and(|p| {
+                matches!(
+                    crate::services::tui_o::ownership::gate(p.as_str()).current(),
+                    GatewayOwnership::Owned { .. }
+                )
+            })
+        };
+        if notice && prior.is_none() {
+            if next == self.provider && !owned() && self.mailbox_peek(channel).is_some() {
+                let target = self.channel_runtime(channel, &next).await?;
+                crate::services::discord::queue_dispatch::kickoff::wake_owner(
+                    &target.shared,
+                    &next,
+                    channel,
+                )
+                .await;
+            }
+            return Ok(false);
+        }
         let previous = prior.clone().unwrap_or_else(|| self.provider.clone());
         if previous == next {
-            return Ok(());
+            return Ok(false);
         }
-        let remote = prior.is_some() && !self.owns_switch(channel);
-        if (prior.is_none() || remote)
-            && !self
+        let remote = prior.is_some() && !owned();
+        if notice && (remote || receiver.as_ref() != Some(&self.provider)) {
+            return Ok(false);
+        }
+        if prior.is_none() || remote {
+            let waiting = self
                 .observed_mailbox(channel)
                 .await
                 .map_err(|_| "previous queue unavailable")?
-                .is_some_and(|s| s.holds_input())
-        {
-            if remote {
-                crate::db::agents::wake_switch_receiver(pool, previous.as_str()).await?;
+                .is_some_and(|s| s.holds_input());
+            if !waiting {
+                return Ok(remote);
             }
-            return Ok(());
         }
+        use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
         let source = self.channel_runtime(channel, &previous).await?.shared;
         let target = self.channel_runtime(channel, &next).await?.shared;
         let lock = source.session_transition_locks.lock(channel);
         let _serial = lock.lock().await;
-        if channel_selection(pool, channel.get()).await? != Some((next.clone(), prior)) {
-            return Ok(());
+        if channel_selection(pool, channel.get()).await? != Some((next.clone(), prior.clone())) {
+            return Ok(false);
         }
         let managed =
             execution(&previous, channel.get()) != super::origin::Execution::NonTuiProvider;
         if managed && !adopt(&source, &previous, channel).await? {
-            return Ok(());
+            return Ok(false);
         }
         let mailbox = source.mailbox(channel);
         loop {
@@ -855,7 +896,7 @@ impl SharedData {
                 .await?;
             let Some(claimed) = claimed else { break };
             let Some((front, number)) = claimed else {
-                return Ok(());
+                return Ok(false);
             };
             let raw = pending_queue_item_to_intervention(
                 front.1.clone(),
@@ -900,7 +941,7 @@ impl SharedData {
                 let notice = format!("새 AI의 권한이 없어 대기 글 {id}을 취소했습니다.");
                 let _ = source.say(channel, &notice, false).await;
             } else if !moved {
-                return Ok(());
+                return Ok(false);
             }
         }
         let snapshot = mailbox
@@ -911,13 +952,15 @@ impl SharedData {
             && (snapshot.cancel_token.is_none() || snapshot.active_turn_kind.is_background())
             && !crate::db::agents::answering(pool, channel.get(), previous.as_str()).await?
         {
-            if !self.owns_switch(channel) {
-                crate::db::agents::wake_switch_receiver(pool, previous.as_str()).await?;
-                return Ok(());
+            if prior.is_some() && owned() && !remote {
+                finish_switch(pool, channel.get(), &previous, &next).await?;
             }
-            finish_switch(pool, channel.get(), &previous, &next).await?;
-            target.owner_wake(channel);
+            if channel_selection(pool, channel.get()).await? == Some((next, None)) {
+                target.owner_wake(channel);
+            } else if prior.is_some() && !notice {
+                return Ok(true);
+            }
         }
-        Ok(())
+        Ok(false)
     }
 }

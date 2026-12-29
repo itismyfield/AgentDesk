@@ -1079,7 +1079,8 @@ impl TurnStart<'_> {
             (prompt, system)
         };
         if recent_from_channel
-            && (system.len() + prompt.len() + 8192) as u64 > provider.default_context_window()
+            && let Some(limit) = provider.default_context_window()
+            && (system.len() + prompt.len() + 8192) as u64 > limit
         {
             return Err(Unprepared::Rejected(
                 "이전 글과 현재 지시를 담을 공간이 부족해요. 입력을 줄여 다시 보내 주세요.",
