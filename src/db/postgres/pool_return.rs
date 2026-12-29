@@ -38,6 +38,7 @@ pub(crate) fn with_return_cleanup(options: PgPoolOptions, budget: Duration) -> P
                         tracing::warn!(age = ?meta.age,
                             "returned connection carried an open transaction; rolled back");
                     }
+                    conn.shrink_buffers();
                     Ok(true)
                 }
                 Err(error) => {
