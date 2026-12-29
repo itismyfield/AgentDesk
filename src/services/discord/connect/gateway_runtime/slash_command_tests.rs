@@ -498,6 +498,34 @@ async fn panicking_command(_ctx: Context<'_>) -> Result<(), Error> {
 #[test]
 fn provider_command_errors_show_their_cause_and_guidance() {
     isolated(async {
+        use crate::services::provider::registry::fixture::LIMITED_DESCRIPTOR;
+        let mut limited = data(ProviderKind::Claude);
+        Arc::get_mut(&mut limited.shared)
+            .unwrap()
+            .runtime_ports
+            .provider_descriptor = |_| Ok(&LIMITED_DESCRIPTOR);
+        limited.shared.settings.write().await.owner_user_id = Some(42);
+        let rig = Rig::network(
+            "example-cc",
+            Network {
+                thread: true,
+                payload: true,
+                ..Network::default()
+            },
+        )
+        .await;
+        let result = rig
+            .invoke_inner(&limited, "resume", Some(("session_id", "previous")), false)
+            .await;
+        let public =
+            crate::domain::provider::ProviderCatalogEntry::from_descriptor(&LIMITED_DESCRIPTOR);
+        let replies = result["replies"].as_array().unwrap();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            replies[0]["data"]["content"],
+            public.resume_unavailable_reason.unwrap()
+        );
+        assert_eq!(result["messages"], json!([]));
         let data = data(ProviderKind::Claude);
         let commands: [(fn() -> poise::Command<Data, Error>, _, _, _); 3] = [
             (

@@ -701,6 +701,7 @@ async fn released_thread_recovers_only_unanswered_input_after_a_remote_followup_
     use crate::config::TestEnvVarGuard;
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, external, test_support};
     use crate::services::chat::finish::test_support::native_turn as turn;
+    use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     use crate::services::cluster::intake_router_hook::owner_record::{OwnerIdentity, plan};
     use serde_json::json;
 
@@ -784,14 +785,12 @@ async fn released_thread_recovers_only_unanswered_input_after_a_remote_followup_
     let parent = channel - 1;
     write_role_map(fx.root.path(), &fx.provider, ChannelId::new(parent));
     fx.seed_checkpoint(thread, id(1, 200));
-    let (http, server) = serve_discord_api(axum::Router::new().fallback(move || async move {
-        axum::Json(
-            json!({"id":thread.to_string(),"type":11,"parent_id":parent.to_string(),
-            "guild_id":"42","name":"thread","thread_metadata":{"archived":true,"locked":false,
-            "auto_archive_duration":60,"archive_timestamp":chrono::Utc::now()}}),
-        )
-    }))
-    .await;
+    let archived = json!({"id":thread.to_string(),"type":11,"parent_id":parent.to_string(),
+        "guild_id":"42","name":"thread","thread_metadata":{"archived":true,"locked":false,
+        "auto_archive_duration":60,"archive_timestamp":chrono::Utc::now()}});
+    let discord =
+        MockDiscord::start_with(Arc::new(move |_, _| Some((200, archived.clone())))).await;
+    let _rest = chat::shared_state::test_rest::install(discord.http.clone());
     let mut api = StrictApi::new(&fx.shared).with_history(
         thread,
         vec![
@@ -799,12 +798,16 @@ async fn released_thread_recovers_only_unanswered_input_after_a_remote_followup_
             discord_message(thread, second, HUMAN_ID, false, "follow up"),
             own_reply(thread, id(4, 80)),
             own_reply(thread, id(5, 70)),
-            human(thread, missed),
         ],
     );
-    api.binding_http = Some(http);
+    api.binding_http = Some(discord.http.clone());
     fx.sweep(&api).await;
-    server.abort();
+    assert!(fetched(&api).contains(&thread));
+    assert_eq!(api.enqueue_log(), []);
+    assert!(discord.every_write().is_empty());
+
+    let api = api.with_history(thread, vec![human(thread, missed)]);
+    fx.sweep(&api).await;
     pool.close().await;
     db.drop().await;
     assert_eq!(api.enqueue_log(), [(missed.get(), true, None)]);
