@@ -88,9 +88,10 @@ impl Fixture {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|body| body["content"]
-                    .as_str()
-                    .is_some_and(|text| text.starts_with("⛔"))),
+                .any(|body| body["embeds"][0]["title"] == "입력 실패"
+                    && body["content"]
+                        .as_str()
+                        .is_some_and(|text| !text.is_empty())),
             "an actual Discord refusal ACK is recorded"
         );
     }
@@ -259,7 +260,7 @@ async fn check_skill_custody(f: &Fixture, owner: Option<&str>, registered: bool)
             !f.gateway_posts
                 .written_texts()
                 .iter()
-                .any(|text| text.starts_with("⛔"))
+                .any(|text| boot_refusal(text))
         );
         assert_eq!(f.checkpoint(), before);
         assert_no_custody(f).await;
@@ -674,3 +675,13 @@ mod race_tests;
 
 #[path = "boot_input_placement_tests.rs"]
 mod boot_input_placement_tests;
+
+fn boot_refusal(text: &str) -> bool {
+    text.starts_with("⛔")
+        || matches!(
+            text,
+            "대화 연결이 끊겼어요. 채널에 다시 쓰거나 연결을 복구해 주세요."
+                | "대화를 준비하지 못했어요. 보관한 글을 확인해 주세요."
+                | "대화를 시작하지 못했어요. 잠시 뒤 다시 보내 주세요."
+        )
+}

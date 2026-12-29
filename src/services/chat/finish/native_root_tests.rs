@@ -455,7 +455,7 @@ async fn restart_keyed_keeps_hourglass_and_notifies_once_without_resend_pg() {
             rows[0]
                 .1
                 .contains("전달 여부를 확인하지 못해 원문을 보관했어요")
-                && rows[0].1.contains("자동으로 다시 보내지 않습니다"),
+                && rows[0].1.contains("자동으로 다시 보내지 않아요"),
             "{rows:?}"
         );
         stop_shared(shared).await;
