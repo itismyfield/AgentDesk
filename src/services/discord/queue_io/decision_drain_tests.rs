@@ -39,6 +39,7 @@ async fn decision_handoff_service_entry_refuses_before_any_backend() {
         let started = start_agent_handoff_turn(
             &registry,
             &pool,
+            None,
             "from-agent",
             "to-agent",
             "prompt",
