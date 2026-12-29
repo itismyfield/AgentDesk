@@ -27,12 +27,16 @@ node tests/talk.ts 2500
 | 동시 예약·재시작·월 변경, 429, 시간 만료 | 한도 집행과 종료 안내, 실제 생성과 429 분리 | `voice_budget_shared`, `voice_external_failure`, `voice_limits_end_the_call` |
 | 답 도중의 맞장구·기침·옆 사람 말, 답이 들리기 전의 새 질문, 결정 대기 중 대화 | 앞 답을 멈춘 자리부터 잇고 질문마다 답, 새 일만 거절 | `voice_reply_survives_a_murmur_a_cough_and_side_talk_and_resumes_where_it_paused`, `voice_question_before_the_reply_is_heard_keeps_both_answers_in_order`, `voice_waiting_decision_blocks_new_work_but_not_talk_and_spoken_approval_creates_nothing` |
 | 합성 첫 조각·뒤 조각 거절, 글 게시 실패, 이미 글방에 있는 결과 | 답 하나에 합성 요청 두 번 이하, 글 한 번 이하, 글이 나간 때만 남겼다고 말함 | `voice_rejected_synthesis_leaves_the_whole_answer_in_the_room_once_and_is_never_requested_again`, `voice_rejected_result_that_is_already_in_the_room_is_not_posted_again` |
-| 사전 검증한 시간벌기 문구와 한도 끝인사 | 앞 답 보존, 늦은 문구 순서·상한, 문맥 제외, 종료 뒤 추가 합성 없음 | `voice_cached_fillers_keep_the_previous_answer_and_never_enter_history`, `voice_limits_end_the_call` |
-| 중간에 끊긴 답, 만료된 전사와 요청 | 송신을 마친 조각만 기록, 30일 경계에서 조회 제외 후 삭제 | `voice_interrupted_reply_is_not_heard`, `voice_transcript_expires` |
+| 문구와 끝인사, 질문 뒤 진행 안내 | 완전히 들려준 문구를 기록하고 진행 뒤에도 마지막 질문을 기억함 | `voice_cached_fillers_keep_the_previous_answer_and_enter_history_when_finished`, `voice_question_survives_progress_in_the_shared_record`, `voice_limits_end_the_call` |
+| 안내 전후의 질문과 작업 접수 | 첫 비대상·맞장구에도 답함, 접수 한 번, 진행은 게시 30초 뒤부터 | `voice_owner_questions_before_and_during_intro_get_answered`, `voice_ack_is_audible_while_posting_and_progress_waits_for_work` |
+| 음성방 채팅과 30일 만료 | 게시 권한 없으면 입장 중지, 같은 글 편집, 2,000자를 넘으면 이어 쓰고 만료 글 삭제 | `voice_room_requires_consent_and_publish_authority_before_listening`, `voice_room_edits_one_post_through_bursts_and_reconnect`, `voice_transcript_expires` |
+| 끊긴 답과 작업 인용 | 미송신한 답·모호한 발화 제외, 승인 본문 유지 | `voice_interrupted_reply_is_not_heard`, `voice_handoff_quotes_recent_call_and_preserves_the_approved_request` |
+| 음량과 한도 | 고정 배율, 준비본과 실시간 합성 함께 전환, 시험 통화만 하루 6회 | `voice_prepared_and_live_audio_share_style_and_level`, `voice_daily_switch_moves_cached_and_live_speech_together`, `voice_daily_trial_budget_survives_restart_and_spares_human_calls` |
 
 ## 맥미니 실기
 
 1. 승인된 시험 인스턴스에서만 진행한다. README의 왕복 10회를 먼저 확인하고 실패하면 중단한다. 동일한 100개 이상의 한국어 표본으로 README의 `bench.listen`과 `--queue`를 반복한다. 5분 녹음 뒤 대기 증가량과 성공·실패·중단 중 전사 라이브러리의 파일 생성을 관찰한다. 원음이 파일에 기록되면 중단한다.
-2. 실험 누계와 남은 금액을 확인하고 승인받은 뒤에만 `VOICE_MODE=experiment`로 `npm start`를 실행한다. 같은 발화 순서로 Helium medium과 Flash-Lite low, `VOICE_SPLIT=0`과 기본 나눠 읽기를 비교한다. 설정을 바꿀 때마다 종료한 뒤 같은 장부로 재시작한다. 종료 보고의 생각 토큰, 429, 사용량 기준 비용과 공급자 청구를 대조한다. 다섯 조각 누적 10달러에 닿으면 즉시 중지하고 보고한다.
+2. 누계와 승인을 확인한 뒤에만 `VOICE_MODE=experiment`로 `node src/main.ts phrases`를 한 번 실행한다. 두 모델 모두 준비된 뒤 `node bench/playback.ts --mix <비공개폴더>/voice-check.wav`를 실행한다. 안내·시간벌기·예시 답·접수·끝인사와 전환 경계를 이어 듣는다. 다른 사람처럼 들리거나 말투 지시가 들리거나 크기·높이가 튀면 불합격이다. 실제 시험 통화만 `VOICE_TRIAL=1 npm start`로 실행한다. 종료 보고의 생각 토큰, 429, 사용량 기준 비용과 공급자 청구를 대조한다. 누적 10달러에 닿으면 즉시 중단하고 보고한다. 답 모델과 생각량은 먼저 지연을 확인한 뒤 결정한다.
+   입장 직전·도중 질문, 재연결, 작업을 맡기는 대화를 확인한다. 채팅에서 실제 순서, 끊긴 문구, 앞 대화와 이어진 글을 대조한다. 누락·중복·다른 화자 노출은 없어야 한다. 종료 시 `timing`의 다섯 수치와 무응답 사유를 확인한다. 작업 접수와 실제 답의 지연을 구분한다.
 3. 이어폰과 스피커에서 머뭇거림·맞장구·기침·짧은 멈춤을 포함한 같은 발화 40건 이상으로 오인 중단과 끼어들기 후 재생 위치를 확인한다. 최초 글자, 말끝 판정, 합성, 실제 청취 시점을 구분해 관찰한다. 조기 종료율이 5%를 넘거나 마지막 발화부터 실제 답 첫 소리까지 p95가 5초를 넘으면 실시간 음성 API로 전환한다. 시간벌기 문구는 제외한다. 측정이 부족하면 미확인으로 남긴다. 전환 전 음성 전송에 대한 새 동의를 받는다.
 4. 시험 글방에서 긴 작업이 시작된 것을 확인한 뒤 별도로 기동한 음성 Node 프로세스만 강제 종료한다. 서버 재시작 없이 기존 글 턴이 한 번 끝나는지, 다음 글 요청이 처리되는지 확인한다. 재기동 때 미확인 게시가 다시 전달되지 않고 이전 승인으로 작업이 실행되지 않아야 한다. 주인 퇴장과 시간 한도에서도 글 처리와 미결정 종료를 확인한다. 이 절차는 실제 Discord·서버에 대한 별도 실기다.

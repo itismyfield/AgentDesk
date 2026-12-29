@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises'
 import { hostname } from 'node:os'
 import { AudioPacket, AudioReceiveStream, EndBehaviorType, SpeakingMap, VoiceConnectionStatus } from '@discordjs/voice'
 import type { GatewayReceivePayload } from 'discord-api-types/v10'
@@ -15,9 +16,10 @@ export const settings = {
 }
 
 export function lab(stateDir: string) {
-  let receive: Parameters<Transport['open']>[0], ready: () => void
+  let receive: Parameters<Transport['open']>[0], ready: () => void, reconnect: () => void
   let stream: AudioReceiveStream, closed = false, disconnect: () => void
   const speaking = new SpeakingMap(), calls: string[] = [], notices: string[] = []
+  const chat = new Map<string, string>(), subscriptions: string[] = []
   const gateway: Transport = {
     stateDir,
     open(callback, failed) {
@@ -28,8 +30,12 @@ export function lab(stateDir: string) {
     },
     join(_, status) {
       ready = () => status(VoiceConnectionStatus.Ready)
+      reconnect = () => { status(VoiceConnectionStatus.Connecting); ready() }
       return {
-        receiver: { speaking, subscribe: () => stream = new AudioReceiveStream({ end: { behavior: EndBehaviorType.Manual } }) },
+        receiver: { speaking, subscribe: user => {
+          subscriptions.push(user)
+          return stream = new AudioReceiveStream({ end: { behavior: EndBehaviorType.Manual } })
+        } },
         send: () => true, stop() {}, destroy() {},
       }
     },
@@ -38,6 +44,13 @@ export function lab(stateDir: string) {
   async function http(url: string, init: RequestInit) {
     const path = new URL(url).pathname
     calls.push(path)
+    if (path.startsWith('/api/v10/channels/' + room + '/messages')) {
+      const key = init.method === 'POST' ? id(10 + chat.size) : path.split('/').at(-1)!
+      if (init.method === 'DELETE') return new Response(null, { status: chat.delete(key) ? 204 : 404 })
+      const body = JSON.parse(String(init.body))
+      chat.set(key, body.content)
+      return Response.json({ ...body, id: key, channel_id: room, author: { id: 'bot' } })
+    }
     if (path === '/api/users') return Response.json({ users: [{ role: 'owner', discord_user_id: owner }] })
     if (path === '/api/discord/bindings') return Response.json({ bindings: [{ agentId: 'agent', channelId: channel }] })
     if (path === '/api/discord/channels/' + channel) return Response.json({ id: channel, type: 0, guild_id: guild })
@@ -51,7 +64,7 @@ export function lab(stateDir: string) {
     return new Response(null, { status: 404 })
   }
   return {
-    gateway, http, calls, notices, closed: () => closed, disconnect: () => disconnect(),
+    gateway, http, calls, notices, chat, closed: () => closed, disconnect: () => disconnect(),
     models: () => ({
       async detect(pcm: Buffer): Promise<[number, Buffer][]> { return [[1, pcm]] },
       async end() { return true },
@@ -61,12 +74,15 @@ export function lab(stateDir: string) {
       },
       close() {},
     }),
-    join() {
+    async join() {
       receive({ op: 10, s: null, t: null, d: { heartbeat_interval: 600000 } })
       dispatch('READY', { user: { id: 'bot' } })
-      dispatch('GUILD_CREATE', { id: guild, voice_states: [{ user_id: owner, channel_id: room }] })
-      ready()
+      dispatch('GUILD_CREATE', { id: guild, channels: [{ id: room, type: 2 }], voice_states: [{ user_id: owner, channel_id: room }] })
+      await setImmediate()
+      if (!closed) ready()
     },
+    reconnect: () => reconnect(),
+    guest() { speaking.emit('start', id(15)); return subscriptions.includes(id(15)) },
     speak() {
       const pcm = Int16Array.from({ length: 1920 }, (_, i) => 12000 * Math.sin(Math.floor(i / 2) / 10))
       speaking.emit('start', owner)
@@ -80,6 +96,6 @@ if (import.meta.main) {
   const f = lab(process.argv[2])
   await startAssistant({ ...settings, VOICE_API_ORIGIN: process.argv[3] }, f.gateway, (url, init) =>
     url.endsWith('/api/discord/send') ? fetch(url, init) : f.http(url, init), f.models)
-  f.join()
+  await f.join()
   f.speak()
 }
