@@ -521,6 +521,17 @@ impl Exclusions {
 }
 
 impl LedgerState {
+    pub(in crate::services::tui_o::store) fn posted_provider(&self) -> Option<ShadowProvider> {
+        let mut providers = self.pieces.values().map(|piece| piece.unit_key.provider);
+        let provider = providers.next()?;
+        (!self.posted.is_empty()
+            && providers.all(|p| p == provider)
+            && self.excluded.groups.keys().all(|key| key.1 == provider)
+            && self.excluded.results.keys().all(|key| key.1 == provider)
+            && self.excluded.card_calls.keys().all(|key| key.1 == provider))
+        .then_some(provider)
+    }
+
     pub(in crate::services::tui_o) fn has_cleared_rejection(&self) -> bool {
         self.excluded
             .text_entries()

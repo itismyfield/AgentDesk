@@ -174,7 +174,10 @@ async fn an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store
     harness.gate.acquired();
     let saved = std::fs::read(init_path(&harness, CHANNEL)).unwrap();
     let missing = format!("tui_o:binding_missing:{CHANNEL}");
-    for (registered, pending) in [(false, false), (false, true), (true, true)] {
+    for (registered, pending) in [(true, false), (false, false), (false, true), (true, true)] {
+        if registered && !pending {
+            append(&path, &row("sent", "delivered"));
+        }
         if pending && !registered {
             append(&path, &row("m1", "undelivered"));
         }
@@ -245,9 +248,18 @@ async fn an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store
         assert_eq!(ready.is_ready(CHANNEL), registered);
         if !registered {
             assert!(io.calls().is_empty());
-            assert!(harness.port.posts().is_empty());
+        }
+        if registered && pending {
+            assert_eq!(harness.port.posts(), ["delivered", "undelivered"]);
         } else {
-            assert_eq!(harness.port.posts(), ["undelivered"]);
+            assert_eq!(harness.port.posts(), ["delivered"]);
+        }
+        if registered && !pending {
+            append(
+                &path,
+                b"{\"type\":\"file-history-snapshot\",\"messageId\":\"sent\",\"snapshot\":{}}\n",
+            );
+            polls(3).await;
         }
         assert_eq!(std::fs::read(init_path(&harness, CHANNEL)).unwrap(), saved);
         abort(tasks);

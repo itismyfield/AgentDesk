@@ -125,7 +125,7 @@
 | E5 | 경보 있음 | `src/services/tui_o/writer/actor.rs:576` RotationStalled · `src/services/tui_o/writer/rotation.rs:734` `stalled` | 회수한 공간이 없고 봉인되지 않은 옛 소스의 처리가 막힌 채 후속 소스를 읽음 → 그 채널 게시 | L·H·U | 원인 해소 후 host 재시작. 자동 재시도 없음 | `src/services/tui_o/writer/retire_tests.rs:550` `a_codex_channel_full_in_mid_sentence_frees_only_settled_ended_sources`(스풀 포화·이전 소스 미봉인·후속 소스가 겹치면 중지, 공간 복구 후 한 번 게시) |
 | E6 | 수리 | `src/services/tui_o/writer/actor.rs:365` WaitingTooLong | 게시할 조각이 5분 넘게 대기 → 그 채널. 다른 원인을 덮는 감시 | L·H·U, 사건마다 다시 통지 | 대기열이 비면 자동 해제 | `src/services/tui_o/alarm.rs:1583` `waiting_incidents_repeat_once_recur_and_replay_independently_pg` · `src/services/tui_o/writer/actor/notice_missing_tests.rs:179` `proven_floor_replay_without_a_live_session_closes_and_clears_health` |
 | E7 | 호출 소멸 | `src/services/tui_o/channel_policy.rs:200` SelectionMissing · `src/services/tui_o/channel_policy.rs:217` | 선택에서 빠져도 등록된 TUI 종류를 복원하고 그 채널의 writer를 시작 | L·H, 발송기 없음 | 선택 누락 자체로는 게시를 멈추지 않음 | `src/services/tui_o/writer/host_tests.rs:171` `an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store`의 등록 분기에서 시작과 준비를 검사 |
-| E8 | 수리 | `src/services/tui_o/channel_policy.rs:193` · `src/services/tui_o/channel_policy/children.rs:325` · `src/services/tui_o/store/spool/collection.rs:112` | 등록을 잃은 채널은 저장소를 보존하고 writer를 시작하지 않는다. 정상 인계 기록만으로 미전달 출력이 없다고 볼 수 없다 | 미등록 상태에서 정산을 확인한 저장소만 집계 INFO. 미전달·확인 불가는 BindingMissing L·H, 부팅 시 발송기 없음 | 재등록 뒤 재시작. 임의 게시·폐기 없음 | `src/services/tui_o/writer/host_tests.rs:171` `an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store`(정산 시 무경보, 미전달 시 반복 판정에도 WARN 한 번과 H, 재등록 시 한 번 게시) |
+| E8 | 수리 | `src/services/tui_o/channel_policy.rs:193` · `src/services/tui_o/store/spool/collection.rs:112–243` · `src/services/tui_o/store/ledger/exclusions.rs:524` | 등록을 잃은 채널은 저장소를 보존하고 writer를 시작하지 않는다. 정상 인계 기록만으로 미전달 출력이 없다고 볼 수 없다 | 정산 확인 시 집계 INFO. 미전달·확인 불가는 BindingMissing L·H, 부팅 시 발송기 없음 | 재등록 뒤 재시작. 임의 게시·폐기 없음 | `src/services/tui_o/writer/host_tests.rs:171` `an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store`(게시 후 상태 기록만 추가되면 무경보, 미전달 시 반복 판정에도 WARN 한 번과 H, 재등록 시 한 번 게시) · `src/services/tui_o/store/spool.rs:1207` `foreign_store_requires_a_complete_settlement_proof_for_raw_spool`(원본 누락·증가) |
 | E9 | 경보 있음 | `src/services/chat/answer/agy/replay.rs:71` `post_held` · `src/services/tui_o/alarm/sink.rs:18` `agy_post` | agy POST의 결과를 모름 → 그 턴의 남은 출력 | L·H와 품질 사건. U는 별도 경보 채널이 설정된 때만(G3) | 정확한 영수증이나 부재 증명이 있어야 재개. 불명인 동안 재게시하지 않음. 상한 없음 | `src/services/chat/answer/agy/agy_delivery_tests.rs:3607` `recorded_post_alarm_stays_until_exact_evidence_without_any_repost` · `src/services/tui_o/alarm.rs:797` `agy_post_alarm_is_incident_scoped_with_or_without_an_operator_channel` · `src/services/tui_o/alarm.rs:1547` `agy_post_notification_does_not_repeat_after_a_router_restart_pg` |
 | E10 | 경보 있음 | `src/services/claude/hosted_turn.rs:302` `release_hold` · `src/services/chat/finish/provider_exit.rs:131` | 종료된 실행의 입력 보류 해제 실패 → 해당 실행 | L(`src/services/chat/finish/active_supply.rs:494`, `src/services/chat/finish/active_supply.rs:1265`). DEBUG는 종료 대상이 없는 시작 대기에만 해당 | 보류 증거가 남으면 복구 대상으로 유지한다. 종료 통지는 중복하지 않는다 | `src/services/chat/finish/native_terminal_tests.rs:474` `a_claude_exit_whose_row_the_next_input_replaced_posts_one_notice_pg`(해제 실패와 상위 WARN) |
 | E11 | 허용 보류 | `src/services/tui_o/cutover/channel_gate.rs:63` `child_alarm_due` | 스레드의 부모·인계 상태 미확정 → 그 자식 채널만. 부모와 형제는 계속 | 5초 뒤 L·H. 통지 없음 | 부모 정책이 확인되면 자동. 상한 없음 | `src/services/tui_o/channel_policy/children/tests.rs:47` `thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_legacy` · `src/services/tui_o/channel_policy/children/tests.rs:424` `thread_child_refused_first_init_is_held_visibly_and_never_handed_to_legacy` |
@@ -142,10 +142,27 @@ pane writer의 Ambiguous는 기록을 남기고 게시를 계속하므로 정지
 - **E1 담당 이전** 게시 담당은 `src/services/discord/answer_host.rs:426`에서 실행 권한 판정을 경보에 연결한다. `src/services/tui_o/ownership/execution.rs:320`에서 다른 실행 담당이 확인되면 옛 담당이 채널의 답변 중단을 공지하지 않는다. 일시적인 조회 실패, 권한 불명, 단순한 설정 변경에는 이 판정을 적용하지 않는다. 그 밖의 실제 오류는 로그와 상태에 남고 별도 운영자 통지도 유지한다.
 - **E4 바인딩 대기** 채널과 경보 종류 안에서 저장된 순번과 기록 시각으로 사건을 구별한다. 다른 실행 환경에서 순번을 다시 써도 기록 시각이 다르면 새 사건이다. WARN은 프로세스 안에서, 통지는 같은 목적지의 발송 기록으로 중복을 막는다.
 - **G3(E9)** 별도 경보 채널을 설정하지 않거나 장애 채널과 같으면 U가 없다. L·H와 품질 사건은 통지처와 무관하다. 운영 통지 설정과 도착은 별도로 확인한다.
+- **E8 미등록 채널의 정산** 마지막 정산 증명 뒤에 스풀 기록이 더 있으면 기존 판독기로 확인한다. 등록 정보가 없을 때는 게시가 확정된 적이 있고 원장의 제공자가 한 종류일 때만 그 종류를 쓴다. 답변을 모두 보낸 뒤 추가된 파일 이력만으로는 경고하지 않는다. 아직 종료 처리되지 않은 원본이 사라지면 마지막 수집 뒤의 출력을 확인할 수 없으므로 경고한다.
 
 ## 운영에서 무경보 정지 채널 세기
 
-입력·답글과 큐·진행 상태로 확정한 영구 정지 사건에서 같은 채널·사유·입력 또는 게시 건에 대응하는 WARN 이상 로그(L), 당시 health 사유(H), 실제 도착한 통지(U)가 하나라도 있는 사건을 빼고 남은 채널 ID를 중복 없이 센다. 노드 이동·재시작을 잇고 회복 뒤 재발은 분리한다. 관측 공백은 따로 적고 0건 판정을 보류한다.
+확정된 영구 정지 사건 중 같은 사건의 WARN·ERROR(L), 당시 `degraded_reasons[]`(H), 도착한 알림 글(U)이 모두 없는 사건만 남겨 채널·스레드 ID를 중복 없이 센다.
+
+1. 같은 기간의 모든 미응답 입력과 남은 출력에서 시작한다. 답글과 `GET /api/health/detail`, `GET /api/channels/{id}/queued-inputs`, `GET /api/channels/{id}/watcher-state`의 전후 표본을 대조한다. `queue_blocked`, 유휴 상태의 남은 큐, `[tui_o] writer actor stopped`, 수집·전달 위치가 멈춘 미전달분은 후보이다. 정상 작업·사용자 선택 대기·중단·담당 이전은 제외한다. 격리나 재시도 소진 뒤에도 같은 작업이 남고 복구 조치 없이 재개할 수 없을 때 확정한다. 시간 경과만으로 확정하지 않는다.
+2. 각 담당 노드의 로그 폴더에서 아래 명령으로 이번 9행의 관련 줄을 찾는다. 정지 시점부터 해제까지 대조하되 재시작을 넘긴 사건은 첫 경보까지 거슬러 올라간다. 종료 사실과 사유별 경보를 구별한다.
+
+```bash
+rg -n --with-filename 'writer actor stopped|writer alarm|no binding; writer not started|queued input custody preserved without commit authority|native publication pending|owner front held for 120 seconds|restart gate held long|restart gate released after a long hold|gateway lease recovery has no PG pool|singleton lease taken by another instance|gateway lease re-acquire cap reached|agy output POST held|native execution recovery pending' -- dcserver.stdout.log*
+```
+
+3. 제공자·채널·사유에 입력 ID와 세대, 게시 번호, 개정 또는 실행 ID를 맞춘다. 큐 오류는 `owner_incarnation`과 `path_sha256`, 임대 오류는 당시 담당 범위를 대조한다. H는 `tui_o:<kind>:<channel>` 등 당시 표본을 쓴다. U는 목적지·글 ID·시각으로 확인하며 발송 대기 등록은 제외한다. 회복 뒤 재발은 새 사건으로 구분한다.
+4. 기존 자료에서 확인한 사건을 같은 형식의 두 목록으로 대조한다. `stops.tsv`는 확정 정지, `alarms.tsv`는 L·H·U 중 하나라도 확인된 사건이다. 두 파일 모두 머리글 없이 한 줄에 채널 ID와 사건 키를 탭으로 구분한다. 예를 들어 한 채널에서 두 번 멈추고 첫 번째만 알렸다면 두 번째가 남아 1개로 센다.
+
+```bash
+awk -F '\t' 'NF!=2 || $1!~/^[0-9]+$/ || $2=="" {bad=1;exit 2} FILENAME==ARGV[1]{seen[$0]=1;next} !($0 in seen) && !silent["#" $1]++{n++} END{if(!bad)print n+0}' alarms.tsv stops.tsv
+```
+
+경보 로그만으로는 기록이 전혀 없는 정지를 찾을 수 없다. 로그 유실·관측 공백·사건 대응 불명은 별도로 적고 0건 판정을 보류한다.
 
 ## 12월 26일 당시 문서 누락 건수
 
