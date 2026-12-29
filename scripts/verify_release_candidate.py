@@ -23,7 +23,7 @@ import zipfile
 from install_runtime_assets import install as install_assets
 from package_release import sha256
 from verify_release_artifacts import (
-    LINUX, PREVIOUS_COMMIT, PREVIOUS_VERSION, PUBLISH_TARGETS, SCENARIOS,
+    LINUX, PREPARATION, PREVIOUS_COMMIT, PREVIOUS_VERSION, PUBLISH_TARGETS, SCENARIOS,
     _verify_archive, previous_source,
 )
 
@@ -95,15 +95,10 @@ async def native_start(binary, home, env):
     data = home / "pg"
     run(pg / "initdb", "-D", data, "-U", "candidate", "--auth=trust", "--no-locale", cwd=home, env=env)
     port = free_port()
-    server = subprocess.Popen([pg / "postgres", "-D", data, "-p", str(port), "-h", "127.0.0.1",
-                               "-c", "unix_socket_directories="], cwd=home, env=env,
-                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    control = [pg / "pg_ctl", "-D", data, "-w", "-t", "25"]
     try:
-        async def listening():
-            require(server.poll() is None, "database startup")
-            with socket.socket() as sock:
-                return sock.connect_ex(("127.0.0.1", port)) == 0
-        await until(listening)
+        run(*control, "start", "-l", home / "postgres.log",
+            "-o", f"-p {port} -h 127.0.0.1 -c unix_socket_directories=", cwd=home, env=env)
         api = free_port()
         config = home / "agentdesk.yaml"
         write(config, dict(server=dict(host="127.0.0.1", port=api), database=dict(enabled=True),
@@ -133,13 +128,14 @@ async def native_start(binary, home, env):
                     child.kill()
                     raise
     finally:
-        if server.poll() is None:
-            try:
-                run(pg / "pg_ctl", "stop", "-D", data, "-m", "fast", "-w", cwd=home, env=env)
-            finally:
-                if server.poll() is None:
-                    server.kill()
-                server.wait()
+        if (data / "postmaster.pid").exists():
+            run(*control, "stop", "-m", "fast", cwd=home, env=env)
+
+
+def rollback_commit(commit):
+    added = run("git", "diff", "--name-only", "--no-renames", "--diff-filter=A",
+                PREVIOUS_COMMIT, commit, "--", ":(glob)migrations/postgres/*.sql", cwd=ROOT, env=os.environ)
+    return commit if added else PREVIOUS_COMMIT
 
 
 def instance(tmp, tree, stage, candidate, previous, hc, python=sys.executable):
@@ -160,8 +156,9 @@ def instance(tmp, tree, stage, candidate, previous, hc, python=sys.executable):
                           startup_timeout=30, stop_grace=15))
     manifest = json.loads(run(*dev, "prepare", tree, *who, "--profile", profile, env=env, cwd=case))
     try:
+        rollback = rollback_commit(manifest["head"]) if stage == "rollback_guard" else None
         job = case / "job.json"
-        write(job, dict(stage=stage, candidate=str(candidate), previous=str(previous), pg=str(pg),
+        write(job, dict(stage=stage, candidate=str(candidate), previous=str(previous), rollback_commit=rollback, pg=str(pg),
                         db=manifest["postgres"], api=manifest["api"], root=manifest["root"], hc=str(hc)))
         launcher = tree / "target/debug/agentdesk"
         launcher.parent.mkdir(parents=True, exist_ok=True)
@@ -172,6 +169,7 @@ def instance(tmp, tree, stage, candidate, previous, hc, python=sys.executable):
                      "--resources", resources, "--wall-timeout", "110", "--stop-grace", "15",
                      env=env, cwd=case, timeout=150)
         require(json.loads(result)["child_exit"] == 0, "isolated gateway failed")
+        return rollback
     finally:
         run(*dev, "down", *who, env=env, cwd=case, timeout=45)
 
@@ -329,7 +327,8 @@ class Trial:
                 notify=dict(token="notify"))),
             providers={self.kind: dict(runtime="tui")}, agy_acp=dict(enabled=self.kind == "antigravity"),
             agents=[dict(id=AGENT, name="Initial", provider=self.kind, channels={self.kind: channel})],
-            routines=dict(enabled=True, tick_interval_secs=1, startup_grace_secs=0, dir=str(site / "routines")),
+            routines=dict(enabled=self.stage != "upgrade_once", tick_interval_secs=1,
+                          startup_grace_secs=0, dir=str(site / "routines")),
             session_hosts=dict(herdr_core=dict(default_endpoint="local", channels={CHANNEL: "local"},
                                endpoints=dict(local=dict(execution_node="single-node", socket_path=str(host))))))
         write(self.config, self.settings)
@@ -408,7 +407,7 @@ class Trial:
         if self.stage != "clean_restore":
             project = dict(id="release", name=self.name, workspace_id="lab", decision_agent=AGENT)
             await self.api("/projects", dict(project=project, pipeline=self.pipeline))
-            delay = 12 if self.stage == "upgrade_once" else 3600
+            delay = 1 if self.stage == "upgrade_once" else 3600
             due = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=delay)
             body = dict(agent_id=AGENT, prompt=self.scheduled, next_due_at=due.isoformat(), one_shot=True,
                         name=self.scheduled, post_prompt=False)
@@ -446,14 +445,18 @@ class Trial:
     async def upgrade(self, before):
         async with self.serve(self.candidate):
             await self.unchanged(before)
-            due = datetime.fromisoformat(before["routine"]["next_due_at"])
-
+            require(not await self.runs(), "premature run")
+        due = datetime.fromisoformat(before["routine"]["next_due_at"])
+        self.settings["routines"]["enabled"] = True
+        write(self.config, self.settings)
+        async with self.serve(self.candidate):
             async def complete():
                 runs = await self.runs()
                 return runs and runs[0]["status"] == "succeeded" and self.receiver.count(self.delivered)
             await until(complete, 45)
             first, = await self.runs()
-            require(first["routine_id"] == self.routine and datetime.fromisoformat(first["started_at"]) >= due,
+            require(first["routine_id"] == self.routine and first["run_spec"]["scheduled_start"] is True
+                    and datetime.fromisoformat(first["started_at"]) >= due,
                     "incorrect schedule")
         async with self.serve(self.candidate):
             await asyncio.sleep(2)
@@ -472,8 +475,11 @@ class Trial:
         live = self.site / "agentdesk"
         backup = self.site / "previous"
         shutil.copy2(self.candidate, live)
-        shutil.copy2(self.previous, backup)
-        record = json.loads((self.previous.parent / "runtime/release-source.json").read_text())
+        target = self.previous if incompatible or self.job["rollback_commit"] == PREVIOUS_COMMIT else self.candidate
+        shutil.copy2(target, backup)
+        record = json.loads((target.parent / "runtime/release-source.json").read_text())
+        if not incompatible:
+            require(record["repo_head"] == self.job["rollback_commit"], "wrong rollback package")
         flags = json.loads(run(backup, "build-info", env=self.env, cwd=self.site))
         record.update({key: value for key, value in flags.items() if key.startswith("o_ledger_")})
         record["o_tui_writer"] = str(flags["o_tui_writer"]).lower()
@@ -499,8 +505,8 @@ class Trial:
                     and "bootstrap" not in output and backup.exists() and sha256(live) == sha256(self.candidate),
                     "incompatible restart not blocked")
         else:
-            require(output.count("bootstrap") == 1 and not backup.exists() and sha256(live) == sha256(self.previous),
-                    "previous binary not restored")
+            require(output.count("bootstrap") == 1 and not backup.exists() and sha256(live) == sha256(target),
+                    "compatible binary not restored")
             async with self.serve(live):
                 await self.unchanged(before)
 
@@ -592,24 +598,26 @@ def verify(args, tmp, report, mark):
     version = run(candidate, "--version", cwd=candidate.parent, env=env)
     require(version == f"agentdesk {args.version}" and boot_version == args.version, "wrong native version")
     if args.target != LINUX:
-        for label in SCENARIOS:
+        for label in PREPARATION + SCENARIOS:
             mark(label, "not_run")
         return
-    mark("clean_restore")
+    mark("comparison")
     require(args.commit != PREVIOUS_COMMIT and args.previous is not None, "missing previous build")
     run("git", "merge-base", "--is-ancestor", PREVIOUS_COMMIT, args.commit, cwd=ROOT, env=env)
     previous, digest = install(args.previous, tmp / "old", LINUX, PREVIOUS_COMMIT, PREVIOUS_VERSION)
     report["previous"] = previous_source(digest)
     require(run(previous, "--version", env=env, cwd=previous.parent) == f"agentdesk {PREVIOUS_VERSION}",
             "wrong previous version")
+    mark("environment")
     tree = tmp / "tree"
     run("git", "clone", "--quiet", "--shared", "--sparse", ROOT, tree, env=env, cwd=tmp)
     require(run("git", "rev-parse", "HEAD", cwd=tree, env=env) == args.commit, "checkout mismatch")
     hc = Path(os.environ["ADK_TEST_HC_BIN"]).resolve(strict=True)
     for stage in SCENARIOS:
-        if stage != "clean_restore":
-            mark(stage)
-        instance(tmp, tree, stage, candidate, previous, hc)
+        mark(stage)
+        rollback = instance(tmp, tree, stage, candidate, previous, hc)
+        if stage == "rollback_guard":
+            report["rollback_commit"] = rollback
 
 
 def main():
@@ -622,7 +630,7 @@ def main():
     args = parser.parse_args()
     results = []
     report = dict(target=args.target, commit=args.commit, version=args.version, sha256=None,
-                  run=os.environ["GITHUB_RUN_ID"], previous=None, stages=results)
+                  run=os.environ["GITHUB_RUN_ID"], previous=None, rollback_commit=None, stages=results)
     output = args.directory / f"candidate-{args.target}.json"
 
     def mark(stage=None, status="failed"):
@@ -640,7 +648,8 @@ def main():
     except Exception as error:
         stage = results[-1][0] if results else "install"
         write(output, report)
-        parser.exit(1, f"{args.target} {args.version} {stage} failed ({type(error).__name__})\n")
+        comparison = f" previous={PREVIOUS_VERSION}" if stage == "comparison" else ""
+        parser.exit(1, f"{args.target} {args.version} {stage} failed{comparison} ({type(error).__name__})\n")
 
 
 if __name__ == "__main__":

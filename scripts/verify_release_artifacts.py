@@ -18,6 +18,7 @@ PUBLISH_TARGETS = {LINUX, "aarch64-apple-darwin", "x86_64-pc-windows-msvc"}
 PREVIOUS_COMMIT = "78773b7d7e835a097f0e19543a5877c6d2f85720"
 PREVIOUS_VERSION = "0.1.3"
 NATIVE = ("install", "start", "version")
+PREPARATION = ("comparison", "environment")
 SCENARIOS = ("clean_restore", "upgrade_once", "rollback_guard", "restore_backup")
 
 
@@ -46,17 +47,23 @@ def verify_results(directory, verified, commit, version):
             raise ValueError(f"{target} invalid stage report")
         stages = data.pop("stages")
         previous = None
+        rollback = None
         if target == LINUX:
             previous = previous_source(os.environ.get("PREVIOUS_SHA256", ""))
             if previous["commit"] == commit or previous["sha256"] == digest:
                 raise ValueError("candidate cannot be its own comparison build")
-        if data != dict(target=target, commit=commit, version=version, sha256=digest, run=run, previous=previous):
+            rollback = os.environ.get("ROLLBACK_COMMIT")
+            if rollback not in (commit, PREVIOUS_COMMIT):
+                raise ValueError("missing or unrelated rollback target")
+        if data != dict(target=target, commit=commit, version=version, sha256=digest, run=run,
+                        previous=previous, rollback_commit=rollback):
             raise ValueError(f"{target} candidate build identity mismatch")
-        for name in NATIVE + SCENARIOS:
+        required = NATIVE + PREPARATION + SCENARIOS
+        for name in required:
             expected = "pass" if name in NATIVE or target == LINUX else "not_run"
             if stages.count([name, expected]) != 1:
                 raise ValueError(f"{target} {name} missing, repeated or incorrect result")
-        if len(stages) != len(NATIVE + SCENARIOS):
+        if len(stages) != len(required):
             raise ValueError(f"{target} unexpected or duplicate stage")
 
 

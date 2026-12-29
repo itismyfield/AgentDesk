@@ -113,6 +113,7 @@ jobs:
     needs: [validate, dashboard]
     outputs:
       previous_sha256: ${{ steps.comparison.outputs.digest }}
+      rollback_commit: ${{ steps.comparison.outputs.rollback_commit }}
     strategy:
       fail-fast: false
       matrix:
@@ -209,6 +210,8 @@ jobs:
           previous=$(PYTHONPATH=scripts python -c 'from verify_release_artifacts import PREVIOUS_COMMIT; print(PREVIOUS_COMMIT)')
           test "$previous" != "$GITHUB_SHA"
           git merge-base --is-ancestor "$previous" "$GITHUB_SHA"
+          rollback=$(PYTHONPATH=scripts python -c 'import os; from verify_release_candidate import rollback_commit; print(rollback_commit(os.environ["GITHUB_SHA"]))')
+          echo "rollback_commit=$rollback" >> "$GITHUB_OUTPUT"
           tree="$RUNNER_TEMP/previous"
           git worktree add --detach "$tree" "$previous"
           trap 'git worktree remove --force "$tree"' EXIT
@@ -241,6 +244,7 @@ jobs:
           RELEASE_TARGET: ${{ matrix.target }}
           RELEASE_VERSION: ${{ needs.validate.outputs.version }}
           PREVIOUS_SHA256: ${{ steps.comparison.outputs.digest }}
+          ROLLBACK_COMMIT: ${{ steps.comparison.outputs.rollback_commit }}
         run: |
           args=(dist --commit "$GITHUB_SHA" --version "$RELEASE_VERSION" --target "$RELEASE_TARGET")
           if [ "$RUNNER_OS" = Linux ]; then
@@ -295,6 +299,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PREVIOUS_SHA256: ${{ needs.native.outputs.previous_sha256 }}
+          ROLLBACK_COMMIT: ${{ needs.native.outputs.rollback_commit }}
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
           RELEASE_VERSION: ${{ needs.validate.outputs.version }}
         run: |
