@@ -8,7 +8,7 @@ use adk_runtime::services::transcript_view::{
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
@@ -48,7 +48,13 @@ async fn agent_pool<'a, R>(state: &'a AppState<R>, id: &str) -> AppResult<&'a sq
 fn revalidated_json(headers: &HeaderMap, value: &impl Serialize) -> AppResult<Response> {
     let body = serde_json::to_string(value)
         .map_err(|e| AppError::internal(format!("transcript serialization: {e}")))?;
-    Ok(etag::revalidated_serialized(headers, body))
+    let mut response = etag::revalidate(headers, &etag::json_etag(&body), || {
+        ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+    });
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    Ok(response)
 }
 
 fn complete_channel_metadata<R>(

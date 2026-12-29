@@ -18,7 +18,11 @@ use super::respond::{Reply, ok, present};
 use crate::db::agents::load_all_agent_channel_bindings_pg;
 use crate::error::{AppError, AppResult, ErrorCode};
 
-dashboard_response!(pub DiscordBindingsResponse { bindings: Vec<DiscordBinding> });
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct DiscordBindingsResponse {
+    bindings: Vec<DiscordBinding>,
+}
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]

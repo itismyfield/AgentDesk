@@ -1,8 +1,15 @@
 use adk_runtime::services::dashboard_response::{AgentIdentityResponse, SessionOwnerResponse};
+use serde::Serialize;
 
-dashboard_response!(pub(crate) AgentListResponse { pub(super) agents: Vec<AgentListItem> });
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub(crate) struct AgentListResponse {
+    pub(super) agents: Vec<AgentListItem>,
+}
 
-dashboard_response!(pub(super) AgentListItem {
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub(super) struct AgentListItem {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) name_ko: Option<String>,
@@ -27,11 +34,17 @@ dashboard_response!(pub(super) AgentListItem {
     pub(super) personality: (),
     pub(super) current_task_id: Option<String>,
     pub(super) current_thread_channel_id: Option<String>,
-});
+}
 
-dashboard_response!(pub(crate) SessionListResponse { pub(super) sessions: Vec<SessionListItem> });
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub(crate) struct SessionListResponse {
+    pub(super) sessions: Vec<SessionListItem>,
+}
 
-dashboard_response!(pub(crate) SessionListItem {
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub(crate) struct SessionListItem {
     pub(super) agent_id: Option<String>,
     pub(super) channel_id: Option<String>,
     pub(super) cwd: Option<String>,
@@ -44,4 +57,4 @@ dashboard_response!(pub(crate) SessionListItem {
     pub(super) session_key: Option<String>,
     pub(super) status: Option<String>,
     pub(super) tokens: i64,
-});
+}

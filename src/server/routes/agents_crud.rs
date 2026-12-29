@@ -202,14 +202,24 @@ struct ManagedAgent {
     fields: AgentManagementFields,
 }
 
-dashboard_response!(pub(super) AgentResponse { agent: ManagedAgent });
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub(super) struct AgentResponse {
+    agent: ManagedAgent,
+}
 
-dashboard_response!(pub(super) AgentUpdateResponse {
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub(super) struct AgentUpdateResponse {
     agent: ManagedAgent,
     prompt: Option<Value>,
-});
+}
 
-dashboard_response!(pub(super) AgentDeleteResponse { ok: bool });
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub(super) struct AgentDeleteResponse {
+    ok: bool,
+}
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(serde::Serialize)]

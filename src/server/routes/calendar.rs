@@ -258,20 +258,10 @@ fn invalid_body() -> AppError {
 
 impl Change {
     fn apply(self, mut fields: Fields, config: &crate::config::Config) -> AppResult<Fields> {
-        if let Some(title) = self.title {
-            fields.title = title;
-        }
-        if let Some(description) = self.description {
-            fields.description = description;
-        }
         let all_day = self.all_day.unwrap_or_else(|| {
-            if self.start_date.as_ref().is_some_and(Option::is_some)
-                || self.end_date.as_ref().is_some_and(Option::is_some)
-            {
+            if self.start_date.flatten().is_some() || self.end_date.flatten().is_some() {
                 true
-            } else if self.starts_at.as_ref().is_some_and(Option::is_some)
-                || self.ends_at.as_ref().is_some_and(Option::is_some)
-            {
+            } else if self.starts_at.flatten().is_some() || self.ends_at.flatten().is_some() {
                 false
             } else {
                 fields.all_day
@@ -283,31 +273,19 @@ impl Change {
             fields.start_date = None;
             fields.end_date = None;
         }
-        fields.all_day = all_day;
-        if let Some(value) = self.starts_at {
-            fields.starts_at = value;
-        }
-        if let Some(value) = self.ends_at {
-            fields.ends_at = value;
-        }
-        if let Some(value) = self.start_date {
-            fields.start_date = value;
-        }
-        if let Some(value) = self.end_date {
-            fields.end_date = value;
-        }
-        if let Some(value) = self.time_zone {
-            fields.time_zone = value;
-        }
-        if let Some(value) = self.workspace_id {
-            fields.workspace_id = value;
-        }
-        if let Some(value) = self.project_id {
-            fields.project_id = value;
-        }
-        if let Some(value) = self.url {
-            fields.url = value;
-        }
+        let fields = Fields {
+            title: self.title.unwrap_or(fields.title),
+            description: self.description.unwrap_or(fields.description),
+            all_day,
+            starts_at: self.starts_at.unwrap_or(fields.starts_at),
+            ends_at: self.ends_at.unwrap_or(fields.ends_at),
+            start_date: self.start_date.unwrap_or(fields.start_date),
+            end_date: self.end_date.unwrap_or(fields.end_date),
+            time_zone: self.time_zone.unwrap_or(fields.time_zone),
+            workspace_id: self.workspace_id.unwrap_or(fields.workspace_id),
+            project_id: self.project_id.unwrap_or(fields.project_id),
+            url: self.url.unwrap_or(fields.url),
+        };
         if fields.title.trim().is_empty()
             || fields.title.len() > 4096
             || fields.description.len() > 1024 * 1024
@@ -319,23 +297,12 @@ impl Change {
         {
             return Err(invalid_body());
         }
-        let valid = if fields.all_day {
-            fields.starts_at.is_none()
-                && fields.ends_at.is_none()
-                && fields
-                    .start_date
-                    .zip(fields.end_date)
-                    .is_some_and(|(a, b)| a < b)
-        } else {
-            fields.start_date.is_none()
-                && fields.end_date.is_none()
-                && fields
-                    .starts_at
-                    .zip(fields.ends_at)
-                    .is_some_and(|(a, b)| a < b)
-        };
-        if !valid {
-            return Err(invalid("invalid_time_range"));
+        let dates = (fields.start_date, fields.end_date);
+        let times = (fields.starts_at, fields.ends_at);
+        match (all_day, dates, times) {
+            (true, (Some(start), Some(end)), (None, None)) if start < end => {}
+            (false, (None, None), (Some(start), Some(end))) if start < end => {}
+            _ => return Err(invalid("invalid_time_range")),
         }
         if fields
             .time_zone
