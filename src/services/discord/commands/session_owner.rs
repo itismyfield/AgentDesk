@@ -48,15 +48,17 @@ async fn remote_session(
     local: &str,
     active_local: bool,
 ) -> io::Result<Option<String>> {
-    use crate::services::session_host::host_decision::HostDecision;
+    use crate::services::session_host::host_decision::HostDecision::*;
+    use crate::services::session_host::surface_policy::effective_home;
     let hosted_local =
         crate::config::session_hosts::local_node().unwrap_or_else(|| local.to_owned());
     let mut execution_nodes = Vec::new();
-    if (!active_local || hosted_local != local)
-        && let HostDecision::Hosted { execution_node, .. } =
-            host_decision_of(shared, provider, channel.get()).await
-    {
-        execution_nodes.push(execution_node);
+    if !active_local || hosted_local != local {
+        match host_decision_of(shared, provider, channel.get()).await {
+            Hosted { execution_node, .. } => execution_nodes.push(execution_node),
+            Unconfigured if !active_local => execution_nodes.extend(effective_home(channel.get())),
+            _ => {}
+        }
     }
     match recorded_execution_nodes(pool, &shared.token_hash, provider, channel).await {
         Some(nodes) => execution_nodes.extend(nodes),

@@ -812,6 +812,39 @@ mod managed_root_recursion_tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn managed_worktree_survives_until_merged_on_the_project_remote() {
+        with_managed_root_env(|repo, _, _, wt| {
+            git(repo, &["remote", "add", "origin", "."]);
+            git(repo, &["remote", "add", "team", "."]);
+            git(repo, &["fetch", "team"]);
+            git(repo, &["branch", "--set-upstream-to=team/main"]);
+            git(wt, &["switch", "-c", "wt/task"]);
+            git(wt, &["commit", "--allow-empty", "-m", "task"]);
+            git(
+                repo,
+                &["fetch", "origin", "wt/task:refs/remotes/origin/main"],
+            );
+
+            let assert_kept = || {
+                let kept = super::cleanup_managed_candidate(wt).unwrap_err();
+                assert_eq!(kept.reason, "unmerged_or_merge_check_failed");
+                assert!(wt.is_dir());
+            };
+            assert_kept();
+
+            git(repo, &["fetch", "--force", "origin", "main"]);
+            git(repo, &["merge", "--ff-only", "wt/task"]);
+            git(repo, &["branch", "team/main"]);
+            assert_kept();
+
+            git(repo, &["fetch", "team"]);
+            super::cleanup_managed_candidate(wt).unwrap();
+            assert!(!wt.exists());
+        });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn terminal_managed_worktree_is_swept_via_recursion() {
         with_managed_root_env(|repo, worktrees_root, _managed_root, wt| {
             assert!(wt.exists());

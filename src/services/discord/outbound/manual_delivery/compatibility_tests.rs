@@ -1,7 +1,6 @@
 use super::*;
 
-use super::discord_units_tests::MockManualOutboundClient;
-use super::resolved::origin_tests::send_resolved_manual_message;
+use super::discord_units_tests::{MockManualOutboundClient, send_resolved_manual_message};
 
 #[test]
 fn synthetic_routine_pair_is_complete_and_message_id_deterministic() {
@@ -38,7 +37,7 @@ async fn manual_reservation_replays_first_receipt_before_channel_retry() {
                 source: "manual_test",
                 summary: None,
                 delivery_id: Some(id),
-                headless_nonce_enabled: false,
+                routine_nonce_enabled: false,
             },
         )
     };
@@ -93,7 +92,7 @@ async fn manual_same_delivery_id_different_target_channel_does_not_dedupe() {
                     source: "manual_test",
                     summary: None,
                     delivery_id: Some(delivery_id),
-                    headless_nonce_enabled: false,
+                    routine_nonce_enabled: false,
                 },
             )
             .await;
@@ -135,7 +134,7 @@ async fn manual_chunk_retry_requires_receipts_and_resumes_after_last_ack() {
         source: "system",
         summary: None,
         delivery_id: Some(id),
-        headless_nonce_enabled: false,
+        routine_nonce_enabled: false,
     };
     let altered = ManualNotification {
         content: &changed,

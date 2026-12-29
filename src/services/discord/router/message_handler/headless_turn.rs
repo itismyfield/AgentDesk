@@ -448,8 +448,6 @@ pub async fn start_reserved_headless_turn_admitted(
         }
         owner
     });
-    cleanup_terminal_delivery_marker_after_turn_start(shared, channel_id, session.key.as_deref())
-        .await;
     drop(session_transition_guard);
     let receipt = session
         .tmux

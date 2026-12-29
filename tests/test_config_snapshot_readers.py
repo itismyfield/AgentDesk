@@ -444,23 +444,34 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
 
     @patch.dict(os.environ, GITHUB_ACTIONS='false')
     def test_production_walk_reuses_only_unchanged_local_sources(self):
+        from scripts import rust_sql_inventory as sql
+
         rust = guard.rust_test_sources
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             subprocess.run(['git', 'init', '-q', str(root)], check=True)
             lib, child = root / 'lib.rs', root / 'child.rs'
-            lib.write_text('mod child; fn f(){ let g = |#[cfg(test)] x, y| y; }')
-            child.write_text('fn a() {}')
+            lib.write_text('mod child; fn f(){ let g = |#[cfg(test)] x, y| y; sqlx::query("SELECT 1"); }')
+            child.write_text('fn a() { sqlx::query("SELECT 2"); }')
             first = rust.walk(lib, root, production=True)
             self.assertTrue(first.unreadable)
-            with patch.object(rust, 'production_tokens', wraps=rust.production_tokens) as analyze:
+            original = sql.collect_sql(root, first)
+            self.assertEqual(original['counts']['literal'], 2)
+            with patch.object(rust, 'production_tokens', wraps=rust.production_tokens) as analyze, \
+                    patch.object(sql, 'tokens', wraps=sql.tokens) as lex:
                 def analyzed():
                     return {call.kwargs['diagnostic_path'] for call in analyze.call_args_list}
 
-                self.assertEqual(rust.walk(lib, root, production=True), first)
+                again = rust.walk(lib, root, production=True)
+                self.assertEqual(again, first)
+                self.assertEqual(sql.collect_sql(root, again), original)
                 analyze.assert_not_called()
-                child.write_text('fn b() {}')
+                lex.assert_not_called()
+                child.write_text('fn b() { sqlx::query("SELECT 2"); }')
                 changed = rust.walk(lib, root, production=True)
+                updated = sql.collect_sql(root, changed)
+                self.assertEqual({row['function'] for row in updated['rows']}, {'f', 'b'})
+                self.assertEqual({call.args[0] for call in lex.call_args_list}, {child.read_text()})
                 self.assertEqual(analyzed(), {child.name})
                 self.assertIn('b', [t.value for t in changed.source_tokens[child]])
                 cache = root / '.git/adk-module-layer-cache'
@@ -469,16 +480,22 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
                         entry.write_bytes(b'broken')
                 analyze.reset_mock()
                 self.assertEqual(rust.walk(lib, root, production=True), changed)
+                self.assertEqual(sql.collect_sql(root, changed), updated)
                 self.assertEqual(analyzed(), {lib.name, child.name})
                 analyze.reset_mock()
+                lex.reset_mock()
                 self.assertEqual(rust.walk(lib, root, production=True), changed)
+                self.assertEqual(sql.collect_sql(root, changed), updated)
+                lex.assert_not_called()
                 analyze.assert_not_called()
                 before = {p: p.stat().st_mtime_ns for p in cache.rglob('*')}
                 with patch.dict(os.environ, GITHUB_ACTIONS='true'), patch.object(
                         Path, 'open', autospec=True, side_effect=Path.open) as opened:
                     self.assertEqual(rust.walk(lib, root, production=True), changed)
+                    self.assertEqual(sql.collect_sql(root, changed), updated)
                     self.assertFalse(any(cache in call.args[0].parents for call in opened.call_args_list))
                 self.assertEqual(analyzed(), {lib.name, child.name})
+                self.assertEqual({call.args[0] for call in lex.call_args_list}, {lib.read_text(), child.read_text()})
                 self.assertEqual({p: p.stat().st_mtime_ns for p in cache.rglob('*')}, before)
 
     def test_production_sources_read_once_and_check_skipped_comments(self):

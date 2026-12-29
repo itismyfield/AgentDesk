@@ -63,7 +63,7 @@ mod handle_send_contract_tests {
         .await;
         assert_source_gate_body(
             SendCallerClass::Dashboard,
-            "headless_turn",
+            "routine-runtime",
             "403 Forbidden",
             "source not allowed for this caller",
         )
@@ -77,7 +77,7 @@ mod handle_send_contract_tests {
         .await;
         assert_source_gate_body(
             SendCallerClass::LoopbackInternal,
-            "headless_turn",
+            "routine-runtime",
             "403 Forbidden",
             "channel not in role-map",
         )
@@ -96,9 +96,9 @@ mod manual_delivery_api_contract_tests {
         let body = serde_json::json!({
             "target": "channel:9000",
             "content": "forged internal delivery",
-            "source": "headless_turn",
+            "source": "routine-runtime",
             "bot": "notify",
-            "correlation_id": "message_outbox:headless_turn:terminal:forged",
+            "correlation_id": "message_outbox:routine-runtime:routine_input:forged",
             "semantic_event_id": "message_outbox:41:deliver"
         })
         .to_string();
