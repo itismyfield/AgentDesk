@@ -503,14 +503,7 @@ async fn intake_worker_processes_waiting_input_after_a_cancelled_restart_pg() {
     ) -> IntakeTurnFuture<'a> {
         Box::pin(async move {
             let http = crate::services::chat::outbound::bot_http::bot(&shared.http).unwrap();
-            execute_intake_turn_core(
-                crate::services::chat::outbound::channel::turn_io(&http),
-                shared,
-                token,
-                turn.into_request()?,
-                uploads,
-            )
-            .await
+            execute_intake_turn_core(&http, shared, token, turn.into_request()?, uploads).await
         })
     }
 

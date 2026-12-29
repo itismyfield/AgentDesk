@@ -2584,7 +2584,6 @@ async fn ops_world(provider: &str) -> World {
 async fn held_alert_prompt(world: &mut World) -> String {
     use crate::server::maintenance::check_ops_alerts;
     use crate::services::chat::queue::retained_notice::provider_exit;
-    use crate::services::chat::status::HealthRegistry;
     use crate::services::cluster::node_registry::ClusterRuntime;
 
     let pool = &world.site.pool;
@@ -2592,7 +2591,7 @@ async fn held_alert_prompt(world: &mut World) -> String {
         .await
         .unwrap();
     let bots = world.bots();
-    let registry = HealthRegistry::new();
+    let registry = crate::services::chat::outbound::registry::new_registry();
     let gateway = ClusterRuntime::test_node("gateway", true);
     check_ops_alerts(pool, Some((&registry, bots.as_ref())), &gateway, Utc::now)
         .await
