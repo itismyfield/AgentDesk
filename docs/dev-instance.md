@@ -347,6 +347,9 @@ root 바로 아래와 `config`, `credential`, `runtime` 안에서는 이 짝도 
 제품 호환 alias `config/credential`만 단일 owned symlink이고 대상이 root 내부의
 다른 symlink 없는 디렉터리로 해석될 때 허용한다. 검증은 대상을 순회하지 않으며
 down은 링크 자체만 unlink한다.
+Claude가 하위 에이전트마다 만드는 `tmp/claude-<uid>/<프로젝트>/<세션>/tasks/<번호>.output` 링크도 허용한다.
+공식 방식에서는 `tmp/agentdesk-<채널 번호>` 아래의 같은 자리다. 대상이 이 시험 서버의 Claude 폴더에 있는
+`projects/<프로젝트>/<세션>/subagents/agent-<번호>.jsonl`과 정확히 같을 때만 허용하며, 대상이 이미 지워졌어도 링크만 지운다.
 종료/소유권이 불확실하면 `HOLD`(exit 6)로 파일을 보존한다. manifest와 receipt는 선언과 일치해야 한다.
 재기동과 경합하지 않도록 pool의 고정 close-only lease inode는
 삭제하지 않으며 잠금만 해제한다. 다른 인스턴스와 운영 자원은 삭제 대상이 아니다.

@@ -327,12 +327,70 @@ done"#,
 
 mod streams;
 
+async fn cancel_prompt(key: TurnKey, token: Arc<CancelToken>, source: &str) {
+    use crate::domain::ids::{ChannelId, MessageId, UserId};
+    use crate::domain::provider::ProviderKind;
+    use crate::services::chat::{
+        mailbox_try_start_turn, make_shared_data_for_tests,
+        stop::judged_stop::{CommandStop, begin_slash_stop},
+    };
+
+    if source != "/stop" {
+        return token.publish_cancel(source);
+    }
+    let shared = make_shared_data_for_tests();
+    let channel = ChannelId::new(key.destination.get());
+    let input = MessageId::new(key.id.get());
+    assert!(mailbox_try_start_turn(&shared, channel, token, UserId::new(7), input).await);
+    let (stop, _) = begin_slash_stop(&shared, &ProviderKind::Claude, channel).await;
+    assert!(matches!(stop, CommandStop::Stop(_)));
+}
+
+#[tokio::test]
+async fn only_a_confirmed_process_exit_reports_an_interruption() {
+    let message =
+        "Internal error: The Claude Agent process exited unexpectedly. Please start a new session.";
+    let killed = "The Codex app-server was killed by SIGKILL.";
+    for (dialect, error, interrupted) in [
+        (
+            Dialect::Claude,
+            json!({"code":-32603,"message":message,"data":null}),
+            false,
+        ),
+        (
+            Dialect::Codex,
+            json!({"code":1001,"message":killed,"data":{"restartable":true}}),
+            false,
+        ),
+        (
+            Dialect::Codex,
+            json!({"code":1001,"message":killed,"data":{"restartable":false,"signal":"SIGKILL"}}),
+            false,
+        ),
+        (
+            Dialect::Codex,
+            json!({"code":1001,"message":killed,"data":{"restartable":true,"signal":"SIGKILL","exitCode":null}}),
+            true,
+        ),
+    ] {
+        let (outcome, journal, _) = streams::sealed(dialect, &[], error, None).await;
+        assert_eq!(outcome, crate::db::turns::TerminalOutcome::Failed);
+        let footer = streams::shown(&journal).1;
+        assert_eq!(
+            footer.contains("작업이 끝나 답변이 멈췄어요."),
+            interrupted,
+            "{footer}"
+        );
+        assert_eq!(footer.contains("답변 실행 실패"), !interrupted, "{footer}");
+    }
+}
+
 #[tokio::test]
 async fn only_claude_model_not_found_offers_continuation() {
     for dialect in Dialect::ALL {
         let error = json!({"code":-32603,"message":"Internal error","data":{"errorKind":"model_not_found"}});
         let chunk = streams::text("API Error");
-        let (outcome, journal, _) = streams::sealed(dialect, &[chunk], error).await;
+        let (outcome, journal, _) = streams::sealed(dialect, &[chunk], error, None).await;
         assert_eq!(outcome, crate::db::turns::TerminalOutcome::Failed);
         let offered = streams::shown(&journal).1.contains("모델을 찾지 못했어요.");
         assert_eq!(offered, dialect == Dialect::Claude);

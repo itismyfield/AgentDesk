@@ -148,6 +148,7 @@ impl super::super::OStore {
         {
             return Some(false);
         }
+        let provider = provider.or_else(|| ledger.posted_provider());
         let rotation = store.peek_rotation(channel).ok()?;
         let settled = visit_sources(&dir, &init, |key, stored, origin, mut paths| {
             let cursor = &stored.cursor;

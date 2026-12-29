@@ -1,7 +1,7 @@
 use crate::services::chat::ChannelId;
 use crate::services::chat::queue::cancel_backstop_test_support as support;
 use crate::services::chat::queue::input_owner::restart_gate::{
-    Gate, completed, inflight, wait_completed,
+    Gate, completed, held, inflight, wait_completed,
 };
 use crate::services::turn_orchestrator::restart_operation::Operation;
 use std::sync::Arc;
@@ -13,7 +13,7 @@ impl Drop for WakeHook {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_restart_waiter_finishes_when_its_observed_gate_is_replaced() {
     let shared = crate::services::chat::make_shared_data_for_tests();
     let channel = ChannelId::new(8_128_331);
@@ -48,6 +48,15 @@ async fn a_restart_waiter_finishes_when_its_observed_gate_is_replaced() {
     .await;
     assert!(same_generation.is_pending(), "A still owns this wait");
 
+    tokio::time::advance(std::time::Duration::from_secs(121)).await;
+    let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
+        assert!(held(&shared, channel).is_some());
+    });
+    assert!(
+        logs.lines()
+            .any(|line| line.contains("WARN") && line.contains("restart gate held long")),
+        "{logs}"
+    );
     drop(gate_a);
     let gate_b = Gate::begin(&shared, channel, false).unwrap();
     assert!(inflight(

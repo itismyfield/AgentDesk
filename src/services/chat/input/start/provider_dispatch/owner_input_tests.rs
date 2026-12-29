@@ -2,7 +2,7 @@ use super::super::StreamingTurn;
 use super::*;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::queue::input_owner::admission::{AdmissionTicket, admit};
-use crate::services::chat::queue::input_owner::drive::{Drive, Handoff, claim_turn};
+use crate::services::chat::queue::input_owner::drive::claim_turn;
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
 use serde_json::{Value, json};
 use std::fs;
@@ -173,15 +173,29 @@ fn hosted_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement(
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_start_held_behind_a_waiting_writer_is_kept_unsent_at_the_cap() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
     use crate::services::chat::queue::input_owner::drive::{test_clock, wake};
+    use crate::services::codex_tui::canary::CANARY_CHANNEL;
+    use crate::services::tui_o::{cutover::test_override, ownership};
+    use crate::services::turn_host::{HeldLook, held_look};
     const START: u64 = 1_800_000_000_000;
-    let channel = 7_272_842;
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let channel = CANARY_CHANNEL;
+    let channels = serde_json::to_string(&[(channel, CodexTui)]).unwrap();
+    let _selection = root.set_value(test_override::CHANNELS_ENV, &channels);
+    let _host = crate::config::session_hosts::force_for_test(Some("local"), &[(channel, "local")]);
+    let gate = ownership::gate("codex");
+    gate.acquired();
+    assert!(matches!(
+        held_look(None, &ProviderKind::Codex, channel, None).await,
+        HeldLook::Wait
+    ));
     let _on = scope::force_pre_key_hold_for_test(channel);
     let registry = ChannelMailboxRegistry::default();
     let mailbox = registry.handle(ChannelId::new(channel));
     let path = crate::services::chat::runtime_store::discord_pending_queue_root()
         .unwrap()
-        .join(format!("claude/held-start/{channel}.json"));
+        .join(format!("codex/held-start/{channel}.json"));
     mailbox.v2_adopt(path, "held-start".into()).await.unwrap();
     let message = synthetic_id(channel);
     let original = serde_json::from_value(json!({
@@ -191,35 +205,40 @@ async fn a_start_held_behind_a_waiting_writer_is_kept_unsent_at_the_cap() {
     .unwrap();
     admit(&mailbox, &original, AdmissionTicket::new()).await;
     test_clock::pin(channel, START);
-    let actor = mailbox.clone();
-    let handoff: Handoff = Arc::new(move |front| {
-        let actor = actor.clone();
-        Box::pin(async move {
-            hold_start(&actor, ChannelId::new(channel), &front).await;
-            held_watch::arm(channel, Box::new(|| Screen::Blocked));
-            Err(Failure::veto(NoKey::new(
-                Cause::WriterBoot,
-                "writer_boot_held",
-            )))
-        })
-    });
-    wake(Arc::new(Drive {
-        shutdown: None,
-        mailbox: mailbox.clone(),
-        channel,
-        handoff,
-        settled: None,
-        notice: None,
-    }));
+    let log = tempfile::NamedTempFile::new().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let _capture = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(log.reopen().unwrap())
+            .finish(),
+    );
+    wake(owner_drive(
+        (mailbox.clone(), None),
+        (ProviderKind::Codex, channel),
+        Arc::new(|_| panic!("must not start without a writer")),
+        None,
+    ));
     let kept = || mailbox.v2_request(|slot| slot.as_ref().unwrap().json());
     tokio::time::sleep(Duration::from_secs(599)).await;
     let waiting = kept().await.unwrap();
     assert_eq!(waiting["items"][0]["text"], PROMPT, "{waiting}");
+    let logs = fs::read_to_string(log.path()).unwrap();
+    assert_eq!(
+        logs.lines()
+            .filter(
+                |line| line.contains("WARN") && line.contains("owner front held for 120 seconds")
+            )
+            .count(),
+        1,
+        "{logs}"
+    );
     tokio::time::sleep(Duration::from_secs(3)).await;
     let capped = kept().await.unwrap();
     assert_eq!(capped["items"], json!([]), "{capped}");
     let retained = &capped["retained_inputs"][0];
     assert_eq!(retained["disposition"], "known_not_sent", "{capped}");
+    gate.lost();
 }
 
 #[tokio::test]

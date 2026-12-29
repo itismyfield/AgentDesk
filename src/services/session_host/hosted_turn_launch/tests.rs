@@ -2282,7 +2282,7 @@ mod recorded_relay {
             logical_channel: rig.channel,
             core: Some(crate::services::agy_acp::plan::RelayCore {
                 endpoint: endpoint(rig),
-                witness: core.host().server_witness().unwrap(),
+                witness: Some(core.host().server_witness().unwrap()),
             }),
             owner: rig.owner.clone(),
             identity: SessionIdentityKind::DiscordChannel,
@@ -2364,7 +2364,7 @@ mod recorded_relay {
         let plan = planned.plan();
         let nonce = plan.nonce();
         let core = plan.core.as_ref().unwrap();
-        let mut other = core.witness.clone();
+        let mut other = core.witness.clone().unwrap();
         other.pid += 1;
         let mut endpoint = core.endpoint.clone();
         endpoint.socket_addr.push_str(".other");
@@ -2374,7 +2374,7 @@ mod recorded_relay {
             nonce: &nonce,
             cwd: planned.cwd(),
             command: planned.command(),
-            witness: &core.witness,
+            witness: core.witness.as_ref().unwrap(),
         };
         for changed in [
             CreateView {

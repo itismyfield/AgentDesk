@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Instant;
+use tokio::time::Instant;
 
 use crate::services::chat::{ChannelId, SharedData};
 use crate::services::turn_orchestrator::restart_operation::Operation;

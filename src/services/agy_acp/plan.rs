@@ -24,7 +24,7 @@ pub struct RecordedStdio {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayCore {
     pub endpoint: HostedLaunchEndpoint,
-    pub witness: ServerWitness,
+    pub witness: Option<ServerWitness>,
 }
 
 impl RecordedStdio {

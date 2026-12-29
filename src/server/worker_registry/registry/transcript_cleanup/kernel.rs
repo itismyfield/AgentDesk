@@ -1144,7 +1144,7 @@ mod relay_retention_tests {
                     socket_addr: "/tmp/hosted-test.sock".into(),
                     session_name: "fixture".into(),
                 },
-                witness: ServerWitness::for_test(1),
+                witness: Some(ServerWitness::for_test(1)),
             }),
             owner,
             identity: SessionIdentityKind::DiscordChannel,

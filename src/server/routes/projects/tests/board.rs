@@ -1255,6 +1255,15 @@ async fn board_stage_follows_each_engine_transition_pg() {
     site.finish("fix", "check", judged).await;
     site.finish("fix", "ship", shipped).await;
     assert_eq!(at().await.0, "$done");
+    site.sql("UPDATE project_items SET stage_entered_at = NOW() - INTERVAL '2 hours'")
+        .await;
+    site.sql(
+        "UPDATE project_events e SET created_at = i.stage_entered_at - INTERVAL '68 minutes'
+              FROM project_items i WHERE e.item_uid = i.uid AND e.kind = 'item_created'",
+    )
+    .await;
+    let status = site.get("/projects/code/status").await;
+    assert_eq!(status["items"][0]["elapsed_seconds"], 4080);
     let again = json!({"action": "redo", "stage": "ship", "reason": "다시"});
     act(again).await;
     assert_eq!(at().await.0, "ship");

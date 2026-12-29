@@ -2067,7 +2067,7 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
         let launch = RelayLaunch::prepare(
             &std::path::Path::new(&record.owner.runtime_root).join("ar"),
             crate::services::agy_acp::plan::RecordedStdio {
-                logical_channel: CHANNEL, core: Some(crate::services::agy_acp::plan::RelayCore { endpoint: crate::services::turn_host::recorded_endpoint_for_test(CHANNEL, CHANNEL).unwrap(), witness: crate::services::session_host::ServerWitness::for_test(1) }),
+                logical_channel: CHANNEL, core: Some(crate::services::agy_acp::plan::RelayCore { endpoint: crate::services::turn_host::recorded_endpoint_for_test(CHANNEL, CHANNEL).unwrap(), witness: Some(crate::services::session_host::ServerWitness::for_test(1)) }),
                 owner: record.owner.clone(),
                 identity: crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
                 execution_nonce: hosted::EXECUTION.parse().unwrap(),},

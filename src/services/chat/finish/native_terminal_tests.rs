@@ -644,6 +644,8 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     }
     if row == RowAtNotice::Replaced {
         install_next_execution(&shared, &pool, channel).await;
+        fs::create_dir_all(crate::services::claude::hosted_turn::hold_path(&nonce).unwrap())
+            .unwrap();
     }
     if let Some(serve) = serve.take() {
         finish_writer = Some(serve());
@@ -686,6 +688,14 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     }
     let notices = notices().await;
     let log = fs::read_to_string(log.path()).unwrap();
+    if row == RowAtNotice::Replaced {
+        assert!(
+            log.lines().any(|line| line.contains("WARN")
+                && line.contains("native execution recovery pending")
+                && line.contains("ended execution input hold")),
+            "{log}"
+        );
+    }
     let active = shared.mailbox(turn.channel_id).has_active_turn().await;
     assert_eq!(active, Ok(false), "the exited provider's turn is released");
     if row == RowAtNotice::NoRestart {

@@ -10,13 +10,31 @@ foreach ($statement in $program.EndBlock.Statements) {
 function Get-ScheduledTask { @{ State = 'Ready' } }
 function Disable-ScheduledTask {}
 function Enable-ScheduledTask {}
-function Start-ScheduledTask { Set-Content "$root/runtime/dcserver.pid" 7 }
+function Start-ScheduledTask {
+    $script:bootId = $script:incarnation = [guid]::NewGuid().ToString()
+    Set-Content "$root/runtime/dcserver.pid" 7
+}
 function Stop-ScheduledTask {}
 function Get-Process { @{ Path = $binary; Id = 7; HasExited = $true } }
-function Get-NetTCPConnection { @{ LocalPort = 9000 } }
+function Get-Date { $script:now }
+function Start-Sleep { $script:now = $script:now.AddSeconds(60) }
+function Get-NetTCPConnection { @{ LocalPort = 9000 }, @{ LocalPort = 9001 } }
 function Invoke-RestMethod($url) {
+    if ($url -eq 'http://127.0.0.1:9001/api/health/detail') { return @{} }
     if ($url -eq 'http://127.0.0.1:9000/api/health/detail') {
-        return @{ status = 'healthy'; running_binary = @{source_sha = $Commit; binary_digest = $digest}; boot_incarnation = 'now' }
+        if ($case -eq 'offline' -or ($case -eq 'regression' -and $now -gt $start)) { throw 'connection refused' }
+        $reasons = @()
+        if ($case -in 'halted','regression') { $reasons += 'tui_o:halted:123' }
+        if ($case -eq 'regression' -and (Get-Content $binary) -eq 'new') { $reasons += 'db_slow' }
+        $source = if (Test-Path "$binary.source.json") { Get-Content "$binary.source.json" -Raw | ConvertFrom-Json }
+        $build = @{source_sha = $source.source_sha; binary_digest = (Get-FileHash $binary).Hash}
+        if ($case -eq 'wrongDigest') { $build.binary_digest = '0' * 64 }
+        if ($case -eq 'wrongCommit') { $build.source_sha = '0' * 40 }
+        return @{
+            status = if ($reasons) { 'degraded' } else { 'healthy' }
+            degraded_reasons = $reasons; server_up = $true; db = $true; dashboard_required = $false
+            running_binary = $build; boot_incarnation = $incarnation
+        }
     }
     if ($url -ne 'http://127.0.0.1:9000/api/cluster/nodes') { throw 'unexpected endpoint' }
     if ($case -eq 'install') { throw 'cluster offline' }
@@ -46,13 +64,17 @@ function node($verify, $dir) {
 }
 function python { if ($case -eq 'rollback') { throw 'asset failure' } }
 
-$Commit = 'a' * 40
 $Generation = 2
 $files = 'package.json','package-lock.json','.npmrc','verify.mjs'
-$failures = @{rollback = 'asset failure'; download = 'download failed'; verify = 'not pinned'}
-foreach ($case in 'upgrade','rollback','install','download','verify') {
+$failures = @{rollback = 'asset failure'; download = 'download failed'; verify = 'not pinned'
+    offline = 'health timeout*'; wrongDigest = 'health timeout*'; wrongCommit = 'health timeout*'
+    regression = 'health timeout*db_slow*'}
+foreach ($case in 'upgrade','rollback','install','download','verify','offline','halted','regression','wrongDigest','wrongCommit') {
+    $Commit = 'a' * 40
+    $start = $now = [datetime]::UtcNow
     $root = (New-Item -ItemType Directory -Path "$Work/$case").FullName
     $binary = "$root/agentdesk.exe"
+    Set-Alias -Name $binary -Value Stop-ScheduledTask
     $built = "$root/build"
     $latest = "$root/runtime/windows-generation"
     $active = "$root/acp-agents"
@@ -79,12 +101,12 @@ foreach ($case in 'upgrade','rollback','install','download','verify') {
             Set-Content "$set/node_modules/version" $(if ($case -eq 'verify') { 'wrong' } else { 'new' })
         }
         $providers = 'antigravity'
-        $bootId = 'now'
+        if ($case -in 'halted','regression') { Start-Runtime }
         try {
             $output = Install
             if ($failures[$case]) { throw "accepted $case failure" }
-        } catch { if ($_.Exception.Message -ne $failures[$case]) { throw } }
-        $expected = if ($failures[$case]) { 'old' } else { 'new' }
+        } catch { if (!$failures[$case] -or $_.Exception.Message -notlike $failures[$case]) { throw } }
+        $expected = if ($failures[$case] -and $case -ne 'regression') { 'old' } else { 'new' }
         foreach ($file in @($binary, "$active/node_modules/version") + ($files | ForEach-Object { "$active/$_" })) {
             if ((Get-Content $file) -ne $expected) { throw "$file did not switch to $expected" }
         }
@@ -94,6 +116,15 @@ foreach ($case in 'upgrade','rollback','install','download','verify') {
             if ("$(Install)" -notmatch 'claude=ready codex=ready agy=ready') { throw 'missing unchanged report' }
             $bootId = 'previous'
             if ("$(Install)" -notmatch 'unknown') { throw 'accepted previous boot' }
+            $Commit = 'b' * 40
+            @{source_sha=$Commit; sha256=$digest} | ConvertTo-Json | Set-Content "$built.source.json"
+            $null = Install
+            if ((Get-Content "$binary.source.json" -Raw | ConvertFrom-Json).source_sha -ne $Commit) { throw 'skipped different commit' }
+        }
+        if ($case -eq 'halted') {
+            $original = (Runtime).Health.boot_incarnation
+            if ("$output" -notmatch 'tui_o:halted:123' -or "$(Install)" -notmatch 'agy=ready') { throw 'missing degraded report' }
+            if ((Runtime).Health.boot_incarnation -ne $original) { throw 'restarted unchanged runtime' }
         }
         if ($case -eq 'install' -and "$output" -notmatch 'cluster query failed') { throw 'missing query failure' }
         "PASS $case"
