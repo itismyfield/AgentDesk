@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
-use crate::domain::ids::{ChannelId, MessageId};
+use crate::domain::ids::MessageId;
 use axum::{
     Json,
     body::Bytes,
@@ -19,7 +18,7 @@ use crate::services::automation::list::{
     Automations, Filter, Kind, LiveInput, LiveInputKind, Viewer, forbidden,
 };
 use crate::services::automation::stop::{InputStop, Scope};
-use crate::services::chat::status::{HealthRegistry, waiting_inputs::WaitingInputsError};
+use crate::services::chat::status::waiting_inputs::WaitingInputsError;
 use crate::services::session_forwarding::{
     ForwardCallerContext, ForwardResolution, forward_json_response, resolve_forward_target,
     trusted_request,
@@ -37,20 +36,6 @@ pub struct CancelWaitingInputsBody {
     #[serde(default, deserialize_with = "present")]
     pub message_id: Option<Value>,
     pub provider: Option<String>,
-}
-
-fn channel_registry<'a>(
-    state: &'a AppState,
-    raw: &str,
-) -> Result<(ChannelId, &'a Arc<HealthRegistry>), Reply> {
-    let id = respond::channel_id(raw)?;
-    let registry = state.health_registry.as_ref().ok_or_else(|| {
-        refusal(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "health registry unavailable in this runtime",
-        )
-    })?;
-    Ok((id, registry))
 }
 
 fn runtime_error(error: WaitingInputsError) -> Reply {
@@ -77,116 +62,88 @@ pub async fn list_queued_inputs(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
     Query(query): Query<WaitingInputsQuery>,
-) -> Reply {
-    let (channel_id, registry) = match channel_registry(&state, &channel_id) {
-        Ok(pair) => pair,
-        Err(reply) => return reply,
-    };
+) -> Result<Json<Value>, Reply> {
+    let channel_id = respond::channel_id(&channel_id)?;
+    let registry = super::channel_registry(&state)?;
     let provider = query.provider.as_deref();
-    match registry.waiting_inputs(channel_id, provider).await {
-        Ok((provider, inputs)) => (
-            StatusCode::OK,
-            Json(json!({
-                "channel_id": channel_id.get().to_string(),
-                "provider": provider,
-                "count": inputs.len(),
-                "inputs": inputs,
-            })),
-        ),
-        Err(error) => runtime_error(error),
-    }
+    let waiting = registry.waiting_inputs(channel_id, provider).await;
+    let (provider, inputs) = waiting.map_err(runtime_error)?;
+    Ok(Json(json!({
+        "channel_id": channel_id.get().to_string(),
+        "provider": provider,
+        "count": inputs.len(),
+        "inputs": inputs,
+    })))
 }
 
 pub async fn cancel_queued_inputs(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
     body: Bytes,
-) -> Reply {
+) -> Result<Reply, Reply> {
     let body: CancelWaitingInputsBody = if body.iter().all(u8::is_ascii_whitespace) {
         CancelWaitingInputsBody::default()
     } else {
-        match serde_json::from_slice(&body) {
-            Ok(body) => body,
-            Err(error) => {
-                return refusal(StatusCode::BAD_REQUEST, format!("invalid body: {error}"));
-            }
-        }
+        serde_json::from_slice(&body).map_err(respond::invalid_body)?
     };
-    let (channel_id, registry) = match channel_registry(&state, &channel_id) {
-        Ok(pair) => pair,
-        Err(reply) => return reply,
-    };
-    let target = match body.message_id {
-        None => None,
-        Some(raw) => {
-            let id = match &raw {
+    let channel_id = respond::channel_id(&channel_id)?;
+    let registry = super::channel_registry(&state)?;
+    let target = body
+        .message_id
+        .map(|raw| {
+            let id = match raw {
                 Value::String(text) => text.trim().parse::<u64>().ok(),
                 other => other.as_u64(),
             };
-            match id.filter(|id| *id != 0) {
-                Some(id) => Some(QueuedCancelTarget::SingleSelection(MessageId::new(id))),
-                None => return refusal(StatusCode::BAD_REQUEST, "invalid message_id"),
-            }
-        }
-    };
+            id.filter(|id| *id != 0)
+                .map(|id| QueuedCancelTarget::SingleSelection(MessageId::new(id)))
+                .ok_or_else(|| refusal(StatusCode::BAD_REQUEST, "invalid message_id"))
+        })
+        .transpose()?;
     let provider = body.provider.as_deref();
     let mut owner_lookup_failed = false;
     if let (Some(pool), Some(local)) = (&state.pg_pool, state.cluster_instance_id.as_deref()) {
         let channel = channel_id.get().to_string();
         let owner =
             crate::services::session_forwarding::load_cancel_turn_session(pool, &channel).await;
-        match owner {
-            Ok(session) => {
-                let owner = session.and_then(|session| {
-                    let matches_provider = provider.is_none_or(|requested| {
-                        session
-                            .provider_name
-                            .as_deref()
-                            .is_none_or(|active| active.eq_ignore_ascii_case(requested))
-                    });
-                    session.owner_instance_id.filter(|_| matches_provider)
-                });
-                if let Some(owner) = owner
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|owner| !owner.is_empty() && *owner != local.trim())
-                {
-                    return (
-                        StatusCode::CONFLICT,
-                        Json(json!({
-                            "error": "cancel waiting inputs on the node owning the channel's active turn",
-                            "owner_instance_id": owner,
-                        })),
-                    );
-                }
-            }
-            Err(error) => {
-                tracing::warn!(%channel_id, %error, "queued-input cancel owner lookup failed");
-                owner_lookup_failed = true;
-            }
+        let session = owner.unwrap_or_else(|error| {
+            tracing::warn!(%channel_id, %error, "queued-input cancel owner lookup failed");
+            owner_lookup_failed = true;
+            None
+        });
+        if let Some(session) = session
+            && provider
+                .zip(session.provider_name.as_deref())
+                .is_none_or(|(asked, active)| active.eq_ignore_ascii_case(asked))
+            && let Some(owner) = respond::trimmed_nonempty(session.owner_instance_id.as_deref())
+            && owner != local.trim()
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "cancel waiting inputs on the node owning the channel's active turn",
+                    "owner_instance_id": owner,
+                })),
+            ));
         }
     }
-    match registry
+    let cancelled = registry
         .cancel_waiting_inputs(channel_id, provider, target)
-        .await
-    {
-        Ok(report) => {
-            if owner_lookup_failed && report.outcome == "not_waiting" {
-                return refusal(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "channel owner lookup unavailable",
-                );
-            }
-            let status = match report.error {
-                Some(_) => StatusCode::INTERNAL_SERVER_ERROR,
-                None => StatusCode::OK,
-            };
-            let mut body = serde_json::to_value(&report).unwrap_or_else(|_| json!({}));
-            body["channel_id"] = json!(channel_id.get().to_string());
-            (status, Json(body))
-        }
-        Err(error) => runtime_error(error),
+        .await;
+    let report = cancelled.map_err(runtime_error)?;
+    if owner_lookup_failed && report.outcome == "not_waiting" {
+        return Err(refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "channel owner lookup unavailable",
+        ));
     }
+    let status = match report.error {
+        Some(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        None => StatusCode::OK,
+    };
+    let mut body = serde_json::to_value(&report).unwrap_or_else(|_| json!({}));
+    body["channel_id"] = json!(channel_id.get().to_string());
+    Ok((status, Json(body)))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -397,7 +354,9 @@ impl NodeInputs<'_> {
             ForwardResolution::Local => {
                 if !turn {
                     let (state, bytes) = (self.0.clone(), Bytes::from(body.to_string()));
-                    return cancel_queued_inputs(State(state), Path(channel), bytes).await;
+                    return cancel_queued_inputs(State(state), Path(channel), bytes)
+                        .await
+                        .unwrap_or_else(|reply| reply);
                 }
                 let (headers, service) = (HeaderMap::new(), self.0.queue_service());
                 let registry = self.0.health_registry.as_ref();
