@@ -241,9 +241,14 @@ def scan_text(path, code, wrappers=None):
         return '::' in target and next(filter(None, (wrapper_target(item, wrappers)
                                                      for item in candidates(target, offset))), None)
 
-    def resolve_at(text, offset):
+    def resolve_at(text, offset, memo=None):
+        if memo is not None and text in memo:
+            return memo[text]
         relative = re.match(r'\s*(?:r#)?(?:self|super)\b', text)
-        return resolve(text, aliases, module_at(offset) if relative else module)
+        target = resolve(text, aliases, module_at(offset) if relative else module)
+        if memo is not None and not relative and not text.startswith('::'):
+            memo[text] = target
+        return target
     if re.search(r'\$\s*\w+\s*::\s*(?:' + '|'.join(sorted(NAMES)) + r')\b', code):
         errors.append(f'{path}: dynamic disk API namespace is unclassified')
     if re.search(r'\bextern\s+crate\s+(?:self|serde_yaml)\b', code):
@@ -302,12 +307,13 @@ def scan_text(path, code, wrappers=None):
         body = body[:use.start()] + ' ' * (use.end() - use.start()) + body[use.end():]
     definition_names = {m.start('name') for m in FN.finditer(body)}
     yaml_parsers, bare_wrappers = [], []
+    resolved = {}
     for match in PATH.finditer(body):
         at = match.start()
         # A single `.` is member access; `..` is a range operator followed by a fresh path.
         if at in definition_names or (at > 0 and body[at - 1] == '.' and body[at - 2:at] != '..'):
             continue
-        target = resolve_at(match.group(), at)
+        target = resolve_at(match.group(), at, resolved)
         wrapper = wrapper_of(target, at)
         if wrapper:
             refs.append((at, 'wrapper:' + wrapper))
