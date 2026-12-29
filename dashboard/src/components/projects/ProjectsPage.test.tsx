@@ -460,6 +460,16 @@ it.each<[string, string, Partial<ProjectItem>, object[], string, string | null, 
   expect(folds().map((fold) => fold.textContent)).toEqual(summary ? [summary] : []);
 });
 
+it("adds the Seoul date to a finished card and its open details at midnight", async () => {
+  await openItem({ status: "done", board_stage: "$done", phases: [phase("done", "$done")] }, {});
+  const label = () => container.querySelector('[data-board-card="a"] time')?.textContent;
+  await settle(Date.parse("2026-12-20T14:59:59Z") - Date.now());
+  expect(label()).toBe("09:00에 끝남");
+  await settle(1_000);
+  expect(label()).toBe("12/20 09:00에 끝남");
+  expect(shown("item-now")).toBe("끝남12/20 09:00에 끝남");
+});
+
 it("rejects late completion and evidence after a newer live item reaches the open board", async () => {
   await openItem({ revision: 2 }, { stages: [step("implement", "started")] });
   server.items = [projectItemFixture({ revision: 3, title: "다시 심사", board_stage: "review", phases: [phase("reviewing", "review")] })];
