@@ -21,22 +21,6 @@ use crate::services::turn_orchestrator::QueuePersistenceContext;
 
 pub struct AgyProjection(pub Arc<SharedData>);
 
-pub(super) async fn delegation_progress(
-    pool: &sqlx::PgPool,
-    inputs: &[String],
-    prompt: &RecordedPrompt,
-) {
-    crate::services::agents::delegation::progress(
-        pool,
-        inputs,
-        prompt.ownership().0.destination.get(),
-        &prompt.output.body,
-        !prompt.steered.is_empty(),
-        None,
-    )
-    .await;
-}
-
 impl AgyProjection {
     async fn landed(
         &self,

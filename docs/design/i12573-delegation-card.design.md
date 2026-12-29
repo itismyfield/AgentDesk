@@ -36,7 +36,7 @@
 |전이|근거와 효과|코드 좌표|
 |---|---|---|
 |Idle → Assigned|원본 번호와 요청 위치, 담당자, 회신 여부, 마스킹한 제목을 기존 위임 기록에 보관한다. 재접수는 첫 메시지 번호를 쓴다|R/routes/agents.rs 620, 704, 796 · D/agent_handoff.rs 403, 462 · D/agent_handoff/thread_worker.rs 62 · A 519, 616, 647|
-|Assigned → Working, Working → Working|위임 원본·참조와 실제 작업 채널을 맞춘 뒤 빈 줄을 뺀 마지막 두 줄을 기존 가림 함수로 처리한다. 저장한 전체 원본에 다른 입력이 있거나 직접 입력 신호가 보이면 카드와 회신에서 답과 후속 조치를 빼고 작업 위치만 알린다|D/turn_finalizer/live_turn.rs 178, 366 · D/turn_finalizer/native_completion.rs 253 · D/agy_delivery/projection.rs 24 · src/db/turns.rs 308 · A 883, 888, 1097|
+|Assigned → Working, Working → Working|위임 원본·참조와 실제 작업 채널을 맞춘 뒤 빈 줄을 뺀 마지막 두 줄을 기존 가림 함수로 처리한다. 저장한 전체 원본에 다른 입력이 있거나 직접 입력 신호가 보이면 카드와 회신에서 답과 후속 조치를 빼고 작업 위치만 알린다|D/turn_finalizer/live_turn.rs 178, 366 · D/turn_finalizer/native_completion.rs 253 · D/agy_delivery/live.rs 43 · src/db/turns.rs 308 · A 883, 888, 1097|
 |Assigned → Stopped 또는 Failed|중단은 원래 위치와 소유자를 대조한다. 취소·실패·보관은 실제 처리 기록으로 확정한다|A 366, 770, 1070 · S/agents/input_result.rs 324|
 |Working → Done|담당자와 작업 위치가 일치하는 종료 기록을 찾고 결과 기록의 도착을 기다린다. 남은 작업이 없으면 바로 확정한다|A 1070, 1097 · S/agents/input_result.rs 256, 319|
 |Working → Waiting|해당 턴의 도구 기록에서 시작한 번호만 모은다. agy 화면은 위임일 때만 명령 종료를 기다린다. 직접 입력의 종료 조건은 유지한다|A 990, 1100 · S/agy_acp/relay/recorded_turn.rs 57, 653, 681 · D/agy_delivery/producer.rs 1507 · D/agy_delivery/recovery.rs 555|

@@ -560,7 +560,7 @@ impl RecordedObserver for ResumedTurn<'_> {
 
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
         if let Some((screen, cards)) = &mut self.screen {
-            super::projection::delegation_progress(screen.pool, self.inputs, prompt).await;
+            super::live::delegation_progress(screen.pool, self.inputs, prompt).await;
             self.changes
                 .verify_screen(self.root, self.channel, prompt, cards)?;
             *cards = &[];

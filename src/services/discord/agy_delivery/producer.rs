@@ -1510,7 +1510,7 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
             .is_some()
     }
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
-        super::projection::delegation_progress(self.selected.pool, self.inputs, prompt).await;
+        super::live::delegation_progress(self.selected.pool, self.inputs, prompt).await;
         if self.plan.is_some() {
             return Ok(());
         }
