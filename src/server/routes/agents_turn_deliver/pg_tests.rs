@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 use super::tests::{deliver, get, post, router};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::provider::ProviderKind;
+#[cfg(unix)]
+use crate::services::chat::queue::input_owner::restart_gate::Gate;
 use crate::services::chat::status::{HealthRegistry, register_bot_auth_for_tests};
 
 #[cfg(unix)]
@@ -554,7 +556,6 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
     }
     assert!(clears().await.is_empty());
 
-    host.shared.restart.legacy_deferred_begin();
     let generation = crate::services::chat::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "5").unwrap();
@@ -565,6 +566,15 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
     })
     .to_string();
     let start = || post(&app, &uri, &fresh);
+    host.shared.restart.legacy_deferred_begin();
+    let (status, body) = start().await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(clears().await.is_empty());
+    assert!(queue_texts(&host.shared, parent.get()).await.is_empty());
+    host.shared.restart.legacy_deferred_rollback();
+
+    host.hold_owner_wakes();
+    let writer_hold = Gate::begin(&host.shared, parent, false).unwrap();
     let (first, second) = tokio::join!(start(), start());
     let replay = start().await;
     for answer in [&first, &second, &replay] {
@@ -583,7 +593,7 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
         queue_texts(&host.shared, parent.get()).await,
         ["fresh-context-9747"]
     );
-    drop(app);
+    drop((writer_hold, app));
     host.close().await;
 }
 
@@ -1602,7 +1612,7 @@ mod rotation {
     use serde_json::{Value, json};
     use tokio::time::Instant;
 
-    use super::{post, router};
+    use super::{Gate, post, router};
     use crate::domain::provider::ProviderKind;
     use crate::server::routes::agents_turn_target::rotation::advance::advance_all;
     use crate::services::chat::admin_host_guard::tests::api_child;
@@ -1745,6 +1755,11 @@ mod rotation {
         }
         f.host.shared.restart.legacy_deferred_begin();
         end_turn(&f.host.shared, f.channel).await;
+        assert!(f.advance().await);
+        assert_eq!((f.clears().await, f.kept().await), (0, 2));
+        f.host.shared.restart.legacy_deferred_rollback();
+
+        let writer_hold = Gate::begin(&f.host.shared, ChannelId::new(f.channel), false).unwrap();
         let check_waiting = async |f: &mut Rotating, kept: i64| {
             assert!(f.advance().await);
             assert_eq!((f.clears().await, f.kept().await), (1, kept));
@@ -1790,6 +1805,7 @@ mod rotation {
             .await
             .unwrap();
         check_waiting(&mut f, 2).await;
+        drop(writer_hold);
         f.close().await;
     }
 
