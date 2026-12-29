@@ -26,16 +26,18 @@
 |---|---|---|
 | Init | D `router/message_handler/headless_turn/admission.rs:13`, Q `start.rs:24,81`, Q `origin.rs:32`, `services/turn_orchestrator/queued_head/v2.rs:90` | 일반 사람 입력은 요청자의 번호를 보존한다. 이전 파일에서 읽은 번호 1도 초기 상태에 포함한다. |
 | EndTurn | D `mailbox_finish.rs:130`, Q `drive.rs:768,785`, P `owner_input/acp_input.rs:32` | 실행 중인 턴이 끝나면 다음 입력을 시작할 수 있다. |
-| Restart | V `actor.rs:54,77`, `services/turn_orchestrator/queued_head/v2.rs:246` | 저장한 원문, 작성자와 미정산 기록을 복원한다. |
-| Retry | P `owner_input/acp_input.rs:150`, `services/imsg_reply/agy_input.rs:266`, P `owner_input/acp_input.rs:110`, Q `drive.rs:658` | 조회 실패 또는 작성기 준비 중에는 기존 보류와 재시도 경로를 쓴다. |
-| Deliver | `services/imsg_reply/agy_input.rs:227,256,268`, P `owner_input.rs:1105`, P `owner_input/acp_input.rs:125`, V `control.rs:266` | 입력과 대상이 일치해야 넘긴다. 성공한 인계만 해당 원문을 소비한다. |
-| Reject | P `owner_input.rs:1086,807`, P `owner_input/acp_input.rs:115`, V `control.rs:250,274,287,302`, V `origin.rs:98` | 권한과 맨 앞이 일치할 때 한 건만 제거하고 같은 파일에 실패 정산 의무를 남긴다. 뒤의 입력은 보존한다. |
+| Restart | V `actor.rs:54,77`, `services/turn_orchestrator/queued_head/v2.rs:246`, P `owner_input/native_input.rs:232,291,307` | 저장한 원문, 작성자와 미정산 기록을 복원하고 정산을 다시 시도한다. |
+| Retry | P `owner_input/acp_input.rs:150,110`, `services/imsg_reply/agy_input.rs:58,267`, `services/session_host/thread_host.rs:135,150`, Q `drive.rs:658` | DB 조회 실패, 실행 위치 미확정 또는 작성기 준비 중에는 기존 보류와 재시도 경로를 쓴다. |
+| Deliver | `services/imsg_reply/agy_input.rs:228,257,272`, P `owner_input.rs:1105`, P `owner_input/acp_input.rs:125`, V `control.rs:266` | 입력과 대상이 일치해야 넘긴다. 성공한 인계만 해당 원문을 소비한다. |
+| Reject | `services/session_host/thread_host.rs:120`, `services/imsg_reply/agy_input.rs:71,269`, P `owner_input.rs:1086,807`, P `owner_input/acp_input.rs:115`, V `control.rs:250,274,287,302`, V `origin.rs:98` | 원문 대조가 실패하거나 기록한 부모의 로컬 배치가 없다고 확정되면 소유권을 확인해 맨 앞 한 건만 제거한다. 같은 파일에 실패 정산 의무를 남긴다. |
 | NewerPress | D `chat_cards.rs:356,419`, `db/chat_cards.rs:20,60,97` | 새 선택은 다른 원본 번호를 갖는다. 늦은 정산이 그 선택을 되돌리지 않는다. |
-| CommitDrop | Q `drive.rs:687`, Q `notice.rs:120`, `services/queue/cancel_effects.rs:406,476,545`, `services/imsg_reply/agy_input.rs:194,211`, `db/chat_cards.rs:97` | 실패가 기록된 경우에만 같은 트랜잭션으로 유효한 원래 카드와 채널 안내를 갱신한다. 정산 성공 뒤에 파일의 의무를 지운다. |
+| DeferDrop | `services/queue/cancel_effects.rs:400,425,430,464-473` | 거절 뒤 DB가 끊겨 즉시, 250ms 뒤, 다시 1초 뒤의 세 시도가 모두 실패하면 정산 의무는 파일에 남는다. DB만 복구돼도 유휴 채널에서는 안내와 카드 복구가 계속 미뤄질 수 있다. |
+| ChannelEvent | Q `drive.rs:687`, Q `notice.rs:120` | DB 복구 뒤 다음 채널 처리에서 정산 경로를 다시 호출한다. |
+| CommitDrop | `services/queue/cancel_effects.rs:406,476,545`, `services/imsg_reply/agy_input.rs:195,212`, `db/chat_cards.rs:97` | 실패가 기록된 경우에만 같은 트랜잭션으로 유효한 원래 카드와 채널 안내를 갱신한다. 정산 성공 뒤에 파일의 의무를 지운다. |
 | Redisplay | D `chat_cards.rs:467,374,442` | 기존 복구 작업이 새 판본을 표시한다. 표시가 끝난 뒤 다시 누를 수 있다. |
 
 ## 검사 범위
 
-모델은 세 출처, 답변 중과 유휴, 정상과 네 가지 불일치, DB 조회 장애와 작성기 미준비를 조합한다. 원문 한 건과 그 뒤의 정상 입력 한 건을 둔다. 먼저 끝난 턴, 유한한 장애와 재시작, 실행 가능한 전이가 결국 진행된다는 약한 공정성을 가정한다. 즉시 시작은 유휴 상태의 전달로 추상화했다. 유효 기간이 지난 카드, 영구적인 네트워크 단절과 실제 외부 화면은 검사 범위 밖이다.
+모델은 세 출처, 답변 중과 유휴, 정상과 다섯 가지 불일치, DB 조회 장애와 작성기 미준비, 실행 위치 미확정을 조합한다. 원문 한 건과 그 뒤의 정상 입력 한 건을 둔다. 즉시 시작은 유휴 상태의 전달로, 거절 뒤 정산 중 일어난 DB 장애와 재시도 소진은 한 전이로 묶었다. 복구 후 재개한 정산은 성공한다고 가정한다. 약한 공정성은 내부 전이에만 적용한다. 채널 이벤트나 재시작이 반드시 일어난다고 가정하지 않는다. 유효 기간이 지난 카드, 영구적인 네트워크 단절과 실제 외부 화면은 검사 범위 밖이다.
 
-`Safety`는 잘못된 원문의 인계와 순서 역전을 금지한다. `Progress`는 다음 입력의 진행과 실패 안내 정산을, `NewerSafe`는 새 선택의 보존을 검사한다. TLC 2.19에서 초기 90개, 생성 943개, 고유 454개 상태를 깊이 6까지 검사했고 위반이 없었다. 이 검사는 실제 서버 전달을 증명하지 않는다.
+`Safety`는 잘못된 원문의 인계와 순서 역전을 금지한다. `Progress`는 정산이 보류돼도 다음 입력이 진행되는지, `Settlement`는 정산이 재개되면 안내가 기록되고 해당 카드가 다시 표시되는지, `NewerSafe`는 새 선택이 보존되는지 검사한다. TLC 2.19에서 초기 144개, 생성 2,389개, 고유 978개 상태를 깊이 6까지 검사했고 위반이 없었다. 별도로 무조건 안내가 기록된다는 속성을 검사하자 다음 입력을 보낸 뒤 정산이 보류된 채 유휴 상태에 머무는 반례가 나왔다. 이 검사는 실제 서버 전달을 증명하지 않는다.

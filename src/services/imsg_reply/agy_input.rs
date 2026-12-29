@@ -27,28 +27,11 @@ pub struct WriterGate {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-impl WriterGate {
-    pub fn ready(writer: WriterSelection) -> Self {
-        Self {
-            destination: writer.destination,
-            ready: Some(writer),
-        }
-    }
-
-    pub fn unready(destination: u64) -> Self {
-        Self {
-            destination,
-            ready: None,
-        }
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
 tokio::task_local! {
     pub static SELECTED_WRITER: WriterGate;
 }
 
-type WriterLookup = fn(&ProviderKind, u64, u64) -> Option<WriterGate>;
+type WriterLookup = fn(&ProviderKind, u64) -> Option<WriterGate>;
 
 static WRITER_LOOKUP: std::sync::OnceLock<WriterLookup> = std::sync::OnceLock::new();
 
@@ -67,15 +50,33 @@ pub fn selected(
     destination: u64,
     logical_channel: u64,
 ) -> Option<WriterGate> {
+    lookup(provider, destination, logical_channel)
+        .ok()
+        .flatten()
+}
+
+fn lookup(
+    provider: &ProviderKind,
+    destination: u64,
+    logical_channel: u64,
+) -> Result<Option<WriterGate>, &'static str> {
+    use crate::services::session_host::thread_host::resolve_recorded_seat;
     if *provider != ProviderKind::Antigravity || destination == 0 {
-        return None;
+        return Ok(None);
     }
     #[cfg(any(test, feature = "test-support"))]
     if let Ok(writer) = SELECTED_WRITER.try_with(Clone::clone) {
-        return (writer.destination == destination).then_some(writer);
+        return Ok((writer.destination == destination).then_some(writer));
     }
-    (WRITER_LOOKUP.get()?)(provider, destination, logical_channel)
+    if resolve_recorded_seat(destination, logical_channel)?.is_none() {
+        return Ok(None);
+    }
+    WRITER_LOOKUP
+        .get()
+        .and_then(|read| read(provider, destination))
         .filter(|writer| writer.destination == destination)
+        .map(Some)
+        .ok_or("agy writer unavailable")
 }
 
 pub fn ready(
@@ -263,8 +264,11 @@ pub fn restore_bound(
     let source = card
         .or_else(|| ImessageSource::from_guid(&row.origin_id))
         .ok_or_else(mismatch)?;
-    let selection =
-        ready(provider, channel, parent).ok_or(RestoreError::Retry("agy writer unavailable"))?;
+    let selection = lookup(provider, channel, parent)
+        .map_err(RestoreError::Retry)?
+        .ok_or_else(mismatch)?
+        .ready
+        .ok_or(RestoreError::Retry("agy writer unavailable"))?;
     if selection.logical_channel != parent {
         return Err(mismatch());
     }

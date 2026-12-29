@@ -74,12 +74,15 @@ impl Fixture {
     }
 
     fn selection(&self) -> WriterGate {
-        WriterGate::ready(WriterSelection {
-            root: self.spool.path().to_path_buf(),
-            destination: self.destination,
-            logical_channel: self.destination,
-            generation: NonZeroU64::MIN,
-        })
+        WriterGate::from_selection(
+            self.destination,
+            Some(WriterSelection {
+                root: self.spool.path().to_path_buf(),
+                destination: self.destination,
+                logical_channel: self.destination,
+                generation: NonZeroU64::MIN,
+            }),
+        )
     }
 
     async fn request(&self, body: Value) -> (StatusCode, Value) {
@@ -147,7 +150,7 @@ impl Fixture {
         let grant = || grant_stalled_for_tests(mailbox.clone(), self.destination);
         if retry_writer {
             let front = grant().await.unwrap();
-            let unready = WriterGate::unready(self.destination);
+            let unready = WriterGate::from_selection(self.destination, None);
             let attempt = start_idle_for_test(shared.clone(), channel, front);
             let refusal = SELECTED_WRITER.scope(unready, attempt).await.unwrap_err();
             assert!(
@@ -196,6 +199,14 @@ fn assistant_input(destination: u64) -> Value {
         "author_discord_user_id": "200", "source": "imessage", "origin_id": GUID,
         "channel_id": destination.to_string(), "provider": "antigravity", "text": "status?",
     })
+}
+
+fn handoff_input(id: u64) -> Value {
+    let mut input = assistant_input(id);
+    input["source"] = json!("handoff");
+    input["handoff_parent"] = json!(id);
+    input["origin_id"] = json!(format!("handoff:{}", "a".repeat(64)));
+    input
 }
 
 #[cfg(unix)]
@@ -248,7 +259,10 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
     assert_eq!(first.1["reason"], "accepted");
     assert_eq!(
         fixture
-            .request_with_gate(input.clone(), WriterGate::unready(fixture.destination))
+            .request_with_gate(
+                input.clone(),
+                WriterGate::from_selection(fixture.destination, None)
+            )
             .await,
         first
     );
@@ -305,10 +319,20 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
             }
         })
         .await;
-    assert!(matches!(
-        restore(fixture.destination, 200, "status?"),
-        Err(agy_input::RestoreError::Retry(_))
-    ));
+    {
+        use crate::config::session_hosts::force_for_test;
+        let id = fixture.destination;
+        let _unknown = force_for_test(None, &[]);
+        assert!(matches!(
+            restore(id, 200, "status?"),
+            Err(agy_input::RestoreError::Retry(_))
+        ));
+        let _remote = force_for_test(Some("local"), &[(id, "remote")]);
+        assert!(matches!(
+            restore(id, 200, "status?"),
+            Err(agy_input::RestoreError::Mismatch(_))
+        ));
+    }
     fixture.replay(message, "status?", true).await;
     let mut changed = input;
     changed["text"] = json!("changed");
@@ -406,126 +430,193 @@ async fn agy_old_card_releases_next_input_and_reopens_only_that_press_pg() {
         drive::grant_stalled_for_tests,
         routine::synthetic_original,
     };
+    use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_queue};
     use adk_discord::services::discord::router::message_handler::start_idle_for_test;
-    let id = 7_896_461;
-    let channel = crate::domain::ids::ChannelId::new(id);
-    let fixture = Fixture::new(id).await;
-    let _busy = hold_busy_channel(&fixture.shared, id).await;
-    let pool = &fixture.pool;
-    let body = pressed(pool, "antigravity", id, id).await;
-    let (_, accepted) = fixture.request(body.clone()).await;
-    assert_eq!(accepted["delivery"], "queued", "{accepted}");
-    assert_eq!(body["oneShot"], true);
-    settle(pool, &body, 200, &accepted, "pending")
-        .await
-        .unwrap();
-    let node = register_inject_runtime_for_provider(
-        &HealthRegistry::new(),
-        &[id],
-        Some(pool.clone()),
-        ProviderKind::Antigravity,
-    )
-    .await;
-    let _gateway =
-        crate::services::discord::health::test_support::gateway_ready_for_tests(&node, &[id]).await;
-    let mailbox = node.mailbox(channel);
-    let path = fixture.spool.path().join("previous.json");
-    mailbox
-        .v2_ensure(path.clone(), "antigravity/previous".into())
-        .await
-        .unwrap();
-    let turn = accepted["turn_id"].as_str().unwrap();
-    for (key, text) in [
-        (turn, body["text"].as_str().unwrap()),
-        ("discord:7896461:999", "next"),
+    for (id, source, notice) in [
+        (7_896_461, "a2ui_card", "단추를 다시 눌러 주세요."),
+        (
+            7_896_466,
+            "handoff",
+            "이 채널에 이어서 진행해 달라고 보내 주세요.",
+        ),
+        (
+            7_896_467,
+            "imessage",
+            "같은 내용을 새 메시지로 보내 주세요.",
+        ),
     ] {
-        let (old, ticket) = synthetic_original(key, id, text, 1).unwrap();
-        assert!(matches!(
-            admit(&mailbox, &old, ticket).await,
-            Admission::Accepted(_)
-        ));
-    }
-    mailbox
-        .v2_adopt(path, "antigravity/previous".into())
-        .await
-        .unwrap();
-    let front = grant_stalled_for_tests(mailbox.clone(), id).await.unwrap();
-    let result = SELECTED_WRITER
-        .scope(
-            fixture.selection(),
-            start_idle_for_test(node.clone(), channel, front),
+        let channel = crate::domain::ids::ChannelId::new(id);
+        let fixture = Fixture::new(id).await;
+        let _busy = hold_busy_channel(&fixture.shared, id).await;
+        let pool = &fixture.pool;
+        let card = pressed(pool, "antigravity", id, id).await;
+        let body = match source {
+            "a2ui_card" => card.clone(),
+            "handoff" => handoff_input(id),
+            _ => assistant_input(id),
+        };
+        let (_, accepted) = fixture.request(body.clone()).await;
+        assert_eq!(accepted["delivery"], "queued", "{accepted}");
+        if source == "a2ui_card" {
+            assert_eq!(body["oneShot"], true);
+            settle(pool, &body, 200, &accepted, "pending")
+                .await
+                .unwrap();
+        }
+        let node = register_inject_runtime_for_provider(
+            &HealthRegistry::new(),
+            &[id],
+            Some(pool.clone()),
+            ProviderKind::Antigravity,
         )
         .await;
-    assert!(result.unwrap_err().as_str().contains("binding mismatch"));
-    let next = grant_stalled_for_tests(mailbox.clone(), id).await.unwrap();
-    assert_eq!(next.1.text, "next");
-    for _ in 0..2 {
-        crate::services::queue::settle_v2_drops(Some(pool), &mailbox, "antigravity", channel).await;
-    }
-    let token = body["origin_id"]
-        .as_str()
-        .unwrap()
-        .split(':')
-        .nth(1)
+        let _gateway =
+            crate::services::discord::health::test_support::gateway_ready_for_tests(&node, &[id])
+                .await;
+        let mailbox = node.mailbox(channel);
+        let previous = QueuePersistenceContext::new(&ProviderKind::Antigravity, "previous", None);
+        let (path, namespace) = v2_queue(&previous, channel).unwrap();
+        mailbox.v2_ensure_channel(&previous, channel).await.unwrap();
+        let turn = accepted["turn_id"].as_str().unwrap();
+        for (key, text) in [
+            (turn, body["text"].as_str().unwrap()),
+            (&format!("discord:{id}:999"), "next"),
+        ] {
+            let (old, ticket) = synthetic_original(key, id, text, 1).unwrap();
+            assert!(matches!(
+                admit(&mailbox, &old, ticket).await,
+                Admission::Accepted(_)
+            ));
+        }
+        mailbox
+            .v2_adopt(path.clone(), namespace.clone())
+            .await
+            .unwrap();
+        let front = grant_stalled_for_tests(mailbox.clone(), id).await.unwrap();
+        let result = SELECTED_WRITER
+            .scope(
+                fixture.selection(),
+                start_idle_for_test(node.clone(), channel, front),
+            )
+            .await;
+        assert!(result.unwrap_err().as_str().contains("binding mismatch"));
+        if source == "a2ui_card" {
+            let offline = sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy_with((*pool.connect_options()).clone());
+            offline.close().await;
+            crate::services::queue::settle_v2_drops(
+                Some(&offline),
+                &mailbox,
+                "antigravity",
+                channel,
+            )
+            .await;
+            mailbox.v2_adopt(path, namespace).await.unwrap();
+        }
+        let next = grant_stalled_for_tests(mailbox.clone(), id).await.unwrap();
+        assert_eq!(next.1.text, "next");
+        for _ in 0..2 {
+            crate::services::queue::settle_v2_drops(Some(pool), &mailbox, "antigravity", channel)
+                .await;
+        }
+        let origin = card["origin_id"].as_str().unwrap();
+        if source == "a2ui_card" {
+            let token = origin.split(':').nth(1).unwrap();
+            crate::services::discord::chat_cards::fixtures::press_again(
+                pool,
+                "antigravity",
+                id,
+                token,
+            )
+            .await;
+        } else {
+            let pending: Value = sqlx::query_scalar(
+                "SELECT pending_payload FROM discord_chat_cards
+                 WHERE pending_origin=$1 AND delivery_state='pending' AND status='active'",
+            )
+            .bind(origin)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(pending, card);
+        }
+        let notices: Vec<String> = sqlx::query_scalar(
+            "SELECT content FROM message_outbox WHERE target=$1 AND source='retained_input_notice'",
+        )
+        .bind(format!("channel:{id}"))
+        .fetch_all(pool)
+        .await
         .unwrap();
-    crate::services::discord::chat_cards::fixtures::press_again(pool, "antigravity", id, token)
-        .await;
-    let notices: Vec<String> = sqlx::query_scalar(
-        "SELECT content FROM message_outbox WHERE target=$1 AND source='retained_input_notice'",
-    )
-    .bind(format!("channel:{id}"))
-    .fetch_all(pool)
-    .await
-    .unwrap();
-    assert_eq!(notices.len(), 1);
-    assert!(notices[0].contains("다시 눌러"));
-    fixture.finish().await;
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains(notice), "{notices:?}");
+        fixture.finish().await;
+    }
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn agy_human_input_after_turn_and_queued_handoff_pg() {
-    use crate::services::discord::{
-        chat_cards::fixtures::pressed, health::inject_hook, mailbox_finish_turn,
+#[test]
+fn agy_human_input_after_turn_and_queued_handoff_pg() {
+    use crate::services::discord::{chat_cards::fixtures::pressed, mailbox_finish_turn};
+    use adk_discord::services::discord::router::message_handler::{
+        install_root_recovery_launch, test_support::replay_start::OwnedEnd,
     };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     for (id, source, busy) in [
         (7_896_462, "handoff", true),
         (7_896_463, "handoff", false),
         (7_896_464, "a2ui_card", false),
         (7_896_465, "imessage", false),
     ] {
-        let fixture = Fixture::new(id).await;
-        let _busy = hold_busy_channel(&fixture.shared, id).await;
-        let mut input = assistant_input(id);
-        if source == "handoff" {
-            input["source"] = json!(source);
-            input["handoff_parent"] = json!(id);
-            input["origin_id"] = json!(format!("handoff:{}", "a".repeat(64)));
-        }
-        if !busy {
-            let end = mailbox_finish_turn(
-                &fixture.shared,
-                &ProviderKind::Antigravity,
-                crate::domain::ids::ChannelId::new(id),
-            )
-            .await;
-            assert!(end.removed_token.is_some());
-        }
-        if source == "a2ui_card" {
-            input = pressed(&fixture.pool, "antigravity", id, id).await;
-        }
-        let (status, reply) = fixture.request(input.clone()).await;
-        assert_eq!(status, StatusCode::OK, "{reply}");
-        let prompt = input["text"].as_str().unwrap();
-        if busy {
+        let fixture = runtime.block_on(Fixture::new(id));
+        let channel = crate::domain::ids::ChannelId::new(id);
+        let writer = fixture.selection();
+        let run = async {
+            let _busy = hold_busy_channel(&fixture.shared, id).await;
+            if !busy {
+                let end =
+                    mailbox_finish_turn(&fixture.shared, &ProviderKind::Antigravity, channel).await;
+                assert!(end.removed_token.is_some());
+            }
+            let input = match source {
+                "handoff" => handoff_input(id),
+                "a2ui_card" => pressed(&fixture.pool, "antigravity", id, id).await,
+                _ => assistant_input(id),
+            };
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let _launch = (!busy).then(|| {
+                install_root_recovery_launch(
+                    channel,
+                    Box::new(move |owner, text| {
+                        let delivered = (owner.claim().front().1.author_id, text.to_owned());
+                        tokio::spawn(async move {
+                            owner.settle(OwnedEnd::HandOff).await;
+                            let _ = tx.send(delivered);
+                        });
+                        Ok(())
+                    }),
+                )
+            });
+            let (status, reply) = fixture.request(input.clone()).await;
+            assert_eq!(status, StatusCode::OK, "{reply}");
             assert_eq!(reply["delivery"], "queued", "{reply}");
-            fixture
-                .replay(accepted_message(&reply), prompt, false)
-                .await;
-        } else {
-            assert_eq!(reply["delivery"], "started", "{reply}");
-            assert_eq!(inject_hook::started_inputs(id), [prompt]);
-        }
-        fixture.finish().await;
+            let prompt = input["text"].as_str().unwrap();
+            if busy {
+                fixture
+                    .replay(accepted_message(&reply), prompt, false)
+                    .await;
+            } else {
+                let sent = tokio::time::timeout(std::time::Duration::from_secs(5), rx)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(sent, (200, prompt.to_owned()));
+                assert!(queue_texts(&fixture.shared, id).await.is_empty());
+            }
+            fixture.finish().await;
+        };
+        SELECTED_WRITER.sync_scope(writer, || runtime.block_on(run));
     }
 }
