@@ -497,7 +497,7 @@ pub async fn handle_event(
 
             let deps = crate::services::chat::queue::transport::IntakeDeps {
                 io: turn_io(&ctx.http),
-                cache: Some(crate::services::chat::outbound::channel::channel_cache(&ctx.cache)),
+                cache: Some(crate::services::chat::outbound::bot_http::channel_cache(&ctx.cache)),
                 ctx_for_chained_dispatch: Some(turn_io(&ctx.http)),
                 shared: &data.shared,
                 token: &data.token,

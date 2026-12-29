@@ -4,7 +4,6 @@ use crate::services::channel_roles::config_projection::remember_channel_identity
 use crate::services::chat::ids::{self, channel_info};
 use crate::services::chat::outbound::rest::channel as fetch_channel;
 use crate::services::chat::session_runtime::known_thread_parent;
-use crate::services::chat::shared_state::ChannelCache;
 use crate::services::chat::shared_state::channel::{ChannelRead, GuildKind, ReadFailure};
 use poise::serenity_prelude as serenity;
 use std::sync::Arc;
@@ -158,30 +157,9 @@ pub fn channel_read(value: &serenity::Channel) -> ChannelRead {
     }
 }
 
-pub fn channel_cache(cache: &Arc<serenity::Cache>) -> ChannelCache {
-    let (category, cache) = (cache.clone(), cache.clone());
-    ChannelCache {
-        category: Arc::new(move |guild, parent| {
-            let guild = category.guild(serenity::GuildId::new(guild))?;
-            guild
-                .channels
-                .get(&ids::sdk_channel(parent))
-                .map(|c| c.name.clone())
-        }),
-        info: Arc::new(move |id| {
-            let id = ids::sdk_channel(id);
-            cache.guilds().into_iter().find_map(|guild| {
-                let guild = cache.guild(guild)?;
-                let thread = || guild.threads.iter().find(|t| t.id == id);
-                guild.channels.get(&id).or_else(thread).map(channel_info)
-            })
-        }),
-    }
-}
-
 use crate::services::chat::agy_delivery::recovery_ports::RecordedPort;
 use crate::services::chat::outbound::answer_port::GatewayPort;
-use crate::services::chat::outbound::bot_http::provider_http;
+use crate::services::chat::outbound::bot_http::{channel_cache, provider_http};
 use crate::services::chat::shared_state::{TurnIo, channel::ReadMode};
 use adk_runtime::services::discord_http::admitted;
 
