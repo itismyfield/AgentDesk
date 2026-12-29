@@ -37,7 +37,22 @@ pub async fn resolve_session_owner(
 ) -> Result<SessionOwnerResolution, String> {
     let nodes =
         crate::services::cluster::node_registry::list_worker_nodes(pool, worker_lease_ttl_secs);
-    resolve(pool, provider, channel_id, local, preserve_on_cancel, nodes).await
+    resolve(
+        pool,
+        provider,
+        channel_id,
+        local,
+        preserve_on_cancel,
+        Source::OwnerOrSessions,
+        nodes,
+    )
+    .await
+}
+
+pub(super) enum Source {
+    ActiveOwner,
+    OwnerOrSessions,
+    SessionExecutors,
 }
 
 pub(super) async fn resolve(
@@ -46,25 +61,62 @@ pub(super) async fn resolve(
     channel_id: &str,
     local: &str,
     preserve_on_cancel: bool,
+    source: Source,
     nodes: impl std::future::Future<Output = Result<Vec<Value>, String>>,
 ) -> Result<SessionOwnerResolution, String> {
-    let instance_ids = sqlx::query_scalar(
-        "SELECT DISTINCT BTRIM(instance_id) FROM sessions
-         WHERE channel_id = $1 AND LOWER(BTRIM(provider)) = LOWER(BTRIM($2))
-           AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected', 'aborted')
-           AND BTRIM(instance_id) <> ''",
-    )
-    .bind(channel_id)
-    .bind(provider)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| format!("query session owner: {error}"))?;
+    let (owner, mut ids) = candidates(pool, provider, channel_id, None, source).await?;
+    ids.extend(owner);
+    SessionOwnerResolution::from_candidates(ids, local, nodes, Some((provider, preserve_on_cancel)))
+        .await
+}
 
-    let intake = Some((provider, preserve_on_cancel));
-    SessionOwnerResolution::from_candidates(instance_ids, local, nodes, intake).await
+async fn candidates(
+    pool: &PgPool,
+    provider: &str,
+    channel: &str,
+    agent: Option<&str>,
+    source: Source,
+) -> Result<(Option<String>, Vec<String>), String> {
+    let id = super::owner_record::OwnerIdentity::new(provider, channel);
+    sqlx::query_as(
+        "WITH latest AS (SELECT * FROM adk_latest_owner($1,$2) WHERE $4)
+         SELECT (SELECT owner_instance_id FROM latest WHERE status='active'), ARRAY(
+             SELECT DISTINCT BTRIM(instance_id) FROM sessions
+             WHERE $5 AND NOT EXISTS (SELECT FROM latest)
+               AND CASE WHEN $3::text IS NULL THEN channel_id ELSE COALESCE(NULLIF(thread_channel_id,''),channel_id) END=$2
+               AND LOWER(BTRIM(provider))=$1 AND ($3::text IS NULL OR agent_id=$3 OR agent_id IS NULL)
+               AND BTRIM(instance_id)<>'' AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected','aborted'))",
+    )
+    .bind(id.provider())
+    .bind(id.raw_channel_id())
+    .bind(agent)
+    .bind(!matches!(source, Source::SessionExecutors))
+    .bind(!matches!(source, Source::ActiveOwner))
+    .fetch_one(pool)
+    .await
+    .map_err(|error| format!("query session owner: {error}"))
 }
 
 impl SessionOwnerResolution {
+    pub async fn executors(
+        pool: &PgPool,
+        provider: &str,
+        channel: &str,
+        local: &str,
+        nodes: impl std::future::Future<Output = Result<Vec<Value>, String>>,
+    ) -> Result<Self, String> {
+        resolve(
+            pool,
+            provider,
+            channel,
+            local,
+            false,
+            Source::SessionExecutors,
+            nodes,
+        )
+        .await
+    }
+
     pub async fn handoff_owner(
         pool: &PgPool,
         agent: &str,
@@ -73,16 +125,14 @@ impl SessionOwnerResolution {
         local: &str,
         nodes: impl std::future::Future<Output = Result<Vec<Value>, String>>,
     ) -> Result<Option<String>, String> {
-        let (owner, candidates): (Option<String>, Vec<String>) = sqlx::query_as(
-        "WITH active AS (SELECT owner_instance_id FROM intake_session_owners
-          WHERE provider=$2 AND raw_channel_id=$1 AND status='active')
-         SELECT (SELECT owner_instance_id FROM active), ARRAY(
-           SELECT DISTINCT BTRIM(instance_id) FROM sessions
-           WHERE NOT EXISTS (SELECT FROM active) AND COALESCE(NULLIF(thread_channel_id,''),channel_id)=$1
-             AND LOWER(BTRIM(provider))=LOWER(BTRIM($2))
-             AND (agent_id=$3 OR agent_id IS NULL) AND BTRIM(instance_id)<>''
-             AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected','aborted'))",
-    ).bind(channel).bind(provider).bind(agent).fetch_one(pool).await.map_err(|e| e.to_string())?;
+        let (owner, candidates) = candidates(
+            pool,
+            provider,
+            channel,
+            Some(agent),
+            Source::OwnerOrSessions,
+        )
+        .await?;
         if owner.is_some() {
             return Ok(owner);
         }

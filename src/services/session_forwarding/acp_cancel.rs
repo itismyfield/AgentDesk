@@ -90,7 +90,7 @@ async fn locked_target(
             || row.match_rank != 0
             || row.session_key != *key
             || row.provider_name.as_ref() != Some(provider)
-            || row.owner_instance_id.as_ref() != Some(owner)
+            || row.execution_node.as_ref() != Some(owner)
     }) {
         return Ok(None);
     }

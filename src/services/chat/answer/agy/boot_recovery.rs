@@ -701,9 +701,9 @@ where
     .map_err(|error| error.to_string())?;
     let orphaned = match rows.as_slice() {
         [] => true,
-        [(token, owner, active, raw)]
+        [(token, executor, active, raw)]
             if token.as_deref() == Some(scope.token_hash)
-                && owner.as_deref().is_none_or(|owner| Some(owner) == node) =>
+                && executor.as_deref().is_none_or(|id| Some(id) == node) =>
         {
             let awaiting_unbound = !explicit_clear
                 && turn.empty_reservation

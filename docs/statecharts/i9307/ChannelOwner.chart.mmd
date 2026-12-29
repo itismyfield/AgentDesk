@@ -1,0 +1,25 @@
+stateDiagram-v2
+    [*] --> Unassigned
+    Unassigned --> Active : Acquire
+    Unassigned --> Active : Adopt
+    Unassigned --> Registered : Register
+    Registered --> Active : Manage
+    Registered --> Releasing : Request
+    Active --> Releasing : Request
+    Releasing --> Released : Release
+    Active --> Active : Keep
+    Active --> Active : Transfer
+    Active --> Active : TurnHook
+    Active --> Active : Hold
+    Inactive --> Active : Reacquire
+    Released --> [*]
+    note right of Inactive
+        An inactive generation on an ordinary channel.
+        A detached thread cannot be reclaimed this way.
+    end note
+    note right of Active
+        Transfer commits the superseded generation
+        and its successor together.
+        A running turn stays on its executor
+        until a session hook reports a change.
+    end note

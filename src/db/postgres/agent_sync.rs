@@ -16,7 +16,7 @@ pub async fn sync_agents_from_config_pg(
         .map_err(|error| format!("begin agent sync: {error}"))?;
 
     for agent in agents {
-        upsert_agent_from_config_pg(&mut tx, agent).await?;
+        upsert_agent_from_config_pg(&mut tx, agent, agents::DefinitionWrite::Refresh).await?;
     }
 
     let existing_rows = sqlx::query("SELECT id FROM agents")

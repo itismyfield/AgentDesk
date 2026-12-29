@@ -6,7 +6,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::chat::host_defer_gate::host_decision_of;
 use crate::services::chat::previous_provider_session::canonical_lookup;
 use crate::services::chat::state::SharedData;
-use crate::services::cluster::intake_router_hook::{SessionOwnerResolution, resolve_session_owner};
+use crate::services::cluster::intake_router_hook::SessionOwnerResolution;
 use crate::services::cluster::node_registry::{
     list_worker_nodes, resolve_self_instance_id_without_config,
 };
@@ -80,7 +80,7 @@ async fn remote_session(
         return Ok(execution_nodes.pop());
     }
     reject_foreign_owner(&hosted_local, &execution_nodes, CLEAR_INSTRUCTION)?;
-    let owner = session_owner(pool, provider, channel, local).await?;
+    let owner = session_executors(pool, provider, channel, local).await?;
     let foreign = live_foreign_owner(owner, "세션 초기화를")?;
     if active_local {
         reject_foreign_owner(local, foreign.as_slice(), CLEAR_INSTRUCTION)?;
@@ -126,7 +126,7 @@ pub async fn check_settings_row_owner(
     };
     let (nodes, owner) = tokio::join!(
         recorded_execution_nodes(pool, &shared.token_hash, provider, channel),
-        session_owner(pool, provider, channel, local),
+        session_executors(pool, provider, channel, local),
     );
     let active = ledger_owner(pool, provider, channel, local, INSTRUCTION).await?;
     reject_foreign_owner(local, active.as_slice(), INSTRUCTION)?;
@@ -169,19 +169,18 @@ fn worker_lease_ttl() -> u64 {
         .max(1)
 }
 
-async fn session_owner(
+async fn session_executors(
     pool: &PgPool,
     provider: &ProviderKind,
     channel: crate::domain::ids::ChannelId,
     local: &str,
 ) -> io::Result<SessionOwnerResolution> {
-    resolve_session_owner(
+    SessionOwnerResolution::executors(
         pool,
         provider.as_str(),
         &channel.get().to_string(),
         local,
-        worker_lease_ttl(),
-        false,
+        list_worker_nodes(pool, worker_lease_ttl()),
     )
     .await
     .map_err(unread_owner)
@@ -213,10 +212,8 @@ async fn ledger_owner(
     instruction: &str,
 ) -> io::Result<Option<String>> {
     let rows: Vec<(String, bool)> = sqlx::query_as(
-        "SELECT owner_instance_id, generation = (
-             SELECT MAX(generation) FROM intake_session_owners
-             WHERE raw_channel_id = $1 AND provider = $2
-         ) FROM intake_session_owners
+        "SELECT owner_instance_id, generation = (SELECT generation FROM adk_latest_owner($2,$1))
+         FROM intake_session_owners
          WHERE raw_channel_id = $1 AND provider = $2 AND status = 'active'",
     )
     .bind(channel.get().to_string())

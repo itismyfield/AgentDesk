@@ -922,10 +922,11 @@ mod tests {
 
     #[tokio::test]
     async fn previous_writer_and_new_writer_share_transcripts_during_upgrade_pg() -> Result<()> {
+        use crate::services::transcript_view::list_transcripts_pg;
         use clear_fence_pg_tests::{channel_pairs, create_pool, entry};
 
         let (db, pool) = create_pool().await;
-        let previous = async |answer: &str| {
+        let previous = async |turn: &str, agent: Option<&str>, answer: &str| {
             sqlx::query(
                 "INSERT INTO session_transcripts (
                      turn_id, session_key, channel_id, agent_id, provider, user_message,
@@ -944,10 +945,10 @@ mod tests {
                      record_ids = COALESCE(NULLIF(EXCLUDED.record_ids, '{}'), session_transcripts.record_ids)
                  WHERE $12",
             )
-            .bind("manual-discord:7:1")
+            .bind(turn)
             .bind("session")
             .bind("7")
-            .bind("reader")
+            .bind(agent)
             .bind("claude")
             .bind("question")
             .bind(answer)
@@ -959,8 +960,8 @@ mod tests {
             .execute(&pool)
             .await
         };
-        previous("first").await?;
-        previous("corrected").await?;
+        previous("manual-discord:7:1", Some("reader"), "first").await?;
+        previous("manual-discord:7:1", Some("reader"), "corrected").await?;
         let pairs = channel_pairs(&pool, "7").await;
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0].assistant_message, "corrected");
@@ -974,6 +975,19 @@ mod tests {
         .await?;
         assert_eq!(seen, next.assistant_message);
         assert_eq!(channel_pairs(&pool, "7").await.len(), 2);
+        sqlx::query("INSERT INTO agents (id, name) VALUES ('assigned', 'Assigned')")
+            .execute(&pool)
+            .await?;
+        let turn = "manual-discord:7:3";
+        previous(turn, None, "partial").await?;
+        let mut updated = entry(turn, "7", 0);
+        updated.agent_id = Some("assigned");
+        updated.session_key = Some("session");
+        assert!(persist_turn_db(Some(&pool), updated).await?);
+        let rows = list_transcripts_pg(&pool, "assigned", 10, None).await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].turn_id, turn);
+        assert_eq!(rows[0].agent_id.as_deref(), Some("assigned"));
         pool.close().await;
         db.drop().await;
         Ok(())

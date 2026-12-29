@@ -701,6 +701,125 @@ mod external_adoption {
     }
 
     #[tokio::test]
+    async fn transferred_thread_controls_follow_the_running_turn_pg() {
+        use crate::db::dispatched_session_canonical_identity::{
+            CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
+        };
+        use crate::db::dispatched_sessions::{HookSessionUpsert, termination};
+        use crate::services::chat::{global_stop, runtime_store::channel_prefs};
+        use crate::services::cluster::intake_router_hook::owner_record::{
+            OwnerIdentity, TransferOutcome, custody, transfer_owner_in_tx,
+        };
+        use crate::services::session_forwarding::load_cancel_turn_session;
+
+        let mut fixture = Fixture::new().await;
+        fixture.commit().await.unwrap();
+        let pool = &fixture.pool;
+        let (key, owner) =
+            external_sessions::destination(&fixture.place, &ProviderKind::Claude).unwrap();
+        channel_prefs::end_terminal_move(pool, THREAD, Some("tmux"))
+            .await
+            .unwrap();
+        let channel = owner.channel_id.as_str();
+        let token = owner.discord_token_hash.as_str();
+        upsert_hook_session_with_identity_pg(
+            pool,
+            HookSessionUpsert {
+                session_key: &key,
+                instance_id: Some(NODE),
+                provider: "claude",
+                status: "turn_active",
+                channel_id: Some(channel),
+                turn_start_nonce: Some("running"),
+                thread_channel_id: Some(channel),
+                agent_id: None,
+                session_info: None,
+                model: None,
+                tokens: None,
+                cwd: None,
+                claude_session_id: None,
+                raw_provider_session_id: None,
+                dispatched_origin: false,
+            },
+            Some(CanonicalSessionIdentity {
+                kind: SessionIdentityKind::DiscordChannel,
+                discord_token_hash: token,
+                channel_id: channel,
+            }),
+        )
+        .await
+        .unwrap();
+        let id = OwnerIdentity::new("claude", channel);
+        let mut tx = pool.begin().await.unwrap();
+        custody::lock(&mut tx, &id).await.unwrap();
+        assert!(matches!(
+            transfer_owner_in_tx(&mut tx, &id, NODE, 1, "next")
+                .await
+                .unwrap(),
+            TransferOutcome::Transferred { .. }
+        ));
+        tx.commit().await.unwrap();
+        let cancel = load_cancel_turn_session(pool, channel)
+            .await
+            .unwrap()
+            .unwrap();
+        let (_, kill) = termination::load_force_kill_session_hosted_pg(pool, &key)
+            .await
+            .unwrap()
+            .unwrap();
+        let stops =
+            |node| global_stop::running_session_channels(pool, "claude", token, Some(node), true);
+        let old = stops(NODE).await.unwrap();
+        let new = stops("next").await.unwrap();
+        assert_eq!(
+            (
+                cancel.execution_node.as_deref(),
+                kill.execution.execution_node.as_deref(),
+                old,
+                new
+            ),
+            (
+                Some(NODE),
+                Some(NODE),
+                vec![channel.to_owned()],
+                Vec::<String>::new()
+            )
+        );
+        let locked = kill
+            .execution
+            .lock(pool, kill.hosted.as_ref())
+            .await
+            .unwrap();
+        locked.disconnect(&kill.execution).await.unwrap();
+        assert!(
+            load_cancel_turn_session(pool, channel)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn previous_server_finds_a_new_attachment_before_the_first_hook_pg() {
+        let mut fixture = Fixture::new().await;
+        fixture.commit().await.unwrap();
+        let thread: Option<String> = sqlx::query_scalar(
+            "SELECT s.channel_id FROM sessions s JOIN external_threads e ON s.channel_id=e.thread_id
+             WHERE s.identity_kind='discord_channel' AND s.provider=$1 AND s.claude_session_id=$2
+             AND e.bind_state IN ('registered','managed') AND s.instance_id=$3",
+        )
+        .bind("claude")
+        .bind(SID)
+        .bind(NODE)
+        .fetch_optional(&fixture.pool)
+        .await
+        .unwrap();
+        assert_eq!(thread, Some(THREAD.to_string()));
+        fixture.close().await;
+    }
+
+    #[tokio::test]
     async fn a_thread_closed_before_the_claim_is_not_adopted_pg() {
         let mut fixture = Fixture::new().await;
         for (now, code) in [

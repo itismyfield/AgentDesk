@@ -67,8 +67,9 @@ pub async fn sync_agents_from_config_pg(
 pub async fn upsert_agent_from_config_pg(
     conn: &mut PgConnection,
     agent: &AgentDef,
-) -> Result<(), String> {
-    postgres::upsert_agent_from_config_pg(conn, &definition_from_config(agent)).await
+    write: crate::db::agents::DefinitionWrite<'_>,
+) -> Result<bool, String> {
+    postgres::upsert_agent_from_config_pg(conn, &definition_from_config(agent), write).await
 }
 
 pub fn database_enabled(config: &Config) -> bool {

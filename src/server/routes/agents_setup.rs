@@ -690,13 +690,15 @@ async fn insert_db_agent(
         .ok_or_else(|| format!("agent '{}' is missing from agentdesk.yaml", ctx.agent_id))?;
     let failed = |error: sqlx::Error| format!("insert agent: {error}");
     let mut row = tx.begin().await.map_err(failed)?;
-    if !agents::insert_agent_row_pg(&mut row, &agent.id, &agent.name)
-        .await
-        .map_err(failed)?
+    if !crate::services::settings::startup::upsert_agent_from_config_pg(
+        &mut row,
+        agent,
+        agents::DefinitionWrite::Create,
+    )
+    .await?
     {
         return Err(format!("insert agent: '{}' already exists", agent.id));
     }
-    crate::services::settings::startup::upsert_agent_from_config_pg(&mut row, agent).await?;
     row.commit().await.map_err(failed)
 }
 
