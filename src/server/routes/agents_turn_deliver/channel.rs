@@ -355,10 +355,14 @@ pub(super) async fn receive(state: &AppState, request: &Value) -> Option<StatusC
     };
     let channel_id = target.channel_id;
     let logical = target.logical_channel();
-    if let Some(parent) = dest.get("probe_parent")
-        && (target.thread.is_none() || *parent != logical.to_string())
-    {
-        return None;
+    if let Some(parent) = dest.get("probe_parent") {
+        let parent = parent.as_str()?;
+        if target.thread.is_none()
+            || parent.starts_with(['+', '0'])
+            || parent.parse::<u64>().ok()? != logical
+        {
+            return None;
+        }
     }
     let canonical = channel_id.to_string();
     if target.provider.as_str() != provider || dest["channel_id"] != canonical {
