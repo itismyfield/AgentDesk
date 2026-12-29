@@ -2478,6 +2478,12 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                     admission::Admission::Accepted(ticket)
                 );
                 let mut events = subscribe_turn_completion_events(&before);
+                let mut wakes = || {
+                    std::iter::from_fn(|| events.try_recv().ok())
+                        .filter(|e| e.queue_is_eligible())
+                        .map(|e| (e.channel_id, e.turn_id))
+                        .collect::<Vec<_>>()
+                };
                 let stop = || {
                     runtime
                         .block_on(begin_slash_stop(&before, provider, case.channel))
@@ -2496,6 +2502,7 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                 }
                 runtime.block_on(before.native_effects().settle_idle(case.channel, &token));
                 assert!(runtime.block_on(mailbox.has_active_turn()).unwrap());
+                assert!(wakes().is_empty(), "{reply:?} woke before its own end");
                 if *provider == Codex {
                     let end = if matches!(reply, Reply::Aborted) {
                         "turn_aborted"
@@ -2601,10 +2608,11 @@ pub(in crate::services::discord) mod restarted_stop_tests {
                     !runtime.block_on(mailbox.has_active_turn()).unwrap(),
                     "{provider:?}"
                 );
-                let wakes = std::iter::from_fn(|| events.try_recv().ok())
-                    .filter(|e| e.turn_id == Some(turn.user_msg_id) && e.queue_is_eligible())
-                    .count();
-                assert_eq!(wakes, 1, "{provider:?}");
+                assert_eq!(
+                    wakes(),
+                    [(case.channel, Some(turn.user_msg_id))],
+                    "{reply:?}"
+                );
                 let grant = || grant_stalled_for_tests(mailbox.clone(), channel);
                 let (_, granted) = runtime.block_on(grant()).unwrap();
                 assert_eq!(granted.message_id, next.message_id);
