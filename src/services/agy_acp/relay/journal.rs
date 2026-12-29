@@ -489,33 +489,46 @@ impl Journal {
         record: &Record,
         observed_ms: Option<i64>,
     ) -> io::Result<Span> {
+        let mut spans = self.append_all([(record, observed_ms)])?;
+        spans
+            .pop()
+            .ok_or_else(|| invalid("relay log append is empty"))
+    }
+
+    pub(super) fn append_all<'a>(
+        &mut self,
+        records: impl IntoIterator<Item = (&'a Record, Option<i64>)>,
+    ) -> io::Result<Vec<Span>> {
         if self.held {
             return Err(invalid("relay log is held"));
         }
         self.held = true;
-        let bytes = if observed_ms.is_some() {
-            serde_json::to_vec(&TimedRecord {
-                record,
-                observed_ms,
-            })?
-        } else {
-            serde_json::to_vec(record)?
-        };
-        let next = self.committed.advance(&bytes)?;
-        let mut frame = Vec::with_capacity(LENGTH + bytes.len() + HASH);
-        frame.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
-        frame.extend_from_slice(&bytes);
-        frame.extend_from_slice(&next.digest);
-        append_file_synced(&mut self.file, &self.path, &frame)?;
+        let (mut next, mut frames, mut spans) = (self.committed, Vec::new(), Vec::new());
+        for (record, observed_ms) in records {
+            let bytes = if observed_ms.is_some() {
+                serde_json::to_vec(&TimedRecord {
+                    record,
+                    observed_ms,
+                })?
+            } else {
+                serde_json::to_vec(record)?
+            };
+            let start = next.end;
+            next = next.advance(&bytes)?;
+            frames.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+            frames.extend_from_slice(&bytes);
+            frames.extend_from_slice(&next.digest);
+            spans.push(Span {
+                log_id: next.log_id,
+                start,
+                end: next.end,
+            });
+        }
+        append_file_synced(&mut self.file, &self.path, &frames)?;
         replace_private(&self.frontier_path, &serde_json::to_vec(&next)?)?;
-        let span = Span {
-            log_id: next.log_id,
-            start: self.end(),
-            end: next.end,
-        };
         self.committed = next;
         self.held = false;
-        Ok(span)
+        Ok(spans)
     }
 }
 
