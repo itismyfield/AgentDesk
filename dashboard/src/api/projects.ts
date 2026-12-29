@@ -77,6 +77,17 @@ export type PipelineOptions = {
   booleans: Choice[];
 };
 
+export const getDraftPipelineOptions = (workspaceId: string, definition: unknown, signal?: AbortSignal) =>
+  request("/api/projects/pipeline/options", {
+    ...QUIET, method: "POST", body: JSON.stringify({ workspace_id: workspaceId, definition }), signal, maxRetries: 0,
+  }, { parse: (value: unknown) => {
+    const options = value as PipelineOptions;
+    if (!options || ![options.actions, options.roles, options.stages, options.failures, options.operators, options.booleans].every(Array.isArray)) {
+      throw new Error("Invalid pipeline options");
+    }
+    return options;
+  } });
+
 export async function getPipeline(id: string, signal?: AbortSignal) {
   const { pipeline, options } = await request(`${at(id)}/pipeline`, { ...QUIET, signal }, "PipelineResponse");
   return { ...pipeline, options: options as PipelineOptions | undefined };

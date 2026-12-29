@@ -448,19 +448,72 @@ pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<Pi
         let options = None;
         return Ok(Json(PipelineResponse { pipeline, options }));
     };
+    let threads = pipeline_threads(&scope, ws, saved, false).await?;
+    let options = Some(pipeline_options::list(
+        &ws.tools,
+        &pipeline.definition,
+        &threads,
+        false,
+    ));
+    Ok(Json(PipelineResponse { pipeline, options }))
+}
+
+async fn pipeline_threads(
+    scope: &Scope,
+    ws: &WorkspaceConfig,
+    saved: Vec<Value>,
+    draft: bool,
+) -> AppResult<Vec<Value>> {
     let mut agents = BTreeSet::from([ws.decision_agent.as_str()]);
     agents.extend(saved.iter().filter_map(|by| by["agent"].as_str()));
     let mut threads = Vec::new();
     for agent in agents {
         let channels = scope.channels(agent).await?;
-        for provider in channels.iter().flat_map(|by| by.owner_providers()) {
+        let Some(channels) = channels else { continue };
+        for provider in channels.owner_providers() {
+            let choice = ProviderChoice {
+                provider: Some(provider.as_str().to_owned()),
+                ..ProviderChoice::default()
+            };
+            if draft
+                && !channels
+                    .route(agent, &choice)
+                    .is_ok_and(|route| channel_snowflake(&route.channel).is_some())
+            {
+                continue;
+            }
             threads.push(json!({"agent": agent, "provider": provider.as_str()}));
         }
     }
     threads.extend(saved.into_iter().filter(|by| by["lane"].is_null()));
-    let options = pipeline_options::list(&ws.tools, &pipeline.definition, &threads);
-    let options = Some(options);
-    Ok(Json(PipelineResponse { pipeline, options }))
+    Ok(threads)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftOptions {
+    workspace_id: String,
+    definition: Value,
+}
+
+pub async fn draft_options(
+    scope: Scope,
+    _: Author,
+    body: Body<DraftOptions>,
+) -> AppResult<Json<Value>> {
+    let body = strict_body(body)?;
+    let ws = scope.workspace(&body.workspace_id)?;
+    let source = &body.definition;
+    if !pipeline_options::bounded_draft(source) {
+        return Err(error(invalid(
+            "pipeline_draft",
+            "편집할 단계와 역할을 확인해 주세요.",
+        )));
+    }
+    let threads = pipeline_threads(&scope, ws, Vec::new(), true).await?;
+    Ok(Json(pipeline_options::list(
+        &ws.tools, source, &threads, true,
+    )))
 }
 
 pub async fn revisions(
