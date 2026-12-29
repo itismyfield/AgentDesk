@@ -65,6 +65,28 @@ async fn clear_channel_session_state_with_audit(
     {
         anyhow::bail!(refusal);
     }
+    if let Some(mailbox) = shared.mailbox_peek(channel_id) {
+        let snapshot = mailbox
+            .try_snapshot()
+            .await
+            .map_err(|_| anyhow::anyhow!("작업 상태를 확인할 수 없습니다."))?;
+        if snapshot.cancel_token.is_some() && snapshot.active_turn_kind.is_background() {
+            let pool = shared
+                .pg_pool
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("세션 저장소가 없습니다."))?;
+            crate::db::agents::update_channel(pool, channel_id.get(), |s| {
+                s["reset"][provider.as_str()] = true.into()
+            })
+            .await?;
+            return Ok(ClearReport {
+                channel_id: channel_id.get(),
+                discarded: Some(Default::default()),
+                conversation_reset: true,
+                ..Default::default()
+            });
+        }
+    }
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
     #[cfg(unix)]
     if let Some(result) =

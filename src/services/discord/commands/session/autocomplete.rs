@@ -31,15 +31,31 @@ pub(super) async fn autocomplete_session(
             return Vec::new();
         }
         let data = ctx.data();
-        session_choices(
-            &data.shared,
-            &data.provider,
-            id_bridge::channel_id(ctx.channel_id()),
-            partial,
-            deadline,
-        )
-        .await
-        .unwrap_or_default()
+        let channel = id_bridge::channel_id(ctx.channel_id());
+        let query = async |p: ProviderKind| {
+            let target = data
+                .authorized_target(
+                    channel,
+                    id_bridge::user_id(ctx.author().id),
+                    &ctx.author().name,
+                    &p,
+                )
+                .await
+                .ok()?;
+            let items = session_choices(&target.shared, &p, channel, partial, deadline).await?;
+            Some(items.into_iter().take(8).map(move |(label, id)| {
+                (
+                    format!("{} · {label}", p.display_name()),
+                    format!("{}|{id}", p.as_str()),
+                )
+            }))
+        };
+        futures::future::join_all(super::PROVIDERS.map(query))
+            .await
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect()
     })
     .await
 }

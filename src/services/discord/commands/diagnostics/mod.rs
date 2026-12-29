@@ -175,12 +175,22 @@ pub(in crate::services::discord) async fn cmd_status(
 
 pub(super) async fn run_status(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;
-    let (text, details) = build_status_report(
+    let (mut text, details) = build_status_report(
         &ctx.data().shared,
         &ctx.data().provider,
         id_bridge::channel_id(ctx.channel_id()),
     )
     .await;
+    if let Some(pool) = &ctx.data().shared.pg_pool
+        && let Some((next, Some(old))) =
+            crate::db::agents::channel_selection(pool, ctx.channel_id().get()).await?
+    {
+        text = format!(
+            "현재 답변은 {}, 다음 글부터는 {}입니다.\n{text}",
+            old.display_name(),
+            next.display_name()
+        );
+    }
     reply(ctx, &text, Some(details), vec![]).await.map(drop)
 }
 

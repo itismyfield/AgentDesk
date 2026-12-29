@@ -355,7 +355,7 @@ pub(super) async fn end_hosted(
             return unconfirmed(report);
         }
         if record.state != HostedState::Retired {
-            agy_delivery::autonomous::stop(channel).await;
+            agy_delivery::autonomous::stop_for(channel, provider.as_str()).await;
             if let Err(error) =
                 agy_delivery::retire_recorded(pool, &row, record, Scope::Ended).await
             {

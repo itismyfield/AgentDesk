@@ -77,8 +77,8 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
         }
         poise::CommandInteractionType::Command => {
             let content = match route {
-                Route::Rejected(channel) => guidance(ctx, target_provider(ctx, &channel)),
-                _ => "이 채널 담당 여부를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.".into(),
+                Route::Rejected(_) => "이 채널에서 이 명령을 사용할 권한이 없어요.",
+                _ => "이 채널 담당 여부를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.",
             };
             text_reply::send(
                 ctx,
@@ -307,35 +307,6 @@ pub(super) async fn provider_data(
         }
     }
     selected.ok_or(())
-}
-
-fn target_provider(ctx: Context<'_>, channel: &ChannelPolicy) -> Option<ProviderKind> {
-    crate::services::provider::registry::provider_registry()
-        .iter()
-        .filter_map(|entry| entry.kind())
-        .find(|candidate| {
-            *candidate != ctx.data().provider
-                && validates(&DiscordBotSettings::default(), candidate, channel)
-        })
-}
-
-fn guidance(ctx: Context<'_>, target: Option<ProviderKind>) -> String {
-    let command = ctx
-        .parent_commands()
-        .iter()
-        .map(|command| command.name.as_ref())
-        .chain(std::iter::once(ctx.command().name.as_ref()))
-        .collect::<Vec<_>>()
-        .join(" ");
-    match target {
-        Some(provider) => format!(
-            "이 채널에서는 `{}` 봇의 `/{command}` 명령을 선택해 주세요.",
-            provider.as_str()
-        ),
-        None => format!(
-            "이 봇은 이 채널의 명령을 처리할 수 없어요. 이 채널 담당 봇의 `/{command}` 명령을 선택해 주세요."
-        ),
-    }
 }
 
 pub(super) async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {

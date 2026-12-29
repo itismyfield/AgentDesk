@@ -9,7 +9,12 @@ use resume_key::resume_key;
 #[cfg(all(test, unix))]
 mod resume_key_tests;
 
-use super::super::formatting::send_long_message_ctx;
+use crate::domain::provider::ProviderKind;
+pub(super) const PROVIDERS: [ProviderKind; 3] = [
+    ProviderKind::Claude,
+    ProviderKind::Codex,
+    ProviderKind::Antigravity,
+];
 use super::super::{Context, Error, check_auth};
 
 const RESUME_SESSION_KEY_UNRESOLVED: &str = "이 채널의 session_key를 만들 수 없어요. agentdesk.yaml 채널 바인딩에 이 채널의 이름이나 별칭이 있는지 확인하거나, 일반 메시지를 한 번 보내 세션을 연 뒤 다시 시도해 주세요.";
@@ -31,42 +36,40 @@ pub(in crate::services::discord) async fn cmd_resume(
         return Ok(());
     }
 
-    log_command_received!(
-        ctx.channel_id().get(),
-        user_name,
-        "/resume",
-        provider_session_id = ?session_id,
-        cwd = ?cwd
-    );
+    log_command_received!(ctx.channel_id().get(), user_name, "/resume");
     ctx.defer().await?;
 
-    let shared = &ctx.data().shared;
-    let provider = &ctx.data().provider;
     let channel_id = id_bridge::channel_id(ctx.channel_id());
-
+    let (provider, session_id) = match session_id.as_deref().and_then(|s| s.split_once('|')) {
+        Some((p, id)) => (
+            ProviderKind::from_str(p)
+                .filter(ProviderKind::is_supported)
+                .ok_or("지원하지 않는 AI입니다.")?,
+            Some(id.to_owned()),
+        ),
+        None => (ctx.data().provider.clone(), session_id),
+    };
+    let target = ctx
+        .data()
+        .authorized_target(channel_id, user_id, user_name, &provider)
+        .await?;
+    let shared = &target.shared;
+    let provider = &target.provider;
     let session_key = resume_key(shared, channel_id, provider).await;
     let Some(session_key) = session_key else {
         text_reply::say(ctx, RESUME_SESSION_KEY_UNRESOLVED).await?;
         return Ok(());
     };
 
-    let Some(pool) = shared.pg_pool.clone() else {
-        text_reply::say(
-            ctx,
-            "데이터베이스에 연결할 수 없어 이전 세션을 열지 못했어요.",
-        )
-        .await?;
-        return Ok(());
-    };
+    let pool = shared
+        .pg_pool
+        .as_ref()
+        .ok_or("세션 저장소를 확인하지 못했어요.")?;
     let registry = shared.health_registry();
-
-    let trimmed = |value: String| {
-        let value = value.trim();
-        (!value.is_empty()).then(|| value.to_owned())
-    };
+    let trimmed = |v: String| Some(v.trim().to_owned()).filter(|v| !v.is_empty());
     let body = crate::services::discord::health::resume_ports(registry.as_deref())
         .resume_from_command(
-            &pool,
+            pool,
             &session_key,
             session_id.and_then(trimmed),
             cwd.and_then(trimmed),
@@ -74,33 +77,19 @@ pub(in crate::services::discord) async fn cmd_resume(
         .await;
 
     if body["ok"].as_bool() == Some(true) {
-        let mode = if body["auto_selected"].as_bool() == Some(true) {
-            "직전 세션 자동 선택"
-        } else {
-            "지정 세션"
-        };
-        let target_session_id = body["target_session_id"].as_str().unwrap_or("?");
-        let target_cwd = body["target_cwd"].as_str().unwrap_or("?");
-        let mut lines = vec![
-            format!("↻ 세션 재바인딩 완료 ({mode})"),
-            format!("• session_id: `{target_session_id}`"),
-            format!("• cwd: `{target_cwd}`"),
-        ];
-        if let Some(prev) = body["previous_session_id"].as_str() {
-            lines.push(format!("• 이전 session_id: `{prev}`"));
+        if provider != &ctx.data().provider {
+            ctx.data().choose(channel_id, provider).await?
         }
-        lines.push("다음 메시지부터 이 세션의 맥락으로 이어집니다.".to_string());
-        send_long_message_ctx(ctx, &lines.join("\n")).await?;
-        log_info_event!(
-            "discord_session_rebound",
-            channel_id = channel_id.get(),
-            provider = provider.as_str(),
-            session_key = %session_key,
-            provider_session_id = target_session_id,
-            path = target_cwd,
-            user_name = %user_name,
-            status = "completed",
-        );
+        let id = body["target_session_id"].as_str().unwrap_or("?");
+        let path = body["target_cwd"].as_str().unwrap_or("?");
+        text_reply::say(
+            ctx,
+            format!(
+                "{} 대화 `{id}`를 이어갑니다. 작업 폴더는 `{path}`입니다.",
+                provider.display_name()
+            ),
+        )
+        .await?;
     } else {
         let message = body["command_error"].as_str().unwrap_or(
             "세션을 이어받지 못했어요. 실행 컴퓨터와의 연결을 확인하고 다시 시도해 주세요.",

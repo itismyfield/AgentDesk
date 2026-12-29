@@ -203,15 +203,6 @@ pub(super) async fn handle_model_picker_interaction(
         return ephemeral_reply(ctx, component, "이 봇을 사용할 권한이 없어요.").await;
     }
 
-    if !super::commands::provider_supports_model_override(&data.provider) {
-        return ephemeral_reply(
-            ctx,
-            component,
-            "이 채널의 AI는 모델 변경을 지원하지 않아요.",
-        )
-        .await;
-    }
-
     let Some((action, target_channel_id)) = super::commands::parse_model_picker_custom_id(
         &component.data.custom_id,
         display_channel_id,

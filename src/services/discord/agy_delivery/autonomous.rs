@@ -45,40 +45,52 @@ struct Watch {
 }
 
 pub(crate) fn signal_screen(channel: u64, keep: bool) {
-    if let Some((_, tx)) = watches().get(&channel).and_then(|w| w.typed.as_ref()) {
+    if let Some((_, tx)) = watches()
+        .get(&(channel, "antigravity".into()))
+        .and_then(|w| w.typed.as_ref())
+    {
         tx.send_if_modified(|open| *open && std::mem::replace(open, keep));
     }
 }
 
-static WATCHES: LazyLock<Mutex<HashMap<u64, Watch>>> = LazyLock::new(Default::default);
+type Watches = HashMap<(u64, String), Watch>;
+static WATCHES: LazyLock<Mutex<Watches>> = LazyLock::new(Default::default);
 
-fn watches() -> MutexGuard<'static, HashMap<u64, Watch>> {
+fn watches() -> MutexGuard<'static, Watches> {
     WATCHES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub fn watched(channel: u64, execution: Uuid) -> bool {
     watches()
-        .get(&channel)
-        .is_some_and(|watch| watch.execution == execution)
+        .iter()
+        .any(|((ch, _), w)| *ch == channel && w.execution == execution)
 }
 
 pub(super) fn owns(key: TurnKey) -> bool {
     watches()
-        .get(&key.destination.get())
-        .is_some_and(|watch| key.is_autonomous(watch.execution))
+        .iter()
+        .any(|((ch, _), w)| *ch == key.destination.get() && key.is_autonomous(w.execution))
 }
 
 pub async fn flush(channel: u64, limit: Duration) {
-    let activity = watches().get(&channel).map(|watch| watch.activity.clone());
-    if let Some(mut activity) = activity {
+    let active: Vec<_> = watches()
+        .iter()
+        .filter(|((ch, _), _)| *ch == channel)
+        .map(|(_, w)| w.activity.clone())
+        .collect();
+    for mut activity in active {
         let _ = tokio::time::timeout(limit, activity.wait_for(|now| !now.posting)).await;
     }
 }
 
 pub async fn stop(channel: u64) -> Option<bool> {
+    stop_for(channel, "antigravity").await
+}
+
+pub async fn stop_for(channel: u64, p: &str) -> Option<bool> {
     let (reply, stopped) = oneshot::channel();
     watches()
-        .get(&channel)
+        .get(&(channel, p.into()))
         .filter(|watch| watch.activity.borrow().running)?
         .stops
         .send(reply)
@@ -114,7 +126,8 @@ pub fn watch<P, D, J>(
         return;
     };
     let (channel, execution) = (relay.1.destination, relay.1.execution_nonce);
-    let Some((seat, requests, activity)) = seat(channel, execution, None) else {
+    let provider = port.channel_store().map_or("antigravity", |(_, p)| p);
+    let Some((seat, requests, activity)) = seat(channel, provider, execution, None) else {
         return;
     };
     let watcher = Watcher {
@@ -135,14 +148,20 @@ pub fn watch<P, D, J>(
 
 type StopRequests = mpsc::UnboundedReceiver<StopRequest>;
 type Registration = (Seat, StopRequests, watch::Sender<Activity>);
-fn seat(channel: u64, execution: Uuid, typed: Option<ScreenSignal>) -> Option<Registration> {
+fn seat(
+    channel: u64,
+    p: &str,
+    execution: Uuid,
+    typed: Option<ScreenSignal>,
+) -> Option<Registration> {
     let (stops, requests) = mpsc::unbounded_channel();
     let (activity, progress) = watch::channel(Activity {
         running: false,
         posting: typed.is_none(),
     });
     let mut watches = watches();
-    if watches.get(&channel).is_some_and(|watch| {
+    let key = (channel, p.to_owned());
+    if watches.get(&key).is_some_and(|watch| {
         watch.execution == execution
             && watch.typed.as_ref().map(|t| t.0) == typed.as_ref().map(|t| t.0)
     }) {
@@ -154,22 +173,31 @@ fn seat(channel: u64, execution: Uuid, typed: Option<ScreenSignal>) -> Option<Re
         stops: stops.clone(),
         activity: progress,
     };
-    if let Some((_, tx)) = watches.insert(channel, watch).and_then(|old| old.typed) {
+    if let Some((_, tx)) = watches.insert(key.clone(), watch).and_then(|old| old.typed) {
         tx.send_replace(false);
     }
-    Some((Seat { channel, stops }, requests, activity))
+    Some((
+        Seat {
+            channel,
+            key,
+            stops,
+        },
+        requests,
+        activity,
+    ))
 }
 
 struct Seat {
+    key: (u64, String),
     channel: u64,
     stops: mpsc::UnboundedSender<StopRequest>,
 }
 
 impl Seat {
-    fn release(&self, watches: &mut HashMap<u64, Watch>) {
-        let current = watches.get(&self.channel);
+    fn release(&self, watches: &mut Watches) {
+        let current = watches.get(&self.key);
         if current.is_some_and(|watch| watch.stops.same_channel(&self.stops)) {
-            watches.remove(&self.channel);
+            watches.remove(&self.key);
         }
     }
 }

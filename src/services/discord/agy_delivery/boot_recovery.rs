@@ -590,7 +590,7 @@ pub async fn stop_autonomous(
     scope: &RecoveryScope<'_>,
     channel: u64,
 ) -> Result<Option<bool>, String> {
-    if let Some(stopped) = super::autonomous::stop(channel).await {
+    if let Some(stopped) = super::autonomous::stop_for(channel, scope.provider.as_str()).await {
         return Ok(Some(stopped));
     }
     let node = crate::config::session_hosts::local_node();

@@ -100,6 +100,9 @@ pub struct Evidence {
 }
 
 pub trait Transport {
+    fn channel_store(&self) -> Option<(&sqlx::PgPool, &str)> {
+        None
+    }
     fn bot(&self) -> Option<NonZeroU64>;
 
     fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {
@@ -546,16 +549,10 @@ pub(super) async fn post_recorded(
     let key = journal.lease().key;
     let channel = key.destination.get();
     let confirmed = async |id: NonZeroU64| {
-        if let Some(pool) = port.usage_pool() {
-            crate::db::agents::visible(
-                pool,
-                channel,
-                crate::domain::provider::ProviderKind::Antigravity.as_str(),
-                &[id.get()],
-                Some(bot.get()),
-            )
-            .await
-            .map_err(|e| Error::Unconfirmed(e.to_string()))?;
+        if let Some((pool, provider)) = port.channel_store() {
+            crate::db::agents::visible(pool, channel, provider, &[id.get()], Some(bot.get()))
+                .await
+                .map_err(|e| Error::Unconfirmed(e.to_string()))?;
         }
         Ok(Ok(id))
     };

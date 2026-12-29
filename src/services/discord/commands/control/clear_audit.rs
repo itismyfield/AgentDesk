@@ -226,6 +226,66 @@ mod command {
             channel: ChannelId,
             actor: impl std::fmt::Display,
         ) -> anyhow::Result<ClearReport> {
+            let Some(pool) = &shared.pg_pool else {
+                return self.one(io, shared, provider, channel, actor).await;
+            };
+            if !matches!(self, Self::Slash | Self::Text)
+                || crate::db::agents::channel_selection(pool, channel.get())
+                    .await?
+                    .is_none()
+            {
+                return self.one(io, shared, provider, channel, actor).await;
+            }
+            let actor = actor.to_string();
+            let mut targets = Vec::new();
+            for p in super::super::super::session::PROVIDERS {
+                if p != *provider
+                    && let Ok(target) = shared.channel_runtime(channel, &p).await
+                {
+                    let user = actor.parse::<u64>()?;
+                    anyhow::ensure!(
+                        crate::services::discord::settings::user_is_authorized(
+                            &*target.shared.settings.read().await,
+                            user
+                        ),
+                        "다른 AI 대화를 초기화할 권한이 없습니다."
+                    );
+                    targets.push(target);
+                }
+            }
+            let report = self.one(io, shared, provider, channel, &actor).await?;
+            if !report.confirmed() {
+                return Ok(report);
+            }
+            for target in targets {
+                let io = target
+                    .shared
+                    .turn_io()
+                    .ok_or_else(|| anyhow::anyhow!("AI 연결을 확인하지 못했어요."))?;
+                let result = Self::Slash
+                    .one(&io, &target.shared, &target.provider, channel, &actor)
+                    .await?;
+                if !result.confirmed() {
+                    return Ok(result);
+                }
+            }
+            crate::db::agents::update_channel(pool, channel.get(), |s| {
+                s["floor"] = s["last"].clone();
+                s["read"] = serde_json::Value::Null;
+                s["previous"] = serde_json::Value::Null;
+            })
+            .await?;
+            Ok(report)
+        }
+
+        async fn one(
+            self,
+            io: &TurnIo,
+            shared: &Arc<SharedData>,
+            provider: &ProviderKind,
+            channel: ChannelId,
+            actor: impl std::fmt::Display,
+        ) -> anyhow::Result<ClearReport> {
             use crate::services::session_forwarding::{
                 self as forward, ForwardCallerContext, ForwardResolution,
             };

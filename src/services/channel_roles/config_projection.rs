@@ -61,36 +61,18 @@ pub fn find_channel_binding<'a>(
     &'static str,
     &'a AgentChannelConfig,
 )> {
-    let mut best: Option<(
-        &crate::config::AgentDef,
-        &'static str,
-        &AgentChannelConfig,
-        u8,
-    )> = None;
-
-    for agent in &config.agents {
-        for (provider_key, channel) in agent.binding() {
-            let Some(provider_key) =
-                crate::services::provider::registry::intern_provider_id(provider_key)
-                    .or_else(|| crate::domain::provider::retired_provider_id(provider_key))
-            else {
-                continue;
-            };
-            let Some(score) = match_channel(channel, channel_id, channel_name) else {
-                continue;
-            };
-
-            if best
-                .as_ref()
-                .map(|(_, _, _, best_score)| score > *best_score)
-                .unwrap_or(true)
-            {
-                best = Some((agent, provider_key, channel, score));
-            }
-        }
-    }
-
-    best.map(|(agent, provider_key, channel, _)| (agent, provider_key, channel))
+    let candidates = config
+        .agents
+        .iter()
+        .flat_map(|agent| agent.binding().map(move |(p, c)| (agent, p, c)));
+    candidates
+        .filter_map(|(a, p, c)| {
+            let p = crate::services::provider::registry::intern_provider_id(p)
+                .or_else(|| crate::domain::provider::retired_provider_id(p))?;
+            Some((match_channel(c, channel_id, channel_name)?, (a, p, c)))
+        })
+        .min_by_key(|(score, _)| std::cmp::Reverse(*score))
+        .map(|(_, binding)| binding)
 }
 
 pub fn channel_owner(

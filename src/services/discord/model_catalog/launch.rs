@@ -61,6 +61,15 @@ impl EffectiveModelSnapshot {
     }
 }
 
+fn execution(role: &str) -> Option<crate::config::AgentChannelConfig> {
+    crate::config::runtime_config_optional()?
+        .agents
+        .iter()
+        .find(|a| a.id == role)?
+        .channel
+        .clone()
+}
+
 pub fn model_for_write(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -68,8 +77,10 @@ pub fn model_for_write(
     channel_name: Option<&str>,
     explicit: Option<&str>,
 ) -> Option<String> {
-    let role = resolve_role_binding(&SettingsChannel::of(channel, channel_name))
-        .and_then(|binding| binding.model);
+    let role =
+        resolve_role_binding(&SettingsChannel::of(channel, channel_name)).and_then(|binding| {
+            execution(&binding.role_id).map_or(binding.model, |c| c.model(provider.as_str()))
+        });
     let inherited = inherited_settings_parent(channel)
         .map(|(parent, _)| parent)
         .filter(|parent| !is_e2e_channel(*parent))
@@ -150,8 +161,15 @@ pub async fn turn_launch_settings(
     channel: ChannelId,
     binding: Option<&RoleBinding>,
 ) -> ChannelLaunchSettings {
-    let role_model = binding.and_then(|role| role.model.as_deref());
-    let yaml_effort = binding.and_then(|role| role.reasoning_effort.clone());
+    let configured = binding.and_then(|role| execution(&role.role_id));
+    let p = shared.provider.as_str();
+    let role_model = configured
+        .as_ref()
+        .map_or_else(|| binding.and_then(|r| r.model.clone()), |c| c.model(p));
+    let yaml_effort = configured.as_ref().map_or_else(
+        || binding.and_then(|r| r.reasoning_effort.clone()),
+        |c| c.reasoning_effort(p),
+    );
     let keeps_saved = |id: &ChannelId| !is_e2e_channel(*id);
     let own = Some(channel).filter(keeps_saved);
     let parent = inherited_settings_parent(channel).map(|(parent, _)| parent);
@@ -170,7 +188,7 @@ pub async fn turn_launch_settings(
         )
     };
     let (override_model, inherited_model, own_effort, inherited_effort) = saved;
-    let resolve = |saved: Option<&str>| resolve_effective_model(saved, role_model);
+    let resolve = |saved: Option<&str>| resolve_effective_model(saved, role_model.as_deref());
     let (effective, source) = resolve(override_model.as_deref().or(inherited_model.as_deref()));
     let (default_model, default_source) = resolve(inherited_model.as_deref());
 

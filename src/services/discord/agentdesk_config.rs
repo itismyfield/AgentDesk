@@ -324,79 +324,53 @@ pub fn collect_agent_bot_names() -> HashSet<String> {
 }
 
 pub fn agent_bot_names(config: &Config) -> HashSet<String> {
-    let mut provider_keys = HashSet::new();
-    let mut agent_ids = HashSet::new();
-    let mut concrete_channel_ids = HashSet::new();
-    for agent in &config.agents {
-        agent_ids.insert(agent.id.trim().to_ascii_lowercase());
-        for (_, channel) in agent.binding() {
-            if channel.target().is_some() && provider_keys.is_empty() {
-                provider_keys.extend(
-                    crate::services::provider::registry::supported_provider_ids()
-                        .into_iter()
-                        .map(|id| id.to_owned()),
-                );
-            }
-            if let Some(channel_id) = channel
-                .channel_id()
-                .and_then(|value| value.parse::<u64>().ok())
-            {
-                concrete_channel_ids.insert(channel_id);
-            }
-        }
-    }
-
+    let agents = &config.agents;
+    let active = agents
+        .iter()
+        .flat_map(AgentDef::binding)
+        .any(|(_, c)| c.target().is_some());
+    let names = crate::services::provider::registry::supported_provider_ids();
     config
         .discord
         .bots
         .iter()
         .filter_map(|(name, bot)| {
-            let normalized_name = name.trim().to_ascii_lowercase();
-            if matches!(
-                normalized_name.as_str(),
-                "command" | "command_2" | "announce" | "notify"
-            ) {
-                return None;
-            }
-            let normalized_provider = bot
+            let slot = name.trim().to_ascii_lowercase();
+            let p = bot
                 .provider
                 .as_deref()
-                .map(|value| value.trim().to_ascii_lowercase());
-            if normalized_provider
-                .as_deref()
-                .and_then(crate::domain::provider::retired_provider_id)
-                .is_some()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            if matches!(
+                slot.as_str(),
+                "command" | "command_2" | "announce" | "notify"
+            ) || crate::domain::provider::retired_provider_id(&p).is_some()
             {
                 return None;
             }
-            let normalized_agent = bot
-                .agent
-                .as_deref()
-                .map(|value| value.trim().to_ascii_lowercase());
-            let is_provider_named_bot = provider_keys.contains(&normalized_name);
-            let is_runner_provider_bot = !config.cluster.runtime_profile.is_full()
-                && normalized_provider.as_deref() == Some(normalized_name.as_str())
-                && ProviderKind::from_str(&normalized_name).is_some();
-            let is_provider_alias =
-                matches!(
-                    normalized_provider.as_deref(),
-                    Some(provider) if provider_keys.contains(provider)
-                ) && matches!(normalized_name.as_str(), "provider" | "provider_2");
-            let has_explicit_agent = normalized_agent
-                .as_deref()
-                .is_some_and(|agent_id| agent_ids.contains(agent_id));
-            let has_agent_channel_allowlist = bot
-                .auth
-                .allowed_channel_ids
-                .as_ref()
-                .is_some_and(|ids| ids.iter().any(|id| concrete_channel_ids.contains(id)));
-
-            (is_provider_named_bot
-                || is_runner_provider_bot
-                || is_provider_alias
-                || has_explicit_agent
-                || has_agent_channel_allowlist)
-                .then(|| name.clone())
+            let supported = |name: &str| active && names.iter().any(|id| *id == name);
+            let named = supported(&slot)
+                || matches!(slot.as_str(), "provider" | "provider_2") && supported(&p);
+            let runner = !config.cluster.runtime_profile.is_full()
+                && slot == p
+                && ProviderKind::from_str(&slot).is_some();
+            let bound = agents.iter().any(|a| {
+                bot.agent
+                    .as_deref()
+                    .is_some_and(|id| a.id.trim().eq_ignore_ascii_case(id.trim()))
+                    || a.binding().any(|(_, c)| {
+                        c.channel_id()
+                            .and_then(|s| s.parse().ok())
+                            .is_some_and(|id| {
+                                bot.auth
+                                    .allowed_channel_ids
+                                    .as_ref()
+                                    .is_some_and(|ids| ids.contains(&id))
+                            })
+                    })
+            });
+            (named || runner || bound).then(|| name.clone())
         })
         .collect()
 }

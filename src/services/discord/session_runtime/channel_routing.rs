@@ -131,47 +131,11 @@ async fn rest_route(
     channel_id: ChannelId,
     is_dm_hint: Option<bool>,
 ) -> (RouteDecision, Option<ReadFailure>) {
-    let (target, mut error) =
-        match (io.read)(channel_id, ReadMode::Fresh("policy_http_validation_target")).await {
-            Ok(channel) => (Some(channel), None),
-            Err(error) => (None, Some(error)),
-        };
-    let is_dm = resolve_is_dm_channel(is_dm_hint, matches!(target, Some(ChannelRead::Private(_))));
-    let (channel_name, parent) = match target {
-        Some(ChannelRead::Guild(gc, _)) if !is_dm => (
-            Some(gc.name),
-            gc.parent_id.filter(|_| gc.kind == ChannelKind::Thread),
-        ),
-        _ => (None, None),
-    };
-    if crate::config::remote_agents::blocks_local(channel_id.get(), parent.map(|id| id.get())) {
-        return (
-            Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed),
-            error,
-        );
-    }
-    let parent_name = if let Some(parent_id) = parent {
-        match (io.read)(parent_id, ReadMode::Fresh("policy_http_validation_parent")).await {
-            Ok(ChannelRead::Guild(gc, _)) => Some(gc.name),
-            Ok(_) => None,
-            Err(failure) => {
-                error = Some(failure);
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let decision = validate_bot_channel_routing_with_provider_channel(
-        settings,
-        provider,
-        parent.unwrap_or(channel_id),
-        channel_name.as_deref(),
-        parent_name.as_deref().or(channel_name.as_deref()),
-        is_dm,
-    )
-    .map(|_| parent);
-    (decision, error)
+    let observed = observe_route(io, channel_id, true).await;
+    let decision = observed
+        .validate(provider, settings, is_dm_hint)
+        .map(|_| observed.parent);
+    (decision, observed.error)
 }
 
 struct IntakeRouteFacts {
@@ -223,17 +187,28 @@ pub async fn observe_intake_channel(
     io: &TurnIo,
     channel_id: ChannelId,
 ) -> IntakeChannelObservation {
+    observe_route(io, channel_id, false).await
+}
+
+async fn observe_route(
+    io: &TurnIo,
+    channel_id: ChannelId,
+    fresh: bool,
+) -> IntakeChannelObservation {
+    let mode = |name| {
+        if fresh {
+            ReadMode::Fresh(name)
+        } else {
+            ReadMode::Timed(name)
+        }
+    };
     let mut observed = IntakeChannelObservation {
         channel_id,
         parent: known_thread_parent(channel_id).map(ChannelId::new),
         facts: None,
         error: None,
     };
-    let read = (io.read)(
-        channel_id,
-        ReadMode::Timed("policy_http_thread_guard_target"),
-    )
-    .await;
+    let read = (io.read)(channel_id, mode("policy_http_thread_guard_target")).await;
     record_thread_parent_read(channel_id, read.as_ref().map_err(ToString::to_string));
     let (channel_name, is_dm, parent_lookup) = match read {
         Ok(ChannelRead::Private(id)) if id == channel_id => (None, true, None),
@@ -260,7 +235,7 @@ pub async fn observe_intake_channel(
     let parent_name = if let Some((parent_id, guild_id)) = parent_lookup {
         remember_thread_parent(channel_id, parent_id);
         observed.parent = Some(parent_id);
-        match (io.read)(parent_id, ReadMode::Timed("policy_http_parent")).await {
+        match (io.read)(parent_id, mode("policy_http_parent")).await {
             Ok(ChannelRead::Guild(parent, _))
                 if parent.id == parent_id
                     && parent.guild_id == guild_id
