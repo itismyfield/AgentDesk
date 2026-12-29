@@ -2455,7 +2455,7 @@ fn told_once(discord: &discord_mock::DiscordMockState) {
     let posts = discord.channel_posts.lock().unwrap();
     let told = posts
         .iter()
-        .filter(|(_, text)| text.contains("이 글의 답을 받지 못했어요"));
+        .filter(|(_, text)| text.contains("대화를 옮기느라 답을 받지 못했어요"));
     assert_eq!(
         told.count(),
         1,
@@ -3315,7 +3315,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
                 .lock()
                 .unwrap()
                 .iter()
-                .all(|(_, body)| !body.contains("이 글의 답을 받지 못했어요"))
+                .all(|(_, body)| !body.contains("대화를 옮기느라 답을 받지 못했어요"))
         );
         assert_eq!(cancels.load(Ordering::SeqCst), 0);
         api.abort();

@@ -104,6 +104,7 @@ async fn local_retry_http_uses_the_ledger_payload_and_spends_only_one_additional
             unit_key: unit(channel, 99),
             index: 0,
             payload: PAYLOAD.into(),
+            summary: None,
             notice_origin: None,
             reply: None,
         });
@@ -247,6 +248,7 @@ async fn a_card_blocked_by_429_is_posted_once_after_the_block_ends() {
             unit_key: key.clone(),
             index: 0,
             payload: PAYLOAD.into(),
+            summary: None,
             notice_origin: None,
             reply: None,
         });

@@ -83,14 +83,20 @@ async fn sweep(
 async fn phase_one_recovery_reuses_this_bots_notice_reply_to_the_message() {
     let channel_id = ChannelId::new(7_800_101);
     let (checkpoint, q, posted) = (id(1, 400), id(2, 120), id(3, 100));
-    let seen = vec![human(channel_id, q), notice(channel_id, posted, q)];
-    let (enqueued, phase1) = sweep(channel_id, checkpoint, seen, true).await;
-    assert_eq!(phase1, [posted.get(), q.get()], "phase 1 read both");
-    assert_eq!(
-        enqueued,
-        [(q.get(), true, None)],
-        "phase 1 recovers it once"
-    );
+    for old in [false, true] {
+        let mut previous = notice(channel_id, posted, q);
+        if old {
+            previous.content = "큐에 들어갔습니다".into();
+        }
+        let seen = vec![human(channel_id, q), previous];
+        let (enqueued, phase1) = sweep(channel_id, checkpoint, seen, true).await;
+        assert_eq!(phase1, [posted.get(), q.get()], "phase 1 read both");
+        assert_eq!(
+            enqueued,
+            [(q.get(), true, None)],
+            "phase 1 recovers it once"
+        );
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

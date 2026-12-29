@@ -8,7 +8,7 @@ use serde_json::json;
 const CHANNEL: u64 = 7_272_611;
 const BASE: u64 = 1_490_000_000_000_008_000;
 const OPAQUE: &str = "필요한 새 부분을 따로 보내 주세요";
-const RESEND: &str = "필요하면 같은 내용을 다시 보내 주세요";
+const RESEND: &str = "필요하면 다시 보내 주세요";
 
 fn item(n: u64, sources: &[u64], reply: Option<&str>) -> PendingQueueItem {
     let ids: Vec<u64> = sources.iter().map(|s| BASE + s).collect();
@@ -131,7 +131,7 @@ async fn a_batch_over_a_submitted_source_asks_only_for_its_new_part_pg() {
         .unwrap();
     assert_eq!(drain_notices().await.unwrap(), 1);
     let posted = posts(&pool, CHANNEL).await;
-    assert!(posted[1].contains("원문은 보관하지 않으며") && posted[1].contains("원문: 둘째 요청"));
+    assert!(posted[1].contains("원문을 보관하지 않으니") && posted[1].contains("원문: 둘째 요청"));
     assert!(!posted[1].contains("confidential") && !posted[1].contains("숨긴 글"));
     assert!(posted[1].contains(&format!(
         "https://discord.com/channels/42/{CHANNEL}/{}",

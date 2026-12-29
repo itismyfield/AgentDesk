@@ -873,7 +873,10 @@ fn an_input_lost_with_its_relay_is_not_sent_again_and_the_next_one_runs_pg() {
         let hold = interrupted(rig, &log).await;
         kill_direct(&lost).await;
         restarted(rig).await;
-        assert_eq!(posts_of(rig, "provider가 응답을 완료하지 못했어요."), 1);
+        assert_eq!(
+            posts_of(rig, "답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."),
+            1
+        );
         assert_eq!(log.sent().1, 2);
         assert_eq!(posts_of(rig, "after the pause"), 0);
         let settled = settled_input(&rig.root, rig.channel, id(rig.channel + 11)).unwrap();
@@ -1191,7 +1194,7 @@ fn official_resume_without_its_file_opens_a_new_conversation_pg() {
             }
             let sent = rig.produce_with(&request, placement, rig.channel + 11, &projection);
             let plan = sent.await.unwrap();
-            let told = plan.footer.payload.contains("새 세션을 시작했습니다");
+            let told = plan.footer.payload.contains("이전 대화를 잇지 못했어요");
             assert_eq!(told, !opens, "{}", plan.footer.payload);
             assert!(rig.finish(&plan).await);
             let opened = rig.selector().await;
@@ -1234,7 +1237,7 @@ fn official_resume_keeps_selector_until_absence_pg() {
         std::fs::write(&refuse, gone.to_string()).unwrap();
         let (relay, reopened) = rig.send("three", rig.channel + 12).await;
         let footer = &reopened.unwrap().footer.payload;
-        assert!(footer.contains("새 세션을 시작했습니다"), "{footer}");
+        assert!(footer.contains("이전 대화를 잇지 못했어요"), "{footer}");
         std::fs::remove_file(&refuse).unwrap();
         let second = rig.selector().await;
         assert!(second.is_some() && second != known);
@@ -2033,13 +2036,13 @@ fn typed_screen(case: TypedCase) {
                 let failure =
                     serde_json::json!({"type":"ERROR_MESSAGE","step_index":5,"status":"ERROR"});
                 writeln!(file, "{part}\n{}\n{failure}", typed(4, "next request")).unwrap();
-                expect("provider가 응답을 완료하지 못했어요.").await;
+                expect("답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요.").await;
                 let rows = screen_rows("QZHA");
                 writeln!(file, "{}", typed(60, "tool request")).unwrap();
                 file.write_all(rows[5..].concat().as_bytes()).unwrap();
                 poll_within(
                     async || {
-                        (posts_of(rig, "⏹ 중단") == 2)
+                        (posts_of(rig, "중단했습니다") == 2)
                             .then_some(())
                             .ok_or("missing stop".into())
                     },
@@ -2059,11 +2062,11 @@ fn typed_screen(case: TypedCase) {
                     "partial paragraph",
                     "next request",
                     "tool request",
-                    "⚠️ 오류",
+                    "답변 실행 실패",
                 ] {
                     assert_eq!(posts_of(rig, word), 1, "{word}");
                 }
-                assert_eq!(posts_of(rig, "⏹ 중단"), 2);
+                assert_eq!(posts_of(rig, "중단했습니다"), 2);
                 gate.lost();
                 end_switch(channel, false);
                 return;

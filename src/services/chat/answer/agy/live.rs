@@ -65,6 +65,7 @@ fn speech_cards(ordinal: usize, body_offset: usize, text: &str) -> Vec<RenderedA
             ordinal,
             tool_end: None,
             piece: SPEECH_PIECE + index,
+            notice: false,
             body_offset,
             payload,
         })
@@ -543,11 +544,13 @@ impl<'a> LiveReplay<'a> {
             match card {
                 Some(index) => {
                     live.cards[index].tool_end = activity.tool_end;
+                    live.cards[index].notice = activity.notice;
                     live.cards[index].pending = Some(write);
                 }
                 None => live.cards.push(Card {
                     image,
                     ordinal: activity.ordinal,
+                    notice: activity.notice,
                     tool_end: activity.tool_end,
                     piece: activity.piece,
                     body_offset: activity.body_offset,
@@ -580,12 +583,9 @@ impl<'a> LiveReplay<'a> {
         let dialect = prompt.output.dialect;
         let unconfirmed = dialect.streams() && prompt.unconfirmed;
         let with_notice = |mut footer: String, done: bool| {
-            let lost = prompt.context_lost.then(|| {
-                format!(
-                    "이전 {} 세션을 이어갈 수 없어 새 세션을 시작했습니다.",
-                    dialect.label()
-                )
-            });
+            let lost = prompt
+                .context_lost
+                .then(|| "이전 대화를 잇지 못했어요. 필요한 내용을 다시 알려 주세요.".to_owned());
             let restored = (prompt.recovery_pairs > 0 && (done || !prompt.context_lost))
                 .then(|| recovery::notice(prompt.recovery_pairs));
             for (mark, notice) in ["\n-# ", " "]
@@ -677,7 +677,10 @@ impl<'a> LiveReplay<'a> {
             posted = 0;
             body = "NO_REPLY".into();
         }
-        let silent = prompt.followup && failure.is_none() && body.trim().is_empty();
+        let silent = prompt.followup
+            && failure.is_none()
+            && prompt.output.screen_error.is_none()
+            && body.trim().is_empty();
         if silent {
             posted = 0;
             body.clear();
@@ -701,20 +704,22 @@ impl<'a> LiveReplay<'a> {
         );
         let background =
             self.lease.key.is_autonomous(self.execution) && prompt.output.screen_inputs.is_empty();
-        if prompt.claude_model_missing() {
+        let model = prompt
+            .claude_model_missing()
+            .then_some(crate::services::turn_summary_line::CLAUDE_MODEL_NOTICE);
+        if let Some(message) = model.or(prompt.output.screen_error) {
             footer.push('\n');
-            footer.push_str(crate::services::turn_summary_line::CLAUDE_MODEL_NOTICE);
+            footer.push_str(message);
         } else if outcome == Outcome::Failed
             && !(prompt.screen_pending.is_some() && matches!(terminal, RecordedTerminal::Refused))
         {
             footer.push('\n');
             footer.push_str(&failure_notice(
-                &dialect.provider(),
                 failure.map_or(FailureCause::Other, |failure| failure.cause()),
                 failure.and_then(|failure| failure.resets()),
             ));
         } else if cancelled && background {
-            footer.push_str("\n-# 실행 중이던 백그라운드 작업도 함께 끝났습니다.");
+            footer.push_str("\n-# 뒤에서 진행하던 작업도 끝났어요. 따로 하실 일은 없어요.");
         }
         let terminal = if silent || answered {
             Terminal::Done {
@@ -732,7 +737,7 @@ impl<'a> LiveReplay<'a> {
         if cancelled && let Some(pending) = &prompt.screen_pending {
             members.extend(pending);
         }
-        self.save_seal(
+        let mut plan = self.save_seal(
             *last_seq,
             terminal,
             if silent {
@@ -742,7 +747,17 @@ impl<'a> LiveReplay<'a> {
             },
             members.into_iter().collect(),
             Some(&prompt.output),
-        )
+        )?;
+        if prompt.output.screen_error.is_some() {
+            plan.footer.title = Some("답변 중단");
+        } else if outcome == Outcome::Completed && !silent {
+            if unconfirmed || steering.refused || steering.unread {
+                plan.footer.title = Some("전달 확인");
+            } else if prompt.context_lost || prompt.recovery_pairs > 0 {
+                plan.footer.title = Some("새 대화");
+            }
+        }
+        Ok(plan)
     }
 
     pub(super) fn discard_unsent(self) -> Result<(), Error> {
@@ -754,8 +769,7 @@ impl<'a> LiveReplay<'a> {
     }
 
     pub(super) fn seal_unsent(&mut self, cause: FailureCause) -> Result<Plan, Error> {
-        let provider = crate::domain::provider::ProviderKind::Antigravity;
-        self.seal_refused(&failure_notice(&provider, cause, None))
+        self.seal_refused(&failure_notice(cause, None))
     }
 
     pub(super) fn seal_refused(&mut self, notice: &str) -> Result<Plan, Error> {
@@ -1094,14 +1108,16 @@ impl<'a> LiveReplay<'a> {
     }
 
     fn piece(&self, card: &Card, text: &str) -> Piece {
-        live_piece(
+        let mut piece = live_piece(
             self.lease.key,
             card.ordinal,
             card.piece,
             card.body_offset,
             text.to_owned(),
             self.origin,
-        )
+        );
+        piece.title = card.notice.then_some("응답 대기");
+        piece
     }
 
     fn commit(&mut self, update: impl FnOnce(&mut State)) -> Result<Progress, Error> {
@@ -1249,7 +1265,13 @@ pub(super) fn visible_cards(
         &known.posted,
         display,
         join,
-        |ordinal, end, text| speech_cards(ordinal, end, &render_speech(output, text).0),
+        |ordinal, end, text| {
+            let mut pieces = speech_cards(ordinal, end, &render_speech(output, text).0);
+            if let [one] = pieces.as_mut_slice() {
+                one.notice = output.notice_ends.contains(&end);
+            }
+            pieces
+        },
     );
     use crate::services::tui_o::writer::tool_images::{ImageBody, image_label};
     let mut visible = Vec::new();
@@ -1303,6 +1325,7 @@ pub(super) fn visible_cards(
                         ordinal,
                         tool_end: None,
                         piece: index + 1,
+                        notice: false,
                         body_offset,
                         payload,
                     },

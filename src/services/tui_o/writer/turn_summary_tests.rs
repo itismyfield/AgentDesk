@@ -115,12 +115,11 @@ fn bodyless_codex_quota_terminal_yields_its_own_guidance_and_one_footer() {
     assert_eq!(pieces.len(), 2, "{pieces:?}");
     assert_eq!(pieces[0].unit_key.native_key, "ours#terminal_error");
     assert_eq!(pieces[1].unit_key.native_key, "ours#turn_end");
-    assert_eq!(pieces[1].payload, "-# ⚠️ 오류 · 2초 (10:01) · gpt-6.2-sol");
-    assert!(
-        pieces[0]
-            .payload
-            .contains("Codex 계정 사용량 한도에 도달했어요.")
+    assert_eq!(
+        pieces[1].payload,
+        "-# 답변 실행 실패\n-# 작업 정보 · 2초 (10:01) · gpt-6.2-sol"
     );
+    assert!(pieces[0].payload.contains("계정 사용량 한도에 도달했어요."));
     assert!(pieces[0].payload.contains("2026-12-13 10:29:00 KST"));
     assert!(!pieces[0].payload.contains("응답 내용 없이"));
     assert!(!pieces[0].payload.contains("completion body"));

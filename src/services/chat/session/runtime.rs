@@ -147,10 +147,8 @@ pub fn missing_workspace_notice(workspace: Option<&str>) -> String {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(path);
-    let node = crate::config::session_hosts::local_node()
-        .unwrap_or_else(crate::services::platform::hostname_short);
     format!(
-        "이 컴퓨터(`{node}`)에 `{folder}` 작업 폴더가 없어 시작하지 못했어요. 폴더를 만들거나 `/node`로 다른 컴퓨터를 고른 뒤 요청을 다시 보내 주세요."
+        "이 컴퓨터에 `{folder}` 작업 폴더가 없어요. 폴더를 만들거나 `/node`로 다른 컴퓨터를 고른 뒤 다시 보내 주세요."
     )
 }
 

@@ -28,13 +28,14 @@ pub const DONE_FOOTER: &str = "-# 완료";
 const STOPPED_FOOTER: &str = "-# 중단했습니다";
 pub(super) const DONE_SPLIT_VERSION: u32 = 2;
 pub(super) const STEERING_NOTICE: &str =
-    "작업 중에 접수한 추가 입력 중 처리하지 못한 것이 있습니다. 자동으로 다시 보내지 않았습니다.";
+    "작업 중에 보낸 글을 모두 처리하지 못했어요. 빠진 글만 다시 보내 주세요.";
 pub(super) const UNREAD_NOTICE: &str =
     "답변 중에 넣은 글이 읽혔는지 확인되지 않았어요. 필요하면 다시 보내 주세요.";
 pub(super) const UNCONFIRMED_NOTICE: &str = "전달됐는지 확인하지 못했어요.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Piece {
+    pub title: Option<&'static str>,
     pub attachment: Option<(String, Vec<u8>)>,
     pub source: Range<usize>,
     pub payload: String,
@@ -46,11 +47,13 @@ pub struct Piece {
 
 fn shows_failure(footer: &str) -> bool {
     let line = footer.lines().next().unwrap_or_default();
-    line.starts_with(FAILED_MARK) || line.ends_with(" 실행 실패")
+    line.starts_with("-# ⚠️ 오류") || line.starts_with(FAILED_MARK) || line.ends_with(" 실행 실패")
 }
 
 fn shows_stop(footer: &str) -> bool {
-    footer.starts_with(CANCELLED_MARK) || footer.lines().next() == Some(STOPPED_FOOTER)
+    footer.starts_with("-# ⏹ 중단")
+        || footer.starts_with(CANCELLED_MARK)
+        || footer.lines().next() == Some(STOPPED_FOOTER)
 }
 
 impl Plan {
@@ -245,7 +248,16 @@ impl Plan {
             })
             .collect();
         let footer_key = identity.clone().chain_update(b"footer");
-        let footer = Piece::new(footer_key, 0..0, footer_text.into(), output_origin);
+        let mut footer = Piece::new(footer_key, 0..0, footer_text.into(), output_origin);
+        let model = crate::services::turn_summary_line::CLAUDE_MODEL_NOTICE;
+        footer.title = match () {
+            _ if shows_stop(footer_text) => Some("답변 중단"),
+            _ if shows_failure(footer_text) && footer_text.lines().any(|line| line == model) => {
+                Some("모델 확인")
+            }
+            _ if shows_failure(footer_text) => Some("답변 확인"),
+            _ => None,
+        };
 
         let mut fingerprint = Sha256::new();
         fingerprint.update(terminal);
@@ -341,6 +353,7 @@ impl Piece {
     ) -> Self {
         let key = format!("{:x}", key.finalize());
         Self {
+            title: None,
             attachment: None,
             source,
             payload_hash: hash(&payload),
