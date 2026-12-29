@@ -313,6 +313,14 @@ reader(journal_versions=[6], steering=False)
 for ended in ("Cleared", "Complete"):
     state.write_text(json.dumps({**row, "ended": ended}))
     assert incompatible(root, str(binary)) is None, ended
+reader(journal_versions=[12], relay_formats=[], steering=False)
+card = {"piece": 0, "receipt": None, "pending": {"payload": "tool", "attempt": {"Omitted": None}}}
+def with_card(piece):
+    state.write_text(json.dumps({**row, "version": 12, "live": {**row["live"], "cards": [{**card, "piece": piece}]}}))
+with_card(0)
+assert incompatible(root, str(binary)) is None
+with_card(1 << 31)
+assert incompatible(root, str(binary)) is not None
 reader(journal_versions=[])
 row["live"]["cards"] = [{"pending": {"payload": "still owed"}}]
 state.write_text(json.dumps(row))
