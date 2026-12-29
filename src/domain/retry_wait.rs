@@ -8,6 +8,7 @@ pub enum RetryCause {
     PendingUnstarted { nonce: String },
     PendingUnproven { nonce: String },
     OwnLaunchTimeout { nonce: String },
+    FirstScreen { nonce: String },
     RootRecoveryHeld,
     IdleUnobserved,
     AcpSetup,
@@ -20,6 +21,7 @@ impl RetryCause {
             Self::PendingUnstarted { nonce } => Some((nonce, "unstarted")),
             Self::PendingUnproven { nonce } => Some((nonce, "unproven")),
             Self::OwnLaunchTimeout { nonce } => Some((nonce, "own_timeout")),
+            Self::FirstScreen { nonce } => Some((nonce, "first_screen")),
             Self::RootRecoveryHeld | Self::IdleUnobserved | Self::AcpSetup => None,
         }
     }
@@ -46,6 +48,7 @@ impl RetryCause {
             "unstarted" => Some(Self::PendingUnstarted { nonce }),
             "unproven" => Some(Self::PendingUnproven { nonce }),
             "own_timeout" => Some(Self::OwnLaunchTimeout { nonce }),
+            "first_screen" => Some(Self::FirstScreen { nonce }),
             _ => None,
         }
     }
