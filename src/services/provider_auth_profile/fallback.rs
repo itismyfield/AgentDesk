@@ -38,13 +38,20 @@ impl FallbackPolicyRuntime for FallbackPolicy {
                 provider.as_str()
             ));
         }
-        for id in self.fallback_profile.iter().chain(self.priority.iter()) {
-            if id == DEFAULT_PROFILE_ID {
+        let normal = self.fallback_profile.iter().chain(&self.priority);
+        for (id, project) in normal
+            .map(|id| (id, false))
+            .chain(self.project_profiles.iter().map(|id| (id, true)))
+        {
+            if !project && id == DEFAULT_PROFILE_ID {
                 continue;
             }
             let def = catalog
                 .get(id)
                 .ok_or_else(|| format!("unknown fallback auth_profile '{id}'"))?;
+            if project != def.cswap_account.is_some() {
+                return Err(format!("cswap profiles must be project-only: '{id}'"));
+            }
             if intern_provider(&def.provider).map_err(|e| e.to_string())? != *provider {
                 return Err(format!(
                     "fallback auth_profile '{id}' belongs to a different provider"

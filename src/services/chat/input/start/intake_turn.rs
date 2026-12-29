@@ -1192,7 +1192,11 @@ impl TurnStart<'_> {
                 channel,
             )
             .await;
-            execution.project_account = Some((parent.get(), profile));
+            let held = session
+                .project
+                .as_ref()
+                .and_then(|s| s.project_profile.clone());
+            execution.project_account = Some((parent.get(), held.or(profile)));
         }
         execution.project_model_specified =
             session.project.as_ref().is_some_and(|p| p.model.is_some());

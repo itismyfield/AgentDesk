@@ -11,6 +11,7 @@ use crate::db::projects::runs::{self, Open};
 use crate::db::turns;
 use crate::domain::pipeline::{Candidate, Executor, Kind, Outcome, Run, Stage, State};
 use crate::services::git::{ProjectRepo, project_repo};
+use crate::services::org_schema::project_account;
 use crate::services::provider_usage::{policy, snapshots};
 use crate::services::routines::discord_port::{
     RoutineBotHttpPort, RoutineInputClaim, RoutineInputTarget, RoutineTurnStartRequest,
@@ -32,6 +33,28 @@ fn origin(run: &Run) -> String {
 
 fn thread_of(run: &Run) -> Option<u64> {
     run.evidence["thread_id"].as_str()?.parse().ok()
+}
+
+fn matching_thread<'a>(open: &'a Open, run: &'a Run, by: &Candidate) -> Option<&'a Run> {
+    if thread_of(run).is_some() {
+        return Some(run);
+    }
+    let mine = |old: &&Run| {
+        let watched = (old.kind == Kind::Triage) == (run.kind == Kind::Triage);
+        let same = old.agent().is_some_and(|other| {
+            other.subject() == by.subject() && other.model == by.model && other.effort == by.effort
+        });
+        old.beside(run)
+            && watched
+            && same
+            && old.node_id.as_deref() == Some(run.node_id.as_deref().unwrap_or(THREADS))
+    };
+    open.case
+        .runs
+        .iter()
+        .rev()
+        .filter(mine)
+        .find(|old| thread_of(old).is_some())
 }
 
 pub async fn local_receipt(pool: &PgPool, run: &Run, bot: &dyn RoutineBotHttpPort) -> Result<bool> {
@@ -139,6 +162,7 @@ fn allowed(
     parent: u64,
     danger: Option<u64>,
     read_profiles: ChannelProfiles,
+    account: Option<String>,
 ) -> RoutineInputClaim {
     let def = &open.case.definition;
     let work = def.stage(&run.stage_id).filter(|_| run.kind == Kind::Work);
@@ -159,9 +183,16 @@ fn allowed(
                AND (r.started_at IS NOT NULL OR r.evidence->'released' IS DISTINCT FROM 'true'))",
         );
         let (pool, provider) = (pool.clone(), provider.clone());
+        let account = account.clone();
         Box::pin(async move {
             if !live.bind(id).bind(epoch).fetch_one(&pool).await? {
                 return Ok(false);
+            }
+            if let Some(id) = account {
+                return Ok(project_account("claude", Some(&id), makes, danger)
+                    .ok()
+                    .flatten()
+                    == Some(id));
             }
             let Some(provider) = provider else {
                 return Ok(true);
@@ -266,8 +297,20 @@ impl Engine {
             ended = true;
         }
         let def = &open.case.definition;
-        let code = def.stage(&run.stage_id).is_some_and(|s| def.code_stage(s));
-        if running && code && run.kind == Kind::Work && (ended || run.state == State::Reserved) {
+        let stage = def.stage(&run.stage_id).filter(|_| run.kind == Kind::Work);
+        let code = stage.is_some_and(|s| def.code_stage(s));
+        let held =
+            matching_thread(open, run, by).and_then(|r| r.evidence["project_profile"].as_str());
+        let makes = stage.is_some_and(|s| s.judges().is_none());
+        let account = if running && (pending || ended) {
+            match project_account(&by.provider, held, makes, danger) {
+                Ok(choice) => choice,
+                Err(why) => return self.stalled(config, run, &why).await,
+            }
+        } else {
+            None
+        };
+        if account.is_none() && running && code && (ended || run.state == State::Reserved) {
             let (agent, provider) = by.subject();
             let (_, parent) = parent_of(&self.pool, agent, Some(provider)).await?;
             let now = open.case.now.timestamp();
@@ -295,7 +338,10 @@ impl Engine {
                 let why = "턴을 시작하기 전에 조건이 바뀌었습니다.";
                 return end(&self.pool, config, run, Outcome::Cancelled, why).await;
             }
-            return match self.speak(config, open, run, by, (slots, danger)).await {
+            return match self
+                .speak(config, open, run, by, (slots, danger), account)
+                .await
+            {
                 Err(error) => self.refused(config, run, error).await,
                 spoken => spoken,
             };
@@ -371,6 +417,7 @@ impl Engine {
         run: &Run,
         by: &Candidate,
         (slots, danger): (&mut usize, Option<u64>),
+        account: Option<String>,
     ) -> Result<()> {
         let Some(agent) = by.agent.as_deref() else {
             return Ok(());
@@ -440,22 +487,17 @@ impl Engine {
             Some((stage, repo)) => Some(workspace(open, &run, stage, repo).await?),
             None => None,
         };
-        let mine = |old: &&Run| {
-            let watched = (old.kind == Kind::Triage) == (run.kind == Kind::Triage);
-            let same = old.agent().is_some_and(|other| {
-                other.subject() == by.subject()
-                    && other.model == by.model
-                    && other.effort == by.effort
-            });
-            old.beside(&run) && watched && same && old.node_id == run.node_id
-        };
-        let earlier = open.case.runs.iter().rev().filter(mine);
-        let known = thread_of(&run).or_else(|| earlier.filter_map(thread_of).next());
+        let known = matching_thread(open, &run, by).and_then(thread_of);
         let name = work::title(open, &run);
         let thread = opened(&target, parent, known, &name).await?;
         let told = work::feedback(&open.case, &run).len();
-        if thread_of(&run) != Some(thread) {
+        if thread_of(&run) != Some(thread)
+            || account.is_some() && run.evidence["project_profile"].is_null()
+        {
             mark(&self.pool, config, &run, |run, _| {
+                if let Some(id) = &account {
+                    run.evidence["project_profile"] = json!(id);
+                }
                 run.evidence["thread_id"] = json!(thread.to_string());
                 run.evidence["parent"] = json!(parent.to_string());
                 if let Some(cwd) = cwd {
@@ -475,6 +517,7 @@ impl Engine {
                 parent,
                 danger,
                 self.agent_ports.channel_profiles,
+                account,
             ),
             provider,
             parent_channel_id: parent,
@@ -490,6 +533,7 @@ impl Engine {
             run.evidence["error_at"] = Value::Null;
             if let Some(fields) = run.evidence.as_object_mut() {
                 fields.remove("recheck_at");
+                fields.remove("recheck_block");
             }
             run.state = State::Started;
             if run.started_at.is_none() && run.node_id.as_deref() != Some(THREADS) {

@@ -22,6 +22,7 @@ use crate::domain::pipeline::{
 };
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
+use crate::services::org_schema::{project_account, refresh_project_accounts};
 use crate::services::provider_usage::policy;
 
 const TEND_LIMIT: Duration = Duration::from_secs(60);
@@ -175,9 +176,17 @@ impl Room {
         }
     }
 
-    fn provider(&self, name: &str, routed: bool, makes: bool) -> Result<(), W> {
+    fn provider(&self, name: &str, stage: Option<(bool, bool)>) -> Result<(), W> {
         if self.paused.iter().any(|by| by == name) {
             return Err(W::ProviderPaused);
+        }
+        let (routed, makes) = stage.unwrap_or_default();
+        if stage.is_some()
+            && project_account(name, None, makes, self.danger)
+                .map_err(|_| W::ProviderLimited)?
+                .is_some()
+        {
+            return Ok(());
         }
         let now = Utc::now().timestamp();
         if agent::limited(name, routed, makes, self.danger, now) {
@@ -187,7 +196,7 @@ impl Room {
     }
 
     fn admit_review(&mut self, name: &str, needed: usize) -> bool {
-        if self.slots < needed || self.provider(name, false, false).is_err() {
+        if self.slots < needed || self.provider(name, None).is_err() {
             return false;
         }
         self.slots -= needed;
@@ -214,7 +223,7 @@ impl Room {
         if asked.is_none() && judged.is_some_and(|key| !self.trusted.contains(&key)) {
             return Err(W::JudgeNotEvaluated);
         }
-        self.provider(&by.provider, code, makes)?;
+        self.provider(&by.provider, Some((code, makes)))?;
         let taken = self.open.iter().filter(|run| !self.parked(run));
         let threads = taken
             .clone()
@@ -246,6 +255,7 @@ impl Engine {
         {
             return Ok(());
         }
+        refresh_project_accounts().await;
         crate::services::provider_usage::snapshots::refresh_provider_pressure_from_db(&self.pool)
             .await;
         let danger = policy::effective_danger_pct_pg(&self.pool).await;
@@ -290,6 +300,9 @@ impl Engine {
         }
         runs::name_models(&self.pool).await?;
         let opened = runs::live(&self.pool, &config.workspaces).await?;
+        if !opened.is_empty() {
+            refresh_project_accounts().await;
+        }
         let (offline, online) = self.nodes(config).await?;
         decision::close_ended(&self.pool).await?;
         let mut room = self.room(config, &opened, online).await?;

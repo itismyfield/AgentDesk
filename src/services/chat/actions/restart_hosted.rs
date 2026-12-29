@@ -707,10 +707,10 @@ async fn prepare_resume_target(
         let stage = thread_session(&current.pool, thread, (agent, provider.as_str()))
             .await
             .map_err(|_| resume_refusal())?;
-        if stage.is_some() {
+        if let Some(stage) = stage {
             let profile =
                 project_profile(&current.pool, &shared.token_hash, provider, channel).await;
-            project = Some((parent, profile));
+            project = Some((parent, stage.project_profile.or(profile)));
         }
     }
     let target = tokio::task::spawn_blocking(move || {

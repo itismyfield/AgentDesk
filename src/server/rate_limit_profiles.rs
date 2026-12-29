@@ -35,55 +35,49 @@ pub(super) async fn upsert_rate_limit_cache_entry(
 }
 
 pub(super) async fn sync_named_profile_rate_limits(pg_pool: &PgPool) {
-    let catalog = crate::services::provider_auth_profile::queries::provider_auth_catalog();
+    use crate::domain::provider::ProviderKind::{Claude, Codex};
+    use crate::services::provider_auth::{
+        claude_oauth_token_from_home, codex_access_token_from_home,
+    };
+    use crate::services::provider_auth_profile::{intern_provider, queries, resolve};
+
+    let catalog = queries::provider_auth_catalog();
     let now = chrono::Utc::now().timestamp();
-    for (profile_id, def) in catalog {
-        let Ok(provider) = crate::services::provider_auth_profile::intern_provider(&def.provider)
-        else {
-            continue;
-        };
-        if profile_id == crate::domain::provider_auth_profile::DEFAULT_PROFILE_ID {
+    let accounts = crate::services::chat::org_schema::refresh_project_accounts().await;
+    for (id, def) in &catalog {
+        if id == crate::domain::provider_auth_profile::DEFAULT_PROFILE_ID {
             continue;
         }
-        let Ok(overlay) = crate::services::provider_auth_profile::resolve(
-            provider.clone(),
-            Some(&profile_id),
-            None,
-            &crate::services::provider_auth_profile::queries::provider_auth_catalog(),
-        ) else {
+        if let Some(alias) = &def.cswap_account {
+            if let Some((_, at, buckets)) = accounts.as_ref().and_then(|a| a.project_usage(alias)) {
+                cache_named_profile_result(pg_pool, "claude", id, Ok(buckets), at).await;
+            }
+            continue;
+        }
+        let Ok(provider) = intern_provider(&def.provider) else {
+            continue;
+        };
+        let Ok(overlay) = resolve(provider.clone(), Some(id), None, &catalog) else {
             continue;
         };
         let Some(home) = overlay.home.as_ref() else {
             continue;
         };
-        let result = match provider {
-            crate::domain::provider::ProviderKind::Claude => {
-                crate::services::provider_auth::claude_oauth_token_from_home(home)
-                    .ok_or_else(|| anyhow::anyhow!("no claude overlay token"))
-            }
-            crate::domain::provider::ProviderKind::Codex => {
-                crate::services::provider_auth::codex_access_token_from_home(home)
-                    .ok_or_else(|| anyhow::anyhow!("no codex overlay token"))
-            }
+        let token = match provider {
+            Claude => claude_oauth_token_from_home(home),
+            Codex => codex_access_token_from_home(home),
             _ => continue,
         };
-        let token = match result {
-            Ok(token) => token,
-            Err(error) => {
-                tracing::debug!("[rate-limit-sync] skip profile {profile_id}: {error}");
-                continue;
-            }
+        let Some(token) = token else {
+            tracing::debug!("[rate-limit-sync] skip profile {id}: no overlay token");
+            continue;
         };
         let buckets = match provider {
-            crate::domain::provider::ProviderKind::Claude => {
-                rate_limit_sync::fetch_claude_oauth_usage(&token).await
-            }
-            crate::domain::provider::ProviderKind::Codex => {
-                rate_limit_sync::fetch_codex_oauth_usage(&token).await
-            }
+            Claude => rate_limit_sync::fetch_claude_oauth_usage(&token).await,
+            Codex => rate_limit_sync::fetch_codex_oauth_usage(&token).await,
             _ => continue,
         };
-        cache_named_profile_result(pg_pool, provider.as_str(), &profile_id, buckets, now).await;
+        cache_named_profile_result(pg_pool, provider.as_str(), id, buckets, now).await;
     }
 }
 

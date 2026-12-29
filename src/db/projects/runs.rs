@@ -786,6 +786,7 @@ pub(super) async fn busy(conn: &mut PgConnection, project: &str) -> Result<Vec<U
 #[derive(sqlx::FromRow)]
 pub struct ThreadSession {
     pub cwd: Option<String>,
+    pub project_profile: Option<String>,
     pub node_id: String,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -808,6 +809,7 @@ pub async fn thread_session(
 ) -> anyhow::Result<Option<ThreadSession>> {
     let mut rows = sqlx::query_as::<_, ThreadSession>(
         "SELECT node_id, evidence->>'cwd' AS cwd, executor->>'model' AS model, executor->>'effort' AS effort,
+            evidence->>'project_profile' AS project_profile,
             evidence->>'parent' = $2 AND executor->>'provider' = $3 AND executor->>'agent' = $4 AS scoped
          FROM stage_runs WHERE state <> 'settled' AND evidence->>'thread_id' = $1
            AND (evidence ? 'cwd' OR evidence ? 'parent') LIMIT 2",

@@ -182,6 +182,11 @@ pub fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Laun
             _ => format!("{} CLI not found", dialect.label()),
         })?;
     let (program, args) = if let Some(adapter) = dialect.adapter() {
+        #[cfg(unix)]
+        let cli = match request.auth_overlay.cswap_account.as_deref() {
+            Some(alias) => crate::services::cswap::project_cli(alias, &cli)?,
+            None => cli,
+        };
         env.push((adapter.cli_env.into(), cli));
         #[cfg(windows)]
         {
