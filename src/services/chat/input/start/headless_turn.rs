@@ -341,7 +341,7 @@ pub async fn start_reserved_headless_turn_admitted(
         Err(_) => false,
     };
     if !ready {
-        if let Some(owner) = owner {
+        if let Some(owner) = owner.take() {
             owner.hold_before_submit("provider_reset_pending").await;
         }
         return Err(HeadlessTurnStartError::original_start_deferred());
@@ -540,7 +540,7 @@ pub async fn start_reserved_headless_turn_admitted(
         Err(refused) => {
             *owner = start.owner.take();
             unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
-            if let Some(owner) = start.owner {
+            if let Some(owner) = owner.take() {
                 refused.settle(owner, io, channel_id).await;
             }
             return Err(match refused {
