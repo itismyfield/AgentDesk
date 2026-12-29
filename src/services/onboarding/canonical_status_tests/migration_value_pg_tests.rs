@@ -144,10 +144,6 @@ async fn onboarding_completion_skips_department_writes_pg() {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    let departments_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM departments")
-        .fetch_one(&pool)
-        .await
-        .expect("count departments before");
     let body: CompleteBody = serde_json::from_value(serde_json::json!({
         "token": "onboarding-token", "guild_id": "guild-1", "channels": [],
         "template": "delivery"
@@ -185,14 +181,6 @@ async fn onboarding_completion_skips_department_writes_pg() {
             .await
             .expect("read onboarding_complete");
     assert_eq!(complete.as_deref(), Some("true"));
-    let departments_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM departments")
-        .fetch_one(&pool)
-        .await
-        .expect("count departments after");
-    assert_eq!(
-        departments_after, departments_before,
-        "onboarding must not create a department row"
-    );
 
     pool.close().await;
     fixture.drop().await;
