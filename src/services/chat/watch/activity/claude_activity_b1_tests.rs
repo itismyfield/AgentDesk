@@ -242,6 +242,18 @@ async fn batched_sync_results_remain_terminal_across_collector_reads() {
         done.children.iter().all(|c| c.finished == Some(true)),
         "every synchronous exact result is terminal"
     );
+    assert_eq!(
+        done.background,
+        collector::Background::Unknown("unmatched_stop")
+    );
+    r.append(json!({"type":"user","message":{"content":[
+        {"type":"tool_result","tool_use_id":"ordinary","is_error":false},
+        {"type":"tool_result","tool_use_id":"a","is_error":false,
+            "toolUseResult":{"agentId":"agent-a","totalToolUseCount":7,"totalTokens":4200,"totalDurationMs":21000}}]}}));
+    complete_parent(&r);
+    let done = collector::observe(&r.session);
+    assert_eq!(done.children.len(), 3);
+    assert!(done.children.iter().all(|c| c.finished == Some(true)));
     assert_eq!(done.background, collector::Background::Clear);
     assert_eq!(
         collector::observe(&r.session).background,

@@ -704,12 +704,13 @@ async fn remote_delegation(stop: bool) {
     ]);
     sqlx::query("INSERT INTO session_transcripts (turn_id,channel_id,provider,events_json) VALUES ($1,'7340822','codex',$2)")
         .bind(turn).bind(events).execute(&pool).await.unwrap();
+    let origin = h.delegation.unwrap().origin.id();
     commit_receipt(
         &pool,
         turn,
         "7340822",
         "codex",
-        &h.delegation.unwrap().origin.id(),
+        &origin,
         crate::db::turns::TerminalOutcome::Completed,
         Some("work"),
     )
@@ -727,6 +728,29 @@ async fn remote_delegation(stop: bool) {
     publish(&peer, Some(&offline)).await.unwrap();
     publish(&pool, Some(&offline)).await.unwrap();
     assert!(queue_texts(&shared, channel).await.is_empty());
+    let backed_off: bool = sqlx::query_scalar(
+        "SELECT COALESCE((detail->>'wake_after')::bigint > extract(epoch FROM now()),false)
+         FROM audit_logs WHERE entity_type='delegation_target' AND entity_id=$1",
+    )
+    .bind(&origin)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        backed_off,
+        "two unavailable runtimes must defer the next wake"
+    );
+    publish(&pool, Some(worker.as_ref())).await.unwrap();
+    assert!(queue_texts(&shared, channel).await.is_empty());
+    let due = sqlx::query(
+        "UPDATE audit_logs SET detail=detail || jsonb_build_object('wake_after',0)
+         WHERE entity_type='delegation_target' AND entity_id=$1 AND detail ? 'wake_after'",
+    )
+    .bind(&origin)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(due.rows_affected(), 1);
     tokio::try_join!(
         publish(&peer, Some(worker.as_ref())),
         publish(&pool, Some(worker.as_ref()))
@@ -2086,9 +2110,37 @@ async fn thread_worker_live_origin_lookup_and_stop_pg() {
     assert_eq!(gate, Ok(()));
     let (status, error) = stop(thread, fence("requester", &execution)).await;
     assert_eq!((status, error.as_str()), (409, "delegation_already_ended"));
+    let edited = sqlx::query(
+        "UPDATE audit_logs SET detail=detail || jsonb_build_object('last',(extract(epoch FROM clock_timestamp())*1000)::bigint)
+         WHERE entity_type='delegation_target' AND entity_id=$1 AND detail ? 'last'",
+    )
+    .bind(&origin)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(edited.rows_affected(), 1);
     wake_overdue_delegations(&pool, Some(&surface))
         .await
         .unwrap();
+    assert!(surface.replies.lock().unwrap().is_empty());
+    let due = sqlx::query(
+        "UPDATE audit_logs SET detail=detail || jsonb_build_object('last',0)
+         WHERE entity_type='delegation_target' AND entity_id=$1 AND detail ? 'last'",
+    )
+    .bind(&origin)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(due.rows_affected(), 1);
+    wake_overdue_delegations(&pool, Some(&surface))
+        .await
+        .unwrap();
+    {
+        let edits = surface.edits.lock().unwrap();
+        assert_eq!(edits.len(), 2);
+        assert_eq!(edits[1].2["phase"], "cancelled");
+        assert_eq!(edits[1].2["card"]["id"], "121");
+    }
     {
         let replies = surface.replies.lock().unwrap();
         assert_eq!(replies.len(), 1);
