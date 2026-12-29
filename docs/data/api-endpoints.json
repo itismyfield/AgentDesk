@@ -1374,7 +1374,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents/adk-dashboard/handoff -H 'Content-Type: application/json' -d '{\"from_agent_id\":\"project-agentdesk\",\"prompt\":\"리뷰 반영해줘\",\"channel_kind\":\"cc\",\"expect_reply\":true}'",
-    "description": "#3556 — agent-to-agent turn-trigger handoff. Reserves a headless turn on the target's cc/cdx mailbox instead of posting a command-bot message, so the receiving agent is authoritatively woken. Returns 409 when a turn is already active for that mailbox (a semantic the message-only /message path does not have). Use agentdesk send-to-agent without --start-turn (/api/agents/{id}/message) for ordinary agent-to-agent messages, even if a reply is required. Reserve --start-turn (/handoff) for an explicit new-turn work handoff.",
+    "description": "Assign new work to an agent with agentdesk send-to-agent --start-turn or this endpoint. Accepted work gets a delegation record and a progress card in the requesting channel or thread. The server can return 409 when the mailbox is busy. Use /api/agents/{id}/message for ordinary messages and requests for replies.",
     "error_example": {
       "request": {
         "body": {
@@ -1406,9 +1406,13 @@
         }
       },
       "response": {
+        "accept_card": {
+          "message_id": "example-id-19d-18"
+        },
         "channel_id": "example-id-19d-03",
         "channel_kind": "cc",
         "ok": true,
+        "origin_id": "example-delegation",
         "status": "started",
         "to_agent_id": "adk-dashboard",
         "turn_id": "discord:example-id-19d-03:example-id-19d-17"
@@ -1430,14 +1434,14 @@
         "type": "string"
       },
       "delegation": {
-        "default": false,
-        "description": "Delegation: when from_agent_id is also the target id, the work runs in a new thread under the requester's channel (private when requester_channel_id is a private thread) with the same identity (channel_kind thread in the response) and a retried origin_id reuses that thread (409 delegation_target_conflict when its recorded target is not a thread worker); a thread worker cannot delegate (403 delegation_worker_cannot_delegate). Returns the supplied origin_id or mints one when omitted, updates one progress card in requester_channel_id or the primary channel through completion (accept_card.message_id or accept_card.error), with a stop button while active. 404 delegation_requester_not_found, 422 delegation_requester_has_no_channel, 400 origin_id_conflict",
+        "default": true,
+        "description": "Agent handoffs always create a delegation, even if this legacy field is omitted or false. External iMessage input only delegates when explicitly true. Self-assignment opens a thread under the requesting channel with the same identity and privacy. Reusing origin_id reuses that thread. A thread worker cannot delegate. The response includes origin_id and either accept_card.message_id or accept_card.error. Errors include 404 delegation_requester_not_found, 422 delegation_requester_has_no_channel, 400 origin_id_conflict, 409 delegation_target_conflict and 403 delegation_worker_cannot_delegate.",
         "location": "body",
         "required": false,
         "type": "boolean"
       },
       "expect_reply": {
-        "description": "Reply-expectation contract appended to the prompt: true → 회신 필수, false → 회신 불필요, omitted → no contract. For delegation the server wakes the requester on completion unless explicitly false. The worker does not post a separate report.",
+        "description": "On completion, the server wakes the requesting session with the task summary, worker and result. Set false to update only the progress card. The worker does not post a separate report.",
         "location": "body",
         "required": false,
         "type": "boolean"
@@ -1447,6 +1451,12 @@
         "location": "body",
         "required": true,
         "type": "string"
+      },
+      "from_channel_id": {
+        "description": "Numeric source channel or thread of the requesting agent. Used when requester_channel_id is omitted.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
       },
       "id": {
         "description": "Target agent id",
@@ -1515,7 +1525,7 @@
         "type": "string"
       },
       "requester_channel_id": {
-        "description": "Delegation only. Channel or thread of the requester that receives the progress card and result instead of its primary channel. Must resolve to from_agent_id. 400 delegation_required. While a thread worker of the requester runs, name the channel whose turn is delegating: an idle channel or a worker thread is refused with 403 delegation_worker_cannot_delegate.",
+        "description": "Channel or thread where the requester gets the progress card and result. The server verifies this channel against from_agent_id. If omitted, the server checks from_channel_id when available and otherwise uses the primary channel. While a thread worker is running, an idle channel or worker thread is refused with 403 delegation_worker_cannot_delegate.",
         "location": "body",
         "required": false,
         "type": "string"
