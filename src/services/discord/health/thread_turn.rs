@@ -313,21 +313,36 @@ impl ThreadTurnRuntime {
                     && local.as_deref() == Some(plan.endpoint.execution_node.as_str())
                     && plan.places(&row);
                 let switched_on = plan.switched_on(&shared.provider);
-                let same = session_id.is_some()
-                    && !plan.bootstrap
+                let same = !plan.bootstrap
                     && plan.row.is_some_and(|observed| {
                         observed.record == HostedRecord::Known(row.clone())
                     });
                 if !ours || !same || !switched_on {
                     return Err("thread_execution_unverified");
                 }
-                session_host::registry::execution_alive(&row)
-                    .await
-                    .then_some(ThreadHost::Live)
+                let alive = session_host::registry::execution_alive(&row).await;
+                if alive && session_id.is_none() {
+                    self.restore_session(&channel_name).await?;
+                }
+                alive.then_some(ThreadHost::Live)
             }
             _ => None,
         };
         live.ok_or("thread_execution_unverified")
+    }
+
+    #[cfg(unix)]
+    async fn restore_session(&self, channel_name: &str) -> Result<(), &'static str> {
+        let shared = &self.shared;
+        let io = shared.gateway_io().ok_or("thread_runtime_unavailable")?;
+        super::super::session_runtime::auto_restore_session(shared, self.channel, &io).await;
+        let core = shared.core.lock().await;
+        core.sessions
+            .get(&self.channel)
+            .filter(|session| session.channel_name.as_deref() == Some(channel_name))
+            .filter(|session| session.current_path.is_some())
+            .map(drop)
+            .ok_or("thread_boot_unverified")
     }
 
     async fn unstarted_name(&self) -> Result<String, &'static str> {
