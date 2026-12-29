@@ -29,6 +29,8 @@ export type MeteredModel = ModelConfig['model'] | ModelConfig['tts'] | 'gemini-d
 
 export const answerOutputLimit = 8192
 export const ttsSampleRate = 24000
+export const style = '차분한 한국어 반말로 한 사람에게 이야기하듯, 일정한 중간 높이와 보통 속도로 또렷하게.'
+export const clipSettings = (model: string, voice: string) => JSON.stringify([model, voice, style, ttsSampleRate, 'rms-16-v1'])
 export const ttsPerMinute = 10
 export const ttsFrameBytes = ttsSampleRate * 2 / 50
 
@@ -59,6 +61,7 @@ export function measuredUsage(raw: unknown, audioMs?: number): Usage | undefined
 export interface InteractionRequest {
   model: ModelConfig['model'] | ModelConfig['tts']
   input: string
+  style?: string
   store: false
   tools?: []
   system_instruction?: string
