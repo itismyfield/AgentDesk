@@ -3,7 +3,8 @@ use crate::services::chat::host_defer_gate::host_decision_of;
 use std::sync::Arc;
 
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedLookup, HostedRecord, HostedState,
+    HostedLookup,
+    record::{HostedExecution, HostedRecord, HostedState},
 };
 use crate::db::dispatched_sessions::rotation_selector::capture_selector_pg;
 use crate::domain::ids::ChannelId;
@@ -70,16 +71,10 @@ impl SharedData {
 }
 
 pub(in super::super) async fn pending_child(
-    shared: &SharedData,
+    lookup: HostedLookup,
     channel: ChannelId,
 ) -> anyhow::Result<bool> {
-    let Some(pool) = &shared.pg_pool else {
-        return Ok(false);
-    };
-    if shared.provider != ProviderKind::Claude || uses_relay(&shared.provider, channel.get()) {
-        return Ok(false);
-    }
-    let HostedLookup::Found(row) = canonical_host(shared, pool, channel).await else {
+    let HostedLookup::Found(row) = lookup else {
         return Ok(false);
     };
     let HostedRecord::Known(host) = row.record else {

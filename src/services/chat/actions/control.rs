@@ -133,7 +133,17 @@ async fn clear_with_audit(
         || super::super::agy_delivery::autonomous::has_running(id, p);
     let pool = shared.pg_pool.as_ref();
     #[cfg(unix)]
-    let background = background || native::settlement::pending_child(shared, channel_id).await?;
+    let background = if !background
+        && *provider == ProviderKind::Claude
+        && let Some(pool) = pool
+        && !uses_relay(provider, id)
+    {
+        use crate::services::chat::finish::active_supply::canonical_host;
+        let host = canonical_host(shared, pool, channel_id).await;
+        native::settlement::pending_child(host, channel_id).await?
+    } else {
+        background
+    };
     if let Some(pool) = pool
         && (background || crate::db::agents::background(pool, id, p).await?)
     {
