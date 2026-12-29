@@ -300,14 +300,24 @@ fn home_input(channel: &str) -> IntakeRouterContext<'_> {
     ctx
 }
 
+use crate::services::session_host::thread_host::{self, Mode};
+struct ParentMode(u64);
+impl ParentMode {
+    fn set(parent: u64, mode: Mode) -> Self {
+        thread_host::saved_mode_for_test(parent, Some(mode));
+        Self(parent)
+    }
+}
+impl Drop for ParentMode {
+    fn drop(&mut self) {
+        thread_host::saved_mode_for_test(self.0, None);
+    }
+}
+
 #[tokio::test]
 async fn official_thread_starts_on_agent_default_and_keeps_its_owner_pg() {
     use crate::db::intake_outbox as outbox;
-    use crate::services::session_host::{
-        HostKind::HerdrCore,
-        thread_host::{Mode, begin_move, end_switch},
-    };
-    use crate::services::tui_o::cutover;
+    use crate::services::tui_o::{cutover, ownership::execution};
     let _config = install(|_| {});
     let f = Fixture::new("8486016").await;
     let _boot = home_boot(&f.channel, None);
@@ -320,22 +330,45 @@ async fn official_thread_starts_on_agent_default_and_keeps_its_owner_pg() {
     let mut ctx = home_input("8486017");
     ctx.mode = IntakeRoutingMode::Enforce;
     ctx.policy_channel_id = &f.channel;
-    for (message, target) in [("10004", "mac-b"), ("10005", "mac-a")] {
+    let default = async |target: &str| {
         sqlx::query("UPDATE agents SET default_execution_node_id=$1 WHERE id='custody-agent'")
             .bind(target)
             .execute(&f.pool)
             .await
             .unwrap();
+    };
+    default("mac-b").await;
+    {
+        let _mode = ParentMode::set(8486016, Mode::Tui);
+        assert!(
+            routine_execution_target(&f.pool, "claude", &f.channel, "mac-a", true)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            try_route_intake(&f.pool, &ctx).await,
+            IntakeRouterDecision::Blocked {
+                reason: IntakeBlockedReason::StreamRequired
+            }
+        ));
+    }
+    let _mode = ParentMode::set(8486016, Mode::Stream);
+    assert_eq!(
+        routine_execution_target(&f.pool, "claude", &f.channel, "mac-a", true)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("mac-b")
+    );
+    for message in ["10004", "10005", "10006"] {
         ctx.user_msg_id = message;
-        if target == "mac-b" {
-            assert!(matches!(
-                try_route_intake(&f.pool, &ctx).await,
-                IntakeRouterDecision::Blocked {
-                    reason: IntakeBlockedReason::StreamRequired
-                }
-            ));
-            begin_move(8486016, HerdrCore, None, Some(Mode::Stream));
-            end_switch(8486016, true);
+        if message == "10005" {
+            default("mac-a").await;
+        }
+        if message == "10006" {
+            f.home(&OwnerIdentity::new("claude", &f.channel), Some("mac-a"))
+                .await;
         }
         let pending = forwarded(&f, &ctx).await;
         assert_eq!(
@@ -347,18 +380,90 @@ async fn official_thread_starts_on_agent_default_and_keeps_its_owner_pg() {
             .unwrap()
             .unwrap();
         assert_eq!(claimed.id, pending);
+        let permit = execution::read_observation(&f.pool, "claude", 8486017, "mac-b").await;
+        cutover::boot_snapshot()
+            .unwrap()
+            .install_execution_observation(8486017, permit);
+        let ready = cutover::intake_route::routed_home_ready(
+            "claude",
+            8486017,
+            &claimed.channel_id,
+            8486016,
+            "mac-b",
+            claimed.owner_generation,
+        )
+        .await;
+        let _node = crate::config::session_hosts::force_for_test(Some("mac-b"), &[]);
+        thread_host::DIRECT_FOR_TEST.lock().unwrap().insert(8486017);
+        let seat = thread_host::recorded_seat(8486017, 8486016);
+        thread_host::DIRECT_FOR_TEST
+            .lock()
+            .unwrap()
+            .remove(&8486017);
         assert!(
-            outbox::mark_accepted(&f.pool, pending, "worker")
-                .await
-                .unwrap()
+            ready && matches!(seat, Some(thread_host::RecordedSeat::Direct)),
+            "worker refused the active thread on input {message}"
         );
-        assert!(
-            outbox::mark_spawned(&f.pool, pending, "worker")
-                .await
-                .unwrap()
-        );
-        assert!(outbox::mark_done(&f.pool, pending, "worker").await.unwrap());
+        accept_input(&f, pending).await;
     }
+    f.finish().await;
+}
+
+async fn accept_input(f: &Fixture, pending: i64) {
+    use crate::db::intake_outbox as outbox;
+    assert!(
+        outbox::mark_accepted(&f.pool, pending, "worker")
+            .await
+            .unwrap()
+    );
+    assert!(
+        outbox::mark_spawned(&f.pool, pending, "worker")
+            .await
+            .unwrap()
+    );
+    assert!(outbox::mark_done(&f.pool, pending, "worker").await.unwrap());
+}
+
+#[tokio::test]
+async fn held_first_input_follows_a_cleared_offline_default_pg() {
+    let _config = install(|_| {});
+    let f = Fixture::new("8486018").await;
+    let _boot = home_boot(&f.channel, None);
+    let _mode = ParentMode::set(8486018, Mode::Stream);
+    let mut ctx = home_input(&f.channel);
+    ctx.mode = IntakeRoutingMode::Enforce;
+    offline(&f, "mac-b").await;
+    let change = async |node: Option<&str>| {
+        sqlx::query("UPDATE agents SET default_execution_node_id=$1 WHERE id='custody-agent'")
+            .bind(node)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+    };
+    change(Some("mac-b")).await;
+    let pending = forwarded(&f, &ctx).await;
+    assert_eq!(row(&f, pending).await.0, "held");
+    change(None).await;
+    cleanup::advance_pending(&f.pool, "claude").await.unwrap();
+    assert_eq!(
+        row(&f, pending).await,
+        ("admitted".into(), "mac-a".into(), Some(0))
+    );
+    let claimed =
+        crate::db::intake_outbox::claim_pending_for_target(&f.pool, "mac-a", "claude", "worker")
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(claimed.id, pending);
+    assert_eq!(claimed.user_text, ctx.user_text);
+    accept_input(&f, pending).await;
+    cleanup::advance_pending(&f.pool, "claude").await.unwrap();
+    assert!(
+        crate::db::intake_outbox::claim_pending_for_target(&f.pool, "mac-a", "claude", "worker")
+            .await
+            .unwrap()
+            .is_none()
+    );
     f.finish().await;
 }
 
@@ -434,6 +539,8 @@ async fn o_home_change_moves_active_worker_pg() {
     sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities) SELECT 'mac-c',status,NOW(),capabilities FROM worker_nodes WHERE instance_id='mac-b'")
         .execute(&f.pool).await.unwrap();
     let mut ctx = home_input(&f.channel);
+    let _mode = ParentMode::set(8486012, Mode::Stream);
+    ctx.mode = IntakeRoutingMode::Enforce;
     let first = home_boot(&f.channel, Some("mac-b"));
     done(&f, forwarded(&f, &ctx).await).await;
     drop(first);
@@ -472,6 +579,8 @@ async fn o_home_change_removal_fences_worker_before_gateway_return_pg() {
     let _config = install(|_| {});
     let f = Fixture::new("8486014").await;
     let mut ctx = home_input(&f.channel);
+    let _mode = ParentMode::set(8486014, Mode::Stream);
+    ctx.mode = IntakeRoutingMode::Enforce;
     let first = home_boot(&f.channel, Some("mac-b"));
     done(&f, forwarded(&f, &ctx).await).await;
     drop(first);

@@ -72,6 +72,17 @@ fn chosen_host(channel: u64, parent: Option<u64>) -> Option<HostKind> {
         .or_else(inherited)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn saved_mode_for_test(channel: u64, mode: Option<Mode>) {
+    let mut choices = changing();
+    if let Some(mode) = mode {
+        choices.modes.insert(channel, Ok(Some(mode)));
+    } else {
+        choices.modes.remove(&channel);
+        choices.homes.remove(&channel);
+    }
+}
+
 pub fn observe_home(channel: u64, revision: i64, node: Option<String>) {
     let mut choices = choices();
     let entry = choices.homes.entry(channel).or_default();
@@ -121,7 +132,7 @@ pub fn resolve_recorded_seat(
             (node == endpoint.execution_node).then_some(RecordedSeat::Core(endpoint))
         }
         PolicyHost::Unconfigured if allows_direct(channel) => {
-            selected_home(policy_channel(logical))
+            execution_home(channel, policy_channel(logical))
                 .is_none_or(|home| home == node)
                 .then_some(RecordedSeat::Direct)
         }
@@ -142,6 +153,13 @@ pub(crate) fn allows_direct(_channel: u64) -> bool {
     cfg!(windows)
 }
 
+fn execution_home(channel: u64, policy: u64) -> Option<String> {
+    super::surface_policy::EXECUTOR
+        .get()
+        .and_then(|read| read(channel))
+        .or_else(|| terminal_home(policy).0)
+}
+
 fn policy_for(channel: u64, relation: impl FnOnce() -> Relation, selected: bool) -> PolicyHost {
     let (configured, via_parent) = match core_endpoint(channel) {
         Some(endpoint) => (Some(endpoint), None),
@@ -157,13 +175,7 @@ fn policy_for(channel: u64, relation: impl FnOnce() -> Relation, selected: bool)
         return PolicyHost::Unknown("세션을 실행할 컴퓨터 지정이 보류됐어요");
     }
     let policy = via_parent.unwrap_or(channel);
-    let home = selected
-        .then(|| {
-            selected_home(policy)
-                .or_else(|| super::surface_policy::EXECUTOR.get()?(channel))
-                .or_else(|| terminal_home(policy).0)
-        })
-        .flatten();
+    let home = selected.then(|| execution_home(channel, policy)).flatten();
     let configured = match (configured, home) {
         (Some(base), Some(node)) => match base.on_node(&node) {
             Some(core) => Some(core),

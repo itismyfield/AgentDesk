@@ -111,7 +111,7 @@ export function AgentExecutionNodeSelect({ agentId, provider, tr, onSaved }: {
           </div>
           <p className="m-0 mt-2 text-xs leading-5 text-[var(--fg-muted)]">
             {tr("새 대화와 스레드는 이 컴퓨터에서 시작해요. 준비되지 않으면 글을 보류해요. /node로 고른 컴퓨터가 우선이고, 진행 중인 대화는 옮기지 않아요. Windows에서는 공식 통신 방식을 선택해 주세요.",
-              "New conversations and threads start on this computer. Messages wait if it isn’t ready. A /node selection takes priority. Existing conversations stay where they are. For Windows, choose official mode.")}
+              "New conversations and threads start on this computer. Messages wait if it isn’t ready. A /node selection takes priority. Existing sessions keep their current device. For Windows, choose official mode.")}
           </p>
         </div>
         {!loading && !enforced && !error && (

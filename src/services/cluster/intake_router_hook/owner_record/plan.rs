@@ -21,6 +21,7 @@ pub struct Plan {
 fn context_from_proof(proof: &Value, policy: &str, pair: [String; 2]) -> snapshot::Context {
     snapshot::Context {
         fixed: proof["o_home"].is_string(),
+        default_fallback: proof["default_fallback"].as_str().map(str::to_owned),
         policy_channel: policy.into(),
         pair,
         gateway: Some(
@@ -196,6 +197,7 @@ pub async fn move_unstarted_on_tx(
             [target.into(), target.into()],
         );
         context.fixed = true;
+        context.default_fallback = None;
         let fresh = snapshot::read_on_tx(tx, id, &context).await?;
         let owner = fresh.owner.as_ref().map(|o| (target, o.generation));
         if !custody::refresh_stage_on_tx(tx, delivery, target, fresh.raw_revision, owner, 0).await?

@@ -174,23 +174,13 @@ pub(super) async fn admit_after_remote_check(
             }
         }
     }
-    if let Some(pool) = &deps.shared.pg_pool {
-        match external::detached(pool, &channel_id).await {
-            Ok(false) => {}
-            Ok(true) => return dependency_refusal(IntakeBlockedReason::ExternalSessionUnbound),
-            Err(error) => {
-                return dependency_refusal(IntakeBlockedReason::postgres("released thread", error));
-            }
-        }
-    }
-    let writer = writer_hold::admit(deps, submission, &channel_id).await;
     let effective_config =
         crate::services::cluster::intake_router_hook::effective_intake_routing_config();
     let mode = effective_config.mode;
     let user_msg_id = request.user_msg_id.get().to_string();
     let authority_channel_opt_in = effective_config.owner_authority_channel_opt_in(&channel_id);
     let Some(pool) = deps.shared.pg_pool.as_ref() else {
-        if let Some(hold) = writer {
+        if let Some(hold) = writer_hold::admit(deps, submission, &channel_id).await {
             return hold;
         }
         let decision = if matches!(
@@ -244,16 +234,26 @@ pub(super) async fn admit_after_remote_check(
         Ok(channel) => channel,
         Err(reason) => return dependency_refusal(reason),
     };
-    use crate::services::cluster::intake_router_hook::{
-        o_input::fallback_route::fixed_home, owner_record::OwnerIdentity,
+    use crate::services::cluster::intake_router_hook::{o_input, owner_record::OwnerIdentity};
+    let identity = OwnerIdentity::new(submission.provider.as_str(), &channel_id);
+    let prepared = match o_input::fallback_route::prepare_input(
+        pool,
+        &identity,
+        &policy_channel_id,
+        &self_instance_id,
+        mode,
+    )
+    .await
+    {
+        Err(reason) => return dependency_refusal(reason),
+        Ok(prepared) => prepared,
     };
-    if let Some(hold) = writer {
-        let identity = OwnerIdentity::new(submission.provider.as_str(), &channel_id);
-        match fixed_home(pool, &identity, &policy_channel_id, mode, false).await {
-            Err(reason) => return dependency_refusal(reason),
-            Ok(None) => return hold,
-            Ok(Some(_)) => {}
-        }
+    if !prepared
+        .as_ref()
+        .is_some_and(|p| p.remote(&self_instance_id))
+        && let Some(hold) = writer_hold::admit(deps, submission, &channel_id).await
+    {
+        return hold;
     }
     let (prepared_uploads, attachment_refs) =
         match portable_uploads(deps, pool, submission, &channel_id).await {
@@ -332,7 +332,7 @@ pub(super) async fn admit_after_remote_check(
     let message = request.user_msg_id.get();
     let placement =
         crate::logging::intake_stage::Span::since(message, "route_placement_pg", route_started);
-    let decision = try_route_intake(pool, &ctx).await;
+    let decision = o_input::route_prepared(pool, &ctx, prepared).await;
     if matches!(&decision, IntakeRouterDecision::Forwarded { .. }) {
         crate::logging::intake_stage::Span::since(message, "forward_wait", route_started)
             .finish("durable_outbox");

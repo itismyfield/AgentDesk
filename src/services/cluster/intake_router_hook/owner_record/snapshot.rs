@@ -9,6 +9,7 @@ use sqlx::{Postgres, Transaction};
 pub struct Context {
     pub policy_channel: String,
     pub(crate) fixed: bool,
+    pub(crate) default_fallback: Option<String>,
     pub pair: [String; 2],
     pub gateway: Option<String>,
     pub auth_profile: Option<String>,
@@ -47,13 +48,13 @@ impl Shared {
     }
 }
 
-fn override_home(value: &Value) -> Option<String> {
+pub(crate) fn override_home(value: &Value) -> Option<String> {
     (value["mode"] == "override")
         .then(|| value["home_instance_id"].as_str().map(str::to_owned))
         .flatten()
 }
 
-pub(super) async fn home_rows(
+pub(crate) async fn home_rows(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
     policy_channel: &str,
@@ -83,21 +84,19 @@ pub(crate) async fn read_on_tx(
     context: &Context,
 ) -> Result<Shared, sqlx::Error> {
     channel_custody_lock::lock(tx, id).await?;
-    read_without_custody(tx, id, context).await
+    let proof = home_rows(tx, id, &context.policy_channel).await?;
+    let owner = super::read_latest_owner_in_tx(tx, id).await?;
+    read_observed(tx, id, context, proof, owner).await
 }
 
-pub(crate) async fn read_without_custody(
+pub(crate) async fn read_observed(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
     context: &Context,
+    mut proof: Value,
+    owner: Option<OwnerRecordSnapshot>,
 ) -> Result<Shared, sqlx::Error> {
-    let mut proof = home_rows(tx, id, &context.policy_channel).await?;
-    let (now, nodes): (i64, Value) = sqlx::query_as(
-        "SELECT (EXTRACT(EPOCH FROM NOW())*1000)::BIGINT,
-         (SELECT COALESCE(jsonb_agg(jsonb_build_object('instance_id',instance_id,'status',CASE WHEN last_heartbeat_at IS NULL THEN NULL WHEN last_heartbeat_at<NOW()-make_interval(secs=>$1::DOUBLE PRECISION) THEN 'offline' ELSE status END,'capabilities',capabilities)),'[]'::jsonb) FROM worker_nodes WHERE instance_id=ANY($2))",
-    )
-    .bind(context.lease_seconds.max(1) as f64).bind(context.pair.to_vec())
-    .fetch_one(&mut **tx).await?;
+    let mut context = context.clone();
     let agents = proof["agents"]
         .as_array()
         .map(Vec::as_slice)
@@ -111,6 +110,18 @@ pub(crate) async fn read_without_custody(
         .iter()
         .map(|agent| ExecutionRequirements::parse(agent["requirements"].clone()))
         .collect();
+    if let Some(fallback) = &context.default_fallback {
+        if !owner.as_ref().is_some_and(|o| o.status == "active") {
+            context.pair[0] = home.clone().unwrap_or_else(|| fallback.clone());
+        }
+        proof["default_fallback"] = fallback.clone().into();
+    }
+    let (now, nodes): (i64, Value) = sqlx::query_as(
+        "SELECT (EXTRACT(EPOCH FROM NOW())*1000)::BIGINT,
+         (SELECT COALESCE(jsonb_agg(jsonb_build_object('instance_id',instance_id,'status',CASE WHEN last_heartbeat_at IS NULL THEN NULL WHEN last_heartbeat_at<NOW()-make_interval(secs=>$1::DOUBLE PRECISION) THEN 'offline' ELSE status END,'capabilities',capabilities)),'[]'::jsonb) FROM worker_nodes WHERE instance_id=ANY($2))",
+    )
+    .bind(context.lease_seconds.max(1) as f64).bind(context.pair.to_vec())
+    .fetch_one(&mut **tx).await?;
     let mut availability = [Availability::Unknown; 2];
     for (index, instance) in context.pair.iter().enumerate() {
         let node = nodes
@@ -164,12 +175,12 @@ pub(crate) async fn read_without_custody(
     };
     Ok(Shared {
         raw_revision: proof["raw"]["revision"].as_i64().unwrap_or(0),
-        context: context.clone(),
+        context,
         home,
         conflict,
         proof,
         availability,
-        owner: super::read_latest_owner_in_tx(tx, id).await?,
+        owner,
     })
 }
 

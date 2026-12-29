@@ -47,6 +47,14 @@ pub(crate) fn relay_executor(channel: u64) -> Option<String> {
 }
 
 pub fn configured_home(provider: &str, channel: u64) -> Option<(u64, String, bool)> {
+    read_home(provider, channel, false)
+}
+
+pub(crate) fn site_home(provider: &str, channel: u64) -> Option<(u64, String, bool)> {
+    read_home(provider, channel, true)
+}
+
+fn read_home(provider: &str, channel: u64, site_only: bool) -> Option<(u64, String, bool)> {
     super::with_boot_channels(|snapshot| {
         let boot = snapshot?;
         if provider == "antigravity" {
@@ -54,6 +62,9 @@ pub fn configured_home(provider: &str, channel: u64) -> Option<(u64, String, boo
             boot.agy_target(channel)?;
         } else if boot.kind(channel)? != provider_kind(provider)? {
             return None;
+        }
+        if site_only {
+            return boot.site_home(channel);
         }
         let (policy, home, routed) = boot.configured_home(channel)?;
         Some(
@@ -76,7 +87,7 @@ pub(crate) fn dormant_routed_child(provider: &str, channel: u64, target: &str) -
         && super::with_boot_channels(|boot| boot.is_some_and(|boot| boot.child_dormant(channel)))
 }
 
-pub(crate) async fn routed_home_ready(
+pub async fn routed_home_ready(
     provider: &str,
     channel: u64,
     raw: &str,
@@ -91,9 +102,8 @@ pub(crate) async fn routed_home_ready(
     {
         return false;
     }
-    if !configured_home(provider, channel).is_some_and(|(policy, home, routed)| {
-        parent == policy
-            && (home == target || !routed && relay_executor(channel).as_deref() == Some(target))
+    if !configured_home(provider, channel).is_some_and(|(policy, home, _)| {
+        parent == policy && (home == target || relay_executor(channel).as_deref() == Some(target))
     }) {
         return false;
     }
