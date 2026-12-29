@@ -1435,6 +1435,11 @@ fn unbinding_an_official_agy_relay_frees_the_conversation_for_another_thread_pg(
 }
 
 #[test]
+fn typed_screen_reply_survives_the_first_history_failure_pg() {
+    typed_screen(TypedCase::History);
+}
+
+#[test]
 fn agy_typed_screen_resumes_an_input_with_a_split_reply_once_pg() {
     typed_screen(TypedCase::Restart);
 }
@@ -1590,6 +1595,7 @@ async fn agy_typed_screen_settles_with_or_without_a_task_result() {
 }
 
 enum TypedCase {
+    History,
     BeforeFile(bool),
     Legacy(bool),
     Deleted,
@@ -1794,6 +1800,31 @@ fn typed_screen(case: TypedCase) {
             switch_window(&rig.pool, channel, true).await.unwrap();
         }
         writeln!(file, "{input}").unwrap();
+        if matches!(case, TypedCase::History) {
+            expect("from terminal").await;
+            rig.wire.fail_next_history.store(true, Ordering::SeqCst);
+            let tool = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":3,"status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"example.txt"}}]});
+            writeln!(file, "{tool}").unwrap();
+            poll_within(
+                async || {
+                    (!rig.wire.fail_next_history.load(Ordering::SeqCst))
+                        .then_some(())
+                        .ok_or_else(|| "no tool lookup".to_owned())
+                },
+                WAIT_CAP,
+                "tool history",
+            )
+            .await
+            .unwrap();
+            let result =
+                serde_json::json!({"type":"GENERIC","step_index":4,"status":"DONE","exit_code":0});
+            let reply = serde_json::json!({"type":"PLANNER_RESPONSE","step_index":5,"status":"DONE","content":"terminal answer"});
+            writeln!(file, "{result}\n{reply}").unwrap();
+            expect("terminal answer").await;
+            assert_eq!(posts_of(rig, "terminal answer"), 1);
+            gate.lost();
+            return;
+        }
         if external {
             if matches!(case, TypedCase::Remote) {
                 use crate::services::chat::{

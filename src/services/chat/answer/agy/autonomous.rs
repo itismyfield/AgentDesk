@@ -415,11 +415,8 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
             });
             live.record(fresh)?;
         }
-        if live.drain_all(&self.port, &self.delivery).await? != Progress::Complete {
-            return Ok(false);
-        }
         if !ended {
-            return Ok(true);
+            return Ok(live.drain_all(&self.port, &self.delivery).await? == Progress::Complete);
         }
         let plan = live.seal(segment, None, Default::default(), None)?;
         let (port, delivery) = (&self.port, &self.delivery);
