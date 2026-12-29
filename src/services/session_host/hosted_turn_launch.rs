@@ -8,7 +8,8 @@ use tokio::runtime::Handle;
 use super::event_stream::{FirstInput, FirstSubmitOutcome};
 use super::hosted_run::{HostedRun, taken, typed, unclear};
 use super::registry::{self, CoreExecution, core_host, end_session, live_process};
-use super::terminal_choice::{Mode, note_provider_live, switch_mode};
+use super::surface_policy::note_provider_live;
+use super::terminal_choice::{Mode, switch_mode};
 use super::thread_host::{hosted_parent, switch_resume, switching_to};
 use super::traits::InteractiveSessionHost;
 use super::{

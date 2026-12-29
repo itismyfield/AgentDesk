@@ -1,16 +1,25 @@
 use crate::config::session_hosts::boot::{core_on, has_core_assignment};
-use crate::domain::{ids::ChannelId, provider::ProviderKind};
+use crate::domain::{host_observation::HostKind, ids::ChannelId, provider::ProviderKind};
 use std::sync::OnceLock;
 
-use super::terminal_choice::{Mode, choices, saved_mode, switch_mode};
+use super::terminal_choice::{Mode, choices, note_live, saved_mode, switch_mode};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
+fn relay_only(channel: u64, provider: &str) -> bool {
+    PANE.get().and_then(|lookup| lookup(channel, provider)) == Some(false)
+}
+
+pub fn note_provider_live(channel: u64, provider: &str, live: Option<(HostKind, Mode)>) -> bool {
+    let agy = provider == "antigravity" && AGY.get().is_some_and(|owns| owns(channel));
+    if !agy && relay_only(channel, provider) {
+        return false;
+    }
+    note_live(channel, live);
+    true
+}
+
 pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
-    if PANE
-        .get()
-        .and_then(|lookup| lookup(channel, provider.as_str()))
-        == Some(false)
-    {
+    if relay_only(channel, provider.as_str()) {
         return Ok(Mode::Stream);
     }
     resolve_mode(channel, *provider == ProviderKind::Antigravity)

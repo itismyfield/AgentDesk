@@ -10,10 +10,8 @@ use tokio::time::{Instant, sleep, timeout};
 
 use super::model::is_agy_question;
 use super::registry::{CoreExecution, core_host, hosted_kinds};
-use super::surface_policy::{current_mode, mode};
-use super::terminal_choice::{
-    Mode, Moving as Pending, Restored, changing, choices, note_provider_live, switch_mode,
-};
+use super::surface_policy::{current_mode, mode, note_provider_live};
+use super::terminal_choice::{Mode, Moving as Pending, Restored, changing, choices, switch_mode};
 use super::thread_host::{
     PolicyHost, begin_move, install_choices, local_child_executor, order, parent_policy,
     registration, switch_resume, switching,

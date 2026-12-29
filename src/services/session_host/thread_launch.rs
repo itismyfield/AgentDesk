@@ -1,5 +1,6 @@
 use super::host_decision::HoldReason;
-use super::terminal_choice::{Mode, note_provider_live};
+use super::surface_policy::note_provider_live;
+use super::terminal_choice::Mode;
 use super::thread_host::{PolicyHost, parent_policy};
 use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_sessions::hosted_execution::{
