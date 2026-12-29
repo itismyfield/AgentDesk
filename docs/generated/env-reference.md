@@ -12,7 +12,7 @@ file. `Description` comes from the variable-name table in
 
 Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this file drifts.
 
-- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 54
+- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 55
 - Platform and third-party variables: 38
 
 ## AgentDesk variables
@@ -22,6 +22,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `ADK_BUSY_INJECT_DISCORD_CHANNELS` | `src/services/chat/input/busy_send.rs` | `ADK_BUSY_INJECT_DISCORD_CHANNELS` opens busy-turn injection of admitted Discord text, read once per process: `*` or channel ids split by commas or spaces, thr… |
 | `ADK_FORCE_LOCAL_MEMORY` | `src/server/routes/memory_api.rs` | `ADK_FORCE_LOCAL_MEMORY=1` → always Local (testing / escape hatch). |
 | `ADK_HOSTED_ADMISSION` | `src/services/hosted_admission.rs` | Hosted admission kill switch: `ADK_HOSTED_ADMISSION`, read once, and a stop file that, once seen, keeps admission stopped until restart. |
+| `ADK_IMESSAGE_CHANNEL` | `src/services/imsg_reply/mod.rs` |  |
 | `ADK_IMSG_OBLIGATIONS` | `src/services/imsg_reply/mod.rs` |  |
 | `ADK_INTAKE_ROUTING_MODE` | `src/services/cluster/intake_routing_config.rs` |  |
 | `ADK_MACHINE_RESOURCE_RETENTION_DAYS` | `src/services/cluster/machine_resources/store.rs` |  |

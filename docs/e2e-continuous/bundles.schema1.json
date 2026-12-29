@@ -147,7 +147,7 @@
     },
     "E-11": {
       "path": "tests/e2e/tui_relay/scenarios/E-11-dual-channel-concurrency.yaml",
-      "sha256": "8e5802541ec3a94a57f9ac52c89eb7693fcf1c46bd563af171e99befad85c873",
+      "sha256": "4ddfb5a2bdc78da6d2715a45fed12180c84443f3c61b1e9ddf51580b0c5adcd0",
       "coverage_class": "live",
       "cells": []
     },
@@ -245,7 +245,7 @@
     },
     "E-35": {
       "path": "tests/e2e/tui_relay/scenarios/E-35-durable-delivery-record.yaml",
-      "sha256": "7ac7a609c087f4c942e595732edf763910518c6fd776077899043752fd65fde3",
+      "sha256": "45725276398024339ceac140335c04b4304f9980fafcdabc9f73b51cf1a35f8e",
       "coverage_class": "live",
       "cells": [
         "claude-hc",
