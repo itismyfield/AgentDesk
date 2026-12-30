@@ -34,7 +34,7 @@
 | `GET` | `/api/agents/{id}/transcripts/live` | `agents::agent_live_transcripts` | `src/server/routes/agents/transcripts.rs:223` | `src/server/routes/domains/runtime.rs:130` |
 | `GET` | `/api/agents/{id}/transcripts/{turn_id}` | `agents::agent_transcript_detail` | `src/server/routes/agents/transcripts.rs:144` | `src/server/routes/domains/runtime.rs:134` |
 | `GET` | `/api/agents/{id}/turn` | `agents::agent_turn` | `src/server/routes/agents.rs:179` | `src/server/routes/domains/runtime.rs:122` |
-| `POST` | `/api/agents/{id}/turn/deliver` | `agents_turn_deliver::deliver_turn_input` | `src/server/routes/agents_turn_deliver.rs:129` | `src/server/routes/domains/runtime.rs:124` |
+| `POST` | `/api/agents/{id}/turn/deliver` | `agents_turn_deliver::deliver_turn_input` | `src/server/routes/agents_turn_deliver.rs:106` | `src/server/routes/domains/runtime.rs:124` |
 | `POST` | `/api/agents/{id}/turn/start` | `agents::start_agent_turn` | `src/server/routes/agents.rs:193` | `src/server/routes/domains/runtime.rs:123` |
 | `POST` | `/api/agents/{id}/turn/stop` | `agents::stop_agent_turn` | `src/server/routes/agents_stop.rs:16` | `src/server/routes/domains/runtime.rs:128` |
 | `GET` | `/api/audit-logs` | `analytics::audit_logs` | `src/server/routes/analytics.rs:125` | `src/server/routes/domains/analytics.rs:19` |
@@ -71,11 +71,11 @@
 | `GET` | `/api/decision-inbox/{request_id}` | `decision_inbox::detail` | `src/server/routes/decision_inbox.rs:123` | `src/server/routes/domains/runtime.rs:238` |
 | `POST` | `/api/decision-inbox/{request_id}/opinions` | `decision_inbox::opine` | `src/server/routes/decision_inbox.rs:256` | `src/server/routes/domains/runtime.rs:246` |
 | `POST` | `/api/decision-inbox/{request_id}/selection` | `decision_inbox::select` | `src/server/routes/decision_inbox.rs:185` | `src/server/routes/domains/runtime.rs:242` |
-| `POST` | `/api/decisions` | `decisions::ask` | `src/server/routes/decisions.rs:25` | `src/server/routes/domains/runtime.rs:221` |
-| `GET` | `/api/decisions/{id}` | `decisions::show` | `src/server/routes/decisions.rs:119` | `src/server/routes/domains/runtime.rs:225` |
-| `POST` | `/api/decisions/{id}/close` | `decisions::close` | `src/server/routes/decisions.rs:173` | `src/server/routes/domains/runtime.rs:227` |
-| `POST` | `/api/decisions/{id}/reply` | `decisions::reply` | `src/server/routes/decisions.rs:161` | `src/server/routes/domains/runtime.rs:226` |
-| `POST` | `/api/decisions/{id}/result` | `decisions::result` | `src/server/routes/decisions.rs:190` | `src/server/routes/domains/runtime.rs:228` |
+| `POST` | `/api/decisions` | `decisions::ask` | `src/server/routes/decisions.rs:27` | `src/server/routes/domains/runtime.rs:221` |
+| `GET` | `/api/decisions/{id}` | `decisions::show` | `src/server/routes/decisions.rs:122` | `src/server/routes/domains/runtime.rs:225` |
+| `POST` | `/api/decisions/{id}/close` | `decisions::close` | `src/server/routes/decisions.rs:176` | `src/server/routes/domains/runtime.rs:227` |
+| `POST` | `/api/decisions/{id}/reply` | `decisions::reply` | `src/server/routes/decisions.rs:164` | `src/server/routes/domains/runtime.rs:226` |
+| `POST` | `/api/decisions/{id}/result` | `decisions::result` | `src/server/routes/decisions.rs:193` | `src/server/routes/domains/runtime.rs:228` |
 | `GET` | `/api/discord/bindings` | `discord::list_bindings` | `src/server/routes/discord.rs:87` | `src/server/routes/domains/integrations.rs:44` |
 | `POST` | `/api/discord/card` | `health_api::card_handler` | `src/server/routes/health_api.rs:568` | `src/server/routes/domains/ops.rs:18` |
 | `GET` | `/api/discord/channels/{id}` | `discord::channel_info` | `src/server/routes/discord.rs:462` | `src/server/routes/domains/integrations.rs:49` |
