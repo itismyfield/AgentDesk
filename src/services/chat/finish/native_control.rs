@@ -120,20 +120,23 @@ pub(super) async fn ended_codex(
     .ok()?
 }
 
-impl ChannelOwner {
-    pub async fn cancel_owned(&self, id: &AttemptId) -> Result<(), String> {
-        cancel_attempt(&mut *self.lock().await, id).await
-    }
+pub enum Cancellation {
+    Discard,
+    Recovered,
+    Ended,
+    Switched,
 }
 
-pub(super) async fn cancel_attempt(state: &mut ChannelStore, id: &AttemptId) -> Result<(), String> {
-    settle_unreceived(state, id, Some(EffectReason::Outcome)).await
+impl ChannelOwner {
+    pub async fn cancel_owned(&self, id: &AttemptId) -> Result<(), String> {
+        settle_unreceived(&mut *self.lock().await, id, Some(Cancellation::Discard)).await
+    }
 }
 
 pub(super) async fn settle_unreceived(
     state: &mut ChannelStore,
     id: &AttemptId,
-    cancel: Option<EffectReason>,
+    cancel: Option<Cancellation>,
 ) -> Result<(), String> {
     let input = state
         .settlement()
@@ -144,14 +147,23 @@ pub(super) async fn settle_unreceived(
     }
     let keyed = cancel.is_some();
     let attr = input.attribution.as_ref().filter(|_| keyed);
-    let reason = if attr.is_some_and(|a| a.can_offer_resend())
-        && matches!(
+    let stopped = || {
+        matches!(
             state.settlement().native_control_result(id),
             Some(NativeControlResult::InterruptAccepted | NativeControlResult::Ended)
-        ) {
-        EffectReason::Unanswered
-    } else {
-        cancel.unwrap_or(EffectReason::Outcome)
+        )
+    };
+    let unanswered = match cancel {
+        None | Some(Cancellation::Discard) => false,
+        Some(Cancellation::Switched) => true,
+        Some(Cancellation::Recovered | Cancellation::Ended) => attr.is_some_and(|a| {
+            if a.owning_episode.is_some() {
+                return a.can_offer_resend() && stopped();
+            }
+            !matches!(cancel, Some(Cancellation::Recovered))
+                || input.phase.source().is_some()
+                || state.restart_keyed(id).is_none()
+        }),
     };
     let origins = attr
         .and_then(|attribution| attribution.owning_episode.as_ref())
@@ -166,7 +178,11 @@ pub(super) async fn settle_unreceived(
         proof: None,
         origins,
         confirmed_at: chrono::Utc::now(),
-        reason,
+        reason: if unanswered {
+            EffectReason::Unanswered
+        } else {
+            EffectReason::Outcome
+        },
     };
     let command = if keyed {
         Command::CommitControl(Control::Cancelled { row: None })

@@ -1,4 +1,5 @@
 use super::super::{Arc, SharedData};
+use super::{Cancellation, Run, settle_unreceived};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedState,
 };
@@ -13,7 +14,7 @@ use crate::services::claude::hosted_turn::{HoldRelease, release_hold};
 use crate::services::codex::hosted_turn::restart_intent;
 use crate::services::session_host::registry::end_left;
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, AttemptPhase, EffectReason, OriginalGroup,
+    AttemptId, AttemptPhase, OriginalGroup,
 };
 use crate::services::turn_summary_line::{Footer, Outcome, quota::legacy_started, render};
 
@@ -114,6 +115,33 @@ impl Exited<'_> {
         if ended.is_empty() {
             return Ok(ended);
         }
+        drop(state);
+        let ports = shared.native_effects();
+        for (id, _) in &ended {
+            ports.settle_terminal(owner, id, Run::Ended).await;
+        }
+        let mut state = owner.lock().await;
+        let settlement = state.settlement();
+        if settlement
+            .clear_fence()
+            .is_some_and(|clear| !clear.confirmed())
+        {
+            return Ok(Vec::new());
+        }
+        let pending: Vec<_> = ended
+            .iter()
+            .map(|(id, _)| id)
+            .filter(|id| {
+                !settlement.native_control_ends(id)
+                    && settlement
+                        .attempt(id)
+                        .is_some_and(|input| input.phase.unresolved())
+            })
+            .collect();
+        if let Some(footer) = pending.iter().find_map(|id| notify.remove(*id)) {
+            let body = render(Outcome::Interrupted, footer);
+            retained_notice::provider_exit(pool, provider, channel.get(), nonce, &body).await?;
+        }
         if let Some((row, record)) = live {
             end_left(record)
                 .await
@@ -122,30 +150,10 @@ impl Exited<'_> {
                 .await
                 .map_err(|error| format!("{error:?}"))?;
         }
+        for id in pending {
+            settle_unreceived(&mut state, id, Some(Cancellation::Ended)).await?;
+        }
         drop(state);
-        let mut interrupted = None;
-        for (id, _) in &ended {
-            let cancelled = shared
-                .native_effects()
-                .resolve_ended(owner, id, |store| {
-                    let state = store.settlement();
-                    (!state.native_control_ends(id)
-                        && state.clear_fence().is_none_or(|clear| clear.confirmed()))
-                    .then_some(EffectReason::Outcome)
-                })
-                .await?;
-            if cancelled && let Some(footer) = notify.remove(id) {
-                interrupted = Some(footer);
-            }
-        }
-        if let Some(footer) = interrupted {
-            let body = render(Outcome::Interrupted, footer);
-            if let Err(detail) =
-                retained_notice::provider_exit(pool, provider, channel.get(), nonce, &body).await
-            {
-                tracing::warn!(channel_id = channel.get(), %detail, "provider exit notice unavailable");
-            }
-        }
         let process = self
             .current
             .and_then(|(_, record)| record.expected.as_ref())

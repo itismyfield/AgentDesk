@@ -1,5 +1,7 @@
-use super::native_control::{active_hosted, ended_codex, idle_attempt};
-use super::native_effects::{NativeEffectPorts, capture_evidence, drain_reactions};
+use super::native_control::{
+    Cancellation, active_hosted, ended_codex, idle_attempt, settle_unreceived,
+};
+use super::native_effects::{EffectProgress, NativeEffectPorts, capture_evidence, drain_reactions};
 use super::terminal_handler::native_supply::{
     check_origin, check_target,
     native_completion::persist_ticketless,
@@ -241,21 +243,24 @@ pub async fn recover_head(
     Ok(())
 }
 
-pub async fn settle_switched(shared: &Arc<SharedData>, channel: ChannelId) -> Result<(), String> {
+pub async fn settle_switched(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+) -> Result<HashSet<AttemptId>, String> {
     if crate::services::session_host::thread_host::switching(channel.get()).is_none() {
-        return Ok(());
+        return Ok(HashSet::new());
     }
     let Some(pool) = shared.pg_pool.as_ref() else {
-        return Ok(());
+        return Ok(HashSet::new());
     };
     match canonical_host(shared, pool, channel).await {
         HostedLookup::Found(row) => match &row.record {
             HostedRecord::Known(record) if record.state == HostedState::Retired => {
-                restart_ended(shared, channel, &record.execution_nonce).await
+                restart_inputs(shared, channel, &record.execution_nonce).await
             }
-            _ => Ok(()),
+            _ => Ok(HashSet::new()),
         },
-        HostedLookup::Missing => Ok(()),
+        HostedLookup::Missing => Ok(HashSet::new()),
         HostedLookup::Conflict(_) | HostedLookup::Unknown(_) => {
             Err("switched execution unconfirmed".into())
         }
@@ -267,12 +272,24 @@ pub async fn restart_ended(
     channel: ChannelId,
     nonce: &str,
 ) -> Result<(), String> {
+    if restart_inputs(shared, channel, nonce).await?.is_empty() {
+        Ok(())
+    } else {
+        Err("native resend notice pending".into())
+    }
+}
+
+async fn restart_inputs(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    nonce: &str,
+) -> Result<HashSet<AttemptId>, String> {
     use crate::services::chat::marks::TurnViewState::Queued;
     let Some(owners) = shared.restart.native_channel_owners.get() else {
-        return Ok(());
+        return Ok(HashSet::new());
     };
     let Some(owner) = owners.existing(channel.get()).await? else {
-        return Ok(());
+        return Ok(HashSet::new());
     };
     let mailbox = shared.mailbox(channel);
     let inputs = shared.native_effects().untold_inputs(channel, None).await?;
@@ -281,6 +298,7 @@ pub async fn restart_ended(
     let mut markers = Vec::new();
     let result = async {
         let mut failure = None;
+        let mut deferred = HashSet::new();
         for (key, _) in inputs {
             let mut store = owner.lock().await;
             let id = AttemptId {
@@ -313,7 +331,7 @@ pub async fn restart_ended(
                     .resolve_ended(&owner, &id, |store| {
                         store
                             .restart_group(&id, nonce)
-                            .map(|_| EffectReason::Unanswered)
+                            .map(|_| Cancellation::Switched)
                     })
                     .await?;
             } else {
@@ -330,14 +348,19 @@ pub async fn restart_ended(
                 }
                 drop(store);
             }
-            let error = match settle_ended(shared, &owner, &id, false).await {
-                Ok(true) => continue,
-                Ok(false) => "native settlement pending".into(),
+            let error = match settle_ended(shared, &owner, &id, None).await {
+                Ok(EffectProgress::Settled) => continue,
+                Ok(EffectProgress::NoticePending(_, detail)) => {
+                    tracing::warn!(channel_id = channel.get(), attempt = %id.key, %detail, "native resend notice pending");
+                    deferred.insert(id);
+                    continue;
+                }
+                Ok(EffectProgress::Pending) => "native settlement pending".into(),
                 Err(error) => error,
             };
             failure.get_or_insert(error);
         }
-        failure.map_or(Ok(()), Err)
+        failure.map_or(Ok(deferred), Err)
     }
     .await;
     if !futures::future::join_all(markers).await.is_empty() {
@@ -371,10 +394,11 @@ pub async fn recover_ended(
     clear: Option<(&HostedLookup, Option<&AttemptId>)>,
     observed: Option<&ProviderRow>,
 ) -> Result<Option<HashSet<AttemptId>>, String> {
-    if clear.is_none() && observed.is_none() {
-        settle_switched(shared, channel).await?;
-    }
-    let mut deferred = HashSet::new();
+    let mut deferred = if clear.is_none() && observed.is_none() {
+        settle_switched(shared, channel).await?
+    } else {
+        HashSet::new()
+    };
     let state = owner.lock().await;
     let settlement = state.settlement();
     if settlement
@@ -386,6 +410,7 @@ pub async fn recover_ended(
     }
     let provider = shared.provider.as_str();
     let mut candidates = settlement.held_recovery_candidates(provider);
+    candidates.retain(|(id, ..)| !deferred.contains(id));
     let active = active_hosted(&state, provider, clear.is_none(), observed.is_some());
     if candidates.is_empty() && active.is_empty() {
         return Ok(Some(deferred));
@@ -515,9 +540,15 @@ pub async fn recover_ended(
     let mut complete = true;
     let mut failure = None;
     for (id, cancel) in ended {
-        match settle_ended(shared, owner, &id, cancel).await {
-            Ok(settled) => complete &= settled,
-            Err(detail) => {
+        let reason = if ordinary {
+            Cancellation::Recovered
+        } else {
+            Cancellation::Discard
+        };
+        match settle_ended(shared, owner, &id, cancel.then_some(reason)).await {
+            Ok(EffectProgress::Settled) => {}
+            Ok(EffectProgress::Pending) => complete = false,
+            Ok(EffectProgress::NoticePending(_, detail)) | Err(detail) => {
                 tracing::warn!(channel_id = channel.get(), attempt = %id.key, %detail, "native execution recovery pending");
                 failure.get_or_insert(detail);
                 deferred.insert(id);
@@ -534,10 +565,10 @@ pub async fn settle_ended(
     shared: &Arc<SharedData>,
     owner: &ChannelOwner,
     id: &AttemptId,
-    cancel: bool,
-) -> Result<bool, String> {
+    cancel: Option<Cancellation>,
+) -> Result<EffectProgress, String> {
     let ports = shared.native_effects();
-    if cancel {
+    if let Some(cause) = cancel {
         let clearing = owner
             .lock()
             .await
@@ -547,12 +578,10 @@ pub async fn settle_ended(
         if clearing {
             cancel_captured(owner, id).await?;
         } else {
-            ports
-                .resolve_ended(owner, id, |_| Some(EffectReason::Outcome))
-                .await?;
+            ports.resolve_ended(owner, id, |_| Some(cause)).await?;
         }
     }
-    ports.drive_execution(owner, id, true).await
+    ports.drive_effects(owner, id, true).await
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -583,7 +612,7 @@ impl NativeEffectPorts<'_> {
     ) -> Result<bool, String> {
         self.resolve_ended(owner, id, |store| {
             (store.settlement().native_control_result(id) == Some(NativeControlResult::Ended))
-                .then_some(EffectReason::Outcome)
+                .then_some(Cancellation::Ended)
         })
         .await?;
         self.drive(owner, id).await
@@ -593,8 +622,8 @@ impl NativeEffectPorts<'_> {
         &self,
         owner: &ChannelOwner,
         id: &AttemptId,
-        cancellation: impl FnOnce(&ChannelStore) -> Option<EffectReason>,
-    ) -> Result<bool, String> {
+        cancellation: impl FnOnce(&ChannelStore) -> Option<Cancellation>,
+    ) -> Result<(), String> {
         self.settle_terminal(owner, id, Run::Ended).await;
         let mut store = owner.lock().await;
         let input = store
@@ -602,16 +631,15 @@ impl NativeEffectPorts<'_> {
             .attempt(id)
             .ok_or("ended input missing")?;
         if !input.phase.unresolved() {
-            return Ok(false);
+            return Ok(());
         }
         let Some(reason) = cancellation(&store) else {
-            return Ok(false);
+            return Ok(());
         };
         if store.native_ticket(id).is_none() {
             return Err("native control ticket missing".into());
         }
-        super::native_control::settle_unreceived(&mut store, id, Some(reason)).await?;
-        Ok(true)
+        settle_unreceived(&mut store, id, Some(reason)).await
     }
 
     pub async fn settle_if_answered(&self, owner: &ChannelOwner, id: &AttemptId) {
@@ -1121,12 +1149,7 @@ impl Port {
             })
             .collect();
         for (id, keyed) in ids {
-            super::native_control::settle_unreceived(
-                &mut state,
-                &id,
-                keyed.then_some(EffectReason::Outcome),
-            )
-            .await?;
+            settle_unreceived(&mut state, &id, keyed.then_some(Cancellation::Ended)).await?;
         }
         Ok(())
     }
@@ -1222,7 +1245,9 @@ impl Port {
                 }
             }
             for id in cancel {
-                if let Err(detail) = super::native_control::cancel_attempt(&mut handle, &id).await {
+                if let Err(detail) =
+                    settle_unreceived(&mut handle, &id, Some(Cancellation::Ended)).await
+                {
                     tracing::debug!(channel_id = self.channel, %detail, "native superseded input pending");
                 } else {
                     effects.push((id, true));
