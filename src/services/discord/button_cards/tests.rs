@@ -1911,6 +1911,11 @@ fn permission_reconnect(forged: bool) {
                         assert!(hook.try_wait().unwrap().is_none());
                         assert_eq!(buttons(&desk.shown(1).await), buttons(&card));
                         desk.hook("Stop", "", None, json!({})).await;
+                        desk.closed_with(
+                            1,
+                            "카드 대기가 끝났어요. 창이 남아 있으면 터미널에서 답해 주세요.",
+                        )
+                        .await;
                     } else {
                         assert!(card.to_string().contains("attachment://command.txt"));
                         assert_eq!(
