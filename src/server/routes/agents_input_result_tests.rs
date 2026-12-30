@@ -13,6 +13,8 @@ use tower::ServiceExt;
 use super::super::{AppState, domains};
 
 const REMOTE: &str = "100.64.0.11:50000";
+#[cfg(unix)]
+const OTHER_PEER: &str = "100.64.0.12:50000";
 
 fn router_with(config: crate::config::Config, pg_pool: Option<sqlx::PgPool>) -> Router {
     let cluster_instance_id = config.cluster.instance_id.clone();
@@ -266,7 +268,7 @@ async fn only_a_verified_forwarder_can_read_input_result_and_cannot_write_pg() {
     );
     for (peer, headers) in [
         (None, vec![by, owner]),
-        (Some("100.64.0.12:50000"), vec![by, owner]),
+        (Some(OTHER_PEER), vec![by, owner]),
         (Some(REMOTE), vec![]),
         (Some(REMOTE), vec![(by.0, "unknown"), owner]),
         (Some(REMOTE), vec![by, (by.0, "unknown"), owner]),
@@ -286,8 +288,12 @@ async fn only_a_verified_forwarder_can_read_input_result_and_cannot_write_pg() {
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(body["error"], "caller_not_allowed");
     }
-    for path in ["/agents/work/turn/deliver", "/agents/work/remote-requests"] {
-        let request = Request::post(path)
+    for request in [
+        Request::head(uri),
+        Request::post("/agents/work/turn/deliver"),
+        Request::post("/agents/work/remote-requests"),
+    ] {
+        let request = request
             .extension(ConnectInfo(sender))
             .header(by.0, by.1)
             .header(owner.0, owner.1)
@@ -411,6 +417,32 @@ async fn follow_live_owner(token: bool, outcome: crate::db::turns::TerminalOutco
         let (status, absent) = ask(path).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{absent}");
         assert_eq!(absent["error"], "origin_not_found");
+    }
+    if !token {
+        registered_node(&pool, "gateway", OTHER_PEER.parse().unwrap(), false).await;
+        let logs = tempfile::NamedTempFile::new_in(gateway_root.path()).unwrap();
+        crate::logging::test_capture::pin_callsite_interest();
+        let _capture = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .without_time()
+                .with_max_level(tracing::Level::WARN)
+                .with_writer(Arc::new(logs.reopen().unwrap()))
+                .finish(),
+        );
+        let (status, unknown) = ask(uri).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(unknown["reason"], "owner_unavailable");
+        let warnings = std::fs::read_to_string(logs.path()).unwrap();
+        let mut denials = warnings
+            .lines()
+            .filter(|line| line.contains("caller_not_allowed"));
+        let warning = denials.next().expect("missing peer rejection");
+        assert!(denials.next().is_none());
+        assert!(warning.contains("403"));
+        for private in [origin, "G%2Bremote", &sender.ip().to_string(), &raw] {
+            assert!(!warning.contains(private));
+        }
     }
     server.abort();
     let _ = await_within(server, WAIT_CAP).await;

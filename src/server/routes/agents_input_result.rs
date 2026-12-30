@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::AppState;
 use super::agents_remote_requests::{RemoteRequest, exchange};
 use super::agents_turn_deliver::card::handoff_owner;
-use super::auth::HumanInputCaller;
+use super::auth::{HumanInputCaller, InputResultCaller};
 use super::respond::{Reply, fail, turn_pool};
 use crate::config::session_hosts::local_node;
 use crate::domain::provider::ProviderKind;
@@ -29,7 +29,7 @@ pub struct InputResultQuery {
 }
 
 pub async fn input_result(
-    _caller: HumanInputCaller,
+    _caller: InputResultCaller,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<InputResultQuery>,
@@ -130,6 +130,26 @@ pub async fn input_result(
     } else if status == StatusCode::NOT_FOUND && body["error"] == "origin_not_found" {
         Err(missing)
     } else {
+        let reason = match body["code"].as_str().or_else(|| body["error"].as_str()) {
+            Some("session_forward_failed" | "session_forward_invalid_response") => {
+                return Err(unknown("owner_unavailable"));
+            }
+            Some(
+                code @ ("caller_not_allowed"
+                | "unauthorized"
+                | "session_forward_owner_conflict"
+                | "agent_not_found"
+                | "input_result_unavailable"
+                | "peer_not_allowed"
+                | "host_not_allowed"),
+            ) => code,
+            _ => "invalid_response",
+        };
+        tracing::warn!(
+            status = status.as_u16(),
+            reason,
+            "input result forwarding failed"
+        );
         Err(unknown("owner_unavailable"))
     }
 }
