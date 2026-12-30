@@ -68,11 +68,14 @@ impl InteractiveSessionHost for HcHost {
         Some(&self.socket.at)
     }
 
-    fn visible_screen(&self, session: HostSessionRef<'_>) -> Option<String> {
+    fn visible_screen(&self, session: HostSessionRef<'_>) -> Result<Option<String>, HostError> {
         let params = json!({"terminal": session.name, "lines": 0});
-        let read = self.socket.call("terminal.read", params, READ_WAIT).ok()?;
-        (read["complete"] == true && read["how"] == "screen").then_some(())?;
-        Some(read["text"].as_str()?.to_owned())
+        let read = self.socket.call("terminal.read", params, READ_WAIT)?;
+        let text = read["text"]
+            .as_str()
+            .filter(|_| read["complete"] == true && read["how"] == "screen")
+            .ok_or_else(|| HostError::Protocol("incomplete terminal screen".into()))?;
+        Ok(Some(text.to_owned()))
     }
 
     fn capabilities(&self) -> HostCapabilities {

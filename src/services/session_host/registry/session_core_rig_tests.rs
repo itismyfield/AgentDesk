@@ -110,6 +110,7 @@ pub struct World {
     pub on_key: Option<KeyProgram>,
     pub before_kill: Option<Box<dyn FnOnce() + Send>>,
     pub miss_one: bool,
+    pub incomplete_screen: bool,
     pub before_read: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -275,7 +276,8 @@ impl World {
             "terminal.get" => found.map(|index| self.record(index)).ok_or("not_found"),
             "terminal.read" => {
                 let session = &self.sessions[live?];
-                Ok(json!({"text": session.screen, "complete": true, "how": "screen"}))
+                let complete = !std::mem::take(&mut self.incomplete_screen);
+                Ok(json!({"text": session.screen, "complete": complete, "how": "screen"}))
             }
             "events.subscribe" => found
                 .map(|index| json!({"seq": 1, "channel": null, "terminals": [self.record(index)]}))

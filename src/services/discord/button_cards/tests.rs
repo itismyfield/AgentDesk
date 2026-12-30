@@ -3384,6 +3384,38 @@ fn a_menu_click_cannot_answer_a_login_that_replaced_it_pg() {
 
 #[cfg(unix)]
 #[test]
+fn incomplete_screen_reads_preserve_the_model_card_and_its_pending_pick_pg() {
+    let host = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(host, (86_032_750, None), async |desk| {
+        {
+            let mut world = desk.core.world();
+            world.sessions[0].report("idle");
+            world.sessions[0].screen = CLAUDE_MODELS
+                .replace("Sonnet 5.6 ✔", "Sonnet 5.6")
+                .replace("Default (recommended)", "Default (recommended) ✔")
+                .replace(
+                    "Use /fast to turn on fast mode (Opus 5.5).",
+                    "Fast mode is on (/fast). Switching models can turn it off.",
+                );
+            world.on_key = Some(Box::new(|session, _| session.screen.clear()));
+        }
+        desk.tick().await;
+        let card = desk.shown(1).await;
+        assert_eq!(buttons(&card)[0].0, "1. Default (recommended) ✔");
+        desk.core.world().incomplete_screen = true;
+        desk.tick().await;
+        desk.tick().await;
+        desk.core.world().incomplete_screen = true;
+        assert!(desk.press(1, &card, 2).await);
+        desk.closed_with(1, "앞 메뉴가 닫혔어요").await;
+        desk.tick().await;
+        assert_eq!(desk.keys(), ["3"]);
+        assert_eq!(desk.posts(), 1);
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
     use crate::services::session_host::HostKind::HerdrCore;
     let codex = r#"Select Model and Effort
@@ -3399,14 +3431,6 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
   8. GPT-6 Luna             Fast and affordable model for easier tasks.
 ↓
   enter select · esc back"#;
-    let limit = r#"────────────────────────────────────────────────────────────────────────────────
-  You've hit your usage limit for the current model.
-  You can continue with the fallback model until the limit resets.
-
-  ❯ 1. Continue with the fallback model
-    2. Wait until reset
-
-  Enter to confirm · Esc to cancel"#;
     let models = &[
         "1. Default (recommended)",
         "2. Opus 5.6",
@@ -3424,7 +3448,6 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
         "7. GPT-6 Sol",
         "8. GPT-6 Luna",
     ][..];
-    let fallback = &["1. Continue with the fallback model", "2. Wait until reset"][..];
     for (offset, (provider, screen, labels, description)) in [
         (
             ProviderKind::Claude,
@@ -3437,12 +3460,6 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
             codex,
             gpt,
             "Fast and affordable model for easier tasks.",
-        ),
-        (
-            ProviderKind::Claude,
-            limit,
-            fallback,
-            "You can continue with the fallback model until the limit resets.",
         ),
     ]
     .into_iter()
@@ -3460,11 +3477,21 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
                     {
                         let mut host = desk.core.world();
                         host.sessions[0].report("idle");
-                        host.sessions[0].screen = screen.to_owned();
-                        host.on_key = None;
+                        host.sessions[0].screen = if thread {
+                            screen.replace("\n↓\n", "\n")
+                        } else {
+                            screen.to_owned()
+                        };
+                        host.on_key = Some(Box::new(move |session, _| {
+                            if thread {
+                                session.screen.clear();
+                            }
+                        }));
                     }
                     desk.tick().await;
                     let card = desk.shown(1).await;
+                    let held = super::super::session_choice::waiting(&desk.rig.shared, id).await;
+                    assert_eq!(held, Ok(None));
                     let displayed = buttons(&card);
                     assert_eq!(
                         displayed.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(),
@@ -3476,7 +3503,11 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
                     let (a, b) =
                         tokio::join!(desk.press(1, &card, last), desk.press(1, &card, last));
                     assert_ne!(a, b);
-                    desk.disabled(1).await;
+                    if thread {
+                        desk.closed_with(1, "앞 메뉴가 닫혔어요").await;
+                    } else {
+                        desk.closed_with(1, "결과를 확인하지 못했어요").await;
+                    }
                     desk.tick().await;
                     assert!(!desk.press(1, &card, 0).await);
                     desk.core.world().sessions[0].screen.clear();

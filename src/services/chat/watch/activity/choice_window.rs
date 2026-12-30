@@ -3,7 +3,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedState,
 };
 use crate::services::session_host::registry;
-use adk_runtime::services::agent_protocol::choice::{ChoiceRequest, permission_open};
+use adk_runtime::services::agent_protocol::choice::ChoiceRequest;
 use tokio::sync::watch;
 
 pub static CHOICE_WINDOWS: LazyLock<watch::Sender<HashMap<u64, Option<ChoiceWindow>>>> =
@@ -27,54 +27,49 @@ pub(super) fn screen_question(
     provider: &str,
     core: &CoreExecution,
     status: &Osc7501Record,
-) -> Option<WindowQuestion> {
-    if !status.rests() || permission_open(core.execution_nonce()) {
-        return None;
-    }
-    let stamp = status.window_stamp()?;
+) -> Result<Option<WindowQuestion>, HostError> {
+    let Some(stamp) = status.window_stamp().filter(|_| status.rests()) else {
+        return Ok(None);
+    };
     let screen = core.host().visible_screen(core.session())?;
-    let question = menu(provider, &screen)?;
-    Some(WindowQuestion {
+    let question = screen.as_deref().and_then(|text| menu(provider, text));
+    Ok(question.map(|question| WindowQuestion {
         request: (stamp as u64, String::new(), question),
         input: QuestionInput::Number,
-    })
+    }))
 }
 
 fn menu(provider: &str, screen: &str) -> Option<ChoiceRequest> {
     use regex::Regex;
     static CLAUDE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"(?m)^ *(Select model\s+Your pick is the default for new sessions\. For other models, use --model\.)\s+",
-            r"((?: *(?:❯ )?[1-9]\.  (?:Default \(recommended\)|(?:Opus|Fable|Sonnet|Haiku) [0-9]{1,2}\.[0-9](?: ✔)?)",
-            r"  +[a-zA-Z0-9 ·.,-]+\n){2,9}) *▸   More models\s+",
-            r"[◐◉] [a-zA-Z]+ effort(?: \(default\))? ←/→ to adjust\s+",
-            r"Use /fast to turn on fast mode \(Opus [0-9]+\.[0-9]+\)\.\s+",
-            r"↑/↓ to navigate · s to use this session only · enter to save · esc to cancel\s*\z"
-        )).unwrap()
+            r"(?m)^ *(Select model(?: *\n +Your pick [^\n]*)?)\s+",
+            r"((?: *(?:❯ )?[1-9]\. +\S[^\n]*\n){2,9})",
+            r"(?: *(?:[^\s0-9❯][^\n]*)?\n)*",
+            r" *↑/↓ to navigate · s to use this session only · enter to save · esc to cancel\s*\z"
+        ))
+        .unwrap()
     });
     static CODEX: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?m)^ *(Select Model and Effort)\s+",
-            r"((?: *(?:› )?[1-9]\. GPT-[0-9]{1,2}(?:\.[0-9])? (?:Astra|Sol|Terra|Luna)(?: \(current\))?",
-            r"  +[a-zA-Z0-9 .,-]+\n){2,9}) *↓\s+enter select · esc back\s*\z"
-        )).unwrap()
-    });
-    static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"(?m)^ *(You've hit your usage limit for the current model\.\s+",
-            r"You can continue with the fallback model until the limit resets\.)\s+",
-            r"(❯ 1\. Continue with the fallback model\n +2\. Wait until reset)\s+",
-            r"Enter to confirm · Esc to cancel\s*\z"
+            r"((?: *(?:› )?[1-9]\. +\S[^\n]*\n){2,9})",
+            r"\s*(?:↓\s+)?enter select · esc back\s*\z"
         ))
         .unwrap()
     });
     let menu = match provider {
-        "claude" => CLAUDE.captures(screen).or_else(|| LIMIT.captures(screen)),
+        "claude" => CLAUDE.captures(screen),
         "codex" => CODEX.captures(screen),
         _ => None,
     }?;
     let cursor = ['❯', '›'];
-    if menu[2].matches(cursor).count() != 1 {
+    if menu[2]
+        .lines()
+        .filter(|s| s.trim_start().starts_with(cursor))
+        .count()
+        != 1
+    {
         return None;
     }
     let mut options = Vec::new();
@@ -119,8 +114,9 @@ impl ChoiceWindow {
 
     pub fn current_question(&self, channel: u64, core: &CoreExecution) -> Option<bool> {
         if self.answers_with(QuestionInput::Number) {
-            let visible = screen_question(&self.owner.provider, core, self.record.as_ref()?)?;
-            return Some(self.question.as_ref() == Some(&visible));
+            let visible =
+                screen_question(&self.owner.provider, core, self.record.as_ref()?).ok()?;
+            return Some(self.question == visible);
         }
         let watch = lock(&WATCHES).get(&channel)?.clone();
         let watch = lock(&watch);
@@ -221,7 +217,8 @@ pub(super) fn note(channel: u64, run: &HostReading, facts: Option<&InputFacts>) 
     let question = if facts.is_some_and(|facts| facts.question_pending.is_some()) {
         ready().filter(|_| run.owner.provider == "codex")
     } else {
-        run.menu.clone()
+        let Ok(menu) = &run.menu else { return };
+        menu.clone()
     };
     observe(
         channel,

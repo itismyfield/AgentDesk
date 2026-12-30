@@ -179,8 +179,8 @@ pub trait InteractiveSessionHost: Send + Sync {
         }
     }
 
-    fn visible_screen(&self, _session: HostSessionRef<'_>) -> Option<String> {
-        None
+    fn visible_screen(&self, _session: HostSessionRef<'_>) -> Result<Option<String>, HostError> {
+        Ok(None)
     }
 
     fn observe_resume_command(&self, _session: HostSessionRef<'_>) -> HostResumeObservation {

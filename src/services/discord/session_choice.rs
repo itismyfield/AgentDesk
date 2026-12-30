@@ -7,7 +7,7 @@ use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::a2ui::{OPENUI, Phase, Surface};
 use crate::services::chat::watch::activity::choice_window::{
     CHOICE_WINDOWS, ChoiceWindow,
-    QuestionInput::{Direct, NumberAndEnter, Text},
+    QuestionInput::{Direct, Number, NumberAndEnter, Text},
     TRUST, WindowQuestion, admitted_execution, channel_execution,
 };
 use adk_runtime::services::agy_acp::relay::launch::{recorded_channels, recorded_state};
@@ -41,7 +41,7 @@ use crate::services::claude_tui::hook_server::{
     self, CHOICE_REQUESTS, ChoiceRequest, KeptChoice, choice_answer, choice_request,
     keep_choice_request, restore_choice_request, settle_choice_request,
 };
-use crate::services::session_host::model::BlockedKind;
+use crate::services::session_host::model::{BlockedKind, Osc7501State};
 use crate::services::session_host::registry::CoreExecution;
 use crate::services::session_host::{HostKey, HostMutation, HostStatusObservation};
 
@@ -95,6 +95,8 @@ struct Prompt {
     first_screen: bool,
     #[serde(default)]
     missing_start: bool,
+    #[serde(default)]
+    nonblocking: bool,
     title: String,
     text: String,
     note: Option<String>,
@@ -389,6 +391,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     };
     let mut prompt = Prompt {
         first_screen: window.first_screen,
+        nonblocking: record.is_some_and(|r| r.state != Osc7501State::Blocked),
         title: format!("{provider} {kind_name}"),
         reported_at: record
             .filter(|_| !window.answers_with(Text))
@@ -630,11 +633,7 @@ impl Card {
         self.message != 0
             && self.guild.is_some()
             && !self.prompt.choices.is_empty()
-            && !CHOICE_WINDOWS
-                .borrow()
-                .get(&self.channel)
-                .and_then(Option::as_ref)
-                .is_some_and(|w| w.nonce == self.nonce && w.answers_with(Text))
+            && !self.prompt.nonblocking
     }
 
     async fn authorized(
@@ -1119,6 +1118,7 @@ fn send<W: FnOnce()>(
         Answer::Option(_, label) if window.answers_with(Text) => Some(label.as_str()),
         _ => None,
     };
+    let menu = window.answers_with(Number);
     let waiting = HostStatusObservation::Reported(record.clone());
     let pressed = try_with_composer_mutation_lock(&window.owner.logical_key, || {
         let execution = owner().ok_or(Sent::Unread)?;
@@ -1135,7 +1135,13 @@ fn send<W: FnOnce()>(
         if matches!(seen, HostStatusObservation::Unavailable(_)) {
             return Err(Sent::Unread);
         }
-        if seen != waiting || !claim() {
+        if seen != waiting
+            || menu
+                && !window
+                    .current_question(card.channel, &core)
+                    .ok_or(Sent::Unread)?
+            || !claim()
+        {
             return Err(Sent::Changed);
         }
         let current = || {
@@ -1147,6 +1153,9 @@ fn send<W: FnOnce()>(
                     && !hook_server::permission_open(&window.nonce)
                     && permission_prompt(window, &core, card.prompt.waiting.is_some()).as_ref()
                         == Some(&card.prompt);
+            }
+            if menu {
+                return same && !hook_server::permission_open(&window.nonce);
             }
             if !same || window.question.is_some() {
                 return same && window.current_question(card.channel, &core) == Some(true);
@@ -1186,7 +1195,19 @@ fn send<W: FnOnce()>(
     let deadline = std::time::Instant::now() + CONFIRM_WITHIN;
     let mut released = false;
     loop {
-        if !released {
+        if menu {
+            if !delivered {
+                return Sent::DeliveryUnknown;
+            }
+            if window.current_question(card.channel, &core) == Some(false)
+                && let Answer::Option(number, label) = choice
+            {
+                let label = QuestionText.short(label).0;
+                return Sent::Confirmed(format!(
+                    "‘{number}. {label}’의 번호를 보냈고 앞 메뉴가 닫혔어요."
+                ));
+            }
+        } else if !released {
             let seen = core.host().observe_status(core.session());
             use HostStatusObservation::{Exited, Reported};
             released = seen != waiting && matches!(seen, Reported(_) | Exited);
@@ -1202,7 +1223,7 @@ fn send<W: FnOnce()>(
                 _ => {}
             }
         }
-        if window.question.is_some()
+        if window.question.is_some() && !menu
             || released && !matches!(choice, Answer::Option(..))
             || std::time::Instant::now() >= deadline
         {
