@@ -471,6 +471,7 @@ async fn remote_stage(provider: &str, parent: u64) -> (World, Config) {
 async fn deliver_final_reply(
     child: u64,
     scope: &crate::services::cluster::intake_router_hook::owner_record::output::Scope,
+    source: Option<&crate::services::cluster::intake_router_hook::owner_record::output::Origin>,
 ) {
     use crate::services::chat::{
         agy_delivery as agy, outbound::answer_port::GatewayPort, test_fixtures::recorder::Recorder,
@@ -498,7 +499,14 @@ async fn deliver_final_reply(
     }))
     .await;
     let port = GatewayPort::new(recorder.http.clone(), 1).with_owner_scope(scope.clone());
-    if scope.provider == "antigravity" {
+    if let Some(source) = source {
+        use crate::services::tui_o::writer::{DiscordPort, PostOutcome};
+        assert!(matches!(
+            port.post_origin(child, text.into(), Some(source.seal(text)))
+                .await,
+            PostOutcome::Created(_)
+        ));
+    } else if scope.provider == "antigravity" {
         let body = agy::Piece {
             title: None,
             attachment: None,
@@ -793,24 +801,9 @@ async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
         wake_worker(&world).await;
         assert!(world.quiet());
         if reassign {
-            let item = world.site.get("/projects/remote/items/design").await;
-            let uid = item["item"]["uid"].as_str().unwrap().parse().unwrap();
-            crate::db::projects::runs::change(
-                &world.site.pool,
-                &config.workspaces,
-                uid,
-                false,
-                "planner",
-                |open| {
-                    let run = open.case.runs.iter_mut().find(|run| run.open()).unwrap();
-                    run.node_id = Some("elsewhere".into());
-                    Ok(())
-                },
-            )
-            .await
-            .unwrap();
+            runner_thread::reassign_thread(&world, &config).await;
         } else {
-            deliver_final_reply(child, &scope).await;
+            deliver_final_reply(child, &scope, None).await;
             world.leave(&turn).await;
         }
         assert!(matches!(
