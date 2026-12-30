@@ -179,7 +179,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     }
     await verify()
     const checked: Api = async (path, init, before) => {
-      if (init.method === 'POST' && !path.endsWith('/close') && path !== '/api/decision') {
+      if (init.method === 'POST' && path !== '/api/decision') {
         await confirm()
         init.signal?.throwIfAborted()
       }
