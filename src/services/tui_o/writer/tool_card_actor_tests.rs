@@ -514,6 +514,8 @@ async fn short_turn_posts_and_edits(
 
     let _live = live_config_guard();
     let (harness, path, source) = switched_over_on(channel, &[]);
+    let _hosts =
+        crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(channel, "mac-mini")]);
     let _root = install_writer_config(&harness);
     let bindings = startup_bindings(harness.channel_id, source);
     let results = || {
@@ -527,16 +529,14 @@ async fn short_turn_posts_and_edits(
             );
         }
     };
-    let step = || async {
-        crate::services::tui_o::store::wake::wake(harness.channel_id);
-        tokio::task::yield_now().await;
-        advance(Duration::from_millis(500)).await;
-        tokio::task::yield_now().await;
-    };
-
     harness.gate.acquired();
-    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
-    tokio::task::yield_now().await;
+    let (stop, task, mut owed, demand) =
+        super::drain_projection::spawn_owing(harness.writer(), bindings, ShadowProvider::Claude);
+    observe_capture(&path, &mut owed, &demand, false).await;
+    let mut step = async || {
+        observe_capture(&path, &mut owed, &demand, false).await;
+        advance(Duration::from_millis(500)).await;
+    };
     for (key, name) in [("one", "Bash"), ("two", "Read")] {
         append(
             &path,
@@ -561,9 +561,9 @@ async fn short_turn_posts_and_edits(
         &path,
         &native(serde_json::json!({"type": "system", "subtype": "stop_hook_summary"})),
     );
-    for _ in 0..20 {
-        step().await;
-    }
+    observe_capture(&path, &mut owed, &demand, false).await;
+    polls(10).await;
+    observe_capture(&path, &mut owed, &demand, true).await;
     halt(stop, task).await;
     let edits = harness.port.edits.lock().unwrap().clone();
     (harness.port.posts(), edits)

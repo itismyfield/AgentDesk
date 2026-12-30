@@ -1276,8 +1276,12 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                 .unwrap();
                 deliver_gateway(f, &event).await;
                 assert_eq!(f.gateway_posts.post_count(f.channel, held_notice), 1);
+                let new_notice = "대화를 시작하지 못했어요. 잠시 뒤 다시 보내 주세요.";
+                assert_eq!(f.gateway_posts.post_count(f.channel, new_notice), 0);
                 f.message += 1;
                 deliver_gateway(f, &gateway_message(f)).await;
+                assert_eq!(f.gateway_posts.post_count(f.channel, new_notice), 1);
+                assert_eq!(f.gateway_posts.post_count(f.channel, held_notice), 1);
                 assert!(
                     f.gateway_posts.written_texts().iter().any(|text| {
                         boot_refusal(text)
