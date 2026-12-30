@@ -64,19 +64,20 @@ pub(super) fn routine_store(
     Ok(routines(state)?.store().clone())
 }
 
-pub(super) fn check_here(
+pub(super) async fn check_here(
     state: &AppState,
-) -> impl AsyncFnOnce(Option<&str>, Option<&str>, &ProviderChoice) -> anyhow::Result<bool> {
-    async move |agent: Option<&str>, mode: Option<&str>, choice: &ProviderChoice| {
-        if !state.config.cluster.enabled {
-            return Ok(true);
-        }
-        let pool = routine_pool(state)?;
-        let target =
-            routine_target(&pool, state.health_registry.as_deref(), agent, mode, choice).await?;
-        let here = state.cluster_instance_id.as_deref().unwrap_or_default();
-        Ok(matches!(target, RoutineTarget::Node(id) if !id.is_empty() && id == here))
+    agent: Option<&str>,
+    mode: Option<&str>,
+    choice: &ProviderChoice,
+) -> anyhow::Result<bool> {
+    if !state.config.cluster.enabled {
+        return Ok(true);
     }
+    let pool = routine_pool(state)?;
+    let target =
+        routine_target(&pool, state.health_registry.as_deref(), agent, mode, choice).await?;
+    let here = state.cluster_instance_id.as_deref().unwrap_or_default();
+    Ok(matches!(target, RoutineTarget::Node(id) if !id.is_empty() && id == here))
 }
 
 pub(super) async fn run_target(

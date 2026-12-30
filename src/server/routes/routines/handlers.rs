@@ -123,11 +123,15 @@ pub async fn attach_routine(
 ) -> AppResult<(StatusCode, HeaderMap, Json<Value>)> {
     let routines = routines(&state)?;
     let (routine, token, first_check) = routines
-        .attach(body, check_here(&state), async |agent, channel| {
-            Automations::new(&state)?
-                .routine_requester(&agent, &channel, false)
-                .await
-        })
+        .attach(
+            body,
+            async |agent, mode, choice| check_here(&state, agent, mode, choice).await,
+            async |agent, channel| {
+                Automations::new(&state)?
+                    .routine_requester(&agent, &channel, false)
+                    .await
+            },
+        )
         .await
         .map_err(|error| match error {
             AttachRequestError::Definition(error) => request_error(error),
@@ -156,7 +160,9 @@ pub async fn patch_routine(
     Json(body): Json<PatchRoutineBody>,
 ) -> AppResult<Json<Value>> {
     let (routine, first_check) = routines(&state)?
-        .patch(routine_id, body, check_here(&state))
+        .patch(routine_id, body, async |agent, mode, choice| {
+            check_here(&state, agent, mode, choice).await
+        })
         .await
         .map_err(request_error)?;
     Ok(Json(

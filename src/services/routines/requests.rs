@@ -530,11 +530,11 @@ impl<'a> Routines<'a> {
         }))
     }
 
-    pub async fn attach<E>(
+    pub async fn attach<E, F: Future<Output = Result<RoutineRequester, E>> + Send>(
         &self,
         mut body: AttachRoutineBody,
         local: impl AsyncFnOnce(Option<&str>, Option<&str>, &ProviderChoice) -> anyhow::Result<bool>,
-        resolve_requester: impl AsyncFn(String, String) -> Result<RoutineRequester, E>,
+        resolve_requester: impl Fn(String, String) -> F + Send,
     ) -> Result<(RoutineRecord, Option<String>, Value), AttachRequestError<E>> {
         validate_post_prompt(body.post_prompt)?;
         let prompt = body.prompt.take();
