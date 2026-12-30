@@ -21,6 +21,7 @@ import { leftover, type Agent, type Job } from '../src/results.ts'
 
 const snow = (n: number) => String((BigInt(Date.now() - 1420070400000 + 1000) << 22n) + BigInt(n))
 const owner = snow(1), channel = snow(2), parent = snow(3), message = snow(4)
+const helperChannel = snow(7), archiveChannel = snow(8)
 const turn = (id: string) => `discord:${channel}:${id}`
 const origin = (id: string) => `dlg:${turn(id)}#delivered`
 
@@ -36,7 +37,13 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const state = {
     taskName: '', nameWait: Promise.resolve(), naming: [] as unknown[], receiptDown: false, receiptWait: Promise.resolve(),
     allowed: true, effect: undefined as string | undefined, effectWait: Promise.resolve(), effectFailures: 0, effectAsked: [] as string[], effectConfidence: 1, stops: [] as string[], unstoppable: false, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
-    decision: {} as Record<string, unknown>, probabilities: {}, failedSend: '', pending: false, listing: Promise.resolve(), deciding: Promise.resolve(), approvals: 0, watcherWait: Promise.resolve(),
+    decision: {} as {
+      ref: string; agent_id: string; target: { channel_id: string }; context: string; title: string; request_id: string
+      forum_thread_id: string | null; record_only?: boolean; recipient?: string; options: { key: string; label: string }[]
+    },
+    bindings: [{ agentId: 'helper', channelId: helperChannel }, { agentId: 'archive', channelId: archiveChannel }],
+    delivery: null as string | null, publicationDown: false,
+    probabilities: {}, failedSend: '', pending: false, listing: Promise.resolve(), approvals: 0, watcherWait: Promise.resolve(),
     reply: '테스트 대답.', compose: undefined as ((tasks: Task[]) => string) | undefined, replyWait: Promise.resolve(), agents: [{ id: 'agent', name: '비서방' }, { id: 'helper', name: '오비서' }, { id: 'archive', name: '서고지기' }] as Agent[], route: 'agent', routed: [] as string[], agentsDown: false, handoffs: [] as { to: string; origin_id: string; prompt: string; from_agent_id: string; requester_channel_id: string; requester_key?: string; routing_prompt?: string; turn_id: string; refused: boolean }[], handoffStatus: 200, workerRuns: false, foreground: false, lost: false, known: new Set<string>(), chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', classificationWait: Promise.resolve(), asrMs: 0, classifyMs: 0, scenes: [] as { recent: { role: string; text: string }[]; assistant_asked: boolean; agents: string[] }[], classificationSignals: [] as (AbortSignal | null | undefined)[], askedAt: [] as number[], results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
   let key = '', playing: number | undefined
@@ -71,22 +78,27 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
       if (state.failedSend === body.bot) throw new Error()
       return Response.json({ ok: true, ...body, message_id: message })
     }
-    if (path.startsWith('/api/decisions')) {
-      const header = new Headers(init.headers).get('x-agentdesk-decision-owner')
-      if (path === '/api/decisions') {
-        assert.match(header!, /^[a-f0-9]{64}$/)
-        key = header!
-        state.approvals++
-        await state.posting
-        state.decision = { ...body, multiple: false, ok: true, created: true, request_id: randomUUID(), target_channel_id: body.target.channel_id,
-          logical_channel_id: parent, publication: state.pending ? 'posting' : 'disabled', lifecycle: 'open',
-          forum_thread_id: snow(5), selected_option: null, closed_at: null }
-      } else {
-        assert.equal(header, key)
-        if (path.endsWith('/close')) closed.push(path)
-        else await state.deciding
-      }
-      return Response.json(state.decision)
+    if (path === '/api/discord/bindings') return Response.json({ bindings: state.bindings })
+    if (path === '/api/decisions') {
+      key = new Headers(init.headers).get('x-agentdesk-decision-owner')!
+      assert.match(key, /^[a-f0-9]{64}$/)
+      state.approvals++
+      await state.posting
+      const receipt = { ok: true, created: true, request_id: randomUUID(), publication: state.pending ? 'posting' : 'disabled', forum_id: snow(9),
+        forum_thread_id: state.pending ? null : snow(5) }
+      state.decision = { ...body, ...receipt }
+      return Response.json(receipt)
+    }
+    if (path === '/api/decisions/' + state.decision.request_id) {
+      assert.equal(new Headers(init.headers).get('x-agentdesk-decision-owner'), key)
+      if (state.publicationDown) return new Response(null, { status: 503 })
+      return Response.json({ ok: true, delivery: state.delivery, delivery_detail: state.delivery === 'closing' ? 'request_closed' : null,
+        publication: state.pending ? 'posting' : 'disabled', forum_thread_id: state.pending ? null : snow(5) })
+    }
+    if (path.startsWith('/api/decisions/') && path.endsWith('/close')) {
+      assert.equal(new Headers(init.headers).get('x-agentdesk-decision-owner'), key)
+      closed.push(path)
+      return Response.json({ ok: true })
     }
     if (path === `/api/channels/${channel}/watcher-state`) {
       if (!state.active) return new Response(null, { status: 404 })
@@ -228,8 +240,8 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     },
     async leave() { await session.receive({ type: 'left', generation: 1 }); await setImmediate() },
     async restart(channelId?: string) { session = await start(channelId) },
-    settle(job: { to: string; origin_id: string }, text?: string, outcome = 'completed') {
-      const thread = snow(40), turn_id = `discord:${thread}:${snow(41 + state.results.size)}`
+    settle(job: { to: string; origin_id: string }, text?: string, outcome = 'completed', thread = snow(40)) {
+      const turn_id = `discord:${thread}:${snow(41 + state.results.size)}`
       state.results.set(job.origin_id, { ok: true, contract: 'input-result-v1', origin_id: job.origin_id, agent_id: job.to, channel_id: thread,
         turn_id, consumption: 'consumed', terminal: text === undefined ? null : { outcome, status: 'success', final_answer_boundary: { turn_id }, final_answer_text: text } })
       return turn_id
@@ -345,7 +357,7 @@ test('voice_request_authority', async t => {
   f.state.allowed = false
   await f.say('조사')
   assert.equal(f.commands().length, 0)
-  assert.equal(f.closed.length, 1)
+  assert.deepEqual(f.closed, [])
 })
 
 test('voice_joining_and_a_later_arrival_say_nothing_aloud', async t => {
@@ -432,8 +444,9 @@ test('voice_cancel_reaches_a_request_that_still_waits_for_its_verdict', async t 
 })
 
 test('voice_request_waiting_for_its_verdict_when_the_call_ends_is_settled_exactly_once', async t => {
-  for (const [name, pending, setup, expected] of [['harmless', 'effectWait', { effect: 'none' }, [1, 0, 0]], ['one of the four', 'effectWait', { effect: 'delete' }, [0, 0, 1]],
-    ['nobody to hand it to', 'effectWait', { effect: 'none', agentsDown: true }, [0, 0, 1]], ['decision post still being written', 'posting', { effect: 'delete' }, [0, 1, 1]]] as const) await t.test(name, async child => {
+  for (const [name, pending, setup, expected] of [['harmless', 'effectWait', { effect: 'none' }, [1, 0, 0]], ['one of the four', 'effectWait', { effect: 'delete' }, [0, 1, 0]],
+    ['worker without a channel', 'effectWait', { effect: 'delete', bindings: [] }, [0, 0, 1]],
+    ['nobody to hand it to', 'effectWait', { effect: 'none', agentsDown: true }, [0, 0, 1]], ['decision post still being written', 'posting', { effect: 'delete' }, [0, 1, 0]]] as const) await t.test(name, async child => {
     const f = await room(child), verdict = Promise.withResolvers<void>()
     Object.assign(f.state, { answer: 'work', route: 'helper', [pending]: verdict.promise }, setup)
     await f.say('회의록 초안을 손봐 줘')
@@ -446,7 +459,8 @@ test('voice_request_waiting_for_its_verdict_when_the_call_ends_is_settled_exactl
     const read = async <T>(path: string) => (path === '/api/agents' ? { agents: f.state.agents } : null) as T
     for (let i = 0; i < 2; i++) await leftover(f.db, read, 'none', 'agent', async (_room, _ref, title, text) => { cards.push(title + text) })
     assert.deepEqual([f.state.handoffs.length, f.state.approvals, cards.length], expected)
-    assert.equal(f.closed.length, f.state.approvals)
+    assert.deepEqual(f.closed, [])
+    if (f.state.approvals) assert.equal(f.state.decision.target.channel_id, helperChannel)
     if (cards.length) assert.match(cards[0], /회의록 초안을 손봐 줘[^]*통화가 끝나서 보내지 않았어/)
   })
 })
@@ -508,58 +522,194 @@ test('voice_result_is_read_without_marks_and_says_whose_guess_it_is', async t =>
   })
 })
 
-test('voice_approval_once', async t => {
+test('voice_approval_after_hangup_leaves_one_request_for_the_selected_worker', async t => {
   const f = await room(t)
-  f.state.answer = 'work'
-  await f.say('브랜치를 강제로 삭제해')
+  Object.assign(f.state, { answer: 'work', route: 'helper' })
+  await f.say('회의록 초안을 삭제해 줘')
   const d = f.state.decision
-  assert.equal(d.record_only, true)
-  assert.equal(d.recipient, undefined)
-  f.state.answer = 'approval'
-  await f.say('응, 해')
-  f.state.answer = 'work'
-  assert.equal(f.state.approvals, 1)
-  const approved = { ...d, lifecycle: 'closed', selected_option: 1, selected_options: [1] }
-  for (const change of [{ request_id: randomUUID() }, { context: '변조' }, { target_channel_id: parent }, { recipient: snow(7) }]) {
-    f.state.decision = { ...approved, ...change }
-    await f.poll()
-  }
-  assert.deepEqual(f.commands(), [])
-  f.state.decision = approved
-  await Promise.all([f.poll(), f.poll()])
-  await f.poll()
-  assert.deepEqual(f.commands().map(x => x.content), [d.context])
-  await f.say('결제해')
-  Object.assign(f.state.decision, { lifecycle: 'closed', selected_option: 2, selected_options: [2] })
-  await f.poll()
-  await f.say('백업을 삭제해')
-  assert.equal(f.state.approvals, 3)
+  assert.match(d.title, /오비서에게 맡길까요\?/)
+  assert.deepEqual([d.agent_id, d.target.channel_id, d.record_only, d.recipient], ['helper', helperChannel, undefined, undefined])
+  assert.deepEqual(d.options.map(o => [o.key, o.label]), [['voice_approve', '승인'], ['voice_decline', '거절']])
+  assert.ok(d.context.endsWith('회의록 초안을 삭제해 줘'))
+  assert.equal(f.posts.filter(p => p.channel_id === channel && p.content.includes(d.forum_thread_id!)).length, 1)
   await f.leave()
-  f.state.decision.lifecycle = 'closed'
-  f.state.decision.selected_option = 1
-  f.state.decision.selected_options = [1]
-  await f.poll()
-  assert.equal(f.commands().length, 1)
-  assert.ok(f.closed.includes(`/api/decisions/${f.state.decision.request_id}/close`))
-})
-
-test('voice_decision_visibility and voice_confirmation_is_not_turn', async t => {
-  const f = await room(t)
-  f.state.pending = true
-  f.state.answer = 'work'
-  await f.say('초안을 지워 줘')
-  const d = f.state.decision, before = f.spoken.length
-  await f.poll()
-  assert.equal(f.spoken.length, before)
-  d.publication = 'disabled'
-  await f.poll()
-  await f.poll()
-  assert.equal(f.spoken.length, before + 1)
-  assert.equal(f.posts.filter(x => x.bot === 'notify' && x.channel_id === channel && x.content.includes(String(d.forum_thread_id))).length, 1)
-  await f.leave()
+  f.state.route = 'archive'
   await f.restart()
   await f.poll()
-  assert.deepEqual(f.commands(), [])
+  assert.deepEqual([f.state.approvals, f.closed, f.state.handoffs], [1, [], []])
+})
+
+test('voice_approved_work_leaves_one_result_card_whether_started_before_or_after_hangup', async t => {
+  for (const phase of ['running', 'waiting', 'stop during delivery']) await t.test(phase, async t => {
+    const f = await room(t)
+    f.state.answer = 'work'
+    await f.say('오비서한테 초안을 지우라고 해 줘')
+    const d = f.state.decision, job = { origin_id: 'decision:' + d.request_id, to: d.agent_id }
+    if (phase === 'stop during delivery') {
+      Object.assign(f.state, { answer: 'stop', delivery: 'may_have_sent' })
+      await f.say('멈춰')
+      assert.equal(f.closed.length, 1)
+    } else if (phase === 'running') {
+      f.settle(job, undefined, 'completed', d.target.channel_id)
+      await f.poll()
+      await f.drain()
+    }
+    await f.leave()
+    const read = async <T>(path: string) => (path === '/api/agents' ? { agents: f.state.agents }
+      : f.state.results.get(new URL(path, 'http://x').searchParams.get('origin_id')!) ?? null) as T
+    const cards: string[] = []
+    const check = () => leftover(f.db, read, 'none', 'agent', async (_room, _ref, title, text) => { cards.push(title + text) })
+    assert.equal(await check(), 1)
+    f.settle(job, '정리했어.', 'completed', d.target.channel_id)
+    assert.deepEqual([await check(), await check(), cards.length], [0, 0, 1])
+    assert.match(cards[0], /오비서[^]*정리했어/)
+  })
+})
+
+test('voice_stop_reaches_running_work_while_another_decision_is_open', async t => {
+  const f = await room(t)
+  f.state.answer = 'work'
+  await f.say('오비서한테 초안을 지우라고 해 줘')
+  await f.drain()
+  const d = f.state.decision
+  f.state.answer = 'research'
+  await f.say('서고지기한테 초안을 찾아 달라고 해 줘')
+  await f.drain()
+  const running = f.state.handoffs.at(-1)!
+  assert.equal(running.to, 'archive')
+  f.state.answer = 'stop'
+  await f.say('멈춰')
+  await f.drain()
+  assert.deepEqual(f.closed, [`/api/decisions/${d.request_id}/close`])
+  assert.deepEqual(f.state.stops, ['delegation:' + running.origin_id])
+  assert.doesNotMatch(f.played.join(' '), /이미 시작한 일/)
+})
+
+test('voice_stop_during_delivery_keeps_listening_for_a_late_result', async t => {
+  const f = await room(t)
+  f.state.answer = 'work'
+  await f.say('오비서한테 초안을 지우라고 해 줘')
+  const d = f.state.decision
+  Object.assign(f.state, { answer: 'stop', publicationDown: true })
+  await f.say('멈춰')
+  await f.drain()
+  assert.match(f.played.at(-1)!, /결정 글을 닫았어/)
+  f.settle({ origin_id: 'decision:' + d.request_id, to: d.agent_id }, '정리했어.', 'completed', helperChannel)
+  await f.poll()
+  await f.drain()
+  assert.match(f.played.at(-1)!, /정리했어/)
+})
+
+test('voice_stop_reaches_an_approved_turn_when_a_new_decision_is_waiting', async t => {
+  const f = await room(t)
+  f.state.answer = 'work'
+  await f.say('오비서한테 초안을 삭제하라고 해 줘')
+  const d = f.state.decision
+  const turn = f.settle({ origin_id: 'decision:' + d.request_id, to: d.agent_id }, undefined, 'completed', helperChannel)
+  await f.poll()
+  await f.say('두 번째 초안을 삭제해 줘')
+  const next = f.state.decision
+  assert.notEqual(next.request_id, d.request_id)
+  f.state.answer = 'stop'
+  await f.say('멈춰')
+  assert.deepEqual(f.closed, [`/api/decisions/${next.request_id}/close`])
+  assert.deepEqual(f.cancels, [{ thread: helperChannel, expected_message_id: turn.split(':')[2] }])
+  assert.deepEqual(f.state.stops, [])
+})
+
+test('voice_stop_closes_a_queued_decision_and_targets_only_its_turn_if_already_running', async t => {
+  for (const phase of ['queued', 'before first poll', 'same turn']) await t.test(phase, async t => {
+    const f = await room(t)
+    f.state.answer = 'work'
+    const same = phase === 'same turn'
+    await f.say(same ? '초안을 삭제해 줘' : '오비서한테 초안을 지우라고 해 줘')
+    await f.drain()
+    const d = f.state.decision, origin_id = 'decision:' + d.request_id
+    const expected: unknown[] = []
+    let active = message
+    if (phase === 'queued') {
+      f.state.delivery = 'closing'
+      f.state.results.set(origin_id, { ok: true, contract: 'input-result-v1', origin_id, agent_id: d.agent_id,
+        channel_id: d.target.channel_id, consumption: 'accepted' })
+      await f.poll()
+    } else {
+      const id = f.settle({ origin_id, to: d.agent_id }, undefined, 'completed', d.target.channel_id).split(':')[2]
+      if (same) active = id
+      else expected.push({ thread: helperChannel, expected_message_id: id })
+    }
+    expected.push({ expected_message_id: active })
+    Object.assign(f.state, { answer: 'stop', active })
+    await f.say('멈춰')
+    await f.drain()
+    assert.deepEqual(f.closed, [`/api/decisions/${d.request_id}/close`])
+    assert.deepEqual(f.state.stops, [])
+    assert.deepEqual(new Set(f.cancels), new Set(expected))
+    assert.doesNotMatch(f.played.at(-1)!, /보내지 않고/)
+  })
+})
+
+test('voice_deferred_publication_announces_the_delay_and_links_the_post_once', async t => {
+  const f = await room(t)
+  Object.assign(f.state, { answer: 'work', pending: true })
+  await f.say('초안을 삭제해 줘')
+  await f.drain()
+  assert.match(f.played.at(-1)!, /결정 글.*중/)
+  await f.poll()
+  await f.leave()
+  await f.restart()
+  Object.assign(f.state, { pending: false, publicationDown: true })
+  await f.poll()
+  assert.equal(f.posts.filter(p => p.content.endsWith('/' + snow(5))).length, 0)
+  f.state.publicationDown = false
+  await f.poll()
+  await f.poll()
+  await f.drain()
+  assert.equal(f.played.filter(text => text.includes('결정 글에 올려 뒀어')).length, 1)
+  assert.equal(f.posts.filter(p => p.content.endsWith('/' + snow(5))).length, 1)
+  assert.deepEqual([f.state.approvals, f.state.handoffs], [1, []])
+})
+
+test('voice_self_approval_in_a_thread_announces_and_stops_only_the_thread_turn', async t => {
+  const f = await room(t)
+  f.state.answer = 'work'
+  await f.say('초안을 삭제해 줘')
+  await f.drain()
+  const d = f.state.decision, job = { origin_id: 'decision:' + d.request_id, to: d.agent_id }
+  assert.deepEqual([d.agent_id, d.target.channel_id], ['agent', channel])
+  f.settle(job, undefined, 'completed', parent)
+  await f.poll()
+  const id = f.settle(job, undefined, 'completed', channel).split(':')[2]
+  await f.poll()
+  await f.drain()
+  assert.deepEqual(f.played.filter(text => text.includes('시작했어')), ['시작했어.'])
+  f.state.answer = 'stop'
+  await f.say('멈춰')
+  assert.deepEqual(f.cancels, [{ expected_message_id: id }])
+  assert.deepEqual([f.closed, f.state.stops], [[], []])
+})
+
+test('voice_approval_during_the_call_announces_the_worker_once_without_a_second_send', async t => {
+  const f = await room(t)
+  f.state.answer = 'work'
+  await f.say('오비서한테 초안을 지우라고 해 줘')
+  await f.drain()
+  const d = f.state.decision
+  const origin_id = 'decision:' + d.request_id
+  f.state.results.set(origin_id, { ok: true, contract: 'input-result-v1', origin_id, agent_id: d.agent_id,
+    channel_id: d.target.channel_id, consumption: 'accepted' })
+  await f.poll()
+  assert.ok(!f.played.some(text => text.includes('시작했어')))
+  const job = { origin_id, to: d.agent_id }
+  f.settle(job, undefined, 'completed', d.target.channel_id)
+  await Promise.all([f.poll(), f.poll()])
+  await f.drain()
+  await f.poll()
+  f.settle(job, '정리했어.', 'completed', d.target.channel_id)
+  await f.poll()
+  await f.drain()
+  assert.deepEqual(f.played.filter(text => text.includes('시작했어')), ['오비서가 시작했어.'])
+  assert.match(f.played.at(-1)!, /정리했어/)
+  assert.deepEqual([f.state.approvals, f.state.handoffs], [1, []])
 })
 
 test('voice_request_delivery and voice_departure_keeps_text', async t => {
@@ -1335,9 +1485,10 @@ test('voice_handoff_quotes_recent_call_and_preserves_the_approved_request', asyn
   f.state.answer = 'chat'
   await f.say('나중에 한 말')
   await f.drain()
-  Object.assign(d, { lifecycle: 'closed', selected_option: 1, selected_options: [1] })
   await f.poll()
-  assert.deepEqual(f.commands().map(x => x.content), [d.context])
+  assert.deepEqual([d.agent_id, d.target.channel_id], ['agent', channel])
+  assert.doesNotMatch(d.context, /나중에 한 말/)
+  assert.deepEqual(f.state.handoffs, [])
   assert.deepEqual(f.state.routed, ['그 둘을 지워'])
 })
 
@@ -1697,22 +1848,8 @@ test('voice_change_request_picks_the_worker_before_asking_for_approval', async t
   assert.equal(f.state.handoffs.length, 0)
   const d = f.state.decision
   assert.match(String(d.title), /오비서에게 맡길까요\?/)
-  Object.assign(d, { lifecycle: 'closed', selected_option: 1, selected_options: [1] })
-  await f.poll()
-  assert.deepEqual(f.state.handoffs.map(h => [h.to, h.origin_id, h.prompt]), [['helper', d.ref, d.context]])
-})
-
-test('voice_approval_names_the_picked_worker', async t => {
-  const f = await room(t)
-  Object.assign(f.state, { answer: 'work', route: 'helper' })
-  await f.say('회의록 초안을 삭제해 줘')
-  assert.match(String(f.state.decision.title), /오비서에게 맡길까요\?/)
-  assert.equal(f.state.handoffs.length, 0)
-  f.state.route = 'archive'
-  Object.assign(f.state.decision, { lifecycle: 'closed', selected_option: 1, selected_options: [1] })
-  await f.poll()
-  assert.deepEqual(f.state.handoffs.map(h => h.to), ['helper'])
-  assert.deepEqual(f.state.routed, ['회의록 초안을 삭제해 줘'])
+  assert.deepEqual([d.agent_id, d.target.channel_id], ['helper', helperChannel])
+  assert.ok(d.context.endsWith('홍길동한테 초안을 지우라고 해 줘'))
 })
 
 test('voice_nameless_request_goes_to_a_sure_specialist_and_otherwise_stays_with_the_bound_agent', async t => {
@@ -1733,16 +1870,7 @@ test('voice_nameless_request_goes_to_a_sure_specialist_and_otherwise_stays_with_
   f.state.answer = 'chat'
   await f.say('누가 맡았어?')
   assert.deepEqual(f.state.contexts.at(-1)!.tasks.map(task => task.to), ['오비서', '나', '나'])
-  f.state.answer = 'work'
-  await f.say('서고지기한테 초안을 지우라고 해 줘')
-  assert.deepEqual([f.state.handoffs.length, f.state.approvals], [3, 1])
-  await f.drain()
-  Object.assign(f.state.decision, { lifecycle: 'closed', selected_option: 1, selected_options: [1] })
-  await f.poll()
-  await f.drain()
   assert.equal(f.state.routed.length, 3)
-  assert.deepEqual([f.state.handoffs.at(-1)!.to, f.state.handoffs.at(-1)!.prompt], ['archive', f.state.decision.context])
-  assert.match(f.played.at(-1)!, /^서고지기한테 .*맡겼어\.$/)
 })
 
 test('voice_refused_or_unanswered_handoff_is_never_claimed', async t => {
@@ -1761,19 +1889,12 @@ test('voice_refused_or_unanswered_handoff_is_never_claimed', async t => {
       Object.assign(f.state, { answer: 'research', handoffStatus: 200 })
       await f.say('보고서 찾아줘')
       await f.say('날씨 찾아줘')
-      f.state.answer = 'work'
-      await f.say('초안을 지워 줘')
-      Object.assign(f.state.decision, { lifecycle: 'closed', selected_option: 1, selected_options: [1] })
-      await f.poll()
       await f.drain()
-      assert.equal(f.state.handoffs.at(-1)!.prompt, f.state.decision.context)
-      assert.match(f.played.at(-1)!, /내가 직접 할게/)
-      f.state.answer = 'research'
       await f.leave()
       await f.restart()
       await f.say('오비서한테 일정 찾아달라고 해 줘')
       await f.drain()
-      assert.equal(f.played.filter(text => /맡겼어|내가 직접/.test(text)).length, 4)
+      assert.equal(f.played.filter(text => /맡겼어|내가 직접/.test(text)).length, 3)
     }
     await f.leave()
     t.mock.timers.reset()
@@ -1788,9 +1909,6 @@ test('voice_work_behind_a_running_worker_is_kept_and_sent_once', async t => {
   await f.say('날씨 찾아줘')
   await f.drain()
   assert.match(f.played.at(-1)!, /^앞 일이 끝나면 이어서 맡길게\.$/)
-  f.state.answer = 'work'
-  await f.say('초안을 지워 줘')
-  Object.assign(f.state.decision, { lifecycle: 'closed', selected_option: 1, selected_options: [1] })
   const rounds = async () => { for (let i = 0; i < 4; i++) { await f.poll(); await f.drain() } }
   await rounds()
   assert.equal(f.state.handoffs.filter(job => !job.refused).length, 1)
@@ -1800,10 +1918,10 @@ test('voice_work_behind_a_running_worker_is_kept_and_sent_once', async t => {
   f.state.workerRuns = false
   await rounds()
   const sent = f.state.handoffs.filter(job => !job.refused)
-  assert.deepEqual(sent.map(job => job.prompt.split('\n').at(-1)), ['보고서 찾아줘', '날씨 찾아줘', '초안을 지워 줘'])
+  assert.deepEqual(sent.map(job => job.prompt.split('\n').at(-1)), ['보고서 찾아줘', '날씨 찾아줘'])
   assert.deepEqual(f.state.naming, sent.map(job => ({ request: job.routing_prompt })))
   assert.deepEqual([...new Set(f.state.handoffs.map(job => job.origin_id))], sent.map(job => job.origin_id))
-  assert.equal(f.played.filter(text => /내가 직접/.test(text)).length, 3)
+  assert.equal(f.played.filter(text => /내가 직접/.test(text)).length, 2)
 })
 
 test('voice_work_still_kept_when_the_call_ends_is_reported', async t => {
@@ -1829,17 +1947,13 @@ test('voice_keeps_one_requester_key_through_lost_replies_races_and_another_room'
   await f.leave()
   await f.restart()
   await f.say('오비서한테 일정 찾아달라고 해 줘')
-  f.state.answer = 'work'
-  await f.say('초안을 지워 줘')
-  Object.assign(f.state.decision, { lifecycle: 'closed', selected_option: 1, selected_options: [1] })
   const gate = Promise.withResolvers<void>()
   f.state.posting = gate.promise
   f.state.answer = 'research'
   await f.drain()
-  const approved = f.poll()
+  await f.say('전시 일정을 찾아줘')
   await f.say('날씨 찾아줘')
   gate.resolve()
-  await approved
   await f.leave()
   await f.restart(parent)
   await f.say('뉴스 찾아줘')
@@ -1856,10 +1970,7 @@ test('voice_stop_also_closes_kept_work', async t => {
     f.state.workerRuns = !f.state.foreground
     if (f.state.foreground) await f.say('보고서 찾아줘')
     f.state.foreground = false
-    f.state.answer = 'work'
-    await f.say('오비서한테 초안을 지우라고 해 줘')
-    Object.assign(f.state.decision, { lifecycle: 'closed', selected_option: 1, selected_options: [1] })
-    await f.poll()
+    await f.say('오비서한테 초안을 찾아 달라고 해 줘')
     await f.drain()
     assert.match(f.played.at(-1)!, /이어서 맡길게/, mode)
     const gate = Promise.withResolvers<void>()
@@ -1881,17 +1992,11 @@ test('voice_stop_also_closes_kept_work', async t => {
 })
 
 test('voice_stop_reaches_work_that_is_on_its_way', async t => {
-  for (const [at, to, heard] of [['deciding', 'helper', /기다리던 일은 보내지 않고 닫았어/], ['listing', 'agent', /기다리던 일은 보내지 않고 닫았어/],
+  for (const [at, to, heard] of [['listing', 'agent', /기다리던 일은 보내지 않고 닫았어/],
     ['posting', 'agent', /작업이 멈췄는지 확인 못 했어/], ['posting', 'helper', /오비서한테 맡긴 일을 멈춰 달라고 했어/], ['posting', 'agent', undefined]] as const) await t.test([at, to, heard ? '' : 'then leaves'].join(' '), async t => {
     const f = await room(t), gate = Promise.withResolvers<void>()
-    if (to === 'helper') {
-      f.state.answer = 'work'
-      await f.say('오비서한테 초안을 지우라고 해 줘')
-      await f.drain()
-      Object.assign(f.state.decision, { lifecycle: 'closed', selected_option: 1, selected_options: [1] })
-    }
     f.state[at] = gate.promise
-    const sending = to === 'helper' ? f.poll() : f.say('보고서 찾아줘')
+    const sending = f.say(to === 'helper' ? '오비서한테 초안을 찾아 달라고 해 줘' : '보고서 찾아줘')
     await setImmediate()
     f.state.answer = 'stop'
     f.played.length = 0
@@ -1905,7 +2010,6 @@ test('voice_stop_reaches_work_that_is_on_its_way', async t => {
     assert.deepEqual(f.cancels, at === 'posting' && to === 'agent' ? [{ thread, expected_message_id: id }] : [])
     assert.deepEqual(f.state.stops, at === 'posting' && to === 'helper' ? ['delegation:' + sent[0].origin_id] : [])
     if (heard) assert.equal(f.played.filter(text => heard.test(text)).length, 1, String(f.played))
-    assert.equal(f.closed.length, at === 'deciding' ? 1 : 0)
     if (at === 'posting') assert.ok(!f.played.includes(absent))
   })
   await t.test('a decision post still being written, then a lost reply', async t => {
@@ -1917,8 +2021,10 @@ test('voice_stop_reaches_work_that_is_on_its_way', async t => {
     await f.say('멈춰')
     gate.resolve()
     await asking
+    await setImmediate()
     await f.drain()
     assert.equal(f.closed.length, 1)
+    assert.ok(!f.played.some(text => text.includes('보내지 않고')))
     Object.assign(f.state, { answer: 'research', handoffStatus: 503, unstoppable: true })
     await f.say('날씨 찾아줘')
     f.state.answer = 'stop'

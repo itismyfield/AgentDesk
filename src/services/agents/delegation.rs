@@ -170,6 +170,23 @@ pub async fn delegated_channel(
     agent_id: &str,
     origin_id: &str,
 ) -> Result<Option<DelegatedChannel>, String> {
+    if crate::db::decisions::event_of_origin(origin_id).is_some() {
+        let target: Option<(String, bool)> = sqlx::query_as(
+            "SELECT e.logical_channel_id, e.logical_channel_id <> r.logical_channel_id
+             FROM decision_input_events e JOIN decision_requests r USING (request_id)
+             WHERE e.origin=$1 AND e.requester_agent_id=$2 AND e.event_id=e.request_id",
+        )
+        .bind(origin_id)
+        .bind(agent_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        if let Some((channel, own_thread)) = target
+            && let Ok(id) = channel.parse()
+        {
+            return Ok(Some(DelegatedChannel { id, own_thread }));
+        }
+    }
     let recorded = recorded_delegation(pool, origin_id).await?;
     Ok(recorded
         .filter(|recorded| recorded.origin.worker_agent == agent_id)

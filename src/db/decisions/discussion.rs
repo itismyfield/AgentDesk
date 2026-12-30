@@ -297,7 +297,18 @@ pub async fn admit(
     text: &str,
 ) -> Result<Admission, sqlx::Error> {
     let id = request.request_id;
-    let event = Uuid::new_v4();
+    let voice = !request.multiple
+        && !request.record_only
+        && request.work_digest.is_none()
+        && request.request_ref.starts_with("voice-")
+        && matches!(&request.options[..], [yes, no]
+            if yes.key.as_deref() == Some("voice_approve")
+            && no.key.as_deref() == Some("voice_decline"));
+    let (event, text) = match (voice, picks) {
+        (true, Some([1])) => (id, request.context.as_str()),
+        (true, None) => return Ok(Admission::Closed),
+        _ => (Uuid::new_v4(), text),
+    };
     let digest = hex::encode(Sha256::digest(text.as_bytes()));
     let (name, message) = match source {
         Source::Discord(message) | Source::Button(message) => {
@@ -305,22 +316,19 @@ pub async fn admit(
         }
         Source::Dashboard { .. } => ("dashboard", None),
     };
-    let (kind, key, origin) = match (picks, source) {
-        (Some(_), _) => (
-            "selection",
-            format!("selection:{id}"),
-            format!("decision:{event}"),
-        ),
+    let mut origin = format!("decision:{event}");
+    let (kind, key) = match (picks, source) {
+        (Some(_), _) => ("selection", format!("selection:{id}")),
         (None, Source::Button(_)) => return Ok(Admission::Closed),
-        (None, Source::Discord(message)) => (
-            "opinion",
-            format!("opinion:{message}"),
-            format!("decision:{event}:opinion:{message}"),
-        ),
+        (None, Source::Discord(message)) => {
+            let key = format!("opinion:{message}");
+            origin.push(':');
+            origin.push_str(&key);
+            ("opinion", key)
+        }
         (None, Source::Dashboard { idempotency_key }) => (
             "opinion",
             format!("opinion:{id}:{}", idempotency_key.unwrap_or(event)),
-            format!("decision:{event}"),
         ),
     };
     let mut tx = pool.begin().await?;
@@ -365,7 +373,7 @@ pub async fn admit(
     {
         return Ok(Admission::Closed);
     }
-    if request.work_digest.is_some() && picks == Some(&[2][..]) {
+    if (voice || request.work_digest.is_some()) && picks == Some(&[2][..]) {
         sqlx::query("UPDATE decision_requests SET record_only=true,closed_at=now(),conclusion='거절' WHERE request_id=$1")
             .bind(id).execute(&mut *tx).await?;
     }
