@@ -1363,13 +1363,15 @@ fn forum_decisions_leave_only_an_acknowledgement_in_chat() {
     use crate::domain::provider::ProviderKind::{Claude, Codex};
 
     with_question_channels(|| {
-        for (provider, fact_rule) in [
-            (Claude, "facts only, one single-choice question per call"),
-            (Codex, "Do NOT call AskUserQuestion"),
+        let facts = "facts only, one single-choice question per call";
+        for (provider, channel, fact_rule) in [
+            (Claude, 41, facts),
+            (Claude, 42, facts),
+            (Codex, 43, "Do NOT call AskUserQuestion"),
         ] {
             let prompt = ChannelContext::new(None, None, &provider, false)
                 .render(
-                    ChannelId::new(41),
+                    ChannelId::new(channel),
                     std::iter::empty(),
                     "/tmp",
                     "full",
@@ -1380,8 +1382,7 @@ fn forum_decisions_leave_only_an_acknowledgement_in_chat() {
             assert!(prompt.contains("바로 실행할 동작 → Button"));
             assert!(prompt.contains("방향·범위·승인을 묻는 결정은 카드 없이 Decision 포럼에만"));
             assert!(prompt.contains("`agentdesk decision ask`로 한 번만 묻는다"));
-            assert!(prompt.contains("게시 성공을 확인한 뒤 채팅에는 게시·대기 사실만 알린다"));
-            assert!(prompt.contains("질문이나 선택지를 반복하거나 다시 고르라고 하지 않는다"));
+            assert!(prompt.contains("게시 성공을 확인한 뒤 결과의 `chat_reply`만 채팅에 쓴다"));
             assert!(prompt.contains(fact_rule));
         }
     });

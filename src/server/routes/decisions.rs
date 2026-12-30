@@ -21,6 +21,8 @@ struct AskResponse {
     created: bool,
     #[serde(flatten)]
     publication: crate::db::decisions::requests::Publication,
+    #[serde(flatten)]
+    chat: Option<serde_json::Value>,
 }
 
 pub async fn ask(
@@ -94,6 +96,7 @@ pub async fn ask(
         ok,
         request_id,
         created,
+        chat: publication::chat_reply(&publication),
         publication,
     };
     Ok((status, Json(json!(answer))))

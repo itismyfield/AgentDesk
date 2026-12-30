@@ -63,8 +63,9 @@ pub async fn store_once(
     let held: Option<HeldRequest> = sqlx::query_as(
         "SELECT r.request_id, r.payload_sha256, r.capability_sha256,
                 COALESCE(p.state, 'pending') AS publication, p.forum_id, p.forum_thread_id,
-                p.forum_message_id, p.error AS publication_error
+                p.forum_message_id, p.error AS publication_error, f.guild_id
          FROM decision_requests r LEFT JOIN decision_publications p USING (request_id)
+         LEFT JOIN decision_forums f ON f.forum_id = p.forum_id
          WHERE r.requester_agent_id = $1 AND r.logical_channel_id = $2 AND r.idempotency_key = $3",
     )
     .bind(new.agent_id)
@@ -182,6 +183,8 @@ pub enum PublicationState {
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, sqlx::FromRow)]
 pub struct Publication {
     pub publication: PublicationState,
+    #[serde(skip)]
+    pub guild_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forum_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -380,7 +383,7 @@ async fn read(
                 w.input_digest AS work_digest,w.work_owner,w.work_provider,r.images, r.uploads, r.record_only, r.multiple, r.created_at, r.expires_at,
                 r.recipient_user_id AS recipient,
                 r.closed_at, r.conclusion, COALESCE(p.state, 'pending') AS publication, p.forum_id,
-                p.forum_thread_id, p.forum_message_id, p.error AS publication_error,
+                p.forum_thread_id, p.forum_message_id, p.error AS publication_error, f.guild_id,
                 p.provider_bot_id, p.provider_application_id, p.rendered, p.scan_cursor,
                 p.moderated_at, p.moderation_error, r.forum_deleted_at IS NOT NULL AS post_deleted,
                 COALESCE(p.button_handles, '{}') AS button_handles, COALESCE(p.draft, '{}') AS draft,
@@ -406,6 +409,7 @@ async fn read(
                  FROM decision_options o WHERE o.request_id = r.request_id) AS options
          FROM decision_requests r
          LEFT JOIN decision_publications p USING (request_id)
+         LEFT JOIN decision_forums f ON f.forum_id = p.forum_id
          LEFT JOIN remote_agent_requests w ON w.work_decision=r.request_id
          LEFT JOIN decision_input_events s
                 ON s.request_id = r.request_id AND s.kind = 'selection'
