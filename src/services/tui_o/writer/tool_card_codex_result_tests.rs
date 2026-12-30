@@ -161,6 +161,23 @@ fn command(second: i64, id: &str, started: i64, exit_code: i64) -> CapturedRecor
 }
 
 #[test]
+fn pending_script_stays_separate_from_completed_repeats() {
+    let mut derive = deriver();
+    for id in ["exec-a", "exec-b"] {
+        derive.derive(&script(0, id));
+        derive.derive(&script_output(1, id));
+    }
+    derive.derive(&script(2, "exec-c"));
+    let work = derive.derive(&end());
+    let posted = cards(&work);
+    assert_eq!(posted.len(), 1);
+    assert_eq!(
+        posted[0].payload,
+        "-# ▸ Bash ×2  Bash · git status  ?\n-# ▸ Bash  Bash · git status  ?"
+    );
+}
+
+#[test]
 fn a_failed_command_marks_the_script_that_started_it() {
     let cases = [
         (
