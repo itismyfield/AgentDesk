@@ -137,7 +137,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   async function start(channelId = channel) {
     const callId = randomUUID()
     const chat = roomChat(db, discord.http, 'test', assert.fail).open(callId, settings.VOICE_CHANNEL_ID, 'bot', { id: '1', name: '수달' }, assert.fail)
-    const session: ReturnType<typeof connectVoice> = connectVoice({ callId, ownerId: owner, generation: 1, channelId,
+    const session: ReturnType<typeof connectVoice> = connectVoice({ callId, ownerId: owner, generation: 1, channelId, roomId: settings.VOICE_CHANNEL_ID,
       parentId: parent, guildId: snow(6), agentId: 'agent', ownerVerified: true, externalConsent: true }, {
       api, config: modelConfig(), jobs, budget: new VoiceBudget(db), authorized: () => state.allowed,
       changed: chat.changed, failed() { state.failures++ },
@@ -426,7 +426,7 @@ test('voice_request_waiting_for_its_verdict_when_the_call_ends_is_settled_exactl
     await left
     const cards: string[] = []
     const read = async <T>(path: string) => (path === '/api/agents' ? { agents: f.state.agents } : null) as T
-    for (let i = 0; i < 2; i++) await leftover(f.db, read, 'none', 'agent', async (_, title, text) => { cards.push(title + text) })
+    for (let i = 0; i < 2; i++) await leftover(f.db, read, 'none', 'agent', async (_room, _ref, title, text) => { cards.push(title + text) })
     assert.deepEqual([f.state.handoffs.length, f.state.approvals, cards.length], expected)
     assert.equal(f.closed.length, f.state.approvals)
     if (cards.length) assert.match(cards[0], /회의록 초안을 손봐 줘[^]*통화가 끝나서 보내지 않았어/)
@@ -1678,7 +1678,7 @@ test('voice_work_still_kept_when_the_call_ends_is_reported', async t => {
   assert.equal(f.played.filter(text => text.includes('앞 일이 끝나면')).length, 1)
   await f.leave()
   const cards: string[] = []
-  const card = async (_: string, title: string, text: string) => { cards.push(title + ' ' + text) }
+  const card = async (_room: string, _ref: string, title: string, text: string) => { cards.push(title + ' ' + text) }
   for (let i = 0; i < 2; i++) await leftover(f.db, async <T>() => ({ agents: f.state.agents }) as T, 'none', 'agent', card)
   assert.equal(cards.length, 1)
   assert.doesNotMatch(cards[0], /auto/)

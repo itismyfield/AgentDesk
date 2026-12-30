@@ -86,17 +86,21 @@ export async function outcome(read: Read, { agent, origin, channels }: Input, re
   return { state: 'done', turn, result: text?.slice(0, 1200) }
 }
 
-export async function leftover(db: DatabaseSync, read: Read, live: string, bound: string, card: (ref: string, title: string, text: string) => Promise<void>) {
-  const rows = db.prepare(`SELECT ref,agent,content,state FROM recent_voice_requests
-    WHERE state IN ('accepted','held','judging') AND created>voice_now()-86400 AND substr(ref,1,length(?))<>?`).all(live, live) as { ref: string; agent: string; content: string; state: string }[]
+export function pendingRequests(db: DatabaseSync, live = 'none') {
+  return db.prepare(`SELECT ref,room,agent,content,state FROM recent_voice_requests
+    WHERE room IS NOT NULL AND state IN ('accepted','held','judging') AND created>voice_now()-86400
+    AND substr(ref,1,length(?))<>?`).all(live, live) as { ref: string; room: string; agent: string; content: string; state: string }[]
+}
+
+export async function leftover(db: DatabaseSync, read: Read, live: string, bound: string, card: (room: string, ref: string, title: string, text: string) => Promise<void>) {
   let open = 0
-  for (const { ref, agent, content, state } of rows) {
+  for (const { ref, room, agent, content, state } of pendingRequests(db, live)) {
     const end: Outcome | undefined = state !== 'accepted' ? { state: 'failed', result: '통화가 끝나서 보내지 않았어.' } : await outcome(read, { agent, origin: ref }).catch(() => undefined)
     const finished = end?.state === 'done' || end?.state === 'failed'
     const posted = finished && await (async () => {
       const list = await read<{ agents: Agent[] } | null>('/api/agents')
       const to = agent === 'auto' ? '' : label(list?.agents ?? [], agent), title = `${held(agent === bound ? self : to)}이 ${end.state === 'done' ? '끝났어' : '실패했어'}`
-      await card(ref, title, brief(content.split('\n').at(-1), to) + '\n\n' + (end.result || '남긴 답은 없어.'))
+      await card(room, ref, title, brief(content.split('\n').at(-1), to) + '\n\n' + (end.result || '남긴 답은 없어.'))
       return true
     })().catch(() => false)
     if (posted) db.prepare("UPDATE voice_requests SET state='carded' WHERE ref=?").run(ref)
