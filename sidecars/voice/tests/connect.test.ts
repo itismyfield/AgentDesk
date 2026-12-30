@@ -42,6 +42,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
       forum_thread_id: string | null; record_only?: boolean; recipient?: string; options: { key: string; label: string }[]
     },
     bindings: [{ agentId: 'helper', channelId: helperChannel }, { agentId: 'archive', channelId: archiveChannel }],
+    delivery: null as string | null, publicationDown: false,
     probabilities: {}, failedSend: '', pending: false, listing: Promise.resolve(), approvals: 0, watcherWait: Promise.resolve(),
     reply: '테스트 대답.', compose: undefined as ((tasks: Task[]) => string) | undefined, replyWait: Promise.resolve(), agents: [{ id: 'agent', name: '비서방' }, { id: 'helper', name: '오비서' }, { id: 'archive', name: '서고지기' }] as Agent[], route: 'agent', routed: [] as string[], agentsDown: false, handoffs: [] as { to: string; origin_id: string; prompt: string; from_agent_id: string; requester_channel_id: string; requester_key?: string; routing_prompt?: string; turn_id: string; refused: boolean }[], handoffStatus: 200, workerRuns: false, foreground: false, lost: false, known: new Set<string>(), chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', classificationWait: Promise.resolve(), asrMs: 0, classifyMs: 0, scenes: [] as { recent: { role: string; text: string }[]; assistant_asked: boolean; agents: string[] }[], classificationSignals: [] as (AbortSignal | null | undefined)[], askedAt: [] as number[], results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
@@ -90,7 +91,9 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     }
     if (path === '/api/decisions/' + state.decision.request_id) {
       assert.equal(new Headers(init.headers).get('x-agentdesk-decision-owner'), key)
-      return Response.json({ ok: true, publication: state.pending ? 'posting' : 'disabled', forum_thread_id: state.pending ? null : snow(5) })
+      if (state.publicationDown) return new Response(null, { status: 503 })
+      return Response.json({ ok: true, delivery: state.delivery, delivery_detail: state.delivery === 'closing' ? 'request_closed' : null,
+        publication: state.pending ? 'posting' : 'disabled', forum_thread_id: state.pending ? null : snow(5) })
     }
     if (path.startsWith('/api/decisions/') && path.endsWith('/close')) {
       assert.equal(new Headers(init.headers).get('x-agentdesk-decision-owner'), key)
@@ -537,12 +540,16 @@ test('voice_approval_after_hangup_leaves_one_request_for_the_selected_worker', a
 })
 
 test('voice_approved_work_leaves_one_result_card_whether_started_before_or_after_hangup', async t => {
-  for (const started of [true, false]) await t.test(started ? 'running' : 'waiting', async t => {
+  for (const phase of ['running', 'waiting', 'stop during delivery']) await t.test(phase, async t => {
     const f = await room(t)
     f.state.answer = 'work'
     await f.say('오비서한테 초안을 지우라고 해 줘')
     const d = f.state.decision, job = { origin_id: 'decision:' + d.request_id, to: d.agent_id }
-    if (started) {
+    if (phase === 'stop during delivery') {
+      Object.assign(f.state, { answer: 'stop', delivery: 'may_have_sent' })
+      await f.say('멈춰')
+      assert.equal(f.closed.length, 1)
+    } else if (phase === 'running') {
       f.settle(job, undefined, 'completed', d.target.channel_id)
       await f.poll()
       await f.drain()
@@ -559,25 +566,84 @@ test('voice_approved_work_leaves_one_result_card_whether_started_before_or_after
   })
 })
 
+test('voice_stop_reaches_running_work_while_another_decision_is_open', async t => {
+  const f = await room(t)
+  f.state.answer = 'work'
+  await f.say('오비서한테 초안을 지우라고 해 줘')
+  await f.drain()
+  const d = f.state.decision
+  f.state.answer = 'research'
+  await f.say('서고지기한테 초안을 찾아 달라고 해 줘')
+  await f.drain()
+  const running = f.state.handoffs.at(-1)!
+  assert.equal(running.to, 'archive')
+  f.state.answer = 'stop'
+  await f.say('멈춰')
+  await f.drain()
+  assert.deepEqual(f.closed, [`/api/decisions/${d.request_id}/close`])
+  assert.deepEqual(f.state.stops, ['delegation:' + running.origin_id])
+  assert.doesNotMatch(f.played.join(' '), /이미 시작한 일/)
+})
+
+test('voice_stop_during_delivery_keeps_listening_for_a_late_result', async t => {
+  const f = await room(t)
+  f.state.answer = 'work'
+  await f.say('오비서한테 초안을 지우라고 해 줘')
+  const d = f.state.decision
+  Object.assign(f.state, { answer: 'stop', publicationDown: true })
+  await f.say('멈춰')
+  await f.drain()
+  assert.match(f.played.at(-1)!, /결정 글을 닫았어/)
+  f.settle({ origin_id: 'decision:' + d.request_id, to: d.agent_id }, '정리했어.', 'completed', helperChannel)
+  await f.poll()
+  await f.drain()
+  assert.match(f.played.at(-1)!, /정리했어/)
+})
+
+test('voice_stop_reaches_an_approved_turn_when_a_new_decision_is_waiting', async t => {
+  const f = await room(t)
+  f.state.answer = 'work'
+  await f.say('오비서한테 초안을 삭제하라고 해 줘')
+  const d = f.state.decision
+  const turn = f.settle({ origin_id: 'decision:' + d.request_id, to: d.agent_id }, undefined, 'completed', helperChannel)
+  await f.poll()
+  await f.say('두 번째 초안을 삭제해 줘')
+  const next = f.state.decision
+  assert.notEqual(next.request_id, d.request_id)
+  f.state.answer = 'stop'
+  await f.say('멈춰')
+  assert.deepEqual(f.closed, [`/api/decisions/${next.request_id}/close`])
+  assert.deepEqual(f.cancels, [{ thread: helperChannel, expected_message_id: turn.split(':')[2] }])
+  assert.deepEqual(f.state.stops, [])
+})
+
 test('voice_stop_closes_a_queued_decision_and_targets_only_its_turn_if_already_running', async t => {
-  for (const queued of [true, false]) await t.test(queued ? 'queued' : 'before first poll', async t => {
+  for (const phase of ['queued', 'before first poll', 'same turn']) await t.test(phase, async t => {
     const f = await room(t)
     f.state.answer = 'work'
-    await f.say('오비서한테 초안을 지우라고 해 줘')
+    const same = phase === 'same turn'
+    await f.say(same ? '초안을 삭제해 줘' : '오비서한테 초안을 지우라고 해 줘')
     await f.drain()
     const d = f.state.decision, origin_id = 'decision:' + d.request_id
-    let id
-    if (queued) {
+    const expected: unknown[] = []
+    let active = message
+    if (phase === 'queued') {
+      f.state.delivery = 'closing'
       f.state.results.set(origin_id, { ok: true, contract: 'input-result-v1', origin_id, agent_id: d.agent_id,
         channel_id: d.target.channel_id, consumption: 'accepted' })
       await f.poll()
-    } else id = f.settle({ origin_id, to: d.agent_id }, undefined, 'completed', helperChannel).split(':')[2]
-    Object.assign(f.state, { answer: 'stop', active: message })
+    } else {
+      const id = f.settle({ origin_id, to: d.agent_id }, undefined, 'completed', d.target.channel_id).split(':')[2]
+      if (same) active = id
+      else expected.push({ thread: helperChannel, expected_message_id: id })
+    }
+    expected.push({ expected_message_id: active })
+    Object.assign(f.state, { answer: 'stop', active })
     await f.say('멈춰')
     await f.drain()
     assert.deepEqual(f.closed, [`/api/decisions/${d.request_id}/close`])
     assert.deepEqual(f.state.stops, [])
-    assert.deepEqual(f.cancels, queued ? [] : [{ thread: helperChannel, expected_message_id: id }])
+    assert.deepEqual(new Set(f.cancels), new Set(expected))
     assert.doesNotMatch(f.played.at(-1)!, /보내지 않고/)
   })
 })
@@ -588,7 +654,13 @@ test('voice_deferred_publication_announces_the_delay_and_links_the_post_once', a
   await f.say('초안을 삭제해 줘')
   await f.drain()
   assert.match(f.played.at(-1)!, /결정 글.*중/)
-  f.state.pending = false
+  await f.poll()
+  await f.leave()
+  await f.restart()
+  Object.assign(f.state, { pending: false, publicationDown: true })
+  await f.poll()
+  assert.equal(f.posts.filter(p => p.content.endsWith('/' + snow(5))).length, 0)
+  f.state.publicationDown = false
   await f.poll()
   await f.poll()
   await f.drain()

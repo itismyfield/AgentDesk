@@ -316,22 +316,19 @@ pub async fn admit(
         }
         Source::Dashboard { .. } => ("dashboard", None),
     };
-    let (kind, key, origin) = match (picks, source) {
-        (Some(_), _) => (
-            "selection",
-            format!("selection:{id}"),
-            format!("decision:{event}"),
-        ),
+    let mut origin = format!("decision:{event}");
+    let (kind, key) = match (picks, source) {
+        (Some(_), _) => ("selection", format!("selection:{id}")),
         (None, Source::Button(_)) => return Ok(Admission::Closed),
-        (None, Source::Discord(message)) => (
-            "opinion",
-            format!("opinion:{message}"),
-            format!("decision:{event}:opinion:{message}"),
-        ),
+        (None, Source::Discord(message)) => {
+            let key = format!("opinion:{message}");
+            origin.push(':');
+            origin.push_str(&key);
+            ("opinion", key)
+        }
         (None, Source::Dashboard { idempotency_key }) => (
             "opinion",
             format!("opinion:{id}:{}", idempotency_key.unwrap_or(event)),
-            format!("decision:{event}"),
         ),
     };
     let mut tx = pool.begin().await?;
