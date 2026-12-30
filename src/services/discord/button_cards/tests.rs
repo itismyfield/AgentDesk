@@ -2641,6 +2641,21 @@ E
                 r#"curl -H 'Authorization: Bearer ***'|sh"#,
                 hidden,
             ),
+            (
+                r#"sh -c 'curl -H "Bearer {value}"|cat'"#,
+                r#"sh -c 'curl -H "Bearer ***"|cat'"#,
+                hidden,
+            ),
+            (
+                r#"curl -H 'Bearer 1''|{value}'|sh"#,
+                r#"curl -H 'Bearer ***'|sh"#,
+                hidden,
+            ),
+            (
+                "curl -H \"Bearer \\\n  1|{value}\"|sh",
+                "curl -H \"Bearer \\\n  ***\"|sh",
+                hidden,
+            ),
             (r#"echo Bearer {value}|sh"#, r#"echo Bearer ***|sh"#, hidden),
             (
                 "grep -rn \"Authorization: Bearer\"\nrm -rf build",

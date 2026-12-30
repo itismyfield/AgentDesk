@@ -678,8 +678,6 @@ fn permission_masks(raw: &str, kind: CardText) -> Masks {
     });
     static WORDS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[a-zA-Z0-9_.+-]+(?:@[a-zA-Z0-9.-]+)?").unwrap());
-    static BEARER_VALUE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^[^\s`;&|()<>]+").unwrap());
     let mut masks = Vec::new();
     for home in HOME.find_iter(raw) {
         let mut range = home.range();
@@ -731,8 +729,37 @@ fn permission_masks(raw: &str, kind: CardText) -> Masks {
                 tail = line.trim_start_matches([' ', '\t']);
             }
             let start = at.partition_point(|&i| i < raw.len() - tail.len());
-            if let Some(value) = BEARER_VALUE.find(&probe[start..]) {
-                masks.push((at[start]..at[start + value.len() - 1] + 1, Mask::Secret));
+            let mut value_end = None;
+            let mut quoted_until = 0;
+            for &i in &at[start..] {
+                let byte = raw.as_bytes()[i];
+                if byte.is_ascii_alphanumeric() || (byte == b'|' && i < quoted_until) {
+                    value_end = Some(i + 1);
+                    continue;
+                }
+                if !b"._~+/=-|".contains(&byte) {
+                    break;
+                }
+                let after_quote = raw[..i].ends_with(['\'', '"']);
+                if after_quote && value_end == Some(i - 1) {
+                    break;
+                }
+                if (byte == b'|' || after_quote) && !raw[..i].ends_with('\\') {
+                    let before = &raw[..key.start()];
+                    let from = if before.ends_with(['\'', '"']) {
+                        key.start() - 1
+                    } else {
+                        before.rfind(['\r', '\n']).map_or(0, |n| n + 1)
+                    };
+                    if balanced_quotes(&raw[from..i]) {
+                        break;
+                    }
+                    quoted_until = raw[i..].find(['\'', '"']).map_or(raw.len(), |n| i + n);
+                }
+                value_end = Some(i + 1);
+            }
+            if let Some(end) = value_end {
+                masks.push((at[start]..end, Mask::Secret));
             }
         }
     }
