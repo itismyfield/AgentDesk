@@ -2,13 +2,12 @@ use axum::{
     Json,
     extract::{ConnectInfo, FromRequestParts, State},
     http::{HeaderMap, StatusCode, request::Parts},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
 };
 use serde_json::json;
 use std::net::SocketAddr;
 
 use super::AppState;
-use super::respond::{Reply, fail};
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 use crate::services::session_forwarding::is_forwarded_request;
 
@@ -56,7 +55,7 @@ pub async fn get_session(
 pub(crate) async fn issue_ws_ticket(
     axum::Extension(access): axum::Extension<crate::server::dashboard_auth::DashboardAccess>,
     headers: HeaderMap,
-) -> axum::response::Response {
+) -> Response {
     match access.issue(&headers) {
         Ok((ticket, expires_in)) => (
             [("cache-control", "no-store")],
@@ -167,21 +166,21 @@ fn dashboard_auth_strength(
     None
 }
 
-fn unauthorized_response() -> axum::response::Response {
-    axum::response::Response::builder()
-        .status(401)
-        .header("content-type", "application/json")
-        .body(axum::body::Body::from(
-            r#"{"error":"unauthorized","message":"Bearer token required"}"#,
-        ))
-        .unwrap_or_default()
+fn unauthorized_response() -> Response {
+    let body = json!({"error":"unauthorized","message":"Bearer token required"});
+    (StatusCode::UNAUTHORIZED, Json(body)).into_response()
+}
+
+fn caller_not_allowed() -> Response {
+    let body = json!({"ok": false, "error": "caller_not_allowed"});
+    (StatusCode::FORBIDDEN, Json(body)).into_response()
 }
 
 async fn run_with_request_principal(
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
     auth_strength: AuthStrength,
-) -> axum::response::Response {
+) -> Response {
     let principal = RequestPrincipal::from_headers(req.headers(), auth_strength);
     req.extensions_mut().insert(principal);
     next.run(req).await
@@ -191,7 +190,7 @@ pub async fn auth_middleware(
     State(state): State<AppState>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
-) -> axum::response::Response {
+) -> Response {
     let path = req.uri().path();
     let headers = req.headers().clone();
     let peer = peer_addr(req.extensions());
@@ -272,7 +271,7 @@ fn human_input_caller(
 pub(crate) struct InputResultCaller;
 
 impl FromRequestParts<AppState> for InputResultCaller {
-    type Rejection = Reply;
+    type Rejection = Response;
 
     async fn from_request_parts(
         parts: &mut Parts,
@@ -293,12 +292,12 @@ impl FromRequestParts<AppState> for InputResultCaller {
         {
             return Ok(Self);
         }
-        Err(fail(StatusCode::FORBIDDEN, "caller_not_allowed"))
+        Err(caller_not_allowed())
     }
 }
 
 impl FromRequestParts<AppState> for HumanInputCaller {
-    type Rejection = Reply;
+    type Rejection = Response;
 
     async fn from_request_parts(
         parts: &mut Parts,
@@ -310,7 +309,7 @@ impl FromRequestParts<AppState> for HumanInputCaller {
     }
 }
 
-fn refuse_human_input_caller(headers: &HeaderMap, peer: Option<SocketAddr>) -> Reply {
+fn refuse_human_input_caller(headers: &HeaderMap, peer: Option<SocketAddr>) -> Response {
     tracing::warn!(
         peer_ip = peer.map(|peer| peer.ip().to_string()).as_deref(),
         has_origin = headers.contains_key(axum::http::header::ORIGIN),
@@ -319,7 +318,7 @@ fn refuse_human_input_caller(headers: &HeaderMap, peer: Option<SocketAddr>) -> R
             || headers.contains_key("x-forwarded-for"),
         "human input: caller is neither a local process nor a server token holder"
     );
-    fail(StatusCode::FORBIDDEN, "caller_not_allowed")
+    caller_not_allowed()
 }
 
 #[cfg(test)]
