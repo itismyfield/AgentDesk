@@ -25,6 +25,15 @@ struct AskResponse {
     chat: Option<serde_json::Value>,
 }
 
+#[derive(serde::Serialize)]
+struct ShowResponse {
+    ok: bool,
+    #[serde(flatten)]
+    request: requests::RequestRow,
+    #[serde(flatten)]
+    chat: Option<serde_json::Value>,
+}
+
 pub async fn ask(
     _caller: HumanInputCaller,
     State(state): State<AppState>,
@@ -134,9 +143,15 @@ pub async fn show(
             store_unavailable()
         })?
         .ok_or_else(not_request_owner)?;
-    let mut body = json!(request);
-    body["ok"] = true.into();
-    Ok(Json(body))
+    let waiting = request.lifecycle == requests::Lifecycle::Open;
+    let answer = ShowResponse {
+        ok: true,
+        chat: waiting
+            .then(|| publication::chat_reply(&request.publication))
+            .flatten(),
+        request,
+    };
+    Ok(Json(json!(answer)))
 }
 
 fn capability(headers: &HeaderMap) -> Option<String> {
