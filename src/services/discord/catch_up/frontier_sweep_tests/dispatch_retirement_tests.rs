@@ -375,7 +375,7 @@ async fn i7441a2_failed_dispatch_is_retired_without_settlement_pg() {
         std::fs::create_dir_all(checkpoint.parent().unwrap()).unwrap();
         std::fs::write(&checkpoint, message.get().to_string()).unwrap();
         fx.shared.last_message_ids.insert(channel, message.get());
-        assert!(!progress::has_file(&fx.provider, channel));
+        assert!(!progress::has_local_file(&fx.provider, channel));
         if !first_boot {
             progress::advance(
                 &fx.provider,
