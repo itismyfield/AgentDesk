@@ -79,11 +79,8 @@ async fn sweep_skips_replied_commands_and_recovers_everything_else() {
         discord_message(channel_id, slash, HUMAN_ID, false, "/model gpt"),
         discord_message(channel_id, dispatch, INFO_BOT_ID, true, DISPATCH),
     ];
-    let newest_first = history.iter().rev().cloned().collect();
-    let api = TestCatchUpApi::new(history);
-    let api = api
-        .with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID))
-        .with_phase2_messages(newest_first);
+    let api = TestCatchUpApi::new(history)
+        .with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
 
     run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
 
