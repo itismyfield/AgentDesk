@@ -512,8 +512,6 @@ impl ChannelRecentContextManifestInput {
         let state = channel_snapshot(pool, ch).await?;
         let r = &state["read"][p];
         let pending = &r["pending"];
-        // Only ordinary history reads have a revision to acknowledge. A later queued
-        // message can have the same high as the first input after a clear.
         let discord = !state["provider"].is_null()
             && crate::domain::human_input::is_real_discord_message_id_value(id);
         if pending["id"] == id

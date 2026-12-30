@@ -376,7 +376,6 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
             visible(pool, id, provider, &[first], None).await?;
         }
         if path == Providers(true) {
-            // This delayed input shares the original high, even on retry.
             for _ in 0..2 {
                 assert!(!read(provider, first - 3).await?.0);
             }

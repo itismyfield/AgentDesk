@@ -175,7 +175,6 @@ async fn persist_context_boundary_tx(
             }
             Origin::Request => floor,
         };
-        // clear_all clears the selected AI first. Siblings share its command and generation.
         if requested == prior
             && state["floor"] == requested
             && CLEAR_REQUEST.try_with(|_| ()).is_ok()
