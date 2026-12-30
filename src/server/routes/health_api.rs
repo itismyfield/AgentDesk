@@ -214,7 +214,7 @@ fn missing_mailbox(reason: &'static str, provider: Option<&str>) -> Response {
     (StatusCode::NOT_FOUND, Json(body)).into_response()
 }
 
-fn discord_control_registry<'a>(
+pub(super) fn discord_control_registry<'a>(
     state: &'a AppState,
     peer_addr: SocketAddr,
     headers: &HeaderMap,
@@ -533,8 +533,15 @@ pub async fn card_handler(
         let error = serde_json::json!({"error":"invalid_channel"});
         return (StatusCode::BAD_REQUEST, Json(error)).into_response();
     };
+    let bot = match body.get("bot") {
+        None => None,
+        Some(serde_json::Value::String(bot)) => Some(bot.as_str()),
+        Some(_) => {
+            return super::respond::fail(StatusCode::BAD_REQUEST, "invalid_bot").into_response();
+        }
+    };
     card_response(
-        crate::services::chat::button_cards::post(registry, pool, id, &body["card"]).await,
+        crate::services::chat::button_cards::post(registry, pool, id, &body["card"], bot).await,
     )
 }
 

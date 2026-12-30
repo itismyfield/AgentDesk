@@ -263,8 +263,21 @@ pub async fn persist_ticketless_run_pg(
     closed_at: chrono::DateTime<chrono::Utc>,
     usage: TurnTokenUsage,
 ) -> Result<()> {
+    if let Some(tx) = begin_ticketless_run_pg(pool, entry, record_id, closed_at, usage).await? {
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
+pub async fn begin_ticketless_run_pg(
+    pool: &PgPool,
+    entry: PersistSessionTranscript<'_>,
+    record_id: &str,
+    closed_at: chrono::DateTime<chrono::Utc>,
+    usage: TurnTokenUsage,
+) -> Result<Option<Transaction<'static, Postgres>>> {
     let Some(mut prepared) = prepare_persist_entry_pg(pool, &entry).await? else {
-        return Ok(());
+        return Ok(None);
     };
     prepared.channel_context = false;
     prepared.record_ids = vec![record_id.to_owned()];
@@ -283,11 +296,11 @@ pub async fn persist_ticketless_run_pg(
     .bind(TRANSCRIPT_RETENTION_DAYS)
     .fetch_one(&mut *tx)
     .await?;
-    if unstored {
-        write_turn_pg_on(&mut *tx, &prepared, false, None, Some((closed_at, usage))).await?;
+    if !unstored {
+        return Ok(None);
     }
-    tx.commit().await?;
-    Ok(())
+    write_turn_pg_on(&mut *tx, &prepared, false, None, Some((closed_at, usage))).await?;
+    Ok(Some(tx))
 }
 
 pub async fn persist_turn_db_in_context(

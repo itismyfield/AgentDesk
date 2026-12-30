@@ -1095,6 +1095,9 @@ async fn run_now_audits_each_accepted_claim_and_its_verified_actor_pg() {
     let id = created["routine"]["id"].as_str().unwrap();
     let path = format!("/api/routines/{id}/run-now");
     let running = store.claim_run_now(id).await.unwrap().unwrap();
+    let (status, refusal) = control(&state, "detach", id).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(refusal.to_string().contains("routine_running"), "{refusal}");
     let (status, _, _) = conditional_request(
         &conditional_router(state.clone()),
         "POST",
@@ -1524,6 +1527,61 @@ async fn get_view(state: &AppState, id: &str) -> Value {
         .view(routine)
         .await
         .expect("routine view")
+}
+
+#[tokio::test]
+async fn routine_list_keeps_dashboard_fields_and_omits_detached_history_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let state = pg_route_state(pool.clone(), None);
+    sqlx::query(
+        "INSERT INTO routines (id, script_ref, name, status, execution_mode, runner)
+         SELECT 'daily-'||i, 'daily.js', 'daily', CASE WHEN i>77 THEN 'detached' ELSE 'paused' END, 'script', $1
+         FROM generate_series(1,212) i",
+    )
+    .bind(json!({"kind":"quickjs","script_ref":"daily.js"}))
+    .execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO routine_runs (id, routine_id, status, started_at, result_json)
+         SELECT 'run-'||id, id, 'skipped', NOW(), jsonb_build_object(
+            'reason','same_detection','input_thread_id','123','trace',repeat('x',5000))
+         FROM routines WHERE status='paused'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        control(&state, "detach", "daily-77").await.0,
+        StatusCode::OK
+    );
+    for (id, reason) in [
+        ("daily-77", "routine_already_detached"),
+        ("missing", "routine_missing"),
+    ] {
+        let (status, refusal) = control(&state, "detach", id).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(refusal.to_string().contains(reason), "{refusal}");
+    }
+    let app = conditional_router(state);
+    let (status, _, list) =
+        conditional_request(&app, "GET", "/api/routines", "100.64.0.1:1", "").await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = list["routines"].as_array().unwrap();
+    assert_eq!(rows.len(), 76);
+    let size = serde_json::to_vec(&list).unwrap().len();
+    assert!(size < 100_000, "{size}");
+    for row in rows {
+        let run = &row["last_run"];
+        assert_eq!(run["status"], "skipped");
+        assert!(run["started_at"].is_string());
+        assert_eq!(
+            run["result_json"],
+            json!({"reason":"same_detection","input_thread_id":"123"})
+        );
+    }
+    drop(app);
+    pool.close().await;
+    db.drop().await;
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -220,33 +220,54 @@ pub(super) fn entry(open: &Open, run: &Run, api: &str) -> Value {
 
 fn form(case: &Case, stage: &Stage, run: &Run, criteria: &[Criterion]) -> Value {
     if run.kind == Kind::Triage {
-        return json!({"status": "ok", "pick": "retry_stage | return_to | wait", "stage": "",
-            "key": "", "reason": "고른 이유"});
+        return json!({"status": "ok", "pick": "retry_stage", "reason": "다시 시도할 이유"});
     }
     match &stage.part {
         Part::Maker(maker) => {
-            let outputs = &maker.outputs;
+            let outputs = maker
+                .outputs
+                .iter()
+                .map(|(name, kind)| {
+                    let value = match kind {
+                        OutputKind::Commit => json!("0".repeat(40)),
+                        OutputKind::File => json!(format!("sha256:{}", "0".repeat(64))),
+                        OutputKind::Data => json!([{"key": "example"}]),
+                    };
+                    (name.clone(), value)
+                })
+                .collect::<Map<_, _>>();
             match maker.candidates.unwrap_or(1) {
                 1 => json!({"status": "ok", "outputs": outputs}),
-                most => json!({"status": "ok", "candidates": [{"outputs": outputs}], "most": most}),
+                _ => json!({"status": "ok", "candidates": [{"outputs": outputs}]}),
             }
         }
-        Part::Judge(_) => {
+        Part::Judge(judge) => {
+            let measures = judge
+                .pass
+                .iter()
+                .map(|gate| (gate.measure.clone(), gate.value.clone()))
+                .collect::<Map<_, _>>();
             let marks: Vec<_> = criteria
                 .iter()
-                .map(|by| json!({"id": by.id, "pass": true, "reason": "떨어지면 이유"}))
+                .filter(|_| judge.criteria.is_some())
+                .map(|by| json!({"id": by.id, "pass": true}))
                 .collect();
-            let classes: Vec<_> = stage.on_fail.keys().collect();
-            let mut form = if case.definition.by_draft(stage) {
-                let names = run.input.candidates.iter();
-                let drafts = names.map(|name| (name.clone(), json!({"criteria": marks})));
-                let drafts = drafts.collect::<Map<_, _>>();
-                json!({"status": "ok", "candidates": drafts, "pick": "", "reason": ""})
-            } else {
-                json!({"status": "ok", "criteria": marks})
-            };
-            form["failures"] = json!([{"class": classes, "keys": [], "reasons": ["떨어진 이유"]}]);
-            form
+            let mut report = json!({"measures": measures, "criteria": marks});
+            if case.definition.by_draft(stage) {
+                let drafts = run
+                    .input
+                    .candidates
+                    .iter()
+                    .map(|name| (name.clone(), report.clone()))
+                    .collect::<Map<_, _>>();
+                report = json!({"candidates": drafts});
+                if judge.criteria.is_some() {
+                    report["pick"] = json!(run.input.candidates.iter().next());
+                    report["reason"] = json!("선택한 이유");
+                }
+            }
+            report["status"] = json!("ok");
+            report
         }
     }
 }
@@ -274,6 +295,16 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
     brief["criteria"] = json!(stage.map(|_| criteria));
     brief["verdicts"] = json!(verdicts(case, run));
     brief["submit"] = stage.map_or(Value::Null, |stage| form(case, stage, run, criteria));
+    let maker = stage.and_then(|stage| match &stage.part {
+        Part::Maker(maker) => Some(maker),
+        Part::Judge(_) => None,
+    });
+    brief["submit_guide"] = json!({
+        "example": "submit은 형식 예시입니다. 실제 산출물의 해시와 데이터, 측정값, 판정, 선택 이유로 바꿔 제출하세요.",
+        "outputs": maker.map(|maker| &maker.outputs),
+        "max_candidates": maker.and_then(|maker| maker.candidates),
+        "failure_classes": stage.map(|stage| stage.on_fail.keys().collect::<Vec<_>>()),
+    });
     brief["submit_other"] = json!([
         {"status": "pending", "check_after_s": 600, "reason": "자동으로 다시 확인할 때까지 기다리는 이유"},
         {"status": "needs_decision", "question": "사람에게 물을 것",

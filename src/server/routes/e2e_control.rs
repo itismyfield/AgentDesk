@@ -45,6 +45,52 @@ fn parse_snowflake<T>(raw: &str, label: &str, constructor: impl FnOnce(u64) -> T
     Ok(constructor(id))
 }
 
+pub(crate) async fn delete_owned_message(
+    State(state): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
+    principal: Option<axum::Extension<crate::api_caller_observability::RequestPrincipal>>,
+    Path((channel, message)): Path<(String, String)>,
+) -> axum::response::Result<Reply> {
+    use crate::services::automation::list::{Automations, forbidden};
+    let registry = super::health_api::discord_control_registry(&state, peer, &headers)
+        .map_err(|response| *response)?;
+    let channel = parse_snowflake(&channel, "channel id", ChannelId::new)?;
+    let message = parse_snowflake(&message, "message id", MessageId::new)?;
+    let principal = principal.ok_or_else(|| forbidden("caller_required"))?.0;
+    let agent = principal
+        .claimed_agent_id
+        .ok_or_else(|| forbidden("caller_agent_required"))?;
+    let origin = principal
+        .claimed_channel_id
+        .ok_or_else(|| forbidden("caller_channel_required"))?;
+    let caller = Automations::new(&state)?
+        .routine_requester(&agent, &origin, true)
+        .await?;
+    let parent = caller
+        .registered_channel
+        .ok_or_else(|| forbidden("channel_not_owned"))?;
+    let origin = caller
+        .channel_id
+        .ok_or_else(|| forbidden("caller_channel_required"))?;
+    if origin != parent.to_string() && origin != channel.get().to_string() {
+        return Err(forbidden("channel_not_owned").into());
+    }
+    crate::services::chat::button_cards::delete_owned_message(
+        registry,
+        state.require_pg_pool()?,
+        &agent,
+        ChannelId::new(parent),
+        channel,
+        message,
+    )
+    .await
+    .map_err(|(status, reason)| AppError::new(status, ErrorCode::Discord, reason))?;
+    Ok(ok(
+        json!({"ok": true, "channel_id":channel.get().to_string(), "message_id":message.get().to_string()}),
+    ))
+}
+
 pub(crate) async fn delete_discord_message(
     State(state): State<AppState>,
     Path((channel_id_raw, message_id_raw)): Path<(String, String)>,

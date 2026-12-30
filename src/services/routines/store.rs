@@ -68,6 +68,7 @@ mod pause_resume;
 mod records;
 mod recovery;
 mod retirement;
+pub use retirement::DetachOutcome;
 mod run_discord_log;
 
 mod run_history;
@@ -80,7 +81,7 @@ use observation_values::{precomputed_observation_from_kv, truncate_chars};
 pub(super) use records::CloseOutcome;
 pub use records::{
     RoutineLifecycle, RoutineRecord, RoutineRequester, RoutineRunDayCounts, RoutineRunRecord,
-    RoutineRunSearchRecord,
+    RoutineRunSearchRecord, RoutineRunSummary,
 };
 pub use run_history::RUNS_STARTED_BETWEEN_SQL;
 use serde::Deserialize;

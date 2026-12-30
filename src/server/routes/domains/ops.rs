@@ -11,6 +11,10 @@ use super::super::{
 pub(crate) fn router(state: AppState) -> ApiRouter {
     let router = protected_api_domain(
         Router::new()
+            .route(
+                "/discord/channels/{id}/messages/{message_id}",
+                delete(e2e_control::delete_owned_message),
+            )
             .route("/discord/card", post(health_api::card_handler))
             .route("/discord/send", post(health_api::send_handler))
             .route(

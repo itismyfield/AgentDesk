@@ -1,4 +1,6 @@
 use super::ids;
+#[path = "button_cards/owned_messages.rs"]
+mod owned_messages;
 use crate::db::chat_cards as cards;
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::a2ui::{Control, Phase, Surface, SurfaceError};
@@ -6,6 +8,7 @@ use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::channel::turn_io;
 use crate::services::chat::queue::retained_notice::ResendInput;
 use axum::http::StatusCode as Code;
+pub use owned_messages::delete_owned_message;
 use poise::serenity_prelude::{
     ActionRowComponent, ComponentInteraction, ComponentInteractionDataKind as Kind, Context, Http,
     ModalInteraction, User,
@@ -78,14 +81,25 @@ pub async fn post(
     pool: &PgPool,
     id: ChannelId,
     card: &Value,
+    bot: Option<&str>,
 ) -> Result<Value, PostError> {
     let parent = logical(registry, id).await.ok_or(Code::FORBIDDEN)?;
     let (agent, provider) = binding(parent).ok_or(Code::FORBIDDEN)?;
-    let http = registry
-        .shared_for_provider_on_channel(&provider, parent)
+    let http = match bot {
+        Some(bot) => super::outbound::send_gate::resolve_manual_bot_http(
+            registry,
+            bot,
+            id,
+            &Default::default(),
+        )
         .await
-        .and_then(|s| bot_http::bot(&s.http))
-        .ok_or(Code::SERVICE_UNAVAILABLE)?;
+        .map_err(|(status, _)| crate::utils::http_status::parse_health_status_code(status))?,
+        None => registry
+            .shared_for_provider_on_channel(&provider, parent)
+            .await
+            .and_then(|s| bot_http::bot(&s.http))
+            .ok_or(Code::SERVICE_UNAVAILABLE)?,
+    };
     let target = (agent.as_str(), provider.as_str());
     let result = publish(pool, &http, (id, parent), target, card).await;
     if let Err(error) = &result {
