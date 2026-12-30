@@ -3,7 +3,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use chrono::Utc;
 use futures::future::BoxFuture;
+use serde_json::json;
 use sqlx::PgPool;
 use tokio::task::spawn_blocking;
 use tokio::time::{Instant, sleep, timeout};
@@ -26,19 +28,56 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::domain::host_observation::EffortResume;
 use crate::domain::provider::ProviderKind;
+use crate::services::message_outbox::{
+    LIFECYCLE_NOTIFIER_SOURCE, OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
+};
 use crate::services::runtime_store::channel_prefs::{
-    TerminalMove, begin_terminal_move, change_surface, end_terminal_move, restore_surfaces,
-    terminal_moves, terminals,
+    Asked, TerminalMove, asked_moves, begin_terminal_move, change_surface, clear_move_field,
+    end_terminal_move, restore_surfaces, terminal_moves, terminals,
 };
 
 const SETTLE_WAIT: Duration = Duration::from_secs(120);
+const UNOPENED: (&str, &str) = (
+    "mode_pending",
+    "아직 열리지 않았어요. 다음 글이 전환을 이어 가요.",
+);
 
 pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
     let restored = match local_node().filter(|_| !local_cores().is_empty()) {
         Some(node) => restore(pool, node).await,
         None => Ok(()),
     };
-    super::terminal_choice::restored(restored)
+    super::terminal_choice::restored(restored)?;
+    for (channel, asked) in asked_moves(pool).await? {
+        if local_node().as_ref() == Some(&asked.node) {
+            let pool = pool.clone();
+            tokio::spawn(async move {
+                if let Err(error) = tell_unopened(&pool, channel, asked).await {
+                    tracing::warn!(channel, error, "a restored switch notice was not queued");
+                }
+            });
+        }
+    }
+    Ok(())
+}
+
+async fn tell_unopened(pool: &PgPool, channel: u64, asked: Asked) -> Result<(), String> {
+    let waited = (Utc::now() - asked.at).to_std().unwrap_or_default();
+    sleep(SETTLE_WAIT.saturating_sub(waited)).await;
+    let still = asked_moves(pool).await?.get(&channel) == Some(&asked);
+    if !still || switch_mode(channel).is_none() {
+        return Ok(());
+    }
+    let message = OutboxMessage {
+        target: &format!("channel:{channel}"),
+        content: UNOPENED.1,
+        bot: &asked.provider,
+        source: LIFECYCLE_NOTIFIER_SOURCE,
+        reason_code: Some("tuimode.pending"),
+        session_key: Some(&format!("tuimode:{channel}:{}", asked.at.to_rfc3339())),
+    };
+    let queued = enqueue_outbox_pg_returning_id_with_persistent_dedupe(pool, message).await;
+    queued.map(drop).map_err(|error| error.to_string())
 }
 
 pub async fn restore_mode(pool: &PgPool, channel: u64) -> Result<(), String> {
@@ -134,17 +173,10 @@ pub async fn forget_conversation(pool: &PgPool, channel: u64) -> Result<(), Stri
     let Some(host) = switching(channel).filter(|_| switch_resume(channel).is_some()) else {
         return Ok(());
     };
-    let mode = switch_mode(channel);
-    let moved = TerminalMove {
-        host: host.as_str().into(),
-        resume: None,
-        mode,
-    };
-    begin_terminal_move(pool, channel, &moved).await?;
-    if switching(channel) != Some(host) {
-        return end_terminal_move(pool, channel, None).await;
+    clear_move_field(pool, channel, "resume").await?;
+    if switching(channel) == Some(host) {
+        begin_move(channel, host, None, switch_mode(channel));
     }
-    begin_move(channel, host, None, mode);
     Ok(())
 }
 
@@ -195,6 +227,11 @@ impl Moving {
                     outcome.mode_response(wanted, None)
                 }
             };
+            if reply.0 == UNOPENED.0
+                && let Err(error) = clear_move_field(&self.0.pool, channel, "asked").await
+            {
+                tracing::warn!(channel, error, "an answered switch may be told again");
+            }
             let _ = outcome.reply.set(reply);
             return;
         }
@@ -383,7 +420,13 @@ impl Switch {
             resume,
             mode: self.outcome.mode,
         };
-        begin_terminal_move(&self.pool, self.outcome.channel, &moved).await?;
+        let mut saved = json!(moved);
+        saved["asked"] = json!({
+            "node": local_node(),
+            "provider": self.outcome.provider.as_str(),
+            "at": Utc::now(),
+        });
+        begin_terminal_move(&self.pool, self.outcome.channel, &saved).await?;
         Ok(Moving(self, moved.resume))
     }
 }
@@ -402,10 +445,7 @@ impl Outcome {
 
     fn mode_response(&self, wanted: Mode, lost: Option<bool>) -> (&'static str, String) {
         if switching(self.channel).is_some() {
-            return (
-                "mode_pending",
-                "아직 열리지 않았어요. 다음 글이 전환을 이어 가요.".into(),
-            );
+            return (UNOPENED.0, UNOPENED.1.into());
         }
         let (to, it, mismatch) = match wanted {
             Mode::Tui => ("화면 모드로", "화면 모드를", "wanted_tui_got_stream"),
