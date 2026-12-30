@@ -640,6 +640,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             summary = prior.summary;
         } else if let Some(
             outcome @ (Outcome::Failed
+            | Outcome::ModelUnavailable
             | Outcome::AccountLimited
             | Outcome::AuthenticationFailed
             | Outcome::ConnectionFailed),

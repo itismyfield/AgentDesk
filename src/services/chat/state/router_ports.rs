@@ -41,9 +41,9 @@ pub struct ReplayIo {
 type Read = dyn Fn(ChannelId, ReadMode) -> PortFuture<'static, Result<ChannelRead, ReadFailure>>
     + Send
     + Sync;
-type Connect = dyn Fn(Scope, Option<(u64, u64)>) -> PortFuture<'static, Result<RecordedPort, String>>
-    + Send
-    + Sync;
+type Connection = PortFuture<'static, Result<RecordedPort, String>>;
+type Connect =
+    dyn Fn(Scope, Option<(u64, u64)>, std::sync::Weak<SharedData>) -> Connection + Send + Sync;
 type Archive = dyn Fn(&SharedData, &ProviderKind, ChannelId, Option<&str>) + Send + Sync;
 type Notify = dyn Fn(ChannelId, String) -> PortFuture<'static, Result<(), String>> + Send + Sync;
 type UploadStatus =

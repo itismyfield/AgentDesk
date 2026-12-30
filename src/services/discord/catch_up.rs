@@ -471,6 +471,7 @@ pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     marked_message: ports::marked_message,
     thread_starter: super::input::receive::thread_starter,
     user_name: ports::user_name,
+    auto_continue: |cache, at| Box::pin(super::button_cards::auto_continue(cache, at)),
     safety_refused: ports::safety_refused,
     archive_threads: ports::archive_threads,
     safety_reset: ports::safety_reset,

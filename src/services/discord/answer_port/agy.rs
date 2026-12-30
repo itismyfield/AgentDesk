@@ -123,6 +123,16 @@ impl Transport for GatewayPort {
                 .await;
             return post_result(outcome, "attachment");
         }
+        let verified = match (piece.title, piece.reply_to) {
+            (Some("답변 확인" | "모델 확인"), Some(id)) => {
+                match (self.verified_alarm_input, &self.owner) {
+                    (Some(input), _) => input == (channel, id),
+                    (None, Some(scope)) => scope.verified_foreground(channel, id).await,
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
         let port = Self {
             title: piece.title,
             agy_correlation: Some(Correlation::from(piece)),
@@ -132,21 +142,8 @@ impl Transport for GatewayPort {
                         .unwrap_or(channel),
                 )
             }),
-            reply_to: piece.reply_to,
-            resend_to: match (piece.title, piece.reply_to, &self.owner) {
-                (Some("답변 확인"), Some(id), _)
-                    if self.verified_alarm_input == Some((channel, id)) =>
-                {
-                    Some(id)
-                }
-                (Some("답변 확인"), Some(id), Some(scope))
-                    if self.verified_alarm_input.is_none()
-                        && scope.verified_foreground(channel, id).await =>
-                {
-                    Some(id)
-                }
-                _ => None,
-            },
+            reply_to: piece.reply_to.filter(|_| piece.title != Some("모델 확인")),
+            resend_to: piece.reply_to.filter(|_| verified),
             ..self.clone()
         };
         let result = port

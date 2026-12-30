@@ -511,6 +511,16 @@ pub(super) async fn handle_text_message(
             return stopped;
         }
         let verified_alarm_input = (verified_human_origin && single_input).then_some((channel_id.get(), user_msg_id.get()));
+        if provider == ProviderKind::Claude && verified_alarm_input.is_some() {
+            shared.http.claude_turns.insert(channel_id, crate::services::chat::shared_state::ClaudeTurn {
+                shared: Arc::downgrade(shared),
+                input: user_msg_id.get(),
+                user: request_owner.get(),
+                cancel: cancel_token.clone(),
+                model: prepared.model.clone(),
+                session: prepared.turn.session_id.clone().unwrap_or_else(|| format!("new:{:?}", start.session.generation)),
+            });
+        }
         let running = match start.launch(prepared, wait_for_completion, verified_alarm_input).await {
             Ok(running) => running,
             Err(refused) => {
@@ -1304,7 +1314,8 @@ impl TurnStart<'_> {
                         cancel: &cancel,
                         context: &execution,
                     };
-                    let connect = |scope| (io.recorded)(scope, verified_alarm_input);
+                    let connect =
+                        |scope| (io.recorded)(scope, verified_alarm_input, Arc::downgrade(shared));
                     candidate
                         .prepare((connect, io.replay.clone()), shared, &turn, input)
                         .await

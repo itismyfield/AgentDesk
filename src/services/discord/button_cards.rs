@@ -1,10 +1,12 @@
 use super::ids;
+use super::models::canonical_known_model;
 use crate::db::chat_cards as cards;
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::a2ui::{Control, Phase, Surface, SurfaceError};
 use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::channel::turn_io;
 use crate::services::chat::queue::retained_notice::ResendInput;
+use crate::services::turn_summary_line::quota::claude_account_changed;
 use axum::http::StatusCode as Code;
 use poise::serenity_prelude::{
     ActionRowComponent, ComponentInteraction, ComponentInteractionDataKind as Kind, Context, Http,
@@ -12,14 +14,14 @@ use poise::serenity_prelude::{
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use super::{
     Data, Error, SharedData,
     formatting::text_reply,
     http::{RESEND_ID, dispatch_channel_card, dispatch_channel_edit, dispatch_channel_files},
     pg_wakeup, session_runtime,
-    shared_state::RuntimeHttpCache,
+    shared_state::{ClaudeTurn, RuntimeHttpCache},
     status::HealthRegistry,
 };
 use crate::domain::provider::ProviderKind;
@@ -397,11 +399,61 @@ async fn publish_card(
     Ok(json!({"ok":true,"message_ids":ids,"fallback":fallback}))
 }
 
+async fn eligible(cache: &RuntimeHttpCache, channel: ChannelId, input: u64) -> Option<ClaudeTurn> {
+    let turn = cache.claude_turns.get(&channel)?.value().clone();
+    let shared = turn.shared.upgrade()?;
+    let mailbox = shared.observed_mailbox(channel).await.ok()?;
+    let queue = mailbox.unwrap_or_default();
+    let active = queue.active_user_message_id.map(MessageId::get);
+    let last = shared.last_message_ids.get(&channel).map(|id| *id);
+    let model = turn.model.as_deref();
+    let done = turn.cancel.is_completion_cleanup() && turn.cancel.cancel_source_kind().is_none();
+    if turn.input != input
+        || turn.cancel.cancelled.load(Ordering::Acquire) && !done
+        || queue.queued_message
+        || queue.queue_depth() > 0
+        || active.is_some_and(|id| id != input)
+        || last.is_some_and(|id| id > input)
+        || model.is_some_and(|m| canonical_known_model(&ProviderKind::Claude, m).is_none())
+        || claude_account_changed(channel.get()) == Some(false)
+    {
+        return None;
+    }
+    Some(turn)
+}
+
+pub(super) async fn auto_continue(
+    cache: &RuntimeHttpCache,
+    (channel, input, message): (ChannelId, u64, u64),
+) -> Option<()> {
+    let turn = eligible(cache, channel, input).await?;
+    let shared = turn.shared.upgrade()?;
+    let t = Trigger {
+        id: "a2c:continue",
+        channel,
+        message: message.into(),
+        user: turn.user,
+        interaction: None,
+        automatic: Some((input, turn.session)),
+    };
+    let enabled = bound(&ProviderKind::Claude);
+    let pool = shared.pg_pool.clone()?;
+    let token = accept(&pool, t, "claude", None, enabled)
+        .await
+        .inspect_err(|error| tracing::warn!(%error, "automatic continuation unavailable"))
+        .ok()??;
+    let http = bot_http::bot(&shared.http)?;
+    tokio::spawn(async move { resume(&pool, &http, &token, &shared.http).await });
+    Some(())
+}
+
 struct Trigger<'a> {
     id: &'a str,
     channel: ChannelId,
     message: MessageId,
-    user: &'a User,
+    user: u64,
+    interaction: Option<&'a ComponentInteraction>,
+    automatic: Option<(u64, String)>,
 }
 
 impl<'a> From<&'a ComponentInteraction> for Trigger<'a> {
@@ -410,7 +462,9 @@ impl<'a> From<&'a ComponentInteraction> for Trigger<'a> {
             id: &i.data.custom_id,
             channel: ids::channel_id(i.channel_id),
             message: ids::message_id(i.message.id),
-            user: &i.user,
+            user: i.user.id.get(),
+            interaction: Some(i),
+            automatic: None,
         }
     }
 }
@@ -531,30 +585,32 @@ fn may_resend(i: &ComponentInteraction, thread: bool) -> bool {
             .is_some_and(|p| p.contains(send))
 }
 
-async fn accept(
+async fn accept<'a>(
     pool: &PgPool,
-    i: &ComponentInteraction,
+    trigger: impl Into<Trigger<'a>>,
     provider: &str,
     source: Option<(&Arc<Http>, &Data)>,
     enabled: impl FnOnce(u64, &str) -> bool,
 ) -> Result<Option<String>, Error> {
-    let values = match &i.data.kind {
+    let mut t: Trigger<'_> = trigger.into();
+    let i = t.interaction;
+    let kind = i.map_or(&Kind::Button, |i| &i.data.kind);
+    let values = match kind {
         Kind::Button | Kind::Unknown(26) => None,
         Kind::StringSelect { values } => Some(values.as_slice()),
         _ => return Ok(None),
     };
     let custom;
-    let mut t = Trigger::from(i);
     let resend =
         t.id.strip_prefix(RESEND_ID)
             .and_then(|id| id.parse::<u64>().ok())
             .filter(|id| crate::domain::human_input::is_real_discord_message_id_value(*id));
-    if matches!(i.data.kind, Kind::Button)
+    if matches!(kind, Kind::Button)
         && (resend.is_some() || t.id == "a2c:continue" && provider == "claude")
     {
         let logical = crate::services::chat::outbound::channel::interaction_binding(
             t.channel,
-            i.channel.as_ref(),
+            i.and_then(|i| i.channel.as_ref()),
         );
         let parent = match (logical, resend, source) {
             (None, Some(_), Some((http, _))) => {
@@ -569,21 +625,18 @@ async fn accept(
         else {
             return Ok(None);
         };
-        if resend.is_some() && !may_resend(i, parent.is_some()) {
+        if resend.is_some() && !i.is_some_and(|i| may_resend(i, parent.is_some())) {
             return Err(Refusal("여기에 글을 보낼 권한이 없어요.").into());
         }
+        let message = t.message.get();
         let (token, surface, label) = match resend {
             Some(id) => (resend_token(id), NOTICE, "다시 보내기"),
-            None => (
-                continuation_token(t.message.get()),
-                "continue",
-                "이어서 하기",
-            ),
+            None => (continuation_token(message), "continue", "이어서 하기"),
         };
         let card = json!({"version":"1.0","createSurface":{"surfaceId":surface,"catalogId":super::a2ui::CATALOG,"oneShot":true,
             "components":[{"id":"root","component":"Button","child":"label","action":{"event":{"name":surface}}},
                 {"id":"label","component":"Text","text":label}]}});
-        let at = (t.channel.get(), parent.map(|p| p.get()), t.message.get());
+        let at = (t.channel.get(), parent.map(ChannelId::get), message);
         cards::publish(pool, &token, at, (&agent, provider), card).await?;
         custom = format!("a2c:{token}:0:0");
         t.id = &custom;
@@ -592,7 +645,7 @@ async fn accept(
         return Ok(None);
     };
     if let Some(message) = resend_message(card.token) {
-        if !may_resend(i, card.parent != t.channel.get()) {
+        if !i.is_some_and(|i| may_resend(i, card.parent != t.channel.get())) {
             if card.surface.id() == NOTICE {
                 return Err(Refusal("여기에 글을 보낼 권한이 없어요.").into());
             }
@@ -609,27 +662,19 @@ async fn accept(
     let Ok(action) = card.surface.activate(card.index, values) else {
         return Ok(None);
     };
-    Ok(commit(pool, t, provider, card, "a2ui", action)
-        .await?
-        .map(str::to_owned))
+    commit(pool, t, provider, card, "a2ui", action).await
 }
 
-async fn commit<'a>(
+async fn commit(
     pool: &PgPool,
-    t: Trigger<'a>,
+    t: Trigger<'_>,
     provider: &str,
-    card: Active<'a>,
+    card: Active<'_>,
     origin: &str,
     (action, close): (Option<Value>, bool),
-) -> Result<Option<&'a str>, Error> {
-    let Active {
-        token,
-        revision,
-        index,
-        surface,
-        ..
-    } = card;
-    let user = i64::try_from(t.user.id.get())?;
+) -> Result<Option<String>, Error> {
+    let (token, surface) = (card.token, card.surface);
+    let user = i64::try_from(t.user)?;
     let channel = i64::try_from(t.channel.get())?;
     let payload = if let Some(action) = action {
         let text = if resend_message(token).is_some() {
@@ -643,10 +688,14 @@ async fn commit<'a>(
             action.to_string()
         };
         let mut payload = json!({
-            "origin_id":format!("{origin}:{token}:r{}:{index}",revision+1),
+            "origin_id":format!("{origin}:{token}:r{}:{}",card.revision+1,card.index),
             "text":text,"channel_id":channel.to_string(),"provider":provider,
             "author_discord_user_id":user.to_string(),"source":"a2ui_card","oneShot":close
         });
+        if let Some((input, key)) = t.automatic {
+            payload["auto_continue"] = json!(key);
+            payload["input_id"] = json!(input);
+        }
         if resend_message(token).is_some() && !surface.model()["resend"].is_null() {
             payload["resend"] = surface.model()["resend"].clone();
         }
@@ -656,12 +705,13 @@ async fn commit<'a>(
     };
     let at = (channel, t.message.get() as i64, user);
     let snapshot = surface.snapshot();
-    let won = cards::press(pool, token, at, provider, revision, snapshot, payload).await?;
-    Ok(won.then_some(token))
+    let won = cards::press(pool, token, at, provider, card.revision, snapshot, payload).await?;
+    Ok(won.then(|| token.to_owned()))
 }
 
 #[derive(sqlx::FromRow)]
 struct Card {
+    automatic: bool,
     agent_id: String,
     channel_id: i64,
     card_message_id: i64,
@@ -684,7 +734,7 @@ async fn resume(
         sqlx::query_as::<_, Card>("SELECT agent_id,channel_id,card_message_id,revision,snapshot,
         status='closed' AS closed,CASE WHEN delivery_state='pending' THEN pending_payload END AS pending,
         delivery_state,COALESCE(split_part(pending_origin,':',4),'0')::int AS pressed,
-        pending_payload->>'refused' AS refused
+        pending_payload->>'refused' AS refused, COALESCE(pending_payload ? 'auto_continue',false) AS automatic
         FROM discord_chat_cards WHERE card_token=$1 AND displayed_revision<revision AND expires_at>now()")
         .bind(token).fetch_optional(pool)
     };
@@ -697,15 +747,23 @@ async fn resume(
         }
     };
     if let Some(body) = card.pending.take() {
-        let agent = encode_path_segment(&card.agent_id);
-        let path = format!("/api/agents/{agent}/turn/deliver");
-        let post = super::local_api::post_card_input(&path, &body);
-        let (response, ()) = tokio::join!(post, edit(&card));
-        let response = response?;
-        let status = response.status().as_u16();
-        let result: Value = response.json().await?;
-        if result["remote"] != true {
-            settle(pool, &body, status, &result, "pending").await?;
+        let channel = ChannelId::new(card.channel_id as u64);
+        if let Some(id) = body["input_id"].as_u64()
+            && eligible(cache, channel, id).await.is_none()
+        {
+            let origin = body["origin_id"].as_str();
+            cards::settle(pool, origin, "pending", "idle", false, Some(json!({}))).await?;
+        } else {
+            let agent = encode_path_segment(&card.agent_id);
+            let path = format!("/api/agents/{agent}/turn/deliver");
+            let post = super::local_api::post_card_input(&path, &body);
+            let (response, ()) = tokio::join!(post, edit(&card));
+            let response = response?;
+            let status = response.status().as_u16();
+            let result: Value = response.json().await?;
+            if result["remote"] != true {
+                settle(pool, &body, status, &result, "pending").await?;
+            }
         }
         let Some(current) = read().await?.filter(|c| c.revision == card.revision) else {
             return Ok(true);
@@ -776,7 +834,9 @@ async fn project(
         _ => Phase::Live,
     };
     let mut body = json!(surface.card(token, card.revision, phase)?.message);
-    if token == continuation_token(card.card_message_id as u64)
+    if card.automatic && card.closed {
+        body = json!({"content":"계정이 바뀌어 자동으로 이어 가요","embeds":[],"components":[]});
+    } else if token == continuation_token(card.card_message_id as u64)
         || resend_message(token).is_some() && surface.id() == NOTICE
     {
         body = json!({"components":[body["components"][0]["components"][0]]});
@@ -857,8 +917,8 @@ async fn allowed(data: &Data, user: &User) -> bool {
     !user.bot && data.shared.settings.read().await.allows_human_input(id)
 }
 
-fn bound(data: &Data, id: u64, agent: &str) -> bool {
-    binding(id.into()).is_some_and(|(a, p)| a == agent && p == data.provider)
+fn bound(provider: &ProviderKind) -> impl Fn(u64, &str) -> bool + '_ {
+    move |id, agent| binding(id.into()).is_some_and(|(a, p)| a == agent && &p == provider)
 }
 
 struct Form {
@@ -895,11 +955,8 @@ async fn open_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Value
     }
     let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
     let t = Trigger::from(i);
-    let Some(card) = load(pool, &t, "a2m", data.provider.as_str(), |id, a| {
-        bound(data, id, a)
-    })
-    .await?
-    else {
+    let provider = &data.provider;
+    let Some(card) = load(pool, &t, "a2m", provider.as_str(), bound(provider)).await? else {
         return Ok(None);
     };
     Ok(form(&card, t.id)?.map(|form| json!({"type":9,"data":form.data})))
@@ -942,9 +999,11 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
         id: &m.data.custom_id,
         channel: ids::channel_id(m.channel_id),
         message: ids::message_id(message.id),
-        user: &m.user,
+        user: m.user.id.get(),
+        interaction: None,
+        automatic: None,
     };
-    let Some(card) = load(pool, &t, "a2m", provider, |id, a| bound(data, id, a)).await? else {
+    let Some(card) = load(pool, &t, "a2m", provider, bound(&data.provider)).await? else {
         return Ok(false);
     };
     let Some(form) = form(&card, t.id)? else {
@@ -989,19 +1048,11 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
         }
     }
     values.extend(form.selections);
-    let Some(token) = commit(
-        pool,
-        t,
-        provider,
-        card,
-        "a2ui-modal",
-        (Some(Value::Object(values)), form.close),
-    )
-    .await?
-    else {
+    let action = (Some(Value::Object(values)), form.close);
+    let Some(token) = commit(pool, t, provider, card, "a2ui-modal", action).await? else {
         return Ok(false);
     };
-    resume(pool, http, token, &data.shared.http).await
+    resume(pool, http, &token, &data.shared.http).await
 }
 
 pub(super) async fn modal_submit(
@@ -1042,7 +1093,7 @@ async fn select(http: &Arc<Http>, i: &ComponentInteraction, data: &Data) -> Resu
         return Ok(press(id.to_owned(), source).await.map_err(Refusal)?);
     }
     let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
-    let enabled = |id, agent: &str| bound(data, id, agent);
+    let enabled = bound(&data.provider);
     let Some(token) = accept(pool, i, data.provider.as_str(), Some((http, data)), enabled).await?
     else {
         return Ok(false);

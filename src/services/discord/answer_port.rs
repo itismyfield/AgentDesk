@@ -32,8 +32,9 @@ const _: () = assert!(
 pub struct GatewayPort {
     http: Arc<serenity::Http>,
     bot_id: u64,
-    owner: Option<output::Scope>,
-    verified_alarm_input: Option<(u64, u64)>,
+    pub(in crate::services::chat) owner: Option<output::Scope>,
+    pub(in crate::services::chat) runtime: std::sync::Weak<super::super::SharedData>,
+    pub(super) verified_alarm_input: Option<(u64, u64)>,
     agy_correlation: Option<agy::Correlation>,
     title: Option<&'static str>,
     preview_source: Option<ChannelId>,
@@ -53,6 +54,7 @@ impl GatewayPort {
             http,
             bot_id,
             owner: None,
+            runtime: Default::default(),
             verified_alarm_input: None,
             agy_correlation: None,
             title: None,
@@ -77,11 +79,6 @@ impl GatewayPort {
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
         Ok(Self::new(http.clone(), bot.id.get()).with_owner_scope(scope))
-    }
-
-    pub fn with_verified_alarm_input(mut self, input: Option<(u64, u64)>) -> Self {
-        self.verified_alarm_input = input;
-        self
     }
 
     pub fn with_owner_scope(mut self, scope: output::Scope) -> Self {
@@ -285,6 +282,7 @@ impl DiscordPort for GatewayPort {
         let source = self.preview_source;
         let title = self.title;
         let resend_to = self.resend_to;
+        let runtime = self.runtime.clone();
         let resume = title == Some("모델 확인")
             && self.owner.as_ref().is_none_or(|s| s.provider == "claude");
         let (client, base) = (self.wire_client(), self.wire_base());
@@ -345,7 +343,14 @@ impl DiscordPort for GatewayPort {
                         "agy Discord response lacks exact receipt evidence".into(),
                     )
                 }
-                Ok(message) => PostOutcome::Created(seen(message)),
+                Ok(message) => {
+                    if let (Some(id), Some(bot)) = (resend_to.filter(|_| resume), runtime.upgrade())
+                    {
+                        let at = (channel.into(), id, message.id.get());
+                        (bot.runtime_ports.auto_continue)(&bot.http, at).await;
+                    }
+                    PostOutcome::Created(seen(message))
+                }
                 Err(error) => PostOutcome::Uncertain(error.to_string()),
             }
         }
