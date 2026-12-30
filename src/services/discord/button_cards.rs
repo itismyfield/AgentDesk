@@ -1037,7 +1037,8 @@ async fn select(http: &Arc<Http>, i: &ComponentInteraction, data: &Data) -> Resu
         let press = bot_http::clients(&registry)
             .handoff_handler()
             .ok_or("missing handoff")?;
-        return Ok(press(id.to_owned(), format!("{}-{}", i.channel_id, i.message.id)).await);
+        let source = format!("{}-{}", i.channel_id, i.message.id);
+        return Ok(press(id.to_owned(), source).await.map_err(Refusal)?);
     }
     let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
     let enabled = |id, agent: &str| bound(data, id, agent);

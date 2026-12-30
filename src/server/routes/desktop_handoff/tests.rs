@@ -128,9 +128,17 @@ pub(in crate::server::routes) mod fixture {
         no_picture: bool,
         windows: bool,
         name: Option<&'static str>,
+        monitor: Option<PathBuf>,
     }
 
     impl Fake {
+        pub fn mac(root: &FsPath) -> Self {
+            Self {
+                monitor: Some(root.join("virtual")),
+                ..Self::default()
+            }
+        }
+
         pub fn windows() -> Self {
             Self {
                 windows: true,
@@ -168,7 +176,32 @@ pub(in crate::server::routes) mod fixture {
         fn macos(&self) -> bool {
             !self.windows
         }
+        fn layout(&self, id: Option<&str>, target: u64) -> Result<Value, HandoffError> {
+            let path = self.monitor.as_ref().unwrap();
+            if path.with_file_name("hidden").exists() {
+                return Ok(json!({}));
+            }
+            assert_eq!(target, 93);
+            let mut frames =
+                json!({"93":{"pid":41,"window_id":93,"x":4,"y":8,"width":500,"height":300}});
+            if id.is_some() {
+                frames["display"] = json!({"x":1200,"y":0,"width":720,"height":960});
+                frames["present"] = json!(true);
+                frames["other"] = json!(path.with_file_name("other").exists());
+            }
+            Ok(frames)
+        }
         async fn displays(&self, _: &str) -> reqwest::Result<Vec<Value>> {
+            if let Some(path) = &self.monitor {
+                if path.with_file_name("empty").exists() {
+                    return Ok(Vec::new());
+                }
+                let mut screens = vec![json!({"id":"main","primary":true})];
+                if path.exists() {
+                    screens.push(json!({"id":"00000000-0000-4000-8000-000000000001","name":"TailRemote Display"}));
+                }
+                return Ok(screens);
+            }
             Ok(vec![
                 json!({"id":"DISPLAY5","primary":true,"pixelWidth":1200,"pixelHeight":800}),
                 json!({"id":"DISPLAY1","primary":false}),

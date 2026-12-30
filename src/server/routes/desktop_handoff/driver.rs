@@ -20,9 +20,11 @@ pub(super) struct Desktop {
     pub tailremote: PathBuf,
     pub creation_root: Option<PathBuf>,
     pub backend: Arc<dyn CaptureBackend>,
-    pub cards: Arc<tokio::sync::Mutex<()>>,
+    pub cards: tokio::sync::Mutex<()>,
 }
 
+pub const CARDS: &str = "runtime/handoff-cards";
+const DISPLAY: &str = "handoff-display";
 const REPAINT_WINDOW: Duration = Duration::from_millis(150);
 
 async fn tail(bin: &Path, args: &str) -> std::io::Result<String> {
@@ -70,8 +72,10 @@ impl Desktop {
         let displays = self.backend.displays(&url).await.unwrap_or_default();
         let primary = displays.iter().find(|d| d["primary"] == true);
         let target = if self.backend.macos() {
-            if !displays.is_empty() && virtual_id(&displays).is_none() && !self.receipt()?.exists()
-            {
+            if displays.is_empty() || self.path(DISPLAY)?.exists() {
+                return Ok(None);
+            }
+            if virtual_id(&displays).is_none() {
                 return self.isolate(hash, &url, &args).await;
             }
             primary
@@ -131,27 +135,10 @@ pub(crate) fn window_list(
     result.ok()
 }
 
-fn layout(_display: Option<&str>, _target: u64) -> Result<Value, HandoffError> {
-    #[cfg(target_os = "macos")]
-    if let Some(rows) = window_list(false, false, _display, _target) {
-        return Ok(rows);
-    }
-    Err(Unavailable)
-}
-
 impl Desktop {
-    fn receipt(&self) -> Result<PathBuf, HandoffError> {
+    pub fn path(&self, name: &str) -> Result<PathBuf, HandoffError> {
         let root = self.creation_root.as_ref().ok_or(Unavailable)?;
-        Ok(root.join("handoff-display"))
-    }
-
-    fn record(&self) -> Option<Value> {
-        serde_json::from_slice(&fs::read(self.receipt().ok()?).ok()?).ok()
-    }
-
-    pub fn owner(&self) -> Option<String> {
-        let id = self.record()?["owner"].as_str()?.to_owned();
-        (id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
+        Ok(root.join(name))
     }
 
     async fn isolate(
@@ -161,16 +148,17 @@ impl Desktop {
         args: &Value,
     ) -> Result<Option<String>, HandoffError> {
         let failed = Remote("가상 모니터에 선택한 창만 표시할 수 없어 요청을 취소했어요.");
-        let target = args["window_id"]
-            .as_u64()
-            .filter(|w| *w > 0)
-            .ok_or(failed)?;
+        let window = args["window_id"].as_u64();
+        let target = window.filter(|w| *w > 0).ok_or(failed)?;
         let key = target.to_string();
-        let before = layout(None, target)?;
+        let before = self.backend.layout(None, target)?;
+        if before[&key].is_null() {
+            return Ok(None);
+        }
         if before[&key]["pid"] != args["pid"] {
             return Err(failed);
         }
-        let path = self.receipt()?;
+        let path = self.path(DISPLAY)?;
         let mut receipt = json!({"owner":hash,"frame":before[&key]});
         let dir = path.parent().ok_or(Unavailable)?;
         let file = tempfile::NamedTempFile::new_in(dir).map_err(|_| Unavailable)?;
@@ -185,14 +173,14 @@ impl Desktop {
         }
         let displays = self.backend.displays(url).await.unwrap_or_default();
         let Some(id) = virtual_id(&displays).and_then(|d| d["id"].as_str()) else {
-            self.restore(hash).await;
+            let _ = self.restore(Some(hash)).await;
             return Ok(None);
         };
         uuid::Uuid::parse_str(id).map_err(|_| failed)?;
         receipt["id"] = json!(id);
         crate::services::disk_monitor::atomic_write(&path, &receipt.to_string())
             .map_err(|_| failed)?;
-        let current = layout(Some(id), target)?;
+        let current = self.backend.layout(Some(id), target)?;
         for (win, frame) in before.as_object().ok_or(failed)? {
             if win != &key && current[win]["pid"] == frame["pid"] && current[win] != *frame {
                 let _ = call(&self.driver_bin, "set_window_frame", frame.clone()).await;
@@ -205,7 +193,7 @@ impl Desktop {
         call(&self.driver_bin, "set_window_frame", area)
             .await
             .map_err(|_| failed)?;
-        let checked = layout(Some(id), target)?;
+        let checked = self.backend.layout(Some(id), target)?;
         if checked["present"] != true
             || checked["other"] == true
             || checked[&key]["pid"] != args["pid"]
@@ -215,39 +203,37 @@ impl Desktop {
         Ok(Some(format!("{url}/display/{id}")))
     }
 
-    pub async fn restore(&self, hash: &str) {
-        let Some(info) = self
-            .record()
-            .filter(|r| self.backend.macos() && r["owner"] == hash)
-        else {
-            return;
-        };
-        let Ok(path) = self.receipt() else { return };
-        if let Some(id) = info["id"].as_str() {
-            let Ok(Some(url)) = self.remote_url().await else {
-                return;
-            };
-            let Ok(list) = self.backend.displays(&url).await else {
-                return;
-            };
-            if virtual_id(&list).is_none_or(|d| d["id"] != id) {
-                let _ = fs::remove_file(path);
-                return;
-            }
+    pub async fn restore(&self, hash: Option<&str>) -> Option<()> {
+        let path = self.path(DISPLAY).ok()?;
+        let info: Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+        let owner = info["owner"].as_str()?;
+        self.backend.macos().then_some(())?;
+        hex::decode_to_slice(owner, &mut [0; 32]).ok()?;
+        match hash {
+            Some(id) if id != owner => return None,
+            None if self.path(CARDS).ok()?.join(owner).exists() => return None,
+            _ => {}
         }
-        if tail(&self.tailremote, "display remove").await.is_err() {
-            return;
+        let url = self.remote_url().await.ok()??;
+        let list = self.backend.displays(&url).await.ok()?;
+        let id = info["id"].as_str();
+        match virtual_id(&list) {
+            Some(d) if id.is_none_or(|id| d["id"] == id) => {
+                tail(&self.tailremote, "display remove").await.ok()?;
+            }
+            None if list.is_empty() || (id.is_none() && hash.is_some()) => return None,
+            _ => return fs::remove_file(path).ok(),
         }
         let frame = &info["frame"];
         let key = frame["window_id"].to_string();
         if let Some(target) = frame["window_id"].as_u64()
-            && let Ok(now) = layout(None, target)
+            && let Ok(now) = self.backend.layout(None, target)
             && now[&key]["pid"] == frame["pid"]
             && now[&key] != *frame
         {
             let _ = call(&self.driver_bin, "set_window_frame", frame.clone()).await;
         }
-        let _ = fs::remove_file(path);
+        fs::remove_file(path).ok()
     }
 }
 
@@ -267,9 +253,6 @@ fn display_url(url: &str, display: &Value) -> Option<String> {
 }
 
 pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<Value, HandoffError> {
-    fn unavailable<E>(_: E) -> HandoffError {
-        HandoffError::Unavailable
-    }
     let limit = Duration::from_millis(3000 + args["duration_ms"].as_u64().unwrap_or(0));
     let run = async {
         let mut command = Command::new(bin);
@@ -281,20 +264,19 @@ pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<Value, H
             .kill_on_drop(true);
         let dir;
         if tool == "get_window_state" {
-            dir = tempfile::tempdir().map_err(unavailable)?;
+            dir = tempfile::tempdir().map_err(|_| Unavailable)?;
             command
                 .arg("--screenshot-out-file")
                 .arg(dir.path().join("window.png"));
         }
-        let mut child = command.spawn().map_err(unavailable)?;
-        let mut stdin = child.stdin.take().ok_or(HandoffError::Unavailable)?;
-        stdin
-            .write_all(args.to_string().as_bytes())
-            .await
-            .map_err(unavailable)?;
+        let mut child = command.spawn().map_err(|_| Unavailable)?;
+        let mut stdin = child.stdin.take().ok_or(Unavailable)?;
+        let write = stdin.write_all(args.to_string().as_bytes()).await;
+        write.map_err(|_| Unavailable)?;
         drop(stdin);
-        let finished = child.wait_with_output().await.map_err(unavailable)?;
-        let mut output: Value = serde_json::from_slice(&finished.stdout).map_err(unavailable)?;
+        let finished = child.wait_with_output().await.map_err(|_| Unavailable)?;
+        let mut output: Value =
+            serde_json::from_slice(&finished.stdout).map_err(|_| Unavailable)?;
         let result = output
             .get_mut("structuredContent")
             .map(Value::take)

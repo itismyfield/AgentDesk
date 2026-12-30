@@ -66,6 +66,12 @@ pub(super) trait CaptureBackend: Send + Sync {
     fn macos(&self) -> bool {
         cfg!(target_os = "macos")
     }
+    fn layout(&self, _id: Option<&str>, _window: u64) -> Result<Value, HandoffError> {
+        #[cfg(target_os = "macos")]
+        return super::window_list(false, false, _id, _window).ok_or(HandoffError::Unavailable);
+        #[cfg(not(target_os = "macos"))]
+        Err(HandoffError::Unavailable)
+    }
     async fn displays(&self, url: &str) -> reqwest::Result<Vec<Value>> {
         #[derive(serde::Deserialize)]
         struct Status {

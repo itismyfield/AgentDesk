@@ -10,8 +10,9 @@ use crate::domain::provider::ProviderKind;
 
 pub type ApiSlots = dashmap::DashMap<ChannelId, tokio::time::Instant>;
 
-pub type Handoff =
-    dyn Fn(String, String) -> futures::future::BoxFuture<'static, bool> + Send + Sync;
+pub type Handoff = dyn Fn(String, String) -> futures::future::BoxFuture<'static, Result<bool, &'static str>>
+    + Send
+    + Sync;
 
 pub struct BotHandles {
     pub handoff: tokio::sync::watch::Sender<Option<std::sync::Weak<Handoff>>>,

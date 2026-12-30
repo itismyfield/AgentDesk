@@ -899,16 +899,93 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         (app, pool, db, capture, (runtime, bot))
     }
 
+    fn mac_tool(root: &std::path::Path) {
+        let tool = root.join("tailremote");
+        std::fs::write(
+            &tool,
+            r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+case "$1 $2" in
+"status ") echo 'Status: Ready';;
+"url ") echo 'https://example.ts.net:7443';;
+"display add") touch virtual;;
+"display remove")
+    test ! -f fail-remove || exit 1
+    rm virtual;;
+*) exit 1;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mac_handoff_falls_back_and_reclaims_failed_display_pg() {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let _listener = crate::services::chat::pg_wakeup::listening_for_tests(&pool).await;
+        crate::db::agents::insert_agent_channels_for_tests(
+            &pool,
+            "handoff-agent",
+            Some("7896451"),
+            None,
+        )
+        .await;
+        for case in ["empty", "hidden", "other"] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path();
+            let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+            let bot = card_bot(&registry).await;
+            let app = handoff_app(
+                dir,
+                Some(pool.clone()),
+                Some(registry),
+                SERVING,
+                Fake::mac(dir),
+            );
+            mac_tool(dir);
+            std::fs::write(dir.join(case), []).unwrap();
+            if case == "other" {
+                std::fs::write(dir.join("fail-remove"), []).unwrap();
+                let rejected = create_link(&app).await;
+                assert_eq!(rejected.status(), StatusCode::SERVICE_UNAVAILABLE);
+                assert!(
+                    json_body(rejected).await["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("선택한 창만")
+                );
+                assert!(bot.every_write().is_empty());
+                assert!(dir.join("virtual").exists());
+                std::fs::write(dir.join("hidden"), []).unwrap();
+                std::fs::remove_file(dir.join("fail-remove")).unwrap();
+            }
+            let created = create_link(&app).await;
+            assert_eq!(created.status(), StatusCode::CREATED, "{case}");
+            let reply = json_body(created).await;
+            assert!(reply["url"].as_str().unwrap().contains("/handoff/"));
+            assert!(!dir.join("virtual").exists());
+            assert!(!dir.join("handoff-display").exists());
+            assert!(bot.every_write().iter().any(|w| w.contains("/handoff/")));
+        }
+        drop(_listener);
+        pool.close().await;
+        db.drop().await;
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn tailremote_card_and_completion_once_across_restart_pg() {
         use crate::services::chat::{
             Data,
             button_cards::fixtures::{click, press_button},
             make_shared_data_for_tests,
-            outbound::bot_http,
+            outbound::registry::new_registry,
+            pg_wakeup::listening_for_tests,
             status::{hold_busy_channel, queue_texts},
+            test_fixtures::rest_for_test,
         };
-        for restart in [false, true] {
+        for case in ["local", "restart", "remote", "late", "mac"] {
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             let channel = 7_896_451;
@@ -928,29 +1005,49 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 std::fs::write(&tool, script).unwrap();
                 std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
             };
-            let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+            let _listener = listening_for_tests(&pool).await;
+            let registry = Arc::new(new_registry());
             let sent = Arc::new(std::sync::OnceLock::<Value>::new());
             let saved = sent.clone();
-            let bot = MockDiscord::start_with(Arc::new(move |method, _| {
-                (method.as_str() == "GET").then(|| (200, saved.get().unwrap().clone()))
-            }))
+            let bot = MockDiscord::start_with_request(move |method, _, body| {
+                if method.as_str() == "PATCH" && saved.get().is_none() {
+                    let start = body.iter().position(|b| *b == b'{').unwrap();
+                    let mut docs = serde_json::Deserializer::from_slice(&body[start..]).into_iter();
+                    saved.set(docs.next().unwrap().unwrap()).unwrap();
+                }
+                std::future::ready(
+                    (method.as_str() == "GET").then(|| (200, saved.get().unwrap().clone())),
+                )
+            })
             .await;
-            bot_http::clients(&registry)
-                .register_http("claude".into(), bot.http.clone())
-                .await;
+            let _rest = rest_for_test(bot.http.clone());
             let runtime = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
             let busy = hold_busy_channel(&runtime, channel).await;
-            let serve = || {
+            let serve = |path: &std::path::Path, owner: &Arc<HealthRegistry>| {
                 handoff_app(
-                    root.path(),
+                    path,
                     Some(pool.clone()),
-                    Some(registry.clone()),
+                    Some(owner.clone()),
                     SERVING,
-                    Fake::windows(),
+                    if case == "mac" && path == root.path() {
+                        Fake::mac(path)
+                    } else {
+                        Fake::windows()
+                    },
                 )
             };
-            let mut app = serve();
-            if !restart {
+            let remote = matches!(case, "remote" | "late" | "mac");
+            let creator = if remote {
+                let owner = Arc::new(new_registry());
+                let shared = make_shared_data_for_tests();
+                shared.settings.write().await.allowed_channel_ids = vec![channel];
+                owner.register_worker("claude".into(), shared).await;
+                owner
+            } else {
+                registry.clone()
+            };
+            let app = serve(root.path(), &creator);
+            if case == "local" {
                 for case in ["missing", "off", "url", "activation"] {
                     match case {
                         "missing" => {}
@@ -974,7 +1071,13 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                     assert!(bot.every_write().is_empty(), "{case}");
                 }
             }
-            install("Ready", "https://example.ts.net:7443");
+            let display = if case == "mac" {
+                mac_tool(root.path());
+                "00000000-0000-4000-8000-000000000001"
+            } else {
+                install("Ready", "https://example.ts.net:7443");
+                "DISPLAY1"
+            };
             let created = create_link(&app).await;
             assert_eq!(created.status(), StatusCode::CREATED);
             let result = json_body(created).await;
@@ -986,24 +1089,28 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                     && !edit.contains("window.jpg")
                     && !edit.contains("/handoff/")
             );
-            let card: Value =
-                serde_json::Deserializer::from_str(&edit[edit.find("{\"").unwrap()..])
-                    .into_iter()
-                    .next()
-                    .unwrap()
-                    .unwrap();
-            sent.set(card.clone()).unwrap();
+            let card = sent.get().unwrap();
             let buttons = &card["components"][0]["components"];
             assert_eq!(
                 buttons[0]["url"],
-                "https://example.ts.net:7443/display/DISPLAY1"
+                format!("https://example.ts.net:7443/display/{display}")
             );
+            assert_eq!(root.path().join("virtual").exists(), case == "mac");
             assert_eq!(buttons[1]["label"], "다 했어요");
             let custom = buttons[1]["custom_id"].as_str().unwrap();
-            if restart {
-                drop(app);
-                app = serve();
-            }
+            let other = tempfile::tempdir().unwrap();
+            let gateway = remote.then(|| serve(other.path(), &registry));
+            let app = match case {
+                "restart" => {
+                    drop(app);
+                    Some(serve(root.path(), &creator))
+                }
+                "late" => {
+                    drop(app);
+                    None
+                }
+                _ => Some(app),
+            };
             let mut shared = make_shared_data_for_tests();
             Arc::get_mut(&mut shared).unwrap().health_registry = Arc::downgrade(&registry);
             shared.settings.write().await.owner_user_id = Some(200);
@@ -1026,11 +1133,19 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             assert!(queue_texts(&runtime, channel).await.is_empty());
             let (a, b) = tokio::join!(press(200, 900001), press(200, 900001));
             assert_ne!(a, b);
+            let late = Arc::new(new_registry());
+            let restarted = (case == "late").then(|| serve(root.path(), &late));
+            if restarted.is_some() {
+                tokio::task::yield_now().await;
+                register_inject_runtime(&late, &[channel], Some(pool.clone())).await;
+            }
             wait_for_closed_card(&bot, "끝났").await;
+            assert!(!root.path().join("virtual").exists());
+            assert!(!root.path().join("handoff-display").exists());
             let messages = queue_texts(&runtime, channel).await;
             assert_eq!(messages.len(), 1);
             assert!(messages[0].ends_with("Continue after checking the window."));
-            drop((busy, app, runtime));
+            drop((busy, app, runtime, gateway, restarted, _listener));
             pool.close().await;
             db.drop().await;
         }

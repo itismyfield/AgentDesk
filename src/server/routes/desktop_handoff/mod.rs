@@ -72,9 +72,14 @@ fn router_with_capture(
         tailremote,
         creation_root,
         backend,
-        cards: Arc::default(),
+        cards: Default::default(),
     });
-    card::recover(&state, &desktop);
+    let mut recovery = tokio::task::JoinSet::new();
+    if let Some(pool) = state.pg_pool_ref() {
+        use crate::services::chat::pg_wakeup::{Topic, subscribe};
+        let wake = subscribe(pool, Topic::Handoff);
+        recovery.spawn(card::recover(state.clone(), desktop.clone(), wake));
+    }
     let sessions = Sessions {
         desktop,
         deploy_lock,
@@ -86,8 +91,15 @@ fn router_with_capture(
         Arc::new(move |id, message| {
             let task = complete(state.clone(), sessions.clone(), id, None, message);
             Box::pin(async move {
-                task.await
-                    .is_ok_and(|Json(v)| v["resume_status"] == "delivered")
+                match task.await {
+                    Ok(Json(v)) => match v["resume_status"].as_str() {
+                        Some("delivered") => Ok(true),
+                        Some("failed") => Err("화면을 닫았지만 대화 재개에 실패했어요."),
+                        _ => Err("화면 요청은 끝났지만 대화가 이어졌는지 확인하지 못했어요."),
+                    },
+                    Err(Closed) => Ok(false),
+                    Err(_) => Err("완료를 처리하지 못했어요. 잠시 뒤 다시 눌러 주세요."),
+                }
             })
         })
     };
@@ -110,7 +122,7 @@ fn router_with_capture(
             .route("/handoff/{id}/done", post(done)),
     )
     .layer(Extension(sessions))
-    .layer(Extension(press))
+    .layer(Extension((press, Arc::new(recovery))))
     .layer(axum::middleware::map_response(
         |mut response: Response| async {
             let headers = response.headers_mut();
@@ -361,7 +373,7 @@ async fn create(
                 }
                 request = Some(card::Request {
                     channel: target.channel_id,
-                    provider: target.provider.as_str().into(),
+                    author: format!("{}:{}", target.provider.as_str(), target.logical_channel()),
                     task: task.to_owned(),
                     reason: reason.to_owned(),
                     no_thumbnail: body.no_thumbnail,
@@ -382,11 +394,8 @@ async fn create(
             if body.channel_id.is_some() || body.provider.is_some() {
                 return Err(BadRequest);
             }
-            if !wait
-                .link_available(pool, &body.agent_id)
-                .await
-                .map_err(|_| Unavailable)?
-            {
+            let link = wait.link_available(pool, &body.agent_id).await;
+            if !link.map_err(|_| Unavailable)? {
                 return Err(Closed);
             }
             ResumeTarget::Routine(wait.clone(), body.agent_id)
@@ -416,6 +425,7 @@ async fn create(
             drop(permit_creation(&state, &sessions).await?);
             let mut args = json!({"session":session.driver,"pid":pid,"window_id":window_id});
             let remote = if request.is_some() {
+                let _ = desktop.restore(None).await;
                 desktop.display(&hash, args.clone()).await?
             } else {
                 None
@@ -494,7 +504,7 @@ async fn create(
                 if let Some(key) = key {
                     let _ = shared_config::delete_settings(&pool, &["handoff_device"], &key).await;
                 }
-                desktop.restore(&hash).await;
+                let _ = desktop.restore(Some(&hash)).await;
                 session
                     .finish(&desktop.driver_bin, "요청을 취소했어요.")
                     .await;
@@ -707,15 +717,13 @@ async fn complete(
 ) -> Result<Json<Value>, HandoffError> {
     tokio::spawn(async move {
         let hash = secret_hash(&id).ok_or(Closed)?;
-        let _guard = if device.is_none() {
-            Some(sessions.desktop.cards.lock().await)
-        } else {
-            None
+        let _guard = match device {
+            None => Some(sessions.desktop.cards.lock().await),
+            Some(_) => None,
         };
         let mut live = sessions.lock(&hash).await;
-        if live
-            .as_ref()
-            .is_some_and(|s| device.is_none() || s.device != device)
+        if let Some(session) = &live
+            && (device.is_none() || session.device != device)
         {
             return Err(Closed);
         }
@@ -747,7 +755,7 @@ async fn complete(
                     claim_key.exchange(pool, &claim, &original).await?;
                     return Err(Unavailable);
                 }
-                if !claim_key.delete_value(pool, &claim).await? {
+                if !shared_config::finish_handoff_device(pool, &key, &claim).await? {
                     return Err(Closed);
                 }
                 Some(outcome)
@@ -759,8 +767,6 @@ async fn complete(
                 .finish(&sessions.desktop.driver_bin, "요청이 끝났어요.")
                 .await;
             sessions.remove(&hash);
-        } else if device.is_none() {
-            card::retire(&state, &sessions.desktop, &hash, "요청이 끝났어요.").await;
         }
         let (status, error) = result.ok_or(Closed)?;
         let body = json!({"ok": true, "resume_status": status, "resume_error": error});
@@ -790,16 +796,13 @@ async fn close(
     tokio::spawn(async move {
         let _guard = sessions.desktop.cards.lock().await;
         let live = sessions.lock(&hash).await;
-        if let Some(session) = &live {
-            match &session.resume {
-                Some(ResumeTarget::Human(agent, _)) if *agent == agent_id => {}
-                _ => return Err(Forbidden),
-            }
+        if let Some(session) = &live
+            && !matches!(&session.resume, Some(ResumeTarget::Human(agent, _)) if *agent == agent_id)
+        {
+            return Err(Forbidden);
         }
         let pool = state.pg_pool_ref().ok_or(Unavailable)?;
-        if shared_config::forget_handoff_device(pool, &hash, &agent_id).await? && live.is_none() {
-            card::retire(&state, &sessions.desktop, &hash, "이제 필요 없어요.").await;
-        }
+        shared_config::forget_handoff_device(pool, &hash, &agent_id).await?;
         if let Some(mut session) = live {
             session.resume.take();
             session

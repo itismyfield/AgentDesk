@@ -1,11 +1,13 @@
-use super::driver::Desktop;
+use super::driver::{CARDS, Desktop};
 use super::error::HandoffError::{self, Unavailable};
 use crate::db::postgres::shared_config;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::message_split::byte_index_at_discord_message_units;
+use crate::domain::provider::ProviderKind;
 use crate::services::chat::ids::{message_id, sdk_channel, sdk_message};
-use crate::services::chat::outbound::bot_http::clients;
+use crate::services::chat::outbound::bot_http;
+use crate::services::chat::pg_wakeup::Subscription;
 use crate::services::chat::status::HealthRegistry;
 use crate::services::chat::{http, outbound::ports::discard_post};
 use adk_runtime::services::discord_http::rest_admission::admitted;
@@ -18,14 +20,14 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 type AppState = crate::app_state::AppState<HealthRegistry>;
 
 pub(super) struct Request {
     pub channel: u64,
-    pub provider: String,
+    pub author: String,
     pub task: String,
     pub reason: String,
     pub no_thumbnail: bool,
@@ -56,15 +58,22 @@ fn first_sentence(task: &str) -> (&str, &str) {
     (title, rest.trim_start())
 }
 
-async fn bot(state: &AppState, role: &str) -> Option<Arc<Http>> {
-    clients(state.health_registry.as_deref()?)
-        .resolve_bot_http(role)
-        .await
-        .ok()
-}
-
-fn directory(root: &Path) -> PathBuf {
-    root.join("runtime/handoff-cards")
+async fn bot(state: &AppState, role: &str, channel: ChannelId) -> Option<Arc<Http>> {
+    let registry = state.health_registry.as_deref()?;
+    if let Some(role) = UtilityBotRole::from_alias(role) {
+        return bot_http::clients(registry)
+            .resolve_utility_bot_http(role)
+            .ok();
+    }
+    let (provider, parent) = match role.split_once(':') {
+        Some((name, parent)) => (name, parent.parse().ok()?),
+        None => (role, channel),
+    };
+    let provider = ProviderKind::from_str(provider)?;
+    let shared = registry
+        .shared_for_provider_on_channel(&provider, parent)
+        .await?;
+    bot_http::bot(&shared.http)
 }
 
 impl Request {
@@ -74,10 +83,12 @@ impl Request {
         desktop: &Desktop,
         hash: Option<&str>,
     ) -> Result<Card, HandoffError> {
-        let role = hash.map_or(UtilityBotRole::Notify.alias(), |_| self.provider.as_str());
-        let http = bot(state, role).await.ok_or(Unavailable)?;
+        let role = hash.map_or(UtilityBotRole::Notify.alias(), |_| self.author.as_str());
         let channel = ChannelId::new(self.channel);
-        let dir = directory(desktop.creation_root.as_deref().ok_or(Unavailable)?);
+        let http = bot(state, role, channel).await.ok_or(HandoffError::Remote(
+            "이 채널에 화면 요청을 보낼 봇이 아직 준비되지 않았어요.",
+        ))?;
+        let dir = desktop.path(CARDS)?;
         fs::create_dir_all(&dir).map_err(|_| Unavailable)?;
         let mut marker = tempfile::NamedTempFile::new_in(&dir).map_err(|_| Unavailable)?;
         marker.as_file().try_lock().map_err(|_| Unavailable)?;
@@ -171,39 +182,30 @@ impl Card {
         }
     }
 
-    async fn recover(state: &AppState, path: PathBuf, restart: Option<&Desktop>) -> Option<Self> {
+    async fn recover(state: &AppState, path: PathBuf, s: &Desktop) -> Option<Self> {
         let remote = fs::read_to_string(&path).ok()?;
-        let native = (UtilityBotRole::Notify.alias(), path.file_name()?.to_str()?);
+        let name = path.file_name()?.to_str()?;
+        let native = (UtilityBotRole::Notify.alias(), name);
         let (role, address) = remote.split_once(' ').unwrap_or(native);
         let (channel, message) = address.split_once('-')?;
         let channel = channel.parse().ok()?;
         let message = message.parse().ok()?;
         let lock = File::options().read(true).write(true).open(&path).ok()?;
         lock.try_lock().ok()?;
-        let author = bot(state, role).await;
-        if let Some(s) = restart
-            && let Some(hash) = path.file_name()?.to_str().filter(|h| h.len() == 64)
-        {
+        let author = bot(state, role, channel).await;
+        if !remote.is_empty() {
             let pool = state.pg_pool_ref()?;
-            let key = format!("{hash}:{address}");
-            if shared_config::Setting("handoff_device", &key)
-                .read(pool)
-                .await
-                .ok()?
-                .is_some()
-            {
-                let reader = match &author {
-                    Some(bot) => bot.clone(),
-                    None => bot(state, native.0).await?,
-                };
-                match http::channel_message_value(&reader, channel, message).await {
-                    Ok(_) if author.is_none() => return None,
+            let key = format!("{name}:{address}");
+            let device = shared_config::Setting("handoff_device", &key);
+            if device.read(pool).await.ok()?.is_some() {
+                match http::channel_message_value(author.as_deref()?, channel, message).await {
                     Ok(body) => {
                         let button = &body["components"][0]["components"][1]["custom_id"];
-                        let token = button
+                        let id = button
                             .as_str()
-                            .and_then(|id| id.strip_prefix("a2c:handoff:"));
-                        if token.and_then(secret_hash).as_deref() == Some(hash) {
+                            .unwrap_or_default()
+                            .strip_prefix("a2c:handoff:");
+                        if id.and_then(secret_hash).as_deref() == Some(name) {
                             return None;
                         }
                     }
@@ -212,7 +214,7 @@ impl Card {
                 }
                 let _ = shared_config::delete_settings(pool, &["handoff_device"], &key).await;
             }
-            s.restore(hash).await;
+            let _ = s.restore(Some(name)).await;
         }
         Some(Self {
             http: author?,
@@ -224,42 +226,29 @@ impl Card {
     }
 }
 
-pub(super) async fn retire(state: &AppState, s: &Desktop, hash: &str, reason: &str) {
-    s.restore(hash).await;
-    if let Some(root) = &s.creation_root
-        && let Some(card) = Card::recover(state, directory(root).join(hash), None).await
-    {
-        card.close(reason).await;
-    }
-}
+pub(super) async fn recover(state: AppState, s: Arc<Desktop>, mut wake: Subscription) {
+    let Ok(dir) = s.path(CARDS) else { return };
 
-pub(super) fn recover(state: &AppState, s: &Arc<Desktop>) {
-    let Some(root) = &s.creation_root else { return };
-    let dir = directory(root);
-    let owner = s.owner();
-    if owner.is_none() && !dir.exists() {
-        return;
-    }
-    let (state, s) = (state.clone(), s.clone());
-    let Ok(guard) = s.cards.clone().try_lock_owned() else {
-        return;
-    };
-    tokio::spawn(async move {
-        let _guard = guard;
-        if let Some(hash) = owner
-            && !dir.join(&hash).exists()
-        {
-            s.restore(&hash).await;
-        }
-        let Ok(files) = fs::read_dir(dir) else { return };
-        for entry in files.flatten() {
-            if entry.file_type().is_ok_and(|t| t.is_file())
-                && let Some(card) = Card::recover(&state, entry.path(), Some(&s)).await
-            {
-                tokio::spawn(card.close("서버가 다시 시작되어 요청을 닫았어요."));
+    loop {
+        let guard = s.cards.lock().await;
+        let _ = s.restore(None).await;
+        if let Ok(files) = fs::read_dir(&dir) {
+            for entry in files.flatten() {
+                if entry.file_type().is_ok_and(|t| t.is_file())
+                    && let Some(card) = Card::recover(&state, entry.path(), &s).await
+                {
+                    let reason = if entry.file_name().len() == 64 {
+                        "화면 요청이 끝났어요."
+                    } else {
+                        "서버가 다시 시작되어 요청을 닫았어요."
+                    };
+                    tokio::spawn(card.close(reason));
+                }
             }
         }
-    });
+        drop(guard);
+        wake.changed().await;
+    }
 }
 
 pub(super) fn new_secret() -> (String, String) {
