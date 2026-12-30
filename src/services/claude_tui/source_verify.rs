@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
+pub use super::hook_output_guard::is_top_level_transcript;
 use crate::services::claude_tui::hook_server::HookEventKind;
 use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::tui_prompt_dedupe::binding_events::{HookSignal, SourceId};
@@ -389,17 +389,6 @@ pub(crate) fn normalize_payload_path(root: &Path, payload: &Path) -> PathBuf {
         Some((Some(project), Some(file))) => root.join(project).join(file),
         _ => payload.to_path_buf(),
     }
-}
-
-pub fn is_top_level_transcript(root: &Path, path: &Path, session_id: &str) -> bool {
-    let file_name = format!("{session_id}.jsonl");
-    let Ok(rest) = path.strip_prefix(root) else {
-        return false;
-    };
-    let parts: Vec<Component<'_>> = rest.components().collect();
-    path.is_absolute()
-        && matches!(parts.as_slice(), [Component::Normal(_), Component::Normal(name)]
-            if *name == OsStr::new(&file_name))
 }
 
 #[cfg(all(test, unix))]

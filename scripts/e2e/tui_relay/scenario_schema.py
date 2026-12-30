@@ -14,7 +14,6 @@ STEP_OPTIONS = {
     "send_timed_response_prompt": {"before_marker", "after_marker", "hold_seconds"}, "send_provider_hold_prompt": {"ok_marker", "marker", "late_marker", "hold_seconds"},
     "wait_for_provider_hold_state": {"ok_marker", "marker", "late_marker", "timeout_s", "poll_interval_s"},
     "cancel_turn": {"force", "timeout_s"}, "delete_status_panel": {"panel_regex"},
-    "inject_discord_failure": {"operation", "count"}, "clear_discord_failure": {"operation"},
     "assert_health": {"timeout_s", "poll_interval_s"},
     "assert_turn_active": {"prompt_sends", "marker_absent"},
 }

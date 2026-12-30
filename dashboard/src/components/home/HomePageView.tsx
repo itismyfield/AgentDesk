@@ -7,7 +7,6 @@ import type { Notification } from "../NotificationCenter";
 import { useWorkspace } from "../../contexts/WorkspaceContext";
 import { useNow } from "../../lib/useNow";
 import type { Agent } from "../../types";
-import { isSameSessionRow } from "../session-panel/SessionPanelModel";
 import { HomeProjectsCard, HomeRoutinesCard, HomeUsageCard } from "./HomeActivityCards";
 import { HomeAgentsCard, HomeSystemCard, HomeTodoCard } from "./HomeSummaryCards";
 import {
@@ -25,7 +24,6 @@ import {
   loadHomeMemento,
   loadHomeUsage,
   loadRuntimeConfig,
-  reconcileStaleSessionTurn,
   stopAgentTurn,
   useAgentTurns,
   useLiveRead,
@@ -47,7 +45,7 @@ export default function HomePageView({
   onNotify?: (message: string, type?: Notification["type"]) => void;
 }) {
   const tr = useCallback((ko: string, en: string) => (isKo ? ko : en), [isKo]);
-  const { sessions, setSessions, sessionsFailed, refreshAgents, refreshSessions } = useWorkspace();
+  const { sessions, setSessions, sessionsFailed, refreshAgents } = useWorkspace();
   const scope = useProjectScope();
   const projects = useProjects();
   const waiting = useWaitingItems();
@@ -68,7 +66,6 @@ export default function HomePageView({
   const readMemento = useCallback(() => loadHomeMemento(agentsRef.current), [mementoKey]);
   const memento = useLiveRead(readMemento, NO_TOPICS);
 
-  const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
   const [stopTarget, setStopTarget] = useState<Agent | null>(null);
 
   const entries = useMemo(
@@ -108,43 +105,6 @@ export default function HomePageView({
       }),
     [usageRows, now, rule, sessions, entries, liveTurns, health.failed, health.data, tr, isKo],
   );
-
-  const handleReconcileSession = useCallback(async (sessionKey: string) => {
-    setBusyKeys((prev) => new Set(prev).add(sessionKey));
-    try {
-      const target = sessions.find((session) => session.session_key === sessionKey);
-      const result = await reconcileStaleSessionTurn(sessionKey);
-      if (result.reconciled) {
-        setSessions((prev) =>
-          prev.map((session) =>
-            isSameSessionRow(session, target)
-              ? { ...session, status: "idle", last_seen_at: Date.now() }
-              : session,
-          ),
-        );
-        onNotify?.(tr("멈춘 세션을 정리했어요.", "Reconciled the stale session."), "success");
-      } else {
-        onNotify?.(
-          result.reason
-            ? tr(`세션 상태 확인 완료 (${result.reason})`, `Session checked (${result.reason})`)
-            : tr("멈춘 세션 상태를 확인했어요.", "Checked session state."),
-          "info",
-        );
-      }
-      refreshSessions();
-    } catch (error) {
-      onNotify?.(
-        error instanceof Error ? error.message : tr("세션 정리에 실패했어요.", "Failed to reconcile session."),
-        "error",
-      );
-    } finally {
-      setBusyKeys((prev) => {
-        const next = new Set(prev);
-        next.delete(sessionKey);
-        return next;
-      });
-    }
-  }, [onNotify, refreshSessions, sessions, setSessions, tr]);
 
   const confirmStopAgentTurn = useCallback(async (agent: Agent) => {
     const name = agentName(agent, isKo);
@@ -196,8 +156,6 @@ export default function HomePageView({
             decisions={decisionsSource}
             projects={waiting.state}
             tr={tr}
-            onReconcileSession={handleReconcileSession}
-            busySessionKeys={busyKeys}
             className="flex-[2_1_32.5rem]"
           />
           </CardBoundary>

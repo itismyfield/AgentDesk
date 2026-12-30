@@ -2,9 +2,9 @@ use super::*;
 use crate::db::turns::TerminalOutcome;
 use crate::domain::ids::MessageId;
 use crate::services::turn_orchestrator::{
-    CancelQueuedMessageResult, ChannelMailboxMsg as M, ChannelMailboxState,
-    HasPendingSoftQueueResult, QueueExitEvent, QueueExitKind, QueuedCancelTarget,
-    RestartDrainResult, pending_queue_persistence::pending_queue_item_to_intervention,
+    CancelQueuedMessageResult, ChannelMailboxMsg as M, ChannelMailboxState, QueueExitEvent,
+    QueueExitKind, QueuedCancelTarget, RestartDrainResult,
+    pending_queue_persistence::pending_queue_item_to_intervention,
 };
 use std::time::{Instant, SystemTime};
 
@@ -16,13 +16,6 @@ pub(in crate::services::turn_orchestrator) fn route(
         return Some(msg);
     };
     match msg {
-        M::HasPendingSoftQueue { reply, .. } => {
-            let _ = reply.send(HasPendingSoftQueueResult {
-                has_pending: !owner.snapshot.items.is_empty(),
-                queue_exit_events: Vec::new(),
-                persistence_error: None,
-            });
-        }
         M::CancelQueuedPrimaryMessage { target, reply, .. } => {
             let _ = reply.send(cancel(owner, target));
         }

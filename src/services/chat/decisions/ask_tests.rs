@@ -1553,7 +1553,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         };
         assert_eq!((reference, archived), (opinion.to_string(), false));
         let notice = rig.mock.lock().unwrap().messages.last().unwrap().2.clone();
-        assert!(notice.starts_with("의견 전달됨"), "{notice}");
+        assert!(notice.starts_with(followup::OPINION_DELIVERED), "{notice}");
         assert_eq!(rig.read(id).await.lifecycle, Lifecycle::Open);
         rig.close().await;
     }
@@ -1780,7 +1780,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         {
             let forum = rig.mock.lock().unwrap();
             let notice = &forum.messages.last().unwrap().2;
-            assert!(notice.starts_with("파일은 전달되지 않습니다"), "{notice}");
+            assert!(notice.starts_with(followup::FILES_DROPPED_BODY), "{notice}");
             assert_eq!(forum.references.last().unwrap().1, opinion.to_string());
         }
         rig.close().await;
@@ -2075,7 +2075,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         assert!(
             !posts
                 .iter()
-                .any(|(_, _, text)| text.contains("결과가 하루째 올라오지 않았어요."))
+                .any(|(_, _, text)| text.contains("결과가 하루째 없어요."))
         );
         assert_eq!(
             posts
@@ -2128,7 +2128,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             let last = forum.messages.last().unwrap().2.clone();
             (last, forum.references.last().unwrap().1.clone())
         };
-        assert!(last.starts_with("의견 전달됨"), "{last}");
+        assert!(last.starts_with(followup::OPINION_DELIVERED), "{last}");
         assert_eq!(reference, opinion.to_string());
         rig.sweep().await;
         assert!(rig.mock.lock().unwrap().archived);
@@ -3235,7 +3235,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
 
         rig.age_publication().await;
         rig.sweep().await;
-        rig.check_followup("아직 답이 없는 질문입니다", quiet).await;
+        rig.check_followup(followup::UNANSWERED_BODY, quiet).await;
 
         for stranger in [STRANGER, LISTED, discord_mock::BOT_ID] {
             rig.says(stranger, "1번");

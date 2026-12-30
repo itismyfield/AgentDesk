@@ -919,8 +919,12 @@ pub async fn progress(
         } else if let Some(message) = delivered {
             json!({"answer":message})
         } else {
-            let preview = preview(answer);
-            if preview.is_empty() {
+            let declaration = super::input_result::declaration(answer);
+            let visible = declaration
+                .as_ref()
+                .map_or(answer, |v| v["summary"].as_str().unwrap_or_default());
+            let preview = preview(visible);
+            if preview.is_empty() && declaration.is_none() {
                 continue;
             }
             json!({"preview":preview})
@@ -1424,7 +1428,11 @@ async fn finish(
     let mut done = json!({"done":at,"phase":phase,"preview":preview(&body),"overdue":false});
     if !body.is_empty() && done["preview"] != body {
         done["result"] = json!(clip(&body, CARD_TEXT_LIMIT).0);
-    } else if body.is_empty() && !hidden && matches!(phase, "failed" | "cancelled") {
+    } else if body.is_empty()
+        && !hidden
+        && !result.declared
+        && matches!(phase, "failed" | "cancelled")
+    {
         done["preview"] = json!(state["preview"].as_str().unwrap_or_default());
     }
     if work.mixed {

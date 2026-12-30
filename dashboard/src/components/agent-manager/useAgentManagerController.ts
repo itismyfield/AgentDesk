@@ -18,8 +18,6 @@ export type { AgentSortMode };
 const agentToForm = (agent: Agent): FormData => ({
   name: agent.name ?? "",
   name_ko: agent.name_ko ?? "",
-  name_ja: agent.name_ja ?? "",
-  name_zh: agent.name_zh ?? "",
   cli_provider: agent.cli_provider ?? "claude",
   avatar_emoji: agent.avatar_emoji ?? "🤖",
   personality: agent.personality ?? "",
@@ -39,15 +37,12 @@ function openWithDetail<S extends { pending?: DetailPending }>(agent: Agent, ope
   );
 }
 
-export type AgentManagerTab = "agents" | "skills" | "dispatch";
-
 interface UseAgentManagerControllerParams {
   agents: Agent[];
   language: UiLanguage;
   onAgentsChange: () => void;
   sessions: DispatchedSession[];
   sessionsFailed: boolean;
-  onTabChange?: (tab: AgentManagerTab) => void;
 }
 
 export function useAgentManagerController({
@@ -56,7 +51,6 @@ export function useAgentManagerController({
   onAgentsChange,
   sessions,
   sessionsFailed,
-  onTabChange,
 }: UseAgentManagerControllerParams) {
   const locale = language;
   const isKo = locale.startsWith("ko");
@@ -81,10 +75,6 @@ export function useAgentManagerController({
     sourceAgent: Agent | null;
     pending?: DetailPending;
   }>({ open: false, mode: "create", sourceAgent: null });
-
-  const handleTabChange = useCallback((nextTab: AgentManagerTab) => {
-    onTabChange?.(nextTab);
-  }, [onTabChange]);
 
   const entries = useMemo(() => classifyRoster(agents, sessions, sessionsFailed), [agents, sessions, sessionsFailed]);
   const sortedEntries = useMemo(() => {
@@ -111,8 +101,6 @@ export function useAgentManagerController({
       await api.updateAgent(agentModal.editAgent.id, {
         name: values.name.trim(),
         name_ko: values.name_ko.trim() || values.name.trim(),
-        name_ja: values.name_ja.trim() || undefined,
-        name_zh: values.name_zh.trim() || undefined,
         cli_provider: values.cli_provider,
         avatar_emoji: values.avatar_emoji,
         personality: values.personality.trim() || null,
@@ -146,7 +134,6 @@ export function useAgentManagerController({
     agentModal,
     handleDeleteAgent,
     handleSaveAgent,
-    handleTabChange,
     isKo,
     locale,
     entries,

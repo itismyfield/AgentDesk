@@ -12,7 +12,7 @@ use super::pieces::{Derived, UnitDeriver};
 use super::rotation::{Owe, Sources};
 use super::{AlarmSink, DeliveryLease, DiscordPort, ReaderConfig, WriterAlarm, WriterConfig};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey};
-use crate::services::tui_o::store::rotation::{Boundary, UnsettledCache};
+use crate::services::tui_o::store::rotation::Boundary;
 use crate::services::tui_o::store::spool::source_key;
 
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -25,7 +25,7 @@ pub fn spawn_projecting<P, L, A, B>(
     writer: ChannelWriter<P, L, A>,
     provider: ShadowProvider,
     bindings: Arc<B>,
-    watches: (watch::Receiver<bool>, watch::Sender<bool>, Unsettled, Owing),
+    watches: (watch::Receiver<bool>, watch::Sender<bool>, Owing),
 ) -> Option<JoinHandle<Option<StopCause>>>
 where
     P: DiscordPort,
@@ -35,8 +35,6 @@ where
 {
     native_input::spawn_native(config, readers, writer, provider, bindings, watches, None)
 }
-
-pub type Unsettled = watch::Sender<Option<usize>>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Undelivered {
@@ -152,31 +150,12 @@ where
     A: AlarmSink,
     B: BindingEvents,
 {
-    let unsettled = watch::channel(None).0;
-    run_projecting(writer, provider, bindings, stop, resumed, unsettled).await
-}
-
-pub async fn run_projecting<P, L, A, B>(
-    writer: ChannelWriter<P, L, A>,
-    provider: ShadowProvider,
-    bindings: Arc<B>,
-    stop: watch::Receiver<bool>,
-    resumed: watch::Sender<bool>,
-    unsettled: Unsettled,
-) -> Option<StopCause>
-where
-    P: DiscordPort,
-    L: DeliveryLease,
-    A: AlarmSink,
-    B: BindingEvents,
-{
-    let projections = (unsettled, Owing::default());
     run_publishing(
         writer,
         provider,
         bindings,
         (stop, resumed),
-        projections,
+        Owing::default(),
         (None, None, false, None),
     )
     .await
@@ -206,7 +185,7 @@ where
         provider,
         bindings,
         (stop, watch::channel(false).0),
-        (watch::channel(None).0, Owing::default()),
+        Owing::default(),
         (Some(utc), None, false, None),
     )
     .await
@@ -575,10 +554,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         if !freed && let Some(source) = self.sources.stalled(&self.deriver) {
             self.writer.stop(WriterAlarm::RotationStalled { source });
         }
-    }
-
-    fn unsettled_with_cache(&mut self, cache: &mut UnsettledCache) -> Option<usize> {
-        self.writer.store().unsettled_rotation(cache).ok()
     }
 
     fn progress(&mut self) -> super::progress::ChannelProgress {

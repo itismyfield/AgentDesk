@@ -70,6 +70,7 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
 
   const [period, setPeriod] = useState<Period>(DEFAULT_PERIOD);
   const [reloadKey, setReloadKey] = useState(0);
+  const refreshedKey = useRef(0);
   const [skillReloadKey, setSkillReloadKey] = useState(0);
   const [catalogReloadKey, setCatalogReloadKey] = useState(0);
   const [analytics, setAnalytics] = useState<TokenAnalyticsResponse | null>(
@@ -139,10 +140,11 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
       setLoading(!cachedAnalytics && persistedAnalytics === null);
       setAnalyticsError(null);
 
-      const forceRefresh = reloadKey > 0;
+      const forceRefresh = reloadKey !== refreshedKey.current;
       try {
         const next = await getTokenAnalytics(period, { forceRefresh, suppressErrorToast: true });
         if (!active) return;
+        refreshedKey.current = reloadKey;
         setAnalytics(next);
         writeStats("token-analytics", period, next);
       } catch {

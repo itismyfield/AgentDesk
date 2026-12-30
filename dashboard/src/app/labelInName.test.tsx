@@ -140,6 +140,9 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name alignment", () => {
     const pausedVisible = accessibleTextContent(trigger);
     expect(pausedVisible).toBe("1 일시정지");
     expect(trigger.getAttribute("aria-label")).toContain(pausedVisible);
+
+    await act(async () => { trigger.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 })); });
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("AgentRow derives accessible name from visible content and shows a visible warning when warn is true", async () => {
@@ -147,8 +150,6 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name alignment", () => {
       id: "agent-ada",
       name: "Ada Dashboard",
       name_ko: "아다",
-      name_ja: null,
-      name_zh: null,
       avatar_emoji: "🤖",
       personality: null,
       status: "working",

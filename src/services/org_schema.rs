@@ -848,6 +848,12 @@ printf '%s\n' "$SELECTED" "$@""#,
             let text = String::from_utf8(output.stdout).unwrap();
             assert_eq!(text.lines().next(), Some(aliases[3].as_str()));
             assert!(text.lines().any(|arg| arg == id));
+            let args = text.lines().skip(1).collect::<Vec<_>>();
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["--permission-mode", "auto"])
+            );
+            assert!(!args.contains(&"--dangerously-skip-permissions"));
             executable(
                 "acp-agents/node_modules/.bin/claude-agent-acp",
                 r#"exec "$CLAUDE_CODE_EXECUTABLE" "$@""#,

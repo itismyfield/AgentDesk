@@ -675,14 +675,14 @@ export function TokenBudget({
             aria-label={selectedReadout ? `${text.chartAria} — ${selectedReadout}` : text.chartAria}
             onKeyDown={handleKeyDown}
             onPointerUp={handlePointerUp}
-            onFocus={() => {
-              if (selectedIdx === null && validRuns.length > 0) {
+            onFocus={(event) => {
+              if (selectedIdx === null && validRuns.length > 0 && event.currentTarget.matches(":focus-visible")) {
                 setSelectedIdx(validRuns.length - 1);
               }
             }}
           >
             {limitPct !== undefined && validLimit !== undefined && (
-              <div className="aui-token-budget-limit-line" style={{ bottom: `${limitPct}%` }} aria-hidden="true">
+              <div className="aui-token-budget-limit-line" style={{ bottom: `calc(8px + (100% - 24px) * ${limitPct / 100})` }} aria-hidden="true">
                 <span className="aui-token-budget-limit-tag">{formatTokens(validLimit)}</span>
               </div>
             )}

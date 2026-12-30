@@ -253,6 +253,7 @@ async function send<T>(
           if (externalSignal?.aborted) throw resolvedError;
           lastError = new Error(`Request timeout: ${url}`);
           if (isGet && attempt < maxRetries) continue;
+          throw lastError;
         } else if (
           isGet &&
           attempt < maxRetries &&
@@ -262,7 +263,7 @@ async function send<T>(
           lastError = resolvedError;
           continue;
         }
-        throw lastError ?? resolvedError;
+        throw resolvedError;
       } finally {
         clearTimeout(timer);
         cleanup();

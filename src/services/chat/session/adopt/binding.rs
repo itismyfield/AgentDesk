@@ -488,7 +488,8 @@ async fn finish(
     let agy = *provider == ProviderKind::Antigravity;
     let direct = agy && agy_notice(pool, id).await?;
     let record = &HostedRecord::decode(raw.as_ref());
-    let mut notice = if moved { MOVED } else { UNBOUND }.to_owned();
+    let state_text = if moved { MOVED } else { UNBOUND };
+    let mut notice = format!("{state_text} 새 스레드로 연결하려면 {BIND}");
     let mut closing = match record {
         HostedRecord::Known(r) if r.state == HostedState::Bound => {
             if !agy && answering(provider, id, &r.owner.logical_key).await? {
@@ -513,7 +514,7 @@ async fn finish(
                     .filter(|id| crate::services::agy_acp::session_files::is_native_session_id(id))
                     .unwrap_or("<번호>");
                 notice = format!(
-                    "이 스레드와의 연결을 해제했습니다. 같은 대화를 다시 연결하려면 `agy --conversation {conversation}`로 열고 `agentdesk bind`를 실행하세요."
+                    "같은 대화를 새 스레드에 연결하려면 `agy --conversation {conversation}`로 열고 {BIND}"
                 );
             }
             fence
@@ -529,12 +530,12 @@ async fn finish(
                 .await?;
         }
         let text = match missing {
-            Some(0) if direct => format!(
-                "{notice} 창에서 직접 나눈 대화는 여기에 올라오지 않았어요. 창에서 볼 수 있어요."
-            ),
+            Some(0) if direct => {
+                format!("{notice} 창에서 직접 나눈 대화는 여기에 없어요. 원래 창에서 볼 수 있어요.")
+            }
             Some(0) => notice,
-            Some(count) => format!("{notice} 이 스레드에서 게시하지 못한 조각 {count}개."),
-            None => format!("{notice} 이 스레드에 일부 내용을 게시하지 못했습니다."),
+            Some(count) => format!("{notice} 이 스레드에 올리지 못한 조각 {count}개."),
+            None => format!("{notice} 이 스레드에 일부 내용을 올리지 못했어요."),
         };
         Ok(!plan::release_thread(pool, owner, &text).await?)
     };

@@ -1066,56 +1066,6 @@ async fn dispatched_row(pool: &sqlx::PgPool, key: &str) -> serde_json::Value {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn stale_reconcile_with_no_terminal_witness_preserves_locked_dispatch_row_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate_with_max_connections(4).await;
-    let state = pg_route_state(pool.clone(), None);
-    let key = "fixture:AgentDesk-claude-stale-reconcile";
-    sqlx::query(
-        "INSERT INTO sessions (session_key, provider, status, last_heartbeat, claude_session_id)
-                 VALUES ($1, 'claude', 'turn_active', NOW() - INTERVAL '8 hours', 'saved')",
-    )
-    .bind(key)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let alias = "old-fixture:AgentDesk-claude-stale-reconcile-prior";
-    sqlx::query(
-        "INSERT INTO session_key_aliases (session_key, session_id)
-                 SELECT $1, id FROM sessions WHERE session_key = $2",
-    )
-    .bind(alias)
-    .bind(key)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let before = dispatched_row(&pool, key).await;
-    let mut lock = pool.begin().await.unwrap();
-    sqlx::query("SELECT 1 FROM sessions WHERE session_key = $1 FOR UPDATE")
-        .bind(key)
-        .execute(&mut *lock)
-        .await
-        .unwrap();
-
-    for locator in [key, alias] {
-        let (status, Json(body)) = witness_step(
-            "stale reconciliation without a write lock",
-            super::reconcile_stale_turn(State(state.clone()), Path(locator.into())),
-        )
-        .await
-        .unwrap();
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["session_key"], key);
-        assert_eq!(body["reconciled"], false);
-        assert_eq!(body["reason"], "no_terminal_host_witness");
-    }
-    lock.rollback().await.unwrap();
-    assert_eq!(dispatched_row(&pool, key).await, before);
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn resume_keeps_selector_if_named_host_cannot_be_verified_pg() {
     use crate::domain::provider::ProviderKind;
     use crate::services::chat::status::resume_ports;

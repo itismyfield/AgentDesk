@@ -2,7 +2,7 @@ import { routineDefaults } from "../../../tests/routineDefaults";
 import { describe, expect, it } from "vitest";
 import type { RoutineRecord } from "../../api";
 import type { TFunction } from "./model";
-import { skipReason, formatRelative, formatScheduleAbsolute, runSummaryLabel, summarizeRoutineRunResult } from "./routineModel";
+import { skipReason, formatRelative, formatScheduleAbsolute, routineSchedule, runSummaryLabel, summarizeRoutineRunResult } from "./routineModel";
 
 const koT: TFunction = (translations) => translations.ko;
 const HOUR = 3_600_000;
@@ -59,6 +59,13 @@ describe("routine schedule labels", () => {
     expect(formatRelative(NOW + 2 * HOUR, "ko-KR", NOW)).toBe("2시간 후");
     expect(formatRelative(iso(-30 * 60_000), "en-US", NOW)).toBe("30 minutes ago");
   });
+});
+
+it("names the time zone when a schedule does not run on Seoul time", () => {
+  const daily = (schedule_timezone: string, schedule = "0 9 * * *") => routineSchedule(routineFixture({ id: "r", name: "r", schedule, schedule_timezone }), "en");
+  const seoul = daily("Asia/Seoul");
+  expect(daily("America/New_York")).toBe(`${seoul} (America/New_York)`);
+  expect(daily("America/New_York", "@every 5m")).toBe(daily("Asia/Seoul", "@every 5m"));
 });
 
 it("labels queued channel input without mistaking it for a delivered turn", () => {

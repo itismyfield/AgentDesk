@@ -387,7 +387,6 @@ describe("useDashboardSocket performance & replay contract", () => {
           isKo={false}
           routes={PRIMARY_ROUTES}
           sections={SIDEBAR_SECTION_ORDER}
-          setAgentsPageTab={() => {}}
           wsConnected={wsConnected}
         />
       );

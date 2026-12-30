@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[derive(clap::Args)]
-#[command(group(clap::ArgGroup::new("window").required(true).args(["title", "window_id", "dir"])))]
+#[command(group(clap::ArgGroup::new("window").required(true).args(["title", "window_id", "dir", "close"])))]
 pub(crate) struct Args {
     #[arg(long, visible_alias = "agent-id", help = "Agent to resume")]
     agent: String,
@@ -22,7 +22,7 @@ pub(crate) struct Args {
     blocked: Option<String>,
     #[arg(
         long,
-        help = "Instead of --tried and --blocked: payment, verification, terms, password, captcha or trust"
+        help = "Instead of --tried and --blocked: payment, verification (a code sent to the phone or an approval on the phone), captcha or trust. Try the autofill-login skill first for logins and terms"
     )]
     human_only: Option<String>,
     #[arg(long, help = "Unique part of the window title")]
@@ -39,9 +39,15 @@ pub(crate) struct Args {
     command: Option<String>,
     #[arg(
         long,
-        help = "Hide the preview for login, codes, payments or private data"
+        help = "Hide the preview only while one-time codes or card numbers are visible"
     )]
     no_thumbnail: bool,
+    #[arg(
+        long,
+        value_name = "LINK",
+        help = "Close the handoff this agent opened when it is no longer needed. Does not resume the agent"
+    )]
+    close: Option<String>,
     #[arg(long, default_value = "요청한 작업을 이어서 진행해 주세요.")]
     resume_prompt: String,
 }
@@ -119,7 +125,7 @@ fn terminal(_: &std::path::Path, _: &str) -> Result<(tempfile::TempDir, String),
     Err("Terminal requires macOS".into())
 }
 
-fn select(args: &mut Args) -> Result<(i32, u64), String> {
+fn select(args: &Args) -> Result<(i32, u64), String> {
     let launched = args
         .dir
         .as_deref()
@@ -145,7 +151,6 @@ fn select(args: &mut Args) -> Result<(i32, u64), String> {
             if args.channel.is_none() {
                 return Err(error);
             }
-            args.no_thumbnail = true;
             let raw = unsafe { adk_window_list(launched.is_some(), title.is_some()) };
             if raw.is_null() {
                 return Err(error);
@@ -202,7 +207,27 @@ fn select(args: &mut Args) -> Result<(i32, u64), String> {
     }
 }
 
-pub(super) fn run(mut args: Args) -> Result<(), String> {
+fn post(path: &str, body: &Value) -> Result<(), String> {
+    let (status, reply) = super::client::post_json_local_at(&super::client::api_base(), path, body)
+        .map_err(|_| "로컬 서버의 응답을 받지 못했어요. 채널을 확인해 주세요.")?;
+    if !(200..300).contains(&status) {
+        return Err(reply["message"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| super::utils::reply_error(&reply, "screen-handoff", status)));
+    }
+    super::client::print_json(&reply);
+    Ok(())
+}
+
+pub(super) fn run(args: Args) -> Result<(), String> {
+    if let Some(link) = &args.close {
+        let id = link.rsplit('/').next();
+        return post(
+            "/api/handoffs/close",
+            &json!({"agent_id":args.agent,"id":id}),
+        );
+    }
     if args.channel.is_some() && args.task.as_ref().is_none_or(|s| s.trim().is_empty()) {
         return Err("--channel requires --task".into());
     }
@@ -212,19 +237,9 @@ pub(super) fn run(mut args: Args) -> Result<(), String> {
         args.human_only.as_deref(),
     )
     .map_err(|why| format!("--tried, --blocked / --human-only: {why}"))?;
-    let (pid, window) = select(&mut args)?;
+    let (pid, window) = select(&args)?;
     let body = json!({"agent_id":args.agent,"channel_id":args.channel,"task":args.task,
         "tried":args.tried,"blocked":args.blocked,"human_only":args.human_only,
         "pid":pid,"window_id":window,"no_thumbnail":args.no_thumbnail,"resume_prompt":args.resume_prompt});
-    let (status, reply) =
-        super::client::post_json_local_at(&super::client::api_base(), "/api/handoffs", &body)
-            .map_err(|_| "로컬 서버의 응답을 받지 못했어요. 채널을 확인해 주세요.")?;
-    if status != 201 {
-        return Err(reply["message"]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| super::utils::reply_error(&reply, "screen-handoff", status)));
-    }
-    super::client::print_json(&reply);
-    Ok(())
+    post("/api/handoffs", &body)
 }

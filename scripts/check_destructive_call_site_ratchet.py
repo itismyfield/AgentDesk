@@ -42,8 +42,7 @@ Its remaining limits are explicit:
 
 * **Return-value discard:** the inventory counts calls, not whether the warrant
   result is consumed. Spelling both symbols while discarding the warrant bool is
-  invisible. The stale-sweep behavioral witness, not the return type, enforces
-  consumption by proving that a production veto stops destructive apply.
+  invisible.
 * **Argument identity:** equal counts do not prove both calls describe the same
   candidate.
 * **Control-flow dominance:** equal counts do not prove the warrant dominates the
@@ -53,9 +52,6 @@ Its remaining limits are explicit:
   returns, but ``_``/``_name`` can suppress it and ``DestructiveWarrant`` has no
   ``#[must_use]`` contract. It is neither type enforcement nor required-CI
   protection.
-
-The behavioral witness covers return-value discard and veto bypass. It does not
-prove argument identity or control-flow dominance at other sites.
 
 Pinning fence binders does NOT make an unfenced destructive removal
 impossible — those spell the unfenced helper names and land in
@@ -85,10 +81,10 @@ parts in any case style (``PaneClose``, ``RPCPaneClose``, ``hosted_server_stop``
 ``CLOSE_PANE``), which also covers ``use ... as`` aliases and wrapper
 definitions. Array elements, tuple items and call arguments are never joined, and
 completed-state names (``PANE_CLOSED``) do not count. Spellings are limited to
-``HOST_TERMINATE_OWNER`` and fixed declaration sites with per-file maxima.
-The baseline pins owner growth only and cannot relax declaration maxima. Pieces
-passed through a variable, built at runtime (``push_str``, ``+=``) or read from a
-non-Rust file stay unseen, and the count proves nothing about the warrant a call receives.
+``HOST_TERMINATE_OWNER``. The baseline limits growth in that file only. The
+checker rejects spellings in every other file. Pieces passed through a variable,
+built at runtime (``push_str``, ``+=``) or read from a non-Rust file stay unseen,
+and the count proves nothing about the warrant a call receives.
 
 ``discord_message_delete`` and ``discord_message_edit`` count, per production
 file of ``src/**`` (whole test files and ``cfg(test)`` code excluded), identifiers
@@ -168,8 +164,8 @@ HOST_TERMINATE_COMMENT = (
     "Hosted close RPC spellings (pane.close, server.stop, workspace.close, tab.close, "
     "group.close, worktree_group.close, their method names and aliases). Only "
     "src/services/termination_audit/host_terminate.rs uses this "
-    "baseline map; its growth needs a reviewed diff here. Fixed declaration "
-    "sites use checker constants, and every other site fails regardless of this map."
+    "baseline map. Growth there needs a reviewed diff. The checker rejects "
+    "spellings in every other file regardless of this map."
 )
 CATEGORY_COMMENTS = {
     "registry_remove": REGISTRY_REMOVE_COMMENT,

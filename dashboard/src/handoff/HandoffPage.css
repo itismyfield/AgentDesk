@@ -34,6 +34,11 @@ body:has(.handoff) {
 
 .handoff-status { min-height: 46px; }
 
+.handoff-status button {
+  flex: none;
+  white-space: nowrap;
+}
+
 .handoff h1, .handoff h2 {
   margin: 0;
   font-size: 22px;

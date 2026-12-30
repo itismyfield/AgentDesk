@@ -512,6 +512,7 @@ pub(super) mod desktop_handoff {
 
     const LOCAL: &str = "127.0.0.1:50000";
     const TAILNET: &str = "100.64.0.12:50000";
+    const OTHER_DEVICE: &str = "100.64.0.13:50000";
     const BEARER: &str = "Bearer desktop-handoff-fixture";
     const SERVING: &str = "http://100.64.0.11:8791";
     const FAKE_DRIVER: &str = r#"#!/usr/bin/env python3
@@ -539,21 +540,6 @@ if marker.exists():
     sys.exit(1)
 context = Path(__file__).with_name(args["session"])
 if tool == "get_window_state":
-    if args.get("include_screenshot") is False:
-        assert args["full_output"] and args["tree_format"] == "elements" and "query" not in args
-        assert "--screenshot-out-file" not in sys.argv
-        tree = Path(__file__).with_name("tree.json")
-        result = json.loads(tree.read_text()) if tree.exists() else {"truncated":False,"elements":[{"role":"AXButton","element_index":0,"depth":0}]}
-        rows = result.get("structuredContent", result)["elements"]
-        rows[:] = [row for row in rows if (row.get("depth") or 0) <= args.get("max_depth", 25)]
-        if rows and rows[0]["role"] == "AXWindow":
-            if tree.with_suffix(".sharing").exists() and not result.pop("sharing_pending", False):
-                rows.append(dict(role="AXMenuButton", depth=1, parent_index=0, element_index=len(rows)))
-            else:
-                for sub in ("AXCloseButton", "AXMinimizeButton", "AXFullScreenButton"):
-                    rows.append(dict(role="AXButton", subrole=sub, depth=1, parent_index=0, element_index=len(rows)))
-        print(json.dumps(result))
-        sys.exit(0)
     assert args["max_image_dimension"] == 0 and args["include_accessibility_tree"] is False
     Path(sys.argv[sys.argv.index("--screenshot-out-file") + 1]).write_bytes(b"discard")
     context.touch()
@@ -584,6 +570,9 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 let closed: Value =
                     serde_json::from_str(request.splitn(3, ' ').nth(2).unwrap()).unwrap();
                 assert_eq!(closed["attachments"], json!([]));
+                assert_eq!(closed["components"], json!([]));
+                assert_eq!(closed["content"], "");
+                assert!(closed["embeds"][0]["thumbnail"].is_null());
                 assert!(!closed.to_string().contains("/handoff/"));
                 Ok(())
             },
@@ -723,6 +712,21 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 StatusCode::FORBIDDEN,
             ),
             ("GET", frame, TAILNET, vec![], StatusCode::GONE),
+            ("GET", frame, LOCAL, vec![], StatusCode::FORBIDDEN),
+            (
+                "POST",
+                "/api/handoff/AAAAAAAAAAAAAAAAAAAAAA/input",
+                LOCAL,
+                vec![],
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "POST",
+                "/api/handoff/AAAAAAAAAAAAAAAAAAAAAA/done",
+                LOCAL,
+                vec![],
+                StatusCode::FORBIDDEN,
+            ),
             (
                 "POST",
                 "/api/handoffs",
@@ -876,95 +880,14 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             None,
         )
         .await;
-        let tree = |elements: Value| json!({"structuredContent":{"elements_complete":false,"truncated":false,"elements":elements}});
-        let mut rows = (0..31)
-            .map(|index| json!({"role":"AXButton","element_index":index,"depth":1}))
-            .collect::<Vec<_>>();
-        rows[0] = json!({"role":"AXWindow","element_index":0,"depth":0});
-        rows[29] = json!({"role":"AXGroup","element_index":29,"depth":1,"parent_index":0});
-        rows[30] = json!({"role":"AXMenuButton","element_index":30,"depth":2,"parent_index":29});
-        let toolbar = tree(json!(rows));
-        let mut document = toolbar.clone();
-        document["sharing_pending"] = json!(true);
-        rows.extend([
-            json!({"role":"AXWebArea","element_index":31,"depth":1}),
-            json!({"role":"AXGroup","element_index":32,"parent_index":31,"depth":2}),
-            json!({"role":"AXTextField","element_index":33,"parent_index":32,"depth":3,
-                "label":"private label","value":"private value"}),
-        ]);
-        let page = tree(json!(rows));
-        let mut first = page.clone();
-        first["sharing_pending"] = json!(true);
-        let deep = |depth: usize, role: &str| {
-            let mut list = rows[..32].to_vec();
-            for d in 2..=depth {
-                let node = if d == depth { role } else { "AXList" };
-                list.push(json!({"role":node,"depth":d,"element_index":d+30,"parent_index":d+29}));
-            }
-            tree(json!(list))
-        };
-        let text = deep(32, "AXStaticText");
-        let secret = deep(32, "AXSecureTextField");
-        let limit = deep(101, "AXSecureTextField");
-        let mut unknown = page.clone();
-        unknown["structuredContent"]["elements"][32]["depth"] = Value::Null;
-        let mut secure = page.clone();
-        secure["structuredContent"]["elements"][33]["subrole"] = json!("AXSecureTextField");
-        let mut password = page.clone();
-        password["structuredContent"]["elements"][33]["role"] = json!("AXSecureTextField");
-        let mut orphan = page.clone();
-        orphan["structuredContent"]["elements"][32]["parent_index"] = json!(0);
-        let empty = tree(json!([]));
-        let mut truncated = page.clone();
-        truncated["structuredContent"]["truncated"] = json!(true);
-        let mut denied = page.clone();
-        denied["isError"] = json!(true);
-        #[derive(Debug, PartialEq)]
-        enum Window {
-            Browser,
-            Native,
-            Hidden,
-            Missing,
-            Repaint,
-        }
-        use Window::*;
-        let mut mismatches = Vec::new();
-        for (case, (kind, before, after, attach)) in [
-            (Browser, &first, &page, true),
-            (Native, &document, &toolbar, true),
-            (Native, &toolbar, &tree(json!(&rows[..29])), false),
-            (Native, &document, &tree(json!(&rows[..29])), false),
-            (Native, &document, &tree(json!(&rows[..30])), false),
-            (Browser, &first, &secure, false),
-            (Browser, &text, &text, true),
-            (Browser, &secret, &secret, false),
-            (Browser, &limit, &limit, false),
-            (Browser, &page, &unknown, false),
-            (Browser, &page, &page, true),
-            (Native, &toolbar, &toolbar, true),
-            (Hidden, &page, &page, false),
-            (Missing, &page, &page, false),
-            (Repaint, &page, &page, false),
-            (Browser, &secure, &page, false),
-            (Browser, &page, &secure, false),
-            (Native, &page, &password, false),
-            (Browser, &toolbar, &toolbar, false),
-            (Browser, &toolbar, &page, false),
-            (Browser, &page, &orphan, false),
-            (Native, &orphan, &orphan, false),
-            (Native, &toolbar, &page, false),
-            (Native, &empty, &empty, false),
-            (Browser, &page, &truncated, false),
-            (Browser, &denied, &page, false),
-            (Native, &json!({"elements":rows}), &page, false),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (case, attach) in [
+            ("shown", true),
+            ("hidden", false),
+            ("no picture", false),
+            ("no driver", true),
+            ("closed", true),
+        ] {
             let root = tempfile::tempdir().unwrap();
-            let hide = kind == Hidden;
-            let path = root.path().join("tree.json");
-            std::fs::write(&path, before.to_string()).unwrap();
             let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
             let bot = card_bot(&registry).await;
             let dispatch = MockDiscord::start().await;
@@ -977,11 +900,11 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                     Some(pool.clone()),
                     Some(registry.clone()),
                     SERVING,
-                    Fake::window(kind != Native, path.clone(), after.clone(), kind == Repaint),
+                    Fake::picture(case != "no picture"),
                 )
             };
             let app = serve();
-            if kind == Missing {
+            if case == "no driver" {
                 std::fs::remove_file(root.path().join("fake-cua")).unwrap();
             }
             let post = |body| {
@@ -995,10 +918,10 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 )
             };
             let mut request = json!({"agent_id":"handoff-agent","provider":"claude","pid":41,"window_id":93,
-                "task":"버튼을 눌러 주세요","no_thumbnail":hide,"resume_prompt":"private instructions"});
+                "task":"버튼을 눌러 주세요. 끝나면 완료를 눌러 주세요.","no_thumbnail":case == "hidden","resume_prompt":"private instructions"});
             request["tried"] = json!("private attempt");
             request["blocked"] = json!("기기 확인이 필요해요");
-            if attach && before.get("sharing_pending").is_none() {
+            if case == "shown" {
                 assert_eq!(post(request.clone()).await.status(), StatusCode::CREATED);
                 assert!(bot.every_write().is_empty());
             }
@@ -1007,6 +930,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             assert_eq!(response.status(), StatusCode::CREATED);
             let body = json_body(response).await;
             let url = body["url"].as_str().unwrap();
+            assert!(url.starts_with("http://node-a.tail1234.ts.net:8791/handoff/"));
             let id = u64::from(dispatch.port);
             let sender = [&dispatch, &bot]
                 .into_iter()
@@ -1021,13 +945,64 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             let writes = bot.requests_for(channel);
             assert!(writes == bot.every_write());
             let card = writes.iter().find(|w| w.contains(url)).unwrap();
-            assert!(card.contains("버튼을 눌러 주세요") && card.contains("ExampleApp"));
-            assert!(card.contains("기기 확인이 필요해요") && !card.contains("private attempt"));
-            assert!(card.contains("한국 시간") && !card.contains("private instructions"));
-            assert!(!card.contains("private label") && !card.contains("private value"));
-            let actual = (card.contains("window.jpg"), card.contains("filename="));
-            if actual != (attach, attach) {
-                mismatches.push(format!("{case} {kind:?} expected {attach}, got {actual:?}"));
+            assert!(!card.contains("private attempt") && !card.contains("private instructions"));
+            let edit = &card[card.find("{\"").unwrap()..];
+            let mut edit: Value = serde_json::Deserializer::from_str(edit)
+                .into_iter()
+                .next()
+                .unwrap()
+                .unwrap();
+            let button = edit["components"].take()[0]["components"][0].take();
+            assert_eq!(
+                (&button["style"], &button["label"], &button["url"]),
+                (&json!(5), &json!("화면 열기"), &json!(url)),
+                "{case}"
+            );
+            assert!(!edit.to_string().contains("/handoff/"), "{case}: {edit}");
+            assert_eq!(edit["content"], "", "{case}");
+            let embed = &edit["embeds"][0];
+            assert_eq!(embed["title"], "버튼을 눌러 주세요.");
+            assert_eq!(
+                embed["description"],
+                "끝나면 완료를 눌러 주세요.\n이유 · 기기 확인이 필요해요"
+            );
+            let footer = embed["footer"]["text"].as_str().unwrap();
+            let time = footer.strip_prefix("ExampleApp · ").unwrap();
+            assert!(
+                chrono::NaiveTime::parse_from_str(time, "%H:%M까지").is_ok(),
+                "{footer}"
+            );
+            assert_eq!(
+                (
+                    embed["thumbnail"]["url"] == "attachment://window.jpg",
+                    card.contains("filename=\"window.jpg\"")
+                ),
+                (attach, attach),
+                "{case}"
+            );
+            if case == "closed" {
+                let secret = url.rsplit('/').next().unwrap();
+                let phone = async |method, action| {
+                    let path = format!("/api/handoff/{secret}/{action}");
+                    send(&app, method, &path, TAILNET, &[], Value::Null)
+                        .await
+                        .status()
+                };
+                assert_eq!(phone("GET", "screen").await, StatusCode::OK);
+                for (peer, agent, status) in [
+                    (TAILNET, "handoff-agent", StatusCode::FORBIDDEN),
+                    (LOCAL, "other-agent", StatusCode::FORBIDDEN),
+                    (LOCAL, "handoff-agent", StatusCode::OK),
+                    (LOCAL, "handoff-agent", StatusCode::OK),
+                ] {
+                    let auth = [("authorization", BEARER)];
+                    let body = json!({"agent_id":agent,"id":secret});
+                    let closed = send(&app, "POST", "/api/handoffs/close", peer, &auth, body).await;
+                    assert_eq!(closed.status(), status, "{peer} {agent}");
+                }
+                wait_for_closed_card(&bot, "이제 필요 없어요").await;
+                assert_eq!(phone("POST", "done").await, StatusCode::GONE);
+                continue;
             }
             drop(app);
             let _next = serve();
@@ -1035,7 +1010,6 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         }
         pool.close().await;
         db.drop().await;
-        assert!(mismatches.is_empty(), "{mismatches:?}");
     }
 
     #[tokio::test]
@@ -1209,10 +1183,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             .await
         }
 
-        async fn link(
-            &self,
-            wait: &crate::services::routines::store::ScreenWaitRef,
-        ) -> (String, String) {
+        async fn link(&self, wait: &crate::services::routines::store::ScreenWaitRef) -> String {
             let response = self.request("handoff-agent", wait).await;
             assert_eq!(response.status(), StatusCode::CREATED);
             let issued = json_body(response).await;
@@ -1228,26 +1199,11 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             )
             .await;
             assert_eq!(first.status(), StatusCode::OK);
-            let viewer = first.headers()[header::SET_COOKIE]
-                .to_str()
-                .unwrap()
-                .split(';')
-                .next()
-                .unwrap()
-                .to_owned();
-            (format!("{path}/done"), viewer)
+            format!("{path}/done")
         }
 
-        async fn done(&self, path: &str, cookie: &str) -> axum::response::Response {
-            send(
-                &self.app,
-                "POST",
-                path,
-                TAILNET,
-                &[("cookie", cookie)],
-                json!({}),
-            )
-            .await
+        async fn done(&self, path: &str) -> axum::response::Response {
+            send(&self.app, "POST", path, TAILNET, &[], json!({})).await
         }
 
         async fn dispose(self) {
@@ -1276,7 +1232,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         .await
         .unwrap()
         .unwrap();
-        let (done, cookie) = fx.link(&fx.reference().await).await;
+        let done = fx.link(&fx.reference().await).await;
         assert_eq!(
             fx.store
                 .expire_screen_waits(Some(future - chrono::Duration::hours(1)))
@@ -1284,13 +1240,13 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 .unwrap(),
             1
         );
-        assert_eq!(fx.done(&done, &cookie).await.status(), StatusCode::GONE);
+        assert_eq!(fx.done(&done).await.status(), StatusCode::GONE);
         let screen = send(
             &fx.app,
             "GET",
             &done.replace("/done", "/screen"),
             TAILNET,
-            &[("cookie", &cookie)],
+            &[],
             Value::Null,
         )
         .await;
@@ -1322,12 +1278,13 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 json!({"agent_id":"handoff-agent","pid":41,"window_id":93,"routine_wait":reference,"human_only":"verification","resume_prompt":prompt})).await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         }
-        let (done, cookie) = fx.link(&reference).await;
+        let done = fx.link(&reference).await;
         assert_eq!(
             fx.request("handoff-agent", &reference).await.status(),
             StatusCode::GONE
         );
-        assert_eq!(fx.done(&done, "").await.status(), StatusCode::GONE);
+        let stranger = send(&fx.app, "POST", &done, OTHER_DEVICE, &[], json!({})).await;
+        assert_eq!(stranger.status(), StatusCode::GONE);
         assert!(!fx.store.resume_routine(&fx.id, None).await.unwrap());
         assert!(
             !fx.store
@@ -1335,7 +1292,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 .await
                 .unwrap()
         );
-        let (a, b) = tokio::join!(fx.done(&done, &cookie), fx.done(&done, &cookie));
+        let (a, b) = tokio::join!(fx.done(&done), fx.done(&done));
         let (ok, duplicate) = if a.status() == StatusCode::OK {
             (a, b)
         } else {
@@ -1405,7 +1362,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         let mut fx = ScreenFixture::new(root.path(), 2).await;
         assert_eq!(fx.tick().await.status, "paused");
         let lost = fx.reference().await;
-        let (done, cookie) = fx.link(&lost).await;
+        let done = fx.link(&lost).await;
         fx.app = handoff_app(
             root.path(),
             Some(fx.pool.clone()),
@@ -1413,7 +1370,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             SERVING,
             Fake::default(),
         );
-        assert_eq!(fx.done(&done, &cookie).await.status(), StatusCode::GONE);
+        assert_eq!(fx.done(&done).await.status(), StatusCode::GONE);
         assert_eq!(
             fx.request("handoff-agent", &lost).await.status(),
             StatusCode::GONE
@@ -1468,17 +1425,17 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             fx.request("handoff-agent", &lost).await.status(),
             StatusCode::GONE
         );
-        let (done, cookie) = fx.link(&first).await;
-        assert_eq!(fx.done(&done, &cookie).await.status(), StatusCode::OK);
+        let done = fx.link(&first).await;
+        assert_eq!(fx.done(&done).await.status(), StatusCode::OK);
         let second_pause = fx.tick().await;
         assert_eq!(second_pause.run_id, first.run_id);
         let second = fx.reference().await;
         assert_eq!((first.generation, second.generation), (1, 2));
         assert_ne!(first.handoff_ref, second.handoff_ref);
-        let (done, cookie) = fx.link(&second).await;
+        let done = fx.link(&second).await;
         assert!(!first.complete(&fx.pool, "handoff-agent").await.unwrap());
         assert!(fx.store.claim_due_runs(1).await.unwrap().is_empty());
-        assert_eq!(fx.done(&done, &cookie).await.status(), StatusCode::OK);
+        assert_eq!(fx.done(&done).await.status(), StatusCode::OK);
         let outcome = fx.tick().await;
         assert_eq!(
             (outcome.run_id, outcome.status),
@@ -1632,7 +1589,9 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             json!({"tried":"저장", "blocked":" "}),
             json!({"tried":"저장", "blocked":"앞\n뒤"}),
             json!({"tried":"저장", "blocked":"가".repeat(101)}),
-            json!({"tried":"저장", "blocked":"취소됨", "human_only":"terms"}),
+            json!({"tried":"저장", "blocked":"취소됨", "human_only":"trust"}),
+            json!({"human_only":"password"}),
+            json!({"human_only":"terms"}),
             json!({"human_only":"other"}),
         ] {
             let mut request = create.clone();
@@ -1642,16 +1601,22 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 .extend(fields.as_object().unwrap().clone());
             let refused = send(&app, "POST", "/api/handoffs", LOCAL, &auth, request).await;
             assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
-            assert_eq!(json_body(refused).await["error"], "handoff_reason_required");
+            let refused = json_body(refused).await;
+            assert_eq!(refused["error"], "handoff_reason_required");
+            assert!(refused["message"].as_str().unwrap().contains(
+                "autofill-login 스킬로 먼저 해 본다. 맥북과 맥미니 중 1Password 가 풀려 있는 쪽을 쓴다"
+            ));
         }
         assert!(bot.every_write().is_empty());
         let mut create = create;
         create["human_only"] = json!("verification");
         complete(&app, create, &auth, "delivered").await;
         let writes = bot.requests_for(channel);
-        assert!(writes.iter().any(|w| w.contains("/handoff/")
-            && w.contains("한국 시간")
-            && w.contains("본인 인증")));
+        assert!(
+            writes
+                .iter()
+                .any(|w| w.contains("/handoff/") && w.contains("본인 인증"))
+        );
         assert!(writes.iter().all(|w| !w.contains("continue exact channel")));
         let messages = queue_texts(&runtime, channel).await;
         await_within(release.wait(), WAIT_CAP).await;
@@ -1687,15 +1652,8 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         )
         .await;
         assert_eq!(screen.status(), StatusCode::OK);
-        let cookie = screen.headers()[header::SET_COOKIE]
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap();
         let done = format!("{path}/done");
-        let viewer = [("cookie", cookie)];
-        let submit = || send(app, "POST", &done, TAILNET, &viewer, json!({}));
+        let submit = || send(app, "POST", &done, TAILNET, &[], json!({}));
         let (left, right) = tokio::join!(submit(), submit());
         let (accepted, refused) = if left.status() == StatusCode::OK {
             (left, right)
@@ -1717,12 +1675,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         let link = issue(&app).await;
         let screen = format!("{link}/screen");
         let first = send(&app, "GET", &screen, TAILNET, &[], Value::Null).await;
-        let cookie = first.headers()[header::SET_COOKIE]
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
         drop(app);
         drop(guards);
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
@@ -1737,23 +1690,15 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             Fake::default(),
         );
         wait_for_closed_card(&bot, "다시 시작").await;
-        let viewer = [("cookie", cookie)];
         assert_eq!(
-            send(&app, "GET", &screen, TAILNET, &viewer, Value::Null)
+            send(&app, "GET", &screen, TAILNET, &[], Value::Null)
                 .await
                 .status(),
             StatusCode::GONE
         );
         let done = format!("{link}/done");
-        let wrong = [("cookie", "handoff_viewer=AAAAAAAAAAAAAAAAAAAAAA")];
-        for headers in [&[][..], &wrong[..]] {
-            assert_eq!(
-                send(&app, "POST", &done, TAILNET, headers, json!({}))
-                    .await
-                    .status(),
-                StatusCode::GONE
-            );
-        }
+        let stranger = send(&app, "POST", &done, OTHER_DEVICE, &[], json!({})).await;
+        assert_eq!(stranger.status(), StatusCode::GONE);
         let single = db.connect_and_migrate_with_max_connections(1).await;
         let cold = handoff_app(
             root.path(),
@@ -1762,12 +1707,12 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             SERVING,
             Fake::default(),
         );
-        let unavailable = send(&cold, "POST", &done, TAILNET, &viewer, json!({})).await;
+        let unavailable = send(&cold, "POST", &done, TAILNET, &[], json!({})).await;
         assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
         drop(cold);
         single.close().await;
         assert!(queue_texts(&runtime, channel).await.is_empty());
-        let submit = || send(&app, "POST", &done, TAILNET, &viewer, json!({}));
+        let submit = || send(&app, "POST", &done, TAILNET, &[], json!({}));
         let (a, b) = tokio::join!(submit(), submit());
         let mut statuses = [a.status(), b.status()];
         statuses.sort();
@@ -1808,26 +1753,22 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
     async fn connect(
         app: &Router,
         link: &str,
-        cookie: &str,
     ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>
     {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let service = app
-            .clone()
-            .into_make_service_with_connect_info::<std::net::SocketAddr>();
+        let peer = ConnectInfo(TAILNET.parse::<std::net::SocketAddr>().unwrap());
+        let service = app.clone().layer(axum::Extension(peer)).into_make_service();
         let task = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
         let request = || {
-            let mut req = format!("ws://{addr}{link}/stream")
+            format!("ws://{addr}{link}/stream")
                 .into_client_request()
-                .unwrap();
-            req.headers_mut()
-                .insert(header::COOKIE, cookie.parse().unwrap());
-            req
+                .unwrap()
         };
         for (name, value) in [
             ("origin", "https://foreign.example"),
             ("sec-fetch-site", "cross-site"),
+            ("x-forwarded-for", "100.64.0.12"),
         ] {
             let mut foreign = request();
             foreign.headers_mut().insert(name, value.parse().unwrap());
@@ -1867,13 +1808,16 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         let first = send(&app, "GET", &at("screen"), TAILNET, &[], Value::Null).await;
         assert_eq!(first.status(), StatusCode::OK);
         assert_eq!(first.headers()[header::CONTENT_TYPE], "image/jpeg");
-        let set_cookie = first.headers()[header::SET_COOKIE].to_str().unwrap();
-        assert!(set_cookie.contains("HttpOnly") && set_cookie.contains("SameSite=Strict"));
-        assert!(set_cookie.contains(&format!("Path={link}")));
-        let cookie = set_cookie.split(';').next().unwrap().to_owned();
-        let viewer = [("cookie", cookie.as_str())];
-        let second_device = send(&app, "GET", &at("screen"), TAILNET, &[], Value::Null).await;
-        assert_eq!(second_device.status(), StatusCode::GONE);
+        for (op, method, body) in [
+            ("screen", "GET", Value::Null),
+            ("input", "POST", json!({"u": 0.5, "v": 0.5})),
+            ("done", "POST", json!({})),
+        ] {
+            let stranger = send(&app, method, &at(op), OTHER_DEVICE, &[], body).await;
+            assert_eq!(stranger.status(), StatusCode::GONE, "{op}");
+        }
+        let other_browser = send(&app, "GET", &at("screen"), TAILNET, &[], Value::Null).await;
+        assert_eq!(other_browser.status(), StatusCode::OK);
 
         for (method, op) in [
             ("GET", "frame"),
@@ -1882,11 +1826,11 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             ("POST", "done"),
         ] {
             let old = format!("{}/{op}", link.replace("/handoff/", "/handoffs/"));
-            let removed = send(&app, method, &old, TAILNET, &viewer, json!({})).await;
+            let removed = send(&app, method, &old, TAILNET, &[], json!({})).await;
             assert_eq!(removed.status(), StatusCode::NOT_FOUND, "{old}");
         }
 
-        let mut stream = connect(&app, &link, &cookie).await;
+        let mut stream = connect(&app, &link).await;
         let first_frame = await_within(stream.next(), WAIT_CAP)
             .await
             .unwrap()
@@ -1919,25 +1863,25 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             latest,
             Message::Binary(vec![0xff, 0xd8, 33, 0xff, 0xd9].into())
         );
-        let mut replaced = std::mem::replace(&mut stream, connect(&app, &link, &cookie).await);
+        let mut replaced = std::mem::replace(&mut stream, connect(&app, &link).await);
         assert!(matches!(
             await_within(stream.next(), WAIT_CAP).await,
             Some(Ok(Message::Binary(_)))
         ));
         let replaced_close = await_within(replaced.next(), WAIT_CAP).await;
         let tap = json!({"u": 1.0, "v": 0.0});
-        let tapped = send(&app, "POST", &at("input"), TAILNET, &viewer, tap.clone()).await;
+        let tapped = send(&app, "POST", &at("input"), TAILNET, &[], tap.clone()).await;
         assert_eq!(tapped.status(), StatusCode::NO_CONTENT);
         std::fs::write(root.path().join("click.refuse"), "").unwrap();
         std::fs::write(root.path().join("click.foreground"), "no_effect").unwrap();
-        let refused = send(&app, "POST", &at("input"), TAILNET, &viewer, tap.clone()).await;
+        let refused = send(&app, "POST", &at("input"), TAILNET, &[], tap.clone()).await;
         std::fs::write(root.path().join("type_text.refuse"), "no_effect").unwrap();
         let text = send(
             &app,
             "POST",
             &at("input"),
             TAILNET,
-            &viewer,
+            &[],
             json!({"text":"fixture"}),
         )
         .await;
@@ -1951,7 +1895,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         );
         assert_eq!(json_body(text).await["error"], "input_refused");
         assert_eq!(json_body(refused).await["error"], "input_refused");
-        let recovered = send(&app, "GET", &at("screen"), TAILNET, &viewer, Value::Null).await;
+        let recovered = send(&app, "GET", &at("screen"), TAILNET, &[], Value::Null).await;
         assert_eq!(recovered.status(), StatusCode::OK);
         std::fs::write(
             root.path().join("type_text.refuse"),
@@ -1963,7 +1907,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             "POST",
             &at("input"),
             TAILNET,
-            &viewer,
+            &[],
             json!({"text": "fixture"}),
         )
         .await;
@@ -1974,20 +1918,12 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             json!({"text": "fixture", "window_id": 999}),
             json!({"key": "Home"}),
         ] {
-            let response = send(
-                &app,
-                "POST",
-                &at("input"),
-                TAILNET,
-                &viewer,
-                payload.clone(),
-            )
-            .await;
+            let response = send(&app, "POST", &at("input"), TAILNET, &[], payload.clone()).await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{payload}");
         }
         for payload in [json!({"text": "fixture"}), json!({"key": "Return"})] {
             assert_eq!(
-                send(&app, "POST", &at("input"), TAILNET, &viewer, payload)
+                send(&app, "POST", &at("input"), TAILNET, &[], payload)
                     .await
                     .status(),
                 StatusCode::NO_CONTENT
@@ -2001,17 +1937,10 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         let pressing = UnixListener::bind(root.path().join("press_key.sock")).unwrap();
         let closing = UnixListener::bind(root.path().join("end_session.sock")).unwrap();
         let (busy, (left, right, late)) = tokio::join!(
-            send(
-                &app,
-                "POST",
-                &input,
-                TAILNET,
-                &viewer,
-                json!({"key": "Return"})
-            ),
+            send(&app, "POST", &input, TAILNET, &[], json!({"key": "Return"})),
             async {
                 let mut key = driver_call(&pressing).await;
-                let finish = || send(&app, "POST", &done, TAILNET, &viewer, json!({}));
+                let finish = || send(&app, "POST", &done, TAILNET, &[], json!({}));
                 let (left, right) = (finish(), finish());
                 tokio::pin!(left, right);
                 assert!(futures::poll!(&mut left).is_pending());
@@ -2019,14 +1948,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 key.write_all(b"+").await.unwrap();
                 tokio::join!(left, right, async {
                     let mut close = driver_call(&closing).await;
-                    let late = send(
-                        &app,
-                        "POST",
-                        &input,
-                        TAILNET,
-                        &viewer,
-                        json!({"text": "late"}),
-                    );
+                    let late = send(&app, "POST", &input, TAILNET, &[], json!({"text": "late"}));
                     tokio::pin!(late);
                     assert!(futures::poll!(&mut late).is_pending());
                     close.write_all(b"+").await.unwrap();
@@ -2053,7 +1975,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             (Some("failed"), Some("invalid_target"))
         );
         assert_eq!(active().await, 0);
-        let closed = send(&app, "POST", &at("input"), TAILNET, &viewer, tap).await;
+        let closed = send(&app, "POST", &at("input"), TAILNET, &[], tap).await;
         assert_eq!(closed.status(), StatusCode::GONE);
 
         assert!(
@@ -2116,13 +2038,8 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             Value::Null,
         )
         .await;
-        let cookie = first.headers()[header::SET_COOKIE]
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap();
-        let mut stream = connect(&app, &expiring, cookie).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let mut stream = connect(&app, &expiring).await;
         assert!(matches!(
             await_within(stream.next(), WAIT_CAP).await,
             Some(Ok(Message::Binary(_)))
@@ -2315,7 +2232,6 @@ mod dashboard_response_types {
         bindings.response::<crate::services::cluster::agent_execution_node::AgentExecutionNode>();
         bindings.response::<campaigns::CampaignWriteResponse>();
         bindings.response::<campaigns::CampaignDeleteResponse>();
-        bindings.response::<super::super::dispatched_sessions::SessionReconcileResponse>();
         bindings.visit::<crate::db::projects::runs::ItemView>();
         bindings.response::<super::super::projects::ProjectWorkspacesResponse>();
         bindings.response::<super::super::projects::ProjectListResponse>();

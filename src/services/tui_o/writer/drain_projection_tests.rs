@@ -37,12 +37,7 @@ pub(super) fn spawn_owing(
     let (stop, stopped) = watch::channel(false);
     let owing = Owing::default();
     let (owed, demand) = (owing.published.subscribe(), owing.demand.clone());
-    let watches = (
-        stopped,
-        watch::channel(false).0,
-        watch::channel(None).0,
-        owing,
-    );
+    let watches = (stopped, watch::channel(false).0, owing);
     let config = WriterConfig {
         enabled: true,
         ..Default::default()

@@ -47,7 +47,7 @@ seconds with content comparison, independently of native filesystem notification
 | `agents.*.o_home` | restart | `src/services/tui_o/channel_policy.rs` BootChannels::validate |
 | `agents.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (startup_reseed; retire_agent_pg deletes rows missing from YAML) |
 | `agents.*.kind` | live | `src/config/agent_memory.rs` secretary_scope (validated snapshot and resolved role per prompt; no session restart) |
-| `agents.*.memory_group` | live | `src/services/chat/settings/memory.rs` resolve_agent_memory_settings (AgentDef from the validated snapshot in agentdesk_config role binding) |
+| `agents.*.memory_group` | live | `src/services/channel_roles.rs` resolve_agent_memory_settings (agent from the validated snapshot) |
 | `agents.*.name` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name) |
 | `agents.*.name_ko` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name_ko) |
 | `agents.*.provider` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.provider) |
@@ -58,16 +58,16 @@ seconds with content comparison, independently of native filesystem notification
 | `agents.*.channels.*.owner_id` | live | `src/services/discord/delegation_card.rs` component |
 | `agents.*.channels.*.name` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (target fallback when id absent) |
 | `agents.*.channels.*.aliases` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (target fallback only when id and name absent) |
-| `agents.*.channels.*.prompt_file` | live | `src/services/chat/settings/agentdesk_config.rs` role_binding_from_channel (resolve_role_binding reads the validated snapshot) |
-| `agents.*.channels.*.workspace` | live | `src/services/chat/settings/agentdesk_config.rs` resolve_workspace |
+| `agents.*.channels.*.prompt_file` | live | `src/services/channel_roles/config_projection.rs` role_projection_from_channel via `src/services/channel_roles.rs` resolve_role_binding |
+| `agents.*.channels.*.workspace` | live | `src/services/channel_roles.rs` resolve_workspace |
 | `agents.*.channels.*.provider` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
 | `agents.*.channels.*.tui_hosting` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
 | `agents.*.channels.*.e2e_cell` | live | `src/services/chat/status/e2e_cells.rs` reads the validated snapshot |
 | `agents.*.channels.*.runtime` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
-| `agents.*.channels.*.model` | live | `src/services/chat/settings/agentdesk_config.rs` role_binding_from_channel |
+| `agents.*.channels.*.model` | live | `src/services/channel_roles/config_projection.rs` role_projection_from_channel via `src/services/channel_roles.rs` resolve_role_binding |
 | `agents.*.channels.*.reasoning_effort` | live | `src/services/chat/models/launch.rs` channel_effort_level |
-| `agents.*.channels.*.thread_inherit` | live | `src/services/chat/settings/agentdesk_config.rs` thread_inheritance_enabled (validated snapshot per intake) |
-| `agents.*.channels.*.peer_agents` | live | `src/services/chat/settings/agentdesk_config.rs` role_binding_from_channel |
+| `agents.*.channels.*.thread_inherit` | live | `src/services/channel_roles/config_projection.rs` thread_inheritance_enabled (validated snapshot per intake) |
+| `agents.*.channels.*.peer_agents` | live | `src/services/channel_roles/config_projection.rs` role_projection_from_channel via `src/services/channel_roles.rs` resolve_role_binding |
 | `agents.*.channels.*.dispatch_profile` | live | `src/services/chat/settings/agentdesk_config.rs` resolve_dispatch_profile |
 | `agents.*.channels.*.isolate_override` | live | `src/services/chat/settings/agentdesk_config.rs` resolve_worktree_isolation_policy |
 | `agents.*.peer_keywords` | live | `src/services/chat/settings/agentdesk_config.rs` load_peer_agents (directory only; validated snapshot per prompt) |
@@ -127,23 +127,23 @@ seconds with content comparison, independently of native filesystem notification
 | `runtime.session_terminate_enabled` | live | `src/services/session_host/operation_policy.rs` terminate_enabled (current()) |
 | `runtime.reset_overrides_on_restart` | restart | `src/services/settings.rs` config_default_seed_actions / seeded_runtime_config_map (consumed only by startup_reseed) |
 | `routines.enabled` | restart | `src/server/worker_registry/registry.rs` start_worker (RoutineRuntime gate) |
-| `routines.dir` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (script_dirs captured; hot-reload pass reuses boot dirs) |
-| `routines.additional_dirs` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (script_dirs captured) |
+| `routines.dir` | restart | `src/server/routine_runtime.rs` routine_execution_loop (script_dirs captured at startup) |
+| `routines.additional_dirs` | restart | `src/server/routine_runtime.rs` routine_execution_loop (script_dirs captured at startup) |
 | `routines.tick_interval_secs` | restart | `src/server/worker_registry/registry.rs` start_worker (validate_routine_runtime_config -> interval) |
-| `routines.max_due_per_tick` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
-| `routines.default_timezone` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (RoutineStore::new_with_timezone_and_checkpoint_limit) |
-| `routines.max_checkpoint_bytes` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (RoutineStore) |
-| `routines.hot_reload` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
-| `routines.stale_paused_alert_secs` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
-| `routines.stale_paused_alert_ttl_secs` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
+| `routines.max_due_per_tick` | live | `src/server/routine_runtime.rs` routine_upkeep_loop and routine_execution_loop (current() on each pass) |
+| `routines.default_timezone` | restart | `src/server/routine_runtime.rs` routine_upkeep_loop and routine_execution_loop (RoutineStore::new_with_timezone_and_checkpoint_limit) |
+| `routines.max_checkpoint_bytes` | restart | `src/server/routine_runtime.rs` routine_upkeep_loop and routine_execution_loop (RoutineStore::new_with_timezone_and_checkpoint_limit) |
+| `routines.hot_reload` | live | `src/server/routine_runtime.rs` routine_execution_loop (current() on each pass) |
+| `routines.stale_paused_alert_secs` | live | `src/server/routine_runtime.rs` routine_upkeep_loop (current() on each pass) |
+| `routines.stale_paused_alert_ttl_secs` | live | `src/server/routine_runtime.rs` routine_upkeep_loop (current() on each pass) |
 | `routines.failure_pause_auto_resume_secs` | restart | `src/services/routines/requests.rs` Routines::run_claimed (AppState.config) |
-| `routines.startup_grace_secs` | live | `src/server/routine_runtime.rs` routine_runtime_loop (after_startup_grace with per-tick value) |
+| `routines.startup_grace_secs` | live | `src/server/routine_runtime.rs` routine_upkeep_loop and routine_execution_loop (current() on each pass) |
 | `routines.max_consecutive_failures` | restart | `src/server/routes/routines/helpers.rs` log_run (AppState.config) |
 | `onboarding.guild_id` | restart | `src/server/routes/agents.rs` agent_dispatched_sessions (effective_guild_id) |
-| `onboarding.default_categories` | live | `src/services/onboarding/channel.rs` apply_runtime_config_defaults (current() -> OnboardingConfig::resolve_category) |
+| `onboarding.default_categories` | live | `src/services/onboarding/channel.rs` apply_config_defaults (OnboardingConfig::resolve_category) |
 | `onboarding.provider_suffix_map` | live | `src/services/provider/runtime.rs` ProviderRuntimeExt::from_channel_suffix (current()) |
 | `onboarding.default_provider` | live | `src/config_live_reload.rs` default_channel_provider (current()) |
-| `memory.backend` | live | `src/runtime_layout/mod.rs` load_memory_backend (validated snapshot for the runtime root; disk only before publication or for another root) via services/chat/settings/memory.rs:configured_memory_backend_name |
+| `memory.backend` | live | `src/services/channel_roles.rs` resolve_memory_settings calls `src/runtime_layout/mod.rs` load_memory_backend for the runtime root |
 | `memory.file.sak_path` | live | `src/runtime_layout/mod.rs` load_memory_backend (validated snapshot for the runtime root; disk only before publication or for another root) via runtime_layout/mod.rs:shared_agent_knowledge_path |
 | `memory.file.ltm_root` | live | `src/runtime_layout/mod.rs` ensure_layout_dirs (load_memory_backend reads the validated snapshot for the runtime root; disk only before publication or for another root) |
 | `memory.mcp.endpoint` | live | `src/runtime_layout/mod.rs` load_memory_backend (validated snapshot for the runtime root; disk only before publication or for another root) via services/memory/memento.rs:runtime_config |

@@ -2,13 +2,6 @@ use crate::domain::ids::{ChannelId, MessageId};
 
 use super::QueueExitEvent;
 
-pub struct HasPendingSoftQueueResult {
-    pub has_pending: bool,
-    pub queue_exit_events: Vec<QueueExitEvent>,
-    #[allow(dead_code)]
-    pub(crate) persistence_error: Option<String>,
-}
-
 #[derive(Default)]
 pub struct TryStartTurnResult {
     pub started: bool,

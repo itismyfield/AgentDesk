@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionTranscript } from "../../api";
 import TurnTranscriptPanel from "./TurnTranscriptPanel";
+import { pairTranscriptToolEvents } from "./TurnTranscriptTraceViews";
 
 const getAgentTranscripts = vi.fn();
 vi.mock("../../api", async (importOriginal) => ({
@@ -69,6 +70,15 @@ afterEach(async () => {
 
 const byTestId = (id: string) =>
   container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+it("pairs parallel calls of one tool by span in either result order", () => {
+  const event = (kind: "tool_use" | "tool_result", span_id: string) => ({ kind, tool_name: "Read", content: "", is_error: false, span_id });
+  const pairs = (first: string, second: string) => Array.from(pairTranscriptToolEvents(
+    [event("tool_use", "a"), event("tool_use", "b"), event("tool_result", first), event("tool_result", second)],
+  ).pairedResultForUse);
+  expect(pairs("a", "b")).toEqual([2, 3, -1, -1]);
+  expect(pairs("b", "a")).toEqual([3, 2, -1, -1]);
+});
 
 describe("TurnTranscriptPanel trace views & token budget integration", () => {
   it("offers timing and calls only, keeps payloads and errors in the step list, and supports ko/en + 44px tabs", async () => {

@@ -37,21 +37,6 @@ impl Suspension {
         self.scope().nonce.clone()
     }
 
-    pub(super) fn install(
-        &self,
-        store: &mut crate::services::tui_o::store::ChannelStore,
-        nonce: String,
-        sources: Vec<SourceId>,
-    ) -> Result<(), crate::services::tui_o::store::StoreError> {
-        let mut scope = self.scope();
-        let mut keys = scope.keys.clone();
-        keys.extend(sources.iter().map(source_key));
-        store.write_fresh_selection(nonce.clone(), keys.iter().cloned().collect())?;
-        scope.keys = keys;
-        scope.nonce = Some(nonce);
-        Ok(())
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub fn extend(&self, nonce: String, sources: impl IntoIterator<Item = SourceId>) {
         let mut scope = self.scope();
