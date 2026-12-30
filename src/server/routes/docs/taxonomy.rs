@@ -128,7 +128,7 @@ pub(crate) fn category_description(category: &str) -> &'static str {
         "integrations" => "Discord, GitHub, and calendar integration entrypoints.",
         "admin" => "Onboarding, settings, and skills.",
         "api-friction" => {
-            "Structured API-friction events, repeated-pattern aggregation, and auto issue creation."
+            "Report missing or misleading API documentation from the current conversation turn."
         }
         "analytics" => "Operational analytics, receipts, and rate-limit views.",
         "auth" => "Current authentication session state.",
