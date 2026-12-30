@@ -37,6 +37,10 @@ pub enum FailureCause {
 impl FailureCause {
     fn from_code(code: &str) -> Self {
         match code {
+            "context_window_exceeded"
+            | "contextWindowExceeded"
+            | "context_length_exceeded"
+            | "contextLengthExceeded" => Self::Conversation,
             "rate_limit" => Self::Limit,
             "model_not_found" => Self::Model,
             "authentication_failed"
@@ -65,6 +69,8 @@ impl FailureEvidence {
         let cause = FailureCause::from_code(code);
         if cause != FailureCause::Other {
             Self::Recorded(cause)
+        } else if diagnostic(is_prompt_too_long_message) {
+            Self::Diagnostic(FailureCause::Conversation)
         } else if diagnostic(has_account_quota_marker) {
             Self::Diagnostic(FailureCause::Limit)
         } else if has_connection_failure_marker(code) || diagnostic(has_connection_failure_marker) {
@@ -87,7 +93,8 @@ impl FailureEvidence {
 pub(crate) fn claude_failure(row: &Value) -> Option<FailureEvidence> {
     match row["type"].as_str()? {
         "assistant"
-            if row["isApiErrorMessage"] == true
+            if row["message"]["stop_reason"] == "refusal"
+                || row["isApiErrorMessage"] == true
                 || (row["isApiErrorMessage"].is_null()
                     && row["error"].as_str().is_some_and(|code| !code.is_empty())) =>
         {
@@ -105,6 +112,15 @@ pub(crate) fn claude_failure(row: &Value) -> Option<FailureEvidence> {
 }
 
 const CODEX_UNAUTHORIZED: &str = "unauthorized";
+
+pub fn is_prompt_too_long_message(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("prompt is too long")
+        || lower.contains("prompt too long")
+        || lower.contains("context_length_exceeded")
+        || lower.contains("conversation too long")
+        || lower.contains("context window")
+}
 
 fn is_codex_quota_code(value: &str) -> bool {
     [
@@ -182,6 +198,8 @@ pub(crate) fn task_complete_error(payload: &Value) -> Option<(String, String, Fa
     let cause = FailureCause::from_code(code);
     let cause = if cause != FailureCause::Other {
         cause
+    } else if is_prompt_too_long_message(&diagnostic) {
+        FailureCause::Conversation
     } else if has_account_quota_marker(&diagnostic)
         || diagnostic
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))

@@ -26,7 +26,7 @@ pub struct PieceDetails {
     pub payload: String,
     pub nonce: Option<String>,
     pub local_retry: Option<LocalRetryMark>,
-    pub summary: Option<crate::services::turn_summary_line::Outcome>,
+    pub summary: Option<super::PreparedNotice>,
     pub notice_origin: Option<Box<NoticeOrigin>>,
     pub retry_at: Option<DateTime<Utc>>,
 }

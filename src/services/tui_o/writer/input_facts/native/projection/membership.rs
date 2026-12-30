@@ -25,6 +25,7 @@ fn codex_runs(
         let (Some(run), Some(anchor)) = (runs.last_mut(), anchor_of(ticket)) else {
             continue;
         };
+        run.merged |= ticket.key.messages() != [Some(anchor)];
         if openers.get(&start) == Some(&at) {
             run.opener = Some(anchor);
         } else {
@@ -218,6 +219,7 @@ impl Projection {
                 .or_else(|| runs.iter().position(|run| run.start > at));
             let Some(index) = index else { continue };
             let run = &mut runs[index];
+            run.merged |= ticket.key.messages() != [Some(anchor)];
             let opener = run.start >= at;
             if opener && run.opener.is_none() && !run.contested {
                 run.opener = Some(anchor);

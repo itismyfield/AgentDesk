@@ -31,6 +31,7 @@ pub(crate) struct RunAnchor {
     pub(crate) start: u64,
     pub(crate) end: Option<u64>,
     pub(crate) opener: Option<u64>,
+    pub(crate) merged: bool,
     pub(crate) joined: Vec<(u64, u64)>,
     pub(crate) contested: bool,
     pub(crate) pieces: Vec<(u64, PieceOwner)>,
@@ -115,6 +116,14 @@ struct View {
 }
 
 impl View {
+    fn run(&self, coord: &Coord) -> Option<&RunAnchor> {
+        let at = coord.range.start;
+        self.runs
+            .iter()
+            .rev()
+            .find(|run| run.start <= at && run.end.is_none_or(|end| at < end))
+    }
+
     fn turn(&self, at: u64) -> usize {
         let started = self.runs.partition_point(|run| run.start <= at);
         let inside = self.runs[..started]
@@ -211,6 +220,22 @@ impl Anchors {
         }
     }
 
+    pub(crate) fn single_opener(&self, coord: &Coord) -> Option<u64> {
+        let state = self.state();
+        let view = state.views.get(&coord.source)?;
+        let run = view.run(coord)?;
+        let binding = state.pins.get(&(coord.source.clone(), run.start))?;
+        run.opener.filter(|id| {
+            view.settled >= coord.range.end
+                && !run.merged
+                && !run.contested
+                && run.joined.is_empty()
+                && binding.joined.is_empty()
+                && *id == binding.anchor
+                && crate::services::tui_input::input_key::is_real_discord_message_id_value(*id)
+        })
+    }
+
     pub(crate) fn resolve(&self, coord: &Coord) -> Reply {
         let state = self.state();
         let Some(view) = state.views.get(&coord.source) else {
@@ -231,12 +256,7 @@ impl Anchors {
                 unbound("analysis_behind")
             };
         }
-        let Some(run) = view
-            .runs
-            .iter()
-            .rev()
-            .find(|run| run.start <= at && run.end.is_none_or(|end| at < end))
-        else {
+        let Some(run) = view.run(coord) else {
             return unbound("run_unmatched");
         };
         let pin = state.pins.get(&(coord.source.clone(), run.start));
