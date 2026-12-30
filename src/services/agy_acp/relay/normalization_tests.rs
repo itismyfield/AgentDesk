@@ -18,7 +18,7 @@ impl TurnOutput {
             finished,
             &Default::default(),
             |_| (Level::Detail, false),
-            |_, _| true,
+            |_, _, fits| fits,
             |_, _, _| Vec::new(),
         )
     }
@@ -582,7 +582,7 @@ fn payloads(turn: &TurnOutput) -> Vec<String> {
             true,
             &Default::default(),
             |_| (Level::Detail, false),
-            |_, _| true,
+            |_, _, fits| fits,
             spoken,
         )
         .into_iter();
