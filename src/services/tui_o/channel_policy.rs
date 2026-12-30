@@ -78,20 +78,20 @@ impl PartialEq for BootChannels {
 static BOOT: OnceLock<BootChannels> = OnceLock::new();
 
 impl View {
-    fn active(permit: Arc<OwnerPermit>, candidate: Candidate) -> Self {
+    fn active(permit: Arc<OwnerPermit>, channel_candidate: Option<Candidate>) -> Self {
         Self {
             permit: Ok(permit),
-            candidate,
+            channel_candidate,
             retained: None,
             temporary: false,
             remote_owner: None,
         }
     }
 
-    fn held(error: ReadError, candidate: Option<Candidate>) -> Self {
+    fn held(error: ReadError, channel_candidate: Option<Candidate>) -> Self {
         Self {
             permit: Err(error.reason),
-            candidate: candidate.unwrap_or_else(|| Candidate::new(Adoption::Held)),
+            channel_candidate,
             retained: None,
             temporary: error.temporary,
             remote_owner: error.remote_owner,
@@ -451,7 +451,7 @@ impl BootChannels {
 
     pub(crate) fn output_candidate(&self, channel: u64) -> Option<Candidate> {
         self.execution(channel)
-            .map(|view| view.candidate)
+            .and_then(|view| view.channel_candidate)
             .or_else(|| self.candidate(channel).cloned())
             .or_else(|| Some(self.child(channel)?.ok()?.candidate))
             .map(|candidate| candidate.with_init_scope(self.init_scope_view()))
@@ -505,7 +505,7 @@ impl BootChannels {
         {
             self.executions().insert(
                 (channel, provider.into()),
-                View::active(bound, old.candidate.clone()),
+                View::active(bound, old.channel_candidate.clone()),
             );
             return;
         }
@@ -521,15 +521,12 @@ impl BootChannels {
             }
             Err(error) => View::held(error, None),
             Ok(Some(permit)) => {
-                let candidate = match self.execution_child(channel) {
-                    Some(Ok(child)) => child.candidate,
-                    _ => {
-                        let selected = BTreeSet::from([channel]);
-                        let root = crate::config::runtime_root();
-                        let state = adoption::stored(root.as_deref(), &selected)[&channel];
-                        self.seed_candidate(channel, state)
-                    }
-                };
+                let candidate = self.channels.contains(&channel).then(|| {
+                    let selected = BTreeSet::from([channel]);
+                    let root = crate::config::runtime_root();
+                    let state = adoption::stored(root.as_deref(), &selected)[&channel];
+                    self.seed_candidate(channel, state)
+                });
                 View::active(permit, candidate)
             }
         };
@@ -550,7 +547,7 @@ impl BootChannels {
                 prior.gate().close();
             }
         }
-        let mut view = View::held(error, old.map(|view| view.candidate));
+        let mut view = View::held(error, old.and_then(|view| view.channel_candidate));
         view.retained = prior.filter(|_| view.temporary);
         self.executions().insert((channel, provider.into()), view);
     }
@@ -586,7 +583,7 @@ impl BootChannels {
         }
         self.executions().insert(
             (channel, provider.into()),
-            View::active(restored, old.candidate),
+            View::active(restored, old.channel_candidate),
         );
         true
     }

@@ -356,7 +356,7 @@ fn observe_listed(row: &PgRow) -> Result<HostedObservation, sqlx::Error> {
     Ok(source.observed(record, None))
 }
 
-fn owner_matches_row(owner: &HostedOwner, identity: &[Option<String>; 4]) -> bool {
+pub(super) fn owner_matches_row(owner: &HostedOwner, identity: &[Option<String>; 4]) -> bool {
     let expected = [
         owner.provider.as_str(),
         SessionIdentityKind::DiscordChannel.as_str(),

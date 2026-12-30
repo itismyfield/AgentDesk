@@ -45,7 +45,7 @@ fn persist_attachment(
     let safe_name = Path::new(&descriptor.filename)
         .file_name()
         .unwrap_or_else(|| std::ffi::OsStr::new("uploaded_file"));
-    let stamped_name = format!("{}_{}", timestamp_millis, safe_name.to_string_lossy());
+    let stamped_name = format!("{}.{}", timestamp_millis, safe_name.to_string_lossy());
     let dest = save_dir.join(stamped_name);
     std::fs::write(&dest, bytes)?;
     let upload_record = format!(

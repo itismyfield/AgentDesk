@@ -18,10 +18,9 @@ A tracked generated report can differ from a fresh render. Review that differenc
 - `ci-nightly.yml` regenerates all inventory views, then reports drift only for
   the tracked outputs: `ARCHITECTURE.md`, route inventory, and worker inventory.
   The warning points to the daily landing bundle; no separate PR is opened.
-- `python3 scripts/audit_maintainability.py --check` is still allowed to fail
-  for configured hard or baseline maintainability gates. The warning-only drift
-  policy applies to the committed markdown report freshness, not to new
-  maintainability violations.
+- PR and main CI run `python3 scripts/audit_maintainability.py --check`.
+  Hard and baseline gates can fail the check. The contracts job uploads
+  `target/maintainability-audit.yaml` from that run.
 - `scripts/generate_inventory_docs.py` is still allowed to hard-fail on
   unreadable source inputs, malformed registry documents, or top-level
   architecture map parse errors. Giant registration, owner/deadline/issue
@@ -38,12 +37,6 @@ The first landing bundle of the day runs [the refresh script](../../scripts/land
 and includes changed outputs in the bundle. No landing means no scheduled
 refresh. A failed regeneration can be retried by the next bundle.
 
-`docs/generated/maintainability-audit.md` is refreshed intentionally with
-`python3 scripts/audit_maintainability.py --write-report` when maintainability
-rules, baselines, or report text change. CI also uploads the structured audit
-artifact from the current run, so stale committed markdown should not be treated
-as a reason to hard-fail unrelated PRs.
-
 ## When to Regenerate Locally
 
 Regenerate locally when the PR itself changes route or module structure and the
@@ -55,7 +48,7 @@ Commands:
 - `python3 scripts/generate_inventory_docs.py`
 - `python3 scripts/generate_env_reference.py`
 - `python3 scripts/generate_cli_reference.py`
-- `python3 scripts/audit_maintainability.py --write-report`
+- `python3 scripts/audit_maintainability.py --format markdown` for a local audit on stdout
 
 Search terms: generated docs drift, generated-docs drift, inventory docs drift,
 maintainability audit drift.

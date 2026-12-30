@@ -194,6 +194,28 @@ it("maps the doctor result to four states and does not call an unanswered store 
 
 it("connects without keeping the key on screen and asks nothing once connected", async () => {
   await showFollowUp({ connected: false, error: null, first_message: null });
+  const form = container.querySelector("form");
+  expect(form).not.toBeNull();
+  const urlInput = form!.querySelector<HTMLInputElement>('input[aria-label="서버 주소"]')!;
+  const keyInput = form!.querySelector<HTMLInputElement>('input[aria-label="접속 키"]')!;
+  expect(urlInput.getAttribute("type")).toBe("url");
+  expect(urlInput.getAttribute("autocomplete")).toBe("url");
+  expect(keyInput.getAttribute("type")).toBe("password");
+  expect(keyInput.getAttribute("autocomplete")).toBe("current-password");
+  expect(keyInput.getAttribute("autocapitalize")).toBe("none");
+  expect(keyInput.getAttribute("autocorrect")).toBe("off");
+  expect(keyInput.getAttribute("spellcheck")).toBe("false");
+  expect(keyInput.hasAttribute("data-1p-ignore")).toBe(false);
+  expect(button("이 서버에 연결")!.getAttribute("type")).toBe("submit");
+  expect(button("에이전트에게 보낼 설치 요청 준비")!.getAttribute("type")).toBe("button");
+  expect(button("건너뛰기")!.getAttribute("type")).toBe("button");
+
+  await act(async () => {
+    form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+  });
+  expect(calls.filter(([url]) => url.startsWith("POST"))).toEqual([]);
+
   const secret = ["fixture", "access"].join("-");
   await type("서버 주소", "http://memory.test");
   await type("접속 키", secret);
@@ -203,10 +225,34 @@ it("connects without keeping the key on screen and asks nothing once connected",
   expect(container.textContent).toContain("401");
   expect(states().AnchorMind).toBe("오류");
   replies["POST /api/onboarding/memory"] = { connected: true, error: null, first_message: null };
-  await click("이 서버에 연결");
+  await act(async () => {
+    form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+  });
+  expect(calls.at(-1)).toEqual(["POST /api/onboarding/memory", { choice: "connect", url: "http://memory.test", key: secret }]);
   expect(states().AnchorMind).toBe("정상");
   expect(container.querySelector("input")).toBeNull();
   expect(container.innerHTML).not.toContain(secret);
+});
+
+it("keeps install-request and skip buttons from submitting the AnchorMind connect form", async () => {
+  await showFollowUp({ connected: false, error: null, first_message: null });
+  await type("서버 주소", "http://memory.test");
+  await type("접속 키", ["fixture", "access"].join("-"));
+
+  replies["POST /api/onboarding/memory"] = { connected: false, error: null, first_message: "설치해 줘" };
+  await click("에이전트에게 보낼 설치 요청 준비");
+  expect(calls.filter(([url]) => url === "POST /api/onboarding/memory")).toEqual([
+    ["POST /api/onboarding/memory", { choice: "agent" }],
+  ]);
+
+  await type("접속 키", ["fixture", "access"].join("-"));
+  replies["POST /api/onboarding/memory"] = { connected: false, error: null, first_message: null };
+  await click("건너뛰기");
+  expect(calls.filter(([url]) => url === "POST /api/onboarding/memory")).toEqual([
+    ["POST /api/onboarding/memory", { choice: "agent" }],
+    ["POST /api/onboarding/memory", { choice: "skip" }],
+  ]);
 });
 
 it("gives the first message in restart-then-paste order with its channel", async () => {

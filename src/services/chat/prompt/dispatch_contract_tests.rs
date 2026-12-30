@@ -1296,12 +1296,9 @@ fn oversized_prompt_sources_mark_warn_and_flag_the_manifest() {
     }
 }
 
-#[test]
-fn question_tool_is_allowed_only_where_its_window_becomes_buttons() {
+fn with_question_channels(check: impl FnOnce()) {
     use crate::config::session_hosts::force_config_for_test;
-    use crate::domain::provider::ProviderKind::{self, Antigravity, Claude, Codex};
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
-    use crate::services::session_host::{HostKind, thread_host};
 
     crate::config::snapshot_reader_support::isolated(|| {
         runtime_with_prompt_templates();
@@ -1319,6 +1316,16 @@ fn question_tool_is_allowed_only_where_its_window_becomes_buttons() {
         let _hosts = force_config_for_test(&config);
         crate::config_live_reload::install(config);
         let _thread = force_relation_for_test(42, Relation::Child { parent: 41 });
+        check();
+    });
+}
+
+#[test]
+fn question_tool_is_allowed_only_where_its_window_becomes_buttons() {
+    use crate::domain::provider::ProviderKind::{self, Antigravity, Claude, Codex};
+    use crate::services::session_host::{HostKind, thread_host};
+
+    with_question_channels(|| {
         let asks = |provider: &ProviderKind, channel, direct| {
             let prompt = build_system_prompt_with_manifest(
                 ChannelContext::new(None, None, provider, direct),
@@ -1348,5 +1355,34 @@ fn question_tool_is_allowed_only_where_its_window_becomes_buttons() {
         assert!(!asks(&Claude, 41, true) && !asks(&Claude, 43, false));
         thread_host::note_live(42, Some((HostKind::Rex, thread_host::Mode::Tui)));
         assert!(asks(&Claude, 42, false));
+    });
+}
+
+#[test]
+fn forum_decisions_leave_only_an_acknowledgement_in_chat() {
+    use crate::domain::provider::ProviderKind::{Claude, Codex};
+
+    with_question_channels(|| {
+        for (provider, fact_rule) in [
+            (Claude, "facts only, one single-choice question per call"),
+            (Codex, "Do NOT call AskUserQuestion"),
+        ] {
+            let prompt = ChannelContext::new(None, None, &provider, false)
+                .render(
+                    ChannelId::new(41),
+                    std::iter::empty(),
+                    "/tmp",
+                    "full",
+                    false,
+                )
+                .unwrap()
+                .text;
+            assert!(prompt.contains("바로 실행할 동작 → Button"));
+            assert!(prompt.contains("방향·범위·승인을 묻는 결정은 카드 없이 Decision 포럼에만"));
+            assert!(prompt.contains("`agentdesk decision ask`로 한 번만 묻는다"));
+            assert!(prompt.contains("게시 성공을 확인한 뒤 채팅에는 게시·대기 사실만 알린다"));
+            assert!(prompt.contains("질문이나 선택지를 반복하거나 다시 고르라고 하지 않는다"));
+            assert!(prompt.contains(fact_rule));
+        }
     });
 }

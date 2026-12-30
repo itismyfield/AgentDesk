@@ -498,7 +498,9 @@ pub async fn read_thread_parent(
     thread: ChannelId,
 ) -> Result<Option<ChannelId>, ReadFailure> {
     use adk_runtime::services::session_host::surface_policy::VerifiedSurface;
-    match (io.read)(thread, ReadMode::Direct).await? {
+    let read = (io.read)(thread, ReadMode::Direct).await?;
+    record_thread_parent_read(thread, Ok(&read));
+    match read {
         ChannelRead::Guild(info, _) if info.id == thread => {
             remember_channel_identity(&info);
             Ok(VerifiedSurface::checked_parent(&info).map(ChannelId::new))

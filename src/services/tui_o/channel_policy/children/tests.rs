@@ -461,6 +461,11 @@ async fn thread_child_refused_first_init_is_held_visibly_and_never_handed_to_leg
     assert!(!root.path().join("o_store/thread_children.floor").exists());
     assert_eq!(host.peek(), Adoption::Released);
     let _forced = test_override::force_boot(boot.clone());
+    assert!(
+        !crate::services::tui_o::cutover::boot_ownership()
+            .iter()
+            .any(|(channel, _, candidate)| *channel == CHILD && candidate.is_some())
+    );
     assert_eq!(
         legacy_owns(CHILD, RuntimeHandoffKind::ClaudeTui),
         Err(crate::services::tui_o::cutover::IdentityError::ChildHeld)

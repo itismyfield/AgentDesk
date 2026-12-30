@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 
 import type { OnboardingCompletionState, OnboardingConnectionStatus, OnboardingMemoryResponse } from "../../api/generated/dashboardResponses";
+import { CURRENT_PASSWORD_INPUT_SEMANTICS } from "../../lib/credentialInputSemantics";
 import { readLocalStorageValue, removeLocalStorageValue, writeLocalStorageValue } from "../../lib/useLocalStorage";
 import { ONBOARDING_DRAFT_STORAGE_KEY } from "../onboardingDraft";
 import { ApiRequestError, request } from "../../api/httpClient";
@@ -248,17 +249,23 @@ export function SetupFollowUp({ channel, tr }: { channel?: string; tr: Tr }) {
       {memory ? (
         <WizardSection title={tr("기억 저장소 (AnchorMind)", "Memory (AnchorMind)")}>
           {memory.connected ? <Cap role="status">{tr("연결돼 있어요.", "Connected.")}</Cap> : (
-            <>
-              <input aria-label={tr("서버 주소", "Server address")} placeholder="https://" value={url} onChange={(event) => setUrl(event.target.value)} className={inputStyle} />
-              <input aria-label={tr("접속 키", "Access key")} type="password" autoComplete="off" placeholder={tr("접속 키", "Access key")} value={key} onChange={(event) => setKey(event.target.value)} className={inputStyle} />
+            <form
+              className="flex min-w-0 flex-col gap-2.5"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!busy && url.trim() && key.trim()) void choose("connect");
+              }}
+            >
+              <input aria-label={tr("서버 주소", "Server address")} type="url" autoComplete="url" placeholder="https://" value={url} onChange={(event) => setUrl(event.target.value)} className={inputStyle} />
+              <input aria-label={tr("접속 키", "Access key")} type="password" {...CURRENT_PASSWORD_INPUT_SEMANTICS} placeholder={tr("접속 키", "Access key")} value={key} onChange={(event) => setKey(event.target.value)} className={inputStyle} />
               <div className="flex flex-wrap gap-2">
-                <button type="button" disabled={busy || !url.trim() || !key.trim()} onClick={() => void choose("connect")} className={btnSecondary}>{tr("이 서버에 연결", "Connect")}</button>
+                <button type="submit" disabled={busy || !url.trim() || !key.trim()} className={btnSecondary}>{tr("이 서버에 연결", "Connect")}</button>
                 <button type="button" disabled={busy} onClick={() => void choose("agent")} className={btnSecondary}>{tr("에이전트에게 보낼 설치 요청 준비", "Prepare an install request for the agent")}</button>
                 <button type="button" disabled={busy} onClick={() => void choose("skip")} className={btnSecondary}>{tr("건너뛰기", "Skip")}</button>
               </div>
               {memory.error ? <SettingsNotice tone="warn">{tr("연결하지 못했어요. ", "Could not connect. ")}{memory.error}</SettingsNotice> : null}
               {saved === "skip" ? <Cap role="status">{tr("파일에 기억해요. 나중에 이 화면을 다시 열어 연결할 수 있어요.", "Memory stays in files. Reopen this screen to connect later.")}</Cap> : null}
-            </>
+            </form>
           )}
           {memory.first_message ? (
             <>

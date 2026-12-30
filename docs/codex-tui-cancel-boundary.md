@@ -1,9 +1,7 @@
 # Codex TUI Cancel Boundary and Relay Suppression
 
 Issue: #2172
-Related: #2163 (generic tmux stop), #2173 (direct TUI launch parity),
-#2175 / PR #2248 (Codex exec policy after direct TUI hosting),
-#2249 / #2250 (cancel-aware exec follow-ups).
+Related issues include #2173, #2175, #2249 and #2250.
 
 This ADR defines the contract for what happens when a user cancels an
 in-flight Codex TUI turn — where the cancel signal stops propagating,
@@ -13,18 +11,13 @@ It complements `docs/codex-exec-policy.md`: that ADR classifies which
 runtime paths may use `codex exec --json`. This one defines, for the
 Direct TUI path specifically, where cancel terminates.
 
-> **Status (#7651).** The pane launch, the provider PID resolver and the turn bridge
-> that this record names were removed. The rule that still holds is the producer-side
-> cut: `RelaySuppressionSender` in `src/services/codex_tui/rollout_tail.rs` drops every
-> frame once the cancel flag is set. A stop now starts in
-> `src/services/chat/stop/judged_stop.rs`, and the settlement of the input ends
-> the turn once.
-
----
+The stop starts in `src/services/chat/stop/judged_stop.rs`.
+`RelaySuppressionSender` in `src/services/codex_tui/rollout_tail.rs`
+checks cancellation before forwarding each frame.
 
 ## What `/stop` actually means for Codex TUI
 
-For a named Herdr turn, the stop is judged against its channel, binding and
+For a named hosted turn on hc or rex, the stop is judged against its channel, binding and
 turn identity. Only the host-owned interrupt path may send Escape. A refused
 target stays intact. For an unnamed turn, `PreserveSession` publishes the
 token cancellation; it neither signals the child nor starts a grace timer.
@@ -54,9 +47,9 @@ not confirm that each command has exited.
 
 ## Cancel/completion priority
 
-`tail_rollout_file_from_offset` reads one Herdr turn. It returns an error before it
+`tail_rollout_file_from_offset` reads one hosted turn. It returns an error before it
 reads the file when the turn holds no stop state (no `CancelToken`, or a token that
-`prepare_herdr_interrupt` was not called on). Otherwise the read ends only on:
+`prepare_hosted_interrupt` was not called on). Otherwise the read ends only on:
 
 1. **User cancel.** `cancel_requested(cancel_token)` returns `true`.
    - This is the relay boundary. See "Relay suppression" below.
@@ -91,21 +84,6 @@ The cancel boundary is enforced **at the producer**, in
   the wrapper on each `send` (so any line drained from a multi-line
   read after cancel is guaranteed not to reach the receiver).
 
-## Retired PID fallback
-
-The old `turn_stop/process_table.rs` (removed) tried to locate a CLI PID
-before escalating to a hard stop. Its registry lookup always returned
-no sessions; it could log an error but could never send SIGINT. The host
-interrupt and the guarded cleanup executor do not depend on that lookup.
-
-## What this ADR explicitly does NOT do
-
-- Migrate `execute_command_simple_with_timeout` to cancel-aware exec
-  (covered by #2249 / #2250).
-- Re-define the cancel infrastructure (cancel tombstones, restart-mode
-  handshake, watcher replacement). Those are owned by
-  `relay-state-contract.md` and the `#1222` family.
-
 ## Test coverage
 
 Regression tests for the surviving behavior:
@@ -114,12 +92,12 @@ Regression tests for the surviving behavior:
   appends a post-cancel assistant text to a live rollout and asserts no
   `Text` or `Done` frame is delivered downstream.
 - `a_recorded_agy_stop_reports_no_missing_process_target`
-  (turn_stop/stop_host_tests.rs) checks that unnamed stops cancel the token,
+  (src/services/chat/stop/stop_host_tests.rs) checks that unnamed stops cancel the token,
   leave the child alive and do not log an error, with or without a bound PID.
 
-- `a_herdr_codex_turn_ends_only_on_its_own_rollout_terminal` and
+- `a_hosted_codex_turn_ends_only_on_its_own_rollout_terminal` and
   `a_tail_without_its_stop_state_is_refused_before_reading`
-  (rollout_tail/parser/hosted_terminal_tests.rs, #9307) — the ends of a read and the
+  (`src/services/codex_tui/rollout_tail/parser/hosted_terminal_tests.rs`, #9307) — the ends of a read and the
   refusal of a turn without its stop state.
 
 Any change to the cancel boundary must update this ADR and the
