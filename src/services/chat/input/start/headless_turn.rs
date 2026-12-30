@@ -524,7 +524,6 @@ pub async fn start_reserved_headless_turn_admitted(
     let prepared = match start.prepare(context, turn, None).await {
         Ok(prepared) => prepared,
         Err(refused) => {
-            start.channel_input.deferred(&cancel_token, None).await;
             *owner = start.owner.take();
             unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
             return Err(match refused {

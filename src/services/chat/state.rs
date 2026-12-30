@@ -118,10 +118,11 @@ impl SharedData {
             );
             return false;
         };
-        session.pending_uploads.splice(0..0, uploads);
-        if let Some(cleared) = was_cleared {
-            session.cleared = cleared;
+        if was_cleared.is_some() && session.cleared {
+            return true;
         }
+        session.pending_uploads.splice(0..0, uploads);
+        session.cleared |= was_cleared.unwrap_or(false);
         true
     }
 

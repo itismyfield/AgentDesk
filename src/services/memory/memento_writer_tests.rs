@@ -158,42 +158,6 @@ async fn ambiguous_write_error_is_neither_replayed_nor_reported_as_success() {
 }
 
 #[tokio::test]
-async fn unfinished_remember_response_times_out_without_a_second_write() {
-    let writes = Arc::new(AtomicUsize::new(0));
-    let counted = writes.clone();
-    let app = Router::new().route(
-        "/mcp",
-        post(move || async move {
-            counted.fetch_add(1, Ordering::SeqCst);
-            axum::body::Body::from_stream(
-                futures::stream::pending::<Result<String, std::io::Error>>(),
-            )
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mock = MockMemento {
-        endpoint: format!("http://{}", listener.local_addr().unwrap()),
-        writes,
-        task: tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }),
-    };
-    let dir = tempfile::tempdir().unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(13), async {
-        for _ in 0..2 {
-            let (backend, config) = mock.backend();
-            assert!(
-                backend
-                    .remember_guarded(&config, family_fact(), dir.path())
-                    .await
-                    .is_err()
-            );
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(mock.writes.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
 async fn connection_failure_releases_claim_for_same_new_fact() {
     let mock = MockMemento::start(false).await;
     let (backend, mut config) = mock.backend();

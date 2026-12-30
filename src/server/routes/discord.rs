@@ -134,7 +134,11 @@ async fn ensure_channel_read_allowed(
     channel_id: ChannelId,
     message_read_channel_ids: &[NonZeroU64],
 ) -> AppResult<()> {
-    if (read.mapped)(channel_id, None) {
+    if (read.mapped)(channel_id, None)
+        || message_read_channel_ids
+            .iter()
+            .any(|id| id.get() == channel_id.get())
+    {
         return Ok(());
     }
 
@@ -159,13 +163,6 @@ async fn ensure_channel_read_allowed(
             return Ok(());
         }
     };
-
-    if message_read_channel_ids
-        .iter()
-        .any(|id| id.get() == channel_id.get())
-    {
-        return Ok(());
-    }
 
     Err(not_role_mapped())
 }
@@ -849,7 +846,12 @@ mod tests {
         const WITH_ATTACHMENT: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\n[{\"id\":\"1\",\"attachments\":[{\"id\":\"2\",\"filename\":\"gallery.png\"}]}]";
         let base = await_within(
             serve_routes(&[
-                ("/channels/123", 0, PLAIN),
+                ("/channels/123", 0, THREAD),
+                (
+                    "/channels/22",
+                    0,
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
+                ),
                 ("/channels/456", 0, PLAIN),
                 ("/channels/123/messages", 0, WITH_ATTACHMENT),
                 ("/channels/456/messages", 0, WITH_ATTACHMENT),

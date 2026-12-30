@@ -1,5 +1,6 @@
 use super::*;
 
+use crate::services::cluster::attachment_transfer::store::ReadError;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 
 pub struct ChannelInput {
@@ -39,6 +40,21 @@ impl ChannelInput {
         self.uploads
             .splice(0..0, std::mem::take(&mut session.pending_uploads));
         cleared
+    }
+
+    pub async fn prepare_uploads(
+        &mut self,
+        pool: Option<&sqlx::PgPool>,
+        cancel: &CancelToken,
+    ) -> Result<materialize::MaterializedUploads, ReadError> {
+        let prepared = super::super::input_payload::prepare_uploads(&self.uploads, pool).await;
+        if let Err(error) = &prepared {
+            if matches!(error, ReadError::Rejected(_)) {
+                self.uploads.clear();
+            }
+            self.deferred(cancel, None).await;
+        }
+        prepared
     }
 
     pub async fn restore(&mut self) -> Result<(), Error> {

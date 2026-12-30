@@ -56,10 +56,8 @@ fn should_fallback_to_notify(
     source: &str,
     reason_code: Option<&str>,
 ) -> bool {
-    !matches!(
-        status,
-        "200 OK" | "409 Conflict" | "422 Unprocessable Entity"
-    ) && primary_bot == crate::services::message_outbox::ACTIONABLE_OPS_ALERT_BOT
+    !matches!(status, "200 OK" | "409 Conflict")
+        && primary_bot == crate::services::message_outbox::ACTIONABLE_OPS_ALERT_BOT
         && crate::services::message_outbox::is_actionable_ops_alert(source, reason_code)
 }
 
@@ -189,6 +187,7 @@ pub(super) fn failure_action(
     status: &str,
 ) -> super::MessageOutboxFailureAction {
     if status.starts_with("403 ")
+        || status.starts_with("404 ")
         || status.starts_with("422 ")
         || retired(row)
         || (status == "409 Conflict"
@@ -253,18 +252,20 @@ mod tests {
             super::failure_action(&row, "503 Service Unavailable"),
             super::super::MessageOutboxFailureAction::Retry { .. }
         ));
-        assert!(matches!(
-            super::failure_action(&row, "403 Forbidden"),
-            super::super::MessageOutboxFailureAction::Fail { retry_count: 0 }
-        ));
-        assert!(matches!(
-            super::failure_action(&row, "422 Unprocessable Entity"),
-            super::super::MessageOutboxFailureAction::Fail { retry_count: 0 }
-        ));
-        assert!(matches!(
-            super::failure_action(&row, "409 Conflict"),
-            super::super::MessageOutboxFailureAction::Fail { .. }
-        ));
+        for status in [
+            "403 Forbidden",
+            "404 Not Found",
+            "409 Conflict",
+            "422 Unprocessable Entity",
+        ] {
+            assert!(
+                matches!(
+                    super::failure_action(&row, status),
+                    super::super::MessageOutboxFailureAction::Fail { retry_count: 0 }
+                ),
+                "{status}"
+            );
+        }
         assert!(matches!(
             super::failure_action(&row, "429 Too Many Requests"),
             super::super::MessageOutboxFailureAction::Retry { .. }
@@ -282,6 +283,12 @@ mod tests {
 
     #[test]
     fn notify_fallback_requires_a_failed_actionable_announce_delivery() {
+        assert!(should_fallback_to_notify(
+            "422 Unprocessable Entity",
+            "command",
+            "dispatch_watchdog",
+            Some("dispatch_stuck"),
+        ));
         assert!(should_fallback_to_notify(
             "500 Internal Server Error",
             crate::domain::bot_role::UtilityBotRole::canonical_alias("announce"),

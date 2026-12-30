@@ -33,14 +33,14 @@ pub fn check<'a>(
         else {
             return Ok(());
         };
-        let input = admission::discord_input(
+        let canonical = admission::discord_input(
             provider.as_str(),
             turn.channel_id,
             turn.user_msg_id,
             turn.source_message_ids.iter().copied(),
             &turn.user_text,
         );
-        match admission::legacy_start(pool, &input).await {
+        match admission::legacy_start(pool, &canonical).await {
             Ok(()) => Ok(()),
             Err(refused) => {
                 let owned = owner.take();

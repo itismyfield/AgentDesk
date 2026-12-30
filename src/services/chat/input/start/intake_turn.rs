@@ -517,7 +517,6 @@ pub(super) async fn handle_text_message(
         let prepared = match start.prepare(context, turn, Some(&mut intake_latency)).await {
             Ok(prepared) => prepared,
             Err(refused) => {
-                start.channel_input.deferred(&cancel_token, None).await;
                 release_unstarted_turn(shared, channel_id, &cancel_token).await;
                 clear_view("attachment_prepare_failed").await;
                 return Err(match refused {
@@ -982,9 +981,11 @@ impl TurnStart<'_> {
             session.reason,
             recent.as_ref(),
         );
-        let uploads = super::input_payload::prepare_uploads(&self.channel_input.uploads, pool)
+        let uploads = self
+            .channel_input
+            .prepare_uploads(pool, &self.cancel)
             .await
-            .map_err(Unprepared::Uploads)?;
+            .map_err(|error| Unprepared::Uploads(error.to_string()))?;
         let (mut prompt, system) = if self.compact {
             ("/compact".to_owned(), String::new())
         } else {
