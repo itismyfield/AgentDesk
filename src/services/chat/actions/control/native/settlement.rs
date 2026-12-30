@@ -11,7 +11,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::chat::{
     finish::{
         TurnKey,
-        active_supply::{cancel_captured, canonical_host, recover_ended, settle_ended},
+        active_supply::{cancel_captured, canonical_host, recover_ended},
         cleanup::schedule_input_reaction,
         native_effects::NativeEffectPorts,
     },
@@ -314,7 +314,11 @@ pub async fn commit_verified_clear_host(
         .collect();
     drop(state);
     for (id, cancel) in followers {
-        if !settle_ended(shared, owner, &id, cancel).await? {
+        if !shared
+            .native_effects()
+            .settle_clear_follower(owner, &id, cancel)
+            .await?
+        {
             return Err("native clear follower settlement pending".into());
         }
     }
