@@ -475,11 +475,13 @@ mod desk {
             let router = hook_receiver_router_with_state(HookServerState::new());
             tokio::spawn(async move {
                 let response = router.oneshot(request).await.unwrap();
-                assert_eq!(response.status(), Code::ACCEPTED);
+                let status = response.status();
                 let bytes = axum::body::to_bytes(response.into_body(), 65536)
                     .await
                     .unwrap();
-                serde_json::from_slice(&bytes).unwrap()
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(status, Code::ACCEPTED, "{}", body["reason"]);
+                body
             })
         }
 

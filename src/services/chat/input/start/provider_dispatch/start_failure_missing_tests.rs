@@ -1308,10 +1308,15 @@ fn silent_start(id: u64, event: StartEvent) {
             .unwrap();
         desk.tick().await;
         if matches!(event, StartEvent::Unreadable) {
-            assert!(project_card(&pool).await["pending"].is_null());
+            let card = project_card(&pool).await;
+            assert!(card["pending"].is_null(), "{}", card["pending"]);
+            assert_eq!(card["phases"][0]["kind"], "running");
             assert_eq!(desk.posts(), 0);
-            let retry = grant_stalled_for_tests(mailbox.clone(), id).await.unwrap();
+            let retry = grant_stalled_for_tests(mailbox.clone(), id)
+                .await
+                .expect("the original input must be available for retry");
             assert_eq!(retry.1.message_id, first.message_id);
+            assert_eq!(retry.1.text, "original");
             return;
         }
         desk.answerable(1).await;
@@ -1412,6 +1417,7 @@ fn silent_start(id: u64, event: StartEvent) {
                 assert_eq!(card["phases"][0]["kind"], "running");
                 let resumed = grant_stalled_for_tests(mailbox.clone(), id).await.unwrap();
                 assert_eq!(resumed.1.message_id, first.message_id);
+                assert_eq!(resumed.1.text, "original");
             } else if matches!(event, StartEvent::Cancel) {
                 assert_eq!(card["status"], "cancelled");
             }
