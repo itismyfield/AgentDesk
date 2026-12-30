@@ -98,9 +98,15 @@ enum Origin<'a> {
     Terminal(chrono::DateTime<chrono::Utc>),
 }
 
-pub async fn defer_channel_clear(pool: &PgPool, channel: u64, provider: &str) -> Result<()> {
+pub async fn defer_channel_clear(
+    pool: &PgPool,
+    channel: u64,
+    provider: &str,
+    previous_session: Option<PreviousProviderSession>,
+) -> Result<()> {
     let id = channel.to_string();
-    record_boundary(pool, &id, cleared(), Origin::Deferred(provider)).await
+    let context = cleared(previous_session)?;
+    record_boundary(pool, &id, context, Origin::Deferred(provider)).await
 }
 
 pub async fn record_terminal_clear(
@@ -108,11 +114,22 @@ pub async fn record_terminal_clear(
     channel: u64,
     at: chrono::DateTime<chrono::Utc>,
 ) -> Result<()> {
-    record_boundary(pool, &channel.to_string(), cleared(), Origin::Terminal(at)).await
+    record_boundary(
+        pool,
+        &channel.to_string(),
+        cleared(None)?,
+        Origin::Terminal(at),
+    )
+    .await
 }
 
-fn cleared() -> serde_json::Value {
-    serde_json::json!({"kind": "cleared", "previous_session": null})
+fn cleared(
+    previous_session: Option<PreviousProviderSession>,
+) -> serde_json::Result<serde_json::Value> {
+    serde_json::to_value(RecentContextBoundary {
+        kind: RecentContextBoundaryKind::Cleared,
+        previous_session,
+    })
 }
 
 async fn record_boundary(
@@ -138,10 +155,7 @@ pub(crate) async fn record_native_context_boundary_tx(
     request: uuid::Uuid,
     previous_session: Option<PreviousProviderSession>,
 ) -> Result<()> {
-    let mut context = serde_json::to_value(RecentContextBoundary {
-        kind: RecentContextBoundaryKind::Cleared,
-        previous_session,
-    })?;
+    let mut context = cleared(previous_session)?;
     context["native_clear_request"] = serde_json::to_value(request)?;
     let floor = clear_request_floor();
     persist_context_boundary_tx(tx, channel_id, context, floor, Origin::Request).await

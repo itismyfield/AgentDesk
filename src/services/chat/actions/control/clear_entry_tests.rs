@@ -540,12 +540,18 @@ async fn one_channel_clear_finishes_after_background_before_next_input_pg() {
     assert_eq!(before["floor"], channel.get() + 3);
     assert_eq!(before["last"], channel.get() + 4);
     assert!(!token.cancelled.load(Ordering::SeqCst));
-    assert_eq!(
-        crate::db::agents::channel_snapshot(&rig.pool, channel.get())
+    assert_eq!(before["reset"]["claude"], true);
+    let check_previous = async || {
+        use crate::db::session_transcripts::fetch_recent_channel_prompt_context;
+        let key = channel.to_string();
+        let (_, boundary) = fetch_recent_channel_prompt_context(&rig.pool, &key, 3)
             .await
-            .unwrap()["reset"]["claude"],
-        true
-    );
+            .unwrap();
+        let previous = boundary.unwrap().previous_session.unwrap();
+        assert_eq!(previous.provider, "claude");
+        assert_eq!(previous.session_id, "previous");
+    };
+    check_previous().await;
     assert!(!shared.ready_for_input(channel, true).await);
     assert_eq!(
         rig.stored_selector(channel).await.as_deref(),
@@ -559,12 +565,8 @@ async fn one_channel_clear_finishes_after_background_before_next_input_pg() {
         .unwrap();
     assert_eq!(after["floor"], before["floor"]);
     assert_eq!(after["last"], before["last"]);
-    assert_eq!(
-        crate::db::agents::channel_snapshot(&rig.pool, channel.get())
-            .await
-            .unwrap()["reset"]["claude"],
-        false
-    );
+    assert_eq!(after["reset"]["claude"], false);
+    check_previous().await;
     rig.finish().await;
 }
 

@@ -211,7 +211,17 @@ async fn clear_with_audit(
     if checked {
         anyhow::ensure!(!pending, "작업 종료 대기 중");
         let pool = pool.ok_or_else(|| anyhow::anyhow!("작업 종료 대기 중"))?;
-        crate::db::session_transcripts::defer_channel_clear(pool, id, p).await?;
+        let capture = super::super::previous_provider_session::for_channel(
+            shared,
+            provider,
+            channel_id,
+            Default::default(),
+        );
+        let previous = Box::pin(capture).await.unwrap_or_else(|error| {
+            report.note_previous_session_error(&error);
+            None
+        });
+        crate::db::session_transcripts::defer_channel_clear(pool, id, p, previous).await?;
         let mut core = shared.core.lock().await;
         let session = core.session_entry(channel_id);
         session.clear_provider_session();
