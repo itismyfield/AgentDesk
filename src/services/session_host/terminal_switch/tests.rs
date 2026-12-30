@@ -662,12 +662,12 @@ async fn a_switch_restored_past_its_wait_is_told_once() {
         let mut row: serde_json::Value = serde_json::from_str(&row).unwrap();
         row["asked"]["at"] =
             serde_json::json!(chrono::Utc::now() - chrono::Duration::seconds(asked_secs_ago));
-        let row = row.to_string();
-        saved.put(&rig.pool, &row, false).await.unwrap();
+        saved.put(&rig.pool, &row.to_string(), false).await.unwrap();
         end_switch(rig.channel, false);
         note_live(rig.channel, None);
         restore_choices(&rig.pool).await.unwrap();
         assert!(switch_mode(rig.channel).is_some());
+        row
     };
     let told = async |rig: &Rig| {
         sleep(Duration::from_secs(3)).await;
@@ -697,7 +697,8 @@ async fn a_switch_restored_past_its_wait_is_told_once() {
 
         let answered = changing(&rig, Mode::Tui, resume.clone(), unopened()).await;
         answered.settle(true).await;
-        restart(&rig, 121).await;
+        let row = restart(&rig, 121).await;
+        assert_eq!(row.get("asked"), Some(&serde_json::Value::Null));
         assert_eq!(told(&rig).await, 1, "already answered {provider:?}");
         arrive().await.unwrap();
 
