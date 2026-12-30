@@ -1579,7 +1579,6 @@ fn restarted_turns(restart: Restart) {
         ChannelOwners::new(ActivationRoot::activate(&authority, &base, &ns).unwrap()).unwrap()
     };
     let channels = if matches!(restart, Restart::Adopt) {
-        // Both defaults changed while the previous providers were still answering.
         [(88341, CodexTui), (88342, ClaudeTui)]
     } else {
         [(88341, ClaudeTui), (88342, CodexTui)]
