@@ -377,6 +377,24 @@ async fn a_queued_origin_reads_accepted_then_its_owed_receipt_pg() {
             "execution_id": null, "turn_id": null, "terminal": null})
     );
 
+    let lookup = "/agents/auto/input-result?origin_id=G-owed";
+    let (status, missing) = local_get(&app, lookup).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(missing["error"], "origin_not_found");
+    let handoff = crate::services::agents::delegation::handoff_origin(
+        &pool,
+        "owed-agent",
+        "owed-agent",
+        true,
+        Some("G-owed"),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    handoff.route.unwrap().commit().await.unwrap();
+    assert_eq!(local_get(&app, lookup).await, (StatusCode::OK, body));
+
     assert_eq!(
         handle.clear(persistence).await.discarded_message_ids.len(),
         1

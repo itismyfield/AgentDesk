@@ -512,6 +512,14 @@ fn receipt_reference(origin_id: &str) -> String {
     [REFERENCE_PREFIX, &hex::encode(Sha256::digest(origin_id))].concat()
 }
 
+pub async fn bound_worker(pool: &PgPool, id: &str) -> Result<Option<String>, sqlx::Error> {
+    shared_config::value(pool, &receipt_reference(id))
+        .await?
+        .map(|value| serde_json::from_str::<CallerRoute>(&value).map(|route| route.worker_agent))
+        .transpose()
+        .map_err(|error| sqlx::Error::Decode(Box::new(error)))
+}
+
 fn valid_worker(agent: &str) -> bool {
     !agent.is_empty()
         && agent
@@ -834,7 +842,7 @@ fn title(masked: &str) -> String {
     format!("위임 · {}", clip(first_line.trim_end(), TITLE_CHARS).0)
 }
 
-fn masked_text(text: &str) -> String {
+pub fn masked_text(text: &str) -> String {
     let masked = crate::domain::tool_text::redact_sensitive_for_placeholder(text);
     let masked = crate::utils::redact::redact_known_secrets(&masked);
     crate::domain::tool_summary::redact_token_prefixes(&masked)

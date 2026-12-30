@@ -7,7 +7,7 @@ export type Speech = 'intro' | 'arrival' | 'notice' | 'reply' | 'result' | 'prog
 export type Api = (path: string, init: RequestInit) => Promise<Response>
 export type Read = <T>(path: string, body?: object) => Promise<T>
 export type State = 'asking' | 'waiting' | 'sending' | 'sent' | 'running' | 'done' | 'failed'
-export interface Agent { id: string; name?: string; name_ko?: string | null; peer_keywords?: string[] | null }
+export interface Agent { id: string; name?: string; name_ko?: string | null }
 interface Input { agent: string; origin: string; channels?: string[] }
 interface Outcome { state: State; turn?: string; result?: string }
 export interface Job extends Partial<Input>, Outcome {
@@ -51,10 +51,11 @@ export function statusText(tasks: Task[]) {
   return last.state === 'done' || last.state === 'failed' ? report({ to: '', ...last }) : handed
 }
 
-export async function outcome(read: Read, { agent, origin, channels }: Input): Promise<Outcome | undefined> {
+export async function outcome(read: Read, { agent, origin, channels }: Input, resolve?: (id: string) => void): Promise<Outcome | undefined> {
   const r = await read<Result>(agentPath(agent) + '/input-result?origin_id=' + encodeURIComponent(origin))
-  if (!r?.ok || r.contract !== 'input-result-v1' || r.origin_id !== origin || r.agent_id !== agent ||
-      (channels && !channels.includes(r.channel_id))) return
+  if (!r?.ok || r.contract !== 'input-result-v1' || r.origin_id !== origin || !r.agent_id || r.agent_id === 'auto' ||
+      (agent !== 'auto' && r.agent_id !== agent) || (channels && !channels.includes(r.channel_id))) return
+  if (agent === 'auto' && (r.consumption === 'accepted' || r.consumption === 'consumed')) resolve?.(r.agent_id)
   if (r.consumption === 'accepted') return { state: 'sent' }
   if (r.consumption !== 'consumed') return
   const t = r.terminal, turn = r.turn_id
@@ -106,10 +107,10 @@ export function called(text: string, agents: Agent[], answering = false) {
 }
 
 export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, read: Read, db: DatabaseSync,
-  say: (text: string, kind: Speech, refs?: string[]) => void, idle: () => boolean) {
+  say: (text: string, kind: Speech, refs?: string[]) => void, idle: () => boolean, assign: (job: Job, id: string) => void) {
   const prefix = 'discord:' + channelId + ':'
   const start = BigInt(Date.now() - 1420070400000) << 22n
-  const mark = db.prepare('UPDATE voice_requests SET state=? WHERE ref=?')
+  const mark = db.prepare('UPDATE voice_requests SET state=?,agent=? WHERE ref=?')
   let nextStatus = Date.now() + 30_000, progressPaused = false
   let answering: Answering | undefined
   const busy = () => !!answering && !answering.play?.signal.aborted
@@ -121,7 +122,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     else if (decision === 'continued') progressPaused = false
   }
 
-  function store(job: Job, state: string) { mark.run(state, job.ref) }
+  function store(job: Job, state: string) { mark.run(state, job.agent, job.ref) }
 
   function sent(job: Job) {
     job.state = 'sent'
@@ -193,7 +194,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
 
   async function check(job: Job) {
     if (!job.origin) return
-    const end = await outcome(read, { agent: job.agent, origin: job.origin, channels: job.channels })
+    const end = await outcome(read, { agent: job.agent, origin: job.origin, channels: job.channels }, id => assign(job, id))
     if (!end || !live(job)) return
     if (job.state === 'sending') sent(job)
     if (!job.message || end.state === 'done' || end.state === 'failed') Object.assign(job, end)
@@ -245,5 +246,5 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     answering = undefined
     for (const job of jobs) if (job.told === 'queued') job.told = 'no'
   }
-  return { add(job: Job) { jobs.push(job); return job }, find, sent, fail, told, tasks, snapshot, cancel, poll, speechDecision, busy, begin, end, take, sounded, leave }
+  return { add(job: Job) { jobs.push(job); return job }, find, store, sent, fail, told, tasks, snapshot, cancel, poll, speechDecision, busy, begin, end, take, sounded, leave }
 }

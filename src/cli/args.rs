@@ -1773,6 +1773,11 @@ esac
                 assert!(requests.try_recv().is_err(), "{command}");
             }
         }
+        let auto = "agentdesk send-to-agent --from a --to auto --message hi --expect-reply true --delivery-id pick-one";
+        assert_cli_success(invoke(&base, auto));
+        let post = requests.try_recv().unwrap();
+        assert_eq!(post["path"], "/api/agents/auto/handoff");
+        assert_eq!(post["body"]["origin_id"], "pick-one");
         let omitted = "agentdesk send-to-agent --from a --to b/c --message hi --expect-reply true";
         assert_cli_success(invoke(&base, omitted));
         let next = requests.try_recv().unwrap();

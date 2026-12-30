@@ -203,9 +203,7 @@ pub async fn delegation_worker(
     own_thread: bool,
     requester_key: Option<&str>,
 ) -> Result<(Option<ThreadWorker>, Option<String>), (u16, &'static str)> {
-    use crate::services::agents::delegation::thread_worker::{
-        is_thread_worker, reuse_thread_worker, worker_channels,
-    };
+    use crate::services::agents::delegation::thread_worker::reuse_thread_worker;
     let Some(request) = &prepared.delegation else {
         return Ok((None, None));
     };
@@ -215,8 +213,19 @@ pub async fn delegation_worker(
     {
         return Ok((Some(worker), None));
     }
+    let key =
+        authorize_delegation(pool, agent, request.origin.requester_channel, requester_key).await?;
+    Ok((None, key))
+}
+
+pub async fn authorize_delegation(
+    pool: &sqlx::PgPool,
+    agent: &str,
+    requester: u64,
+    requester_key: Option<&str>,
+) -> Result<Option<String>, (u16, &'static str)> {
+    use crate::services::agents::delegation::thread_worker::{is_thread_worker, worker_channels};
     let denied = (403, "delegation_worker_cannot_delegate");
-    let requester = request.origin.requester_channel;
     if is_thread_worker(pool, requester)
         .await
         .map_err(|_| (503, "delegation_state_unavailable"))?
@@ -224,14 +233,14 @@ pub async fn delegation_worker(
         return Err(denied);
     }
     if turn_running(requester).await? {
-        return Ok((None, None));
+        return Ok(None);
     }
     for channel in worker_channels(pool, agent, requester_key).await? {
         if turn_running(channel).await? {
             return Err(denied);
         }
     }
-    Ok((None, Some(uuid::Uuid::new_v4().simple().to_string())))
+    Ok(Some(uuid::Uuid::new_v4().simple().to_string()))
 }
 
 pub async fn handoff_parent_turn_id(

@@ -1,5 +1,214 @@
 use super::*;
 
+#[cfg(unix)]
+async fn decision_server() -> tokio::task::JoinHandle<()> {
+    use crate::services::decision_gate::DecisionGate;
+    use axum::{Json, Router, http::StatusCode, routing::post};
+    use serde_json::{Value, json};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let gate = DecisionGate::for_test(Default::default(), [Some("fixture"), None], url);
+    assert!(gate.install_for_test());
+    let provider = post(|Json(body): Json<Value>| async move {
+        let text = body["input"][0]["text"].as_str().unwrap();
+        assert_eq!(body["input"], json!([{"type":"text","text":text}]));
+        let criteria = &body["questions"]["q"]["criteria"];
+        assert_eq!(criteria["0"], "회의록");
+        assert_eq!(criteria.as_object().unwrap().len(), 3);
+        for private in [
+            "앞 대화",
+            "thread-start-agent",
+            "expert",
+            "secretary",
+            "7336",
+            "7337",
+            "ghp_",
+        ] {
+            assert!(!body.to_string().contains(private), "{body}");
+        }
+        let (answer, p) = match text {
+            "지난주 회의록을 찾아 줘" => ("0", 0.61),
+            "누가 맡을지 애매해" => ("0", 0.6),
+            "다른 사람한테 맡겨" => ("unlisted", 0.0),
+            "모르는 답" => ("invalid", 0.0),
+            "오류" => return Err(StatusCode::BAD_GATEWAY),
+            "시간 초과" => return std::future::pending().await,
+            "담당 없음" => ("none", 0.0),
+            _ => panic!("unexpected routing input: {text}"),
+        };
+        let other = if answer == "unlisted" { 1.0 } else { 0.0 };
+        Ok(Json(
+            json!({"answers":{"q":{"type":"choice","choice":answer,"confidence":0.99,
+            "probabilities":{"0":p,"none":1.0-p-other,"unlisted":other}}}}),
+        ))
+    });
+    tokio::spawn(async move {
+        axum::serve(listener, Router::new().route("/", provider))
+            .await
+            .unwrap();
+    })
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
+    use crate::domain::ids::ChannelId;
+    use crate::server::routes::{AppState, agents::agent_handoff};
+    use crate::services::chat::{
+        admin_host_guard::tests::api_child,
+        input_mailbox_for_test, runtime_store,
+        status::{claim_kinded, test_support::HeadlessHost},
+    };
+    use crate::services::turn_orchestrator::ActiveTurnKind;
+    use axum::{
+        Json,
+        extract::{Path, State},
+        http::StatusCode,
+    };
+    use serde_json::json;
+    use std::sync::Arc;
+
+    if !api_child(concat!(
+        module_path!(),
+        "::auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg"
+    )) {
+        return;
+    }
+    let desk = ChannelId::new(7_337_001);
+    let worker = ChannelId::new(7_337_002);
+    let host = HeadlessHost::with_provider(&[desk, worker], ProviderKind::Claude).await;
+    host.hold_owner_wakes();
+    let generation = runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "5").unwrap();
+    let hosts = crate::config::session_hosts::force_for_test(
+        Some("test-node"),
+        &[(desk.get(), "test-node"), (worker.get(), "test-node")],
+    );
+    host.shared.settings.write().await.allowed_channel_ids = vec![desk.get(), worker.get()];
+    host.shared
+        .bot_connected
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut config = crate::config::Config::default();
+    config.agents = serde_json::from_value(json!([
+        {"id":"secretary","name":"Secretary","kind":"secretary","channels":{"claude":{"id":desk.to_string()}}},
+        {"id":"expert","name":"Expert","peer_keywords":["회의록"],"channels":{"claude":{"id":worker.to_string()}}},
+        {"id":"hidden","name":"Hidden","peer_directory":false},
+        {"id":"other","name":"Other","kind":"secretary"}
+    ])).unwrap();
+    for (agent, channel) in config
+        .agents
+        .iter()
+        .zip([Some(desk), Some(worker), None, None])
+    {
+        let id = channel.map(|id| id.to_string());
+        crate::db::agents::insert_agent_channels_for_tests(
+            &host.pool,
+            &agent.id,
+            id.as_deref(),
+            None,
+        )
+        .await;
+    }
+    crate::config_live_reload::install(config.clone());
+    let broadcast_tx = crate::eventbus::new_broadcast();
+    let state = AppState {
+        pg_pool: Some(host.pool.clone()),
+        config: Arc::new(config),
+        batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
+        broadcast_tx,
+        health_registry: Some(host.registry.clone()),
+        cluster_instance_id: None,
+    };
+    let outbox = tokio::spawn(crate::server::outbox_worker::message_outbox_loop(
+        Arc::new(host.pool.clone()),
+        Some(host.registry.clone()),
+    ));
+    let tui = crate::services::chat::status::test_support::admit_child_thread(
+        worker,
+        ChannelId::new(7_337_003),
+        crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+    );
+    let _busy = claim_kinded(&host.shared, worker.get(), ActiveTurnKind::UserOrAgent).await;
+    let submit = async |to: &str, origin: &str, task: &str, expected: u64| {
+        let calls = || {
+            crate::services::decision_gate::usage()["calls"]
+                .as_u64()
+                .unwrap()
+        };
+        let before = calls();
+        let request = json!({
+            "from_agent_id":"secretary","requester_channel_id":desk.to_string(),"origin_id":origin,
+            "prompt":format!("앞 대화\n{task}"),"routing_prompt":task,"delegation":true
+        });
+        let (status, Json(reply)) = Box::pin(agent_handoff(
+            State(state.clone()),
+            Path(to.into()),
+            Default::default(),
+            Json(serde_json::from_value(request).unwrap()),
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(calls() - before, expected, "{to} {origin}");
+        reply
+    };
+    let task = "지난주 회의록을 찾아 줘";
+    let candidates = json!([{"id":"expert","name":"expert","peer_keywords":["회의록"]}]);
+    let fallback = async |origin: &str, text: &str, calls| {
+        let answer = submit("auto", origin, text, calls).await;
+        assert_eq!(
+            answer,
+            json!({"ok":false,"reason":"undecided","candidates":candidates})
+        );
+        let id = answer["candidates"][0]["id"].as_str().unwrap();
+        let accepted = submit(id, origin, text, 0).await;
+        assert_eq!(accepted["to_agent_id"], "expert");
+        assert_eq!(accepted["origin_id"], origin);
+        accepted
+    };
+    let off = fallback("off", task, 0).await;
+    let server = decision_server().await;
+    let retry = submit("auto", "off", task, 0).await;
+    assert_eq!(retry["turn_id"], off["turn_id"]);
+    assert_eq!(retry["to_agent_id"], "expert");
+    assert_eq!(
+        submit("auto", "assigned", task, 1).await["to_agent_id"],
+        "expert"
+    );
+    for (origin, text) in [
+        ("error", "오류"),
+        ("invalid", "모르는 답"),
+        ("timeout", "시간 초과"),
+    ] {
+        fallback(origin, text, 1).await;
+    }
+    let secret = ["ghp", "0123456789abcdefABCDEF0123456789abcd"].join("_");
+    assert_eq!(
+        submit("auto", "masked", &secret, 0).await["reason"],
+        "undecided"
+    );
+    assert_eq!(
+        submit("auto", "missing", "다른 사람한테 맡겨", 1).await["reason"],
+        "unlisted"
+    );
+    let owner = input_mailbox_for_test(&host.shared, worker.get())
+        .v2_request(|owner| owner.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    let items = owner["items"].as_array().unwrap();
+    assert_eq!(items.len(), 5, "{owner}");
+    assert!(
+        items
+            .iter()
+            .all(|item| item["text"].as_str().unwrap().contains("앞 대화"))
+    );
+    server.abort();
+    outbox.abort();
+    drop((tui, hosts));
+    host.close().await;
+}
+
 #[test]
 fn headless_status_and_turn_identity_pass_through_the_handoff_response() {
     for (outcome, status) in [
@@ -44,12 +253,43 @@ fn headless_status_and_turn_identity_pass_through_the_handoff_response() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn thread_worker_dispatch_and_recursion_guard_pg() {
+    if crate::services::chat::admin_host_guard::tests::api_child(concat!(
+        module_path!(),
+        "::thread_worker_dispatch_and_recursion_guard_pg"
+    )) {
+        check_self_dispatch("누가 맡을지 애매해").await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_handoff_without_matching_peer_pg() {
+    if crate::services::chat::admin_host_guard::tests::api_child(concat!(
+        module_path!(),
+        "::auto_handoff_without_matching_peer_pg"
+    )) {
+        check_self_dispatch("담당 없음").await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_handoff_without_candidates_pg() {
+    if crate::services::chat::admin_host_guard::tests::api_child(concat!(
+        module_path!(),
+        "::auto_handoff_without_candidates_pg"
+    )) {
+        check_self_dispatch("").await;
+    }
+}
+
+#[cfg(unix)]
+async fn check_self_dispatch(task: &str) {
     use crate::domain::ids::{ChannelId, MessageId, UserId};
     use crate::server::routes::{AppState, agents::agent_handoff};
     use crate::services::agents::delegation::{
         DelegationTerms, handoff_origin, record_target, thread_worker::key_hash,
     };
-    use crate::services::chat::admin_host_guard::tests::api_child;
     use crate::services::chat::status::test_support::{HeadlessHost, admit_child_thread};
     use crate::services::chat::{
         input_mailbox_for_test, mailbox_finish_turn, mailbox_try_start_turn, runtime_store,
@@ -59,12 +299,6 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     use axum::extract::{Path, State};
     use std::sync::{Arc, atomic::Ordering};
 
-    if !api_child(concat!(
-        module_path!(),
-        "::thread_worker_dispatch_and_recursion_guard_pg"
-    )) {
-        return;
-    }
     const AGENT: &str = "thread-start-agent";
     let parent = ChannelId::new(7_336_001);
     let thread = ChannelId::new(7_336_002);
@@ -108,6 +342,7 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
             "from_agent_id":AGENT, "prompt":prompt, "delegation":true,
             "origin_id":origin, "requester_channel_id":channel.map(|id| id.to_string()),
             "requester_key":*key.lock().unwrap(),
+            "routing_prompt":task,
             "message_kind":"user_decision",
             "next_check_at":check.map(|_| due.to_rfc3339())
         }))
@@ -122,10 +357,27 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
         (status.as_u16(), value)
     };
 
+    let mut config = crate::config::runtime_config();
+    let has_peer = !task.is_empty();
+    config.agents.push(
+        serde_json::from_value(serde_json::json!({
+            "id":"expert","name":"Expert","peer_directory":has_peer,"peer_keywords":["회의록"]
+        }))
+        .unwrap(),
+    );
+    crate::config_live_reload::install(config);
+    let server = decision_server().await;
+    let calls = || {
+        crate::services::decision_gate::usage()["calls"]
+            .as_u64()
+            .unwrap()
+    };
     let without_worker = delegate("expert", "G-0", Some(parent.get()), None).await;
+    assert_eq!(calls(), 0);
     host.mock.close_thread(thread.get(), false);
-    let (status, unstarted) = delegate(AGENT, "G-1", Some(requester), Some(true)).await;
+    let (status, unstarted) = delegate("auto", "G-1", Some(requester), Some(true)).await;
     assert_eq!(status, 503, "{unstarted}");
+    assert_eq!(calls(), u64::from(has_peer));
     host.mock.add_thread_kind(thread.get(), parent.get(), 12);
 
     let busy = async |channel: ChannelId, message: u64| {
@@ -137,13 +389,14 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
 
     host.mock.hold_accept.store(true, Ordering::SeqCst);
     let ((status, first), (retry_status, retry), ()) = {
-        let first = delegate(AGENT, "G-1", Some(requester), Some(true));
+        let first = delegate("auto", "G-1", Some(requester), Some(true));
         tokio::pin!(first);
         tokio::select! {
             result = &mut first => panic!("missing accept card: {result:?}"),
             _ = host.mock.accept_started.notified() => {}
         }
-        let retry = delegate(AGENT, "G-1", None, None);
+        assert_eq!(calls(), u64::from(has_peer));
+        let retry = delegate("auto", "G-1", None, None);
         let release = async {
             host.mock.release_accept.notify_one();
         };
@@ -153,6 +406,12 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     assert_eq!(first["channel_id"], thread.to_string());
     assert_eq!(first["status"], "accepted");
     assert_eq!(retry_status, 200, "{retry}");
+    assert_eq!(retry["to_agent_id"], AGENT);
+    assert_eq!(
+        delegate("auto", "G-auto", Some(thread.get()), None).await.0,
+        403
+    );
+    assert_eq!(calls(), u64::from(has_peer));
     let (status, refused) = delegate(AGENT, "G-2", Some(parent.get()), None).await;
     assert_eq!(status, 403, "{refused}");
     assert_eq!(refused["error"], "delegation_worker_cannot_delegate");
@@ -240,6 +499,7 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
         )
     );
     outbox.abort();
+    server.abort();
     drop((tui, hosts));
     host.close().await;
 }

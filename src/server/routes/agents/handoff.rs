@@ -20,33 +20,21 @@ pub struct AgentHandoffBody {
     pub from_channel_id: Option<u64>,
     pub from_agent_id: String,
     pub prompt: String,
-    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routing_prompt: Option<String>,
     pub channel_kind: Option<String>,
-    #[serde(default)]
     pub prefix: Option<bool>,
-    #[serde(default)]
     pub expect_reply: Option<bool>,
-    #[serde(default)]
     pub source: Option<String>,
-    #[serde(default)]
     pub metadata: Option<serde_json::Value>,
-    #[serde(default)]
     pub origin_id: Option<String>,
-    #[serde(default)]
     pub delegation: Option<bool>,
-    #[serde(default)]
     pub parent_turn_id: Option<String>,
-    #[serde(default)]
     pub message_kind: Option<crate::domain::agent_handoff::HandoffMessageKind>,
-    #[serde(default)]
     pub interrupt_policy: Option<crate::domain::agent_handoff::InterruptPolicy>,
-    #[serde(default)]
     pub requester_channel_id: Option<String>,
-    #[serde(default)]
     pub requester_key: Option<String>,
-    #[serde(default)]
     pub next_check_at: Option<String>,
-    #[serde(default)]
     pub supersedes_origin_id: Option<String>,
 }
 
