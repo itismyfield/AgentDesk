@@ -1,6 +1,6 @@
 use sha2::{Digest, Sha256};
 
-use super::{Hold, Observed, Waiting, Wake};
+use super::{Hold, Observed, Wake};
 use crate::services::tui_o::channel_policy::{Adoption, Candidate};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
@@ -8,7 +8,7 @@ use crate::services::tui_o::store::{InitOrigin, InitSource, OStore};
 use crate::services::tui_o::writer::activation::{self, ActivationFacts};
 use crate::services::tui_o::writer::adoption;
 use crate::services::tui_o::writer::binding::{BindingEvent, BindingEvents, bound_source};
-use crate::services::tui_o::writer::host::{FencedFacts, HostIo, release, until_owned};
+use crate::services::tui_o::writer::host::{FencedFacts, HostIo, Waiting, release, until_owned};
 use crate::services::tui_o::writer::renumbered;
 
 mod eof;

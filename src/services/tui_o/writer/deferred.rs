@@ -1,8 +1,8 @@
 use super::activation;
 use super::adoption::{self, Hold, Refused, Snapshot};
 use super::binding::{BindingEvent, BindingEvents};
-use super::host::{FencedFacts, HostIo, release, stop, until_owned};
-use super::late_adopt::{Observed, Waiting, Wake};
+use super::host::{FencedFacts, HostIo, Waiting, release, stop, until_owned};
+use super::late_adopt::{Observed, Wake};
 use crate::services::tui_o::channel_policy::Adoption;
 
 pub(super) async fn pin(

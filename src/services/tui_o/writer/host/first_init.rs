@@ -4,7 +4,8 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 use super::{
-    HostIo, ReadinessClaim, hold, owned_now, release, stop, stopped, unless_stopped, until_owned,
+    HostIo, ReadinessClaim, Waiting, hold, owned_now, release, stop, stopped, unless_stopped,
+    until_owned,
 };
 use crate::services::session_host::adopted::source_id;
 use crate::services::tui_o::channel_policy::{Adoption, Candidate};
@@ -120,7 +121,7 @@ pub(super) async fn start<I: HostIo>(
             );
             return None;
         }
-        let waiting = late_adopt::Waiting {
+        let waiting = Waiting {
             io: &**io,
             channel,
             provider,

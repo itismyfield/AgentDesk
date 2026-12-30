@@ -3,7 +3,7 @@ use tokio::sync::watch;
 use super::adoption::{self, Hold};
 use super::binding::{BindingEvent, BindingEvents, BindingRecord, BindingTarget, bound_source};
 use super::deferred;
-use super::host::{BootRetry, HostIo, release, until_owned};
+use super::host::{BootRetry, HostIo, Waiting, release, until_owned};
 use crate::services::tui_o::channel_policy::{Adoption, Candidate};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::capture::Fingerprint;
@@ -12,16 +12,6 @@ use crate::services::tui_o::store::OStore;
 
 pub mod claude;
 pub(super) mod codex;
-
-pub(super) struct Waiting<'a, I: HostIo> {
-    pub(super) io: &'a I,
-    pub(super) channel: u64,
-    pub(super) provider: ShadowProvider,
-    pub(super) candidate: &'a Candidate,
-    pub(super) gate: &'a OwnershipGate,
-    pub(super) store: &'a OStore,
-    pub(super) log: &'a I::Bindings,
-}
 
 pub(super) struct Wake {
     binding: watch::Receiver<u64>,
