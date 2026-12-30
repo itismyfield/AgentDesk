@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use super::input_notices::NoticeOrigin;
 use super::pieces::{Derived, Disposed, PieceWork};
+use super::progress::TurnInfo;
 use crate::domain::provider_error::{FailureCause, FailureEvidence, claude_failure};
 use crate::services::codex_tui::rollout_index::summary_context;
 use crate::services::tui_o::shadow::capture::same_file;
@@ -55,19 +56,6 @@ struct Turn {
     first: Option<UnitKey>,
     eligible: bool,
     failure: Option<FailureEvidence>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TurnInfo {
-    pub source: Option<SourceId>,
-    pub offset: u64,
-    pub started: Option<DateTime<Utc>>,
-    claude_channel: Option<u64>,
-    session_id: Option<String>,
-    used: Option<u128>,
-    context_window: Option<u64>,
-    model: Option<String>,
-    effort: Option<String>,
 }
 
 fn codex_footer_root(

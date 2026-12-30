@@ -6,6 +6,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use tokio::task::JoinHandle;
 
+use super::super::progress::TurnInfo;
 use super::{ManagedWriterHandle, WriterStopped, locked, process_readiness};
 use crate::services::tui_o::channel_policy::{BootChannels, RetirementTicket};
 use crate::services::tui_o::cutover;
@@ -141,7 +142,7 @@ async fn retire_child(
 pub async fn no_debt(
     channel: u64,
     exited: &[crate::domain::human_input::native_source::Source],
-) -> Result<super::Undelivered, String> {
+) -> Result<(Option<usize>, Option<TurnInfo>), String> {
     let owed = process_readiness()
         .undelivered_after(channel, OWED_READ_LIMIT)
         .await
@@ -169,7 +170,8 @@ pub async fn no_debt(
     if debt.iter().any(|count| *count != 0) {
         return Err(format!("the child writer still owes output: {debt:?}"));
     }
-    Ok(owed)
+    let remaining = (!owed.cleared_rejection).then_some(owed.unresolved);
+    Ok((remaining, owed.turn))
 }
 
 pub async fn drained(channel: u64, limit: Duration) -> Result<Option<usize>, String> {
@@ -196,7 +198,7 @@ async fn wait_for_drain(
             if matches!(mode, DrainMode::Release) {
                 process_readiness().clear_blocked(channel).await?;
             }
-            no_debt(channel, &[]).await.map(|owed| owed.remaining())
+            no_debt(channel, &[]).await.map(|(remaining, _)| remaining)
         };
         match tokio::time::timeout_at(deadline, attempt)
             .await

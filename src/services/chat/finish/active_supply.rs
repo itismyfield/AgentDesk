@@ -16,7 +16,6 @@ use crate::services::chat::native_owners::ChannelOwner;
 use crate::services::chat::session_canonical_identity::lookup_hosted;
 use crate::services::chat::session_termination::ended_as;
 use crate::services::tui_o::writer::{
-    actor::Undelivered,
     actor::native_input::{
         EvidencePort, NativePort, NoticeOwner, ReceiptReply, Snapshot, Terminal,
     },
@@ -28,6 +27,7 @@ use crate::services::tui_o::writer::{
         registrations_fingerprint, with_devices,
     },
     input_notices::NoticeOrigin,
+    progress::TurnInfo,
 };
 use crate::services::turn_orchestrator::PendingQueueItem;
 use crate::services::turn_orchestrator::native_settlement::{
@@ -385,9 +385,9 @@ pub async fn recover_ended(
     channel: ChannelId,
     owner: &ChannelOwner,
     clear: Option<(&HostedLookup, Option<&AttemptId>)>,
-    observation: Option<(&ProviderRow, &Undelivered)>,
+    observation: Option<(&ProviderRow, Option<&TurnInfo>)>,
 ) -> Result<Option<HashSet<AttemptId>>, String> {
-    let (observed, output) = observation.unzip();
+    let (observed, turn) = observation.unzip();
     if clear.is_none() && observed.is_none() {
         settle_switched(shared, channel).await?;
     }
@@ -479,7 +479,7 @@ pub async fn recover_ended(
             let ids: HashSet<_> = attempts.iter().map(|(id, _)| id.clone()).collect();
             candidates.retain(|(id, ..)| !ids.contains(id));
             let exited = provider_exit::Exited {
-                turn: output.and_then(|o| o.turn.as_ref()),
+                turn: turn.flatten(),
                 nonce: &nonce,
                 current,
                 attempts,
@@ -1285,10 +1285,10 @@ impl Port {
                 Err("native execution row unread".into())
             } else {
                 let sources: Vec<_> = ended.into_iter().filter_map(|t| t.source).collect();
-                let Ok(output) = no_debt(channel.get(), &sources).await else {
+                let Ok((_, turn)) = no_debt(channel.get(), &sources).await else {
                     return;
                 };
-                let observed = seen.as_ref().map(|row| (row, &output));
+                let observed = seen.as_ref().map(|row| (row, turn.as_ref()));
                 recover_ended(&shared, channel, &owner, None, observed).await
             };
             match checked {

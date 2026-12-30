@@ -9,8 +9,8 @@ use tokio::task::JoinHandle;
 use super::binding::BindingEvents;
 use super::deliver::{ChannelWriter, Step, StopCause};
 use super::pieces::{Derived, UnitDeriver};
+use super::progress::TurnInfo;
 use super::rotation::{Owe, Sources};
-pub use super::turn_summary::TurnInfo;
 use super::{AlarmSink, DeliveryLease, DiscordPort, ReaderConfig, WriterAlarm, WriterConfig};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey};
 use crate::services::tui_o::store::rotation::Boundary;
@@ -52,12 +52,6 @@ pub struct Undelivered {
     pub asked: u64,
     pub posting: usize,
     pub captured: Vec<(std::path::PathBuf, (u64, u64), u64)>,
-}
-
-impl Undelivered {
-    pub fn remaining(&self) -> Option<usize> {
-        (!self.cleared_rejection).then_some(self.unresolved)
-    }
 }
 
 #[derive(Debug, Default)]

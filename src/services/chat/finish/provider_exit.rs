@@ -12,7 +12,7 @@ use crate::services::chat::session_transition::SessionTransitionLease;
 use crate::services::claude::hosted_turn::{HoldRelease, release_hold};
 use crate::services::codex::hosted_turn::restart_intent;
 use crate::services::session_host::registry::end_left;
-use crate::services::tui_o::writer::actor::TurnInfo;
+use crate::services::tui_o::writer::progress::TurnInfo;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, OriginalGroup,
 };
