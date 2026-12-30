@@ -102,7 +102,7 @@ fn render(
                 .map(|n| &n["capabilities"]["channel_presence"])
         });
         if presence.is_none() && owner.is_some() {
-            lines.insert((-1, "다른 컴퓨터의 상태를 읽지 못했습니다.\n".into()));
+            lines.insert((-1, "다른 컴퓨터의 상태를 읽지 못했어요.\n".into()));
             unknown += 1;
             continue;
         }
@@ -115,8 +115,8 @@ fn render(
         idle += i32::from(state == "idle");
         unknown += i32::from(state == "unknown");
         let (order, label) = match state {
-            "blocked" => (0, "답 기다림"),
-            "working" => (1, "작업 중"),
+            "blocked" => (0, "답변 대기"),
+            "working" => (1, "작업 진행 중"),
             "done" => (2, "끝남"),
             _ => continue,
         };

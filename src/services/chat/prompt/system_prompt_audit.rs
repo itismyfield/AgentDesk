@@ -129,7 +129,7 @@ pub fn render(
     };
     let session: String = session.chars().take(8).collect();
     let mut messages = vec![format!(
-        "-# 🧾 system prompt · 세션 {session} 시작 {} · {}자 · {}개 · 앵커 {anchors} · 가림 {redactions} · {origin}",
+        "-# 🧾 기본 지침 · 세션 {session} 시작 {} · {}자 · {}개 · 앵커 {anchors} · 가림 {redactions} · {origin}",
         started.unwrap_or("알 수 없음"),
         prompt.chars().count(),
         blocks.len(),

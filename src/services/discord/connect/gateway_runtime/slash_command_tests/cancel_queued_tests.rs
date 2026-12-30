@@ -65,7 +65,7 @@ async fn enqueue_source(handle: &ChannelMailboxHandle, ids: &[u64], source: Opti
             .unwrap();
     }
 }
-async fn ambiguous(data: &Data) -> ChannelMailboxHandle {
+async fn ambiguous(data: &Data) {
     let (handle, _) = empty_owner(data).await;
     for text in ["alpha", "beta"] {
         let mut original = item(S);
@@ -80,7 +80,6 @@ async fn ambiguous(data: &Data) -> ChannelMailboxHandle {
             .unwrap();
     }
     enqueue(&handle, &[C]).await;
-    handle
 }
 async fn queued_choices(rig: &Rig, data: &Data, typed: &str) -> Value {
     rig.invoke(data, "cancel-queued", Some(("message_id", typed)))
@@ -90,14 +89,15 @@ async fn queued_choices(rig: &Rig, data: &Data, typed: &str) -> Value {
 async fn ambiguous_cancel() {
     let rig = Rig::new().await;
     let data = authorized().await;
-    let handle = ambiguous(&data).await;
-    let before = snapshot(&handle).await;
+    ambiguous(&data).await;
     let reply = content(&rig.invoke_cancel(&data, Some(&S.to_string())).await);
-    assert!(reply.contains("모호") && reply.contains("원본"), "{reply}");
     assert_eq!(
-        snapshot(&handle).await,
-        before,
-        "both originals must survive"
+        crate::services::chat::status::queue_texts(&data.shared, channel().get()).await,
+        ["alpha".to_owned(), "beta".to_owned(), item(C).text]
+    );
+    assert!(
+        reply.contains("같은 ID로 취소할 수 있는 원본이 여러 개라 하나만 취소할 수 없어요."),
+        "{reply}"
     );
 }
 #[test]
@@ -257,7 +257,7 @@ fn cancel_queued_live_just_notified_front_is_present_and_cancelable() {
             message["content"] == ""
                 && message["embeds"][0]["title"] == "전달 대기"
                 && message["embeds"][0]["description"]
-                    == "글을 보관했어요. 작업 창에서 질문에 답하면 자동으로 전달해요."
+                    == "글을 보관했어요. 작업 창에서 질문에 답하면 글을 자동으로 전달해요."
         }));
         rig.writes.lock().unwrap().clear();
         handle

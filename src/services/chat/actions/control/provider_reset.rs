@@ -78,6 +78,7 @@ pub async fn reset_provider_session_if_pending(
         .endpoint()
         .is_some()
     {
+        use super::super::channel_settings::notices::{KEEP_CHAT, NEXT_SESSION};
         let applied_now =
             *provider != ProviderKind::Antigravity && uses_relay(provider, channel_id.get());
         if defer_session_settings(shared, provider, channel_id, fast_mode_channel_id).await
@@ -85,7 +86,7 @@ pub async fn reset_provider_session_if_pending(
             && let Err(error) = shared
                 .say(
                     channel_id,
-                    "현재 대화는 유지됩니다. 저장한 설정은 다음 세션을 시작할 때 적용됩니다.",
+                    &format!("{KEEP_CHAT} 저장한 설정은 {NEXT_SESSION}"),
                     false,
                 )
                 .await
@@ -98,9 +99,10 @@ pub async fn reset_provider_session_if_pending(
         reset_channel_provider_state(io.clone(), shared, provider, channel_id, true, start).await;
     let notice = match &reset {
         ManagedReset::Applied(_) => None,
-        ManagedReset::Refused(reason) => Some(format!(
-            "{SETTINGS_CHANGE}을(를) 적용하지 않았어요: {reason}"
-        )),
+        ManagedReset::Refused(reason) => {
+            let reason = reason.trim_end_matches('.');
+            Some(format!("{SETTINGS_CHANGE}을 적용하지 않았어요. {reason}."))
+        }
         ManagedReset::SaveFailed(reason) => Some(format!(
             "{reason} 다음 실행 전에 설정 변경을 다시 적용할게요."
         )),
@@ -206,7 +208,7 @@ pub async fn reset_channel_provider_state(
         None => SessionTransitionLease::try_acquire(shared.as_ref(), channel_id),
     };
     let Ok(_transition) = transition else {
-        return ManagedReset::Refused("세션 전환 중이라 초기화하지 않았어요".into());
+        return ManagedReset::Refused("세션 전환 중이에요. 초기화하지 않았어요".into());
     };
     let refusal = crate::services::chat::admin_host_guard::managed_reset_refusal;
     if let Some(reason) = refusal(

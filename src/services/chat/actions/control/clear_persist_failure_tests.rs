@@ -127,7 +127,7 @@ fn global_active(shared: &SharedData) -> usize {
     shared.restart.global_active.load(Ordering::SeqCst)
 }
 
-const RETRY_FAILED: &str = "⚠️ 일부 저장을 한 번 재시도했지만 완료하지 못했어요. 재시작 후 버린 메시지나 이전 세션이 복원될 수 있어요.";
+const RETRY_FAILED: &str = "⚠️ 일부 저장은 한 번 더 시도해도 실패했어요. 재시작 후 버린 글이나 이전 세션이 복원될 수 있어요.";
 
 #[test]
 fn a_clear_whose_write_fails_stops_the_released_turn_once_and_keeps_the_waiting_input() {
@@ -179,7 +179,7 @@ fn a_clear_whose_write_fails_stops_the_released_turn_once_and_keeps_the_waiting_
         assert!(
             report
                 .reply()
-                .contains("대기 메시지 수를 확인하지 못했어요.")
+                .contains("대기 중인 글 수를 확인하지 못했어요.")
         );
         assert_eq!(
             global_active(&shared),
@@ -226,7 +226,7 @@ fn persisted_clear_still_resets_the_session_and_arms_no_kick() {
             if failed_writes > 0 {
                 assert_eq!(
                     report.reply(),
-                    format!("대기 메시지 수를 확인하지 못했어요.\n세션 정리를 아직 확인하지 못했어요.\n{RETRY_FAILED}")
+                    format!("대기 중인 글 수를 확인하지 못했어요.\n세션 정리를 아직 확인하지 못했어요.\n{RETRY_FAILED}")
                 );
             }
             assert_eq!(
@@ -355,7 +355,7 @@ pub(super) async fn trap_boundary_writes(pool: &sqlx::PgPool, trap: Trap) {
     }
 }
 
-const RETRY_LANDED: &str = "⚠️ 일부 저장이 처음에 실패했지만 재시도로 완료했어요.";
+const RETRY_LANDED: &str = "⚠️ 일부 저장은 첫 실패 후 재시도로 마쳤어요.";
 
 #[test]
 fn a_clear_whose_boundary_write_fails_still_resets_the_session_pg() {
@@ -391,7 +391,7 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_pg() {
         assert_eq!(report.failed, ["pg_boundary"]);
         assert_eq!(
             report.reply(),
-            format!("세션을 초기화했어요.\n대기 메시지 1건을 비웠어요.\n{RETRY_FAILED}")
+            format!("대화 세션을 초기화했어요.\n대기 중인 글 1개를 비웠어요.\n{RETRY_FAILED}")
         );
         assert_eq!(queue_len(&shared, channel_id).await, 0);
         assert_eq!(session_state(&shared, channel_id).await, (None, true));
@@ -403,7 +403,7 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_pg() {
         let report = clear(shared.clone()).await.expect("a clear always commits");
         assert_eq!(
             report.reply(),
-            format!("세션을 초기화했어요.\n{RETRY_LANDED}")
+            format!("대화 세션을 초기화했어요.\n{RETRY_LANDED}")
         );
         assert_eq!(
             (report.retried, report.failed),

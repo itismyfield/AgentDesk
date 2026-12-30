@@ -1,12 +1,19 @@
+#[cfg(unix)]
 use std::io::{BufRead, Seek};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
 use crate::services::codex_tui::signal::CodexPane;
+#[cfg(unix)]
 use crate::services::provider::cancel_token_claude_interrupt::HostedTurnStart;
+#[cfg(unix)]
 use crate::services::tui_o::writer::input_facts::native::MembershipReceipt;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum HostedNotSent {
     Idle,
     Unobserved,
@@ -22,6 +29,7 @@ pub enum HostedNotSent {
     SettlementUnavailable,
 }
 
+#[cfg(unix)]
 impl From<crate::services::chat::native_owners::control::BeginError> for HostedNotSent {
     fn from(error: crate::services::chat::native_owners::control::BeginError) -> Self {
         use crate::services::chat::native_owners::control::BeginError::*;
@@ -54,6 +62,7 @@ impl HostedNotSent {
     }
 }
 
+#[cfg(unix)]
 #[derive(Clone, Debug)]
 pub(super) struct CodexStopTurnIdentity {
     path: PathBuf,
@@ -65,6 +74,7 @@ pub(super) struct CodexStopTurnIdentity {
     activity: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+#[cfg(unix)]
 impl CodexStopTurnIdentity {
     pub(super) fn observe(path: &Path) -> Result<Option<Self>, ()> {
         match Self::scan(path, true) {
@@ -198,6 +208,7 @@ impl CodexStopTurnIdentity {
     }
 }
 
+#[cfg(unix)]
 pub(super) fn status_readable(pane: &dyn CodexPane) -> Result<(), HostedNotSent> {
     match pane.blocked_on() {
         Ok(_) => Ok(()),
@@ -266,27 +277,24 @@ impl HostedStop {
             Self::Requested(HostedDelivery::NotSent(reason)) | Self::Refused(reason) => reason,
         };
         match reason {
-            Pending => {
-                if matches!(self, Self::Requested(_)) {
-                    "작업 연결·시작 확인을 기다리는 중이라 아직 중지 키를 보내지 않았어요. 요청은 유지하고 종료 기록을 기다려요."
-                } else {
-                    "작업 연결·시작 확인을 기다리는 중이라 아직 중지 키를 보내지 않았어요."
-                }
+            Pending if matches!(self, Self::Requested(_)) => {
+                "작업 연결·시작 확인 전이라 아직 중지 키를 보내지 않았어요. 요청을 유지하고 종료 기록을 기다려요."
             }
-            Idle => "실행 중임을 확인하지 못해 키를 보내지 않았어요. 종료 여부는 계속 확인해요.",
+            Pending => "작업 연결·시작 확인 전이라 아직 중지 키를 보내지 않았어요.",
+            Idle => {
+                "실행 중인지 확인하지 못해 중지 키를 보내지 않았어요. 종료 여부는 계속 확인해요."
+            }
             Unobserved => {
                 "작업 상태를 읽지 못해 중지 키를 보내지 않았어요. 터미널 창에서 상태를 확인해 주세요."
             }
             Generation => "요청한 턴의 세대가 바뀌어 중지 키를 보내지 않았어요.",
-            Identity => "요청한 턴·출력 파일의 식별이 맞지 않아 중지 키를 보내지 않았어요.",
-            Holder => "이 노드가 현재 채널 holder가 아니어서 중지 키를 보내지 않았어요.",
-            Gate => "입력 gate가 요청을 거절해 중지 키를 보내지 않았어요.",
+            Identity => "요청한 턴과 출력 파일의 식별 정보가 맞지 않아 중지 키를 보내지 않았어요.",
+            Holder => "요청을 받은 컴퓨터가 채널 담당이 아니라 중지 키를 보내지 않았어요.",
+            Gate => "입력 단계에서 요청을 거절해 중지 키를 보내지 않았어요.",
             SwitchOff => "중지 키 설정이 꺼져 있어 키를 보내지 않았어요.",
-            NotAdmitted => "이 종류의 요청으로는 중지 키를 보낼 수 없어요.",
-            AuthorityUnavailable => {
-                "현재 작업을 멈출 권한을 확인할 수 없어 중지 키를 보내지 않았어요."
-            }
-            SettlementUnavailable => "종료 기록 정산이 아직 활성화되지 않아 키를 보내지 않았어요.",
+            NotAdmitted => "이 종류의 요청에는 중지 키를 보낼 수 없어 보내지 않았어요.",
+            AuthorityUnavailable => "작업을 멈출 권한을 확인할 수 없어 중지 키를 보내지 않았어요.",
+            SettlementUnavailable => "종료 기록 정산이 아직 켜지지 않아 중지 키를 보내지 않았어요.",
             Duplicate => ALREADY_STOPPING_RESPONSE,
         }
     }

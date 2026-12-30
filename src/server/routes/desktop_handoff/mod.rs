@@ -480,6 +480,10 @@ async fn create(
                     if !request.no_thumbnail {
                         preview = desktop.backend.thumbnail(frame);
                     }
+                } else if !request.no_thumbnail
+                    && let Some(id) = remote.as_ref().and_then(|link| link.display_id.as_deref())
+                {
+                    preview = desktop.backend.display_thumbnail(id).await;
                 }
                 if remote.is_some()
                     && let Some(ResumeTarget::Human(agent, payload)) = &session.resume
@@ -488,8 +492,14 @@ async fn create(
                     let source = key.insert(card.key(&hash));
                     shared_config::remember_handoff_device(&pool, source, target, None).await?;
                 }
-                card.publish(&request, &url, remote.as_deref(), &footer, preview)
-                    .await?;
+                card.publish(
+                    &request,
+                    &url,
+                    remote.as_ref().map(|link| link.url.as_str()),
+                    &footer,
+                    preview,
+                )
+                .await?;
                 drop(permit_creation(&state, &sessions).await?);
             }
             if deadline.is_some_and(|d| d <= Instant::now()) {

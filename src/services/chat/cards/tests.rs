@@ -81,11 +81,11 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
     let failed = ("failed", "failed with exit code 2");
     let mut wrong = Vec::new();
     for (tool, (status, ending), expected) in [
-        ("inner", ok, "✅ 끝남 · 저장소 & 점검"),
-        ("inner", failed, "❌ 실패 · 저장소 & 점검 (코드 2)"),
-        ("repl", ok, "✅ 끝남 · 저장소 & 점검"),
-        ("lost", ok, "✅ 끝남 · grep"),
-        ("lost", failed, "❌ 실패 · grep (코드 2)"),
+        ("inner", ok, "✅ 완료 · 저장소 & 점검"),
+        ("inner", failed, "❌ 실패 · 저장소 & 점검 (종료 코드 2)"),
+        ("repl", ok, "✅ 완료 · 저장소 & 점검"),
+        ("lost", ok, "✅ 완료 · grep"),
+        ("lost", failed, "❌ 실패 · grep (종료 코드 2)"),
         ("lost", ("killed", "was stopped"), "🛑 멈춤 · grep"),
     ] {
         let command = "cd /tmp/x &amp;&amp; grep -c \"a b\" log\nwc -l log";
@@ -103,7 +103,7 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
         (
             "completed",
             r#"Background command "cargo build" completed (exit code 0)"#,
-            "-# ✅ 끝남 · 빌드",
+            "-# ✅ 완료 · 빌드",
         ),
         (
             "killed",
@@ -127,12 +127,12 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
         );
     }
     for (code, expected) in [
-        (1, "❌ 실패 · 빌드 (코드 1)"),
-        (139, "❌ 실패 · 빌드 (코드 139)"),
-        (130, "🛑 멈춤 · 빌드 (코드 130)"),
-        (137, "🛑 멈춤 · 빌드 (코드 137)"),
-        (143, "🛑 멈춤 · 빌드 (코드 143)"),
-        (144, "🛑 멈춤 · 빌드 (코드 144)"),
+        (1, "❌ 실패 · 빌드 (종료 코드 1)"),
+        (139, "❌ 실패 · 빌드 (종료 코드 139)"),
+        (130, "🛑 멈춤 · 빌드 (종료 코드 130)"),
+        (137, "🛑 멈춤 · 빌드 (종료 코드 137)"),
+        (143, "🛑 멈춤 · 빌드 (종료 코드 143)"),
+        (144, "🛑 멈춤 · 빌드 (종료 코드 144)"),
     ] {
         let summary = format!(r#"Background command "cargo build" failed with exit code {code}"#);
         let event = event("failed", &summary);
@@ -193,8 +193,8 @@ fn completed_command_shows_its_description_or_only_its_program() {
     ] {
         let shown = title(tool, command, named);
         let expected = [
-            format!("-# ✅ 끝남 · {expected}"),
-            format!("### 작업 집계\n끝남 · {expected}\n> done"),
+            format!("-# ✅ 완료 · {expected}"),
+            format!("### 작업 집계\n완료 · {expected}\n> done"),
         ];
         if shown != expected {
             wrong.push((command.to_owned(), shown));

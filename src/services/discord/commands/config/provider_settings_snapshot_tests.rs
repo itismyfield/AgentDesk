@@ -29,14 +29,14 @@ fn settings_owner_uses_installed_lease_ttl_pg() {
             let shared = crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
             let channel = ChannelId::new(734921);
             let before = shared.check_settings_owner(&ProviderKind::Codex, channel).await.unwrap_err().to_string();
-            assert!(before.contains("정리되지 않은 소유 기록"), "{before}");
+            assert!(before.contains("소유 기록이 남아 있어 설정을 바꾸지 않았어요."), "{before}");
             assert!(before.contains("snapshot-settings-remote"), "{before}");
             fixture.reload();
             sqlx::query("UPDATE worker_nodes SET last_heartbeat_at = NOW() - INTERVAL '5 seconds' WHERE instance_id = 'snapshot-settings-remote'")
                 .execute(&pool).await.unwrap();
             let after = shared.check_settings_owner(&ProviderKind::Codex, channel).await.unwrap_err().to_string();
-            assert!(after.contains("노드 `snapshot-settings-remote` 소유 채널"), "{after}");
-            assert!(!after.contains("정리되지 않은 소유 기록"), "{after}");
+            assert!(after.contains("컴퓨터 `snapshot-settings-remote`가 맡은 채널"), "{after}");
+            assert!(!after.contains("소유 기록이 남아 있어"), "{after}");
             pool.close().await;
             db.drop().await;
         });

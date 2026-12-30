@@ -5,7 +5,7 @@ use crate::domain::ids::ChannelId;
 use futures::FutureExt;
 
 use super::super::channel_settings::{
-    EFFORT_REFUSED, NEXT, SettingOutcome::*, SettingResult, effort_saved,
+    EFFORT_REFUSED, NEXT, SettingOutcome::*, SettingResult, effort_saved, notices,
 };
 use super::super::tui_passthrough::hosted_settings::Command;
 use super::intent::{self, cancel_pending};
@@ -55,14 +55,13 @@ pub(in crate::services::chat) async fn notice(
     let target = match target {
         Some(target) if !compact_pending(channel.get(), &target.record.execution_nonce) => target,
         pending => {
-            let applies = if pending.is_some() {
-                NEXT
-            } else {
-                "실행 중인 TUI가 없어 다음에 TUI를 시작할 때 적용돼요."
-            };
             let save = super::super::config::effort::update_channel_effort;
             let result = save(shared, token, channel, provider, level).await;
-            return effort_saved(result, level, applies);
+            if pending.is_some() {
+                return effort_saved(result, level, NEXT);
+            }
+            let next = notices::next_tui(provider);
+            return effort_saved(result, level, &format!("실행 중인 TUI가 없어요. {next}"));
         }
     };
     let save = Save {
@@ -89,6 +88,7 @@ pub(in crate::services::chat) async fn notice(
                 _ => "",
             };
             let reason = command_reason(error);
+            let reason = reason.trim_end_matches('.');
             return (
                 Failed,
                 format!(
@@ -108,9 +108,12 @@ pub(in crate::services::chat) async fn notice(
         (Restart::Admitting, _) => {
             "TUI를 종료했어요. 자동 이어하기 접수를 확인한 뒤 같은 세션에서 다시 시작해요.".into()
         }
-        (Restart::Unfinished(reason), _) => format!(
-            "TUI를 종료했지만 중단한 작업의 자동 이어하기를 접수하지 못했어요. {reason}. 대기 중인 글은 보관했어요. 다음 글부터 같은 세션에서 이어 가요."
-        ),
+        (Restart::Unfinished(reason), _) => {
+            let reason = reason.trim_end_matches('.');
+            format!(
+                "TUI를 종료했지만 중단한 작업의 자동 이어하기를 접수하지 못했어요. {reason}. 대기 중인 글은 보관했어요. 다음 글부터 같은 세션에서 이어 가요."
+            )
+        }
     };
     effort_saved(Ok(true), level, &detail)
 }
@@ -169,16 +172,13 @@ async fn restart(
     (target, save): (Target, Save),
     idle_only: bool,
 ) -> (Restart, Option<Result<(), String>>) {
-    let Ok(gate) = Gate::begin(shared, channel, false) else {
-        return (
-            Restart::Kept("다른 재시작 요청을 처리하고 있어요".into()),
-            None,
-        );
-    };
     let kept = |reason: String| (Restart::Kept(reason), None);
+    let Ok(gate) = Gate::begin(shared, channel, false) else {
+        return kept(notices::RESTART_BUSY.into());
+    };
     let expect = crate::services::chat::session_termination::restart_recovery::expected_for_restart;
     let Ok(expected) = expect(shared, &target.record, target.dispatch.clone()).await else {
-        return kept("기존 실행을 확인하지 못했어요".into());
+        return kept("채널의 현재 실행을 확인하지 못했어요.".into());
     };
     let Ok((_, source)) = live_source(channel.get(), &target.record) else {
         return kept("이어 갈 세션을 찾지 못했어요".into());
@@ -202,7 +202,7 @@ async fn restart(
     }
     let transition = if idle_only {
         let Ok(guard) = shared.session_transition_locks.acquire(channel).await else {
-            return kept("세션 전환 중이에요".into());
+            return kept("세션 전환 중이에요.".into());
         };
         Some((shared.clone(), guard))
     } else {

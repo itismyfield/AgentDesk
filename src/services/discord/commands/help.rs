@@ -8,7 +8,7 @@ fn provider_limits(provider: &ProviderKind) -> Option<&'static str> {
         ProviderKind::Claude | ProviderKind::Unsupported(_) => None,
         ProviderKind::Codex => Some("Codex 채널에 없는 것: 자리를 비운 사이 요약, 예약 글 안내"),
         ProviderKind::Antigravity => Some(
-            "Antigravity 채널에 없는 것: 빠른 모드, 하위 에이전트 카드, 백그라운드 완료 카드(끝날 때까지 턴이 이어짐), 자리를 비운 사이 요약, 예약 글 안내, 터미널에서 직접 입력, 읽기 도구만 허용한 채널",
+            "Antigravity 채널 미지원: 빠른 모드, 하위 에이전트 카드, 백그라운드 작업 완료 카드(종료까지 턴 유지), 부재중 요약, 예약 글 안내, 터미널 직접 입력, 읽기 도구 전용 채널",
         ),
     }
 }
@@ -20,23 +20,23 @@ fn guide(provider: &ProviderKind, commands: &[poise::Command<Data, Error>]) -> S
             "status" => (0, "채널 상태"),
             "health" => (0, "서버 상태"),
             "usage" => (0, "사용량"),
-            "help" => (0, "도움말"),
+            "help" => (0, "명령 안내"),
             "system-prompt" => (0, "기본 지침"),
-            "queue" => (1, "기다리는 글"),
+            "queue" => (1, "대기 중인 글"),
             "cancel-queued" => (1, "대기 취소"),
             "stop" => (1, "작업 중지"),
             "skill" => (2, "스킬 실행"),
-            "resume" => (2, "이어 하기"),
-            "compact" => (2, "요약"),
-            "clear" => (2, "대화 비우기"),
+            "resume" => (2, "이어 받기"),
+            "compact" => (2, "대화 압축"),
+            "clear" => (2, "대화 초기화"),
             "restart" => (2, "다시 시작"),
             "model" => (3, "모델"),
             "effort" => (3, "추론 강도"),
             "fast" if matches!(provider, ProviderKind::Antigravity) => continue,
             "fast" => (3, "빠른 모드"),
-            "tool-call" => (3, "도구 사용 표시"),
-            "thinking" => (3, "생각 표시"),
-            "usage-footer" => (3, "한도 표시"),
+            "tool-call" => (3, "도구 카드 표시"),
+            "thinking" => (3, "생각 줄 표시"),
+            "usage-footer" => (3, "턴 끝 한도 표시"),
             "node" => (4, "실행 컴퓨터"),
             "sidecar" => (4, "화면 연결"),
             "terminal" if !provider.supports_tui_hosting() => continue,
@@ -51,7 +51,7 @@ fn guide(provider: &ProviderKind, commands: &[poise::Command<Data, Error>]) -> S
         }
     }
     let mut lines = vec![format!(
-        "## 명령 안내\n{}에 글이나 파일을 보내면 이 채널에서 대화합니다.",
+        "## 명령 안내\n{}에 글이나 파일을 보내면 이 채널에서 대화해요.",
         provider.display_name()
     )];
     for (label, commands) in [

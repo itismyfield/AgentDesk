@@ -1,5 +1,17 @@
 #!/usr/bin/env bash
 
+_start_wsl_leg() {
+    local node
+    [ "$DEPLOY_ALL_NODES:$DEPLOY_PEER_INVOCATION:$DEPLOY_OK" = 1:0:1 ] || return 0
+    node="$(awk 'NR==1 {sub(/#.*/, ""); print $1}' "$ADK_REL/config/deploy-wsl-node.txt")" || return 0
+    [[ "$node" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || return 0
+    (
+        ssh -n -o BatchMode=yes -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" "$node" \
+            systemctl --user --no-block start agentdesk-wsl-follow.service ||
+            echo "⚠ [wsl] unreachable or service start failed"
+    ) </dev/null >>"$ADK_REL/logs/deploy-wsl.log" 2>&1 &
+}
+
 _windows_ssh() {
     local command encoded
     command="[Console]::OutputEncoding = [Text.Encoding]::UTF8; "

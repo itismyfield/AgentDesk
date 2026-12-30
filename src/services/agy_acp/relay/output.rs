@@ -33,7 +33,8 @@ use crate::services::tui_o::writer::{ActivityTools, render_activity_thought};
 use crate::services::turn_summary_line::{self, Footer, Model, Outcome, quota::Quota};
 
 fn notice_text(raw: &str) -> String {
-    crate::domain::tool_summary::permission_text(raw, &mut Default::default())
+    crate::domain::tool_summary::CardText::Permission
+        .render(raw, &mut Default::default())
         .replace('@', "@\u{200b}")
         .replace("://", ":/\u{200b}/")
 }
@@ -589,7 +590,7 @@ impl TurnOutput {
                         continue;
                     }
                     if may_still_run {
-                        payload.push_str("\n-# 답은 멈췄고 이 명령은 뒤에서 계속 돌 수 있어요.");
+                        payload.push_str("\n-# 답변을 멈췄어요. 이 명령은 남아 있을 수 있어요.");
                     }
                     vec![payload]
                 }
