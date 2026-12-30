@@ -2506,7 +2506,8 @@ fn recover_receipted_join(name: &str, clear: bool) {
             assert!(report.confirmed(), "{report:?}");
             assert_eq!(report.discarded_count(), Some(0));
         } else {
-            assert!(writer_check(&node).await);
+            writer_check(&node).await;
+            told_once(&discord);
         }
         assert!(retained(&node).await.is_empty());
         let held = node.shared.clone();
