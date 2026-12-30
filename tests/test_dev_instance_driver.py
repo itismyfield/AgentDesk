@@ -828,6 +828,29 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(result['status'], 'OBSERVED', result)
         self.assertEqual(result['response_ids'], ['900010'])
 
+    def test_waiting_followup_reserves_the_next_turn_for_the_selected_channel(self):
+        driver, admission, rest = self.modules()
+        deadline = time.monotonic() + 10
+        admitted = admission.admit(self.fixture.base, self.root.name, deadline, request=self.request)
+        direct = dict(id='900009', channel_id='900005', author={'id': '900003'})
+        client = rest.Client(admitted, deadline, request=mock.Mock(return_value=direct))
+        target = client.select_parent('codex')
+        with mock.patch.object(driver.http.client, 'HTTPConnection') as http:
+            conn = http.return_value
+            response = conn.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"ok":true,"channel_id":"900005","status":"accepted","turn_id":"discord:900005:9223372036854775809"}'
+            message = driver.queue_followup(client, 'codex', target, 'NEXT')
+            self.assertEqual(message, '9223372036854775809')
+            method, path, body, _ = conn.request.call_args.args
+            self.assertEqual((method, path), ('POST', '/api/agents/codex/turn/start'))
+            payload = json.loads(body)
+            self.assertEqual((payload['provider'], payload['channel_id']), ('codex', target))
+            self.assertEqual(payload['metadata']['interrupt_policy'], 'next_turn')
+            self.assertIn('NEXT', payload['prompt'])
+            with self.assertRaises(driver.InstanceError):
+                driver.queue_followup(client, 'codex', '900004', 'NEXT')
+
     def test_busy_wake_requires_direct_handoffs_before_terminal(self):
         driver, _, _ = self.modules()
         def factory(admitted, deadline):
@@ -854,7 +877,7 @@ class DriverTests(unittest.TestCase):
                 http.return_value.request.side_effect = request
                 response = http.return_value.getresponse.return_value
                 response.status = 200
-                response.read.return_value = b'{"ok":true,"turn_id":"discord:900008:900011"}'
+                response.read.return_value = b'{"ok":true,"channel_id":"900008","turn_id":"discord:900008:900011"}'
                 result = self.execute(rest_factory=factory, busy_wake=True)
             self.assertEqual([item['source'] for item in posted], ['wake-watch'])
             self.assertEqual(result['status']=='OBSERVED', held=='false', result)
