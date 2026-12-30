@@ -8,20 +8,16 @@ const CONFIG: &str = ".claude.json";
 const ACCEPTED: &str = "hasTrustDialogAccepted";
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 
-pub(super) fn record_before_launch(claude_home: Option<&Path>, cwd: &Path, registered: &[String]) {
+pub(super) fn record_before_launch(cwd: &Path, registered: &[String]) {
     let Some(home) = dirs::home_dir() else {
         return;
     };
     let Some(workspace) = registered_workspace(cwd, &home, registered) else {
         return;
     };
-    let config = claude_home
-        .map(Path::to_path_buf)
-        .or_else(|| {
-            std::env::var_os("CLAUDE_CONFIG_DIR")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-        })
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
         .unwrap_or(home)
         .join(CONFIG);
     match record(&config, &workspace, LOCK_WAIT) {

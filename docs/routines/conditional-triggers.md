@@ -111,7 +111,7 @@ Use `POST /api/routines` with a scheduled check. Choose a name that tells the ag
 | `builtin/watch-build` | `{"repo":"example/project","run_id":123}` | The run completes. The prompt includes its conclusion, including failure. Authenticate the node's `gh` CLI and make it available on PATH. |
 | `builtin/watch-mail` | `{"from_contains":"example.org","subject_contains":"release"}` | The configured checker finds a matching message after the optional RFC 3339 `after` timestamp, which defaults to registration time. |
 
-All checks have a 15-second limit. Web requests require public HTTPS without credentials. Each redirect is checked again. Body checks require a successful response of at most 4 KiB. A failed baseline read rejects registration with HTTP 422. Only status and substring watches can repeat. They fire on every matching tick.
+All checks have a 15-second limit. Web requests require public HTTPS without credentials. Each redirect is checked again. Body checks require a successful response of at most 2 MiB. A change to a visitor count or timestamp alone can trigger a change alert. A failed baseline read rejects registration with HTTP 422. Only status and substring watches can repeat. They fire on every matching tick.
 
 Set `AGENTDESK_WATCH_MAIL_COMMAND` to an absolute executable path on the registering node and every eligible execution node. The command receives the normalized JSON on stdin, inherits the node environment and manages its own credentials. Exit 0 indicates a match, 1 indicates no match and 75 or another unexpected code indicates failure. Missing configuration rejects registration with HTTP 422 and `mail_not_connected`. Keep credentials out of check inputs.
 
