@@ -29,6 +29,7 @@ use crate::services::tui_o::writer::{
         registrations_fingerprint, with_devices,
     },
     input_notices::NoticeOrigin,
+    progress::TurnInfo,
 };
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, Barrier, ChannelSettlement, ChannelStore, Control, Disposition,
@@ -401,8 +402,9 @@ pub async fn recover_ended(
     channel: ChannelId,
     owner: &ChannelOwner,
     clear: Option<(&HostedLookup, Option<&AttemptId>)>,
-    observed: Option<&ProviderRow>,
+    observation: Option<(&ProviderRow, Option<&TurnInfo>)>,
 ) -> Result<Option<HashSet<AttemptId>>, String> {
+    let (observed, turn) = observation.unzip();
     let mut deferred = if clear.is_none() && observed.is_none() {
         settle_switched(shared, channel).await?
     } else {
@@ -496,6 +498,7 @@ pub async fn recover_ended(
             let ids: HashSet<_> = attempts.iter().map(|(id, _)| id.clone()).collect();
             candidates.retain(|(id, ..)| !ids.contains(id));
             let exited = provider_exit::Exited {
+                turn: turn.flatten(),
                 nonce: &nonce,
                 current,
                 attempts,
@@ -1387,10 +1390,11 @@ impl Port {
                 Err("native execution row unread".into())
             } else {
                 let sources: Vec<_> = ended.into_iter().filter_map(|t| t.source).collect();
-                if no_debt(channel.get(), &sources).await.is_err() {
+                let Ok((_, turn)) = no_debt(channel.get(), &sources).await else {
                     return;
-                }
-                recover_ended(&shared, channel, &owner, None, seen.as_ref()).await
+                };
+                let observed = seen.as_ref().map(|row| (row, turn.as_ref()));
+                recover_ended(&shared, channel, &owner, None, observed).await
             };
             match checked {
                 Ok(None) => return,

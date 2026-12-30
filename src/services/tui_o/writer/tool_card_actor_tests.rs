@@ -180,20 +180,23 @@ async fn replay_edits_the_posted_card_once_for_two_late_results() {
     let key = card_key(&harness, "two");
     let message = harness.channel().ledger().tool_card_message(&key).unwrap();
 
-    let result = |id: &str, error: bool| {
+    let result = |id: &str, error: bool, text: &str| {
         native(serde_json::json!({
-            "type": "user", "uuid": format!("result-{id}"),
-            "message": {"content": [{"type": "tool_result", "tool_use_id": id, "is_error": error, "content": "private"}]},
+            "type": "user", "uuid": format!("result-{id}-{error}"),
+            "message": {"content": [{"type": "tool_result", "tool_use_id": id, "is_error": error, "content": text}]},
         }))
     };
+    let missing = "[Tool call interrupted: the session ended before this call's result was recorded. Check again.]";
+    append(&path, &result("one", true, missing));
     let (stop, task, mut owed, demand) = spawn();
     observed(&mut owed, &demand, true).await;
     let wake = || crate::services::tui_o::store::wake::wake(harness.channel_id);
-    append(&path, &result("one", false));
+    append(&path, &result("one", false, "private"));
     wake();
     observed(&mut owed, &demand, false).await;
     advance(Duration::from_secs(1)).await;
-    append(&path, &result("two", true));
+    let failure = format!("{missing}\n[Exit code 137]");
+    append(&path, &result("two", true, &failure));
     wake();
     observed(&mut owed, &demand, false).await;
     assert!(harness.port.edits.lock().unwrap().is_empty());
@@ -458,7 +461,7 @@ async fn a_command_that_fails_after_its_script_marks_the_posted_card() {
     }
     let posts = harness.port.posts();
     assert_eq!(posts.len(), 1);
-    let waiting = posts[0].strip_suffix('·').expect("no failure yet");
+    let waiting = posts[0].strip_suffix('?').expect("no failure yet");
 
     derive(
         &mut deriver,

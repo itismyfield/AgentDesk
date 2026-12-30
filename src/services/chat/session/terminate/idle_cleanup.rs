@@ -16,7 +16,8 @@ pub(super) async fn current<F: Future<Output = bool>>(
             .channel_id()
             .parse()
             .map_err(|_| "invalid idle channel")?;
-        if no_debt(channel, &[]).await? != Some(0) {
+        let (remaining, _) = no_debt(channel, &[]).await?;
+        if remaining != Some(0) {
             return Err(format!("writer_unsettled_{stage}"));
         }
     }

@@ -908,7 +908,7 @@ fn acp_activity_preserves_order_and_updates_existing_card_identity() {
         .append(&[prompt(1), start.clone()])
         .render_activity(false);
     let ended = codex.append(&[finish(0), done(1)]);
-    assert_eq!(payloads(ended), ["-# ▸ Bash  Bash · pwd  ·"]);
+    assert_eq!(payloads(ended), ["-# ▸ Bash  Bash · pwd  ?"]);
     assert_eq!(live[0].payload, "-# ▸ Bash  Bash · pwd  ?");
     let failed = codex.append(&[prompt(2), start, finish(1), done(2)]);
     assert_eq!(payloads(failed), ["-# ▸ Bash  Bash · pwd  ✗"]);

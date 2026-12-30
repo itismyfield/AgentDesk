@@ -1254,6 +1254,14 @@ pub fn serve_writer<P: crate::services::tui_o::writer::DiscordPort>(
     }
 }
 
+pub fn assert_interrupted(claude: bool, footer: &str, card: &str) {
+    let model = if claude { "Sonnet 4.6" } else { "gpt-6.2-sol" };
+    assert!(footer.contains("초 ("), "{footer}");
+    assert!(footer.contains(model), "{footer}");
+    assert_eq!(footer.contains(" · 사용량 "), claude, "{footer}");
+    assert!(card.ends_with('?'), "{card}");
+}
+
 pub async fn exit_notices(pool: &sqlx::PgPool, channel: u64) -> Vec<String> {
     sqlx::query_scalar("SELECT content FROM message_outbox WHERE target=$1 ORDER BY id")
         .bind(format!("channel:{channel}"))
