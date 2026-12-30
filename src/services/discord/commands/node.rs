@@ -57,11 +57,11 @@ fn node_option(
     let online = node.status == "online";
     let selected = selected_instance_id == Some(node.instance_id.as_str());
     serenity::CreateSelectMenuOption::new(&name[..end], node.instance_id.clone())
-        .description(if online {
+        .description(node.offline_reason.unwrap_or(if online {
             "연결됨"
         } else {
             "연결 확인 필요"
-        })
+        }))
         .default_selection(selected)
 }
 
@@ -292,6 +292,16 @@ mod tests {
             "instance_id": "node-a", "status": "offline", "session_api_routable": true,
         }))
         .unwrap();
+        let blocked = node_choice_from_json(&serde_json::json!({
+            "instance_id": "node-a", "status": "offline", "capabilities": {"startup_failure":"schema_ahead"},
+        }))
+        .unwrap();
+        let option = serde_json::to_value(node_option(&blocked, None)).unwrap();
+        assert_eq!(option["description"], "옛 판이라 붙지 못함");
+        assert_eq!(
+            node_selection_rejection(&blocked, &ProviderKind::Claude, 723399),
+            option["description"].as_str()
+        );
         assert!(node_selection_rejection(&node, &ProviderKind::Claude, 723399).is_some());
         node.status = "online".into();
         node.session_api_routable = false;
