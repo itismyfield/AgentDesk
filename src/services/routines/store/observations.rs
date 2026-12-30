@@ -11,17 +11,14 @@ use super::{
 
 const LOG_TARGET: &str = concat!(env!("CARGO_CRATE_NAME"), "::services::routines::store");
 
-pub(super) const API_FRICTION_OBSERVATION_QUERY: &str = r#"
-            SELECT fingerprint,
-                   endpoint,
-                   friction_type,
-                   title,
-                   event_count::BIGINT AS occurrences,
-                   COALESCE(last_event_at, updated_at, created_at) AS last_seen_at
-            FROM api_friction_issues
-            WHERE COALESCE(last_event_at, updated_at, created_at) > NOW() - INTERVAL '30 days'
-              AND event_count >= 2
-            ORDER BY COALESCE(last_event_at, updated_at, created_at) DESC
+const API_FRICTION_OBSERVATION_QUERY: &str = r#"
+            SELECT i.fingerprint, i.endpoint, i.friction_type, i.title,
+                   COUNT(*) AS occurrences, MAX(e.created_at) AS last_seen_at
+            FROM api_friction_issues i
+            JOIN api_friction_events e USING (fingerprint)
+            GROUP BY i.fingerprint
+            HAVING COUNT(*) >= 2 AND MAX(e.created_at) > NOW() - INTERVAL '30 days'
+            ORDER BY last_seen_at DESC
             LIMIT 15
             "#;
 

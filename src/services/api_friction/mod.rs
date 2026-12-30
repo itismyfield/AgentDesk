@@ -4,9 +4,7 @@ use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
 use std::collections::BTreeSet;
 
-use crate::domain::memory::{MemoryBackendKind, ResolvedMemorySettings};
-use crate::services::channel_roles::resolve_memory_settings;
-use crate::services::memory::{MementoBackend, MementoRememberRequest, TokenUsage};
+use crate::db::session_transcripts::{SessionTranscriptEvent, SessionTranscriptEventKind};
 
 use self::issues::DEFAULT_API_FRICTION_REPO;
 pub use self::issues::process_api_friction_patterns;
@@ -16,45 +14,7 @@ pub struct ApiFrictionRecordContext<'a> {
     pub channel_id: u64,
     pub session_key: Option<&'a str>,
     pub provider: &'a str,
-    pub turn_id: Option<&'a str>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ApiFrictionRecordResult {
-    pub memory_errors: Vec<String>,
-    pub token_usage: TokenUsage,
-}
-
-pub struct PendingFrictionMemory {
-    event_id: String,
-    request: MementoRememberRequest,
-}
-
-pub async fn remember_api_friction(
-    pool: &PgPool,
-    memory_settings: &ResolvedMemorySettings,
-    pending: Vec<PendingFrictionMemory>,
-) -> ApiFrictionRecordResult {
-    let mut result = ApiFrictionRecordResult::default();
-    let backend = memory_backend_for_friction(memory_settings).map(MementoBackend::new);
-    for PendingFrictionMemory { event_id, request } in pending {
-        let Some(backend) = backend.as_ref() else {
-            let reason = "memento backend is not active for API friction";
-            mark_event_memory_status_pg(pool, &event_id, "skipped_backend", Some(reason)).await;
-            continue;
-        };
-        match backend.remember(request).await {
-            Ok(token_usage) => {
-                result.token_usage.saturating_add_assign(token_usage);
-                mark_event_memory_status_pg(pool, &event_id, "stored", None).await;
-            }
-            Err(error) => {
-                mark_event_memory_status_pg(pool, &event_id, "failed", Some(&error)).await;
-                result.memory_errors.push(error);
-            }
-        }
-    }
-    result
+    pub turn_id: &'a str,
 }
 
 const MAX_REPORT_FIELD_CHARS: usize = 240;
@@ -205,35 +165,38 @@ fn truncate_chars(value: &str, max_chars: usize) -> String {
     }
 }
 
-#[derive(Clone, Debug, Default, sqlx::FromRow)]
-struct SourceContext {
-    task_summary: Option<String>,
-    agent_id: Option<String>,
-}
-
-async fn load_source_context_pg(
-    conn: &mut PgConnection,
-    session_key: Option<&str>,
-) -> Result<SourceContext, String> {
-    let source = sqlx::query_as(
-        "SELECT agent_id, session_info AS task_summary
-             FROM sessions
-             WHERE session_key = $1",
-    )
-    .bind(session_key)
-    .fetch_optional(conn)
-    .await
-    .map_err(|err| format!("load sessions source context: {err}"))?;
-    Ok(source.unwrap_or_default())
+pub fn extract_turn_reports(
+    body: &str,
+    events: &[SessionTranscriptEvent],
+) -> ApiFrictionExtraction {
+    let mut found = extract_api_friction_reports(body);
+    for event in events.iter().filter(|event| {
+        event.kind == SessionTranscriptEventKind::Assistant
+            && !event.is_error
+            && event.content.contains("API_FRICTION:")
+    }) {
+        let extra = extract_api_friction_reports(&event.content);
+        for report in extra.reports {
+            if !found.reports.contains(&report) {
+                found.reports.push(report);
+            }
+        }
+        for error in extra.parse_errors {
+            if !found.parse_errors.contains(&error) {
+                found.parse_errors.push(error);
+            }
+        }
+    }
+    found
 }
 
 pub async fn capture_api_friction_reports(
     pool: Option<&PgPool>,
     context: &ApiFrictionRecordContext<'_>,
-    reports: &[ApiFrictionReport],
-) -> Result<Vec<PendingFrictionMemory>, String> {
-    if reports.is_empty() {
-        return Ok(Vec::new());
+    extraction: &ApiFrictionExtraction,
+) -> Result<(), String> {
+    if extraction.reports.is_empty() && extraction.parse_errors.is_empty() {
+        return Ok(());
     }
     let pool = pool.ok_or(
         "postgres pool is required for API friction capture; sqlite fallback is unavailable",
@@ -242,42 +205,42 @@ pub async fn capture_api_friction_reports(
         .begin()
         .await
         .map_err(|err| format!("begin api_friction transaction: {err}"))?;
-    let pending = store_api_friction_reports(&mut tx, context, reports).await?;
+    store_api_friction_reports(&mut tx, context, extraction).await?;
     tx.commit()
         .await
         .map_err(|err| format!("commit api_friction transaction: {err}"))?;
-    Ok(pending)
+    Ok(())
 }
 
 pub async fn store_api_friction_reports(
     conn: &mut PgConnection,
     context: &ApiFrictionRecordContext<'_>,
-    reports: &[ApiFrictionReport],
-) -> Result<Vec<PendingFrictionMemory>, String> {
-    if reports.is_empty() {
-        return Ok(Vec::new());
+    extraction: &ApiFrictionExtraction,
+) -> Result<(), String> {
+    for error in &extraction.parse_errors {
+        tracing::warn!(provider = context.provider, %error, "invalid API friction marker");
     }
-    let source = load_source_context_pg(&mut *conn, context.session_key).await?;
-    let mut pending = Vec::with_capacity(reports.len());
-    for (index, report) in reports.iter().enumerate() {
-        let event_id = context.turn_id.map_or_else(
-            || uuid::Uuid::new_v4().to_string(),
-            |turn| format!("{turn}:{index}"),
+    for report in &extraction.reports {
+        let fingerprint = build_fingerprint(&report.endpoint, &report.friction_type);
+        let event_id = format!(
+            "{}:{}",
+            context.turn_id,
+            blake3::hash(fingerprint.as_bytes())
         );
-        let unremembered: bool = sqlx::query_scalar(
-            "INSERT INTO api_friction_events (
+        sqlx::query(
+            "WITH inserted AS (INSERT INTO api_friction_events (
                 id, fingerprint, endpoint, friction_type, summary, workaround, suggested_fix,
                 docs_category, keywords_json, payload_json, session_key, channel_id, provider,
-                repo_id, task_summary, agent_id, memory_backend
+                repo_id, agent_id, memory_status
              ) VALUES (
                 $1, $2, $3, $4, $5, $6, $7,
                 $8, $9, $10, $11, $12, $13,
-                $14, $15, $16, $17
-             ) ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id
-             RETURNING memory_status = 'pending'",
+                $14, (SELECT agent_id FROM sessions WHERE session_key = $11), 'skipped_backend'
+             ) ON CONFLICT (id) DO NOTHING RETURNING id)
+             SELECT pg_notify('adk_api_friction', '') FROM inserted",
         )
         .bind(&event_id)
-        .bind(build_fingerprint(&report.endpoint, &report.friction_type))
+        .bind(fingerprint)
         .bind(&report.endpoint)
         .bind(&report.friction_type)
         .bind(&report.summary)
@@ -290,20 +253,11 @@ pub async fn store_api_friction_reports(
         .bind(context.channel_id.to_string())
         .bind(context.provider)
         .bind(DEFAULT_API_FRICTION_REPO)
-        .bind(&source.task_summary)
-        .bind(&source.agent_id)
-        .bind("memento")
-        .fetch_one(&mut *conn)
+        .execute(&mut *conn)
         .await
         .map_err(|err| format!("insert api_friction_events: {err}"))?;
-        if unremembered {
-            pending.push(PendingFrictionMemory {
-                event_id,
-                request: build_memento_request(&source, report),
-            });
-        }
     }
-    Ok(pending)
+    Ok(())
 }
 
 fn normalize_fingerprint_part(value: &str) -> String {
@@ -319,72 +273,4 @@ fn build_fingerprint(endpoint: &str, friction_type: &str) -> String {
     let endpoint = normalize_fingerprint_part(endpoint);
     let friction_type = normalize_fingerprint_part(friction_type);
     format!("{endpoint}::{friction_type}")
-}
-
-const MAX_MEMORY_CONTENT_CHARS: usize = 900;
-
-fn build_memento_request(
-    source_context: &SourceContext,
-    report: &ApiFrictionReport,
-) -> MementoRememberRequest {
-    let content = truncate_chars(
-        &format!(
-            "API friction on {} ({})\nSummary: {}\nWorkaround: {}\nSuggested fix: {}\nTask: {}",
-            report.endpoint,
-            report.friction_type,
-            report.summary,
-            report.workaround.as_deref().unwrap_or("not provided"),
-            report.suggested_fix.as_deref().unwrap_or("not provided"),
-            source_context
-                .task_summary
-                .as_deref()
-                .unwrap_or("not provided"),
-        ),
-        MAX_MEMORY_CONTENT_CHARS,
-    );
-
-    MementoRememberRequest {
-        content,
-        topic: "api-friction".to_string(),
-        kind: "error".to_string(),
-        keywords: report.keywords.clone(),
-        workspace: Some("agentdesk".to_string()),
-        agent_id: Some("default".to_string()),
-        case_id: Some(build_fingerprint(&report.endpoint, &report.friction_type)),
-        goal: Some(format!("Reduce API friction for {}", report.endpoint)),
-        outcome: Some("observed".to_string()),
-        phase: Some("runtime".to_string()),
-        resolution_status: Some("open".to_string()),
-        assertion_status: Some("reported".to_string()),
-        context_summary: Some(report.summary.clone()),
-        ..MementoRememberRequest::default()
-    }
-}
-
-fn memory_backend_for_friction(
-    memory_settings: &ResolvedMemorySettings,
-) -> Option<ResolvedMemorySettings> {
-    if memory_settings.backend == MemoryBackendKind::Memento {
-        return Some(memory_settings.clone());
-    }
-    let resolved = resolve_memory_settings(None, None);
-    (resolved.backend == MemoryBackendKind::Memento).then_some(resolved)
-}
-
-async fn mark_event_memory_status_pg(
-    pg_pool: &PgPool,
-    event_id: &str,
-    status: &str,
-    error: Option<&str>,
-) {
-    let _ = sqlx::query(
-        "UPDATE api_friction_events
-             SET memory_status = $1, memory_error = $2
-             WHERE id = $3",
-    )
-    .bind(status)
-    .bind(error)
-    .bind(event_id)
-    .execute(pg_pool)
-    .await;
 }
