@@ -1786,7 +1786,7 @@ pub(super) fn shown(journal: &Value) -> (Option<&str>, &str) {
 #[tokio::test]
 async fn claude_adapter_refusal_reports_the_command_once_without_a_permission_request() {
     let start = json!({"sessionUpdate":"tool_call","toolCallId":"bash1","kind":"execute",
-        "status":"pending","rawInput":{"command":r#"rm -- "/Users/example/a b""#}});
+        "status":"pending","rawInput":{"command":r#"rm -- "/Users/example/a b" @everyone <@77> https://example.invalid"#}});
     let denied = json!({"sessionUpdate":"tool_call_update","toolCallId":"bash1","status":"failed",
         "_meta":{"claudeCode":{"toolName":"Bash","toolResponse":{"decisionReasonType":"safetyCheck",
             "message":"A built-in Claude Code safety check denied this command, not the user: Dangerous rm operation"}}}});
@@ -1813,6 +1813,12 @@ async fn claude_adapter_refusal_reports_the_command_once_without_a_permission_re
         "{sent}"
     );
     assert_eq!(notices.next(), None);
+    assert!(sent.contains("example.invalid"));
+    assert!(
+        !sent.contains("@everyone")
+            && !sent.contains("<@77>")
+            && !sent.contains("https://example.invalid")
+    );
     assert!(posts.iter().any(|post| post.contains("finished")));
 }
 
