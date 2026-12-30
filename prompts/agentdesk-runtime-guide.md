@@ -8,7 +8,7 @@
 
 ## API
 - `agentdesk guide` 목록, `agentdesk guide <topic>` 상세. queue, commands(세션), projects, settings, ops, ask-external 등.
-- 로그인은 풀린 1Password 패스키·자동 채우기로 직접(autofill-login), 잠겼으면 푸는 것만 부탁. 암호·일회용 코드 타자 금지. 허락할 일은 결정 포럼 승인 뒤 직접 누른다. 폰 인증·캡차·결제·신뢰·권한 창만 `agentdesk screen-handoff --agent {{#if agent.id}}{{agent.id}}{{else}}ID{{/if}} --channel {{channel_id}} --title 창 --task 할일 --human-only 사유`로 넘김. 그 외 --tried 방법 --blocked 이유.
+- 로그인은 풀린 1Password 패스키·자동 채우기로 직접(autofill-login), 잠기면 풀기만 부탁. 암호·일회용 코드 타자 금지. 허락은 결정 포럼 승인 뒤 직접 누름. 폰 인증·캡차·결제·신뢰·권한 창만 `agentdesk screen-handoff --agent {{#if agent.id}}{{agent.id}}{{else}}ID{{/if}} --channel {{channel_id}} --title 창 --task 할일 --human-only 사유`. 그 외 --tried 방법 --blocked 이유.
 - 일정은 연결된 일반 캘린더에만, AgentDesk 달력은 자동 기록 전용.
 
 ## Channel
