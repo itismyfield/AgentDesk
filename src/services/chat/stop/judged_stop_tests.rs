@@ -5,6 +5,9 @@ use crate::domain::ids::{ChannelId, MessageId, UserId};
 
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::SharedData;
+use crate::services::chat::actions::stop::{command_text, run_slash_stop};
+use crate::services::chat::input::start::provider_dispatch::OwnerTurn;
+use crate::services::chat::queue::waiting_inputs::list_waiting_inputs;
 use crate::services::chat::status::HealthRegistry;
 use crate::services::chat::stop::judged_stop::{ChannelStop, CommandStop, begin_user_stop};
 use crate::services::chat::stop::stop_host::tests::{
@@ -13,6 +16,9 @@ use crate::services::chat::stop::stop_host::tests::{
 use crate::services::provider::CancelToken;
 use crate::services::turn_lifecycle::{
     TurnLifecycleTarget, stop_turn_preserving_queue_without_cancel_event,
+};
+use crate::services::turn_orchestrator::{
+    ChannelMailboxHandle, queued_head::v2::source_admission::Admitted, test_support::queue_item,
 };
 
 #[test]
@@ -203,6 +209,202 @@ fn a_judged_cancel_leaves_a_turn_that_replaced_the_judged_one() {
         assert!(!next.cancelled.load(Ordering::SeqCst));
         assert!(mailbox_holds(&shared, channel, &next).await);
     });
+}
+
+async fn stop_reply(shared: &Arc<SharedData>, channel: ChannelId, slash: bool) -> String {
+    let provider = &shared.provider;
+    if slash {
+        run_slash_stop(shared, provider, channel).await.text()
+    } else {
+        command_text(&begin_user_stop(shared, provider, channel, "!stop").await)
+    }
+}
+
+async fn queued_pair(shared: &SharedData, channel: ChannelId) -> ChannelMailboxHandle {
+    let mailbox = shared.mailbox(channel);
+    let queue = shared.queue_persistence_context(&shared.provider);
+    mailbox.v2_ensure_channel(&queue, channel).await.unwrap();
+    for id in [channel.get() + 1, channel.get() + 2] {
+        let item = queue_item(channel.get(), id, 7, 1, "queued");
+        assert_eq!(
+            mailbox.v2_admit_ticket(item, id.to_string()).await.unwrap(),
+            Admitted::Queued
+        );
+    }
+    mailbox
+}
+
+async fn waiting(mailbox: &ChannelMailboxHandle) -> Vec<u64> {
+    list_waiting_inputs(mailbox)
+        .await
+        .unwrap()
+        .into_iter()
+        .rev()
+        .map(|item| item.message_id)
+        .collect()
+}
+
+#[tokio::test]
+async fn stop_after_admission_survives_restart_and_keeps_later_inputs() {
+    use crate::services::chat::outbound::completed_turn_ledger::settled_user_msg_ids;
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let provider = ProviderKind::Antigravity;
+    let runtime = || {
+        let mut shared = crate::services::chat::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+        shared
+    };
+    for slash in [false, true] {
+        let id = if slash { 13_023_010 } else { 13_023_020 };
+        let channel = ChannelId::new(id);
+        let shared = runtime();
+        let mailbox = queued_pair(&shared, channel).await;
+        let other = queued_pair(&shared, ChannelId::new(id + 100)).await;
+        assert_eq!(
+            stop_reply(&shared, channel, slash).await,
+            "시작하기 전에 멈췄어요."
+        );
+        let later = queue_item(id, id + 3, 7, 1, "later");
+        mailbox
+            .v2_admit_ticket(later, (id + 3).to_string())
+            .await
+            .unwrap();
+        assert_eq!(waiting(&mailbox).await, [id + 2, id + 3]);
+        assert_eq!(waiting(&other).await, [id + 101, id + 102]);
+        drop((shared, mailbox, other));
+
+        let restarted = runtime();
+        let mailbox = restarted.mailbox(channel);
+        let queue = restarted.queue_persistence_context(&provider);
+        assert!(mailbox.v2_adopt_kept_file(&queue, channel).await.unwrap());
+        assert!(settled_user_msg_ids(&provider, id).contains(&(id + 1)));
+        let replay = queue_item(id, id + 1, 7, 1, "queued");
+        assert_eq!(
+            mailbox
+                .v2_admit_ticket(replay, (id + 1).to_string())
+                .await
+                .unwrap(),
+            Admitted::Duplicate
+        );
+        assert_eq!(waiting(&mailbox).await, [id + 2, id + 3]);
+        let (next, _result) = OwnerTurn::claimed_for_test(&restarted, channel).await;
+        assert_eq!(next.claim().front().1.message_id, id + 2);
+    }
+}
+
+#[tokio::test]
+async fn claimed_stop_and_start_serialize_without_losing_the_next_input() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let shared = crate::services::chat::make_shared_data_for_tests();
+    #[derive(Clone, Copy)]
+    enum Order {
+        Stopped,
+        StartingDuringStop,
+        Started,
+    }
+    use Order::*;
+    let cases = [false, true]
+        .into_iter()
+        .flat_map(|slash| [Stopped, StartingDuringStop, Started].map(|order| (slash, order)));
+    for (index, (slash, order)) in cases.enumerate() {
+        let id = 13_023_200 + 10 * index as u64;
+        let channel = ChannelId::new(id);
+        let mailbox = queued_pair(&shared, channel).await;
+        let (turn, _result) = OwnerTurn::claimed_for_test(&shared, channel).await;
+        let token = Arc::new(CancelToken::new());
+        let front = turn.claim().front().clone();
+        let queue = shared.queue_persistence_context(&shared.provider);
+        let start = mailbox.try_start_owner_front(
+            (token.clone(), UserId::new(7)),
+            front.clone(),
+            queue.clone(),
+        );
+        let stop = stop_reply(&shared, channel, slash);
+        let (result, answer) = match order {
+            Stopped => {
+                let answer = stop.await;
+                (start.await, answer)
+            }
+            StartingDuringStop => {
+                let (answer, result) = tokio::join!(biased; stop, start);
+                (result, answer)
+            }
+            Started => tokio::join!(biased; start, stop),
+        };
+        let start_first = !matches!(order, Stopped);
+        assert_eq!(result.started, start_first);
+        assert_eq!(token.cancelled.load(Ordering::Acquire), start_first);
+        if start_first {
+            assert_eq!(answer, crate::services::chat::stop::STOPPING_RESPONSE);
+            assert!(mailbox_holds(&shared, channel, &token).await);
+        } else {
+            assert_eq!(answer, "시작하기 전에 멈췄어요.");
+            assert_eq!(waiting(&mailbox).await, [id + 2]);
+        }
+        assert!(
+            !mailbox
+                .try_start_owner_front((token, UserId::new(7)), front, queue)
+                .await
+                .started
+        );
+        assert_eq!(waiting(&mailbox).await.last(), Some(&(id + 2)));
+    }
+}
+
+#[tokio::test]
+async fn overlapping_stops_cannot_withdraw_the_next_input() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let shared = crate::services::chat::make_shared_data_for_tests();
+    let channel = ChannelId::new(13_023_280);
+    let mailbox = queued_pair(&shared, channel).await;
+    let stop = |reason| begin_user_stop(&shared, &shared.provider, channel, reason);
+    let answers = tokio::join!(biased; stop("!stop"), stop("/stop"));
+    use CommandStop::{NoActiveTurn, StoppedBeforeStart};
+    assert!(matches!(
+        answers,
+        (StoppedBeforeStart, NoActiveTurn) | (NoActiveTurn, StoppedBeforeStart)
+    ));
+    assert_eq!(waiting(&mailbox).await, [channel.get() + 2]);
+}
+
+#[tokio::test]
+async fn forwarded_stop_only_withdraws_person_input_including_continuation() {
+    use crate::services::chat::actions::stop::{remote_cancel_reply, run_hosted_cancel};
+    use std::time::{Duration, Instant};
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let (shared, registry) = runtime().await;
+    let provider = &shared.provider;
+    for (id, source) in [
+        (13_023_301, "a2ui_card"),
+        (13_023_302, "handoff"),
+        (13_023_303, "routine-runtime"),
+    ] {
+        let channel = ChannelId::new(id);
+        let mailbox = shared.mailbox(channel);
+        let queue = shared.queue_persistence_context(provider);
+        mailbox.v2_ensure_channel(&queue, channel).await.unwrap();
+        let item = queue_item(id, id + 10, 7, 1, "continue");
+        let context = serde_json::json!({
+            "origin":"headless", "source":source, "request_owner":7,
+            "metadata":{"human_input":{"source":source, "origin_id":format!("origin-{id}")}}
+        });
+        mailbox
+            .v2_admit_ticket_with_context(item, id.to_string(), context)
+            .await
+            .unwrap();
+        let _ = run_hosted_cancel(&registry, provider, id, None).await;
+        assert_eq!(waiting(&mailbox).await, [id + 10]);
+        let deadline = Some(Instant::now() + Duration::from_secs(5));
+        let answer = run_hosted_cancel(&registry, provider, id, deadline).await;
+        if source == "a2ui_card" {
+            let answer = answer.unwrap();
+            assert_eq!(remote_cancel_reply(&answer), "시작하기 전에 멈췄어요.");
+            assert_eq!(answer["settlement"], "settled");
+            assert!(waiting(&mailbox).await.is_empty());
+        } else {
+            assert_eq!(waiting(&mailbox).await, [id + 10]);
+        }
+    }
 }
 
 #[path = "native_stop_contract_tests.rs"]

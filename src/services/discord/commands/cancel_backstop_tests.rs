@@ -443,6 +443,123 @@ fn pending(author: UserId, id: MessageId) -> Intervention {
 }
 
 #[tokio::test]
+async fn both_stop_commands_reply_once_and_clear_only_the_stopped_input_pg() {
+    use crate::db::chat_cards;
+    use crate::services::chat::{self, marks::TurnViewTarget, outbound::bot_http};
+    use chat::queue::{
+        cancel_backstop_test_support as wake, input_owner::ingress,
+        waiting_inputs::list_waiting_inputs,
+    };
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+        "stop_before_start",
+        "stop before start",
+    )
+    .await;
+    let pool = db.connect_and_migrate_with_max_connections(4).await;
+    let mock = discord_mock::DiscordMockState::new();
+    let transport = ActionTransport::new(mock.clone()).await;
+    let ctx = &transport.ctx;
+    let channel = ChannelId::new(discord_mock::CHANNEL_ID);
+    let author = UserId::new(discord_mock::USER_ID);
+    let provider = ProviderKind::Antigravity;
+    let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+    shared.settings.write().await.owner_user_id = Some(author.get());
+    shared
+        .http
+        .gateway
+        .set(bot_http::connection(ctx.clone()))
+        .unwrap();
+    let view = &shared.turn_view_reconciler;
+    view.record_test_reactions(bot_http::test_outbound(ctx.http.clone()));
+    let data = Data {
+        shared: shared.clone(),
+        token: "test-token".into(),
+        provider,
+    };
+    let first = channel.get() + 101;
+    let second = first + 1;
+    let previous = wake::set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+    for id in [first, second] {
+        let mut request = chat::input::test_fixture::intake_request(channel.get(), id);
+        request.request_owner = author;
+        let accepted = ingress::intake(
+            &shared,
+            &data.provider,
+            &request,
+            vec![],
+            ingress::IntakeSource::Live,
+        )
+        .await;
+        assert_eq!(accepted, Some(ingress::Intake::Accepted));
+    }
+    let visible = |id, emoji| {
+        let target = TurnViewTarget::intake_user_message(channel, MessageId::new(id));
+        view.ops()
+            .iter()
+            .rev()
+            .find(|op| op.target == target && op.emoji == emoji)
+            .is_some_and(|op| op.add)
+    };
+    assert!(visible(first, '⏳') && visible(second, '📬'));
+    let card = json!({"createSurface":{"oneShot":true}});
+    let payload = json!({"origin_id":"a2ui:pending:1", "auto_continue":"run"});
+    let at = (channel.get(), None, second + 2);
+    let agent = ("agent", data.provider.as_str());
+    assert!(
+        chat_cards::publish(&pool, "pending", at, agent, card.clone())
+            .await
+            .unwrap()
+    );
+    let click = (channel.get() as i64, at.2 as i64, author.get() as i64);
+    assert!(
+        chat_cards::press(
+            &pool,
+            "pending",
+            click,
+            agent.1,
+            0,
+            card,
+            Some(payload.clone())
+        )
+        .await
+        .unwrap()
+    );
+    let msg = discord_mock::user_message(second + 1, "!stop");
+    assert!(
+        super::text_commands::handle_text_command(ctx, &msg, &data, channel, "!stop")
+            .await
+            .unwrap()
+    );
+    assert!(!visible(first, '⏳') && visible(second, '📬'));
+    assert!(!chat_cards::claim_pending(&pool, "local", &payload).await);
+    let mailbox = shared.mailbox(channel);
+    let waiting = list_waiting_inputs(&mailbox).await.unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].message_id, second);
+    let stopped = "시작하기 전에 멈췄어요.";
+    let post = (channel.get(), stopped.to_owned());
+    assert_eq!(
+        mock.channel_posts.lock().unwrap().as_slice(),
+        std::slice::from_ref(&post)
+    );
+    assert!(
+        invoke_real_stop_action(ctx, &data, channel, author, false)
+            .await
+            .unwrap()
+    );
+    wake::set_owner_wake_for_tests(channel, previous);
+    assert!(!visible(second, '📬'));
+    assert!(list_waiting_inputs(&mailbox).await.unwrap().is_empty());
+    assert_eq!(*mock.channel_posts.lock().unwrap(), [post.clone(), post]);
+    assert!(transport.initial_contents().is_empty());
+    assert_eq!(transport.followup_contents(), [stopped]);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
     use crate::services::chat::{self, queue::cancel_backstop_test_support as wake};
     use chat::finish::test_support::{
