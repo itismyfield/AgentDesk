@@ -15,6 +15,7 @@ pub use futures::future::BoxFuture as PortFuture;
 #[must_use]
 pub enum ManagedReset {
     Applied(Option<String>),
+    SaveFailed(String),
     Refused(String),
 }
 

@@ -170,7 +170,7 @@ fn codex_abort_before_the_first_answer_yields_one_cancelled_line() {
     assert_eq!(lines[0].unit_key.native_key, "ours#turn_end");
     assert_eq!(
         lines[0].payload,
-        "답변을 멈췄어요. 따로 하실 일은 없어요.\n-# 작업 정보 · 2초 (15:00)"
+        "답변을 멈췄어요. 실행 중이던 명령은 남아 있을 수 있어요.\n-# 작업 정보 · 2초 (15:00)"
     );
     assert!(derive.derive(&abort).is_empty());
 

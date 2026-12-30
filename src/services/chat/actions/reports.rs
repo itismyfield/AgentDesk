@@ -320,7 +320,9 @@ pub async fn build_queue_report(
     let mut queues = mailbox_queue_snapshots(shared).await;
     let mut incomplete = false;
     if let Some(channels) = visible {
-        for (id, snapshot) in read_catalog(provider, &shared.token_hash).snapshots {
+        let catalog = read_catalog(provider, &shared.token_hash);
+        incomplete = catalog.has_read_error(|id| channels.contains(&id.to_string()));
+        for (id, snapshot) in catalog.snapshots {
             queues
                 .entry(id)
                 .or_insert_with(|| restored(snapshot.into_items()));
@@ -366,6 +368,9 @@ pub(super) fn queue_report(
         return (format!("## {title}\n{note}"), None);
     }
     let mut front = format!("## {title} · {}개", items.len());
+    if incomplete {
+        front.push_str("\n일부 채널의 대기열을 읽지 못했어요.");
+    }
     let mut full = front.clone();
     let mut more = false;
     for (i, (id, item)) in items.iter().enumerate() {

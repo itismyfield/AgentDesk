@@ -130,6 +130,7 @@ use crate::services::cluster::attachment_transfer::{
 #[derive(Default)]
 pub struct RuntimeHttpCache {
     pub(in crate::services::chat) routine_identity: Arc<()>,
+    pub(super) archived_cards: dashmap::DashMap<String, super::pg_wakeup::Subscription>,
     pub gateway: tokio::sync::OnceCell<Connection>,
     pub cached_bot_token: tokio::sync::OnceCell<String>,
 }
