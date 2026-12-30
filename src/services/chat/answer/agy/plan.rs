@@ -276,9 +276,14 @@ impl Plan {
                 .iter()
                 .any(|prefix| s.starts_with(*prefix))
         };
+        let original = seal
+            .key
+            .discord_message()
+            .filter(|_| seal.steered.is_empty());
+        let interrupted = footer_text.lines().next() == Some(INTERRUPTED_MARK);
         footer.title = match () {
             _ if shows_stop(footer_text)
-                || footer_text.lines().next() == Some(INTERRUPTED_MARK)
+                || interrupted && original.is_none()
                 || lines().any(Screen::is_interruption) =>
             {
                 Some(turn_summary_line::INTERRUPTED_TITLE)
@@ -289,9 +294,9 @@ impl Plan {
             _ if notices().any(restored) => Some(turn_summary_line::NEW_CHAT_TITLE),
             _ => None,
         };
-        if footer.title == Some("모델 확인") && seal.steered.is_empty() {
-            footer.reply_to = seal.key.discord_message();
-        } else if footer.title == Some("답변 확인") && seal.steered.is_empty() {
+        if footer.title == Some("모델 확인") || interrupted {
+            footer.reply_to = original;
+        } else if footer.title == Some("답변 확인") && original.is_some() {
             use crate::domain::provider_error::FailureCause::*;
             use crate::services::turn_summary_line::failure_notice;
             if [Limit, Model, Authentication, Connection, Other]
@@ -304,7 +309,7 @@ impl Plan {
                         .is_some_and(|summary| lines().any(|line| line.starts_with(summary)))
                 })
             {
-                footer.reply_to = seal.key.discord_message();
+                footer.reply_to = original;
             }
         }
 

@@ -121,9 +121,9 @@ impl Fixture {
 
 #[derive(Default)]
 pub(crate) struct Wire {
-    titles: Mutex<Vec<Option<&'static str>>>,
+    titles: Arc<Mutex<Vec<Option<&'static str>>>>,
     attachments: Mutex<Vec<Vec<u8>>>,
-    replies: Mutex<Vec<(String, u64)>>,
+    replies: Arc<Mutex<Vec<(String, u64)>>>,
     alarms: Option<crate::services::tui_o::alarm::AlarmRouter>,
     other_bot: AtomicBool,
     pub(super) messages: Arc<Mutex<Vec<Evidence>>>,
