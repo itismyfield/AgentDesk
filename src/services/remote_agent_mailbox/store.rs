@@ -15,7 +15,11 @@ const CALL_FIELDS: &str = "request_id,service,reply_text AS reply,deadline_at,
               AND terminal_digest IN ('reply_too_long','reply_rejected') THEN terminal_digest
          ELSE state END AS state,
     CASE WHEN service='grokbot' AND state='timed_out' AND terminal_digest IN ('not_started','start_unconfirmed')
-         THEN 'start_unconfirmed' END AS reason";
+         THEN 'start_unconfirmed'
+         WHEN service='grokbot' AND terminal_digest='grok_timeout'
+         THEN '그록봇 앱이 답하지 않았다. 맥의 허용 창이 떠 있을 수 있다'
+         WHEN service='grokbot' AND terminal_digest='node_offline'
+         THEN home_node || ' 노드가 꺼져 있어 그록봇에 보내지 못했다' END AS reason";
 
 fn digest(text: &str) -> String {
     blake3::hash(text.as_bytes()).to_hex().to_string()
@@ -118,23 +122,41 @@ struct Asked {
 pub async fn ask(pool: &PgPool, question: Question<'_>) -> Result<Call, Error> {
     check_question(&question)?;
     let input_digest = digest(question.text);
+    let node = question.mailbox.node(question.service);
+    let offline = if question.service == "grokbot" && node != "single-node" {
+        let ttl = crate::config::snapshot()
+            .map(|c| c.cluster.lease_ttl_secs)
+            .unwrap_or_else(|| crate::config::ClusterConfig::default().lease_ttl_secs);
+        !crate::services::cluster::node_registry::list_worker_nodes(pool, ttl)
+            .await
+            .map_err(|_| Error::Storage)?
+            .iter()
+            .any(|n| n["instance_id"] == node && n["status"] == "online")
+    } else {
+        false
+    };
     sqlx::query(
         "WITH new AS (INSERT INTO remote_agent_requests
          (request_id,caller_agent_id,service,home_node,mailbox,request_text,input_digest,
-          accepted_at,deadline_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,statement_timestamp(),
-                 statement_timestamp()+CASE WHEN $3='pickle' THEN INTERVAL '2 hours' ELSE INTERVAL '600 seconds' END)
+          accepted_at,deadline_at,state,settled_at,terminal_digest)
+         SELECT $1,$2,$3,$4,$5,$6,$7,statement_timestamp(),
+                statement_timestamp()+CASE WHEN $3='pickle' THEN INTERVAL '2 hours' ELSE INTERVAL '600 seconds' END,
+                CASE WHEN $9 THEN 'registration_failed' ELSE 'registered' END,
+                CASE WHEN $9 THEN statement_timestamp() END, CASE WHEN $9 THEN 'node_offline' END
+         WHERE NOT $9 OR NOT EXISTS (SELECT 1 FROM remote_agent_requests
+                                    WHERE caller_agent_id=$2 AND service=$3 AND settled_at IS NULL)
          ON CONFLICT DO NOTHING RETURNING request_id)
-         SELECT pg_notify('adk_cluster_intake',json_build_array($8::text,'')::text) FROM new",
+         SELECT pg_notify('adk_cluster_intake',json_build_array($8::text,'')::text) FROM new WHERE NOT $9",
     )
     .bind(question.request_id)
     .bind(question.caller_agent_id)
     .bind(question.service)
-    .bind(&question.mailbox.home_node)
+    .bind(node)
     .bind(endpoint(question.mailbox))
     .bind(question.text)
     .bind(&input_digest)
     .bind(WAKE_TARGET)
+    .bind(offline)
     .execute(pool)
     .await?;
     let asked: Asked = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -288,7 +310,7 @@ pub(super) async fn queue(
 
 enum Terminal<'a> {
     Final(&'a str),
-    InvalidReply(&'a str),
+    Failed(&'a str),
     TimedOut,
     Rejected,
     Unknown,
@@ -301,9 +323,7 @@ async fn settle(
 ) -> Result<(), Error> {
     let (state, reason, content) = match outcome {
         Terminal::Final(text) => ("final", "remote_agent.reply", text),
-        Terminal::InvalidReply(code) => {
-            ("registration_failed", "remote_agent.reply_rejected", code)
-        }
+        Terminal::Failed(code) => ("registration_failed", "remote_agent.reply_rejected", code),
         Terminal::TimedOut => (
             "timed_out",
             "remote_agent.timeout",
@@ -331,7 +351,7 @@ async fn settle(
     .bind(row.request_id)
     .bind(state)
     .bind(match outcome {
-        Terminal::InvalidReply(code) => code.to_owned(),
+        Terminal::Failed(code) => code.to_owned(),
         Terminal::TimedOut if row.grokbot && row.wake_accepted && row.state == "registered" => {
             "start_unconfirmed".to_owned()
         }
@@ -353,9 +373,9 @@ pub(super) async fn finish_wake(
     let mut tx = pool.begin().await?;
     let row = lock(&mut tx, mailbox, id).await?;
     let open = row.terminal_digest.is_none();
-    let invalid_answer = row.grokbot && matches!(result, WakeResult::InvalidReply(_));
+    let grok_failure = row.grokbot && matches!(result, WakeResult::Failed(_));
     if (open && (!row.grokbot || row.deadline_at > Utc::now()))
-        || (invalid_answer && (open || row.late_reply))
+        || (grok_failure && (open || row.late_reply))
     {
         match result {
             WakeResult::Accepted | WakeResult::Rejected | WakeResult::Unknown
@@ -382,9 +402,7 @@ pub(super) async fn finish_wake(
                 .await?;
             }
             WakeResult::Rejected => settle(&mut tx, &row, Terminal::Rejected).await?,
-            WakeResult::InvalidReply(code) => {
-                settle(&mut tx, &row, Terminal::InvalidReply(code)).await?
-            }
+            WakeResult::Failed(code) => settle(&mut tx, &row, Terminal::Failed(code)).await?,
             WakeResult::Unknown if row.grokbot || row.pickle => {}
             WakeResult::Unknown => settle(&mut tx, &row, Terminal::Unknown).await?,
         }
@@ -621,9 +639,201 @@ mod tests {
 
     use super::*;
     use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::cluster::node_registry;
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
     use axum::{Json, Router, http::StatusCode, routing::post};
     use serde_json::{Value, json};
     use tokio::net::TcpListener;
+
+    const GROK_ID: Uuid = Uuid::from_u128(12868);
+
+    async fn ask_grokbot(pool: &PgPool, mailbox: &Mailbox) -> Call {
+        ask(
+            pool,
+            Question {
+                request_id: GROK_ID,
+                caller_agent_id: "reader",
+                service: "grokbot",
+                mailbox,
+                text: "search",
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    async fn grokbot_call(nodes: &[&str]) -> (Call, String) {
+        use std::{env, fs, os::unix::fs::PermissionsExt};
+
+        let mut config = crate::config::Config::default();
+        config.cluster.enabled = true;
+        if let Ok(node) = env::var("ADK_GROK_WORKER") {
+            config.cluster.instance_id = Some(node);
+            let mailbox = env::var("ADK_GROK_MAILBOX").unwrap();
+            config.remote_agents.mailbox = Some(serde_json::from_str(&mailbox).unwrap());
+            install(&config, false, true);
+            assert!(is_home());
+            let pool = PgPool::connect(&env::var("ADK_GROK_TEST_DB").unwrap())
+                .await
+                .unwrap();
+            let worker = run(
+                Arc::new(pool.clone()),
+                futures::stream::pending(),
+                Duration::from_millis(100),
+            );
+            let settled = poll_within(
+                async || {
+                    let call = answer(&pool, "reader", GROK_ID).await.unwrap();
+                    match call.state.as_str() {
+                        "final" | "registration_failed" => Ok(call),
+                        _ => Err(call.state),
+                    }
+                },
+                WAIT_CAP,
+                "grokbot settlement",
+            );
+            let call = tokio::select! {
+                () = worker => panic!("worker stopped"),
+                result = settled => result.unwrap(),
+            };
+            return (call, fs::read_to_string("grok.calls").unwrap());
+        }
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let socket = TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let mut mailbox = json!({"home_node":"home","register":"127.0.0.1:1","replies":socket});
+        if nodes != ["home"] {
+            mailbox["grokbot_node"] = json!("login");
+        }
+        for node in nodes {
+            config.cluster.instance_id = Some(node.to_string());
+            node_registry::register_boot_for_tests(&pool, &config, config.cluster.role)
+                .await
+                .unwrap();
+        }
+        let mailbox = serde_json::from_value(mailbox).unwrap();
+        assert_eq!(ask_grokbot(&pool, &mailbox).await.state, "registered");
+        let dir = tempfile::tempdir().unwrap();
+        let grok = dir.path().join("grok");
+        fs::write(
+            &grok,
+            r#"#!/bin/sh
+echo "$ADK_GROK_WORKER $1" >> "$0.calls"
+if [ "$1" = send ]; then
+    /bin/cat >/dev/null
+    echo '{"state":"accepted"}'
+elif [ "$ADK_GROK_WORKER" = home ] && [ ! -f "$0.pid" ]; then
+    trap 'wait; exit 1' TERM
+    /bin/sleep 17 &
+    echo $! > "$0.pid"
+    wait
+else
+    echo '{"state":"final","reply":"found"}'
+fi
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&grok, fs::Permissions::from_mode(0o700)).unwrap();
+        let test = std::thread::current().name().unwrap().to_owned();
+        let workers = nodes
+            .iter()
+            .map(|node| {
+                tokio::process::Command::new(env::current_exe().unwrap())
+                    .args(["--exact", &test, "--nocapture"])
+                    .current_dir(dir.path())
+                    .env("ADK_GROK_WORKER", node)
+                    .env("ADK_GROK_MAILBOX", serde_json::to_string(&mailbox).unwrap())
+                    .env("ADK_GROK_TEST_DB", &db.database_url)
+                    .env("PATH", dir.path())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        for mut worker in workers {
+            assert!(worker.wait().await.unwrap().success());
+        }
+        let settled = answer(&pool, "reader", GROK_ID).await.unwrap();
+        pool.close().await;
+        db.drop().await;
+        if nodes == ["home"] {
+            let pid = fs::read_to_string(grok.with_extension("pid")).unwrap();
+            assert!(!crate::services::process::process_is_alive(
+                pid.trim().parse().unwrap()
+            ));
+        }
+        (
+            settled,
+            fs::read_to_string(grok.with_extension("calls")).unwrap(),
+        )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn grokbot_stalled_read_closes_once_pg() {
+        let (call, calls) = grokbot_call(&["home"]).await;
+        assert_eq!(calls, "home send\nhome read\n");
+        assert_eq!(call.state, "registration_failed");
+        assert_eq!(
+            call.reason.as_deref(),
+            Some("그록봇 앱이 답하지 않았다. 맥의 허용 창이 떠 있을 수 있다")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn grokbot_only_selected_worker_sends_pg() {
+        let (call, calls) = grokbot_call(&["home", "login"]).await;
+        assert_eq!(calls, "login send\nlogin read\n");
+        assert_eq!(call.reply.as_deref(), Some("found"));
+    }
+
+    #[tokio::test]
+    async fn grokbot_offline_at_acceptance_pg() {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let mut config = crate::config::Config::default();
+        config.cluster.enabled = true;
+        config.cluster.instance_id = Some("login".into());
+        config.cluster.heartbeat_interval_secs = 1;
+        node_registry::register_boot_for_tests(&pool, &config, config.cluster.role)
+            .await
+            .unwrap();
+        poll_within(
+            async || {
+                let nodes = node_registry::list_worker_nodes(&pool, 2).await?;
+                nodes
+                    .iter()
+                    .any(|n| n["instance_id"] == "login" && n["status"] == "offline")
+                    .then_some(())
+                    .ok_or_else(|| "heartbeat still valid".into())
+            },
+            WAIT_CAP,
+            "worker heartbeat expiry",
+        )
+        .await
+        .unwrap();
+        node_registry::run_leader_intake_retry_maintenance_once(&pool, "home", 1, 1, || None)
+            .await
+            .unwrap();
+        let mailbox = serde_json::from_value(json!({
+            "home_node":"home","grokbot_node":"login",
+            "register":"127.0.0.1:1","replies":"127.0.0.1:2"
+        }))
+        .unwrap();
+        let call = ask_grokbot(&pool, &mailbox).await;
+        let stored = answer(&pool, "reader", GROK_ID).await.unwrap();
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(call.state, "registration_failed");
+        assert_eq!(call.reason, stored.reason);
+        assert!(call.reason.unwrap().contains("login"));
+    }
 
     async fn outcome(pool: &PgPool, id: Uuid) -> (String, Option<i64>) {
         sqlx::query_as("SELECT state,outbox_id FROM remote_agent_requests WHERE request_id=$1")
@@ -656,6 +866,7 @@ mod tests {
         let replies = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mailbox = Mailbox {
             home_node: "home".into(),
+            grokbot_node: String::new(),
             register: register.local_addr().unwrap(),
             replies: replies.local_addr().unwrap(),
         };

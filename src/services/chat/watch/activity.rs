@@ -577,21 +577,35 @@ async fn read_now(
     #[cfg(unix)]
     use crate::services::claude_tui::busy_inject::Screen;
     #[cfg(unix)]
-    let observe = async |nonce: &str, screen: Screen| {
+    let observe = async |nonce: &str, screen: Option<Screen>| {
         let Some(mailbox) = shared.mailbox_peek(channel) else {
-            return;
+            return Some(false);
         };
         let nonce = nonce.to_owned();
+        let now = crate::services::chat::queue::input_owner::drive::wall_ms(channel.get());
         let observed = mailbox
-            .v2_request(move |slot| match slot {
-                Some(owner) => owner.observe_first_screen(&nonce, screen),
-                None => Ok(false),
+            .v2_request(move |slot| {
+                let Some(owner) = slot else {
+                    return Ok((false, false));
+                };
+                let wake = match screen {
+                    Some(screen) => owner.observe_first_screen(&nonce, screen)?,
+                    None => false,
+                };
+                Ok((wake, owner.missing_start(now) == Some(nonce.as_str())))
             })
             .await;
         match observed {
-            Ok(true) => shared.owner_wake(channel),
-            Err(error) => tracing::warn!(%channel, %error, "first screen observation not recorded"),
-            _ => {}
+            Ok((wake, missing_start)) => {
+                if wake {
+                    shared.owner_wake(channel);
+                }
+                Some(missing_start)
+            }
+            Err(error) => {
+                tracing::warn!(%channel, %error, "first screen observation not recorded");
+                None
+            }
         }
     };
     #[cfg(unix)]
@@ -605,21 +619,29 @@ async fn read_now(
                     tokio::task::spawn_blocking(move || HostReading::read(pending, tick)).await
                     && reattach_route(channel.get()).as_ref() == Some(&read.route)
                 {
-                    choice_window::note(channel.get(), &read, None);
                     if read.first_screen && *provider == ProviderKind::Claude {
-                        use Osc7501State::Blocked;
-                        let nonce = read.nonce;
-                        match (read.liveness, read.status.map(|s| s.state)) {
-                            (SessionLiveness::Missing, _) => observe(&nonce, Screen::Gone).await,
-                            (_, Some(Blocked)) => observe(&nonce, Screen::Blocked).await,
+                        match (read.liveness, read.status.as_ref().map(|s| s.state)) {
+                            (SessionLiveness::Missing, _) => {
+                                choice_window::note(channel.get(), &read, None);
+                                let _ = observe(&read.nonce, Some(Screen::Gone)).await;
+                            }
                             (SessionLiveness::ProbeFailed, _) => {}
-                            _ => awaiting_start = Some(nonce),
+                            (_, Some(Osc7501State::Blocked)) => {
+                                match observe(&read.nonce, Some(Screen::Blocked)).await {
+                                    Some(true) => awaiting_start = Some(read),
+                                    Some(false) => choice_window::note(channel.get(), &read, None),
+                                    None => {}
+                                }
+                            }
+                            _ => awaiting_start = Some(read),
                         }
+                    } else {
+                        choice_window::note(channel.get(), &read, None);
                     }
                 }
             } else if let Some(bound) = &run {
                 if *provider == ProviderKind::Claude {
-                    observe(&bound.record.execution_nonce, Screen::Ready).await;
+                    let _ = observe(&bound.record.execution_nonce, Some(Screen::Ready)).await;
                 }
             } else {
                 choice_window::forget(channel.get(), &shared.token_hash, provider.as_str());
@@ -648,11 +670,31 @@ async fn read_now(
                 if _quiet.is_some()
                     && *provider == ProviderKind::Claude
                     && observed.reason != "superseded"
-                    && let Some(snapshot) = &stamp.snapshot
-                    && let Some((nonce, signal)) = snapshot.first_screen_signal()
-                    && (awaiting_start.as_deref() == Some(nonce) || signal == Screen::Gone)
                 {
-                    observe(nonce, signal).await;
+                    let signal = stamp
+                        .snapshot
+                        .as_ref()
+                        .and_then(|s| s.first_screen_signal());
+                    if let Some(read) = awaiting_start {
+                        let status = signal
+                            .filter(|(nonce, _)| *nonce == read.nonce)
+                            .map(|(_, s)| s);
+                        match observe(&read.nonce, status).await {
+                            Some(true)
+                                if stamp
+                                    .snapshot
+                                    .as_ref()
+                                    .is_some_and(|s| s.pending_start(&read.nonce)) =>
+                            {
+                                choice_window::starting(channel.get(), &read)
+                            }
+                            Some(false) if status.is_some() => choice_window::clear(channel.get()),
+                            Some(false) => choice_window::note(channel.get(), &read, None),
+                            Some(true) | None => {}
+                        }
+                    } else if let Some((nonce, Screen::Gone)) = signal {
+                        let _ = observe(nonce, Some(Screen::Gone)).await;
+                    }
                 }
                 return Reading {
                     observed,

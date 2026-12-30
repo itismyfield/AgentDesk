@@ -1259,9 +1259,7 @@ async fn a_codex_session_that_waits_for_sign_in_is_kept_and_its_first_prompt_arr
         }
         let (_, mut read) = retry_probe::take().expect("the input waits for the answer");
         let mut look = || {
-            block_in_place(|| {
-                read(|record| hosted_run::of(record).unwrap().asks_approval() == Ok(true))
-            })
+            block_in_place(|| read(|record| hosted_run::of(record)?.asks_approval().ok()).screen())
         };
         assert_eq!(look(), Screen::Blocked, "{kind:?}");
         rig.answers();
