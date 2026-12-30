@@ -61,10 +61,17 @@ def observed_target_mailbox(payload, channel, provider):
 
 def observed_queued_inputs(payload, channel, provider):
     rows = payload.get("inputs")
-    if (payload.get("channel_id") != channel or payload.get("provider") != provider
-            or not isinstance(rows, list) or type(payload.get("count")) is not int
-            or payload["count"] != len(rows)):
+    if (
+        payload.get("channel_id") != channel
+        or "provider" not in payload
+        or not isinstance(rows, list)
+        or type(payload.get("count")) is not int
+        or payload["count"] != len(rows)
+    ):
         raise assertions.AssertionError("target queue identity or count mismatch")
+    owner = payload["provider"]
+    if owner != provider and (owner is not None or rows):
+        raise assertions.AssertionError("target queue provider mismatch")
     return rows
 
 
