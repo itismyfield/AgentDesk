@@ -76,7 +76,7 @@ async function fixture(t, { work = false, version = '2025-11-25', verificationMs
     wire.push(m)
     if (mode === 204 || mode === 0) {
       delivered.push(m)
-      if (m.kind === 'final' && !committed.has(m.request_id)) {
+      if (['final', 'pickle_final'].includes(m.kind) && !committed.has(m.request_id)) {
         committed.set(m.request_id, m.text)
         firstCommit.resolve(m)
       }
@@ -1357,4 +1357,97 @@ test('work refusals distinguish invalid text, conflicts and limits while hiding 
     assert.equal(reply.isError, true)
     assert.equal(reply.content[0].text, expected)
   }
+})
+
+async function pickleClient(t) {
+  const f = await fixture(t, { modern: true, work: true })
+  const key = 'pickle_' + randomBytes(32).toString('hex')
+  const file = join(f.dir, 'pickle.sha256')
+  const cfg = config({ ...f.env, ADK_MAILBOX_PICKLE_PULL: '1' })
+  const post = (path, body = {}, token = key) =>
+    f.post(cfg.mcp.host, '/pickle/' + path, body, { authorization: 'Pickle ' + token })
+  const register = (request_id, deadline) => f.post(cfg.register.host, '/requests',
+    { request_id, service: 'pickle', text: '찾을 자료' }, { 'x-mailbox-deadline-ms': String(deadline) })
+  await writeFile(file, createHash('sha256').update(key).digest('hex'), { mode: 0o600 })
+  return { f, key, file, cfg, post, register }
+}
+
+test('Pickle redelivers after restart until one final, respecting the original deadline', async (t) => {
+  const { f, cfg, post, register } = await pickleClient(t)
+  await f.restart(cfg)
+  const request_id = randomUUID(), deadline = f.now() + 7200000
+  const answer = { request_id, text: '결과' }
+  assert.equal((await register(request_id, deadline)).status, 202)
+  assert.equal((await post('reply', answer)).status, 404)
+  f.advance(3600000)
+  const task = await (await post('pull')).json()
+  assert.deepEqual(task, {
+    request_id,
+    text: '찾기와 읽기만 한다. 주문, 메일이나 글 보내기, 게시, 설정 변경은 하지 않는다\n찾을 자료',
+  })
+  await f.flush()
+  assert.deepEqual(f.wire.map(m => [m.request_id, m.kind]), [[request_id, 'pickle_progress']])
+  await f.restart(cfg)
+  assert.deepEqual(await (await post('pull')).json(), task)
+  const replies = await Promise.all([post('reply', answer), post('reply', answer)])
+  assert.deepEqual(replies.map(r => r.status), [204, 204])
+  assert.equal((await post('reply', { ...answer, text: 'different' })).status, 409)
+  assert.equal((await post('pull')).status, 204)
+  const late = randomUUID()
+  assert.equal((await register(late, deadline)).status, 202)
+  assert.equal((await (await post('pull')).json()).request_id, late)
+  assert.equal((await register(late, deadline + 7200000)).status, 202)
+  f.advance(3600000)
+  assert.equal((await post('pull')).status, 204)
+  const next = randomUUID()
+  assert.equal((await register(next, f.now() + 7200000)).status, 202)
+  assert.equal((await post('reply', { request_id: late, text: 'too late' })).status, 410)
+  assert.deepEqual(f.wire.filter(m => m.kind === 'pickle_final'), [{ ...answer, kind: 'pickle_final' }])
+  assert.equal((await (await post('pull')).json()).request_id, next)
+  await f.flush()
+  const pending = { request_id: next, text: '자료'.repeat(1200) }
+  f.setReply(503)
+  assert.equal((await post('reply', pending)).status, 202)
+  await f.restart(cfg)
+  assert.equal((await post('pull')).status, 204)
+  f.setReply(204)
+  f.advance(5000)
+  await f.flush()
+  assert.deepEqual(f.delivered.filter(m => m.request_id === next && m.kind === 'pickle_final'),
+    [{ ...pending, kind: 'pickle_final' }])
+})
+
+test('Pickle key is revocable, isolated from OAuth and limited to its own work', async (t) => {
+  const { f, key, file, cfg, post, register } = await pickleClient(t)
+  const dot = randomUUID(), request_id = randomUUID()
+  const answer = { request_id, text: '답' }
+  for (const path of ['pull', 'reply']) assert.equal((await post(path)).status, 404)
+  await f.restart(cfg)
+  await f.subscribe()
+  assert.equal((await f.register(dot)).status, 202)
+  assert.equal((await post('pull')).status, 204)
+  assert.equal((await register(request_id, f.now() + 7200000)).status, 202)
+  assert.equal((await f.call('read_request', { request_id })).isError, true)
+  assert.match((await f.call('reply', answer)).content[0].text, /404/)
+  assert.equal((await post('pull', { service: 'dot' })).status, 400)
+  assert.equal((await post('reply', { ...answer, service: 'dot' })).status, 400)
+  assert.equal((await (await post('pull')).json()).request_id, request_id)
+  for (const id of [dot, randomUUID()])
+    assert.equal((await post('reply', { ...answer, request_id: id })).status, 404)
+  assert.equal((await post('reply', { ...answer, text: key })).status, 400)
+  assert.equal((await f.rpc('tools/list', {}, key)).status, 401)
+  assert.equal((await f.rpc('tools/call', { name: 'submit_work', arguments: answer }, key)).status, 401)
+  assert.equal((await post('pull', {}, f.token)).status, 401)
+  for (let i = 0; i < 7; i++)
+    assert.equal((await post('pull', {}, 'pickle_' + randomBytes(32).toString('hex'))).status, 401)
+  assert.equal((await post('reply', answer, 'bad')).status, 429)
+  assert.equal((await f.call('read_request', { request_id: dot })).isError, false)
+  Object.assign(f.claims, { client_id: 'web', sub: 'connector', scope: 'work:read' })
+  assert.equal((await f.call('work_status', { request_id: randomUUID() })).isError, false)
+  f.advance(60000)
+  assert.equal((await post('pull')).status, 200)
+  await unlink(file)
+  assert.equal((await post('pull')).status, 404)
+  assert.equal((await post('reply', answer)).status, 404)
+  assert.equal(f.committed.size, 0)
 })

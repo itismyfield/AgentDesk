@@ -18,6 +18,7 @@ export interface Box {
 }
 export interface Job {
   id: string
+  owner: string
   rid: string
   kind: 'wake' | 'progress' | 'final' | 'publish'
   extended: number
@@ -41,6 +42,7 @@ export const unknown = -1
 export class Store {
   readonly db: DatabaseSync
   readonly dot: string
+  readonly pickle: string
   readonly hashKey: Buffer
   constructor(readonly cfg: Config) {
     mkdirSync(cfg.state, { recursive: true, mode: 0o700 })
@@ -54,6 +56,7 @@ export class Store {
     this.db = new DatabaseSync(file)
     this.hashKey = Buffer.from(hkdfSync('sha256', cfg.key, 'mailbox', 'deduplication', 32))
     this.dot = this.hash('principal', cfg.issuer, cfg.resource, cfg.owner, cfg.service)
+    this.pickle = this.hash('principal', cfg.issuer, cfg.resource, cfg.owner, 'pickle')
     this.db
       .exec(`PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS identity (check_key TEXT NOT NULL);
@@ -120,48 +123,65 @@ export class Store {
       this.hash('route', this.cfg.origin),
     )
   }
-  box(rid: string) {
-    return this.one<Box>('SELECT * FROM boxes WHERE id=? AND owner=?', rid, this.dot)
+  box(rid: string, owner = this.dot) {
+    return this.one<Box>('SELECT * FROM boxes WHERE id=? AND owner=?', rid, owner)
   }
   job(id: string) {
-    return this.one<Job>('SELECT * FROM work WHERE id=? AND owner=?', id, this.dot)
+    return this.one<Job>('SELECT * FROM work WHERE id=? AND owner IN (?,?)', id, this.dot, this.pickle)
   }
-  queue(rid: string, kind: Job['kind'], text: string, now: number) {
+  queue(rid: string, kind: Job['kind'], text: string, now: number, owner = this.dot) {
     const digest = this.hash(rid, kind, text)
     const old = this.one<Job>(
       `SELECT * FROM work WHERE owner=? AND rid=? AND kind=? AND (kind='publish' OR digest=?)`,
-      this.dot, rid, kind, digest,
+      owner, rid, kind, digest,
     )
     if (old) return old.digest === digest ? old : 409
     const id = randomUUID()
     const args = [id, rid, kind, digest, kind === 'wake' ? null : this.seal(id, text), now]
-    if (kind === 'publish' || text.length > 1600 || this.one('SELECT 1 FROM outgoing WHERE rid=? AND owner=?', rid, this.dot))
-      this.run('INSERT INTO outgoing(id,rid,kind,digest,body,due,owner) VALUES(?,?,?,?,?,?,?)', ...args, this.dot)
+    if (kind === 'publish' || text.length > 1600 || this.one('SELECT 1 FROM outgoing WHERE rid=? AND owner=?', rid, owner))
+      this.run('INSERT INTO outgoing(id,rid,kind,digest,body,due,owner) VALUES(?,?,?,?,?,?,?)', ...args, owner)
     else this.run('INSERT INTO jobs(id,rid,kind,digest,body,due) VALUES(?,?,?,?,?,?)', ...args)
     return this.job(id)!
   }
-  register(rid: string, service: string, text: string, now: number, verified?: Sub) {
+  register(rid: string, service: string, text: string, now: number, verified?: Sub, deadline?: number) {
     return this.atom(() => {
+      const pull = service === 'pickle' && !!this.cfg.pickle && deadline !== undefined
+      if (!pull && service !== this.cfg.service) return 403
+      const owner = pull ? this.pickle : this.dot
       const sig = this.hash(rid, service, text),
         old = this.one<Box>('SELECT * FROM boxes WHERE id=?', rid)
-      if (old) return service === this.cfg.service && old.owner === this.dot && old.sig === sig ? 202 : 409
-      if (service !== this.cfg.service) return 403
-      const s = this.sub()
-      if (!s || s.expires <= now) return 403
-      if (s.lease !== verified?.lease || s.ref !== verified.ref) return 403
+      if (old) return old.owner === owner && old.sig === sig ? 202 : 409
+      if (pull) {
+        if (!Number.isSafeInteger(deadline) || deadline <= now) return 410
+      } else {
+        const s = this.sub()
+        if (!s || s.expires <= now || s.lease !== verified?.lease || s.ref !== verified.ref) return 403
+      }
       this.run(
         'INSERT INTO boxes(id,owner,service,sig,body,at,expires,lease) VALUES(?,?,?,?,?,?,?,?)',
         rid,
-        this.dot,
+        owner,
         service,
         sig,
         this.seal(rid, text),
         now,
-        now + limit,
-        s.lease,
+        pull ? deadline : now + limit,
+        verified?.lease ?? '',
       )
-      this.queue(rid, 'wake', '', now)
+      if (!pull) this.queue(rid, 'wake', '', now)
       return 202
+    })
+  }
+  pull(now: number) {
+    return this.atom(() => {
+      const b = this.one<Box>(
+        `SELECT * FROM boxes WHERE owner=? AND phase=0 AND final IS NULL AND expires>?
+         ORDER BY expires,at,id LIMIT 1`,
+        this.pickle, now,
+      )
+      if (!b?.body) return
+      this.queue(b.id, 'progress', 'Picked up', now, b.owner)
+      return { request_id: b.id, text: this.open(b.id, b.body) }
     })
   }
   intent(
@@ -169,22 +189,25 @@ export class Store {
     kind: 'progress' | 'final' | 'publish',
     text: string,
     now: number,
+    owner = this.dot,
   ): Job | number {
+    if (owner === this.pickle && kind !== 'final') return 403
     if (kind === 'publish') return this.queue(rid, kind, text, now)
-    const b = this.box(rid)
+    const b = this.box(rid, owner)
     if (!b) return 404
+    if (owner === this.pickle && !this.one("SELECT 1 FROM work WHERE owner=? AND rid=? AND kind='progress'", owner, rid)) return 404
     const sig = this.hash(rid, kind, text)
     if (b.final !== null) {
       if (kind !== 'final') return 410
       if (b.final !== sig) return 409
-      return this.one<Job>('SELECT * FROM work WHERE owner=? AND rid=? AND kind=? AND digest=?', this.dot, rid, kind, sig) ?? b.phase
+      return this.one<Job>('SELECT * FROM work WHERE owner=? AND rid=? AND kind=? AND digest=?', owner, rid, kind, sig) ?? b.phase
     }
     if (b.phase || b.expires <= now) return 410
     if (kind === 'final') {
       this.run('UPDATE boxes SET final=?,body=NULL WHERE id=?', sig, rid)
       this.run("UPDATE jobs SET result=410,body=NULL WHERE rid=? AND kind='wake' AND result=0", rid)
     }
-    return this.queue(rid, kind, text, now)
+    return this.queue(rid, kind, text, now, owner)
   }
   settle(j: Job, code: number) {
     if (j.kind === 'publish' && code === 429) {
