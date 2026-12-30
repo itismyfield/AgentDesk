@@ -1,4 +1,5 @@
 use super::error::HandoffError;
+use crate::server::web_surface::host_allowlist::parse_tailscale_self;
 use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use serde_json::Value;
@@ -66,30 +67,57 @@ pub(super) trait CaptureBackend: Send + Sync {
     fn macos(&self) -> bool {
         cfg!(target_os = "macos")
     }
+    fn mirrored(&self) -> bool {
+        false
+    }
+    async fn display_thumbnail(&self, _id: &str) -> Option<Vec<u8>> {
+        None
+    }
     fn layout(&self, _id: Option<&str>, _window: u64) -> Result<Value, HandoffError> {
         #[cfg(target_os = "macos")]
         return window_list(false, false, _id, _window).ok_or(HandoffError::Unavailable);
         #[cfg(not(target_os = "macos"))]
         Err(HandoffError::Unavailable)
     }
-    async fn displays(&self, url: &str) -> reqwest::Result<Vec<Value>> {
-        #[derive(serde::Deserialize)]
-        struct Status {
-            displays: Vec<Value>,
-        }
+    async fn status(&self, url: &str) -> Option<reqwest::Response> {
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(3))
-            .build()?;
-        let status = http.get(format!("{url}/api/status")).send().await?;
-        Ok(status.error_for_status()?.json::<Status>().await?.displays)
+            .build()
+            .ok()?;
+        http.get(url).send().await.ok()
+    }
+    async fn displays(&self, url: &str) -> Result<Vec<Value>, HandoffError> {
+        #[derive(serde::Deserialize)]
+        struct Status {
+            #[serde(default)]
+            displays: Vec<Value>,
+        }
+        let response =
+            self.status(&format!("{url}/api/status"))
+                .await
+                .ok_or(HandoffError::Remote(
+                    "TailRemote 설치와 실행 상태를 확인해 주세요.",
+                ))?;
+        let unavailable = HandoffError::Remote("TailRemote가 아직 Ready 상태가 아니에요.");
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(unavailable);
+        }
+        Ok(response
+            .json::<Status>()
+            .await
+            .map_err(|_| unavailable)?
+            .displays)
     }
     async fn app_name(&self, _pid: i32) -> Result<String, HandoffError> {
         Err(HandoffError::Unavailable)
     }
     async fn tailnet_name(&self) -> Option<String> {
-        None
+        let status = crate::services::platform::binary_resolver::tailscale_status().await?;
+        (status["CurrentTailnet"]["MagicDNSEnabled"] == true)
+            .then(|| parse_tailscale_self(&status).0.pop())
+            .flatten()
     }
     fn thumbnail(&self, frame: Frame) -> Option<Vec<u8>> {
         Some(frame.jpeg.to_vec())
@@ -103,6 +131,31 @@ pub(super) struct ScreenCaptureKit;
 impl CaptureBackend for ScreenCaptureKit {
     async fn check_window(&self, _: i32, _: u64) -> Result<Capture, HandoffError> {
         Err(HandoffError::Unavailable)
+    }
+
+    #[cfg(windows)]
+    async fn display_thumbnail(&self, id: &str) -> Option<Vec<u8>> {
+        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot")?);
+        let mut cmd = tokio::process::Command::new(
+            system.join("System32/WindowsPowerShell/v1.0/powershell.exe"),
+        );
+        cmd.creation_flags(0x08000000)
+            .kill_on_drop(true)
+            .env("ADK_HANDOFF_DISPLAY", format!(r"\\.\{id}"))
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                include_str!("display_thumbnail.ps1"),
+            ]);
+        let output = timeout(Duration::from_secs(3), cmd.output())
+            .await
+            .ok()?
+            .ok()?;
+        (output.status.success()
+            && output.stdout.starts_with(&[0xff, 0xd8])
+            && output.stdout.ends_with(&[0xff, 0xd9]))
+        .then_some(output.stdout)
     }
 }
 
@@ -185,12 +238,17 @@ pub(super) extern "C" fn adk_capture_pixels(points: f64, factor: f64, scale: f64
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
-    use crate::server::web_surface::host_allowlist::parse_tailscale_self;
     use std::ffi::c_void;
 
     type Sender = watch::Sender<Latest>;
     unsafe extern "C" {
-        fn adk_capture_start(pid: i32, window: u32, sender: *mut c_void) -> *mut c_void;
+        fn adk_display_mirrored() -> bool;
+        fn adk_capture_start(
+            pid: i32,
+            window: u32,
+            display: *const libc::c_char,
+            sender: *mut c_void,
+        ) -> *mut c_void;
         fn adk_capture_tap(handle: *mut c_void);
         fn adk_capture_stop(handle: *mut c_void);
         fn adk_app_name(pid: i32, name: *mut u8, cap: usize);
@@ -256,11 +314,16 @@ mod mac {
             Ok(name.ok().flatten().unwrap_or_else(|| "앱".into()))
         }
 
-        async fn tailnet_name(&self) -> Option<String> {
-            let status = crate::services::platform::binary_resolver::tailscale_status().await?;
-            (status["CurrentTailnet"]["MagicDNSEnabled"] == true)
-                .then(|| parse_tailscale_self(&status).0.pop())
-                .flatten()
+        fn mirrored(&self) -> bool {
+            unsafe { adk_display_mirrored() }
+        }
+
+        async fn display_thumbnail(&self, id: &str) -> Option<Vec<u8>> {
+            uuid::Uuid::parse_str(id).ok()?;
+            let display = std::ffi::CString::new(id).ok()?;
+            let capture = Capture::start(0, 0, Some(&display)).await.ok()?;
+            let frame = capture.frames.borrow().clone().ok()?;
+            self.thumbnail(frame)
         }
 
         fn thumbnail(&self, frame: Frame) -> Option<Vec<u8>> {
@@ -275,10 +338,27 @@ mod mac {
 
         async fn check_window(&self, pid: i32, window: u64) -> Result<Capture, HandoffError> {
             let window = u32::try_from(window).map_err(|_| HandoffError::BadRequest)?;
+            Capture::start(pid, window, None).await
+        }
+    }
+
+    impl Capture {
+        async fn start(
+            pid: i32,
+            window: u32,
+            display: Option<&std::ffi::CStr>,
+        ) -> Result<Self, HandoffError> {
             let mut capture = Capture::new();
             let mut ready = capture.frames.subscribe();
             let sender = Box::into_raw(Box::new(capture.frames.clone()));
-            let handle = unsafe { adk_capture_start(pid, window, sender.cast()) } as usize;
+            let handle = unsafe {
+                adk_capture_start(
+                    pid,
+                    window,
+                    display.map_or(std::ptr::null(), |id| id.as_ptr()),
+                    sender.cast(),
+                )
+            } as usize;
             if handle == 0 {
                 return Err(HandoffError::Unavailable);
             }

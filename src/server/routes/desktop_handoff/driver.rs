@@ -27,81 +27,105 @@ pub const CARDS: &str = "runtime/handoff-cards";
 const DISPLAY: &str = "handoff-display";
 const REPAINT_WINDOW: Duration = Duration::from_millis(150);
 
-async fn tail(bin: &Path, args: &str) -> std::io::Result<String> {
+pub(super) struct DisplayLink {
+    pub url: String,
+    pub display_id: Option<String>,
+}
+
+impl DisplayLink {
+    fn new(url: String, id: Option<&str>) -> Self {
+        let display_id = id.filter(|id| {
+            !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+        Self {
+            url: display_id
+                .map(|id| format!("{url}/display/{id}"))
+                .unwrap_or(url),
+            display_id: display_id.map(str::to_owned),
+        }
+    }
+}
+
+async fn tail(bin: &Path, args: &str) -> std::io::Result<()> {
     let mut cmd = Command::new(bin);
     cmd.args(args.split_ascii_whitespace()).kill_on_drop(true);
     let output = timeout(Duration::from_secs(4), cmd.output()).await??;
     output
         .status
         .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .then_some(())
         .ok_or_else(|| std::io::ErrorKind::Other.into())
 }
 
 impl Desktop {
-    async fn remote_url(&self) -> Result<Option<String>, HandoffError> {
-        let status = tail(&self.tailremote, "status").await.ok();
-        let ready = |s: &str| {
-            s.lines()
-                .any(|line| line.split_whitespace().eq(["Status:", "Ready"]))
-        };
-        if !status.as_deref().is_some_and(ready) {
-            return match status {
-                _ if self.backend.macos() => Ok(None),
-                None => Err(Remote("TailRemote 설치와 실행 상태를 확인해 주세요.")),
-                Some(_) => Err(Remote("TailRemote가 아직 Ready 상태가 아니에요.")),
-            };
-        }
-        let invalid = Remote("TailRemote의 HTTPS 주소를 확인해 주세요.");
-        let raw = tail(&self.tailremote, "url").await.map_err(|_| invalid)?;
-        let url = reqwest::Url::parse(&raw).map_err(|_| invalid)?;
-        let origin = url.origin().ascii_serialization();
-        if url.scheme() != "https"
-            || !url.host_str().is_some_and(|h| h.ends_with(".ts.net"))
-            || origin != raw.trim_end_matches('/')
+    async fn remote(&self) -> Result<(String, Vec<Value>), HandoffError> {
+        let name = self
+            .backend
+            .tailnet_name()
+            .await
+            .ok_or(Remote("TailRemote 설치와 실행 상태를 확인해 주세요."))?;
+        if !name.ends_with(".ts.net")
+            || name.split('.').any(|label| {
+                label.is_empty()
+                    || !label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
         {
-            return Err(invalid);
+            return Err(Remote("TailRemote의 HTTPS 주소를 확인해 주세요."));
         }
-        Ok(Some(origin))
+        let url = format!("https://{name}:7443");
+        let displays = self.backend.displays(&url).await?;
+        Ok((url, displays))
     }
 
-    pub async fn display(&self, hash: &str, args: Value) -> Result<Option<String>, HandoffError> {
-        let Some(url) = self.remote_url().await? else {
-            return Ok(None);
+    pub async fn display(
+        &self,
+        hash: &str,
+        args: Value,
+    ) -> Result<Option<DisplayLink>, HandoffError> {
+        let mac = self.backend.macos();
+        let (url, displays) = match self.remote().await {
+            Err(_) if mac => return Ok(None),
+            result => result?,
         };
-        let displays = self.backend.displays(&url).await.unwrap_or_default();
-        let primary = displays.iter().find(|d| d["primary"] == true);
-        let target = if self.backend.macos() {
+        if mac && !self.backend.mirrored() {
             if displays.is_empty() || self.path(DISPLAY)?.exists() {
                 return Ok(None);
             }
             if virtual_id(&displays).is_none() {
                 return self.isolate(hash, &url, &args).await;
             }
-            primary
         } else {
             let front = call(&self.driver_bin, "bring_to_front", args.clone()).await;
             if !front.is_ok_and(|v| v["activated"] == true && v["landed_on_target"] != false) {
                 return Err(Remote("선택한 창을 맨 앞으로 가져오지 못했어요."));
             }
-            let session = json!({"session":args["session"]});
-            let target =
-                |r: &&Value| r["pid"] == args["pid"] && r["window_id"] == args["window_id"];
-            if displays.len() == 2
-                && let Some(main) = primary
-                && let Ok(list) = call(&self.driver_bin, "list_windows", session).await
-                && let Some(rows) = list.get("windows").unwrap_or(&list).as_array()
-                && let Some(row) = rows.iter().find(target)
-                && outside(&row["bounds"], main) == Some(true)
-            {
-                displays.iter().find(|d| d["primary"] == false).or(primary)
-            } else {
-                primary
-            }
+        }
+        let primary = displays.iter().find(|d| d["primary"] == true);
+        let target = if !mac
+            && displays.len() == 2
+            && let Some(main) = primary
+            && let Ok(list) = call(
+                &self.driver_bin,
+                "list_windows",
+                json!({"session":args["session"]}),
+            )
+            .await
+            && let Some(rows) = list.get("windows").unwrap_or(&list).as_array()
+            && let Some(row) = rows
+                .iter()
+                .find(|r| r["pid"] == args["pid"] && r["window_id"] == args["window_id"])
+            && outside(&row["bounds"], main) == Some(true)
+        {
+            displays.iter().find(|d| d["primary"] == false).or(primary)
+        } else {
+            primary
         };
-        Ok(Some(
-            target.and_then(|d| display_url(&url, d)).unwrap_or(url),
-        ))
+        Ok(Some(DisplayLink::new(
+            url,
+            target.and_then(|d| d["id"].as_str()),
+        )))
     }
 }
 
@@ -120,7 +144,7 @@ impl Desktop {
         hash: &str,
         url: &str,
         args: &Value,
-    ) -> Result<Option<String>, HandoffError> {
+    ) -> Result<Option<DisplayLink>, HandoffError> {
         let failed = Remote("가상 모니터에 선택한 창만 표시할 수 없어 요청을 취소했어요.");
         let window = args["window_id"].as_u64();
         let target = window.filter(|w| *w > 0).ok_or(failed)?;
@@ -174,7 +198,7 @@ impl Desktop {
         {
             return Err(failed);
         }
-        Ok(Some(format!("{url}/display/{id}")))
+        Ok(Some(DisplayLink::new(url.to_owned(), Some(id))))
     }
 
     pub async fn restore(&self, hash: Option<&str>) -> Option<()> {
@@ -188,8 +212,7 @@ impl Desktop {
             None if self.path(CARDS).ok()?.join(owner).exists() => return None,
             _ => {}
         }
-        let url = self.remote_url().await.ok()??;
-        let list = self.backend.displays(&url).await.ok()?;
+        let (_, list) = self.remote().await.ok()?;
         let id = info["id"].as_str();
         match virtual_id(&list) {
             Some(d) if id.is_none_or(|id| d["id"] == id) => {
@@ -218,12 +241,6 @@ fn outside(rect: &Value, display: &Value) -> Option<bool> {
     let height = display["pixelHeight"].as_f64()?;
     let valid = w > 0. && h > 0. && width > 0. && height > 0.;
     valid.then_some(x + w <= 0. || y + h <= 0. || x >= width || y >= height)
-}
-
-fn display_url(url: &str, display: &Value) -> Option<String> {
-    let id = display["id"].as_str()?;
-    let valid = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    valid.then(|| format!("{url}/display/{id}"))
 }
 
 pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<Value, HandoffError> {

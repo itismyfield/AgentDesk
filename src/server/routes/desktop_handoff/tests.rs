@@ -125,23 +125,28 @@ pub(in crate::server::routes) mod fixture {
     #[derive(Default, Clone)]
     pub struct Fake {
         publisher: Arc<Mutex<Option<Publisher>>>,
-        no_picture: bool,
+        pub no_picture: bool,
         windows: bool,
-        name: Option<&'static str>,
+        pub name: Option<&'static str>,
+        pub status_code: Option<StatusCode>,
+        pub mirrored: bool,
         monitor: Option<PathBuf>,
     }
 
     impl Fake {
         pub fn mac(root: &FsPath) -> Self {
             Self {
+                windows: false,
                 monitor: Some(root.join("virtual")),
-                ..Self::default()
+                ..Self::windows()
             }
         }
 
         pub fn windows() -> Self {
             Self {
                 windows: true,
+                name: Some("node-a.tail1234.ts.net"),
+                status_code: Some(StatusCode::OK),
                 ..Self::default()
             }
         }
@@ -176,6 +181,12 @@ pub(in crate::server::routes) mod fixture {
         fn macos(&self) -> bool {
             !self.windows
         }
+        fn mirrored(&self) -> bool {
+            self.mirrored
+        }
+        async fn display_thumbnail(&self, id: &str) -> Option<Vec<u8>> {
+            (!self.no_picture).then(|| format!("thumbnail:{id}").into_bytes())
+        }
         fn layout(&self, id: Option<&str>, target: u64) -> Result<Value, HandoffError> {
             let path = self.monitor.as_ref().unwrap();
             if path.with_file_name("hidden").exists() {
@@ -191,21 +202,33 @@ pub(in crate::server::routes) mod fixture {
             }
             Ok(frames)
         }
-        async fn displays(&self, _: &str) -> reqwest::Result<Vec<Value>> {
-            if let Some(path) = &self.monitor {
-                if path.with_file_name("empty").exists() {
-                    return Ok(Vec::new());
-                }
-                let mut screens = vec![json!({"id":"main","primary":true})];
+        async fn status(&self, url: &str) -> Option<reqwest::Response> {
+            let code = self.status_code?;
+            assert_eq!(url, "https://node-a.tail1234.ts.net:7443/api/status");
+            let body = if let Some(path) = &self.monitor {
+                let mut screens =
+                    vec![json!({"id":"00000000-0000-4000-8000-000000000002","primary":true})];
                 if path.exists() {
                     screens.push(json!({"id":"00000000-0000-4000-8000-000000000001","name":"TailRemote Display"}));
                 }
-                return Ok(screens);
-            }
-            Ok(vec![
-                json!({"id":"DISPLAY5","primary":true,"pixelWidth":1200,"pixelHeight":800}),
-                json!({"id":"DISPLAY1","primary":false}),
-            ])
+                if path.with_file_name("empty").exists() {
+                    json!({})
+                } else {
+                    json!({"displays":screens})
+                }
+            } else {
+                json!({"displays":[
+                    {"id":"DISPLAY5","primary":true,"pixelWidth":1200,"pixelHeight":800},
+                    {"id":"DISPLAY1","primary":false}
+                ]})
+            };
+            Some(
+                axum::http::Response::builder()
+                    .status(code)
+                    .body(body.to_string())
+                    .unwrap()
+                    .into(),
+            )
         }
         async fn app_name(&self, _: i32) -> Result<String, HandoffError> {
             Ok("ExampleApp".into())
