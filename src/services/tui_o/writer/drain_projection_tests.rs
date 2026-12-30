@@ -19,6 +19,7 @@ fn owes(owed: usize, prepared: usize, uncaptured: usize, binding_pending: usize)
 
 fn counts(owed: &watch::Receiver<Option<Undelivered>>) -> Option<Undelivered> {
     owed.borrow().clone().map(|owed| Undelivered {
+        turn: None,
         captured: Vec::new(),
         ..owed
     })
