@@ -2021,10 +2021,18 @@ async fn text_stop_without_local_turn_reaches_remote_owner_lookup_pg() {
         .bind(rig.data.provider.as_str()).bind(channel.to_string()).execute(&rig.pool).await.unwrap();
     invoke_text_stop(&rig, channel).await;
     let calls = rig.api.take();
+    let path = format!("/channels/{channel}/messages ");
+    let replies: Vec<_> = calls
+        .iter()
+        .filter_map(|call| call.strip_prefix("POST ")?.split_once(&path))
+        .map(|(_, body)| serde_json::from_str::<serde_json::Value>(body).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 1, "{calls:?}");
     assert!(
-        calls
-            .iter()
-            .any(|call| call.contains("중지 요청을 담당 컴퓨터에 전달하지 못했어요")),
+        replies[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("중지 요청을 담당 컴퓨터에 전달하지 못했어요"),
         "{calls:?}"
     );
     rig.finish().await;

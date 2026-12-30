@@ -2264,8 +2264,8 @@ fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
             "answer: What about the token: don't rotate? (Basic plan · /Users/alice/project)",
         )
         .await;
-        let bare = desk.card(Method::POST, 1, "터미널에서 답해").await;
-        assert!(bare.to_string().contains("Claude 질문"), "{bare}");
+        let bare = desk.card(Method::POST, 1, "Claude 질문").await;
+        assert!(bare.to_string().contains("터미널에서 답해"), "{bare}");
         assert!(buttons(&bare).is_empty());
         desk.answerable(1).await;
         desk.hook("PermissionRequest", tool, None, asked.clone())
