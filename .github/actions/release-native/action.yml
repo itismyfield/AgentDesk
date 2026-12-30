@@ -1,0 +1,128 @@
+name: Build native release
+description: Build the selected native target and its Linux comparison when applicable
+inputs:
+  target:
+    description: Rust target triple
+    required: true
+  version:
+    description: Validated release version
+    required: true
+outputs:
+  digest:
+    description: Digest of the Linux comparison archive
+    value: ${{ steps.comparison.outputs.digest }}
+  rollback_commit:
+    description: Linux rollback source
+    value: ${{ steps.comparison.outputs.rollback_commit }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      with:
+        python-version: '3.12'
+    - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+      with:
+        toolchain: '1.94.1'
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      with:
+        cache-targets: false
+        cache-bin: false
+        shared-key: cargo-dependencies-v2
+    - name: Verify native Rust target
+      shell: bash
+      env:
+        EXPECTED_TARGET: ${{ inputs.target }}
+      run: |
+        test "$(rustc -vV | sed -n 's/^host: //p')" = "$EXPECTED_TARGET"
+    - name: Install macOS build libraries
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        brew install pkg-config postgresql@16
+        echo "$(brew --prefix postgresql@16)/bin" >> "$GITHUB_PATH"
+    - name: Locate Windows PostgreSQL
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $pg = Get-ChildItem 'C:\Program Files\PostgreSQL\*\bin\initdb.exe' |
+          Sort-Object FullName -Descending | Select-Object -First 1
+        if (!$pg) { throw 'Missing PostgreSQL for native startup' }
+        "PGBIN=$($pg.DirectoryName)" >> $env:GITHUB_ENV
+    - name: Install Linux build libraries
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libclang-dev pkg-config postgresql tmux
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: release-dashboard
+        path: dashboard/dist/
+    - name: Find CI Main evidence for this source
+      id: source_ci
+      continue-on-error: true
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        PYTHONPATH=scripts python - <<'PY'
+        import json, os
+        from pathlib import Path
+        from package_release import ci_main_run
+        run = ci_main_run(Path.cwd(), os.environ["GITHUB_SHA"])
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            output.write(f"run={json.dumps(run)}\n")
+        PY
+    - name: Package native release with the shared build script
+      shell: bash
+      env:
+        RELEASE_TARGET: ${{ inputs.target }}
+        RELEASE_VERSION: ${{ inputs.version }}
+        AGENTDESK_RELEASE_CI_RUN: ${{ steps.source_ci.outputs.run }}
+      run: |
+        python -m unittest tests.test_package_release
+        bash scripts/build-release.sh --target "$RELEASE_TARGET" --profile release-fast --prebuilt-dashboard
+        binary="target/$RELEASE_TARGET/release-fast/agentdesk"
+        if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; fi
+        "$binary" --version
+        python scripts/verify_release_artifacts.py dist --commit "$GITHUB_SHA" --version "$RELEASE_VERSION" --target "$RELEASE_TARGET" --profile release-fast
+    - name: Build the pinned Linux comparison from an ancestor
+      if: runner.os == 'Linux'
+      id: comparison
+      shell: bash
+      env:
+        RELEASE_TARGET: ${{ inputs.target }}
+        RELEASE_VERSION: ${{ inputs.version }}
+      run: |
+        echo "comparison for $RELEASE_VERSION"
+        previous=$(PYTHONPATH=scripts python -c 'from verify_release_artifacts import PREVIOUS_COMMIT; print(PREVIOUS_COMMIT)')
+        test "$previous" != "$GITHUB_SHA"
+        git merge-base --is-ancestor "$previous" "$GITHUB_SHA"
+        rollback=$(PYTHONPATH=scripts python -c 'import os; from verify_release_candidate import rollback_commit; print(rollback_commit(os.environ["GITHUB_SHA"]))')
+        echo "rollback_commit=$rollback" >> "$GITHUB_OUTPUT"
+        tree="$RUNNER_TEMP/previous"
+        git worktree add --detach "$tree" "$previous"
+        trap 'git worktree remove --force "$tree"' EXIT
+        cp -R dashboard/dist "$tree/dashboard/"
+        CARGO_TARGET_DIR="$PWD/target" bash "$tree/scripts/build-release.sh" --target "$RELEASE_TARGET" --profile release-fast --prebuilt-dashboard
+        mv "$tree/dist" "$RUNNER_TEMP/comparison"
+        digest=$(sha256sum "$RUNNER_TEMP/comparison"/agentdesk-*.tar.gz)
+        echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: runner.os == 'Linux'
+      with:
+        name: comparison-linux
+        path: ${{ runner.temp }}/comparison/
+        if-no-files-found: error
+        retention-days: 14
+    - name: Prepare isolated Linux runtime
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        python -m pip install PyYAML==6.0.3 aiohttp==3.12.15
+        cd "$RUNNER_TEMP"
+        curl -fsSL https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz -o hc.tar.gz
+        echo "c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d  hc.tar.gz" | sha256sum -c -
+        tar -xzOf hc.tar.gz herdr-core > hc
+        echo "10efdba04b80f46be9c13a68fc28f9293084456f778f60c49f1ed0e4e6eedbee  hc" | sha256sum -c -
+        chmod 700 hc

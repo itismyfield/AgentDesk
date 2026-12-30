@@ -17,11 +17,14 @@ _migration_floor_may_advance() { [ "$advance" = 1 ]; }
     cat >bin/ssh <<'EOF'
 #!/bin/bash
 echo "$*" >>"$HOME/wsl.calls"
-read -r -t 5 _ <&5 || { echo blocked >"$HOME/blocked"; exit 90; }
+python3 -c 'import os; print(os.getsid(0))' >"$HOME/session"
+read -r -t 5 _ <"$HOME/offline" || { echo blocked >"$HOME/blocked"; exit 90; }
 exit 255
 EOF
     chmod +x bin/ssh
-    mkfifo offline
+    mkfifo offline logs/deploy-wsl.log
+    exec 5<>offline 6<>logs/deploy-wsl.log
+    parent_session="$(python3 -c 'import os; print(os.getsid(0))')"
     for fn in _deploy_to_all_peers _finish_cluster_stage _schema_order_peers _run_peers_first; do
         eval "$(awk -v begin="$fn() {" '$0 == begin {body=1} body {print} body && /^}$/ {exit}' \
             "$SCRIPT_DIR/lib/deploy_peers.sh" "$SCRIPT_DIR/lib/deploy_schema_order.sh")"
@@ -39,19 +42,20 @@ EOF
             _run_peers_first || exit 1
             export DEPLOY_OK=1
             . ./finish.sh
-            echo offline >&5
-            wait
-        ) 5<>offline || rc=$?
+        ) || rc=$?
         if [ "$mock_result" = fail ]; then
             [ "$rc" = 1 ] && [ ! -s wsl.calls ] || exit 1
         elif [ "$mock_result" = unconfigured ]; then
             [ "$rc" = 0 ] && [ ! -s wsl.calls ] || exit 1
         else
             [ "$rc" = 0 ] || exit 1
+            echo offline >&5
+            read -r -t 5 log <&6 || exit 1
+            [ "$(cat session)" != "$parent_session" ] || { echo 'FAIL: WSL SSH shares deploy session'; exit 1; }
             grep -q 'wsl-fixture systemctl --user --no-block start agentdesk-wsl-follow.service' wsl.calls ||
                 { echo 'FAIL: two Macs succeeded but no WSL service request'; exit 1; }
             [ ! -e blocked ] && [ "$(wc -l <wsl.calls)" -eq 1 ] || exit 1
-            grep -q 'unreachable' logs/deploy-wsl.log
+            grep -q 'unreachable' <<<"$log"
         fi
     done
 )

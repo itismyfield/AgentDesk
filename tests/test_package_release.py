@@ -41,12 +41,11 @@ class ReleasePackagingTests(unittest.TestCase):
                                          "REQUEST_LINUX_ONLY": "false", **inputs})
             return result, dict(row.split("=", 1) for row in output.read_text().splitlines())
 
-        for inputs, expected in [({}, verification.PUBLISH_TARGETS),
-                                 ({"REQUEST_LINUX_ONLY": "true"}, {verification.LINUX})]:
+        for inputs, expected in [({}, "false"), ({"REQUEST_LINUX_ONLY": "true"}, "true")]:
             result, data = dispatch(**inputs)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(data["publish"], "false")
-            self.assertCountEqual([job["target"] for job in json.loads(data["matrix"])["include"]], expected)
+            self.assertEqual(data["linux_only"], expected)
         result, data = dispatch(REQUEST_LINUX_ONLY="true", REQUEST_PUBLISH="true")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("linux_only", result.stderr)
@@ -72,6 +71,11 @@ class ReleasePackagingTests(unittest.TestCase):
         self.old = "a" * 40
         release_source.write(release_source.sidecar(self.installed), release_source.record(self.installed, self.old, linux))
         self.status = self.site / "runtime/wsl-follow.json"
+        (self.root / "scripts/_defaults.sh").write_text("prior defaults")
+        runtime_assets.install(self.root, self.site)
+        (self.site / "defaults.json").write_text("operator")
+        self.ledger = self.site / "runtime/install-assets.json"
+        self.prior = self.ledger.read_bytes()
         self.target = self.head
         self.build = dict(source_sha=self.old, boot_id="first", target=linux)
         self.events, self.refs, self.restarts = [], {}, []
@@ -82,38 +86,72 @@ class ReleasePackagingTests(unittest.TestCase):
         if cmd == "systemd-notify":
             self.events.append(args[1])
             return ""
-        if cmd == "agentdesk":
+        if cmd == "agentdesk" and args[1] != "restart-dcserver":
             self.assertEqual(args[1:3], ("api", "GET"))
             path = args[3]
             if path == "/api/health/detail":
                 self.assertNotIn("AGENTDESK_API_URL", kwargs["env"])
                 if self.build["source_sha"] == self.head:
-                    return dict(boot_incarnation=self.build["boot_id"], running_binary=dict(binary_digest=self.build["sha256"]))
+                    if self.fault == "unstable" and "refused" not in self.events:
+                        self.events.append("refused")
+                        raise subprocess.CalledProcessError(1, args)
+                    busy = self.fault == "registration" and self.events[-1] == "restart"
+                    self.events.append("rollback-turn" if busy else "registered")
+                    return dict(boot_incarnation=self.build["boot_id"], running_binary=dict(binary_digest=self.build["sha256"]),
+                                global_active=int(busy), global_finalizing=0, providers=[])
+                if self.fault == "busy" and self.installed.read_bytes() != b"old executable" and "late" not in self.events:
+                    self.events.append("late")
+                    return dict(global_active=1, global_finalizing=0, providers=[])
                 busy = self.fault == "busy" and "turn" not in self.events
                 self.events.append("turn" if busy else "idle")
                 return dict(global_active=0, global_finalizing=0, providers=[dict(runtime_state_complete=True, active_turns=int(busy))])
-            self.assertEqual(kwargs["env"]["AGENTDESK_API_URL"], "https://hub.invalid")
+            remote = "AGENTDESK_API_URL" in kwargs["env"]
+            if remote:
+                self.assertEqual(kwargs["env"]["AGENTDESK_API_URL"], "https://hub.invalid")
+            if self.fault == "registration" and len(self.restarts) == 3 and remote:
+                raise subprocess.CalledProcessError(1, args)
             if path == "/api/decision-inbox?status=open&limit=1":
-                card = self.fault == "busy" and "card" not in self.events
+                card = self.fault in ("boot", "cached-boot") or self.fault == "busy" and "card" not in self.events
                 if card:
                     self.events.append("card")
                 return dict(open_count=int(card))
             self.assertEqual(path, "/api/cluster/nodes")
             nodes = [dict(instance_id=name, status="online", running_build=dict(source_sha=self.target))
                      for name in ("mac1", "mac2")]
-            online = self.fault != "boot" or self.restarts
+            if self.fault == "power-loss" and self.installed.read_bytes() != b"old executable":
+                raise SystemExit("power loss")
+            if self.fault == "unstable":
+                if "hub-down" not in self.events:
+                    self.events.append("hub-down")
+                    raise subprocess.TimeoutExpired(args, 15)
+                if "idle" in self.events and "mac-down" not in self.events:
+                    self.events.append("mac-down")
+                    nodes[0]["status"] = "offline"
+                if self.restarts and "hub-restarting" not in self.events:
+                    self.events.append("hub-restarting")
+                    raise subprocess.CalledProcessError(1, args)
+            online = self.fault not in ("boot", "cached-boot") or self.restarts
             nodes.append(dict(instance_id="wsl", status="online" if online else "offline",
-                              active_session_count=0, running_build=self.build))
+                              active_session_count=int(not online), running_build=self.build))
             return dict(nodes=nodes)
-        if cmd == "systemctl":
-            self.assertEqual(args[-1], "agentdesk-dcserver.service")
-            if args[2] == "show":
-                return 0 if self.fault == "boot" else 123
-            self.assertEqual(args[2], "start" if self.fault == "boot" else "restart")
-            self.events.append(args[2])
+        if cmd == "systemctl" and args[2] == "show":
+            self.assertEqual(args[3:5], ("--property=MainPID", "--value"))
+            return 123
+        if cmd in ("agentdesk", "systemctl"):
+            if self.fault in ("boot", "cached-boot"):
+                self.assertEqual(cmd, "systemctl")
+                self.assertEqual(args[-1], "agentdesk-dcserver.service")
+                self.assertEqual(args[2], "start" if self.fault == "cached-boot" else "restart")
+                self.events.append(args[2])
+            else:
+                self.assertEqual((cmd, *args[1:]), ("agentdesk", "restart-dcserver"))
+                self.events.append("restart")
             record = release_source.verified(release_source.sidecar(self.installed), self.installed)
+            if record["source_sha"] == self.old:
+                self.assertEqual(self.ledger.read_bytes(), self.prior)
+                self.assertEqual((self.site / "scripts/_defaults.sh").read_text(), "prior defaults")
             self.restarts.append(record["source_sha"])
-            boot = "first" if self.fault == "registration" else str(len(self.restarts))
+            boot = "first" if self.fault == "registration" and len(self.restarts) == 1 else str(len(self.restarts))
             self.build = dict(record, boot_id=boot)
             return ""
         if cmd == "git":
@@ -129,9 +167,11 @@ class ReleasePackagingTests(unittest.TestCase):
             self.events.append(args[2])
             if args[2] == "watch":
                 self.assertIn("--exit-status", args)
-                if self.fault == "cancel":
+                if self.fault in ("cancel", "disconnected"):
                     raise subprocess.CalledProcessError(1, args)
-                if self.fault != "moved":
+                if self.fault == "twice" and self.requested == "c" * 40:
+                    self.target = "d" * 40
+                elif self.fault != "moved":
                     self.target = self.head
             else:
                 self.assertEqual(args[2], "download")
@@ -144,10 +184,14 @@ class ReleasePackagingTests(unittest.TestCase):
         if path.startswith("compare/"):
             return dict(status="behind" if self.fault == "older" and path.endswith(self.head) else "ahead")
         if path.startswith("actions/workflows/release.yml/runs?"):
-            return dict(workflow_runs=[row] if self.fault == "reuse" else [])
+            return dict(workflow_runs=[row] if self.fault in ("reuse", "cached-boot") else [])
         if path.startswith("actions/runs/712/artifacts?"):
             return dict(artifacts=[dict(name="agentdesk-" + verification.LINUX, expired=False)])
         if path == "actions/runs/712":
+            if self.fault == "disconnected":
+                row.update(status="in_progress", conclusion=None)
+            if self.fault == "cancel":
+                row.update(conclusion="cancelled")
             return dict(row, head_branch=self.branch, head_sha=self.old if self.fault == "wrong-run" else self.requested)
         if path.startswith("git/matching-refs/"):
             if self.fault == "interrupted":
@@ -178,7 +222,7 @@ class ReleasePackagingTests(unittest.TestCase):
         program = script.read_text().split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
         env = dict(AGENTDESK_ROOT_DIR=str(self.site), AGENTDESK_WSL_HUB_URL="https://hub.invalid",
                    AGENTDESK_WSL_MACS="mac1 mac2", AGENTDESK_WSL_NODE_ID="wsl")
-        if fault == "boot":
+        if fault in ("boot", "cached-boot"):
             env["NOTIFY_SOCKET"] = "/fixture"
 
         def command(args, **kwargs):
@@ -187,7 +231,7 @@ class ReleasePackagingTests(unittest.TestCase):
 
         with (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "argv", ["-", str(script.parent)]),
               mock.patch.object(sys, "path", sys.path.copy()), mock.patch.object(sys, "stderr", io.StringIO()),
-              mock.patch("time.sleep", side_effect=[None] * 64), mock.patch.object(subprocess, "run", command)):
+              mock.patch("time.sleep", side_effect=[None] * 100), mock.patch.object(subprocess, "run", command)):
             if failure:
                 with self.assertRaisesRegex(SystemExit, failure):
                     exec(compile(program, str(script), "exec"), {})
@@ -201,7 +245,11 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertLess(self.events.index("watch"), self.events.index("download"))
         self.assertLess(self.events.index("card"), self.events.index("restart"))
         self.assertLess(self.events.index("turn"), self.events.index("idle"))
-        self.assertLess(self.events.index("idle"), self.events.index("restart"))
+        self.assertLess(self.events.index("idle"), self.events.index("late"))
+        self.assertEqual(self.events[self.events.index("restart") - 1], "idle")
+        self.assertEqual((self.site / "scripts/_defaults.sh").read_text(), "# defaults\n")
+        self.assertEqual((self.site / "defaults.json").read_text(), "operator")
+        self.assertNotEqual(self.ledger.read_bytes(), self.prior)
         self.assertFalse(self.refs)
         self.assertEqual(self.restarts, [self.head])
         self.assertEqual(self.installed.read_bytes(), self.binary("linux").read_bytes())
@@ -215,19 +263,48 @@ class ReleasePackagingTests(unittest.TestCase):
     def test_wsl_follow_rechecks_target_before_download(self):
         self.wsl_fixture()
         self.target = "c" * 40
-        self.run_wsl()
+        self.run_wsl("twice")
         self.assertIn("c" * 40, self.events)
+        self.assertIn("d" * 40, self.events)
         self.assertLess(self.events.index(self.head), self.events.index("download"))
         self.assertFalse(self.refs)
         self.assertEqual(self.events.count("download"), 1)
         self.assertEqual(self.restarts, [self.head])
 
     @unittest.skipUnless(sys.platform == "linux", "WSL")
-    def test_wsl_follow_offline_boot_updates_before_server_start(self):
+    def test_wsl_follow_resumes_in_progress_run_after_disconnect(self):
+        self.wsl_fixture()
+        self.run_wsl("disconnected", "watch")
+        self.run_wsl()
+        self.assertEqual(self.events.count("create"), 1)
+        self.assertEqual(self.events.count("watch"), 3)
+        self.assertFalse(self.refs)
+        self.assertEqual(self.restarts, [self.head])
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_retries_hub_and_registration_probes(self):
+        self.wsl_fixture()
+        self.run_wsl("unstable")
+        for event in ("hub-down", "mac-down", "hub-restarting", "refused"):
+            self.assertIn(event, self.events)
+        self.assertEqual(self.restarts, [self.head])
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_cached_offline_boot_with_permanent_card(self):
+        self.wsl_fixture()
+        self.run_wsl("cached-boot")
+        self.assertEqual(self.restarts, [self.head])
+        self.assertLess(self.events.index("download"), self.events.index("--ready"))
+        self.assertLess(self.events.index("--ready"), self.events.index("start"))
+        self.assertNotIn("card", self.events)
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_boot_releases_server_before_build_wait(self):
         self.wsl_fixture()
         self.run_wsl("boot")
         self.assertEqual(self.restarts, [self.head])
-        self.assertLess(self.events.index("--ready"), self.events.index("start"))
+        self.assertLess(self.events.index("--ready"), self.events.index("watch"))
+        self.assertNotIn("card", self.events)
         self.run_wsl()
         self.assertEqual(self.restarts, [self.head])
 
@@ -247,9 +324,25 @@ class ReleasePackagingTests(unittest.TestCase):
         self.wsl_fixture()
         self.run_wsl("registration", "did not register")
         self.assertEqual(self.restarts, [self.head, self.old] * 2)
+        self.assertEqual(self.events.count("rollback-turn"), 2)
+        self.assertEqual(self.ledger.read_bytes(), self.prior)
+        self.assertEqual((self.site / "scripts/_defaults.sh").read_text(), "prior defaults")
+        self.assertEqual((self.site / "defaults.json").read_text(), "operator")
         self.assertEqual(self.installed.read_bytes(), b"old executable")
         self.assertFalse((self.site / "runtime/release-source.json").exists())
         self.assertIn("did not register", json.loads(self.status.read_text())["reason"])
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_recovers_interrupted_installation(self):
+        self.wsl_fixture()
+        self.run_wsl("power-loss", "power loss")
+        self.assertFalse(self.restarts)
+        self.assertNotEqual(self.ledger.read_bytes(), self.prior)
+        (self.site / "routines/queue.js").write_text("operator edit during interruption")
+        self.run_wsl("reuse")
+        self.assertEqual(self.restarts, [self.old, self.head])
+        self.assertEqual((self.site / "routines/queue.js").read_text(), "operator edit during interruption")
+        self.assertFalse((self.site / "bin/.wsl-previous").exists())
 
     @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_cleanup_on_denial_cancel_and_next_boot(self):
