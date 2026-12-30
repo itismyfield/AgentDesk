@@ -1,4 +1,4 @@
-use super::agent_channels::{deserialize_optional_u64, deserialize_optional_u64_vec};
+use super::agent_channels::{deserialize_optional_u64, discord_id};
 use super::decisions;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
@@ -80,21 +80,58 @@ impl std::fmt::Debug for BotConfig {
     }
 }
 
+fn parse_ids(field: &str, raw: serde_json::Value) -> Vec<u64> {
+    let serde_json::Value::Array(values) = raw else {
+        let value = if raw.is_object() {
+            "<object>".to_owned()
+        } else {
+            raw.to_string()
+        };
+        tracing::warn!(field, %value, "Discord ID 목록을 입력하세요.");
+        return match field {
+            "allowed_channel_ids" | "require_mention_channel_ids" => vec![0],
+            _ => Vec::new(),
+        };
+    };
+    let mut ids: Vec<_> = values.iter().filter_map(|v| discord_id(field, v)).collect();
+    if ids.len() != values.len()
+        && (field == "require_mention_channel_ids"
+            || (field == "allowed_channel_ids" && ids.is_empty()))
+    {
+        ids.push(0);
+    }
+    ids
+}
+
+macro_rules! id_list {
+    ($field:ident) => {
+        fn $field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<u64>>, D::Error> {
+            let raw = Option::<serde_json::Value>::deserialize(d)?;
+            Ok(raw.map(|raw| parse_ids(stringify!($field), raw)))
+        }
+    };
+}
+
+id_list!(allowed_channel_ids);
+id_list!(require_mention_channel_ids);
+id_list!(allowed_user_ids);
+id_list!(allowed_bot_ids);
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct DiscordBotAuthConfig {
     #[serde(
-        deserialize_with = "deserialize_optional_u64_vec",
+        deserialize_with = "allowed_channel_ids",
         skip_serializing_if = "Option::is_none"
     )]
     pub allowed_channel_ids: Option<Vec<u64>>,
     #[serde(
-        deserialize_with = "deserialize_optional_u64_vec",
+        deserialize_with = "require_mention_channel_ids",
         skip_serializing_if = "Option::is_none"
     )]
     pub require_mention_channel_ids: Option<Vec<u64>>,
     #[serde(
-        deserialize_with = "deserialize_optional_u64_vec",
+        deserialize_with = "allowed_user_ids",
         skip_serializing_if = "Option::is_none"
     )]
     pub allowed_user_ids: Option<Vec<u64>>,
@@ -103,7 +140,7 @@ pub struct DiscordBotAuthConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_all_users: Option<bool>,
     #[serde(
-        deserialize_with = "deserialize_optional_u64_vec",
+        deserialize_with = "allowed_bot_ids",
         skip_serializing_if = "Option::is_none"
     )]
     pub allowed_bot_ids: Option<Vec<u64>>,
