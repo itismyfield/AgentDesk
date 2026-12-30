@@ -1,4 +1,4 @@
-use super::native_control::{active_hosted, ended_codex, idle_attempt};
+use super::native_control::{IdleProof, active_hosted, ended_hosted, idle_attempt};
 use super::native_effects::{NativeEffectPorts, capture_evidence, drain_reactions};
 use super::terminal_handler::native_supply::{
     check_origin, check_target,
@@ -563,19 +563,37 @@ pub async fn settle_ended(
 #[derive(Clone, Copy, PartialEq)]
 enum Run {
     Idle,
+    Stop,
     Live,
     Ended,
 }
 
 impl NativeEffectPorts<'_> {
     pub async fn settle_idle(&self, channel: ChannelId, token: &Arc<super::CancelToken>) -> bool {
+        self.settle_current(channel, token, Run::Idle).await
+    }
+
+    pub async fn settle_idle_stop(
+        &self,
+        channel: ChannelId,
+        token: &Arc<super::CancelToken>,
+    ) -> bool {
+        self.settle_current(channel, token, Run::Stop).await
+    }
+
+    async fn settle_current(
+        &self,
+        channel: ChannelId,
+        token: &Arc<super::CancelToken>,
+        run: Run,
+    ) -> bool {
         let provider = self.shared.provider.as_str();
         if let Some(owners) = self.shared.restart.native_channel_owners.get()
             && let Some(mailbox) = self.shared.mailbox_peek(channel)
             && let Ok(Some(owner)) = owners.existing(channel.get()).await
             && let Some((id, _)) = idle_attempt(&owner, provider, &mailbox, token).await
         {
-            self.settle_terminal(&owner, &id, Run::Idle).await;
+            self.settle_terminal(&owner, &id, run).await;
             return matches!(mailbox.has_active_turn().await, Ok(false));
         }
         false
@@ -645,7 +663,7 @@ impl Port {
         use crate::services::tui_input::human_frame::history::v2::native::Disposition::{
             Cancelled, Executed, Failed,
         };
-        let live = (run == Run::Idle).then_some(id);
+        let live = matches!(run, Run::Idle | Run::Stop).then_some(id);
         let (asked, generation) = (ticket.clone(), self.shared.restart.current_generation);
         let read = tokio::task::spawn_blocking(move || ended_rows(&asked, seq, generation));
         let (rows, mut seen, origin) = (read.await.map_err(|error| error.to_string())?)
@@ -656,7 +674,9 @@ impl Port {
             seen.receipts = rows.receipts(&registrations);
             if seen.receipts.is_empty() || round > registrations.len() {
                 seen.evidence = match run {
-                    Run::Idle | Run::Live => rows.analyze_for_settlement(&registrations, None)?,
+                    Run::Idle | Run::Stop | Run::Live => {
+                        rows.analyze_for_settlement(&registrations, None)?
+                    }
                     Run::Ended => rows.analyze_ended(&registrations)?,
                 }
                 .evidence;
@@ -674,8 +694,20 @@ impl Port {
                     || live.is_some() && matches!(it.disposition, Cancelled | Failed))
         }) else {
             if let Some(id) = live
-                && let Some(idle @ Idle::Codex { .. }) = rows.idle_proof()
+                && let Some(idle) = rows.idle_proof()
             {
+                let idle = match idle {
+                    Idle::Codex { .. } => IdleProof::Observed(idle),
+                    Idle::Source if run == Run::Stop => {
+                        let start = ticket
+                            .source
+                            .as_ref()
+                            .and_then(|source| rows.claude_stop_start(source.offset))
+                            .ok_or("ended input has no unique Claude turn")?;
+                        IdleProof::ClaudeStop(start)
+                    }
+                    Idle::Source => return Err("ended input was not answered".into()),
+                };
                 let proofs = Default::default();
                 self.record_barriers(seen.clone(), seen, proofs, Some(idle), origin, live)
                     .await?;
@@ -1023,7 +1055,7 @@ impl Port {
         observed: Observation,
         current: Observation,
         proofs: (Vec<ObservedBarrier>, Vec<ObservedBarrier>),
-        idle: Option<Idle>,
+        idle: Option<IdleProof>,
         origin: NoticeOrigin,
         live: Option<&AttemptId>,
     ) -> Result<(), String> {
@@ -1031,7 +1063,7 @@ impl Port {
         let observed_idle = idle.is_some();
         let mailbox = self.shared.mailbox_peek(ChannelId::new(self.channel));
         let hash = &self.shared.token_hash;
-        let ended = ended_codex(&owner, mailbox, hash, &origin, &current, idle).await;
+        let ended = ended_hosted(&owner, mailbox, hash, &origin, &current, idle).await;
         let mut state = owner.lock().await;
         let ordinals = self.check(&state, &observed, &current, &origin)?;
         if proofs.0 != proofs.1 {
@@ -1428,7 +1460,14 @@ impl EvidencePort for Port {
         idle: Option<Idle>,
         origin: NoticeOrigin,
     ) -> Reply<'_, Result<(), String>> {
-        Box::pin(self.record_barriers(observed, current, proofs, idle, origin, None))
+        Box::pin(self.record_barriers(
+            observed,
+            current,
+            proofs,
+            idle.map(IdleProof::Observed),
+            origin,
+            None,
+        ))
     }
 
     fn terminal(
