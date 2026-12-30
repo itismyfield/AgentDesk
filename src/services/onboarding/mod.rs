@@ -10,7 +10,7 @@ pub mod steps;
 use init::{
     Artifact, InitChannel, OnboardingAgentKind, default_agent_prompt, default_shared_prompt,
     load_onboarding_config, merge_org_channels, onboarding_agent, onboarding_agent_index,
-    onboarding_channel, onboarding_config_path, postgres_compose_yaml, write_with_backup,
+    onboarding_channel, onboarding_config_path, write_postgres_compose, write_with_backup,
 };
 
 pub use channel::{
@@ -1672,15 +1672,7 @@ fn write_agentdesk_config(
             .filter(|_| c.kind == Some(OnboardingAgentKind::Secretary));
         secretary::save(&path, &base, answers.unwrap_or_default())?;
     }
-    let db = &config.database;
-    if db.enabled {
-        Artifact::Compose
-            .write(
-                &root.join("docker-compose.postgres.yml"),
-                &postgres_compose_yaml(db),
-            )
-            .map_err(|e| e.to_string())?;
-    }
+    write_postgres_compose(root, &config.database).map_err(|e| e.to_string())?;
     write_with_backup(&org, &yaml).map_err(|e| e.to_string())?;
     Artifact::Secret
         .write(&path, &rendered)
