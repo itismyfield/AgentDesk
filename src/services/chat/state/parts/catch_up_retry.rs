@@ -111,7 +111,7 @@ pub mod scan {
 
     use crate::domain::human_input::is_real_discord_message_id_value;
     use crate::domain::ids::{ChannelId, MessageId};
-    use crate::domain::provider::ProviderKind;
+    use crate::domain::provider::{ProviderKind, provider_catalog};
     use crate::services::chat::{
         SharedData, advance_last_message_checkpoint, is_synthetic_headless_message_id_raw,
         mailbox_clear_channel, runtime_store,
@@ -136,32 +136,54 @@ pub mod scan {
         origin: Origin,
     }
 
-    pub(in crate::services::chat) fn path(
-        provider: &ProviderKind,
-        channel: ChannelId,
-    ) -> Option<PathBuf> {
-        runtime_store::last_message_root().map(|root| {
-            root.join(provider.as_str())
-                .join(format!("{channel}.sweep.json"))
-        })
+    impl Progress {
+        fn priority(&self) -> (bool, u64) {
+            match self.origin {
+                Origin::ObservedFrontier | Origin::ExplicitDiscard => (true, self.after),
+                Origin::RecentLowerBound => (false, u64::MAX - self.after),
+            }
+        }
     }
 
-    pub fn read(provider: &ProviderKind, channel: ChannelId) -> Option<u64> {
-        read_with_origin(provider, channel).map(|(after, _)| after)
+    fn path(provider: &str, channel: ChannelId) -> Option<PathBuf> {
+        Some(
+            runtime_store::last_message_root()?
+                .join(provider)
+                .join(format!("{channel}.sweep.json")),
+        )
     }
 
-    pub fn read_with_origin(provider: &ProviderKind, channel: ChannelId) -> Option<(u64, Origin)> {
-        read_at(&path(provider, channel)?, provider, channel)
+    fn channel_files(channel: ChannelId) -> impl Iterator<Item = (&'static str, PathBuf)> {
+        provider_catalog()
+            .iter()
+            .filter_map(move |entry| Some((entry.id, path(entry.id, channel)?)))
     }
 
-    pub fn has_file(provider: &ProviderKind, channel: ChannelId) -> bool {
-        path(provider, channel).is_some_and(|path| path.is_file())
+    fn channel_progress(channel: ChannelId) -> Option<Progress> {
+        channel_files(channel)
+            .filter_map(|(provider, file)| read_at(&file, provider, channel))
+            .max_by_key(Progress::priority)
     }
 
-    pub fn remove(provider: &ProviderKind, channel: ChannelId) {
-        let Some(path) = path(provider, channel) else {
-            return;
-        };
+    pub fn read(channel: ChannelId) -> Option<u64> {
+        channel_progress(channel).map(|mark| mark.after)
+    }
+
+    pub fn read_with_origin(channel: ChannelId) -> Option<(u64, Origin)> {
+        channel_progress(channel).map(|mark| (mark.after, mark.origin))
+    }
+
+    pub fn has_local_file(provider: &ProviderKind, channel: ChannelId) -> bool {
+        path(provider.as_str(), channel).is_some_and(|path| path.is_file())
+    }
+
+    pub fn remove_deleted_channel(channel: ChannelId) {
+        for (_, file) in channel_files(channel) {
+            remove(file, channel);
+        }
+    }
+
+    fn remove(path: PathBuf, channel: ChannelId) {
         let lock_path = path.with_extension("json.lock");
         if !path.exists() && !lock_path.exists() {
             return;
@@ -184,40 +206,39 @@ pub mod scan {
         }
     }
 
-    fn read_at(
-        path: &std::path::Path,
-        provider: &ProviderKind,
-        channel: ChannelId,
-    ) -> Option<(u64, Origin)> {
+    fn read_at(path: &std::path::Path, provider: &str, channel: ChannelId) -> Option<Progress> {
         let progress: Progress = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
         (progress.version == 1
-            && progress.provider == provider.as_str()
+            && progress.provider == provider
             && progress.channel_id == channel.get()
             && progress.after > 0
             && !is_synthetic_headless_message_id_raw(progress.after))
-        .then_some((progress.after, progress.origin))
+        .then_some(progress)
     }
 
     pub fn advance(provider: &ProviderKind, channel: ChannelId, after: u64, origin: Origin) {
         if after == 0 || is_synthetic_headless_message_id_raw(after) {
             return;
         }
-        let Some(path) = path(provider, channel) else {
+        let progress = Progress {
+            version: 1,
+            provider: channel_progress(channel)
+                .map_or_else(|| provider.as_str().to_owned(), |mark| mark.provider),
+            channel_id: channel.get(),
+            after,
+            origin,
+        };
+        let Some(path) = path(&progress.provider, channel) else {
             return;
         };
         let result = (|| -> Result<(), String> {
             let guard = CheckpointLock::acquire(&path.with_extension("json.lock"), true)
                 .map_err(|error| error.to_string())?;
-            if read_at(&path, provider, channel).is_some_and(|(prior, _)| prior >= after) {
+            if read_at(&path, &progress.provider, channel)
+                .is_some_and(|prior| prior.priority() >= progress.priority())
+            {
                 return Ok(());
             }
-            let progress = Progress {
-                version: 1,
-                provider: provider.as_str().to_string(),
-                channel_id: channel.get(),
-                after,
-                origin,
-            };
             let data = serde_json::to_string(&progress).map_err(|error| error.to_string())?;
             runtime_store::atomic_write(&path, &data)?;
             let sync = runtime_store::fsync_parent_and_ancestors(&path);

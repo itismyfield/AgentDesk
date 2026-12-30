@@ -30,7 +30,7 @@ async fn clear(shared: &Arc<SharedData>, provider: &ProviderKind, channel: Chann
 }
 
 #[tokio::test]
-async fn native_clear_advances_only_the_current_providers_scan_pg() {
+async fn native_clear_advances_only_the_cleared_channels_scan_pg() {
     use super::native::settlement::{prepare, settle};
     use crate::services::chat::input::test_fixture::StoredRuntime;
     use crate::services::chat::shared_state::catch_up_retry::scan;
@@ -38,8 +38,11 @@ async fn native_clear_advances_only_the_current_providers_scan_pg() {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let stored = StoredRuntime::at(root.path());
     let (db, pool) = postgres().await;
-    for provider in [ProviderKind::Codex, ProviderKind::Antigravity] {
-        let channel = ChannelId::new(940_487_400_000_100);
+    for (provider, id) in [
+        (ProviderKind::Codex, 940_487_400_000_100),
+        (ProviderKind::Antigravity, 940_487_400_000_200),
+    ] {
+        let channel = ChannelId::new(id);
         let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         stored.attach(&shared);
@@ -51,8 +54,8 @@ async fn native_clear_advances_only_the_current_providers_scan_pg() {
             .map_err(|e| e.0)
             .unwrap();
         settle(ready, None).await.map_err(|e| e.0).unwrap();
-        assert_eq!(scan::read(&ProviderKind::Claude, channel), None);
-        assert_eq!(scan::read(&provider, channel), Some(channel.get() + 1));
+        assert_eq!(scan::read(channel), Some(channel.get() + 1));
+        assert_eq!(scan::read(ChannelId::new(id + 1)), None);
     }
     pool.close().await;
     db.drop().await;

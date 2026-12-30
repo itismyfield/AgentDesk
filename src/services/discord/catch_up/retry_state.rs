@@ -9,7 +9,6 @@ use super::settled_frontier::RetainedBarrier;
 use super::{
     CATCH_UP_RETRY_DEFERRED_REARM_LIMIT, CATCH_UP_RETRY_FETCH_FAILURE_LIMIT, CatchUpRetryState,
 };
-use crate::domain::provider::ProviderKind;
 use adk_engine::services::recovery_known_ids::RecoveryKnownIdArm;
 
 pub(super) fn arm_catch_up_retry_state(
@@ -262,11 +261,10 @@ impl CatchUpChannelScan<'_> {
 
     pub(super) fn rearm_after_receipt_failure(
         &self,
-        provider: &ProviderKind,
         retry: impl FnOnce(Option<u64>) -> Option<CatchUpRetryState>,
     ) {
         let _slot = self.shared.catch_up_scan_in_progress.get(&self.channel_id);
-        if let Some(state) = retry(super::scan_progress::read(provider, self.channel_id)) {
+        if let Some(state) = retry(super::scan_progress::read(self.channel_id)) {
             rearm_catch_up_retry_after_fetch_failure(self.shared, self.channel_id, state);
         }
     }
@@ -321,7 +319,7 @@ pub(super) fn try_channel_scan(
         .or_insert((false, None));
     if slot.1.is_none()
         && handed_retry.is_some_and(|retry| {
-            super::scan_progress::read(&shared.provider, channel_id)
+            super::scan_progress::read(channel_id)
                 .is_some_and(|progress| progress > retry.checkpoint)
                 && shared
                     .catch_up_retry_pending
