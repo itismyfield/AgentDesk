@@ -4326,6 +4326,15 @@ async fn failed_start(
     if matches!(stage, FailedStage::GatewayLost) {
         gate.lost();
     }
+    let waiting_files = vec!["session-file".into()];
+    {
+        let mut core = shared.core.lock().await;
+        let session = core.session_entry(channel);
+        session.pending_uploads = waiting_files.clone();
+        session.cleared = true;
+    }
+    let mut input = ChannelInput::new(&shared, channel, vec!["queue-file".into()], true);
+    input.take().await;
     let actor = shared.clone();
     let restarting = shared.clone();
     let restart_queue = tokio::spawn(async move {
@@ -4339,13 +4348,13 @@ async fn failed_start(
     });
     if headless {
         let result = Start::headless(move |entry| async move {
-            Box::pin(handoff.run(actor, entry, Some(input_owner))).await
+            Box::pin(handoff.run(actor, entry, Some(input_owner), input)).await
         })
         .await;
         assert!(result.is_err(), "{stage:?}");
     } else {
         let _ = Start::intake(true, move |entry| async move {
-            Box::pin(handoff.run(actor, entry, Some(input_owner))).await
+            Box::pin(handoff.run(actor, entry, Some(input_owner), input)).await
         })
         .await;
     }
@@ -4355,6 +4364,15 @@ async fn failed_start(
         .expect("a settled start releases the restart")
         .unwrap();
     assert_eq!(saved, waiting, "a restart during {stage:?} loses the input");
+    {
+        let core = shared.core.lock().await;
+        let session = &core.sessions[&channel];
+        assert_eq!(
+            (&session.pending_uploads, session.cleared),
+            (&waiting_files, true),
+            "{stage:?}"
+        );
+    }
     assert_channel_free(&shared, channel, waiting).await;
     assert!(
         crate::services::agy_acp::relay::launch::recorded_typing(channel.get(), &gate, "fixture")

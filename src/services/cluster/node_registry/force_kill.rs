@@ -60,6 +60,20 @@ impl Authority {
         })
     }
 
+    fn consume(&self, id: uuid::Uuid, issued_ms: i64, now: i64) -> Result<(), Reply> {
+        let expires = issued_ms.saturating_add(FORWARD_TIMEOUT_SECS as i64 * 1000);
+        if issued_ms > now.saturating_add(5_000) || expires <= now {
+            return Err(denied());
+        }
+        let mut consumed = self.consumed.lock().map_err(|_| denied())?;
+        consumed.retain(|_, deadline| *deadline > now);
+        let std::collections::hash_map::Entry::Vacant(slot) = consumed.entry(id) else {
+            return Err(denied());
+        };
+        slot.insert(expires);
+        Ok(())
+    }
+
     pub(super) fn publish(&self, instance: &str, capabilities: &mut Value) {
         if self.instance == instance {
             let build = &mut capabilities["running_build"];
@@ -259,20 +273,11 @@ impl LegacyPermit {
                         &signature,
                     )
                     .map_err(|_| denied())?;
-                {
-                    let mut consumed = authority.consumed.lock().map_err(|_| denied())?;
-                    let now = chrono::Utc::now().timestamp_millis();
-                    let expires = scope
-                        .issued_ms
-                        .saturating_add(FORWARD_TIMEOUT_SECS as i64 * 1000);
-                    if scope.issued_ms > now || expires <= now {
-                        return Err(denied());
-                    }
-                    consumed.retain(|_, deadline| *deadline > now);
-                    if consumed.insert(scope.request_id, expires).is_some() {
-                        return Err(denied());
-                    }
-                }
+                authority.consume(
+                    scope.request_id,
+                    scope.issued_ms,
+                    chrono::Utc::now().timestamp_millis(),
+                )?;
                 PermitRequest::Forwarded(Box::new(scope))
             }
             _ => return Err(denied()),
@@ -370,4 +375,24 @@ impl LegacyPermit {
             .json(&Signed { scope, signature });
         Err(forwarding::forward_json_response(request, "force-kill", &target).await)
     }
+}
+
+#[test]
+fn forwarded_force_kill_allows_five_seconds_skew_without_shortening_replay_protection() {
+    let authority = Authority::new("owner", "boot".into(), false);
+    let id = uuid::Uuid::new_v4();
+    let issued = 50_000;
+    let expires = issued + FORWARD_TIMEOUT_SECS as i64 * 1000;
+    assert!(authority.consume(id, issued, issued - 5_001).is_err());
+    authority.consume(id, issued, issued - 5_000).unwrap();
+    assert!(authority.consume(id, issued, issued).is_err());
+    authority
+        .consume(uuid::Uuid::new_v4(), expires - 1, expires - 1)
+        .unwrap();
+    assert!(authority.consume(id, issued, expires - 1).is_err());
+    assert!(
+        authority
+            .consume(uuid::Uuid::new_v4(), issued, expires)
+            .is_err()
+    );
 }

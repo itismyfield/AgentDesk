@@ -422,19 +422,18 @@ pub async fn start_reserved_headless_turn_admitted(
         "no_runtime_provider_session"
     };
 
-    let (pending_uploads, session_was_cleared) = {
-        let mut data = shared.core.lock().await;
-        data.sessions
-            .get_mut(&channel_id)
-            .map(|session| {
-                let was_cleared = session.cleared;
-                if reservation.inputless() {
-                    return (Vec::new(), was_cleared);
-                }
-                session.cleared = false;
-                (std::mem::take(&mut session.pending_uploads), was_cleared)
-            })
-            .unwrap_or_default()
+    let mut channel_input =
+        super::intake_turn::race_loss::ChannelInput::new(shared, channel_id, Vec::new(), false);
+    let session_was_cleared = if reservation.inputless() {
+        shared
+            .core
+            .lock()
+            .await
+            .sessions
+            .get(&channel_id)
+            .is_some_and(|s| s.cleared)
+    } else {
+        channel_input.take().await
     };
 
     let continues = reservation.opening
@@ -457,9 +456,7 @@ pub async fn start_reserved_headless_turn_admitted(
         )
         .await;
     if let Err(reason) = resumed {
-        shared
-            .return_intake_input(channel_id, (pending_uploads, None))
-            .await;
+        channel_input.deferred(&cancel_token, None).await;
         drop(session_transition_guard);
         unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
         #[cfg(unix)]
@@ -516,7 +513,7 @@ pub async fn start_reserved_headless_turn_admitted(
         memory_scope: memory_scope_channel_id,
         parent: early_thread_parent.as_ref(),
         allowed_tools,
-        uploads: &pending_uploads,
+        channel_input,
         session,
         cancel: cancel_token.clone(),
         owner: owner.take(),
@@ -539,7 +536,9 @@ pub async fn start_reserved_headless_turn_admitted(
         }
     };
     let turn_id = reservation.turn_id(channel_id);
-    let checked = replay_request.checked_start(&cancel_token).await;
+    let checked = replay_request
+        .checked_start(&cancel_token, &mut start.channel_input)
+        .await;
     if checked.is_err() {
         *owner = start.owner.take();
     }
