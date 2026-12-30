@@ -690,7 +690,9 @@ async fn read_now(
                             {
                                 choice_window::starting(channel.get(), &read)
                             }
-                            Some(false) if status.is_some() => choice_window::clear(channel.get()),
+                            Some(false) if status.is_some() => {
+                                choice_window::clear(channel.get(), &read.nonce)
+                            }
                             Some(false) => choice_window::note(channel.get(), &read, None),
                             Some(true) | None => {}
                         }

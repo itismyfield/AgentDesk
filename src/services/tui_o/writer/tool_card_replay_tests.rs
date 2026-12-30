@@ -813,6 +813,71 @@ async fn flush_repl(writer: &mut Writer, stream: &mut UnitDeriver) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn claude_user_stop_keeps_the_card_unknown_and_the_previous_failure_visible() {
+    use serde_json::json;
+
+    let rejection =
+        "The user doesn't want to proceed with this tool use. The tool use was rejected";
+    let error = |id: &str, stopped: bool, text: &str| {
+        let mut row = json!({
+            "type":"user", "uuid":format!("result-{id}-{stopped}"),
+            "message":{"role":"user","content":[{
+                "type":"tool_result","tool_use_id":format!("tool-{id}"),
+                "is_error":true,"content":text
+            }]},
+            "toolUseResult":format!("Error: {text}")
+        });
+        if stopped {
+            row["toolDenialKind"] = json!("user-rejected");
+            row["toolUseResult"] = json!("User rejected tool use");
+        }
+        captured(row)
+    };
+    for posted in [false, true] {
+        let harness = Harness::new();
+        harness.gate.acquired();
+        let mut writer = harness.writer();
+        let mut stream = repl_stream(&mut writer, Level::Detail);
+        for record in [
+            tool("first", "Bash"),
+            error("first", false, rejection),
+            tool("second", "Bash"),
+        ] {
+            let work = stream.derive(&record);
+            publish_repl(&mut writer, &mut stream, work).await;
+        }
+        if posted {
+            flush_repl(&mut writer, &mut stream).await;
+            tokio::time::advance(std::time::Duration::from_secs(11)).await;
+        }
+        for record in [
+            error("second", true, rejection),
+            error("first", true, rejection),
+            error("second", false, "Exit code 137"),
+        ] {
+            let work = stream.derive(&record);
+            publish_repl(&mut writer, &mut stream, work).await;
+        }
+        flush_repl(&mut writer, &mut stream).await;
+        drop((writer, stream));
+        let mut writer = harness.writer();
+        let mut replay = repl_stream(&mut writer, Level::Detail);
+        let late = replay.derive(&error("second", false, "Exit code 137"));
+        publish_repl(&mut writer, &mut replay, late).await;
+        flush_repl(&mut writer, &mut replay).await;
+        let expected = "-# ▸ Bash  cargo check  ✗\n-# ▸ Bash  cargo check  ?";
+        assert_eq!(harness.port.posts(), [expected]);
+        assert!(
+            harness
+                .port
+                .edits()
+                .iter()
+                .all(|(_, text)| text == expected)
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn background_command_is_named_by_its_stored_call_after_restart() {
     let call = |id: &str, name: &str, description: Option<&str>, inner: bool| {
         let mut value: serde_json::Value = serde_json::from_slice(&tool(id, name).line).unwrap();

@@ -125,6 +125,31 @@ pub fn click(token: &str, revision: i64, index: usize) -> ComponentInteraction {
 }
 
 #[cfg(unix)]
+pub const AGY_MODELS: &str = r#"
+>
+────────────────────────────────────────
+Switch Model
+
+  Search:
+          ────────────────────
+
+> Gemini Neon       (current)
+  Gemini Carbon
+  Gemini Helium
+  Gemini Hydrogen
+  Orchestrator
+  Claude Opus 5.5
+  Claude Sonnet 5.5
+
+  Effort  ◂      ●━━━━━━━━━━◉──────────○──────────○      ▸
+                low      medium      high       xhigh
+            Balanced speed and reasoning quality for most tasks
+
+Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc Go Back
+
+                                                              auto · Gemini Neon · medium"#;
+
+#[cfg(unix)]
 pub use desk::*;
 
 #[cfg(unix)]
@@ -239,6 +264,7 @@ mod desk {
         let provider = registered.clone().unwrap_or(ProviderKind::Claude);
         let core = FakeCore::start(kind);
         let bound = parent.unwrap_or(id).to_string();
+        let unlisted = pending || provider == ProviderKind::Antigravity;
         let config = boot_config(("test-node", &bound, &provider), kind, &[&core]);
         let install = move || {
             let relation = parent.map(|parent| Relation::Child { parent });
@@ -288,8 +314,8 @@ mod desk {
             } else { json!({"type":"user","uuid":"a","message":{"content":"turn"}}) };
             std::fs::write(&path,format!("{first}\n")).unwrap();
             let name = provider.build_tmux_session_name(&format!("s1e-{id}"));
-            let _turn = if pending { None } else { Some(rig.bind_transcript(&provider, &path).await) };
-            let nonce = if pending {
+            let _turn = if unlisted { None } else { Some(rig.bind_transcript(&provider, &path).await) };
+            let nonce = if unlisted {
                 let hash = &rig.shared.token_hash;
                 let key = adk_session::build_namespaced_session_key(hash, &provider, &name);
                 seed_session_row_for_provider(rig.pool(), &key, id, hash, provider.as_str(), None).await;
@@ -582,6 +608,20 @@ mod desk {
 
         pub async fn tick(&self) {
             let shared = &self.rig.shared;
+            if shared.provider == ProviderKind::Antigravity {
+                let bot = &shared.token_hash;
+                let agy = &shared.provider;
+                let run = watch::activity::choice_window::channel_execution(
+                    self.rig.pool(),
+                    bot,
+                    agy,
+                    self.rig.channel,
+                )
+                .await
+                .unwrap();
+                crate::services::chat::agy_delivery::observe_screen_for_tests(&run).await;
+                return;
+            }
             let _ = watch::activity::Reading::supervised_for_tests(shared, self.rig.channel)
                 .await
                 .publish_if_current(|| ())

@@ -13,8 +13,8 @@ use crate::domain::tool_summary::code_mode::ShownUploads;
 use crate::services::agent_protocol::claude_record::{ClaudeRecord, OpenPrompts};
 use crate::services::cluster::attachment_transfer::materialize::is_channel_upload;
 use crate::services::tui_o::shadow::identity::{
-    RecordFact, UnitContent, classify_with_version, codex_announced_body, codex_async_key,
-    codex_async_question,
+    RecordFact, UnitContent, classify_with_version, claude_tool_failed, codex_announced_body,
+    codex_async_key, codex_async_question,
 };
 use crate::services::tui_o::shadow::seal::{AnnouncedBody, SealOutcome, SealRegistry};
 use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan_with_version, split_payload};
@@ -540,7 +540,7 @@ impl UnitDeriver {
                     let unit_key = self.unit_key(native_key, kind);
                     let meta = (kind == UnitKind::Tool).then(|| tools.next()).flatten();
                     let failed = match self.provider {
-                        ShadowProvider::Claude => Some(matches!(content, UnitContent::Payload(_))),
+                        ShadowProvider::Claude => claude_tool_failed(&value, &content),
                         ShadowProvider::Codex => value
                             .pointer("/payload/is_error")
                             .or_else(|| value.pointer("/payload/isError"))
