@@ -59,6 +59,15 @@ def observed_target_mailbox(payload, channel, provider):
     return matches[0] if matches else None
 
 
+def observed_queued_inputs(payload, channel, provider):
+    rows = payload.get("inputs")
+    if (payload.get("channel_id") != channel or payload.get("provider") != provider
+            or not isinstance(rows, list) or type(payload.get("count")) is not int
+            or payload["count"] != len(rows)):
+        raise assertions.AssertionError("target queue identity or count mismatch")
+    return rows
+
+
 def _relay_health(mailbox: dict[str, Any]) -> dict[str, Any]:
     relay = mailbox.get("relay_health")
     return relay if isinstance(relay, dict) else {}
