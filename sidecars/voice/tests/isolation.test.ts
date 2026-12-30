@@ -461,7 +461,8 @@ test('voice_expired_post_delete_limit_does_not_delay_the_next_call', async t => 
 
 test('voice_result_after_the_call_becomes_one_card_in_the_voice_room', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
-  for (const restarted of [false, true]) {
+  const said = t.mock.method(console, 'error', () => {}), waits = () => said.mock.calls.filter(call => /최대 두 시간/.test(String(call.arguments[0]))).length
+  for (const ending of ['left', 'left and restarted', 'stopped']) {
     using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
     const cards: string[] = []
     let origin = '', finished = false
@@ -491,17 +492,32 @@ test('voice_result_after_the_call_becomes_one_card_in_the_voice_room', async t =
     t.mock.timers.tick(1000)
     await setImmediate()
     assert.ok(origin)
-    f.depart()
+    const before = waits()
+    if (ending === 'stopped') await voice.stop()
+    else f.depart()
     await voice.finished
-    if (restarted) await voice.stop()
+    await setImmediate()
+    assert.equal(waits() - before, ending === 'stopped' ? 0 : 1)
+    if (ending === 'left and restarted') await voice.stop()
     await pass()
-    assert.deepEqual(cards, [])
     finished = true
-    const next = restarted ? await run() : undefined
+    if (ending !== 'left') await pass()
+    assert.deepEqual(cards, [])
+    const next = ending === 'left' ? undefined : await run()
     await pass()
     await pass()
     assert.equal(cards.length, 1)
     assert.match(cards[0], /오비서한테 맡긴 일이 끝났어.*보고서 찾아줘.*보고서는 두 개야/)
     await next?.voice.stop()
+    if (!next) continue
+    using db = openVoiceDb(dir.path)
+    db.prepare("INSERT INTO voice_requests(ref,owner,channel,agent,content,state,created) VALUES('old','','','helper','','accepted',?)").run(Date.now() / 1000 - 2 * 86400)
+    db.close()
+    const last = await run(), count = waits()
+    await last.f.join()
+    last.f.depart()
+    await last.voice.finished
+    await setImmediate()
+    assert.equal(waits(), count)
   }
 })

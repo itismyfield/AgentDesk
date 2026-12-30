@@ -43,6 +43,7 @@ test('voice_model_config_contract', async t => {
   const w = world(t), requests: InteractionRequest[] = []
   assert.throws(() => modelConfig({ model: 'unknown' as never }))
   assert.throws(() => price('unknown' as never))
+  assert.equal(modelConfig().effort, 'minimal')
   const settings = modelConfig({ model: 'gemini-3.5-flash-lite', effort: 'high' })
   const io = voiceTransport(async (path, body) => {
     assert.equal(path, '/v1beta/interactions?alt=sse')
