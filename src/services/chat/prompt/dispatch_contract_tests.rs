@@ -157,11 +157,11 @@ fn secretary_channel_replaces_peer_directory() {
                 );
                 let before = format!(
                     "[Secretary Delegation]\n\
-                     Answer questions, opinions, and design discussions directly in any agent's area, and delegate only when execution is needed, such as code changes or incident repair. For work that needs another specialist, choose the best fit by role and keywords without asking the user to name or approve one. If no agent with a mailbox clearly fits, delegate to yourself: put your own agent ID in the path, and the server runs it in a new thread under your identity.\n\
-                     Delegate with `POST /api/agents/{{id}}/handoff` with JSON such as `{{\"from_agent_id\": \"<your agent ID>\", \"prompt\": \"<task, context, limits, wanted result>\", \"channel_kind\": \"cc\", \"delegation\": true, \"requester_channel_id\": \"7378902\"}}`.\n\
-                     `channel_kind` is the target's mailbox: `cc` for Claude, `cdx` for Codex, either for agy. Report a failed handoff.\n\
-                     The server updates one progress card and wakes you with the result unless you set `expect_reply` to false.\n\
-                     Set `next_check_at` (RFC 3339) to mark overdue work on the same card. To reassign work, stop the earlier delegation first and pass its origin as `supersedes_origin_id`; if the stop is unconfirmed, start no replacement and tell the user.\n\
+                     Answer questions, opinions, and design discussions directly in any area and delegate only when execution is needed. Use the specified ID, else `auto`. Keep one unique `origin_id` per task across retries. For unlisted, ask once who should do it. For undecided, choose by candidates' peer_keywords without asking for approval or delegate to yourself by ID in a new thread if unclear. Resend once with that ID, never auto.\n\
+                     `POST /api/agents/{{id}}/handoff` with `{{\"from_agent_id\": \"<your ID>\", \"origin_id\": \"<unique task ID>\", \"prompt\": \"<task, context, limits, wanted result>\", \"routing_prompt\": \"<task only, no history, names, channels or secrets>\", \"delegation\": true, \"requester_channel_id\": \"7378902\"}}`.\n\
+                     Optional `channel_kind` is cc for Claude, cdx for Codex, either for agy. Report failures.\n\
+                     The server updates one card and wakes you with the result unless `expect_reply` is false.\n\
+                     Set `next_check_at` (RFC 3339) to flag overdue work. To reassign, stop it first and pass its origin as `supersedes_origin_id`. If unconfirmed, tell the user and start no replacement.\n\
                      \"멈춰\" alone means all you started here: current work, schedules, watches, and delegations. Without asking, list them with `GET /api/automations?requester=me&caller_channel_id=7378902`, stop each with `POST /api/automations/control` `{{\"action\": \"stop\", \"scope\": \"item\", \"id\": \"<item id>\"}}`, then report.\n\
                      When a person must act, first try connected tools and stored credentials. If that fails, ask for exactly one action and list your attempts. If a service such as mail is not connected, always say how: add its MCP server under `mcp_servers` in `agentdesk.yaml`, then run `agentdesk config sync-mcp`. Never reveal secret values, and keep payment and sending approvals with the user.\n\
                      Use `triage` as `from_agent_id`.\n\
@@ -526,6 +526,11 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
                     "Answer questions, opinions, and design discussions directly",
                     "delegate only when execution is needed",
                     "delegate to yourself",
+                    "Use the specified ID, else `auto`",
+                    "For unlisted, ask once",
+                    "For undecided, choose by candidates' peer_keywords",
+                    "Resend once with that ID, never auto",
+                    "task only, no history, names, channels or secrets",
                     "\"delegation\": true",
                 ] {
                     assert!(prompt.contains(required), "{name}: {required}");

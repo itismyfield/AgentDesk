@@ -858,8 +858,10 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
         .unanswered_input_notice(channel, message + 1, Some(original("", message + 1)))
         .await
         .unwrap();
+    let mut bot = original("명령봇의 글", message + 2);
+    bot.author_is_bot = true;
     shared
-        .unanswered_input_notice(channel, message + 2, None)
+        .unanswered_input_notice(channel, message + 2, Some(bot))
         .await
         .unwrap();
     let ids = [message + 3, message + 4];
@@ -893,6 +895,7 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
             && !shown.contains("reply to 456")
     );
     assert!(posts[2].to_string().contains("첨부") && buttons(&posts[2]).len() == 1);
+    assert!(posts[3].to_string().contains("명령봇의 글") && buttons(&posts[3]).is_empty());
     assert!(
         posts[3]
             .to_string()

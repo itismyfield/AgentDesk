@@ -33,7 +33,8 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
       await later(decideMs)
       return Response.json({ answer: body.options.some(([key]: string[]) => key === intent) ? intent : 'chat', confidence: 1 })
     }
-    if (path.endsWith('/handoff')) { handoffs.push(body); return Response.json({ ok: true, origin_id: body.origin_id }) }
+    if (path.endsWith('/handoff') && body.select_only) return Response.json({ ok: true, to_agent_id: 'agent' })
+    if (path.endsWith('/handoff')) { handoffs.push(body); return Response.json({ ok: true, to_agent_id: 'agent', origin_id: body.origin_id }) }
     if (path === '/api/discord/send') { posts.push(body); return Response.json({ ok: true, ...body, message_id: job }) }
     if (path === '/api/decisions') {
       const at = now
