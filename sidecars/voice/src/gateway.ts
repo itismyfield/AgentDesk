@@ -6,7 +6,7 @@ import {
   type DiscordGatewayAdapterLibraryMethods,
 } from '@discordjs/voice'
 import {
-  GatewayIntentBits, GatewayOpcodes as Op, type GatewayReceivePayload, type GatewaySendPayload, type GatewayVoiceStateUpdate,
+  GatewayIntentBits, GatewayOpcodes as Op, type GatewayReceivePayload, type GatewaySendPayload, type GatewayVoiceStateUpdate, type APIGuildMember,
 } from 'discord-api-types/v10'
 import { connectAudio, type AudioLink } from './audio.ts'
 import { openVoiceDb } from './budget.ts'
@@ -73,7 +73,7 @@ export const discord: Transport = {
 const recoveryMs = 20_000
 
 export function startVoice(
-  env: NodeJS.ProcessEnv, emit: (event: VoiceEvent) => void, io: Transport = discord, store?: DatabaseSync, prepare?: (bot: string) => Promise<void>,
+  env: NodeJS.ProcessEnv, emit: (event: VoiceEvent) => void, io: Transport = discord, store?: DatabaseSync, prepare?: (bot: string, ownerName?: string) => Promise<void>,
 ): VoiceCall | undefined {
   if (env.VOICE_ENABLED !== '1') return
   const { DISCORD_BOT_TOKEN: token, VOICE_GUILD_ID: guildId, VOICE_CHANNEL_ID: channelId } = env
@@ -85,6 +85,7 @@ export function startVoice(
   }
   const bots = new Set<string>(), present = new Set<string>()
   const owner = env.VOICE_OWNER_ID
+  let ownerName: string | undefined
   let db = store
   let self: string, session: string | undefined
   let conflict = false
@@ -156,6 +157,11 @@ export function startVoice(
     disconnect()
   }
 
+  function meet(id: string, member?: Partial<APIGuildMember>) {
+    if (member?.user?.bot) bots.add(id)
+    if (id === owner) ownerName = member?.nick ?? member?.user?.global_name ?? member?.user?.username ?? ownerName
+  }
+
   function beginEntry() {
     if (owner && bots.has(owner)) return fail(stage())
     if (owner && !present.has(owner)) {
@@ -168,7 +174,7 @@ export function startVoice(
     if (entry === 'waiting') armDeadline()
     entry = 'joining'
     if (!prepare) return enter()
-    void prepare(self).then(() => { if (!closed) enter() }).catch(() => fail(stage()))
+    void prepare(self, ownerName).then(() => { if (!closed) enter() }).catch(() => fail(stage()))
   }
 
   function enter() {
@@ -264,9 +270,9 @@ export function startVoice(
         if (link || !self) return fail(stage())
         if (prepare && !packet.d.channels?.some(c => c.id === channelId && c.type === 2)) return fail(stage())
         present.clear()
-        for (const member of packet.d.members ?? []) if (member.user?.bot) bots.add(member.user.id)
+        for (const member of packet.d.members ?? []) meet(member.user.id, member)
         for (const state of packet.d.voice_states ?? []) {
-          if (state.member?.user?.bot) bots.add(state.user_id)
+          meet(state.user_id, state.member)
           if (state.channel_id === channelId) present.add(state.user_id)
         }
         beginEntry()
@@ -283,7 +289,7 @@ export function startVoice(
           session = state.session_id
         }
         if (state.guild_id !== guildId) return
-        if (state.member?.user?.bot) bots.add(state.user_id)
+        meet(state.user_id, state.member)
         if (state.user_id !== self) {
           const here = state.channel_id === channelId
           if (audio && !bots.has(state.user_id) && present.has(state.user_id) !== here)

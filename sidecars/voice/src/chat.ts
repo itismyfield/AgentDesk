@@ -1,28 +1,35 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import timers from 'node:timers/promises'
-import { history } from './record.ts'
-import { snowflake, type Api } from './results.ts'
+import { history, nod, question } from './record.ts'
+import { snowflake, unled, type Api } from './results.ts'
 
-const header = '통화 기록 · 이 방 채팅을 볼 수 있는 사람에게 공개돼. 채팅과 기기에 30일 남고 원음은 저장하지 않아.\n주인 말을 기기에서 받아쓰고 말끝 전 분류와 답변, 음성 합성에 외부 서비스를 써.\n맡긴 일과 앞 대화는 작업 글방에도 남아. 세션은 90일, 보관본 포함 180일이야.'
+const header = '-# 통화 기록 · 이 방 사람에게 보이고 30일 뒤 지워져. 원음은 남기지 않고, 받아쓴 말은 외부 서비스로 분류·답변·합성해.'
+const bold = (text: string) => `**${text.replace(/[\\*_~|`<>[\]]/g, '\\$&').replace(/\s+/g, ' ')}**`
 
-function pages(db: DatabaseSync, call: string) {
+function pages(db: DatabaseSync, call: string, speaker: string) {
   const parts = [header]
-  for (const { role, text } of history(db, call)) {
-    const label = role === 'user' ? '주인' : '비서'
-    let line = label + ' · ' + text.replaceAll('\n', '\n  ')
-    if (parts.at(-1)!.length + line.length < 2000) parts[parts.length - 1] += '\n' + line
+  let asked = false
+  for (const { role, kind, text, title } of history(db, call)) {
+    if (kind === 'filler' || kind === 'progress' || role === 'user' && !asked && nod.test(text)) continue
+    asked = role === 'assistant' && question.test(text)
+    const quote = role === 'user' || title ? '' : '> '
+    let line = role === 'user' ? `${speaker} ${text}` : title ? (bold(title) + (kind === 'result' ? ' ' + unled(text) : '')).trimEnd() : quote + text.replaceAll('\n', '\n> ')
+    const gap = role === 'user' || kind === 'result' ? '\n\n' : '\n'
+    if (parts.at(-1)!.length + gap.length + line.length <= 2000) parts[parts.length - 1] += gap + line
     else {
       while (line.length > 2000) {
         const n = /[\uD800-\uDBFF]/.test(line[1999]) ? 1999 : 2000
         parts.push(line.slice(0, n))
-        line = line.slice(n)
+        line = quote + line.slice(n)
       }
       parts.push(line)
     }
   }
   return parts
 }
+
+export interface Speaker { id: string; name?: string }
 
 export function roomChat(db: DatabaseSync, http: Api, token: string, failed: () => void, stopping?: AbortSignal) {
   const next = { POST: 0, PATCH: 0, DELETE: 0 }
@@ -71,14 +78,15 @@ export function roomChat(db: DatabaseSync, http: Api, token: string, failed: () 
       } catch { failed() }
     }
   }
-  function open(call: string, room: string, bot: string, deny: () => void) {
+  function open(call: string, room: string, bot: string, owner: Speaker, deny: () => void) {
+    const speaker = owner.name ? bold(owner.name) : `<@${owner.id}>`
     let page = 0, message = '', dirty = false, writing: Promise<void> | undefined
     let nonce: string | undefined, retry = false
     async function flush() {
       retry = false
       do {
         dirty = false
-        const parts = pages(db, call)
+        const parts = pages(db, call, speaker)
         for (; page < parts.length; page++) {
           const recovering = !!nonce
           if (!message) nonce ??= randomBytes(16).toString('base64url')

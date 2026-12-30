@@ -381,10 +381,10 @@ test('voice_chat_recovers_one_lost_creation_and_the_last_edit', async () => {
     if (last) { last = false; return new Response(null, { status: 503 }) }
     return f.http(url, init)
   }, 'test', () => {})
-  const writer = chat.open('same-call', settings.VOICE_CHANNEL_ID, 'bot', assert.fail)
+  const writer = chat.open('same-call', settings.VOICE_CHANNEL_ID, 'bot', { id: '1', name: '수달' }, assert.fail)
   const log = recording(db, 'same-call', 1, writer.changed)
   await writer.flush()
-  log.heard('가'.repeat(1900), 'reply')
+  log.heard('가'.repeat(1950), 'reply')
   await setImmediate()
   log.heard('다음 문장', 'reply')
   await setImmediate()
@@ -406,7 +406,7 @@ test('voice_chat_retries_the_final_patch_at_shutdown', async () => {
     if (!failed && init.method === 'PATCH') { failed = true; throw new Error('timeout') }
     return f.http(url, init)
   }, 'test', () => {})
-  const writer = chat.open('final', settings.VOICE_CHANNEL_ID, 'bot', assert.fail)
+  const writer = chat.open('final', settings.VOICE_CHANNEL_ID, 'bot', { id: '1', name: '수달' }, assert.fail)
   await writer.flush()
   const log = recording(db, 'final', 1, writer.changed)
   f.chat.clear()
@@ -536,11 +536,11 @@ test('voice_expired_post_delete_limit_does_not_delay_the_next_call', async t => 
     }
     return r
   }, 'test', () => {})
-  await chat.open('old', settings.VOICE_CHANNEL_ID, 'bot', assert.fail).flush()
+  await chat.open('old', settings.VOICE_CHANNEL_ID, 'bot', { id: '1', name: '수달' }, assert.fail).flush()
   t.mock.timers.tick(30 * 86_400_000)
   await chat.prune()
   assert.equal(f.chat.size, 0)
-  const starting = chat.open('new', settings.VOICE_CHANNEL_ID, 'bot', assert.fail).flush()
+  const starting = chat.open('new', settings.VOICE_CHANNEL_ID, 'bot', { id: '1', name: '수달' }, assert.fail).flush()
   await setImmediate()
   const beforeTimeout = f.chat.size
   t.mock.timers.tick(30000)

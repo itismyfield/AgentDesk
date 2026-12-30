@@ -217,11 +217,11 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       }
       void session?.receive(event).catch(fatal)
     }
-    call = startVoice(env, receive, gateway, db, async bot => {
+    call = startVoice(env, receive, gateway, db, async (bot, name) => {
       clearTimeout(timer)
       await confirm()
       if (stopped) return
-      record = chat.open(budget.callId, room, bot, deny)
+      record = chat.open(budget.callId, room, bot, { id: ownerId, name }, deny)
       await record.flush()
     })
     if (!call) throw new Error('voice gateway unavailable')

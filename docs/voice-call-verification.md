@@ -40,7 +40,8 @@ node tests/talk.ts 2500
 | 맡긴 일의 기억 | 끝난 일도 결과와 함께 남기고 물으면 장부로 답함 | `voice_call_remembers_what_it_started_from_handoff_to_the_question_after_the_result` |
 | 이름을 부른 요청 | 그 에이전트에게만 보내고, 후보가 둘이거나 없으면 되묻고 보내지 않음 | `voice_named_agent_gets_the_request_and_its_progress_and_result_come_back_to_the_ledger`, `voice_unclear_agent_name_is_asked_once_and_nothing_is_sent_until_it_is_resolved` |
 | 이름 없는 요청 | 담당의 확률이 0.6을 넘을 때만 보내고 나머지는 연결된 에이전트가 직접 함, 비서 목록에 없는 에이전트에는 보내지 않음 | `voice_nameless_request_goes_to_a_sure_specialist_and_otherwise_stays_with_the_bound_agent` |
-| 삭제·결제·외부 발송·공개 | 맡기지 않고 결정 글만 올림, 넷이 아니거나 애매하거나 분류가 늦거나 실패하면 바로 맡김 | `voice_grave_request_goes_to_a_decision_post_and_is_not_handed_over`, `voice_change_with_an_unclear_late_or_failed_effect_is_handed_over_at_once` |
+| 삭제·결제·외부 발송·공개 | 맡기지 않고 결정 글만 올림, 넷이 아니거나 애매하면 바로 맡김. 답이 0.3초 안에 없거나 실패하면 동작 말이 있을 때만 결정 글 | `voice_grave_request_goes_to_a_decision_post_and_is_not_handed_over`, `voice_change_with_an_unclear_late_or_failed_effect_is_handed_over_without_asking`, `voice_request_naming_one_of_the_four_goes_to_a_decision_post_when_no_verdict_comes`, `voice_words_that_name_one_of_the_four_are_caught_in_many_forms` |
+| 음성방 채팅의 기록 | 말한 사람은 Discord 표시 이름, 답은 인용, 맡긴 일·결과·결정 글은 굵은 줄, 맞장구와 기다림 문구는 뺌 | `voice_chat_record_sets_the_speaker_the_reply_and_the_entrusted_work_apart`, `voice_owner_is_called_by_the_name_discord_gives` |
 | 적어 달라는 부탁 | 맡겨진 때만 맡겼다고 말함 | `voice_note_request_is_claimed_only_when_an_agent_took_it` |
 | 이어 말해서 쓸모없어진 전사 | 시작하지 않은 것은 버림 | `voice_superseded_transcription_is_dropped_before_it_starts` |
 | 결과 읽기 | 기호를 빼고 누구의 추정인지 말함 | `voice_result_is_read_without_marks_and_says_whose_guess_it_is` |

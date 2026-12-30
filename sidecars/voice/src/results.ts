@@ -49,6 +49,9 @@ const batchim = (name: string) => {
   return code >= 0 && code < 11172 && code % 28 > 0
 }
 
+const lead = /^(?:내가 맡은|.+?한테 맡긴) 일(?:이 끝났어|은 실패했어)\. (?:.+, 하고 부탁한 일이야\.$)?/
+export const unled = (text: string) => text.replace(lead, '')
+
 export function report({ state, to, name, result }: Pick<Job, 'state' | 'to' | 'name' | 'result'>) {
   const sentences = new Intl.Segmenter('ko', { granularity: 'sentence' }).segment(aloud(result ?? '', to).slice(0, 400))
   const text = Array.from(sentences, s => s.segment).slice(0, 2).join('').trim()
@@ -122,7 +125,7 @@ export function called(text: string, agents: Agent[], answering = false) {
 }
 
 export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, read: Read, db: DatabaseSync,
-  say: (text: string, kind: Speech, refs?: string[]) => void, idle: () => boolean, assign: (job: Job, id: string) => void) {
+  say: (text: string, kind: Speech, refs?: string[], title?: string) => void, idle: () => boolean, assign: (job: Job, id: string) => void) {
   const prefix = 'discord:' + channelId + ':'
   const start = BigInt(Date.now() - 1420070400000) << 22n
   const mark = db.prepare('UPDATE voice_requests SET state=?,agent=? WHERE ref=?')
@@ -237,6 +240,12 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     if (!job.message || end.state === 'done' || end.state === 'failed') Object.assign(job, end)
   }
 
+  function headline(job: Job) {
+    const open = jobs.filter(other => other.name && other.to === job.to && other.told !== 'full' && (live(other) || other.state === 'done' || other.state === 'failed'))
+    const from = !job.to || job.to === self ? '비서' : job.to
+    return `${from} ${job.state === 'done' ? '결과' : '실패'}${open.length > 1 && job.name ? ' · ' + brief(job.name, job.to) : ''}`
+  }
+
   function tell() {
     for (const job of jobs) {
       if (busy()) return
@@ -245,8 +254,9 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
         (other.turn === job.turn ? other.told !== 'no' : other.quiet && prefix + other.message === job.turn))
       const text = job.quiet || repeated ? '' : report(job)
       if (text) {
+        const title = headline(job)
         job.told = 'queued'
-        say(text, 'result', [job.ref])
+        say(text, 'result', [job.ref], title)
       } else told([job.ref], 'full')
     }
   }

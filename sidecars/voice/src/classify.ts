@@ -86,12 +86,17 @@ const effects = [['delete', '파일·글·기록·브랜치·계정 등을 지�
   ['none', '넷에 들지 않음. 찾기·조사·요약·초안 쓰기·고치기·합치기·배포·재시작·적어 두기·알려 주기. 이미 지웠거나 보냈거나 결제한 것을 찾거나 확인하기, 그런 기능의 코드 고치기, 지우지 말거나 보내지 말라는 말도 여기에 속한다']]
 const effectMinimum = 0.5
 
+export const graveWords = new RegExp(['지[워우울운]', '삭제', '없애', '비[워우]', '날[려리]', '버[려리]', '치워', '내려', '폐[기쇄]', '파[기쇄]', '제거', '초기화', '리셋', '포맷', '말소', '탈퇴', '해지', '취소', '싹', '통째', '밀어', '떼어', '털어', '닫아',
+  '결제', '구[매입]', '주문', '송금', '이체', '입금', '납부', '지불', '충전', '구독', '후원', '기부', '예[매약]', '계약', '가입', '신청', '갱신', '갚[아으]', '긁어', '유료', '정산', '질러', '연장', '끊어', '시켜', '환불', '빌려', '[십백천만]\\s*원', '(?<![가-힣])사\\s*(?:줘|주|놔|놓|둬|두|다|와|오|버|자|라|서|[.!]|$)', '(?<![가-힣])내\\s*(?:줘|라|[.!]|$)',
+  '보내', '발송', '전송', '전달', '전해', '부[쳐치]', '회신', '답장', '답해', '답변', '제출', '접수', '공유', '공지', '뿌려', '넘겨', '건네', '초대', '연락', '메일', '문자', '카톡', '팩스', '전화', '지원서', '이력서', '넣어', '돌려', '신고', '제보', '민원', '문의', '댓글', '후기', '(?:한테|에게|께).*(?:알려|말해|얘기)',
+  '올[려리]', '공개', '게시', '게재', '출시', '릴리[스즈]', '발행', '배포', '업로드', '포스팅', '퍼블리', '붙여', '등록', '심사', '띄워', '오픈', '열어', '풀어', '걸어', '누구나', '외부', 'delete|remove|drop|pay|buy|send|mail|publi|release|push|post'].join('|'), 'i')
+
 export async function consequential(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>) {
   try {
     const request = { format: 'choice', question: 'utterance가 지금 실제로 하라고 시킨 일의 종류. 낱말이 아니라 시킨 일의 결과로 고른다.', options: effects, state: { utterance: u.text } }
     const { answer, confidence } = await decide(scope, u, io, request) ?? {}
-    return answer !== 'none' && effects.some(([key]) => key === answer) && typeof confidence === 'number' && confidence >= effectMinimum
-  } catch { return false }
+    if (typeof confidence === 'number' && effects.some(([key]) => key === answer)) return answer !== 'none' && confidence >= effectMinimum
+  } catch {}
 }
 
 export function turnRequest(scope: VoiceScope, u: Utterance, approved: boolean) {
