@@ -29,7 +29,7 @@ impl RoutineStore {
         from_hook: bool,
     ) -> Result<()> {
         let row: ClaimDefinitionRow = sqlx::query_as(
-            "SELECT id, execution_mode, runner, execution_strategy, script_ref,
+            "SELECT id, execution_mode, runner, execution_strategy, script_ref, provider, model,
                     headless_failure_notice_limit, agent_id, discord_thread_id, post_prompt, source_message_url,
                     wake_on_check, one_shot, expires_at
              FROM routines WHERE id = $1",
@@ -59,7 +59,7 @@ impl RoutineStore {
         routine_ids: &[String],
     ) -> Result<HashMap<String, StoredExecutionDefinition>> {
         let rows: Vec<StoredExecutionDefinition> = sqlx::query_as(
-            "SELECT id, execution_mode, runner, execution_strategy, script_ref,
+            "SELECT id, execution_mode, runner, execution_strategy, script_ref, agent_id, provider, model,
                     headless_failure_notice_limit, wake_on_check
              FROM routines WHERE id = ANY($1)",
         )

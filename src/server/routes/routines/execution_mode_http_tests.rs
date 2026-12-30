@@ -1251,23 +1251,30 @@ async fn conditional_request(
     )
 }
 
-#[tokio::test]
-async fn wake_on_check_follows_the_script_at_registration_and_stays_fixed_on_patch_pg() {
-    let root = tempfile::tempdir().unwrap();
-    let script = root.path().join("watch.js");
+fn wake_script(dir: &FsPath) {
     std::fs::write(
-        &script,
+        dir.join("watch.js"),
         r#"agentdesk.routines.register({metadata: {check: {
             wake_on_check: true, entrypoint: "probe", prompt: "Inspect the result."
         }}});"#,
     )
     .unwrap();
+}
+
+#[tokio::test]
+async fn wake_on_check_follows_the_script_at_registration_and_stays_fixed_on_patch_pg() {
+    let root = tempfile::tempdir().unwrap();
+    wake_script(root.path());
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     prompt_agent(&pool).await;
-    let app = conditional_router(conditional_state(pool.clone(), root.path()));
+    let mut state = conditional_state(pool.clone(), root.path());
+    Arc::make_mut(&mut state.config).cluster.enabled = true;
+    let store = super::helpers::routine_store(&state).unwrap();
+    let app = conditional_router(state);
     let mut body = json!({
         "script_ref": "watch.js", "schedule": "@every 5m", "agent_id": "prompt-agent",
+        "next_due_at":"2000-01-01T00:00:00Z",
         "execution_mode": "channel", "name": "Watch", "wake_on_check": false
     });
     let mismatch = |status, response: &Value| {
@@ -1286,6 +1293,7 @@ async fn wake_on_check_follows_the_script_at_registration_and_stays_fixed_on_pat
     let (status, created) = prompt_request(&app, &body).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     assert_eq!(created["routine"]["wake_on_check"], true);
+    assert_eq!(created["first_check"]["status"], "skipped");
     let path = format!(
         "/api/routines/{}",
         created["routine"]["id"].as_str().unwrap()
@@ -1298,7 +1306,10 @@ async fn wake_on_check_follows_the_script_at_registration_and_stays_fixed_on_pat
         conditional_request(&app, "PATCH", &path, peer, r#"{"wake_on_check":true}"#).await;
     assert_eq!(status, StatusCode::OK, "{kept}");
     assert_eq!(kept["routine"]["wake_on_check"], true);
+    assert_eq!(kept["first_check"]["status"], "skipped");
+    let runs = format!("{path}/runs");
 
+    let script = root.path().join("watch.js");
     std::fs::write(&script, "agentdesk.routines.register({tick() {}});").unwrap();
     let (status, _, refused) =
         conditional_request(&app, "PATCH", &path, peer, r#"{"name":"Changed"}"#).await;
@@ -1309,12 +1320,106 @@ async fn wake_on_check_follows_the_script_at_registration_and_stays_fixed_on_pat
         error.contains("metadata.check.wake_on_check=false"),
         "{error}"
     );
+    let loader = RoutineScriptLoader::new().unwrap();
+    loader.load_script(root.path(), &script).unwrap();
+    run_due_tick(&store, &loader, None, None, 1, false)
+        .await
+        .unwrap();
     let (status, _, listed) = conditional_request(&app, "GET", "/api/routines", peer, "").await;
     assert_eq!(status, StatusCode::OK, "{listed}");
     let routines = listed["routines"].as_array().unwrap();
     assert_eq!(routines.len(), 1);
     assert_eq!(routines[0]["name"], "Watch");
     assert_eq!(routines[0]["wake_on_check"], true);
+    let (_, _, history) = conditional_request(&app, "GET", &runs, peer, "").await;
+    let reason = "wake check declaration mismatch";
+    assert_eq!(routines[0]["last_run"]["result_json"]["reason"], reason);
+    assert_eq!(history["runs"][0]["error"], reason);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn wake_check_timeout_rejects_registration_and_explains_a_failed_run_pg() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    wake_script(dir);
+    let probe = |command: &str| {
+        let path = dir.join("probe");
+        std::fs::write(&path, format!("#!/bin/sh\n{command}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    prompt_agent(&pool).await;
+    let mut state = conditional_state(pool.clone(), dir);
+    Arc::make_mut(&mut state.config).cluster.enabled = false;
+    let store = super::helpers::routine_store(&state).unwrap();
+    let app = conditional_router(state);
+    let body = json!({
+        "agent_id":"prompt-agent", "script_ref":"watch.js", "execution_mode":"thread",
+        "schedule":"@every 5m", "name":"Watch", "check_input": {"key":"expected"}
+    });
+    probe("exec sleep 60");
+    let (status, refused) = prompt_request(&app, &body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    let reason = "wake check timeout (15s)";
+    assert!(refused["error"].as_str().unwrap().contains(reason));
+    let peer = "100.64.0.1:1";
+    let (_, _, listed) = conditional_request(&app, "GET", "/api/routines", peer, "").await;
+    assert_eq!(listed["routines"], json!([]));
+
+    probe("grep -q expected || kill -TERM $$; echo private; exit 1");
+    let (status, created) = prompt_request(&app, &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["first_check"]["exitCode"], 1);
+    assert!(!created.to_string().contains("private"));
+    let path = format!(
+        "/api/routines/{}",
+        created["routine"]["id"].as_str().unwrap()
+    );
+    probe("grep -q expected");
+    let (status, _, kept) =
+        conditional_request(&app, "PATCH", &path, peer, r#"{"wake_on_check":true}"#).await;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    assert_eq!(kept["first_check"]["exitCode"], 0);
+    let runs = format!("{path}/runs");
+    let (_, _, history) = conditional_request(&app, "GET", &runs, peer, "").await;
+    assert_eq!(history["runs"], json!([]));
+    probe("kill -TERM $$");
+    let edit = r#"{"name":"Invalid","execution_mode":"channel"}"#;
+    let (status, _, refused) = conditional_request(&app, "PATCH", &path, peer, edit).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("without an exit code")
+    );
+    let edit = r#"{"name":"Now","next_due_at":"2000-01-01T00:00:00Z"}"#;
+    let (status, _, due) = conditional_request(&app, "PATCH", &path, peer, edit).await;
+    assert_eq!(status, StatusCode::OK, "{due}");
+    assert_eq!(due["routine"]["execution_mode"], "thread");
+    assert!(due["first_check"].is_null());
+    probe("exec sleep 60");
+    let loader = RoutineScriptLoader::new().unwrap();
+    loader.load_script(dir, &dir.join("watch.js")).unwrap();
+    run_due_tick(&store, &loader, None, None, 1, false)
+        .await
+        .unwrap();
+    let (_, _, listed) = conditional_request(&app, "GET", "/api/routines", peer, "").await;
+    let (_, _, history) = conditional_request(&app, "GET", &runs, peer, "").await;
+    assert_eq!(listed["routines"][0]["last_result"], reason);
+    assert_eq!(
+        listed["routines"][0]["last_run"]["result_json"]["reason"],
+        reason
+    );
+    assert_eq!(history["runs"][0]["status"], "failed");
+    assert_eq!(history["runs"][0]["error"], reason);
+    assert_eq!(history["runs"][0]["result_json"]["reason"], reason);
     pool.close().await;
     db.drop().await;
 }

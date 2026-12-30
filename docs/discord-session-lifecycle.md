@@ -71,7 +71,7 @@ For each execution and source, `tui_o/turn_mode.rs` tracks the latest instructio
 AgentDesk publishes `working`, `done`, `idle` or `blocked` in `channel_presence` on
 `GET /api/cluster/nodes`. A channel can be `blocked` without a Discord button.
 
-- **Screen mode** (`/tuimode on`) uses OSC 7501 from the session host. AgentDesk does not read the words on the screen. It uses the structured host status and the recorded execution to identify a folder prompt. Earlier server runs on hc and rex saw Claude and Codex report `osc_working` and `osc_done`.
+- **Screen mode** (`/tuimode on`) uses OSC 7501 from the session host. AgentDesk uses the structured host status and the recorded execution to identify a folder prompt. On Herdr Core it also reads the visible screen for [model menus](#where-to-answer). Earlier server runs on hc and rex saw Claude and Codex report `osc_working` and `osc_done`.
 - **Official mode** (`/tuimode off`) uses the recorded Agent Client Protocol (ACP) turn. Earlier agy server runs saw `working` and `done`. A successful reply can end the turn even when it asks the user a question.
 
 **Live** covers the isolated server check on 2026-12-28. **Channel** covers separate observations in actual Discord channels on the same date.
@@ -107,6 +107,18 @@ and [ACP requests](../src/services/agy_acp/relay/recorded_turn.rs). **Terminal**
 need to open the session on the computer running it if that prompt appears. A provider
 can display a menu without reporting its options or even a `blocked` state.
 
+For Claude and Codex on Herdr Core, each observation of an internally managed, bound
+session adds one `terminal.read` call when the host reports a timestamped resting state
+and no permission hook is open. The cost has not been measured. AgentDesk reads only
+the visible screen and keeps the recognized model question and options. This card does
+not hold ordinary chat messages.
+
+When you click, AgentDesk checks that the menu still matches before sending one digit.
+An incomplete read keeps the current card and any pending click for another attempt.
+The host checks the screen and sends keys in separate operations, so avoid using the
+keyboard at the same time. After delivery, AgentDesk checks for a change to the menu
+for up to five seconds. A closed menu alone cannot confirm which model is active.
+
 Tool permissions cover commands (including dangerous deletions), file access, web and
 network access, and other tools. A batch or subagent can make its own request.
 
@@ -122,7 +134,7 @@ network access, and other tools. A batch or subagent can make its own request.
 | Free response, several questions together or unsupported field types | Terminal for an open prompt | Terminal in screen mode. Unsupported ACP forms return an error | Terminal in screen mode. The relay cancels unsupported ACP forms and posts a notice | When a status is available, the notice explains that the options could not be confirmed and directs you to the terminal. |
 | Initial setup, resume from summary, update or unidentified confirmation | Terminal | Terminal | Terminal | A reported setup or confirmation shows the available context and directs you to the terminal. Unreported screens have no card. |
 | Safeguard pause without a structured request | Terminal | Terminal if shown | Terminal if shown | Only reported context is available. With no structured options, check the safeguard in the terminal. |
-| Model switch without a structured request | Terminal if shown | Terminal if shown | Terminal if shown | Only reported context is available. Choose in the terminal unless a structured question supplies buttons. |
+| Model switch without a structured request | Buttons for the first numbered `/model` menu on Herdr Core | Buttons for the first numbered `/model` menu on Herdr Core | Terminal if shown | Choose a visible model by number. Use the terminal on other hosts, for unrecognized menus and for any follow-up reasoning level prompt. |
 | Usage limit with a choice of how to continue | Terminal to switch models or wait for the reset | Terminal if shown | Terminal if shown | Only reported context is available. Check the limit and choose in the terminal unless a structured question supplies buttons. |
 | Sign-in, password or payment | Use the provider directly | Use the provider directly | Use the provider directly | Sign-in notices direct you to the provider for account verification. Cards never collect credentials or payment details. |
 
@@ -132,7 +144,7 @@ under **Official permissions** below.
 
 Claude has shown a [safeguard pause](https://github.com/itismyfield/AgentDesk/issues/8888)
 and a [choice between a fallback model and waiting for a quota reset](https://github.com/itismyfield/AgentDesk/blob/1c65687fb88fe23a7b07b4327dbd4d86f5c5eed7/src/services/claude_tui/startup_dialog.rs#L297-L308).
-The screen text alone gives the card handler no way to address either menu. A provider
+Both of these menus still require the terminal. A provider
 error can also end a turn immediately. A quota notice, the Discord `/model` command and the
 [session controls after two Claude refusals](../src/services/discord/safety_refusal_card.rs)
 do not answer a pending terminal prompt.

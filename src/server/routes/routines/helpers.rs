@@ -8,6 +8,7 @@ use crate::services::chat::status::routine_ports::{
 };
 use crate::services::routines::discord_log::RoutineDiscordLogStatus;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
+use crate::services::routines::provider_choice::ProviderChoice;
 use crate::services::routines::runtime::RoutineRunOutcome;
 use crate::services::routines::store::RunPlacement;
 use crate::services::routines::{
@@ -61,6 +62,22 @@ pub(super) fn routine_store(
     state: &AppState,
 ) -> AppResult<crate::services::routines::RoutineStore> {
     Ok(routines(state)?.store().clone())
+}
+
+pub(super) async fn check_here(
+    state: &AppState,
+    agent: Option<&str>,
+    mode: Option<&str>,
+    choice: &ProviderChoice,
+) -> anyhow::Result<bool> {
+    if !state.config.cluster.enabled {
+        return Ok(true);
+    }
+    let pool = routine_pool(state)?;
+    let target =
+        routine_target(&pool, state.health_registry.as_deref(), agent, mode, choice).await?;
+    let here = state.cluster_instance_id.as_deref().unwrap_or_default();
+    Ok(matches!(target, RoutineTarget::Node(id) if !id.is_empty() && id == here))
 }
 
 pub(super) async fn run_target(

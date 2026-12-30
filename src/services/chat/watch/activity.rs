@@ -3,10 +3,12 @@ use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::services::session_host::with_tmux_source_authority;
 #[cfg(unix)]
 use crate::services::session_host::{
-    model::{BlockedKind, HostStatusObservation, Osc7501Record, Osc7501State},
+    model::{BlockedKind, HostError, HostStatusObservation, Osc7501Record, Osc7501State},
     registry::CoreExecution,
     thread_host::{ReattachRoute, reattach_route_for},
 };
+#[cfg(unix)]
+use adk_runtime::services::agent_protocol::choice::permission_open;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -759,6 +761,7 @@ struct HostReading {
     owner: crate::db::dispatched_sessions::hosted_execution::HostedOwner,
     location: Option<crate::db::dispatched_sessions::hosted_execution::HostedLocation>,
     status: Option<Osc7501Record>,
+    menu: Result<Option<choice_window::WindowQuestion>, HostError>,
     liveness: SessionLiveness,
 }
 
@@ -786,14 +789,27 @@ impl HostReading {
     ) -> Self {
         use HostStatusObservation::*;
         use SessionLiveness::*;
-        let read = |core: CoreExecution| match core.observed_status(tick) {
+        let read = |core: &CoreExecution| match core.observed_status(tick) {
             Reported(status) => (Some(status), Alive),
             Exited => (None, Missing),
             Unavailable(_) => (None, ProbeFailed),
             Silent | Unsupported => (None, Unknown),
         };
-        let (status, liveness) = CoreExecution::of(&record).map_or((None, Unknown), read);
+        let core = CoreExecution::of(&record);
+        let (status, liveness) = core.as_ref().map_or((None, Unknown), read);
+        let menu = match (&core, &status) {
+            (Some(core), Some(s))
+                if record.state == HostedState::Bound
+                    && record.external().is_none()
+                    && matches!(record.owner.provider.as_str(), "claude" | "codex")
+                    && !permission_open(core.execution_nonce()) =>
+            {
+                choice_window::screen_question(&record.owner.provider, core, s)
+            }
+            _ => Ok(None),
+        };
         Self {
+            menu,
             first_screen: record.state == HostedState::Pending
                 && (record.owner.provider == "claude"
                     || status

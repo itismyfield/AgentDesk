@@ -242,6 +242,11 @@ export function runInputQueued(run: Partial<Pick<RoutineRunRecord, "status" | "a
 }
 
 export function runSummaryLabel(run: Parameters<typeof runInputQueued>[0], t: TFunction): string {
+  const result = run?.result_json;
+  const reason = isRecord(result) ? result.reason : null;
+  if (run?.status === "failed" && typeof reason === "string" && reason.startsWith("wake check ")) {
+    return `${runStatusLabel(run.status, t)} · ${runFailureReason(reason, t)}`;
+  }
   return runInputQueued(run)
     ? t({ ko: "보냄", en: "Input queued", ja: "入力をキューに追加済み", zh: "输入已入队" })
     : runStatusLabel(run?.status, t);
@@ -369,6 +374,9 @@ export function routineEditRefusal(cause: unknown, t: TFunction): string | null 
 export function runFailureReason(error: string, t: TFunction): string {
   const reasons: Record<string, [string, string]> = {
     routine_tick_exception: ["스크립트를 실행하다 오류가 나서 멈췄어요.", "The script stopped with an error."],
+    "wake check timeout (15s)": ["조건 확인 시간이 15초를 넘었어요.", "The wake check timed out after 15 seconds."],
+    "wake check declaration mismatch": ["스크립트의 조건 감시 선언과 등록 내용이 달라요.", "The script's wake check declaration differs from the saved routine."],
+    "wake check terminated without an exit code": ["조건 확인이 종료 코드 없이 끝났어요.", "The wake check ended without an exit code."],
     agent_action_forbidden: ["'스크립트만 실행' 방식이라 담당에게 보낼 수 없어요.", "Script-only routines cannot send to an agent."],
     "interrupted by expired routine lease": ["실행 중에 연결이 끊겨 끝내지 못했어요.", "The run was interrupted before it finished."],
   };

@@ -3337,6 +3337,185 @@ fn a_thread_answer_is_not_sent_once_another_node_owns_its_execution_pg() {
 }
 
 #[cfg(unix)]
+const CLAUDE_MODELS: &str = r#"Select model
+  Your pick is the default for new sessions. For other models, use --model.
+
+    1.  Default (recommended)  Opus 5.6 · For complex work and everyday tasks
+    2.  Opus 5.6               For complex work and everyday tasks
+    3.  Fable 5.2              For your toughest challenges
+  ❯ 4.  Sonnet 5.6 ✔           Most efficient for simpler tasks
+    5.  Haiku 5.5              Fastest for quick answers
+    ▸   More models
+
+  ◐ Medium effort (default) ←/→ to adjust
+
+  Use /fast to turn on fast mode (Opus 5.5).
+
+  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel"#;
+
+#[cfg(unix)]
+#[test]
+fn a_menu_click_cannot_answer_a_login_that_replaced_it_pg() {
+    let host = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(host, (86_032_740, Some(86_032_741)), async |desk| {
+        {
+            let mut world = desk.core.world();
+            world.sessions[0].report("idle");
+            world.sessions[0].screen = CLAUDE_MODELS.to_owned();
+        }
+        desk.tick().await;
+        let card = desk.shown(1).await;
+        desk.core.world().sessions[0].screen = "Select login method:
+> 1. Continue with Google
+  2. Use enterprise SSO"
+            .to_owned();
+        assert!(desk.press(1, &card, 0).await);
+        desk.closed_with(1, "창이 바뀌어").await;
+        desk.tick().await;
+        assert!(desk.keys().is_empty());
+        assert_eq!(desk.posts(), 1);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn incomplete_screen_reads_preserve_the_model_card_and_its_pending_pick_pg() {
+    let host = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(host, (86_032_750, None), async |desk| {
+        {
+            let mut world = desk.core.world();
+            world.sessions[0].report("idle");
+            world.sessions[0].screen = CLAUDE_MODELS
+                .replace("Sonnet 5.6 ✔", "Sonnet 5.6")
+                .replace("Default (recommended)", "Default (recommended) ✔")
+                .replace(
+                    "Use /fast to turn on fast mode (Opus 5.5).",
+                    "Fast mode is on (/fast). Switching models can turn it off.",
+                );
+            world.on_key = Some(Box::new(|session, _| session.screen.clear()));
+        }
+        desk.tick().await;
+        let card = desk.shown(1).await;
+        assert_eq!(buttons(&card)[0].0, "1. Default (recommended) ✔");
+        desk.core.world().incomplete_screen = true;
+        desk.tick().await;
+        desk.tick().await;
+        desk.core.world().incomplete_screen = true;
+        assert!(desk.press(1, &card, 2).await);
+        desk.closed_with(1, "앞 메뉴가 닫혔어요").await;
+        desk.tick().await;
+        assert_eq!(desk.keys(), ["3"]);
+        assert_eq!(desk.posts(), 1);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
+    use crate::services::session_host::HostKind::HerdrCore;
+    let codex = r#"Select Model and Effort
+
+
+  1. GPT-6.3 Astra          Our most capable and intuitive model.
+  2. GPT-6.2 Astra          Previous generation model for complex coding and professional work.
+› 3. GPT-6.2 Sol (current)  Fast, go-to model for coding and everyday work.
+  4. GPT-6.1 Terra          Efficient model that excels at visual understanding and computer use.
+  5. GPT-6.1 Sol            Previous generation model for coding and everyday work.
+  6. GPT-6 Astra            Previous generation model for complex coding and professional work.
+  7. GPT-6 Sol              Legacy model for coding and everyday work.
+  8. GPT-6 Luna             Fast and affordable model for easier tasks.
+↓
+  enter select · esc back"#;
+    let models = &[
+        "1. Default (recommended)",
+        "2. Opus 5.6",
+        "3. Fable 5.2",
+        "4. Sonnet 5.6 ✔",
+        "5. Haiku 5.5",
+    ][..];
+    let gpt = &[
+        "1. GPT-6.3 Astra",
+        "2. GPT-6.2 Astra",
+        "3. GPT-6.2 Sol (current)",
+        "4. GPT-6.1 Terra",
+        "5. GPT-6.1 Sol",
+        "6. GPT-6 Astra",
+        "7. GPT-6 Sol",
+        "8. GPT-6 Luna",
+    ][..];
+    for (offset, (provider, screen, labels, description)) in [
+        (
+            ProviderKind::Claude,
+            CLAUDE_MODELS,
+            models,
+            "Most efficient for simpler tasks",
+        ),
+        (
+            ProviderKind::Codex,
+            codex,
+            gpt,
+            "Fast and affordable model for easier tasks.",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for thread in [false, true] {
+            let id = 86_032_710 + offset as u64 * 10 + u64::from(thread);
+            let parent = thread.then_some(id + 1);
+            provider_desk(
+                Some(provider.clone()),
+                HerdrCore,
+                (id, parent),
+                false,
+                async |desk| {
+                    {
+                        let mut host = desk.core.world();
+                        host.sessions[0].report("idle");
+                        host.sessions[0].screen = if thread {
+                            screen.replace("\n↓\n", "\n")
+                        } else {
+                            screen.to_owned()
+                        };
+                        host.on_key = Some(Box::new(move |session, _| {
+                            if thread {
+                                session.screen.clear();
+                            }
+                        }));
+                    }
+                    desk.tick().await;
+                    let card = desk.shown(1).await;
+                    let held = super::super::session_choice::waiting(&desk.rig.shared, id).await;
+                    assert_eq!(held, Ok(None));
+                    let displayed = buttons(&card);
+                    assert_eq!(
+                        displayed.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(),
+                        labels
+                    );
+                    assert!(card.to_string().contains(description), "{card}");
+                    assert!(desk.keys().is_empty());
+                    let last = labels.len() - 1;
+                    let (a, b) =
+                        tokio::join!(desk.press(1, &card, last), desk.press(1, &card, last));
+                    assert_ne!(a, b);
+                    if thread {
+                        desk.closed_with(1, "앞 메뉴가 닫혔어요").await;
+                    } else {
+                        desk.closed_with(1, "결과를 확인하지 못했어요").await;
+                    }
+                    desk.tick().await;
+                    assert!(!desk.press(1, &card, 0).await);
+                    desk.core.world().sessions[0].screen.clear();
+                    desk.tick().await;
+                    assert_eq!(desk.keys(), [labels.len().to_string()]);
+                    assert_eq!(desk.posts(), 1);
+                },
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn screen_only_commands_have_no_permission_buttons_pg() {
     let kind = crate::services::session_host::HostKind::HerdrCore;
