@@ -457,7 +457,8 @@ fn effort_timeout_restores_shared_defaults_before_another_channel_applies_pg() {
             |level: &str| json!({"modelSettings":{"m":{"effortLevel":level}}}).to_string();
         fs::write(&file, defaults("medium")).unwrap();
         fs::create_dir_all(fx.record.parent().unwrap()).unwrap();
-        let before = json!({"session_id":native(),"written_at":now(),"model":{"id":"m"}});
+        let before = json!({"session_id":native(),"written_at":now(),"model":{"id":"m"},
+            "effort":{"level":"medium"}});
         fs::write(&fx.record, before.to_string()).unwrap();
         let (sent, start) = tokio::sync::oneshot::channel();
         let mut sent = Some(sent);
@@ -507,7 +508,10 @@ fn effort_timeout_restores_shared_defaults_before_another_channel_applies_pg() {
             WAIT_CAP,
         )
         .await;
-        assert!(notice.contains(NEXT_STEP), "{notice}");
+        assert!(
+            notice.contains(NEXT_STEP) && !notice.contains("written_at"),
+            "{notice}"
+        );
         assert_eq!(
             await_within(observed, WAIT_CAP).await.unwrap()["modelSettings"]["m"]["effortLevel"],
             "medium"
@@ -526,12 +530,24 @@ fn effort_timeout_restores_shared_defaults_before_another_channel_applies_pg() {
         }));
         assert!(short_wait(fx.command()).await.contains(NEXT_STEP));
         assert_eq!(read()["modelSettings"]["m"]["effortLevel"], "max");
+        let path = fx.record.clone();
+        core.world().on_input = Some(Box::new(move |session| {
+            assert_eq!(session.typed.last().unwrap(), "/effort medium");
+            let mut fresh = before.clone();
+            fresh["written_at"] = json!(now());
+            fs::write(&path, fresh.to_string()).unwrap();
+        }));
+        let restored = short_wait(fx.command_level("medium")).await;
+        assert!(restored.contains("적용했어요"), "{restored}");
         fx.finish().await;
     });
 }
 
 #[test]
 fn a_session_core_takes_effort_and_compact_at_rest_pg() {
+    use super::super::{channel_settings::NO_CHANGE, fast_mode::fast_save_notice};
+    use crate::services::chat::settings::load_bot_settings;
+
     for kind in [HostKind::HerdrCore, HostKind::Rex] {
         let _settings = SettingsFixture::new(false);
         let (rig, core) = (SessionFixture::start(), FakeCore::start(kind));
@@ -540,22 +556,61 @@ fn a_session_core_takes_effort_and_compact_at_rest_pg() {
         runtime_with(&rig, core_threads).block_on(async {
             let (fx, _hosts) = Fixture::bound(&rig, &core).await;
             let path = fx.record.clone();
-            core.world().on_input = Some(Box::new(move |_| {
+            core.world().on_input = Some(Box::new(move |session| {
+                let fast = session.typed.last().is_some_and(|cmd| cmd == "/fast on");
+                if !fast && path.exists() {
+                    return;
+                }
                 let taken = json!({"session_id": native(), "written_at": now(),
+                    "fast_mode": fast, "model": {"id": if fast { "opus" } else { "haiku" }},
                     "effort": {"level": "high"}});
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(&path, taken.to_string()).unwrap();
             }));
             let told = fx.command().await;
             assert_eq!(told, "추론 강도를 `high`로 적용했어요.", "{kind:?}");
+            let again = short_wait(fx.command()).await;
+            assert!(
+                again.contains(NO_CHANGE) && again.contains("`high`"),
+                "{kind:?}: {again}"
+            );
+            let saved = || {
+                load_bot_settings("test-token")
+                    .channel_effort_levels
+                    .get(&configured)
+                    .cloned()
+            };
+            let reset = fx.command_level(DEFAULT_EFFORT).await;
+            assert!(reset.contains("다음 세션부터"), "{kind:?}: {reset}");
+            assert_eq!(saved(), None);
+            let back = short_wait(fx.command()).await;
+            assert_eq!(saved().as_deref(), Some("high"), "{kind:?}: {back}");
+            assert!(
+                back.contains("저장했어요") && !back.contains(NO_CHANGE),
+                "{kind:?}: {back}"
+            );
+            let (provider, channel) = (ProviderKind::Claude, ChannelId::new(CHANNEL));
+            let fast = fast_save_notice(&fx.shared, "test-token", channel, &provider, async {
+                channel
+            });
+            let notice = await_within(fast, WAIT_CAP).await.unwrap();
+            assert!(
+                notice.contains("`opus`") && notice.contains("바뀌었어요"),
+                "{kind:?}: {notice}"
+            );
             {
                 let session = &mut core.world().sessions[0];
-                assert_eq!(std::mem::take(&mut session.typed), ["/effort high"]);
-                assert_eq!(std::mem::take(&mut session.keys), ["ctrl+s", "enter"]);
+                assert_eq!(
+                    std::mem::take(&mut session.typed),
+                    ["/effort high", "/fast on"]
+                );
+                assert_eq!(
+                    std::mem::take(&mut session.keys),
+                    ["ctrl+s", "enter", "ctrl+s", "enter"]
+                );
                 session.report("working");
             }
 
-            let (provider, channel) = (ProviderKind::Claude, ChannelId::new(CHANNEL));
             let compact = compact::notice(&fx.shared, &provider, channel, &fx.logical);
             let rest = async {
                 tokio::time::sleep(Duration::from_millis(700)).await;

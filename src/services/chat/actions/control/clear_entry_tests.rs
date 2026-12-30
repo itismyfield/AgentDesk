@@ -2176,7 +2176,7 @@ async fn text_stop_remote_owner_answers_once_through_forwarding_pg() {
         .collect();
     assert_eq!(replies.len(), 1, "{calls:?}");
     assert!(
-        replies[0].contains("holder 노드가 중지 키를 보냈어요"),
+        replies[0].contains(crate::services::chat::stop::STOPPING_RESPONSE),
         "{calls:?}"
     );
     assert_eq!(received.load(Ordering::SeqCst), 1);

@@ -5,7 +5,7 @@ coverage_class: live
 cells: [antigravity-acp]
 isolation: required
 acceptance_criteria:
-  - "!stop sent while the long answer is running ends it with the stopped footer and its last line never arrives"
+  - "!stop sent while the long answer is running is acknowledged once, ends it with the stopped footer and its last line never arrives"
   - The next prompt after the stop is answered exactly once
   - A message sent while a long answer is running redirects that answer, which arrives exactly once
 notes: |
@@ -90,6 +90,9 @@ steps:
   - wait_for_discord_text: "[E2E:E66:{run_id}:RESUMED]"
     timeout_s: 120
 assertions:
+  - chrome_count:
+      regex: "멈춰.*요청"
+      exact: 1
   - marker_absent:
       marker: "[E2E:E66:{run_id}:STOP_DONE]"
       surface: relay
