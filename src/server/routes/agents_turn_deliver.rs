@@ -14,7 +14,7 @@ use super::auth::HumanInputCaller;
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 use crate::services::agents::input_result::{MAX_ORIGIN_ID_LEN, validate_public_origin};
 use crate::services::chat::status::{
-    HealthRegistry, HumanInputRequest, ThreadTurnRuntime, deliver_human_input, deliver_with_reply,
+    HealthRegistry, HumanInputRequest, ThreadTurnRuntime, deliver_human_input,
     preflight_human_input,
 };
 use crate::services::imsg_reply;
@@ -51,30 +51,7 @@ pub(crate) struct DeliveryProbe {
 
 #[cfg(test)]
 tokio::task_local! {
-    pub(super) static ADMISSION_ENABLED_FOR_TEST: bool;
     pub(crate) static DELIVERY_PROBE_FOR_TEST: DeliveryProbe;
-}
-
-fn admission_enabled() -> bool {
-    #[cfg(test)]
-    if let Ok(enabled) = ADMISSION_ENABLED_FOR_TEST.try_with(|enabled| *enabled) {
-        return enabled;
-    }
-    imsg_reply::is_enabled()
-}
-
-async fn observed_delivery(
-    registry: &HealthRegistry,
-    request: HumanInputRequest,
-    reply: Option<imsg_reply::ReplyObligation>,
-) -> Result<HumanInputDelivery, HumanInputError> {
-    observed_execution(async {
-        match reply {
-            Some(reply) => deliver_with_reply(registry, request, reply).await,
-            None => deliver_human_input(registry, request).await,
-        }
-    })
-    .await
 }
 
 async fn observed_execution(
@@ -166,23 +143,12 @@ async fn deliver(
     if source.len() > MAX_SOURCE_LEN {
         return bad_request("source_too_long");
     }
-    let obligations_enabled = imsg_reply::enabled_for_source(admission_enabled(), &source);
     let raw_origin = body.origin_id;
     if let Err(error) = validate_public_origin(raw_origin.as_deref()) {
         not_echoed(0, error);
         return bad_request(error);
     }
-    let origin_id = if obligations_enabled {
-        raw_origin
-            .clone()
-            .filter(|origin| !origin.trim().is_empty())
-    } else {
-        non_empty(raw_origin.clone())
-    };
-    if obligations_enabled && origin_id.is_none() {
-        not_echoed(0, "origin_id_required");
-        return bad_request("origin_id_required");
-    }
+    let origin_id = non_empty(raw_origin.clone());
     if origin_id
         .as_ref()
         .is_some_and(|origin| origin.len() > MAX_ORIGIN_ID_LEN)
@@ -287,7 +253,6 @@ async fn deliver(
             gate,
             request,
             (id, origin, notice.as_deref()),
-            obligations_enabled,
             approval,
             resend,
         )
@@ -304,18 +269,8 @@ async fn deliver(
             source: &source,
             text,
         };
-        let reply =
-            obligations_enabled.then(|| imsg_reply::ReplyObligation::new(pool.clone(), origin_id));
-        origin_admission::deliver(
-            &audit,
-            &input,
-            request,
-            notice.as_deref(),
-            reply,
-            approval,
-            resend,
-        )
-        .await
+        origin_admission::deliver(&audit, &input, request, notice.as_deref(), approval, resend)
+            .await
     } else {
         let identity = format!("request:{}", uuid::Uuid::new_v4());
         let (result, entry) = audit
@@ -357,11 +312,11 @@ async fn deliver_without_origin(
 ) -> Result<HumanInputDelivery, HumanInputError> {
     if let Some(thread) = thread {
         let prepared = registry
-            .prepare_external_human_input_on(request, None, Some(thread))
+            .prepare_external_human_input_on(request, Some(thread))
             .await?;
         observed_execution(prepared).await
     } else {
-        observed_delivery(registry, request, None).await
+        observed_execution(deliver_human_input(registry, request)).await
     }
 }
 
@@ -567,16 +522,12 @@ mod tests {
     pub(super) async fn deliver_with_probe(
         app: &Router,
         agent: &str,
-        enabled: bool,
         probe: super::DeliveryProbe,
         body: &Value,
     ) -> (StatusCode, Value) {
         let body = body.to_string();
-        super::ADMISSION_ENABLED_FOR_TEST
-            .scope(
-                enabled,
-                super::DELIVERY_PROBE_FOR_TEST.scope(probe, deliver(app, agent, &body)),
-            )
+        super::DELIVERY_PROBE_FOR_TEST
+            .scope(probe, deliver(app, agent, &body))
             .await
     }
 

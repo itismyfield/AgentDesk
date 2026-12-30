@@ -808,7 +808,7 @@ async fn stopped_join_inputs(
     user: UserId,
     mut request: crate::services::chat::status::turn_deliver::HumanInputRequest,
 ) -> (Vec<u64>, tokio::task::JoinHandle<()>) {
-    use crate::db::imsg_reply::{AdmissionIdentity, reserve_admission};
+    use crate::db::imsg_reply::{AdmissionIdentity, reserve_admission_for_source};
     use crate::domain::human_input::HumanInputDelivery;
     use crate::services::agy_acp::recorded_steering::SteeringOffer;
     use crate::services::chat::input::receive::busy_inject::acp_steer;
@@ -816,7 +816,7 @@ async fn stopped_join_inputs(
         Data, connect::install_agy_imessage_writer, input, terminal::relay_e2e::discord_mock,
     };
     use crate::services::imsg_reply::{
-        AdmissionInput, ReplyObligation,
+        AdmissionBinding, AdmissionInput,
         agy_input::{self, ADMITTED_DELIVERY, Admitted},
     };
     use crate::services::tui_o::store::agy_spool::ImessageSource;
@@ -914,7 +914,11 @@ async fn stopped_join_inputs(
         person_id: user.get() as i64,
         request_hash: &hash,
     };
-    assert!(reserve_admission(pool, &identity).await.unwrap());
+    assert!(
+        reserve_admission_for_source(pool, &identity, "external")
+            .await
+            .unwrap()
+    );
     let (person_message, _) =
         crate::services::chat::queue::input_owner::origin::InputOrigin::imessage_identity(
             channel.get(),
@@ -926,7 +930,7 @@ async fn stopped_join_inputs(
     let writer =
         agy_input::ready(&ProviderKind::Antigravity, channel.get(), channel.get()).unwrap();
     let prepared = registry
-        .prepare_recorded_imessage_on(request, None, None, &writer)
+        .prepare_recorded_imessage_on(request, None, &writer)
         .await
         .unwrap();
     let admitted = Admitted::new(
@@ -934,7 +938,7 @@ async fn stopped_join_inputs(
         ImessageSource::from_guid(origin).unwrap(),
         origin.into(),
         user.get(),
-        ReplyObligation::new(pool.clone(), origin),
+        AdmissionBinding::new(pool.clone(), origin),
     );
     let delivered = Box::pin(ADMITTED_DELIVERY.scope(admitted, prepared))
         .await
@@ -1311,7 +1315,7 @@ async fn recorded_sealed_exit(
                 steered_bot = Some(message);
             }
             use crate::services::chat::status::HealthRegistry;
-            use crate::services::imsg_reply::{agy_input::{ADMITTED_DELIVERY, Admitted, WriterSelection}, ReplyObligation};
+            use crate::services::imsg_reply::{agy_input::{ADMITTED_DELIVERY, Admitted, WriterSelection}, AdmissionBinding};
             use crate::services::tui_o::store::agy_spool::ImessageSource;
             assert!(Box::pin(HealthRegistry::offer_recorded_human_steering(&shared, &steering_person)).await.is_none());
             let admitted = Admitted::new(
@@ -1324,7 +1328,7 @@ async fn recorded_sealed_exit(
                 ImessageSource::from_guid("steering-fixture").unwrap(),
                 "steering-fixture".into(),
                 user.get(),
-                ReplyObligation::new(pool.clone(), "steering-fixture"),
+                AdmissionBinding::new(pool.clone(), "steering-fixture"),
             );
             Box::pin(ADMITTED_DELIVERY.scope(admitted, async {
                 for _ in 0..2 {

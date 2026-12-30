@@ -505,7 +505,7 @@ pub async fn start_reserved_headless_turn_admitted(
             .collect();
     let context = PromptContext {
         trigger: build_headless_trigger_context(source, metadata.as_ref()),
-        reply: crate::services::imsg_reply::with_started_contract(None, source, metadata.as_ref()),
+        reply: None,
         thread_starter: false,
         profiles: PromptProfiles::foreground(session.dispatch)
             .with_delegation_origin(metadata.as_ref()),

@@ -33,7 +33,7 @@ pub use crate::services::chat::queue::human_input::HumanInputRequest;
 use crate::services::chat::watch::activity::external_turn_hold;
 use crate::services::chat::{SharedData, input, mailbox_ops::soft_input};
 use crate::services::imsg_reply::agy_input::{self, ADMITTED_DELIVERY};
-use crate::services::imsg_reply::{self, ReplyObligation, episode};
+use crate::services::imsg_reply::{self, episode};
 use crate::services::turn_orchestrator::Intervention;
 
 pub async fn preflight_human_input(
@@ -179,7 +179,6 @@ struct LivePorts {
     shared: Arc<SharedData>,
     runtime: Result<(TurnIo, String), String>,
     request: HumanInputRequest,
-    reply: Option<ReplyObligation>,
     prepared_hosted: bool,
 }
 
@@ -212,23 +211,18 @@ impl DeliveryPorts for LivePorts {
             } else {
                 reservation
             };
-            let Some(reply) = self
-                .reply
-                .as_ref()
-                .or_else(|| agy.as_ref().map(|input| input.binding()))
-            else {
+            let Some(agy) = agy else {
                 return self.start_reserved(reservation).await;
             };
+            let binding = agy.binding();
             let episode = episode::turn(provider, channel, reservation.user_msg_id().get());
-            if !reply.bind_episode(&episode, None).await {
+            if !binding.bind_episode(&episode).await {
                 return StartAttempt::Unavailable(imsg_reply::UNBOUND.to_string());
             }
-            let claim = agy
-                .as_ref()
-                .map(|input| input.for_message(reservation.user_msg_id().get()));
+            let claim = Some(agy.for_message(reservation.user_msg_id().get()));
             match agy_input::with_claim(claim, self.start_reserved(reservation)).await {
                 committed @ (StartAttempt::Started(_) | StartAttempt::Accepted(_)) => committed,
-                _ if !reply.release_episode(&episode).await => {
+                _ if !binding.release_episode(&episode).await => {
                     StartAttempt::Unavailable(imsg_reply::UNBOUND.to_string())
                 }
                 refused => refused,
@@ -253,13 +247,13 @@ impl DeliveryPorts for LivePorts {
     fn enqueue(&self) -> BoxFuture<'_, Result<String, String>> {
         Box::pin(async move {
             let request = &self.request;
-            let (intervention, turn_id) = queue_entry(request, self.reply.as_ref());
+            let (intervention, turn_id) = queue_entry(request);
             let agy = ADMITTED_DELIVERY.try_with(Clone::clone).ok();
-            if let Some(reply) = self
-                .reply
-                .as_ref()
-                .or_else(|| agy.as_ref().map(|input| input.binding()))
-                && !reply.bind_queued(intervention.message_id.get()).await
+            if let Some(input) = agy
+                && !input
+                    .binding()
+                    .bind_queued(intervention.message_id.get())
+                    .await
             {
                 return Err(imsg_reply::UNBOUND.to_string());
             }
@@ -292,16 +286,11 @@ impl DeliveryPorts for LivePorts {
 impl LivePorts {
     async fn start_reserved(&self, reservation: input::HeadlessTurnReservation) -> StartAttempt {
         let request = &self.request;
-        let metadata = match &self.reply {
-            Some(reply) => reply.mark_started(request.metadata.clone()),
-            None => request.metadata.clone(),
-        };
         #[cfg(any(test, feature = "test-support"))]
-        if let Some(attempt) =
-            inject::test_hook::start(&self.shared, request, &reservation, &metadata)
-        {
+        if let Some(attempt) = inject::test_hook::start(&self.shared, request, &reservation) {
             return attempt.await;
         }
+        let metadata = request.metadata.clone();
         let (ctx, token) = match &self.runtime {
             Ok(runtime) => runtime,
             Err(error) => return StartAttempt::Unavailable(error.clone()),
@@ -334,10 +323,7 @@ impl LivePorts {
     }
 }
 
-fn queue_entry(
-    request: &HumanInputRequest,
-    reply: Option<&ReplyObligation>,
-) -> (Intervention, String) {
+fn queue_entry(request: &HumanInputRequest) -> (Intervention, String) {
     let reservation = input::reserve_headless_turn();
     let source = ADMITTED_DELIVERY
         .try_with(|_| {
@@ -354,7 +340,7 @@ fn queue_entry(
         request.text.clone(),
         request.metadata.as_ref(),
         source,
-        reply.map(ReplyObligation::contract),
+        None,
     );
     (intervention, reservation.turn_id(request.channel_id))
 }
@@ -363,15 +349,10 @@ pub async fn deliver_human_input(
     registry: &HealthRegistry,
     request: HumanInputRequest,
 ) -> Result<HumanInputDelivery, HumanInputError> {
-    deliver_logged(registry, request, None).await
-}
-
-pub async fn deliver_with_reply(
-    registry: &HealthRegistry,
-    request: HumanInputRequest,
-    reply: ReplyObligation,
-) -> Result<HumanInputDelivery, HumanInputError> {
-    deliver_logged(registry, request, Some(reply)).await
+    let log = DeliveryLog::new(&request);
+    let result = deliver_resolved(registry, request).await;
+    log.record(&result);
+    result
 }
 
 struct DeliveryLog {
@@ -427,21 +408,9 @@ impl DeliveryLog {
     }
 }
 
-async fn deliver_logged(
-    registry: &HealthRegistry,
-    request: HumanInputRequest,
-    reply: Option<ReplyObligation>,
-) -> Result<HumanInputDelivery, HumanInputError> {
-    let log = DeliveryLog::new(&request);
-    let result = deliver_resolved(registry, request, reply).await;
-    log.record(&result);
-    result
-}
-
 async fn deliver_resolved(
     registry: &HealthRegistry,
     request: HumanInputRequest,
-    reply: Option<ReplyObligation>,
 ) -> Result<HumanInputDelivery, HumanInputError> {
     if blocks_remote_channel(request.channel_id) {
         return Err(HumanInputError::RuntimeUnavailable(
@@ -458,7 +427,6 @@ async fn deliver_resolved(
         shared,
         runtime,
         request,
-        reply,
         prepared_hosted,
     };
     deliver_with_ports(&ports).await

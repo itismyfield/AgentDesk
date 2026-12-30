@@ -636,9 +636,7 @@ async fn owner_channel_deliver_is_admitted_pg() {
     let input = json!({"text":"지금 턴에 합류해 줘", "author_discord_user_id":"200",
         "source":"imessage", "origin_id":"owner-deliver-origin"});
     let body = input.to_string();
-    let admitted = || {
-        super::ADMISSION_ENABLED_FOR_TEST.scope(true, deliver(&app, "owner-deliver-agent", &body))
-    };
+    let admitted = || deliver(&app, "owner-deliver-agent", &body);
     let first = admitted().await;
     assert_eq!(first.0, StatusCode::OK, "{}", first.1);
     assert_eq!(first.1["delivery"], "queued", "{}", first.1);
@@ -676,16 +674,8 @@ async fn owner_channel_deliver_is_admitted_pg() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        obligation.episode_key,
-        Some(format!("turn:claude:{channel}:{message}"))
-    );
-    assert!(
-        state["items"][0]["reply_context"]
-            .as_str()
-            .unwrap()
-            .contains("origin: owner-deliver-origin")
-    );
+    assert_eq!(obligation.source, "external");
+    assert!(state["items"][0]["reply_context"].is_null());
     drop(app);
     pool.close().await;
     db.drop().await;
@@ -730,12 +720,7 @@ async fn assert_origin_retry_audits_once(staging_failed: bool) {
     })
     .to_string();
     let probe = super::DeliveryProbe::default();
-    let send = || {
-        super::DELIVERY_PROBE_FOR_TEST.scope(
-            probe.clone(),
-            super::ADMISSION_ENABLED_FOR_TEST.scope(false, deliver(&app, agent, &body)),
-        )
-    };
+    let send = || super::DELIVERY_PROBE_FOR_TEST.scope(probe.clone(), deliver(&app, agent, &body));
     let (reject, restore) = if staging_failed {
         (
             "CREATE FUNCTION reject_audit_staging() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -1023,14 +1008,11 @@ async fn target_and_author_gates_run_at_the_route_boundary_pg() {
 #[cfg(unix)]
 mod s1a {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
 
     use axum::Router;
     use axum::http::StatusCode;
     use serde_json::{Value, json};
     use sqlx::PgPool;
-    use tokio::sync::Notify;
-    use tokio::task::JoinHandle;
 
     use super::super::DeliveryProbe;
     use super::super::tests::deliver_with_probe;
@@ -1050,7 +1032,6 @@ mod s1a {
         pool: PgPool,
         peer: PgPool,
         app: Router,
-        peer_app: Router,
         shared: Arc<SharedData>,
         channel: u64,
         calls: Arc<AtomicUsize>,
@@ -1080,14 +1061,12 @@ mod s1a {
             let shared =
                 register_inject_runtime(&registry, &[channel, channel + 100], Some(pool.clone()))
                     .await;
-            let app = router(Some(pool.clone()), Some(registry.clone()));
-            let peer_app = router(Some(peer.clone()), Some(registry));
+            let app = router(Some(pool.clone()), Some(registry));
             Self {
                 db,
                 pool,
                 peer,
                 app,
-                peer_app,
                 shared,
                 channel,
                 calls: Arc::new(AtomicUsize::new(0)),
@@ -1105,8 +1084,8 @@ mod s1a {
             hold_busy_channel(&self.shared, self.channel).await
         }
 
-        async fn call(&self, enabled: bool, body: Value) -> Answer {
-            deliver_with_probe(&self.app, "s1a-agent", enabled, self.probe(), &body).await
+        async fn call(&self, body: Value) -> Answer {
+            deliver_with_probe(&self.app, "s1a-agent", self.probe(), &body).await
         }
 
         async fn row(&self, origin: &str) -> Obligation {
@@ -1133,80 +1112,44 @@ mod s1a {
 
         async fn close(self) {
             drop(self.app);
-            drop(self.peer_app);
             self.pool.close().await;
             self.peer.close().await;
             self.db.drop().await;
         }
     }
 
-    fn input(origin: Option<&str>, text: &str, author: u64) -> Value {
+    fn input(origin: &str, text: &str, author: u64) -> Value {
         json!({
             "text": text, "author_discord_user_id": author.to_string(),
             "source": "imessage", "origin_id": origin,
         })
     }
 
-    async fn parked(f: &Fixture, origin: &str) -> (JoinHandle<Answer>, Arc<Notify>) {
-        let entered = Arc::new(Notify::new());
-        let release = Arc::new(Notify::new());
-        let probe = DeliveryProbe {
-            calls: f.calls.clone(),
-            entered: Some(entered.clone()),
-            release: Some(release.clone()),
-        };
-        let (app, body) = (f.app.clone(), input(Some(origin), "status?", 200));
-        let task =
-            tokio::spawn(
-                async move { deliver_with_probe(&app, "s1a-agent", true, probe, &body).await },
-            );
-        tokio::time::timeout(Duration::from_secs(10), entered.notified())
-            .await
-            .expect("authorized admission must reach the parked delivery");
-        assert_eq!(f.row(origin).await.admission, "admitting");
-        (task, release)
-    }
-
     #[tokio::test(flavor = "current_thread")]
-    async fn s1a_origin_required_and_collision() {
+    async fn external_origin_normalization_and_collision() {
         let f = Fixture::create(8_624_503).await;
         let _busy = f.busy().await;
-        for origin in [None, Some(""), Some("   ")] {
-            let response = f.call(true, input(origin, "status?", 200)).await;
-            assert_eq!(
-                response.0,
-                StatusCode::BAD_REQUEST,
-                "missing GUID: {}",
-                response.1
-            );
-        }
         let long = "g".repeat(257);
         assert_eq!(
-            f.call(true, input(Some(&long), "status?", 200)).await.0,
+            f.call(input(&long, "status?", 200)).await.0,
             StatusCode::BAD_REQUEST
         );
         assert_eq!(f.counts().await, (0, 0));
         f.assert_calls(0);
-        let original = f
-            .call(true, input(Some("MiXeD-GUID"), "  status?\n", 200))
-            .await;
+        let original = f.call(input("MiXeD-GUID", "  status?\n", 200)).await;
         assert_eq!(original.0, StatusCode::OK, "{}", original.1);
-        let mut normalized = input(Some("MiXeD-GUID"), "status?", 200);
+        let mut normalized = input("MiXeD-GUID", "status?", 200);
         normalized["source"] = json!(" imessage ");
         assert_eq!(
-            f.call(true, normalized).await,
+            f.call(normalized).await,
             original,
             "actual trimmed delivery bytes determine the hash"
         );
-        let conflict = f
-            .call(true, input(Some("MiXeD-GUID"), "different text", 200))
-            .await;
+        let conflict = f.call(input("MiXeD-GUID", "different text", 200)).await;
         assert_eq!(conflict.0, StatusCode::CONFLICT, "{}", conflict.1);
         assert_eq!(conflict.1["error"], "origin_conflict");
         f.assert_calls(1);
-        let different_case = f
-            .call(true, input(Some("mixed-guid"), "case distinct", 200))
-            .await;
+        let different_case = f.call(input("mixed-guid", "case distinct", 200)).await;
         assert_eq!(different_case.0, StatusCode::OK, "{}", different_case.1);
         assert_eq!(f.row("MiXeD-GUID").await.origin_id, "MiXeD-GUID");
         assert_eq!(f.counts().await, (2, 0));
@@ -1217,25 +1160,16 @@ mod s1a {
     #[tokio::test(flavor = "current_thread")]
     async fn s1a_refusal_requires_no_effect_proof() {
         let f = Fixture::create(8_624_507).await;
-        let known = input(Some("known-refusal"), "status?", 200);
-        let (task, release) = parked(&f, "known-refusal").await;
+        let known = input("known-refusal", "status?", 200);
         set_human_input_auth_for_tests(&f.shared, Some(100), Vec::new(), false).await;
-        release.notify_one();
-        let refused = task.await.unwrap();
+        let refused = f.call(known).await;
         assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.1);
-        let row = f.row("known-refusal").await;
-        assert_eq!(
-            (row.admission.as_str(), row.resolution.as_str()),
-            ("refused", "closed")
-        );
-        assert!(row.closed_at.is_some());
+        assert_eq!(f.counts().await, (0, 0));
         assert!(queue_texts(&f.shared, f.channel).await.is_empty());
         set_human_input_auth_for_tests(&f.shared, Some(100), vec![200], false).await;
-        assert_eq!(f.call(true, known).await, refused);
-        f.assert_calls(1);
 
         let _busy = f.busy().await;
-        let uncertain = input(Some("uncertain-refusal"), "queue write failed", 200);
+        let uncertain = input("uncertain-refusal", "queue write failed", 200);
         let channel = crate::domain::ids::ChannelId::new(f.channel);
         let persistence = f.shared.queue_persistence_context(&ProviderKind::Claude);
         let handle = f.shared.queue_fixture_parts().0.handle(channel);
@@ -1250,7 +1184,7 @@ mod s1a {
             })
             .await
             .unwrap();
-        let response = f.call(true, uncertain.clone()).await;
+        let response = f.call(uncertain.clone()).await;
         assert_eq!(
             response.0,
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1266,7 +1200,7 @@ mod s1a {
             "a settled effect uncertainty is unknown, not proved refusal"
         );
         assert!(row.closed_at.is_none());
-        let retry = f.call(true, uncertain).await;
+        let retry = f.call(uncertain).await;
         assert_eq!(retry.0, StatusCode::ACCEPTED, "{}", retry.1);
         assert_eq!(retry.1["error"], "admission_unknown");
         assert_eq!(
@@ -1274,8 +1208,8 @@ mod s1a {
             queued,
             "the unknown retry adds no second effect"
         );
-        f.assert_calls(2);
-        assert_eq!(f.counts().await, (2, 0));
+        f.assert_calls(1);
+        assert_eq!(f.counts().await, (1, 0));
         f.close().await;
     }
 
@@ -1284,15 +1218,13 @@ mod s1a {
         let f = Fixture::create(8_624_508).await;
         let _busy = f.busy().await;
         assert_eq!(
-            f.call(true, input(Some("insert-positive"), "positive", 200))
-                .await
-                .0,
+            f.call(input("insert-positive", "positive", 200)).await.0,
             StatusCode::OK
         );
         sqlx::raw_sql("CREATE FUNCTION s1a_fail_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 's1a INSERT fault'; END $$; CREATE TRIGGER s1a_insert_fault BEFORE INSERT ON imsg_reply_obligations FOR EACH ROW EXECUTE FUNCTION s1a_fail_insert()")
             .execute(&f.pool).await.unwrap();
         let failed = f
-            .call(true, input(Some("insert-failure"), "must not deliver", 200))
+            .call(input("insert-failure", "must not deliver", 200))
             .await;
         assert_eq!(failed.0, StatusCode::SERVICE_UNAVAILABLE, "{}", failed.1);
         assert!(
@@ -1313,8 +1245,8 @@ mod s1a {
         let _busy = f.busy().await;
         sqlx::raw_sql("CREATE FUNCTION s1a_fail_settlement() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 's1a settlement fault'; END $$; CREATE TRIGGER s1a_settlement_fault BEFORE UPDATE ON imsg_reply_obligations FOR EACH ROW WHEN (NEW.admission IS DISTINCT FROM OLD.admission) EXECUTE FUNCTION s1a_fail_settlement()")
             .execute(&f.pool).await.unwrap();
-        let body = input(Some("settlement-failure"), "delivered once", 200);
-        let response = f.call(true, body.clone()).await;
+        let body = input("settlement-failure", "delivered once", 200);
+        let response = f.call(body.clone()).await;
         assert_eq!(
             response.0,
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1323,55 +1255,12 @@ mod s1a {
         );
         assert_eq!(f.row("settlement-failure").await.admission, "admitting");
         assert_eq!(queue_texts(&f.shared, f.channel).await, ["delivered once"]);
-        let retry = f.call(true, body).await;
+        let retry = f.call(body).await;
         assert_eq!(retry.0, StatusCode::ACCEPTED, "{}", retry.1);
         assert_eq!(retry.1["error"], "admission_pending");
         f.assert_calls(1);
         assert_eq!(f.counts().await, (1, 0));
         f.close().await;
-    }
-
-    mod s1b {
-        use crate::domain::ids::ChannelId;
-
-        use super::*;
-        use crate::services::imsg_reply::ReplyObligation;
-
-        fn contract(f: &Fixture, origin: &str) -> String {
-            ReplyObligation::new(f.pool.clone(), origin).contract()
-        }
-
-        fn episode(f: &Fixture, message: u64) -> String {
-            format!("turn:claude:{}:{message}", f.channel)
-        }
-
-        #[tokio::test(flavor = "current_thread")]
-        async fn p1_2_c_queue_restart_contract_roundtrip() {
-            let f = Fixture::create(8_624_523).await;
-            let _busy = f.busy().await;
-            let guid = "p:0/RESTART";
-            let answer = f.call(true, input(Some(guid), "after restart", 200)).await;
-            assert_eq!(answer.1["delivery"], "queued", "{}", answer.1);
-            let token_hash = f.shared.queue_fixture_parts().1.to_string();
-            let restored = crate::services::turn_orchestrator::read_channel_queue(
-                &ProviderKind::Claude,
-                &token_hash,
-                ChannelId::new(f.channel),
-            )
-            .unwrap()
-            .unwrap()
-            .into_items();
-            let seen: Vec<_> = restored
-                .iter()
-                .map(|item| (item.text.as_str(), item.reply_context.clone()))
-                .collect();
-            assert_eq!(seen, [("after restart", Some(contract(&f, guid)))]);
-            assert_eq!(
-                f.row(guid).await.episode_key,
-                Some(episode(&f, restored[0].message_id))
-            );
-            f.close().await;
-        }
     }
 }
 

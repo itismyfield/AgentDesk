@@ -5,61 +5,11 @@ use crate::services::message_outbox::source_registry::IMESSAGE_INPUT_NOTICE_SOUR
 use crate::services::message_outbox::{self, OutboxMessage};
 use sqlx::PgPool;
 
-fn command(line: &str, prefix: &str) -> bool {
-    let Some(tail) = line.trim().strip_prefix(prefix) else {
-        return false;
-    };
-    let mut words = tail.split_whitespace();
-    words.next() == Some("python3")
-        && words
-            .next()
-            .is_some_and(|path| path == "imsg_reply.py" || path.ends_with("/imsg_reply.py"))
-}
-
-fn envelope(text: &str) -> Option<(String, String)> {
-    let mut lines: Vec<_> = text.lines().collect();
-    let first = lines.first()?.trim().strip_prefix('[')?.strip_suffix(']')?;
-    let mut pieces = first.split('·').map(str::trim);
-    if pieces.next()? != "아이메시지 요청" {
-        return None;
-    }
-    let label = pieces
-        .next()?
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if label.is_empty() {
-        return None;
-    }
-    let reply = pieces.any(|piece| piece.ends_with("답장"));
-    while lines.last().is_some_and(|line| line.trim().is_empty()) {
-        lines.pop();
-    }
-    if !command(lines.last()?, "회신:") {
-        return None;
-    }
-    lines.pop();
-    if reply {
-        while lines.last().is_some_and(|line| line.trim().is_empty()) {
-            lines.pop();
-        }
-        let reference = lines.last()?;
-        if !command(reference, "답장 대상 원문:")
-            || !reference.split_whitespace().any(|word| word == "--show")
-        {
-            return None;
-        }
-        lines.pop();
-    }
-    Some((label, lines.get(1..)?.join("\n")))
-}
-
 pub(super) fn notice_line(source: Option<&str>, text: &str) -> Option<String> {
     if source.map(str::trim) != Some("imessage") {
         return None;
     }
-    let (label, body) = envelope(text).unwrap_or_else(|| ("iMessage".into(), text.into()));
-    let text = format!("{label}: {body}")
+    let text = format!("iMessage: {text}")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");

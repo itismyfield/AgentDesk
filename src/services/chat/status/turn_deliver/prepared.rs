@@ -35,7 +35,7 @@ impl HealthRegistry {
         use crate::services::chat::input::start::provider_dispatch::owner_input;
         use crate::services::chat::queue::input_owner::{ingress, origin::InputOrigin, start};
         let ports = self
-            .live_ports(request, None, thread, writer)
+            .live_ports(request, thread, writer)
             .await
             .map_err(|e| format!("{e:?}"))?;
         let req = ports.request;
@@ -103,36 +103,31 @@ impl HealthRegistry {
     pub async fn prepare_external_human_input_on(
         &self,
         request: HumanInputRequest,
-        reply: Option<crate::services::imsg_reply::ReplyObligation>,
         thread: Option<&ThreadTurnRuntime>,
     ) -> Result<
         impl std::future::Future<Output = Result<HumanInputDelivery, HumanInputError>> + Send + 'static,
         HumanInputError,
     > {
-        let ports = self.live_ports(request, reply, thread, None).await?;
+        let ports = self.live_ports(request, thread, None).await?;
         Ok(Self::deliver_prepared(ports))
     }
 
     pub async fn prepare_recorded_imessage_on(
         &self,
         request: HumanInputRequest,
-        reply: Option<crate::services::imsg_reply::ReplyObligation>,
         thread: Option<&ThreadTurnRuntime>,
         writer: &crate::services::imsg_reply::agy_input::WriterSelection,
     ) -> Result<
         impl std::future::Future<Output = Result<HumanInputDelivery, HumanInputError>> + Send + 'static,
         HumanInputError,
     > {
-        let ports = self
-            .live_ports(request, reply, thread, Some(writer))
-            .await?;
+        let ports = self.live_ports(request, thread, Some(writer)).await?;
         Ok(Self::deliver_prepared(ports))
     }
 
     pub(super) async fn live_ports(
         &self,
         mut request: HumanInputRequest,
-        reply: Option<crate::services::imsg_reply::ReplyObligation>,
         thread: Option<&ThreadTurnRuntime>,
         writer: Option<&crate::services::imsg_reply::agy_input::WriterSelection>,
     ) -> Result<LivePorts, HumanInputError> {
@@ -215,7 +210,6 @@ impl HealthRegistry {
             shared,
             runtime,
             request,
-            reply,
             prepared_hosted,
         };
         if let Err(error) = &ports.runtime
@@ -284,11 +278,7 @@ impl HealthRegistry {
         Box::pin(async move {
             let log = DeliveryLog::new(&ports.request);
             #[cfg(unix)]
-            let steered = if ports.reply.is_none() {
-                Self::offer_recorded_human_steering(&ports.shared, &ports.request).await
-            } else {
-                None
-            };
+            let steered = Self::offer_recorded_human_steering(&ports.shared, &ports.request).await;
             #[cfg(not(unix))]
             let steered = None;
             let result = match steered {

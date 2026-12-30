@@ -6,7 +6,7 @@ use crate::db::imsg_reply::Obligation;
 use crate::domain::provider::ProviderKind;
 use crate::services::tui_o::store::agy_spool::ImessageSource;
 
-use super::{AdmissionInput, ReplyObligation, admission};
+use super::{AdmissionBinding, AdmissionInput, admission};
 
 const HASH_PREFIX: &str = "v3:agy:";
 pub const QUEUED_ORIGIN: &str = "agy_imessage_http";
@@ -123,7 +123,7 @@ pub struct Admitted {
     source: ImessageSource,
     guid: String,
     author: u64,
-    binding: ReplyObligation,
+    binding: AdmissionBinding,
 }
 
 impl Admitted {
@@ -132,7 +132,7 @@ impl Admitted {
         source: ImessageSource,
         guid: String,
         author: u64,
-        binding: ReplyObligation,
+        binding: AdmissionBinding,
     ) -> Self {
         Self {
             selection,
@@ -143,7 +143,7 @@ impl Admitted {
         }
     }
 
-    pub fn binding(&self) -> &ReplyObligation {
+    pub fn binding(&self) -> &AdmissionBinding {
         &self.binding
     }
 

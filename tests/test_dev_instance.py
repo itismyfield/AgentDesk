@@ -38,7 +38,7 @@ def profile():
             "env": {
                 "ADK_BUSY_INJECT_DISCORD_CHANNELS": ["900004", "900005"],
                 "ADK_TURN_PRESENCE_TAIL": "1",
-                "ADK_INTAKE_ROUTING_MODE": "enforce", "ADK_IMSG_OBLIGATIONS": "0",
+                "ADK_INTAKE_ROUTING_MODE": "enforce",
             },
             "tui_writer": True, "tui_turn": True,
             "preferred_node": "local",
