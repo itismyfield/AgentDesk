@@ -694,6 +694,39 @@ mod projection {
             self.idle()
                 .then(|| self.rollout.closed_turn().unwrap_or(Idle::Source))
         }
+        pub fn claude_stop_start(&self, offset: u64) -> Option<u64> {
+            if self.provider() != ShadowProvider::Claude || !self.idle() {
+                return None;
+            }
+            let mut turns = self.facts.iter().filter(|fact| {
+                let input = matches!(
+                    fact.event,
+                    Some(Event::Prompt { .. } | Event::Human(_) | Event::Absorbed(_))
+                );
+                fact.range.1 > offset && (!fact.boundaries.is_empty() || input && !fact.meta)
+            });
+            let open = turns.next()?;
+            let close = turns.next()?;
+            (open.range.0 >= offset
+                && open.typed
+                && matches!(open.event, Some(Event::Prompt { .. }))
+                && matches!(
+                    &*open.boundaries,
+                    [Edge::Opened {
+                        native_turn_id: Some(_),
+                        ..
+                    }]
+                )
+                && matches!(
+                    &*close.boundaries,
+                    [Edge::Closed {
+                        disposition: Disposition::Executed,
+                        ..
+                    }]
+                )
+                && turns.next().is_none())
+            .then_some(open.range.0)
+        }
         pub fn idle(&self) -> bool {
             self.state == super::super::TurnState::Idle || self.rollout.idle_at(self.through)
         }

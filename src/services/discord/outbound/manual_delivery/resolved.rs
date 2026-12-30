@@ -118,7 +118,7 @@ pub(in crate::services::chat::outbound) async fn send_authorized_manual_message<
         }
         ManualDeliveryOutcome::Failed { ref detail }
         | ManualDeliveryOutcome::Conflict { ref detail }
-        | ManualDeliveryOutcome::Refused { ref detail } => {
+        | ManualDeliveryOutcome::Refused { ref detail, .. } => {
             if let Some(intent) = command_intent {
                 intent.discard().await;
             }

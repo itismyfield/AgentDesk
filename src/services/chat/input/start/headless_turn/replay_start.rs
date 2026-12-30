@@ -213,10 +213,14 @@ impl Request<'_> {
     pub(super) async fn checked_start(
         &self,
         token: &Arc<CancelToken>,
+        input: &mut super::super::intake_turn::race_loss::ChannelInput,
     ) -> Result<bool, HeadlessTurnStartError> {
         let Err(stop) = self.preflight().await else {
             return Ok(true);
         };
+        if matches!(stop, StartStop::Deferred(_)) {
+            input.deferred(token, None).await;
+        }
         unwind_unstarted_turn(self.shared, self.channel, token).await;
         match stop {
             StartStop::Consumed => Ok(false),
