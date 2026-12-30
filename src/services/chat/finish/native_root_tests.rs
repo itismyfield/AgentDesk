@@ -2679,8 +2679,13 @@ pub(in crate::services::chat) mod restarted_stop_tests {
                                 .unwrap();
                                 assert!(!can_join_turn(&pool, channel, provider.as_str()).await);
                             });
-                            Cause::SessionSwitch
+                            Cause::TurnRunning
                         };
+                        let _hold = matches!(reply, Reply::UnreadLive).then(|| {
+                            crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(
+                                channel,
+                            )
+                        });
                         let front = runtime
                             .block_on(grant_stalled_for_tests(mailbox.clone(), channel))
                             .unwrap();
@@ -2704,6 +2709,17 @@ pub(in crate::services::chat) mod restarted_stop_tests {
                             core.world().sessions[0].typed.is_empty(),
                             "queued input pasted despite {reply:?}"
                         );
+                        if matches!(reply, Reply::UnreadLive) {
+                            let later = chrono::Utc::now().timestamp_millis() as u64 + 601_000;
+                            let kept = runtime
+                                .block_on(mailbox.v2_request(move |slot| {
+                                    let owner = slot.as_mut().ok_or("no owner")?;
+                                    owner.tick(later)?;
+                                    Ok(owner.front().map(|front| front.1.message_id))
+                                }))
+                                .unwrap();
+                            assert_eq!(kept, Some(next.message_id));
+                        }
                         assert_eq!(
                             result.as_ref().map_err(|error| error.proof()),
                             Err(Refusal::BeforeKey(cause)),

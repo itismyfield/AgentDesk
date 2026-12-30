@@ -32,6 +32,12 @@ pub(super) use provider_reset::consume_reflected;
 use provider_reset::{consume_saved_settings, resolve_session_key_for_clear};
 pub use provider_reset::{reset_channel_provider_state, reset_provider_session_if_pending};
 
+pub(in crate::services::chat) enum InputReadiness {
+    Ready,
+    Switching,
+    Unavailable,
+}
+
 impl SharedData {
     pub(in crate::services::chat) async fn reset_pending(
         &self,
@@ -49,23 +55,42 @@ impl SharedData {
         channel: ChannelId,
         starting: bool,
     ) -> bool {
+        matches!(
+            self.input_readiness(channel, starting).await,
+            InputReadiness::Ready
+        )
+    }
+
+    pub(in crate::services::chat) async fn input_readiness(
+        self: &Arc<Self>,
+        channel: ChannelId,
+        starting: bool,
+    ) -> InputReadiness {
+        use InputReadiness::*;
         let Some(pool) = &self.pg_pool else {
-            return true;
+            return Ready;
         };
         let Ok(state) = crate::db::agents::channel_snapshot(pool, channel.get()).await else {
-            return false;
+            return Unavailable;
         };
         let p = self.provider.as_str();
         if !crate::db::agents::allows_channel_input(&state, p) {
-            return false;
+            return if state["previous"].is_null() {
+                Unavailable
+            } else {
+                Switching
+            };
         }
         if !starting || state["reset"][p] != true {
-            return true;
+            return Ready;
         }
-        let Some(io) = self.turn_io() else {
-            return false;
-        };
-        self.finish_pending_clear(&io, channel).await
+        if let Some(io) = self.turn_io()
+            && self.finish_pending_clear(&io, channel).await
+        {
+            Ready
+        } else {
+            Unavailable
+        }
     }
 
     pub(in crate::services::chat) async fn finish_pending_clear(

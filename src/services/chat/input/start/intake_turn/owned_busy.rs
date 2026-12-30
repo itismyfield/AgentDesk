@@ -69,13 +69,13 @@ pub async fn handoff(
                 && let Some(pool) = &shared.pg_pool
                 && !crate::db::agents::can_join_turn(pool, channel, provider.as_str()).await
             {
-                hold_start(mailbox, id, &front).await;
+                let held = acp_input::hold(mailbox, front.clone(), None, false).await;
                 drop(guard);
                 if let Some(token) = &row.token {
                     shared.native_effects().settle_idle(id, token).await;
                 }
                 let _ = shared.transfer_waiting(id).await;
-                return Err(veto(Cause::SessionSwitch, "channel_ai_transition"));
+                return held;
             }
             let at = (mailbox.clone(), pool, provider.clone(), runtime.cloned());
             hand_running(at, row, (front, origin)).await
