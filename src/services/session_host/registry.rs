@@ -596,7 +596,6 @@ impl CoreExecution {
         &self,
         after: impl FnOnce(&InterruptOutcome),
     ) -> Result<InterruptOutcome, HostError> {
-        // Keep the same cancel permit through the optional follow-up.
         let send = || self.host.interrupt(self.session(), INTERRUPT_WAIT);
         let pin = self.cancel_pin.lock().take();
         let permit = pin.map_or_else(|| self.permit(Mutation::Cancel(CORE_MUTATION_WAIT)), Ok);
