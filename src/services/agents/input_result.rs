@@ -317,10 +317,9 @@ fn take_result_block(input: &mut &str) -> Option<Value> {
         return take_line(input).trim().is_empty().then_some(value);
     }
     let header = line.trim();
-    let marker = header.chars().next()?;
-    if !matches!(marker, '`' | '~') {
+    let marker @ ('`' | '~') = header.chars().next()? else {
         return None;
-    }
+    };
     let language = header.trim_start_matches(marker);
     let width = header.len() - language.len();
     if width < 3 {
@@ -331,7 +330,7 @@ fn take_result_block(input: &mut &str) -> Option<Value> {
         let end = body.len() - input.len();
         let closing = take_line(input).trim();
         if closing.len() >= width && closing.trim_start_matches(marker).is_empty() {
-            if line.starts_with(marker) && matches!(language.trim(), "" | "json") {
+            if line.starts_with(marker) && ["", "json"].contains(&language.trim()) {
                 return serde_json::from_str(&body[..end]).ok();
             }
             break;
@@ -361,16 +360,14 @@ pub(super) fn declaration(text: &str) -> Option<Value> {
     let mut found = None;
     while !input.is_empty() {
         let offset = text.len() - input.len();
-        let Some(mut value) = take_result_block(&mut input) else {
+        let Some(mut value) = take_result_block(&mut input).filter(has_fields) else {
             continue;
         };
-        if !matches!(
-            value.get("status").and_then(Value::as_str),
-            Some("success" | "failed" | "cancelled" | "blocked")
-        ) || !has_fields(&value)
-        {
+        let Some("success" | "failed" | "cancelled" | "blocked") =
+            value.get("status").and_then(Value::as_str)
+        else {
             continue;
-        }
+        };
         if found.is_some() {
             return None;
         }
