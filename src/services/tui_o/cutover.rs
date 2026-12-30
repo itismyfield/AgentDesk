@@ -300,7 +300,7 @@ pub(crate) fn project_execution(id: u64) -> bool {
 
 pub(crate) fn install_relation() {
     use crate::services::session_host::surface_policy::{AGY, EXECUTOR, HOME, PROJECT, RELATION};
-    let _ = EXECUTOR.set(intake_route::relay_executor);
+    let _ = EXECUTOR.set(intake_route::current_executor);
     let _ = PROJECT.set(project_execution);
     let _ = AGY.set(|id| with_boot_channels(|b| b.is_some_and(|b| b.agy_target(id).is_some())));
     let _ = HOME.set(|id| {

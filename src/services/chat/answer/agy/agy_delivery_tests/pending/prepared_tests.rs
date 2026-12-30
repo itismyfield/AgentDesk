@@ -78,6 +78,13 @@ while IFS= read -r line; do
   case "$line" in
     *session/prompt*)
       case "$line" in
+        *stop-at-permission*)
+          printf '{"jsonrpc":"2.0","id":"subagent","method":"session/request_permission","params":{"sessionId":"%s","toolCall":{"kind":"execute","toolCallId":"child"},"options":[{"kind":"allow_once","optionId":"allow"}]}}\n' "$sid"
+          while IFS= read -r next; do
+            case "$next" in *session/cancel*) break ;; esac
+          done
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')"
+          continue ;;
         *pauses*)
           say 'before the pause'
           while [ -s "${0%/*}/hold" ]; do sleep 0.01; done
@@ -346,8 +353,23 @@ impl Rig {
             channel_context: true,
             prompt_context: None,
         };
+        let cancel = (request.prompt == "stop-at-permission").then(|| {
+            Arc::new(CancelToken::from_persisted_turn_nonce(Some(
+                lease.key.nonce.to_string(),
+            )))
+        });
+        let stop = async {
+            if let Some(token) = &cancel {
+                let mut choices =
+                    crate::services::agent_protocol::choice::CHOICE_REQUESTS.subscribe();
+                while !recorded_state(self.channel).is_some_and(|turn| turn.question.is_some()) {
+                    choices.changed().await.unwrap();
+                }
+                token.publish_cancel("explicit_stop");
+            }
+        };
         let turn = ApprovedTurn {
-            cancel: None,
+            cancel: cancel.clone(),
             heartbeat_interval: Duration::from_secs(30),
             handoff: None,
             placement,
@@ -361,9 +383,9 @@ impl Rig {
             inputs: &[],
             transcript: &transcript,
         };
-        let produced = Box::pin(produce_recorded(turn, &self.wire, &Delivery, projection))
-            .await
-            .map(|(plan, _)| plan);
+        let produce = Box::pin(produce_recorded(turn, &self.wire, &Delivery, projection));
+        let (produced, ()) = tokio::join!(produce, stop);
+        let produced = produced.map(|(plan, _)| plan);
         lease
             .settle_session(
                 &self.pool,
@@ -751,6 +773,110 @@ fn login_refusal_waits_for_a_new_message_without_reposting_pg() {
             kill_direct(&stored(&rig.pool, &rig.owner).await).await;
         },
     );
+}
+
+#[test]
+fn node_move_with_open_and_cancelled_thread_permissions_pg() {
+    use crate::services::chat::actions::{
+        control::IdleClear,
+        node::{choice::NodePickerPending, movement},
+    };
+    use crate::services::chat::outbound::channel::turn_io;
+    for stopped in [true, false] {
+        let initial = if stopped { "one" } else { "asks-later" };
+        settled_on(
+            Dialect::Agy,
+            true,
+            None,
+            None,
+            initial,
+            async |rig: &mut Rig, log: Log| {
+                let child = rig.channel;
+                let parent = child - 2;
+                let sibling = child - 1;
+                let node = "test-node";
+                let _id = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+                    "AGENTDESK_INSTANCE_ID",
+                    node.as_ref(),
+                );
+                let core = agy_core();
+                let mut config = boot_config(
+                    (node, &parent.to_string(), &rig.dialect.provider()),
+                    core.kind(),
+                    &[],
+                );
+                config.agy_acp.enabled = true;
+                config.tui_o =
+                    serde_json::from_value(serde_json::json!({"writer":{"channels":[parent]}}))
+                        .unwrap();
+                let boot = BootChannels::validate(&config).unwrap();
+                for id in [child, sibling] {
+                    let mut thread =
+                        crate::domain::channel::ChannelInfo::thread_for_test(id, parent);
+                    thread.closed = stopped;
+                    assert!(boot.record_agy_thread(&thread));
+                }
+                let _boot = test_override::force_boot(boot);
+                if stopped {
+                    rig.send("stop-at-permission", child + 11).await.1.unwrap();
+                    log.holds("cancelled").await;
+                } else {
+                    log.holds("request_permission").await;
+                }
+                let record = stored(&rig.pool, &rig.owner).await;
+                let shared = rig.shared();
+                let io = turn_io(&Arc::new(poise::serenity_prelude::Http::new("fixture")));
+                let pick = NodePickerPending {
+                    owner: 42.into(),
+                    target_channel_id: parent.into(),
+                    revision: 0,
+                    operation: Uuid::new_v4(),
+                    provider: rig.owner.provider.clone(),
+                    updated_at: std::time::Instant::now(),
+                };
+                let mut cleared = false;
+                DIRECT_FOR_TEST.lock().unwrap().insert(parent);
+                let result = Box::pin(movement::apply(
+                    IdleClear(&io, &shared),
+                    &pick,
+                    Some("other-node"),
+                    false,
+                    &mut cleared,
+                ))
+                .await;
+                DIRECT_FOR_TEST.lock().unwrap().remove(&parent);
+                let open = !log.sealed();
+                if open {
+                    let _ = agy_acp::close_relay(&record).await;
+                }
+                assert_eq!(open, !stopped);
+                assert!(matches!(
+                    result.unwrap(),
+                    crate::db::channel_home_preferences::WriteOutcome::Applied(_)
+                ));
+                for id in [parent, sibling, child] {
+                    let owner: Option<String> = sqlx::query_scalar("SELECT owner_instance_id FROM intake_session_owners WHERE raw_channel_id=$1 AND status='active'")
+                    .bind(id.to_string()).fetch_optional(&rig.pool).await.unwrap();
+                    assert_eq!(
+                        owner.as_deref(),
+                        Some(if id == child && !stopped {
+                            node
+                        } else {
+                            "other-node"
+                        })
+                    );
+                }
+                if stopped {
+                    assert!(rig.selector().await.is_none());
+                } else {
+                    assert_eq!(
+                        stored(&rig.pool, &rig.owner).await.execution_nonce,
+                        record.execution_nonce
+                    );
+                }
+            },
+        );
+    }
 }
 
 #[test]
@@ -2176,7 +2302,9 @@ fn typed_screen(case: TypedCase) {
                 poll_within(released, Duration::from_secs(5), "recover remote unbind")
                     .await
                     .unwrap_or_else(|e| panic!("{e}: {:?}", mock.calls_for(channel)));
-                let posted = mock.successful_requests_for(channel).join("\n");
+                let mut delivered = contents(&rig.wire);
+                delivered.extend(mock.successful_requests_for(channel));
+                let posted = delivered.join("\n");
                 assert!(!posted.contains("private"), "{posted}");
                 for text in ["from terminal", "terminal answer"] {
                     assert_eq!(posted.matches(text).count(), 1, "{posted}");
@@ -3306,4 +3434,20 @@ fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
             assert_eq!(counts, expected_posts, "{:?}", contents(&rig.wire));
         });
     }
+}
+
+#[tokio::test]
+async fn screen_watch_wakes_when_missing_log_directories_appear() {
+    use crate::services::chat::queue_dispatch::canary_workspace::watch_directory;
+    let root = tempfile::tempdir().unwrap();
+    let logs = root
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join(".system_generated/logs");
+    let (tx, mut changed) = tokio::sync::watch::channel(true);
+    let _watch = watch_directory(&logs, tx).unwrap();
+    std::fs::create_dir_all(&logs).unwrap();
+    await_within(changed.changed(), WAIT_CAP).await.unwrap();
+    assert!(*changed.borrow());
 }

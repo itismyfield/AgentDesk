@@ -87,6 +87,23 @@ fn is_front(a: &Front, b: &Front) -> bool {
 
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
+impl PendingQueueItem {
+    pub fn is_message(&self) -> bool {
+        self.queued_execution().is_none_or(|ctx| {
+            matches!(ctx["origin"].as_str(), Some("imessage" | "headless"))
+                && !crate::domain::agent_handoff::is_routine_input(
+                    ctx["source"].as_str(),
+                    ctx.get("metadata"),
+                )
+        })
+    }
+
+    pub fn queued_execution(&self) -> Option<&serde_json::Value> {
+        self.matching_queued_binds()
+            .find_map(AdmissionBind::execution)
+    }
+}
+
 impl ChannelMailboxHandle {
     pub fn person_input(context: Option<&serde_json::Value>) -> bool {
         context.is_none_or(|context| {
@@ -182,18 +199,29 @@ impl Owner {
     ) -> Result<PendingQueueItem, String> {
         let ticket = Ticket::new(raw)?;
         let prefix = ticket.prefix();
-        let saved = self.snapshots().flat_map(SnapshotV2::binds).find_map(|b| {
-            b.receipt
-                .starts_with(&prefix)
-                .then_some(b.context.as_ref()?.original.as_ref()?)
-        });
+        let saved = self
+            .snapshots()
+            .flat_map(SnapshotV2::binds)
+            .find(|b| b.receipt.starts_with(&prefix));
+        if let Some(bind) = saved
+            && let Some(generation) = bind.context.as_ref().and_then(|c| c.settled_generation)
+        {
+            let mut compared = candidate.clone();
+            compared.queued_generation = generation;
+            return (ticket.receipt(&compared) == bind.receipt)
+                .then_some(compared)
+                .ok_or_else(|| "ticket input differs".into());
+        }
         let stored = self
             .ticket_original(&ticket)
             .map(Ok)
             .or_else(|| {
-                saved.map(|v| {
-                    serde_json::from_value::<PendingQueueItem>(v.clone()).map_err(|e| e.to_string())
-                })
+                saved
+                    .and_then(|b| b.context.as_ref()?.original.as_ref())
+                    .map(|v| {
+                        serde_json::from_value::<PendingQueueItem>(v.clone())
+                            .map_err(|e| e.to_string())
+                    })
             })
             .transpose()?;
         let Some(stored) = stored else {
@@ -225,17 +253,25 @@ impl Owner {
     }
 
     pub fn prefer_person(&mut self, held: &Front) -> Result<bool, String> {
-        if self.effort_blocks(None)
-            || !self.front().is_some_and(|front| is_front(&front, held))
-            || self.person_at(0)
-            || self.seed_front()
-        {
+        if !self.front().is_some_and(|front| is_front(&front, held)) || self.person_at(0) {
             return Ok(false);
         }
         let Some(index) = (1..self.snapshot.items.len()).find(|index| self.person_at(*index))
         else {
             return Ok(false);
         };
+        self.promote(index)
+    }
+
+    pub fn promote(&mut self, index: usize) -> Result<bool, String> {
+        if index == 0
+            || index >= self.snapshot.items.len()
+            || self.front().is_none()
+            || self.effort_blocks(None)
+            || self.seed_front()
+        {
+            return Ok(false);
+        }
         let mut next = self.snapshot.clone();
         next.items[..=index].rotate_right(1);
         self.commit(next)?;

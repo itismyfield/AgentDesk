@@ -4,8 +4,9 @@ use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use super::drive::Front;
-use super::refusal::{Failure, Refusal};
+use super::refusal::{Cause, Failure, Refusal};
 use crate::logging::observation::{self, Change};
+use crate::services::turn_orchestrator::queued_head::v2_types::DriveBlock;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxSnapshot, RecoveryDoneSignal,
 };
@@ -58,22 +59,36 @@ pub struct FrontWait {
     pub message_id: u64,
     pub queued_generation: u64,
     pub state: Option<String>,
+    #[serde(skip)]
+    pub waits_for_turn: bool,
+}
+
+pub(super) fn waits_for_turn(blocked: Option<DriveBlock>, refusal: Option<&Refusal>) -> bool {
+    match blocked {
+        Some(DriveBlock::HeadInjection) => false,
+        Some(DriveBlock::TurnRunning) => true,
+        _ => matches!(refusal, Some(Refusal::BeforeKey(Cause::TurnRunning))),
+    }
 }
 
 pub fn front_wait(snapshot: &ChannelMailboxSnapshot, channel: u64) -> Option<FrontWait> {
     let front = snapshot.v2_front?;
-    let held = || {
-        let recent = recent();
-        let hold = recent.get(&channel)?;
-        ((hold.message, hold.queued_generation) == front.source).then(|| match hold.reason {
-            Refusal::BeforeKey(cause) => format!("{cause:?}"),
-            Refusal::Unknown => "Unknown".to_owned(),
+    let held = recent()
+        .get(&channel)
+        .filter(|hold| {
+            hold.actor.strong_count() != 0 && (hold.message, hold.queued_generation) == front.source
         })
-    };
+        .map(|hold| hold.reason);
     Some(FrontWait {
         message_id: front.source.0,
         queued_generation: front.source.1,
-        state: (front.blocked.map(|block| format!("{block:?}"))).or_else(held),
+        waits_for_turn: waits_for_turn(front.blocked, held.as_ref()),
+        state: front.blocked.map(|block| format!("{block:?}")).or_else(|| {
+            held.map(|reason| match reason {
+                Refusal::BeforeKey(cause) => format!("{cause:?}"),
+                Refusal::Unknown => "Unknown".to_owned(),
+            })
+        }),
     })
 }
 

@@ -315,6 +315,67 @@ impl Drop for ParentMode {
 }
 
 #[tokio::test]
+async fn screen_first_input_and_routine_follow_agent_default_pg() {
+    let _config = install(|_| {});
+    let f = Fixture::new("8486028").await;
+    let _boot = home_boot(&f.channel, None);
+    let _core = crate::config::session_hosts::force_for_test(Some("mac-a"), &[(8486028, "mac-a")]);
+    let _mode = ParentMode::set(8486028, Mode::Tui);
+    sqlx::query("UPDATE agents SET default_execution_node_id='mac-b' WHERE id='custody-agent'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        routine_execution_target(&f.pool, "claude", &f.channel, "mac-a", true)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("mac-b")
+    );
+    let mut ctx = home_input(&f.channel);
+    ctx.mode = IntakeRoutingMode::Enforce;
+    let pending = forwarded(&f, &ctx).await;
+    assert_eq!(
+        row(&f, pending).await,
+        ("admitted".into(), "mac-b".into(), Some(0))
+    );
+    use crate::services::tui_o::{cutover, ownership::execution};
+    let claimed =
+        crate::db::intake_outbox::claim_pending_for_target(&f.pool, "mac-b", "claude", "worker")
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(claimed.id, pending);
+    let permit = execution::read_observation(&f.pool, "claude", 8486028, "mac-b").await;
+    cutover::boot_snapshot()
+        .unwrap()
+        .install_execution_observation(8486028, permit);
+    assert!(
+        cutover::intake_route::routed_home_ready(
+            "claude",
+            8486028,
+            &f.channel,
+            8486028,
+            "mac-b",
+            Some(0)
+        )
+        .await
+    );
+    accept_input(&f, pending).await;
+    sqlx::query("UPDATE agents SET default_execution_node_id='mac-a' WHERE id='custody-agent'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    ctx.user_msg_id = "10001";
+    let next = forwarded(&f, &ctx).await;
+    assert_eq!(
+        row(&f, next).await,
+        ("admitted".into(), "mac-b".into(), Some(0))
+    );
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn official_thread_starts_on_agent_default_and_keeps_its_owner_pg() {
     use crate::db::intake_outbox as outbox;
     use crate::services::tui_o::{cutover, ownership::execution};

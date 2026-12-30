@@ -95,7 +95,7 @@ failed_job_rows() {
 # by `assert_termination_regex_synced`, which is exercised on every
 # `--self-test` run (wired from scripts/ci-script-checks.sh). Editing either
 # side alone makes the self-test fail.
-INFRA_TERMINATION_REGEX='signal[: ]+(9|15)([^0-9]|$)|sig(term|kill)|terminated on line [0-9]+ by signal|(exit(ed)?|code|status)[^0-9]*143([^0-9]|$)|the operation was cancell?ed|runner has received a shutdown signal'
+INFRA_TERMINATION_REGEX='(^|[[:space:](])(signal[: ]+(9|15)|(exit(ed)?( with)?|code|status)[: =]+143)([^[:alnum:]_]|$)|terminated on line [0-9]+ by signal|the operation was cancell?ed|runner has received a shutdown signal'
 
 # Deliberately narrow: GitHub's step-level action timeout, not arbitrary
 # timeout text from tests, dependencies, or cache statistics.
@@ -464,7 +464,7 @@ decide_retry() {
     printf 'no-op:unknown'
   elif (( regression_count > 0 )); then
     printf 'no-op:regression'
-  elif (( timeout_count && independent_failures )); then
+  elif (( independent_failures && (timeout_count || retry_count > 1 || (retry_count && !worker_failed_count)) )); then
     printf 'no-op:independent-failure'
   elif (( worker_failed_count == 0 && retry_count > 0 )); then
     printf 'would-rerun:infra'
@@ -627,16 +627,17 @@ run_classifier() {
         worker_classified_count=$((worker_classified_count + 1))
       else
         job_class="unclassified-worker-failure"
+        independent_failures=$((independent_failures + 1))
       fi
       worker_entries+=("$worker_index")
-    elif [[ "$job_class" == infra-timeout ]]; then
+    elif [[ "$job_class" == infra-timeout || "$job_class" == infra-unrelated || "$job_class" == infra-no-steps ]]; then
       worker_job_ids+=("$job_id")
+    elif [[ "$job_name" != "CI required" && "$job_name" != "Win32 build-token required context" && "$job_name" != "Rust tests evidence" ]]; then
+      independent_failures=$((independent_failures + 1))
     fi
 
     if [[ "$job_class" == infra-timeout ]]; then
       timeout_count=$((timeout_count + 1))
-    elif [[ "$job_name" != "CI required" && "$job_name" != "Win32 build-token required context" ]]; then
-      independent_failures=$((independent_failures + 1))
     fi
     append_summary_row "$job_id" "$job_class"
   done < <(failed_job_rows "$jobs_payload")
@@ -658,22 +659,24 @@ run_classifier() {
     return 0
   fi
 
-  for job_id in ${worker_job_ids[@]+"${worker_job_ids[@]}"}; do
-    if ! latest_attempt_is_still_failed "$repo" "$run_id" "$run_attempt"; then
-      report_noop "$run_id" "$run_attempt" "no-op:stale-attempt"
-      return 0
-    fi
-    if ! python3 "$SCRIPT_DIR/pr_head_current.py" "$repo" "$attempt_payload"; then
-      report_noop "$run_id" "$run_attempt" "no-op:stale-head"
-      return 0
-    fi
-    if ! gh run rerun "$run_id" --repo "$repo" --job "$job_id"; then
-      decision="no-op:rerun-request-failed"
-      write_summary "$run_id" "$run_attempt" "$decision"
-      echo "decision=$decision worker_job_id=$job_id" >&2
-      return 1
-    fi
-  done
+  if ! latest_attempt_is_still_failed "$repo" "$run_id" "$run_attempt"; then
+    report_noop "$run_id" "$run_attempt" "no-op:stale-attempt"
+    return 0
+  fi
+  if ! python3 "$SCRIPT_DIR/pr_head_current.py" "$repo" "$attempt_payload"; then
+    report_noop "$run_id" "$run_attempt" "no-op:stale-head"
+    return 0
+  fi
+  local -a target=(--failed)
+  if (( ${#worker_job_ids[@]} == 1 )); then
+    target=(--job "${worker_job_ids[0]}")
+  fi
+  if ! gh run rerun "$run_id" --repo "$repo" "${target[@]}"; then
+    decision="no-op:rerun-request-failed"
+    write_summary "$run_id" "$run_attempt" "$decision"
+    echo "decision=$decision worker_job_ids=${worker_job_ids[*]}" >&2
+    return 1
+  fi
   decision="rerun-requested:infra"
   write_summary "$run_id" "$run_attempt" "$decision"
   echo "decision=$decision worker_job_ids=${worker_job_ids[*]}"
@@ -770,7 +773,7 @@ run_real_failure_assertions() {
   while IFS='|' read -r case_name marker; do
     [[ -n "$case_name" ]] || continue
     log_path="$TMP_DIR/selftest-real-failure-${case_name}.log"
-    printf '%s\n' \
+    printf '%b\n' \
       'The runner has received a shutdown signal.' \
       "$marker" \
       >"$log_path"
@@ -787,6 +790,9 @@ run_real_failure_assertions() {
       "$(classify_job "$WORKER_JOB_NAME" "$log_path" 0)" \
       "#5210 $case_name outranks infrastructure and zero steps"
   done <<'CASES'
+colored-compile|error\033[0m: could not compile agentdesk
+lint-gate|{"valid": true, "diff_gate": "FAIL"}
+script-checks|FAILED_CHECKS: Windows GNU workspace compile
 clippy|error: could not compile `agentdesk` (lib) due to 1 previous error
 rustfmt|Diff in /home/runner/work/AgentDesk/AgentDesk/src/main.rs:12:
 shellcheck|              ^-- SC3014 (warning): In POSIX sh, == in place of = is undefined.
@@ -808,6 +814,8 @@ CASES
     echo "assertion failed (#5210 narrowness): unsupported/prose shape matched" >&2
     exit 1
   fi
+  printf '%s\n' 'shutdown_sigterm_tests.rs' 'exit_code_143_tests' 'PASS: rollback never escalates to SIGKILL' >"$nonmatch_log"
+  assert_equal "unrelated-failure" "$(classify_job "Lint runner" "$nonmatch_log" 1)" "signal names are not terminations"
 }
 
 # Execute triage as a sourced consumer in a separate Bash process. This makes

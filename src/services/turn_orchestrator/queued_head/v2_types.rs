@@ -306,8 +306,10 @@ pub struct TerminalIdentity {
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct AdmissionContext {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) original: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) settled_generation: Option<u64>,
     #[serde(default)]
     pub(crate) execution: Option<serde_json::Value>,
 }
