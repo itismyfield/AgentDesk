@@ -377,7 +377,7 @@ async fn finish_native_stop(
 mod tests {
     use super::*;
     use crate::domain::ids::{MessageId, UserId};
-    use crate::services::chat::finish::test_support::register_running_process;
+    use crate::services::chat::finish::test_support::{end_process, register_running_process};
     use crate::services::chat::{
         self,
         actions::cancel_backstop_tests::{ActionTransport, invoke_real_stop_action},
@@ -660,8 +660,7 @@ mod tests {
             admit_v2_fixture(&mailbox, channel, waiting, &persistence)
                 .await
                 .unwrap();
-            let mut child = register_running_process(&token);
-            child.track_cancel_token(Some(&token));
+            let child = register_running_process(&token);
             let finished = shared.mailboxes.turn_finished(channel);
             let mut child = Some(child);
             let CommandStop::Stop(stop) =
@@ -672,7 +671,8 @@ mod tests {
             assert!(Arc::ptr_eq(stop.token(), &token));
             if reaped {
                 let (generation, mut exited) = token.child_exit_watch().unwrap();
-                drop(child.take());
+                end_process(child.take().unwrap());
+                token.note_child_exit_for_test();
                 tokio::time::timeout(
                     Duration::from_secs(5),
                     exited.wait_for(|seen| *seen == generation),
@@ -705,7 +705,8 @@ mod tests {
                         .cancel_token
                         .is_some_and(|held| Arc::ptr_eq(&held, &token))
                 );
-                drop(child);
+                end_process(child);
+                token.note_child_exit_for_test();
             }
             tokio::time::timeout(Duration::from_secs(5), finished.wait())
                 .await

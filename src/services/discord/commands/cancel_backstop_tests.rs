@@ -445,7 +445,9 @@ fn pending(author: UserId, id: MessageId) -> Intervention {
 #[tokio::test]
 async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
     use crate::services::chat::{self, queue::cancel_backstop_test_support as wake};
-    use chat::finish::test_support::{register_ended_process, register_running_process};
+    use chat::finish::test_support::{
+        end_process, register_ended_process, register_running_process,
+    };
     use chat::zombie_foreground_release::cancel_backstop_test_support::install_release_pause;
     use std::time::Duration;
 
@@ -486,9 +488,7 @@ async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
             register_ended_process(&token);
             None
         } else {
-            let mut child = register_running_process(&token);
-            child.track_cancel_token(Some(&token));
-            Some(child)
+            Some(register_running_process(&token))
         };
         assert!(
             mailbox
@@ -566,7 +566,8 @@ async fn actual_stop_action_keeps_hold_and_queued_input_pg() {
             );
             assert_eq!(held.active_user_message_id, Some(active_id));
             let previous = wake::set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
-            drop(child);
+            end_process(child);
+            token.note_child_exit_for_test();
             kickoff.requests_processed(1, Duration::from_secs(5)).await;
             wake::set_owner_wake_for_tests(channel, previous);
             assert_eq!(wake::owner_wakes(channel), before + 1);
