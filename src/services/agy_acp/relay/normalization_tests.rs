@@ -63,6 +63,10 @@ impl Recording {
     }
 
     fn append_as(&mut self, messages: &[Value], class: &str) -> &TurnOutput {
+        self.append_at(messages, class, None)
+    }
+
+    fn append_at(&mut self, messages: &[Value], class: &str, at: Option<i64>) -> &TurnOutput {
         let mut state = self.relay.state.0.lock().unwrap();
         let epoch = self.epoch;
         for message in messages {
@@ -108,7 +112,10 @@ impl Recording {
         }
         drop(state);
         let end = self.prefix.durable_end().unwrap();
-        while let Some(entry) = self.prefix.next_until(end).unwrap() {
+        while let Some(mut entry) = self.prefix.next_until(end).unwrap() {
+            if entry.observed_ms.is_some() && at.is_some() {
+                entry.observed_ms = at;
+            }
             self.output.observe(&entry);
         }
         &self.output.turn
@@ -834,6 +841,118 @@ fn official_and_screen_turns_post_the_same_cards_thoughts_and_footer() {
             .any(|line| line.contains("ls ./missing-file") && line.ends_with('✗'))
     );
     assert_eq!(official, screen);
+}
+
+#[test]
+fn official_and_screen_cards_group_repeats_until_the_same_boundary() {
+    use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider};
+    use crate::services::tui_o::writer::pieces::{Derived, ToolCardInputs, UnitDeriver};
+
+    for provider in [ShadowProvider::Claude, ShadowProvider::Codex] {
+        let claude = provider == ShadowProvider::Claude;
+        let mut log = agent(if claude {
+            "claude-agent-acp"
+        } else {
+            "codex-acp"
+        });
+        log.append(&[prompt(1)]);
+        let mut writer = UnitDeriver::new(41, provider).with_tool_cards(ToolCardInputs {
+            known: Default::default(),
+            recorded_cards: Default::default(),
+            switch: std::sync::Arc::new(|| Level::Detail),
+        });
+        let mut screen = Vec::new();
+        let mut feed = |mut row: Value, ms| {
+            row["timestamp"] = json!(chrono::DateTime::from_timestamp_millis(ms).unwrap());
+            for item in writer.derive(&CapturedRecord {
+                start: 0,
+                end: 1,
+                line: serde_json::to_vec(&row).unwrap(),
+            }) {
+                match item {
+                    Derived::Piece(piece) if !piece.tool_card_members.is_empty() => {
+                        screen.push(piece.payload)
+                    }
+                    Derived::Piece(_) | Derived::Excluded { .. } => (),
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        for (id, command, ms) in [
+            ("exec-a", "pwd", 0),
+            ("exec-b", "pwd", 1999),
+            ("exec-c", "pwd", 2000),
+            ("exec-d", "git status", 2100),
+            ("exec-e", "git status", 2200),
+            ("exec-f", "git status", 2300),
+        ] {
+            if id == "exec-e" {
+                let thought = if claude {
+                    json!({"type":"assistant","apiBlockIndex":0,"message":{"id":"think","content":[
+                        {"type":"thinking","thinking":"다음 확인"}]}})
+                } else {
+                    json!({"type":"response_item","payload":{"type":"reasoning","id":"think",
+                        "summary":[{"type":"summary_text","text":"다음 확인"}]}})
+                };
+                feed(thought, ms);
+                log.append(&[chunk("agent_thought_chunk", "다음 확인")]);
+            }
+            if id == "exec-f" {
+                let answer = if claude {
+                    json!({"type":"assistant","apiBlockIndex":0,"message":{"id":"say","content":[
+                        {"type":"text","text":"확인했습니다."}]}})
+                } else {
+                    json!({"type":"response_item","payload":{"type":"message","role":"assistant","id":"say",
+                        "content":[{"type":"output_text","text":"확인했습니다."}]}})
+                };
+                feed(answer, ms);
+                log.append(&[said("say", "확인했습니다.")]);
+            }
+            let (call, result) = if claude {
+                (
+                    json!({"type":"assistant","apiBlockIndex":0,"message":{"id":id,"content":[
+                        {"type":"tool_use","id":id,"name":"Bash","input":{"command":command}}]}}),
+                    json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id}]}}),
+                )
+            } else {
+                (
+                    json!({"type":"response_item","payload":{"type":"custom_tool_call","id":format!("native-{id}"),
+                        "call_id":id,"name":"exec","input":format!("await tools.exec_command({{cmd:'{command}'}})")}}),
+                    json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":id}}),
+                )
+            };
+            feed(call, ms);
+            feed(result, ms);
+            log.append_at(&[
+                update(json!({"sessionUpdate":"tool_call","toolCallId":id,"kind":"execute",
+                    "rawInput":{"command":command},"status":"in_progress"})),
+                update(json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"completed"})),
+            ], "foreground", Some(ms));
+        }
+        let end = if claude {
+            json!({"type":"system","subtype":"stop_hook_summary","sessionId":"s"})
+        } else {
+            json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"t"}})
+        };
+        feed(end, 2400);
+        assert_eq!(screen.len(), 4);
+        assert!(screen[0].contains("×2") && screen[0].contains("pwd"));
+        assert!(screen[1].contains("pwd") && screen[1].contains("git status"));
+        assert!(screen[1..].iter().all(|card| !card.contains('×')));
+        let turn = log.append(&[done(1)]);
+        let official: Vec<_> = turn
+            .render_activity(true)
+            .into_iter()
+            .filter(|card| {
+                matches!(
+                    turn.activity[card.ordinal].1,
+                    super::output::Activity::Tool(_)
+                )
+            })
+            .map(|card| card.payload)
+            .collect();
+        assert_eq!(official, screen, "{provider:?}");
+    }
 }
 
 #[test]
