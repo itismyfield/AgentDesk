@@ -94,7 +94,6 @@ pub mod agents_turn_target;
 
 pub mod services {
     pub mod automation;
-    pub(crate) use adk_engine::services::api_friction;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::discord_config_audit;
     pub(crate) use adk_engine::services::dispatched_sessions;

@@ -1,2 +1,3 @@
 [ADK API Usage]
-Before ADK API work, inspect `GET /api/docs`, then `/api/docs/{group}/{category}`; docs override guessed CLI/source patterns. If missing or wrong, do not query the DB directly; emit one standalone `API_FRICTION: {...}` final-response line (endpoint, friction_type, summary, workaround, suggested_fix); runtime strips it.
+Before ADK API work, inspect `GET /api/docs`, then `/api/docs/{group}/{category}`. The docs override guessed CLI/source patterns. Never query the DB directly.
+Report missing or wrong docs with `agentdesk api POST /api/friction '{"endpoint":"GET /api/agents","friction_type":"missing-docs","summary":"Missing response fields"}'` Optional `workaround`, `suggested_fix`. Omit private data.
