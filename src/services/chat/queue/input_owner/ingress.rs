@@ -920,16 +920,11 @@ impl SharedData {
                     if !managed {
                         return Ok(None);
                     }
-                    let owner = slot.as_mut().ok_or("queue not adopted")?;
-                    let Some(front) = owner.front() else {
-                        return Ok(owner.front_state().map(|_| None));
-                    };
-                    Ok(Some(owner.claim_transfer(front)))
+                    slot.as_mut().ok_or("queue not adopted")?.claim_transfer()
                 })
                 .await?;
-            let Some(claimed) = claimed else { break };
             let Some((front, number)) = claimed else {
-                return Ok(false);
+                break;
             };
             let raw = pending_queue_item_to_intervention(
                 front.1.clone(),

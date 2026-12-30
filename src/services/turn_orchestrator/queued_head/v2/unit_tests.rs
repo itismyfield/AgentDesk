@@ -130,7 +130,9 @@ fn refusing_another_input_keeps_the_unsubmitted_effort_original() {
         let mut owner = owner(channel);
         admit(&mut owner, 1, "other input refused");
         let key = owner.reserve_unit(attempt("other-refused"), named).unwrap();
+        assert!(owner.claim_transfer().unwrap().is_none());
         let _ = owner.arm(&key, 0).unwrap();
+        assert!(owner.claim_transfer().unwrap().is_none());
         let waiting = admit(&mut owner, 2, "still waiting user");
         let request = serde_json::from_value(json!({"operation":"pending-effort",
             "native_session":"native-effort","interrupted_episode":"episode-effort",

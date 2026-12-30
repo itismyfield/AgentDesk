@@ -2,8 +2,8 @@ use poise::serenity_prelude as serenity;
 
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::models::{
-    DEFAULT_PICKER_VALUE, SOURCE_PROVIDER_DEFAULT, is_default_picker_value,
-    is_valid_discord_select_option_value, known_models,
+    DEFAULT_PICKER_VALUE, is_default_picker_value, is_valid_discord_select_option_value,
+    known_models,
 };
 
 const DISCORD_SELECT_MENU_TEXT_LIMIT: usize = 100;
@@ -79,49 +79,35 @@ pub(super) fn build_model_picker_option_specs(
 }
 
 pub(super) fn build_model_picker_options(
-    provider: &ProviderKind,
-    pending_model: Option<&str>,
-    override_model: Option<&str>,
-    default_model: &str,
-    default_source: &str,
+    entries: Vec<ModelPickerOptionSpec>,
 ) -> Vec<serenity::CreateSelectMenuOption> {
-    let mut options = Vec::new();
-    for p in super::session::PROVIDERS {
-        let label = p.display_name();
-        let active = &p == provider;
-        let selected = pending_model.and_then(|raw| match raw.split_once('|') {
-            Some((id, value)) => (id == p.as_str()).then_some(value),
-            None => active.then_some(raw),
-        });
-        let entries = build_model_picker_option_specs(
-            &p,
-            selected,
-            override_model.filter(|_| active && pending_model.is_none()),
-            if active { default_model } else { "default" },
-            if active {
-                default_source
-            } else {
-                SOURCE_PROVIDER_DEFAULT
-            },
-        );
-        for entry in entries.into_iter().take(8) {
-            let value = if active {
-                entry.value.to_string()
-            } else {
-                format!("{}|{}", p.as_str(), entry.value)
-            };
-            if !is_valid_discord_select_option_value(&value) {
-                continue;
-            }
-            options.push(
-                serenity::CreateSelectMenuOption::new(
-                    truncate_picker_text(&format!("{label} · {}", entry.label)),
-                    value,
-                )
+    entries
+        .into_iter()
+        .take(25)
+        .map(|entry| {
+            serenity::CreateSelectMenuOption::new(entry.label, entry.value)
                 .description(entry.description)
-                .default_selection(entry.selected),
-            );
-        }
+                .default_selection(entry.selected)
+        })
+        .collect()
+}
+
+#[test]
+fn picker_includes_the_ninth_model_and_caps_each_menu_at_twenty_five() {
+    for count in [9, 26] {
+        let entries = (1..=count)
+            .map(|i| ModelPickerOptionSpec {
+                value: format!("model-{i}"),
+                label: format!("Model {i}"),
+                description: "Codex".into(),
+                selected: false,
+            })
+            .collect();
+        let options = build_model_picker_options(entries);
+        assert_eq!(options.len(), count.min(25));
+        assert_eq!(
+            serde_json::to_value(&options[8]).unwrap()["value"],
+            "model-9"
+        );
     }
-    options
 }

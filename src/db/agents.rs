@@ -524,6 +524,8 @@ pub async fn visible(pool: &PgPool, id: u64, p: &str, ids: &[u64], bot: Option<u
                     r["session"] = r["pending"]["session"].clone();
                     if r["pending"]["revision"] == r["revision"] {
                         r["from"] = Value::Null;
+                    } else if !r["pending"]["from"].is_null() {
+                        r["from"] = r["pending"]["from"].take();
                     }
                     r["pending"] = Value::Null;
                 }
@@ -532,6 +534,13 @@ pub async fn visible(pool: &PgPool, id: u64, p: &str, ids: &[u64], bot: Option<u
             if let Some(readers) = s["read"].as_object_mut() {
                 for (name, r) in readers {
                     if name != p {
+                        let pending = &r["pending"];
+                        if let Some(high) = pending["high"].as_u64()
+                            && (pending["revision"] == r["revision"] || pending["from"].is_u64())
+                        {
+                            let start = pending["from"].as_u64().unwrap_or(high);
+                            r["pending"]["from"] = start.min(m - 1).into();
+                        }
                         r["revision"] = (r["revision"].as_u64().unwrap_or_default() + 1).into();
                         let start = r["from"]
                             .as_u64()

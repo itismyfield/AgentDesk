@@ -128,16 +128,22 @@ pub(super) async fn handle_model_picker_interaction(
         return private_followup(ctx, component, EXPIRED).await;
     }
     let notice = match action {
-        ModelPickerAction::Select => {
+        ModelPickerAction::Select(menu) => {
             let Some(selected) = selected_string_value(&component.data.kind) else {
                 return private_followup(ctx, component, UNSUPPORTED).await;
             };
 
-            let (id, value) = selected
-                .split_once('|')
-                .unwrap_or((provider.as_str(), selected.as_str()));
-            let Some(target) = ProviderKind::from_str(id).filter(ProviderKind::is_supported) else {
-                return private_followup(ctx, component, UNSUPPORTED).await;
+            let (target, value) = if let Some(target) = menu {
+                (target, selected.as_str())
+            } else {
+                let (id, value) = selected
+                    .split_once('|')
+                    .unwrap_or((provider.as_str(), selected.as_str()));
+                let Some(target) = ProviderKind::from_str(id).filter(ProviderKind::is_supported)
+                else {
+                    return private_followup(ctx, component, UNSUPPORTED).await;
+                };
+                (target, value)
             };
             let value = if is_default_picker_value(value) {
                 value.to_owned()

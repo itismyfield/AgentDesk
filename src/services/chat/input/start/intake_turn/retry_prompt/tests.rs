@@ -175,6 +175,7 @@ async fn antigravity_switch_prepares_unread_channel_history_pg() {
     }
 }
 
+#[cfg(unix)]
 async fn unread_after_switch(config_change: bool) {
     use crate::db::agents::{channel_ai, finish_switch, visible};
     use crate::domain::provider::ProviderKind::{Antigravity, Claude};
@@ -277,6 +278,16 @@ async fn unread_after_switch(config_change: bool) {
         Err(Unprepared::Rejected(reason)) => panic!("short handoff rejected: {reason}"),
         Err(Unprepared::Retry(reason)) => panic!("history failed: {reason}"),
     }
+    visible(&pool, id, Claude.as_str(), &[id + 3], Some(mock::BOT_ID))
+        .await
+        .unwrap();
+    visible(&pool, id, Antigravity.as_str(), &[message.get()], None)
+        .await
+        .unwrap();
+    let snapshot = crate::db::agents::channel_snapshot(&pool, id)
+        .await
+        .unwrap();
+    assert_eq!(snapshot["read"][Antigravity.as_str()]["from"], id + 2);
     server.abort();
     pool.close().await;
     db.drop().await;

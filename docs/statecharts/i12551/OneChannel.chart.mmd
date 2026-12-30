@@ -9,7 +9,7 @@ stateDiagram-v2
     Idle --> Running: 선택한 AI가 새 입력을 시작
     %% src/services/chat/input/busy_send.rs:178, src/services/chat/queue/input_owner/drive.rs:867, src/services/chat/input/start/provider_dispatch/owner_input/acp_input.rs:77
     Running --> Running: 현재 턴 합류 확인 또는 대기
-    %% src/db/agents.rs:569, src/services/chat/queue/input_owner/drive.rs:867, src/services/chat/input/start/provider_dispatch/owner_input/acp_input.rs:77
+    %% src/db/agents.rs:578, src/services/chat/queue/input_owner/drive.rs:867, src/services/chat/input/start/provider_dispatch/owner_input/acp_input.rs:77
     Running --> Running: 다른 AI의 새 결과가 있으면 대기 순서를 유지하고 합류 보류
     %% src/services/chat/prompt/channel_recent_context.rs:428, src/db/agents.rs:511
     Idle --> Running: 다음 글의 입력에 아직 못 본 결과 인용
@@ -23,9 +23,9 @@ stateDiagram-v2
     Running --> Draining: 선택을 저장하고 이전 AI가 답을 마칠 때까지 대기
     %% src/db/agents.rs:373, src/services/chat/answer/agy/boot_recovery.rs:208
     Running --> Recovering: 답 도중 기본 AI를 바꿔 재시작하면 이전 AI의 답부터 복구
-    %% src/services/chat/queue/input_owner/ingress.rs:849
-    Draining --> Draining: 미시작 원본을 순서대로 이관하고 새 글도 대기
-    %% src/services/chat/queue/input_owner/ingress.rs:980, src/db/agents.rs:497
+    %% src/services/chat/queue/input_owner/ingress.rs:849, src/services/turn_orchestrator/queued_head/v2.rs:715
+    Draining --> Draining: 이전 AI의 로그인 대기와 미전송 재시작 요청을 정리하고 대기 글을 순서대로 이관
+    %% src/services/chat/queue/input_owner/ingress.rs:975, src/db/agents.rs:497
     Draining --> Idle: 채널별 완료 신호로 수신 노드가 이관을 마치고 각 노드의 새 AI 대기열 깨우기
     %% src/services/chat/recovery/boot/queued.rs:137
     Draining --> Recovering: 전환 중 수신 연결 교체
@@ -35,9 +35,9 @@ stateDiagram-v2
     Recovering --> Draining: 저장된 부모와 이전 AI 및 미결 대기 글 확인
     %% src/services/agy_acp/relay/recorded_turn.rs:360, src/services/chat/answer/agy/autonomous.rs:73
     Recovering --> Running: 진행 중인 턴 확인
-    %% src/db/agents.rs:468, src/services/chat/queue/input_owner/ingress.rs:984
+    %% src/db/agents.rs:468, src/services/chat/queue/input_owner/ingress.rs:979
     Recovering --> Draining: 이전 AI가 답하는 동안 새 AI의 입력 보류
-    %% src/services/chat/queue/input_owner/ingress.rs:984
+    %% src/services/chat/queue/input_owner/ingress.rs:979
     Recovering --> Idle: 완료 영수증 확인 후 대기 재개
     %% src/services/chat/answer/agy/autonomous.rs:147
     Resting --> Reporting: 백그라운드 작업의 독립 응답
