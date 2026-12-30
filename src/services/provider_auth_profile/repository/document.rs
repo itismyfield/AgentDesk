@@ -107,21 +107,16 @@ pub fn load_org_document(path: &Path) -> Result<OrgDocument, String> {
 pub(crate) static ORG_PROFILE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(crate) fn persist_org_document(path: &Path, document: &OrgDocument) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create '{}': {e}", parent.display()))?;
-    }
     let rendered = serde_yaml::to_string(document)
         .map_err(|e| format!("Failed to serialize '{}': {e}", path.display()))?;
-    let tmp = path.with_extension(format!("yaml.{}.tmp", uuid::Uuid::new_v4().simple()));
-    fs::write(&tmp, rendered)
-        .and_then(|()| fs::rename(&tmp, path))
-        .map_err(|e| {
-            let _ = fs::remove_file(&tmp);
+    crate::domain::atomic_write::prepare(path, &rendered)
+        .and_then(|prepared| prepared.publish())
+        .map_err(|failed| {
             format!(
-                "Failed to replace '{}' with '{}': {e}",
+                "Failed to {} '{}': {}",
+                failed.stage.prefix(),
                 path.display(),
-                tmp.display()
+                failed.error
             )
         })?;
     Ok(())

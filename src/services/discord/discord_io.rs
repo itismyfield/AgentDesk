@@ -15,7 +15,7 @@ pub async fn rate_limit_wait(slots: &ApiSlots, channel_id: ChannelId) {
     tokio::time::sleep_until(sleep_until).await;
 }
 
-pub use crate::services::chat::outbound::bot_http::ApiSlots;
+pub type ApiSlots = dashmap::DashMap<ChannelId, tokio::time::Instant>;
 
 fn reserve_api_slot(
     slots: &ApiSlots,

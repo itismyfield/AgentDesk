@@ -6,8 +6,7 @@ use poise::serenity_prelude::{self as serenity, Http};
 
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::provider::ProviderKind;
-
-pub type ApiSlots = dashmap::DashMap<serenity::ChannelId, tokio::time::Instant>;
+use crate::services::chat::discord_io::ApiSlots;
 
 pub struct BotHandles {
     pub(in crate::services::chat) api_timestamps: Arc<ApiSlots>,
