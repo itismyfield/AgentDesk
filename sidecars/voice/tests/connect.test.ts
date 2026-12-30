@@ -35,7 +35,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = []
   const state = {
     allowed: true, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
-    decision: {} as Record<string, unknown>, probabilities: {}, failedSend: '', pending: false, approvals: 0, watcherWait: Promise.resolve(),
+    decision: {} as Record<string, unknown>, probabilities: {}, failedSend: '', pending: false, listing: Promise.resolve(), deciding: Promise.resolve(), approvals: 0, watcherWait: Promise.resolve(),
     reply: '테스트 대답.', compose: undefined as ((tasks: Task[]) => string) | undefined, replyWait: Promise.resolve(), agents: [{ id: 'agent', name: '비서방' }, { id: 'helper', name: '오비서', peer_keywords: ['회의록', '일정'] }, { id: 'archive', name: '서고지기', peer_keywords: null }] as Agent[], route: { answer: 'none', p: 1 }, routed: [] as [string, string][][], agentsDown: false, handoffs: [] as { to: string; origin_id: string; prompt: string; from_agent_id: string; requester_channel_id: string; requester_key?: string; turn_id: string; refused: boolean }[], handoffStatus: 200, workerRuns: false, foreground: false, lost: false, known: new Set<string>(), chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', classificationWait: Promise.resolve(), asrMs: 0, classifyMs: 0, scenes: [] as { recent: { role: string; text: string }[]; assistant_asked: boolean; agents: string[] }[], classificationSignals: [] as (AbortSignal | null | undefined)[], askedAt: [] as number[], results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
   let key = '', playing: number | undefined
@@ -77,6 +77,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
       } else {
         assert.equal(header, key)
         if (path.endsWith('/close')) closed.push(path)
+        else await state.deciding
       }
       return Response.json(state.decision)
     }
@@ -93,6 +94,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     }
     if (url.pathname === '/api/agents/agent/transcripts' && url.searchParams.get('channel_id') === channel)
       return Response.json({ agent_id: 'agent', transcripts: state.transcripts })
+    if (path === '/api/agents') await state.listing
     if (path === '/api/agents' && state.agentsDown) return new Response(null, { status: 503 })
     if (path === '/api/agents') return Response.json({ agents: state.agents })
     if (path.endsWith('/handoff')) {
@@ -1548,6 +1550,32 @@ test('voice_stop_also_closes_kept_work', async t => {
   }
 })
 
+test('voice_stop_reaches_work_that_is_on_its_way', async t => {
+  for (const [at, to, heard] of [['deciding', 'helper', /기다리던 일은 보내지 않고 닫았어/], ['listing', 'agent', /기다리던 일은 보내지 않고 닫았어/],
+    ['posting', 'agent', /작업이 멈췄는지 확인 못 했어/], ['posting', 'helper', /오비서한테 맡긴 일은 글방 카드에서 멈춰 줘/]] as const) await t.test(at + ' ' + to, async t => {
+    const f = await room(t), gate = Promise.withResolvers<void>()
+    if (to === 'helper') {
+      f.state.answer = 'work'
+      await f.say('오비서한테 초안을 지우라고 해 줘')
+      await f.drain()
+      Object.assign(f.state.decision, { lifecycle: 'closed', selected_option: 1, selected_options: [1] })
+    }
+    f.state[at] = gate.promise
+    const sending = to === 'helper' ? f.poll() : f.say('보고서 찾아줘')
+    await setImmediate()
+    f.state.answer = 'stop'
+    f.played.length = 0
+    await f.say('멈춰')
+    gate.resolve()
+    await sending
+    for (let i = 0; i < 3; i++) { await f.poll(); await f.drain() }
+    const sent = f.state.handoffs.filter(job => !job.refused), [, thread, id] = sent[0]?.turn_id.split(':') ?? []
+    assert.equal(sent.length, at === 'posting' ? 1 : 0)
+    assert.deepEqual(f.cancels, at === 'posting' && to === 'agent' ? [{ thread, expected_message_id: id }] : [])
+    assert.equal(f.played.filter(text => heard.test(text)).length, 1, String(f.played))
+    assert.equal(f.closed.length, at === 'deciding' ? 1 : 0)
+  })
+})
 test('voice_unanswered_send_does_not_hold_back_kept_work', async t => {
   const f = await room(t)
   Object.assign(f.state, { workerRuns: true, handoffStatus: 503 })

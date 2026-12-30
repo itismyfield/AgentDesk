@@ -431,6 +431,43 @@ test('voice_chat_retries_the_final_patch_at_shutdown', async () => {
   assert.match([...f.chat.values()][0], /첫 응답.*끝 인사/s)
 })
 
+test('voice_stop_during_the_last_check_sends_nothing', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
+  t.mock.method(console, 'error', () => {})
+  for (const stops of [false, true]) {
+    using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+    const f = lab(dir.path), gate = Promise.withResolvers<void>()
+    let answer = 'research', checking = 0, checked: Promise<void> | undefined
+    const handoffs: string[] = []
+    const voice = await startAssistant(settings, f.gateway, async (url, init) => {
+      const { pathname } = new URL(url)
+      if (pathname === '/api/decision') return Response.json({ answer, confidence: 1 })
+      if (pathname === '/api/users' && checked) { checking++; await checked }
+      if (pathname.endsWith('/handoff')) {
+        const { origin_id } = JSON.parse(String(init.body))
+        handoffs.push(origin_id)
+        return Response.json({ ok: true, origin_id, turn_id: 'discord:1:2' })
+      }
+      return f.http(url, init)
+    }, () => ({ ...f.models(), transcribe: async () => ({ text: answer === 'stop' ? '멈춰' : '보고서 찾아줘', confidence: 1 }) }), f.speech)
+    const speak = async () => {
+      f.speak()
+      await setImmediate()
+      t.mock.timers.tick(1000)
+      for (let i = 0; i < 4; i++) await setImmediate()
+    }
+    await f.join()
+    checked = gate.promise
+    await speak()
+    assert.equal(checking, 1)
+    answer = 'stop'
+    if (stops) await speak()
+    gate.resolve()
+    for (let i = 0; i < 4; i++) await setImmediate()
+    assert.equal(handoffs.length, stops ? 0 : 1)
+    await voice!.stop()
+  }
+})
 test('voice_card_post_stops_at_once_when_the_program_stops', async () => {
   using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
   using db = openVoiceDb(dir.path)
