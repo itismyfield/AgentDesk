@@ -1,5 +1,6 @@
-pub(in crate::services::chat) use super::super::stop::STOPPING_RESPONSE;
-pub(in crate::services::chat) const ALREADY_STOPPING_RESPONSE: &str = "이미 중지 중이에요.";
+pub(in crate::services::chat) use super::super::stop::{
+    ALREADY_STOPPING_RESPONSE, STOPPING_RESPONSE,
+};
 pub(in crate::services::chat) const HOST_REFUSED_STOP_RESPONSE: &str =
     "지금 멈출 턴을 찾지 못했어요. 방금 끝났거나 곧 시작할 수 있으니, 계속 돌면 다시 눌러 주세요.";
 
@@ -297,12 +298,10 @@ fn holder_reply(answer: &serde_json::Value) -> String {
     };
     let fixed = match (field("outcome"), field("delivery")) {
         ("herdr", "sent") => STOPPING_RESPONSE,
-        ("herdr", "indeterminate") => {
-            "holder 노드가 중지 키 전달을 확인하지 못했어요. 재전송하지 않고 종료 기록을 기다려요."
-        }
         ("herdr", "not_sent") if field("settlement") == "settled" => {
             "이미 끝난 작업을 확인하고 대기열을 열었어요."
         }
+        ("herdr", "not_sent") if field("reason") == "duplicate" => ALREADY_STOPPING_RESPONSE,
         ("herdr", "not_sent") if field("reason") == "unobserved" => {
             "작업 상태를 읽지 못해 중지 키를 보내지 않았어요. 터미널 창에서 상태를 확인해 주세요."
         }
@@ -312,8 +311,7 @@ fn holder_reply(answer: &serde_json::Value) -> String {
                 field("reason")
             );
         }
-        ("herdr", _) => "holder 노드의 중지 키 전달 결과를 확인하지 못했어요. 다시 보내지 않아요.",
-        ("unconfirmed", _) => stop::observed_stop_text(false),
+        ("herdr" | "unconfirmed", _) => stop::observed_stop_text(false),
         ("native_pending", _) => stop::observed_stop_text(true),
         ("subagent_cards_closed", _) => SUBAGENT_CARDS_CLOSED,
         ("completed", _) => "중단 대상 작업이 이미 끝났거나 바뀌었어요.",
@@ -326,7 +324,22 @@ fn holder_reply(answer: &serde_json::Value) -> String {
     fixed.to_owned()
 }
 
-pub async fn finish_native_stop(
+pub(super) async fn reply_to_text_stop(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    local: Option<CommandStop>,
+    reply: impl Future,
+) {
+    let finish = async {
+        if let Some(CommandStop::Stop(stop)) = local {
+            finish_native_stop(shared, provider, channel, TEXT_STOP, stop).await;
+        }
+    };
+    let _ = tokio::join!(biased; reply, finish);
+}
+
+async fn finish_native_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -379,6 +392,31 @@ mod tests {
     use crate::services::cluster::intake_router_hook::owner_record;
     use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
     use std::time::Duration;
+
+    #[test]
+    fn forwarding_preserves_unconfirmed_and_duplicate_stop_notices() {
+        use stop::codex_stop_delivery::{HostedDelivery, HostedNotSent, HostedStop};
+
+        let uncertain = command_text(&CommandStop::Observed(false));
+        let duplicate = command_text(&CommandStop::AlreadyStopping);
+        assert_ne!(uncertain, STOPPING_RESPONSE);
+        assert_ne!(uncertain, duplicate);
+        for (verdict, expected) in [
+            (
+                HostedStop::Requested(HostedDelivery::Indeterminate),
+                uncertain,
+            ),
+            (HostedStop::AlreadyRequested, duplicate),
+            (HostedStop::Refused(HostedNotSent::Duplicate), duplicate),
+        ] {
+            let reply = StopReply {
+                stop: CommandStop::Hosted(verdict),
+                cancelled_hosted: None,
+            };
+            assert_eq!(reply.text(), expected);
+            assert_eq!(remote_cancel_reply(&reply.wire()), expected);
+        }
+    }
 
     #[tokio::test]
     async fn slash_stop_distinguishes_offline_old_and_idle_owners_pg() {
@@ -625,7 +663,21 @@ mod tests {
                 .unwrap();
                 assert!(token.child_exit_matches(generation));
             }
-            finish_native_stop(&shared, &provider, channel, TEXT_STOP, stop).await;
+            let reply = async {
+                if reaped {
+                    tokio::time::timeout(Duration::from_secs(5), finished.wait())
+                        .await
+                        .expect("cleanup must release the turn while the reply is pending");
+                }
+            };
+            reply_to_text_stop(
+                &shared,
+                &provider,
+                channel,
+                Some(CommandStop::Stop(stop)),
+                reply,
+            )
+            .await;
             if let Some(child) = child {
                 assert!(
                     mailbox

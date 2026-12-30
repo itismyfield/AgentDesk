@@ -457,7 +457,8 @@ fn effort_timeout_restores_shared_defaults_before_another_channel_applies_pg() {
             |level: &str| json!({"modelSettings":{"m":{"effortLevel":level}}}).to_string();
         fs::write(&file, defaults("medium")).unwrap();
         fs::create_dir_all(fx.record.parent().unwrap()).unwrap();
-        let before = json!({"session_id":native(),"written_at":now(),"model":{"id":"m"}});
+        let before = json!({"session_id":native(),"written_at":now(),"model":{"id":"m"},
+            "effort":{"level":"medium"}});
         fs::write(&fx.record, before.to_string()).unwrap();
         let (sent, start) = tokio::sync::oneshot::channel();
         let mut sent = Some(sent);
@@ -529,6 +530,15 @@ fn effort_timeout_restores_shared_defaults_before_another_channel_applies_pg() {
         }));
         assert!(short_wait(fx.command()).await.contains(NEXT_STEP));
         assert_eq!(read()["modelSettings"]["m"]["effortLevel"], "max");
+        let path = fx.record.clone();
+        core.world().on_input = Some(Box::new(move |session| {
+            assert_eq!(session.typed.last().unwrap(), "/effort medium");
+            let mut fresh = before.clone();
+            fresh["written_at"] = json!(now());
+            fs::write(&path, fresh.to_string()).unwrap();
+        }));
+        let restored = short_wait(fx.command_level("medium")).await;
+        assert!(restored.contains("적용했어요"), "{restored}");
         fx.finish().await;
     });
 }
@@ -536,6 +546,7 @@ fn effort_timeout_restores_shared_defaults_before_another_channel_applies_pg() {
 #[test]
 fn a_session_core_takes_effort_and_compact_at_rest_pg() {
     use super::super::{channel_settings::NO_CHANGE, fast_mode::fast_save_notice};
+    use crate::services::chat::settings::load_bot_settings;
 
     for kind in [HostKind::HerdrCore, HostKind::Rex] {
         let _settings = SettingsFixture::new(false);
@@ -562,6 +573,21 @@ fn a_session_core_takes_effort_and_compact_at_rest_pg() {
             assert!(
                 again.contains(NO_CHANGE) && again.contains("`high`"),
                 "{kind:?}: {again}"
+            );
+            let saved = || {
+                load_bot_settings("test-token")
+                    .channel_effort_levels
+                    .get(&configured)
+                    .cloned()
+            };
+            let reset = fx.command_level(DEFAULT_EFFORT).await;
+            assert!(reset.contains("다음 세션부터"), "{kind:?}: {reset}");
+            assert_eq!(saved(), None);
+            let back = short_wait(fx.command()).await;
+            assert_eq!(saved().as_deref(), Some("high"), "{kind:?}: {back}");
+            assert!(
+                back.contains("저장했어요") && !back.contains(NO_CHANGE),
+                "{kind:?}: {back}"
             );
             let (provider, channel) = (ProviderKind::Claude, ChannelId::new(CHANNEL));
             let fast = fast_save_notice(&fx.shared, "test-token", channel, &provider, async {

@@ -209,7 +209,7 @@ fn apply_locked<G>(
 ) -> Result<SettingApplied, SettingError> {
     let logical = request.logical_key;
     let (mut applied, sent_at, was, shared, sent) = wait(request.timeout, || {
-        ready_pane(pane, logical)?;
+        let proof = ready_pane(pane, logical)?;
         let _transition = acquire_idle().ok_or(BUSY)?;
         composer_lock::try_with_composer_mutation_lock(logical, || {
             let before = record(request.provider_session, 0.0).unwrap_or_default();
@@ -217,8 +217,11 @@ fn apply_locked<G>(
             let mut relaunch = None;
             let (setting, command) = match request.setting {
                 LiveSetting::Effort(level) => {
-                    let command = (before["effort"]["level"].as_str() != Some(level))
-                        .then(|| format!("/effort {level}"));
+                    let current = before["effort"]["level"].as_str() == Some(level)
+                        && before["written_at"]
+                            .as_f64()
+                            .is_some_and(|at| at > proof.effort_sent_at());
+                    let command = (!current).then(|| format!("/effort {level}"));
                     (request.setting, command)
                 }
                 LiveSetting::Fast(desired) => {
@@ -256,7 +259,12 @@ fn apply_locked<G>(
                 let run = pane.enter(&command);
                 let why = match run.unsent() {
                     true => SettingError::NotSent,
-                    false => SettingError::Unconfirmed,
+                    false => {
+                        if matches!(setting, LiveSetting::Effort(_)) {
+                            proof.note_effort_sent(sent_at);
+                        }
+                        SettingError::Unconfirmed
+                    }
                 };
                 run.into_legacy().map_err(why)
             });
@@ -399,10 +407,11 @@ fn wait<T>(timeout: Duration, mut observe: impl FnMut() -> Result<T, String>) ->
 
 const BUSY: &str = "앞 작업이 아직 끝나지 않아 입력 준비를 확인하지 못했어요";
 
-pub(super) fn ready_pane(pane: &dyn HostedRun, logical: &str) -> Result<(), String> {
-    (pane.rests() && readiness::control_ready(logical, Some(pane.nonce())))
-        .then_some(())
-        .ok_or_else(|| BUSY.into())
+pub(super) fn ready_pane(pane: &dyn HostedRun, logical: &str) -> Result<readiness::Proof, String> {
+    if !pane.rests() {
+        return Err(BUSY.into());
+    }
+    readiness::control_proof(logical, Some(pane.nonce())).ok_or_else(|| BUSY.into())
 }
 
 fn record(session: &str, after: f64) -> Result<Value, String> {

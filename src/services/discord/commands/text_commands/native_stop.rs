@@ -20,9 +20,7 @@ pub(super) async fn handle(
     } else {
         (stop::command_text(&local).to_owned(), Some(local))
     };
-    let _ = crate::services::chat::http::send_channel_message_reply(&ctx.http, msg, reply).await;
-    if let Some(CommandStop::Stop(stop)) = local {
-        stop::finish_native_stop(shared, provider, channel_id, TEXT_STOP, stop).await;
-    }
+    let send = crate::services::chat::http::send_channel_message_reply(&ctx.http, msg, reply);
+    stop::reply_to_text_stop(shared, provider, channel_id, local, send).await;
     Ok(true)
 }

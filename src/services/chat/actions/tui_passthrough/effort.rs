@@ -1,7 +1,6 @@
 use super::super::super::SharedData;
 use super::super::channel_settings::{
-    AFTER_REPLY, Change, EFFORT_REFUSED, NEXT, SettingOutcome::*, SettingResult, Target,
-    effort_saved,
+    AFTER_REPLY, EFFORT_REFUSED, NEXT, SettingOutcome::*, SettingResult, Target, effort_saved,
 };
 use super::super::effort_capability::DEFAULT_EFFORT;
 use super::hosted_settings;
@@ -77,13 +76,7 @@ pub(super) async fn save_effort(
         if let Some(result) = save_dormant_effort(shared, token, channel_id, level).await {
             return effort_saved(result, level, NEXT);
         }
-        return match command.effort(token, level).await {
-            Ok(note) => (
-                Applied,
-                format!("{}{note}", Change::Effort(level).applied()),
-            ),
-            Err(result) => result,
-        };
+        return command.effort(token, level).await;
     }
     let result = super::super::config::effort::update_channel_effort(
         shared, token, channel_id, provider, level,

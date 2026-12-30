@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use crate::domain::ids::ChannelId;
 
-use super::super::channel_settings::{EFFORT_REFUSED, SettingOutcome::*, SettingResult, unchanged};
+use super::super::channel_settings::{
+    Change, EFFORT_REFUSED, SettingOutcome::*, SettingResult, unchanged,
+};
 use super::super::config::provider_settings::{inherited_launch_role, resume_channel_labels};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedRecord, HostedState,
@@ -271,11 +273,6 @@ impl Command {
         .await
         .unwrap_or_else(|e| Err(SettingError::Unconfirmed(e.to_string())));
         let (applied, _transition) = result.map_err(|e| with_next_step(setting, e))?;
-        if !applied.changed
-            && let LiveSetting::Effort(level) = setting
-        {
-            return Err((Unchanged, unchanged(level)));
-        }
         if applied.relaunch.is_some() {
             return Ok(applied);
         }
@@ -290,15 +287,26 @@ impl Command {
         Ok(applied)
     }
 
-    pub async fn effort(&self, token: &str, level: &'static str) -> Result<String, SettingResult> {
+    pub async fn effort(&self, token: &str, level: &'static str) -> SettingResult {
         let key = self.channel.get().to_string();
         let setting = LiveSetting::Effort(level);
+        let mut saved_changed = false;
         let applied = self.apply(token, (setting, None), |_, settings| {
-            settings
+            saved_changed = settings
                 .channel_effort_levels
-                .insert(key, level.to_string());
+                .insert(key, level.to_string())
+                .as_deref()
+                != Some(level);
         });
-        Ok(applied.await?.note)
+        let change = Change::Effort(level);
+        match applied.await {
+            Err(result) => result,
+            Ok(applied) if applied.changed => {
+                (Applied, format!("{}{}", change.applied(), applied.note))
+            }
+            Ok(_) if saved_changed => (Applied, change.saved()),
+            Ok(_) => (Unchanged, unchanged(level)),
+        }
     }
 
     pub async fn fast(
