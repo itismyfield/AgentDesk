@@ -2444,6 +2444,7 @@ async fn recorded_recovery_keeps_both_footer_times_when_controller_restarts_mid_
                 },
                 context_pct: Some(37),
                 quota: None,
+                cancelled_notice: None,
             }
         )
     );

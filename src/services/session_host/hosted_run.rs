@@ -31,12 +31,16 @@ pub trait HostedRun: CodexPane {
     fn cancel_wait(&self) -> Duration;
     fn pin_cancel(&self, wait: Duration) -> bool;
     fn drop_pin(&self);
+    fn supports_command_stop(&self) -> bool {
+        self.host() == super::HostKind::HerdrCore.as_str()
+    }
     #[cfg(unix)]
     fn interrupt(
         &self,
         until: Option<Instant>,
         aborted: &dyn Fn() -> Option<bool>,
-    ) -> Result<(HostMutation, usize), HostError>;
+        stopped: &mut usize,
+    ) -> Result<HostMutation, HostError>;
     fn enter(&self, command: &str) -> InputRun;
     #[cfg(unix)]
     fn compact(&self, claude: bool, logical: &str, current: &compact::BoundCheck<'_>) -> Outcome;
@@ -127,51 +131,44 @@ impl HostedRun for CoreExecution {
         &self,
         until: Option<Instant>,
         aborted: &dyn Fn() -> Option<bool>,
-    ) -> Result<(HostMutation, usize), HostError> {
+        stopped: &mut usize,
+    ) -> Result<HostMutation, HostError> {
         use crate::services::tui_input::writer_lease;
         use InterruptOutcome::{Exited, Indeterminate, Refused};
-        let watch = until.filter(|_| self.session().kind == super::HostKind::HerdrCore);
-        let before = watch.and_then(|_| self.command_count());
-        let mut stopped = 0;
+        let before = until.and_then(|_| self.commands(&[])).unwrap_or_default();
         let outcome = self.interrupt_then(|outcome| {
-            let Some(end) = watch else { return };
+            let Some(end) = until else { return };
             let left = || end.saturating_duration_since(Instant::now());
-            if matches!(outcome, Refused(_) | Indeterminate(_) | Exited) || left().is_zero() {
+            if matches!(outcome, Refused(_) | Indeterminate(_) | Exited) {
                 return;
             }
-            let ready = || match aborted() {
+            let ready = wait(left(), || match aborted() {
                 None => Ok(false),
                 Some(true) if self.rests() => Ok(true),
                 _ => Err(()),
-            };
-            if wait(left(), ready) != Ok(true) {
-                return;
-            }
-            let sent = writer_lease::content(self.session().kind.as_str(), &self.writer(), || {
-                Ok(self.rests()
-                    && aborted() == Some(true)
-                    && !left().is_zero()
-                    && self.host().codex_stop_input(self.session(), left())
-                        == Ok(HostMutation::Confirmed))
             });
-            let Some(n) = before.filter(|n| *n > 0 && sent == Ok(true)) else {
-                return;
-            };
-            stopped = wait(left().min(Duration::from_millis(500)), || {
-                match self.command_count() {
-                    Some(0) => Ok(n),
-                    Some(remaining) => Err(n.saturating_sub(remaining)),
+            if ready == Ok(true) {
+                let _ = writer_lease::content(self.session().kind.as_str(), &self.writer(), || {
+                    if self.rests() && aborted() == Some(true) && !left().is_zero() {
+                        let _ = self.host().codex_stop_input(self.session(), left());
+                    }
+                    Ok(())
+                });
+            }
+            if !before.is_empty() && aborted() == Some(true) {
+                *stopped = wait(left(), || match self.commands(&before) {
+                    Some(remaining) if remaining.is_empty() => Ok(before.len()),
+                    Some(_) => Err(()),
                     None => Ok(0),
-                }
-            })
-            .unwrap_or_else(|partial| partial);
+                })
+                .unwrap_or_default();
+            }
         })?;
-        let esc = match outcome {
+        Ok(match outcome {
             Refused(why) => HostMutation::Refused(why),
             Indeterminate(why) => HostMutation::Indeterminate(why),
             _ => HostMutation::Confirmed,
-        };
-        Ok((esc, stopped))
+        })
     }
 
     fn enter(&self, command: &str) -> InputRun {
