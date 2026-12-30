@@ -444,20 +444,16 @@ async fn idle_agy_selector(
 }
 
 pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId, moving: bool) -> bool {
-    use super::agy_delivery::{Plan, custody_for};
-    use crate::services::agy_acp::{dialect::Dialect, recorded_steering::active_for};
+    use super::agy_delivery::{Plan, custody_open};
     use crate::services::tui_o::store::agy_delivery::survey;
     let id = channel.get();
-    let provider = shared.provider.as_str();
-    if Dialect::ALL
-        .into_iter()
-        .any(|d| (moving || d.id() == provider) && active_for(id, d.id()).is_some())
+    if crate::services::agy_acp::recorded_steering::active(id).is_some()
         || shared.delivery_lease(channel).is_held()
     {
         return false;
     }
     if !moving {
-        return !custody_for(id, provider);
+        return !custody_open(id);
     }
     crate::config::runtime_root().is_some_and(|root| {
         survey(&root, id).is_ok_and(|states| states.iter().all(Plan::delivered))

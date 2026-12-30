@@ -34,7 +34,7 @@ fn a_channel_keeps_its_worktree_and_conversation_when_another_holds_the_repo_fir
             crate::services::chat::agentdesk_config::write_bindings_for_test(
                 root.path(),
                 serde_json::json!([{"id": "owner", "name": "Owner", "provider": provider.as_str(),
-                    "channel":{"id": channel.to_string(), "isolate_override": true}}]),
+                    "channels": {(provider.as_str()): {"id": channel.to_string(), "isolate_override": true}}}]),
             );
             let name = format!("own-{n}");
             let (own, _) = create_git_worktree(&repo, &name, provider.as_str()).unwrap();

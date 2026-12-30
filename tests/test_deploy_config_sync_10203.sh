@@ -41,13 +41,9 @@ agents:
     name: Alpha
     name_ko: "yes"
     provider: claude
-    channel:
-      id: "101"
-      workspace: {home}/work/alpha
-      prompt_file: "~/a.md"
-      providers:
-        claude: {{model: new-model}}
-        antigravity: {{}}
+    channels:
+      claude: {{id: "101", model: new-model, workspace: {home}/work/alpha, prompt_file: "~/a.md"}}
+      antigravity: {{id: "102"}}
   - id: beta
     name: 베타
 session_hosts:
@@ -89,10 +85,8 @@ discord:
 agents:
   - id: alpha
     name: Alpha
-    channel:
-      id: "101"
-      providers:
-        claude: {{model: old-model}}
+    channels:
+      claude: {{id: "101", model: old-model}}
   - id: retired
     name: Retired
 session_hosts:
@@ -208,7 +202,7 @@ echo restart >>"{self.root}/restarted"
 
         expected = {key: yaml.safe_load(self.leader.read_text())[key] for key in SHARED}
         expected["discord"]["bots"]["provider"]["token"] = PEER_TOKEN
-        expected["agents"][0]["channel"]["workspace"] = f"{self.peer_home}/work/alpha"
+        expected["agents"][0]["channels"]["claude"]["workspace"] = f"{self.peer_home}/work/alpha"
         herdr_core = expected["session_hosts"]["herdr_core"]
         herdr_core["default_endpoint"] = "mini-local"
         herdr_core["endpoints"]["mini-local"].update(socket_path="/mini/hc.sock")
@@ -216,7 +210,7 @@ echo restart >>"{self.root}/restarted"
         self.assertEqual({key: actual[key] for key in SHARED}, expected)
 
         self.assertIn("shared differences remaining: 0", result.log)
-        self.assertIn("agents[alpha].channel.providers.claude.model", result.log)
+        self.assertIn("agents[alpha].channels.claude.model", result.log)
         self.assertNotIn("new-model", result.log)
         (backup,) = self.backups()
         self.assertEqual(backup.read_text(), self.original)

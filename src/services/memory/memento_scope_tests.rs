@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 fn fixture(root: &Path, group: Option<&str>) -> RoleProjection {
     let mut config = serde_yaml::to_value(crate::config::Config::default()).unwrap();
     config["agents"] = serde_yaml::from_str(&format!(
-        "- id: ch-td\n  name: Test\n  channel:\n      id: '4242'\n      workspace: /fixture/ch-td\n{}",
+        "- id: ch-td\n  name: Test\n  channels:\n    claude:\n      id: '4242'\n      workspace: /fixture/ch-td\n{}",
         group.map(|g| format!("  memory_group: '{g}'\n")).unwrap_or_default(),
     )).unwrap();
     let path = runtime_layout::config_file_path(root);

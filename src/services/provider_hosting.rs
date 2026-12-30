@@ -1,8 +1,8 @@
 use std::sync::{LazyLock, RwLock};
 
 use crate::config::{
-    Config, RuntimeMode, channel_effective_tui_request, channel_runtime_mode_explicit,
-    effective_tui_request,
+    AgentChannelConfig, Config, RuntimeMode, channel_effective_tui_request,
+    channel_runtime_mode_explicit, effective_tui_request,
 };
 use crate::domain::provider::ProviderKind;
 
@@ -25,14 +25,24 @@ pub struct ProviderSessionSelection {
 
 impl ProviderSessionSelection {
     pub fn log_start(&self, entrypoint: &'static str) {
-        tracing::info!(
-            provider = self.provider_id,
-            requested_tui_hosting = self.requested_tui_hosting,
-            selected_driver = self.driver.as_str(),
-            fallback_reason = self.fallback_reason,
-            entrypoint,
-            "provider session driver resolved"
-        );
+        if let Some(fallback_reason) = self.fallback_reason {
+            tracing::info!(
+                provider = self.provider_id,
+                requested_tui_hosting = self.requested_tui_hosting,
+                selected_driver = self.driver.as_str(),
+                fallback_reason,
+                entrypoint,
+                "provider tui_hosting requested but unavailable; using legacy prompt driver"
+            );
+        } else {
+            tracing::info!(
+                provider = self.provider_id,
+                requested_tui_hosting = self.requested_tui_hosting,
+                selected_driver = self.driver.as_str(),
+                entrypoint,
+                "provider session driver resolved"
+            );
+        }
     }
 }
 
@@ -89,9 +99,9 @@ pub fn install_provider_hosting_config(config: &Config) {
             );
         }
     }
-    for (channel_id, provider_id, channel, _) in config.agent_bindings() {
+    for (provider_id, channel_id, channel) in channel_bindings(config) {
         if let Some(runtime) = channel
-            .runtime_mode_raw(provider_id)
+            .runtime_mode_raw()
             .as_deref()
             .and_then(unknown_runtime)
         {
@@ -112,6 +122,17 @@ pub fn install_provider_hosting_config(config: &Config) {
 fn unknown_runtime(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
     (!trimmed.is_empty() && RuntimeMode::parse(trimmed).is_none()).then_some(trimmed)
+}
+
+fn channel_bindings(config: &Config) -> impl Iterator<Item = (String, u64, &AgentChannelConfig)> {
+    let bindings = config.agents.iter().flat_map(|agent| agent.channels.iter());
+    bindings.filter_map(|(channel_kind, channel)| {
+        let channel_id = channel.channel_id()?.parse::<u64>().ok()?;
+        let provider_id = channel
+            .provider()
+            .unwrap_or_else(|| channel_kind.to_string());
+        Some((provider_id.trim().to_ascii_lowercase(), channel_id, channel))
+    })
 }
 
 pub fn resolve_provider_session_selection_with_capability(
@@ -159,29 +180,44 @@ pub fn resolve_provider_session_selection_with_channel(
 
 fn installed_tui_request(config: &Config, provider_id: &str, channel_id: Option<u64>) -> bool {
     let (mut runtime, mut hosting) = (None, None);
-    for (channel, _, binding, _) in config.agent_bindings() {
-        if Some(channel) == channel_id {
-            runtime = channel_runtime_mode_explicit(binding, provider_id).or(runtime);
-            hosting = binding.tui_hosting(provider_id).or(hosting);
+    for (provider, channel, binding) in channel_bindings(config) {
+        if provider == provider_id && Some(channel) == channel_id {
+            runtime = channel_runtime_mode_explicit(binding).or(runtime);
+            hosting = binding.tui_hosting().or(hosting);
         }
     }
     effective_tui_request(config, provider_id, runtime, hosting)
 }
 
 pub fn any_requested_tui_hosting_driver_available(config: &Config) -> bool {
-    crate::services::provider::registry::supported_provider_ids()
-        .into_iter()
-        .any(|provider| {
-            ProviderKind::from_str(provider)
+    let provider_level_request = crate::services::provider::registry::supported_provider_ids()
+        .iter()
+        .any(|provider_id| {
+            effective_tui_request(config, provider_id, None, None)
+                && ProviderKind::from_str(provider_id)
+                    .as_ref()
+                    .is_some_and(provider_tui_hosting_driver_available)
+        });
+
+    if provider_level_request {
+        return true;
+    }
+
+    config.agents.iter().any(|agent| {
+        agent.channels.iter().any(|(channel_kind, channel)| {
+            let provider_id = channel
+                .provider()
+                .unwrap_or_else(|| channel_kind.to_string())
+                .trim()
+                .to_ascii_lowercase();
+            if !channel_effective_tui_request(config, channel, &provider_id) {
+                return false;
+            }
+            ProviderKind::from_str(&provider_id)
                 .as_ref()
                 .is_some_and(provider_tui_hosting_driver_available)
-                && (effective_tui_request(config, provider, None, None)
-                    || config
-                        .agents
-                        .iter()
-                        .filter_map(|a| a.channel.as_ref())
-                        .any(|c| channel_effective_tui_request(config, c, provider)))
         })
+    })
 }
 
 pub fn provider_tui_hosting_driver_available(provider: &ProviderKind) -> bool {
@@ -191,7 +227,7 @@ pub fn provider_tui_hosting_driver_available(provider: &ProviderKind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AgentChannelConfig, AgentDef, ProviderConfig};
+    use crate::config::{AgentChannels, AgentDef, ProviderConfig};
 
     #[test]
     fn defaults_request_tui_for_claude_and_codex() {
@@ -555,7 +591,7 @@ mod tests {
                 "42",
                 channel_runtime,
             ));
-            let channel = config.agents[0].channel.as_ref().unwrap();
+            let channel = config.agents[0].channels.get("claude").unwrap();
             assert_eq!(
                 channel_effective_tui_request(&config, channel, "claude"),
                 expected
@@ -584,12 +620,16 @@ mod tests {
             kind: None,
             name: "ADK Dashboard E2E".to_string(),
             name_ko: None,
-            provider: "claude".to_string(),
-            channel: Some(AgentChannelConfig {
-                id: Some(channel_id.to_string()),
-                runtime: runtime.map(str::to_string),
-                ..AgentChannelConfig::default()
-            }),
+            provider: "codex".to_string(),
+            channels: AgentChannels::new().with(
+                "claude",
+                AgentChannelConfig {
+                    id: Some(channel_id.to_string()),
+                    provider: Some("claude".to_string()),
+                    runtime: runtime.map(str::to_string),
+                    ..AgentChannelConfig::default()
+                },
+            ),
             peer_keywords: Vec::new(),
             peer_directory: true,
             link_previews: false,
@@ -606,12 +646,16 @@ mod tests {
             kind: None,
             name: "ADK Dashboard E2E".to_string(),
             name_ko: None,
-            provider: "claude".to_string(),
-            channel: Some(AgentChannelConfig {
-                id: Some(channel_id.to_string()),
-                tui_hosting,
-                ..AgentChannelConfig::default()
-            }),
+            provider: "codex".to_string(),
+            channels: AgentChannels::new().with(
+                "claude",
+                AgentChannelConfig {
+                    id: Some(channel_id.to_string()),
+                    provider: Some("claude".to_string()),
+                    tui_hosting,
+                    ..AgentChannelConfig::default()
+                },
+            ),
             peer_keywords: Vec::new(),
             peer_directory: true,
             link_previews: false,

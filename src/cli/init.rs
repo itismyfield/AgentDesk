@@ -550,6 +550,7 @@ mod tests {
         let write = |kinds: BTreeMap<String, Option<OnboardingAgentKind>>, reconfigure| {
             let channels: Vec<_> = [
                 ("101", "assistant"),
+                ("102", "assistant"),
                 ("103", "developer"),
                 ("104", "untouched"),
             ]
@@ -577,7 +578,10 @@ mod tests {
                 yaml["channels"]["by_id"]["101"]["agent"].as_str(),
                 Some("assistant")
             );
-            assert!(yaml["channels"]["by_id"]["102"].is_null());
+            assert_eq!(
+                yaml["channels"]["by_id"]["102"]["agent"].as_str(),
+                Some("assistant")
+            );
             assert_eq!(
                 yaml["channels"]["by_id"]["104"]["agent"].as_str(),
                 Some("untouched")
@@ -597,18 +601,20 @@ mod tests {
             Some(crate::config::SecretaryScope::Agent)
         );
         assert_eq!(
-            first.agents.iter().filter(|a| a.id == "assistant").count(),
-            1
+            first.secretary_scope(102, Some("assistant")),
+            Some(crate::config::SecretaryScope::Agent)
         );
         assert_eq!(first.secretary_scope(103, Some("developer")), None);
         let assistant = first
             .agents
             .iter_mut()
             .find(|agent| agent.id == "assistant");
-        let edited = assistant.unwrap().channel.as_mut().unwrap();
+        let channels = &mut assistant.unwrap().channels;
+        let mut edited = channels.get("claude").unwrap().clone();
         assert_eq!(edited.id.as_deref(), Some("101"));
         edited.aliases = vec!["helper".into()];
         edited.workspace = Some("/example/kept".into());
+        channels.insert("claude", edited);
         let path = crate::config::config_path::config_path_in(root.path());
         crate::config::test_env::assert_test_config_write_within_root(root.path(), &path);
         crate::config::save_to_path(&path, &first).unwrap();

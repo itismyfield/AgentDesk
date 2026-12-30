@@ -191,7 +191,6 @@ mod text_intake {
         deps: &IntakeDeps<'_>,
         admission: IntakeAdmission,
         submission: IntakeSubmission,
-        receiver: &crate::services::chat::Data,
     ) -> Result<(), crate::services::chat::Error> {
         mark_forwarded_recv(&admission, &submission);
         let waits = matches!(
@@ -204,10 +203,15 @@ mod text_intake {
             finish_admission(deps, admission, submission).await?;
             return Ok(());
         }
-        let request = &submission.request;
+        let (provider, request) = (submission.provider.clone(), &submission.request);
         let (channel_id, message_id) = (request.channel_id, request.user_msg_id);
         let checkpoint = move || {
-            receiver.checkpoint(channel_id, message_id);
+            crate::services::chat::advance_last_message_checkpoint(
+                deps.shared,
+                &provider,
+                channel_id,
+                message_id,
+            );
         };
         finish_deferred(deps, admission, submission, checkpoint).await
     }

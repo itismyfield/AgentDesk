@@ -3,10 +3,19 @@ import { isTestAgent } from "../../lib/agentHelpers";
 import type { Agent } from "../../types";
 
 type Tr = (ko: string, en: string) => string;
-type BoundAgent = Pick<Agent, "id" | "cli_provider" | "discord_channel_id">;
+type BoundAgent = Pick<Agent, "id" | "cli_provider" | "discord_channel_id" | "discord_channel_alt" | "discord_channel_cc" | "discord_channel_cdx">;
+
+const bound = (value: string | null | undefined) => Boolean(value?.trim());
 
 export function auditProviders(agent: BoundAgent): AuditProvider[] {
-  return agent.discord_channel_id?.trim() ? ["claude", "codex", "antigravity"] : [];
+  const list: AuditProvider[] = [];
+  if (bound(agent.discord_channel_cc)) list.push("claude");
+  if (bound(agent.discord_channel_cdx) || bound(agent.discord_channel_alt)) list.push("codex");
+  const primary = agent.discord_channel_id?.trim();
+  if (agent.cli_provider === "antigravity") {
+    if (primary && primary !== agent.discord_channel_cc?.trim()) list.push("antigravity");
+  } else if (list.length === 0 && primary) list.push(agent.cli_provider === "codex" ? "codex" : "claude");
+  return list;
 }
 
 export function defaultAuditProvider(agent: BoundAgent): AuditProvider | null {

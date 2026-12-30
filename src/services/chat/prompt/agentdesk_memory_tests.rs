@@ -7,13 +7,13 @@ fn memory_group_reaches_channel_bindings() {
     let root = tempfile::tempdir().unwrap();
     let _guard = crate::config::set_agentdesk_root_for_test(root.path());
     let agent: AgentDef = serde_yaml::from_str(
-        "id: ch-td\nname: Test\nmemory_group: cookingheart\nchannel:\n    id: '4242'\n",
+        "id: ch-td\nname: Test\nmemory_group: cookingheart\nchannels:\n  claude:\n    id: '4242'\n",
     )
     .unwrap();
     let binding = RoleBinding::from(role_projection_from_channel(
         &agent,
         "claude",
-        agent.channel.as_ref().unwrap(),
+        agent.channels.get("claude").unwrap(),
     ));
     assert_eq!(binding.memory.memory_group.as_deref(), Some("cookingheart"));
 }

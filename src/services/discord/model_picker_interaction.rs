@@ -1,5 +1,4 @@
 use crate::domain::ids::ChannelId;
-use crate::domain::provider::ProviderKind;
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
 
@@ -38,12 +37,10 @@ pub(super) async fn persist_model_picker_notice(
     provider: &crate::domain::provider::ProviderKind,
     next: Option<Option<String>>,
 ) -> std::io::Result<String> {
-    use super::actions::channel_settings::SettingOutcome::{Failed, Refused};
-    match save_model(shared, token, channel, provider, next).await {
-        Ok((Failed | Refused, notice)) => Err(std::io::Error::other(notice)),
-        Ok((_, notice)) => Ok(notice),
-        Err((_, error)) => Err(error),
-    }
+    save_model(shared, token, channel, provider, next)
+        .await
+        .map(|(_, notice)| notice)
+        .map_err(|(_, error)| error)
 }
 
 use super::models::settings::{save_model, validated_model};
@@ -67,6 +64,15 @@ pub(super) async fn handle_model_picker_interaction(
 
     if !check_auth(user_id, user_name, &data.shared, &data.token).await {
         return ephemeral_reply(ctx, component, "이 봇을 사용할 권한이 없어요.").await;
+    }
+
+    if !super::actions::provider_supports_model_override(&data.provider) {
+        return ephemeral_reply(
+            ctx,
+            component,
+            "이 채널의 AI는 모델 변경을 지원하지 않아요.",
+        )
+        .await;
     }
 
     let Some((action, target_channel_id)) = super::actions::config::parse_model_picker_custom_id(
@@ -102,58 +108,28 @@ pub(super) async fn handle_model_picker_interaction(
     component
         .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
         .await?;
-    use super::actions::config::ModelPickerAction;
-    let selected = if action == ModelPickerAction::Cancel {
-        None
-    } else {
-        match data
-            .selected_for_command(target_channel_id, user_id, user_name)
-            .await
-        {
-            Ok(selected) => selected,
-            Err(error) => {
-                tracing::warn!(%error, "model picker provider unavailable");
-                return private_followup(
-                    ctx,
-                    component,
-                    "현재 담당 AI와 사용 권한을 확인해 주세요.",
-                )
-                .await;
-            }
-        }
-    };
-    let current = selected.as_ref().unwrap_or(data);
-    let provider = current.provider.clone();
-    if action != ModelPickerAction::Cancel && provider != state_snapshot.provider {
-        return private_followup(ctx, component, EXPIRED).await;
-    }
+    let provider = data
+        .shared
+        .settings_provider(target_channel_id, &data.provider)
+        .await;
+
     let notice = match action {
-        ModelPickerAction::Select(menu) => {
+        super::actions::config::ModelPickerAction::Select => {
             let Some(selected) = selected_string_value(&component.data.kind) else {
                 return private_followup(ctx, component, UNSUPPORTED).await;
             };
 
-            let (target, value) = if let Some(target) = menu {
-                (target, selected.as_str())
+            let pending_model = if is_default_picker_value(&selected) {
+                selected
             } else {
-                let (id, value) = selected
-                    .split_once('|')
-                    .unwrap_or((provider.as_str(), selected.as_str()));
-                let Some(target) = ProviderKind::from_str(id).filter(ProviderKind::is_supported)
-                else {
-                    return private_followup(ctx, component, UNSUPPORTED).await;
-                };
-                (target, value)
-            };
-            let value = if is_default_picker_value(value) {
-                value.to_owned()
-            } else {
-                match validated_model(target.clone(), value.to_owned()).await? {
+                match validated_model(provider.clone(), selected).await? {
                     Ok(model) => model,
-                    Err(message) => return private_followup(ctx, component, message).await,
+                    Err(message) => {
+                        return private_followup(ctx, component, message).await;
+                    }
                 }
             };
-            let pending_model = format!("{}|{value}", target.as_str());
+
             if let Some(mut state) = data
                 .shared
                 .overrides
@@ -165,49 +141,26 @@ pub(super) async fn handle_model_picker_interaction(
             }
             "선택을 임시로 저장했어요. 적용하려면 `저장`을 눌러 주세요."
         }
-        ModelPickerAction::Submit | ModelPickerAction::Reset => {
-            let reset = action == ModelPickerAction::Reset;
-            let chosen = state_snapshot.pending_model.as_deref().filter(|_| !reset);
-            let (p, model) = match chosen.and_then(|v| v.split_once('|')) {
-                Some((id, value)) => (ProviderKind::from_str_or_unsupported(id), Some(value)),
-                None => (provider.clone(), None),
-            };
-            let next = if reset {
+        super::actions::config::ModelPickerAction::Submit
+        | super::actions::config::ModelPickerAction::Reset => {
+            let next_override = if action == super::actions::config::ModelPickerAction::Reset {
                 Some(None)
             } else {
-                super::actions::config::model_picker_pending_to_override(model)
+                let pending = data
+                    .shared
+                    .overrides
+                    .model_picker_pending
+                    .get(&message_id)
+                    .and_then(|state| state.pending_model.clone());
+                super::actions::config::model_picker_pending_to_override(pending.as_deref())
             };
-            let result = async {
-                let other = if p == provider {
-                    None
-                } else {
-                    Some(
-                        current
-                            .authorized_target(target_channel_id, user_id, user_name, &p)
-                            .await
-                            .map_err(std::io::Error::other)?,
-                    )
-                };
-                let target = other.as_ref().unwrap_or(current);
-                let prepare = persist_model_picker_notice(
-                    &target.shared,
-                    &target.token,
-                    target_channel_id,
-                    &p,
-                    next,
-                );
-                if other.is_none() {
-                    return prepare.await;
-                }
-                let saved = current
-                    .choose(target_channel_id, &p, async { Ok(prepare.await?) })
-                    .await
-                    .map_err(std::io::Error::other)?;
-                Ok(format!(
-                    "진행 중인 답이 끝나면 {}가 다음 글부터 답합니다. {saved}",
-                    p.display_name()
-                ))
-            }
+            let result = persist_model_picker_notice(
+                &data.shared,
+                &data.token,
+                target_channel_id,
+                &provider,
+                next_override,
+            )
             .await;
             if result.is_ok() {
                 super::actions::config::clear_model_picker_pending(&data.shared, message_id);
@@ -227,7 +180,7 @@ pub(super) async fn handle_model_picker_interaction(
             }
             return Ok(());
         }
-        ModelPickerAction::Cancel => {
+        super::actions::config::ModelPickerAction::Cancel => {
             super::actions::config::clear_model_picker_pending(&data.shared, message_id);
             component.delete_response(ctx).await?;
             return Ok(());
@@ -242,7 +195,7 @@ pub(super) async fn handle_model_picker_interaction(
         .and_then(|state| state.pending_model.clone());
 
     let snapshot =
-        super::actions::config::effective_model_snapshot(&current.shared, target_channel_id).await;
+        super::actions::config::effective_model_snapshot(&data.shared, target_channel_id).await;
     let embed = super::actions::config::build_model_picker_embed_from_snapshot(
         &snapshot,
         &provider,
@@ -369,7 +322,7 @@ mod truthful_tests {
             Some(Some("opus".into())),
         )
         .await;
-        assert!(change.unwrap_err().to_string().contains("E2E"));
+        assert!(change.unwrap().contains("E2E"));
         let saved = crate::services::chat::settings::load_bot_settings("test-token");
         assert_eq!(saved.channel_model_overrides[&channel.to_string()], "haiku");
     }
