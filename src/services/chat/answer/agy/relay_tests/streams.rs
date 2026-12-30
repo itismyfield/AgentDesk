@@ -422,6 +422,56 @@ async fn stop_reaches_a_recovered_prompt_while_its_driver_holds_the_seat() {
 }
 
 #[tokio::test]
+async fn claude_project_open_and_resume_require_auto_permissions() {
+    for (resume, confirmed) in [(None, true), (Some(SESSION), true), (None, false)] {
+        within(async {
+            let mut stream = Stream::start(Dialect::Claude).await;
+            let request = RecordedRequest {
+                cswap_account: Some("project"),
+                resume,
+                ..stream.relay.request(None)
+            };
+            let (done, _) = stream
+                .turn(request, async |agent: &mut Agent| {
+                    agent.greet().await;
+                    let frame = agent.frame().await;
+                    let method = if resume.is_some() {
+                        "session/resume"
+                    } else {
+                        "session/new"
+                    };
+                    assert_eq!(frame["method"], method);
+                    let params = &frame["params"];
+                    assert!(params["configOptions"].as_array().unwrap().iter().any(
+                        |option| option["configId"] == "mode" && option["value"] == "auto"
+                    ));
+                    assert_eq!(
+                        params["_meta"]["claudeCode"]["options"]["allowDangerouslySkipPermissions"],
+                        false
+                    );
+                    let mut opened = agent.opened();
+                    if confirmed {
+                        opened["configOptions"][0]["currentValue"] = json!("auto");
+                    }
+                    agent.reply(frame["id"].clone(), opened).await;
+                    if confirmed {
+                        let id = agent.peer.request("session/prompt").await;
+                        agent.end(id).await;
+                    }
+                })
+                .await;
+            if confirmed {
+                done.unwrap();
+            } else {
+                assert!(matches!(done, Err(PromptFailure::Unsent(reason)) if reason.contains("permission mode")));
+                assert_eq!(stream.relay.accepted("session/prompt"), 0);
+            }
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn followup_reaches_the_same_conversation_once_after_cli_exit() {
     for (dialect, interrupted, mut state, model) in [
         (Dialect::Claude, true, -32002, None),

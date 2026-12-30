@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::domain::provider::ProviderKind;
 use crate::services::provider_output_guard::{ProviderOutputVerdict, inspect_provider_output};
+use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, execution_context};
 
 pub(crate) const CLAUDE_HOOK_BLOCK_REASON: &str =
     "내부 제어 데이터가 섞인 응답입니다. 원문을 출력하지 말고 안전한 최종 답변을 다시 작성하세요.";
@@ -19,6 +20,7 @@ enum_labels!(
         InvalidProjectsRoot => "invalid_projects_root",
         InvalidTranscriptPath => "invalid_transcript_path",
         OutsideProjectsRoot => "outside_projects_root",
+        ExecutionMismatch => "execution_mismatch",
         NotRegularFile => "not_regular_file",
         ReadFailed => "read_failed",
         OversizedTailRecord => "oversized_tail_record",
@@ -47,8 +49,10 @@ pub fn configured_claude_projects_root() -> Option<PathBuf> {
 pub(crate) fn inspect_claude_hook_output(
     payload: &Value,
     projects_root: Option<&Path>,
+    context: Option<&BindingContext>,
+    routed: &str,
+    native: &str,
 ) -> Result<HookOutputInspection, HookOutputGuardError> {
-    let projects_root = projects_root.ok_or(HookOutputGuardError::MissingProjectsRoot)?;
     let transcript_path = payload
         .get("transcript_path")
         .or_else(|| payload.get("transcriptPath"))
@@ -56,12 +60,52 @@ pub(crate) fn inspect_claude_hook_output(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or(HookOutputGuardError::MissingTranscriptPath)?;
-    inspect_claude_transcript(Path::new(transcript_path), projects_root)
+    let path = Path::new(transcript_path);
+    if let Some(claim) = context
+        && let Ok(saved) = execution_context("claude", &claim.execution_nonce)
+        && let Some(root) = saved.provider_root.as_deref()
+    {
+        if &saved != claim
+            || saved.owner_runtime_root
+                != crate::services::session_host::current_tmux_owner_marker()
+            || !matches_session(&saved, routed, native)
+        {
+            return Err(HookOutputGuardError::ExecutionMismatch);
+        }
+        return inspect_claude_transcript(path, root, Some(native));
+    }
+    let root = projects_root.ok_or(HookOutputGuardError::MissingProjectsRoot)?;
+    inspect_claude_transcript(path, root, None)
+}
+
+fn matches_session(saved: &BindingContext, routed: &str, native: &str) -> bool {
+    let expected = saved.expected_native_session_id.as_deref();
+    if routed != native && expected != Some(routed) {
+        return false;
+    }
+    if expected == Some(native) {
+        return true;
+    }
+    saved.channel_id.is_some_and(|channel| {
+        crate::services::tui_prompt_dedupe::binding_events::claude_history(
+            channel,
+            &saved.tmux_session,
+            Some(&saved.execution_nonce),
+        )
+        .is_ok_and(|(pin, history)| {
+            history.complete
+                && history.awaiting.is_none()
+                && history.current.is_some_and(|visit| {
+                    visit.session == native && pin.is_some() && visit.pin == pin
+                })
+        })
+    })
 }
 
 pub(crate) fn inspect_claude_transcript(
     transcript_path: &Path,
     projects_root: &Path,
+    native: Option<&str>,
 ) -> Result<HookOutputInspection, HookOutputGuardError> {
     let canonical_root = projects_root
         .canonicalize()
@@ -71,6 +115,15 @@ pub(crate) fn inspect_claude_transcript(
         .map_err(|_| HookOutputGuardError::InvalidTranscriptPath)?;
     if !canonical_transcript.starts_with(&canonical_root) {
         return Err(HookOutputGuardError::OutsideProjectsRoot);
+    }
+    if let Some(native) = native
+        && !super::source_verify::is_top_level_transcript(
+            &canonical_root,
+            &canonical_transcript,
+            native,
+        )
+    {
+        return Err(HookOutputGuardError::ExecutionMismatch);
     }
 
     let mut file =
