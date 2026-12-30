@@ -1997,10 +1997,7 @@ impl ChannelStore {
                 if attr
                     .queue_refusal
                     .as_ref()
-                    .is_some_and(NoKeyQueueDebt::is_cancelled) =>
-            {
-                ()
-            }
+                    .is_some_and(NoKeyQueueDebt::is_cancelled) => {}
             _ => return Ok(()),
         }
         self.finish_return(mailbox, &id).await
