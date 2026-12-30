@@ -172,6 +172,28 @@ pub fn build_routine_discord_logger(
 }
 
 impl RoutineBotHttpPort for HealthRegistry {
+    fn official_ready(
+        &self,
+        provider: &str,
+        thread: u64,
+    ) -> BoxFuture<'static, Result<(), String>> {
+        use crate::services::chat::agy_delivery::official_ready;
+        use crate::services::session_host::{surface_policy::mode, terminal_choice::Mode};
+
+        let provider = ProviderKind::from_str(provider);
+        Box::pin(async move {
+            let Some(provider @ (ProviderKind::Claude | ProviderKind::Codex)) = provider else {
+                return Ok(());
+            };
+            if mode(&provider, thread) == Ok(Mode::Tui) {
+                return Ok(());
+            }
+            tokio::task::spawn_blocking(move || official_ready(&provider, thread))
+                .await
+                .map_err(|error| error.to_string())?
+        })
+    }
+
     fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
         (self.bots.routine)(self, bot)
     }

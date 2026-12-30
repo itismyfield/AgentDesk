@@ -44,6 +44,12 @@ mod boot_switch {
 
 #[cfg(not(windows))]
 const ADAPTERS: &str = "acp-agents/node_modules/.bin";
+pub const MISSING_ADAPTER: &str = "공식 통신 프로그램이 설치되어 있지 않아요.";
+pub const NODE_REQUIRED: &str = "공식 방식은 Node 22 이상이 필요해요.";
+
+pub(crate) fn missing_node() -> bool {
+    std::env::var_os("AGENTDESK_WSL_NODE_MISSING").is_some()
+}
 
 #[cfg(any(windows, test))]
 pub fn windows_adapter_entry(root: &std::path::Path, dialect: Dialect) -> std::io::Result<PathBuf> {
@@ -199,10 +205,13 @@ pub fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Laun
         }
         #[cfg(not(windows))]
         {
+            if missing_node() {
+                return Err(NODE_REQUIRED.into());
+            }
             let entry = crate::config::runtime_root()
                 .map(|root| root.join(ADAPTERS).join(adapter.entry))
                 .filter(|entry| entry.is_file())
-                .ok_or("공식 통신 프로그램이 설치되어 있지 않아요.")?;
+                .ok_or(MISSING_ADAPTER)?;
             (entry, Vec::new())
         }
     } else {

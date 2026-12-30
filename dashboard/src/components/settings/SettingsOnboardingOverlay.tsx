@@ -1,6 +1,8 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { lockBackground } from "../common/overlay/lockBackground";
+import type { OnboardingWizardHandle } from "../OnboardingWizard";
+import { dismissOnboarding } from "../onboardingDraft";
 import { SettingsButton } from "./SettingsPrimitives";
 
 const OnboardingWizard = lazy(() => import("../OnboardingWizard"));
@@ -16,6 +18,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 type SettingsOnboardingOverlayProps = {
+  firstSetup?: boolean;
   isKo: boolean;
   onClose: () => void;
   open: boolean;
@@ -23,6 +26,7 @@ type SettingsOnboardingOverlayProps = {
 };
 
 export function SettingsOnboardingOverlay({
+  firstSetup,
   isKo,
   onClose,
   open,
@@ -31,8 +35,18 @@ export function SettingsOnboardingOverlay({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const onboardingDialogRef = useRef<HTMLDivElement | null>(null);
   const onboardingCloseButtonRef = useRef<HTMLButtonElement | null>(null);
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
+  const wizard = useRef<OnboardingWizardHandle>(null);
+  const finish = () => {
+    onClose();
+    window.location.reload();
+  };
+  const dismiss = () => {
+    if (wizard.current?.completed) return finish();
+    if (firstSetup) dismissOnboarding();
+    onClose();
+  };
+  const closeRef = useRef(dismiss);
+  closeRef.current = dismiss;
 
   useLayoutEffect(() => {
     if (!open || typeof document === "undefined") return;
@@ -98,19 +112,13 @@ export function SettingsOnboardingOverlay({
       <div ref={onboardingDialogRef} className="flex min-h-dvh flex-col pt-[env(safe-area-inset-top)] pb-[max(2.5rem,env(safe-area-inset-bottom))]">
         <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <span className="text-[13.5px] leading-5 font-semibold text-[var(--fg)]">{tr("AgentDesk 처음 설정", "AgentDesk setup")}</span>
-          <SettingsButton ref={onboardingCloseButtonRef} variant="ghost" size="sm" onClick={onClose}>
+          <SettingsButton ref={onboardingCloseButtonRef} variant="ghost" size="sm" onClick={dismiss}>
             {tr("닫기", "Close")}
           </SettingsButton>
         </div>
         <div className="flex-1 px-4 pt-[clamp(0.5rem,4vh,3rem)]">
           <Suspense fallback={<div role="status" className="py-8 text-center text-[13px] text-[var(--fg-muted)]">{tr("불러오는 중…", "Loading…")}</div>}>
-            <OnboardingWizard
-              isKo={isKo}
-              onComplete={() => {
-                onClose();
-                window.location.reload();
-              }}
-            />
+            <OnboardingWizard ref={wizard} isKo={isKo} onComplete={finish} />
           </Suspense>
         </div>
       </div>

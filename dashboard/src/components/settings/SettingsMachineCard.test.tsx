@@ -28,6 +28,9 @@ it("shows platform, canonical role and readiness from the selected device", () =
   expect(html).not.toContain(">worker<");
   expect(html).toContain("Linux / aarch64");
   expect(html).toContain("Ready for new work");
+  const missing = { ...node, capabilities: { ...node.capabilities, acp_node_missing: true } };
+  expect(render(missing, false, false, false)).toContain("Official mode requires Node 22 or newer");
+  expect(html).not.toContain("Official mode requires");
 });
 
 it("shows installed CLIs even without credentials and hides uninstalled providers and removed copy", () => {
