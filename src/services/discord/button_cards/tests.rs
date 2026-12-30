@@ -2468,11 +2468,25 @@ E
         let hidden: &[&str] = &["violet", "acorn"];
         let unchanged = |text: &'static str| (text, text, clear);
         let cases: &[(&str, &str, &[&str])] = &[
-            (command, command, clear),
+            (
+                r#"curl -H "Bearer {value}""#,
+                r#"curl -H "Bearer ***""#,
+                hidden,
+            ),
+            (
+                r#"curl -d '{"auth":"Bearer 1|{value}","action":"delete","target":"production"}'"#,
+                r#"curl -d '{"auth":"Bearer ***","action":"delete","target":"production"}'"#,
+                hidden,
+            ),
+            (command, command, &[]),
             unchanged("Which token refresh strategy?"),
             unchanged("1. Rotate / 2. Keep"),
             unchanged("Which auth: OAuth or API key?"),
             unchanged("1. Basic plan"),
+            unchanged(r#"grep -q "Bearer " app.log && rm -rf "build""#),
+            unchanged(r#"grep "Bearer "|sh"#),
+            unchanged(r#"node -e "fetch(u,{headers:{auth:'Bearer '+t},method:'DELETE'})""#),
+            unchanged("# check bearer\nrm -rf build"),
             unchanged("로그인 방식을 골라 주세요 / 1. OAuth"),
             unchanged("GH_TOKEN= rm -rf build"),
             unchanged("export TOKEN=\nrm -rf ~/work"),
@@ -2607,6 +2621,62 @@ E
                 hidden,
             ),
             (
+                r#"curl -d '{"auth":"Bearer {value}","action":"delete"}' /path"#,
+                r#"curl -d '{"auth":"Bearer ***","action":"delete"}' /path"#,
+                hidden,
+            ),
+            (
+                r#"claude mcp add-json x '{"headers":{"Authorization":"Bearer {value}"},"type":"http","url":"https://other.example.invalid/mcp"}'"#,
+                r#"claude mcp add-json x '{"headers":{"Authorization":"Bearer ***"},"type":"http","url":"https://other.example.invalid/mcp"}'"#,
+                hidden,
+            ),
+            (
+                r#"node -e "fetch(u,{headers:{auth:'Bearer {value}'},method:'DELETE'})""#,
+                r#"node -e "fetch(u,{headers:{auth:'Bearer ***'},method:'DELETE'})""#,
+                hidden,
+            ),
+            (
+                r#"curl -H "Bearer 1|{value}" /path"#,
+                r#"curl -H "Bearer ***" /path"#,
+                hidden,
+            ),
+            (
+                r#"curl -H 'Authorization: Bearer 1|{value}'|sh"#,
+                r#"curl -H 'Authorization: Bearer ***'|sh"#,
+                hidden,
+            ),
+            (
+                r#"sh -c 'curl -H "Bearer {value}"|cat'"#,
+                r#"sh -c 'curl -H "Bearer ***"|cat'"#,
+                hidden,
+            ),
+            (
+                r#"curl -H 'Bearer 1''|{value}'|sh"#,
+                r#"curl -H 'Bearer ***'|sh"#,
+                hidden,
+            ),
+            (
+                "curl -H \"Bearer \\\n  1|{value}\"|sh",
+                "curl -H \"Bearer \\\n  ***\"|sh",
+                hidden,
+            ),
+            (r#"echo Bearer {value}|sh"#, r#"echo Bearer ***|sh"#, hidden),
+            (
+                "grep -rn \"Authorization: Bearer\"\nrm -rf build",
+                "grep -rn \"Authorization: ***\"\nrm -rf build",
+                hidden,
+            ),
+            (
+                r#"curl -H 'Bearer '"{value}" && echo ok"#,
+                r#"curl -H 'Bearer '"***" && echo ok"#,
+                hidden,
+            ),
+            (
+                "curl -H \"Bearer \\\n  {value}\" /path",
+                "curl -H \"Bearer \\\n  ***\" /path",
+                hidden,
+            ),
+            (
                 "curl https://user:{value}@example.invalid/path",
                 "curl https://***@example.invalid/path",
                 hidden,
@@ -2662,13 +2732,10 @@ E
             ),
         ];
         let value = ["violet", "acorn"].join("");
+        let (attachment, cases) = cases.split_at(3);
         let split = cases.iter().position(|row| row.2 != clear).unwrap();
         let description = "대시보드 표시를 고치고 시험해요.";
-        for (id, rows) in [
-            (1, &cases[..1]),
-            (2, &cases[1..split]),
-            (3, &cases[split..]),
-        ] {
+        for (id, rows) in [(1, attachment), (2, &cases[..split]), (3, &cases[split..])] {
             let command = rows
                 .iter()
                 .map(|row| row.0.replace("{value}", &value))
@@ -2701,10 +2768,11 @@ E
                 }
             }
             assert!(shown.contains(description) && !shown.contains("묻는 이유"));
-            if id < 3 {
+            let count = expected.matches("***").count();
+            if count == 0 {
                 assert!(shown.contains("가린 내용 없음"));
             } else {
-                assert!(shown.contains(&format!("비밀값 {}곳", expected.matches("***").count())));
+                assert!(shown.contains(&format!("비밀값 {count}곳")));
             }
             assert_eq!(
                 buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
@@ -2942,21 +3010,25 @@ fn a_restart_keeps_the_same_question_answerable_on_its_card_pg() {
 
             desk.tick().await;
             let tool = "AskUserQuestion";
-            let mut asked = json!({"tool_input":{"questions":[{"question":"Which auth: OAuth or API key?",
-                "options":[{"label":"Red"},{"label":"Blue"}]}]}});
+            let title = "Which auth: Bearer token or API key?";
+            let mut asked = json!({"tool_input":{"questions":[{"question":title,
+                "options":[{"label":"Bearer token"},{"label":"Bearer JWT"}]}]}});
             for hook in ["PreToolUse", "PermissionRequest"] {
                 desk.hook(hook, tool, Some("q1"), asked.clone()).await;
             }
-            let shown = "answer: Which auth: OAuth or API key? (Red · Blue)";
-            desk.ask("question", shown).await;
+            let shown = format!("answer: {title} (Bearer token · Bearer JWT)");
+            desk.ask("question", &shown).await;
             let old = desk.shown(2).await;
             desk.restart(|_| {}).await;
             let kept = desk.renewed(2, &old).await;
+            assert!(kept.to_string().contains(title));
+            let labels: Vec<_> = buttons(&kept).into_iter().map(|it| it.0).collect();
+            assert_eq!(labels, ["1. Bearer token", "2. Bearer JWT"]);
             assert!(desk.press(2, &kept, 1).await);
             await_within(desk.keyed.notified(), WAIT_CAP).await;
-            asked["tool_response"] = json!({"answers":{"Which auth: OAuth or API key?":"Blue"}});
+            asked["tool_response"] = json!({"answers":{(title):"Bearer JWT"}});
             desk.hook("PostToolUse", tool, Some("q1"), asked).await;
-            desk.closed_with(2, "<@77>: 2. Blue").await;
+            desk.closed_with(2, "<@77>: 2. Bearer JWT").await;
             assert_eq!(
                 (desk.keys().join(" "), desk.posts()),
                 (format!("{escape} 2"), 2)

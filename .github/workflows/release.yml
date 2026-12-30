@@ -300,5 +300,5 @@ jobs:
           prerelease=()
           if [[ "$RELEASE_TAG" == *-* ]]; then prerelease+=(--prerelease); fi
           gh release create "$RELEASE_TAG" dist/agentdesk-*.tar.gz dist/agentdesk-*.zip dist/agentdesk-*.sha256 dist/checksums.txt \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "AgentDesk $RELEASE_TAG" --generate-notes "${prerelease[@]}"
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "AgentDesk $RELEASE_TAG" --notes-file docs/release/first-release-notes.md "${prerelease[@]}"
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false

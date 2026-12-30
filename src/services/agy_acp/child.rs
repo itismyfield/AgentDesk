@@ -1,18 +1,41 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::services::platform::apply_binary_resolution;
+use crate::services::tui_prompt_dedupe::binding_context::{CONTEXT_ENV, is_context_env};
 
 use super::Launch;
 use super::model::Settings;
 use super::session_files::{Folder, profile_dir};
 
 impl Launch {
-    pub(crate) fn provider_command(&self) -> Result<Command, String> {
+    fn resolved_command(&self) -> Command {
         let mut command = Command::new(&self.program);
         if let Some(resolution) = &self.resolution {
             apply_binary_resolution(&mut command, resolution);
         }
+        command
+    }
+
+    pub(super) fn resolved_env(&self) -> Vec<(String, String)> {
+        let command = self.resolved_command();
+        let resolved = command.get_envs().filter_map(|(key, value)| {
+            let key = key.to_string_lossy().into_owned();
+            let kept = !self.unset_env.contains(&key);
+            Some((key, value?.to_string_lossy().into_owned())).filter(|_| kept)
+        });
+        resolved.chain(self.env.iter().cloned()).collect()
+    }
+
+    pub(super) fn bound_env(&self, context: &Path) -> Vec<(String, String)> {
+        let mut env = self.resolved_env();
+        env.retain(|(key, _)| !is_context_env(key));
+        env.push((CONTEXT_ENV.into(), context.to_string_lossy().into_owned()));
+        env
+    }
+
+    pub(crate) fn provider_command(&self) -> Result<Command, String> {
+        let mut command = self.resolved_command();
         for key in &self.unset_env {
             command.env_remove(key);
         }

@@ -33,6 +33,25 @@ An explicit destructive cleanup is separate: `kill_pid_tree_guarded` in
 captured PID. The old process-table SIGINT fallback was removed, not
 replaced with a different signal.
 
+Pressing **Stop** in AgentDesk ends reply delivery, but a command may keep
+running. In two direct tests of Codex TUI 0.180.0, pressing Escape alone
+left a 90-second command running for over 88 more seconds both times.
+
+**Codex TUI's own `/stop` can close all background terminals it manages.**
+This can stop a development server you deliberately left running in an
+earlier turn. **Do not use this command if you need to keep any job running.**
+
+These commands are separate from AgentDesk chat commands. Enter them at
+the empty prompt in the same Codex TUI.
+
+1. Type `/ps` and press Enter to list the background terminals.
+2. Only if you want to stop them all, type `/stop` and press Enter.
+
+In both tests with Escape followed by `/stop`, the current command and the
+earlier turn's job ended. A control job in a separate TUI kept running.
+`Stopping all background terminals.` acknowledges the request but does
+not confirm that each command has exited.
+
 ## Cancel/completion priority
 
 `tail_rollout_file_from_offset` reads one Herdr turn. It returns an error before it
