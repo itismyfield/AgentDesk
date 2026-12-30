@@ -272,11 +272,17 @@ impl Recheck {
                 }
                 return None;
             }
-            _ if self.warned => return None,
             (Some(DriveBlock::OutstandingClaim), _) | (None, None) if passing => return None,
             (Some(DriveBlock::TurnRunning), _)
-            | (_, Some(Refusal::BeforeKey(Cause::TurnRunning)))
-            | (None, None) => {
+            | (_, Some(Refusal::BeforeKey(Cause::TurnRunning))) => {
+                if self.held_since.take().is_some() {
+                    ops_alerts::released_input(channel);
+                }
+                self.warned = false;
+                return None;
+            }
+            _ if self.warned => return None,
+            (None, None) => {
                 self.held_since = None;
                 return None;
             }
@@ -620,6 +626,9 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
         );
         let handoff = tracing::Instrument::instrument((drive.handoff)(front), timing);
         let (result, effects_episode) = hold_once::judge(handoff).await;
+        if result.is_ok() {
+            ops_alerts::released_input(drive.channel);
+        }
         let mut is_held = result.is_err() && held(&drive, message).await;
         if !is_held
             && let Err(error) = &result

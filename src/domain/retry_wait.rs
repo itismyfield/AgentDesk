@@ -4,11 +4,23 @@ const REFUSED: &str = "NotSent(\"pending_unattached:";
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RetryCause {
-    PendingUnplaced { nonce: String },
-    PendingUnstarted { nonce: String },
-    PendingUnproven { nonce: String },
-    OwnLaunchTimeout { nonce: String },
-    FirstScreen { nonce: String },
+    PendingUnplaced {
+        nonce: String,
+    },
+    PendingUnstarted {
+        nonce: String,
+    },
+    PendingUnproven {
+        nonce: String,
+    },
+    OwnLaunchTimeout {
+        nonce: String,
+    },
+    FirstScreen {
+        nonce: String,
+        #[serde(default)]
+        missing_start: bool,
+    },
     RootRecoveryHeld,
     IdleUnobserved,
     AcpSetup,
@@ -21,7 +33,7 @@ impl RetryCause {
             Self::PendingUnstarted { nonce } => Some((nonce, "unstarted")),
             Self::PendingUnproven { nonce } => Some((nonce, "unproven")),
             Self::OwnLaunchTimeout { nonce } => Some((nonce, "own_timeout")),
-            Self::FirstScreen { nonce } => Some((nonce, "first_screen")),
+            Self::FirstScreen { nonce, .. } => Some((nonce, "first_screen")),
             Self::RootRecoveryHeld | Self::IdleUnobserved | Self::AcpSetup => None,
         }
     }
@@ -48,7 +60,10 @@ impl RetryCause {
             "unstarted" => Some(Self::PendingUnstarted { nonce }),
             "unproven" => Some(Self::PendingUnproven { nonce }),
             "own_timeout" => Some(Self::OwnLaunchTimeout { nonce }),
-            "first_screen" => Some(Self::FirstScreen { nonce }),
+            "first_screen" => Some(Self::FirstScreen {
+                nonce,
+                missing_start: false,
+            }),
             _ => None,
         }
     }

@@ -17,6 +17,47 @@ thread_local! {
     static LEFT: RefCell<Option<RetryObservation>> = const { RefCell::new(None) };
 }
 
+pub struct StartWait<'a> {
+    at: (&'a PgPool, &'a HostedOwner, u64),
+    session: &'a str,
+    nonce: &'a str,
+    deadline: tokio::time::Instant,
+}
+
+impl<'a> StartWait<'a> {
+    pub fn new(at: (&'a PgPool, &'a HostedOwner, u64), session: &'a str, nonce: &'a str) -> Self {
+        Self {
+            at,
+            session,
+            nonce,
+            deadline: tokio::time::Instant::now() + super::SESSION_START_WAIT,
+        }
+    }
+
+    pub fn remaining(
+        &self,
+        cancel: Option<&super::CancelToken>,
+        working_dir: &str,
+    ) -> Result<std::time::Duration, String> {
+        let left = self
+            .deadline
+            .saturating_duration_since(tokio::time::Instant::now());
+        super::check_session_start_wait(cancel, left, || {
+            self.timed_out(&format!(
+                "hosted turn: Claude sent no SessionStart in {working_dir}. Open Claude in that folder, finish its sign-in, folder trust or first-run window, then retry."
+            ))
+        })?;
+        Ok(left)
+    }
+
+    pub(super) fn timed_out(&self, detail: &str) -> String {
+        let cause = Cause::OwnLaunchTimeout {
+            nonce: self.nonce.to_owned(),
+        };
+        refused(self.at, Some(self.session), cause, detail)
+    }
+}
+
 pub(crate) fn refused(
     (pool, owner, channel): (&PgPool, &HostedOwner, u64),
     session: Option<&str>,

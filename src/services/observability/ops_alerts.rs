@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -49,7 +49,13 @@ pub struct ErrorLayer {
 struct Pending {
     since: i64,
     errors: History,
-    held: BTreeMap<(u64, u64), String>,
+    held: Vec<(u64, Option<Held>)>,
+}
+
+struct Held {
+    message: u64,
+    seconds: u64,
+    reason: String,
 }
 
 impl ErrorLayer {
@@ -73,14 +79,27 @@ impl ErrorLayer {
 }
 
 pub fn held_input(channel: u64, message: u64, seconds: u64, reason: &dyn std::fmt::Debug) {
+    change_hold(
+        channel,
+        Some(Held {
+            message,
+            seconds,
+            reason: format!("{reason:?}"),
+        }),
+    );
+}
+
+pub fn released_input(channel: u64) {
+    change_hold(channel, None);
+}
+
+fn change_hold(channel: u64, hold: Option<Held>) {
     if let Some((since, _)) = ops_alerts_since()
         && SUPPRESSED.try_with(|_| ()).is_err()
         && let Some(layer) = ErrorLayer::current()
         && let Some(mut pending) = layer.pending(since)
     {
-        pending.held.entry((channel, message)).or_insert_with(|| {
-            format!("<#{channel}> 글 {message} · {seconds}초째 전달 대기 · 사유 {reason:?}")
-        });
+        pending.held.push((channel, hold));
     }
 }
 
@@ -288,7 +307,8 @@ impl Batch {
 impl Drop for Batch {
     fn drop(&mut self) {
         if let Some(mut pending) = self.layer.pending(self.entries.since) {
-            pending.held.append(&mut self.entries.held);
+            self.entries.held.append(&mut pending.held);
+            pending.held = std::mem::take(&mut self.entries.held);
             for (hash, error) in std::mem::take(&mut self.entries.errors) {
                 pending.errors.entry(hash).or_default().merge(error);
             }
@@ -610,7 +630,7 @@ struct Queue {
     waiting: Input,
     active: Option<Input>,
     #[serde(default)]
-    recent_held: VecDeque<String>,
+    held_reasons: BTreeMap<u64, String>,
     #[serde(default)]
     deferred: BTreeMap<String, Deferred>,
 }
@@ -810,18 +830,32 @@ async fn prepare(
         text.chars().take(1000).collect::<String>()
     };
     if let Some(batch) = batch {
-        for (&(channel, message), body) in &batch.entries.held {
-            let id = format!("held:{channel}:{message}");
-            if !queue.recent_held.contains(&id) {
-                queue.deferred.entry(id).or_insert_with(|| {
-                    changed = true;
-                    Deferred {
-                        channel,
-                        created: now,
-                        line: line(body),
-                    }
-                });
+        for (channel, hold) in &batch.entries.held {
+            let Some(Held {
+                message,
+                seconds,
+                reason,
+            }) = hold
+            else {
+                changed |= queue.held_reasons.remove(channel).is_some();
+                continue;
+            };
+            if queue.held_reasons.get(channel) == Some(reason) {
+                continue;
             }
+            queue.held_reasons.insert(*channel, reason.clone());
+            changed = true;
+            let body =
+                format!("<#{channel}> 글 {message} · {seconds}초째 전달 대기 · 사유 {reason}");
+            let incident = format!("held:{channel}:{message}:{}", uuid::Uuid::new_v4());
+            queue.deferred.insert(
+                incident,
+                Deferred {
+                    channel: *channel,
+                    created: now,
+                    line: line(&body),
+                },
+            );
         }
     }
     let input = &mut queue.waiting;
@@ -839,11 +873,9 @@ async fn prepare(
             Ok(false) => input.push(setting, id, || std::mem::take(&mut held.line)),
             Ok(true) => {}
         }
-        queue.recent_held.push_front(id.clone());
         changed = true;
         false
     });
-    queue.recent_held.truncate(LIMIT);
     let sending = ready && queue.active.is_none() && input.retry_at <= now.timestamp();
     if sending && input.count < GUARANTEED_DETAILS {
         for (incident, body) in project_waits(tx, now, GUARANTEED_DETAILS - input.count).await? {

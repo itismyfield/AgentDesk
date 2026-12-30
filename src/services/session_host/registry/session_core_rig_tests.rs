@@ -707,7 +707,7 @@ impl FakeCore {
         let at = (&*owner.owner_node, &*owner.channel_id, &provider);
         let config = boot_config(at, self.kind, &[&[self][..], others].concat());
         let forced = force_config_for_test(&config);
-        self.world().pid = Some(std::process::id());
+        self.world().pid.get_or_insert_with(std::process::id);
         let host = self.host();
         let channel = owner.channel_id.parse().unwrap();
         let name = build_hosted_session_name(channel);

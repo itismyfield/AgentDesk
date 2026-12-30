@@ -47,14 +47,25 @@ impl Owner {
     pub fn first_screen(&self) -> Option<&str> {
         let wait = self.snapshot.retry_wait()?;
         match &wait.cause {
-            RetryCause::FirstScreen { nonce } if wait.armed => Some(nonce),
+            RetryCause::FirstScreen { nonce, .. } if wait.armed => Some(nonce),
+            _ => None,
+        }
+    }
+
+    pub fn missing_start(&self) -> Option<&str> {
+        let wait = self.snapshot.retry_wait()?;
+        match &wait.cause {
+            RetryCause::FirstScreen {
+                nonce,
+                missing_start: true,
+            } if wait.armed => Some(nonce),
             _ => None,
         }
     }
 
     pub fn observe_first_screen(&mut self, nonce: &str, screen: Screen) -> Result<bool, String> {
         let waiting = self.first_screen();
-        if screen != Screen::Blocked && waiting != Some(nonce) {
+        if !matches!(screen, Screen::Blocked | Screen::Unknown) && waiting != Some(nonce) {
             return Ok(false);
         }
         let Some(front) = self.front() else {
@@ -67,9 +78,12 @@ impl Owner {
                 self.retain_host_front(&front, now, "first_screen_closed")?;
                 Ok(true)
             }
-            Screen::Blocked if waiting.is_none() => {
-                let nonce = nonce.to_owned();
-                self.enter_retry_wait(&front, RetryCause::FirstScreen { nonce }, now)?;
+            Screen::Blocked | Screen::Unknown if waiting.is_none() => {
+                let cause = RetryCause::FirstScreen {
+                    nonce: nonce.to_owned(),
+                    missing_start: screen == Screen::Unknown,
+                };
+                self.enter_retry_wait(&front, cause, now)?;
                 Ok(false)
             }
             _ => Ok(false),

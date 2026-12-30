@@ -434,10 +434,16 @@ impl Failure {
                     .is_some_and(|run| run.alive() && run.asks_approval() == Ok(true))
             })
         });
-        let blocked = read() == Screen::Blocked;
+        let screen = read();
+        let blocked = screen == Screen::Blocked;
+        let missing_start = screen == Screen::Unknown
+            && matches!(
+                cause,
+                RetryWaitCause::OwnLaunchTimeout { .. } | RetryWaitCause::PendingUnstarted { .. }
+            );
         let claude = *provider == ProviderKind::Claude;
         let supervised = claude
-            && blocked
+            && (blocked || missing_start)
             && crate::services::chat::watch::supervisor::observes(provider, channel);
         let mailbox = self.mailbox.clone();
         let entered = self.mailbox.v2_request(move |slot| {
@@ -449,7 +455,7 @@ impl Failure {
                 && let Some(nonce) = cause.nonce()
                 && (supervised || owner.first_screen() == Some(nonce))
             {
-                owner.observe_first_screen(nonce, Screen::Blocked)?;
+                owner.observe_first_screen(nonce, screen)?;
                 owner.hold_front(&front)?;
             } else if blocked {
                 owner.end_episode_for_turn(&front)?;
