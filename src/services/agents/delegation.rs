@@ -56,9 +56,9 @@ pub struct DelegationTerms {
 }
 
 impl DelegationTerms {
-    pub fn set_request(&mut self, prompt: &str) {
+    pub fn set_request(&mut self, prompt: &str, task: Option<&str>) {
         self.request = masked_text(prompt);
-        self.title = title(&self.request);
+        self.title = task.map_or_else(|| title(&self.request), request_title);
     }
 
     pub fn from_request(
@@ -834,7 +834,7 @@ fn clip(text: &str, limit: usize) -> (String, bool) {
     (cut, clipped)
 }
 
-pub fn request_title(prompt: &str) -> String {
+fn request_title(prompt: &str) -> String {
     title(&masked_text(prompt))
 }
 
