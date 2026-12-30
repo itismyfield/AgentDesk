@@ -43,13 +43,8 @@ pub(crate) fn api_friction_markers_body() -> Value {
         "example": "API_FRICTION: {\"endpoint\":\"GET /api/agents\",\"friction_type\":\"missing-docs\",\"summary\":\"agent docs omitted response fields\",\"workaround\":\"read source to check the response\",\"suggested_fix\":\"document status/result response fields in /api/docs/agents/agents\",\"docs_category\":\"agents\"}",
         "collection_flow": [
             "Turn bridge scans final and late turn output for lines beginning with API_FRICTION:.",
-            "Valid JSON markers are stripped from the delivered response, normalized, fingerprinted by endpoint + friction_type, and inserted into api_friction_events.",
-            "When Memento is configured, the same event is stored under topic api-friction with workspace-scoped context.",
-            "Native maintenance aggregates repeated fingerprints and creates one GitHub issue per unreported pattern."
-        ],
-        "operator_queries": [
-            "SELECT endpoint, friction_type, COUNT(*) FROM api_friction_events GROUP BY 1,2 ORDER BY COUNT(*) DESC;",
-            "SELECT fingerprint, issue_url, last_error FROM api_friction_issues ORDER BY updated_at DESC;"
+            "Valid JSON markers are stored once per turn and normalized endpoint plus friction_type. Malformed markers remain visible and produce a warning.",
+            "The first report triggers one public GitHub issue per pattern. Later reports share its link. Pending reports are checked again at leader startup and every five minutes."
         ],
         "constraints": [
             "Emit at most one marker per distinct docs/API gap in a turn.",

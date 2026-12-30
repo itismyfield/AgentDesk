@@ -50,6 +50,7 @@ pub enum Topic {
     SessionChoice,
     ChannelControl,
     Handoff,
+    ApiFriction,
 }
 
 const TOPICS: &[(Topic, &str)] = &[
@@ -64,6 +65,7 @@ const TOPICS: &[(Topic, &str)] = &[
     (Topic::SessionChoice, "adk_session_choice"),
     (Topic::ChannelControl, "adk_channel_control"),
     (Topic::Handoff, "adk_handoff"),
+    (Topic::ApiFriction, "adk_api_friction"),
 ];
 
 #[derive(Clone)]

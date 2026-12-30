@@ -402,7 +402,7 @@
   },
   {
     "category": "integrations",
-    "curl_example": "curl -X POST http://localhost:8791/api/discord/card -H 'Content-Type: application/json' -d '{\"channel_id\":\"42\",\"card\":{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"report\",\"catalogId\":\"https://openui.com/catalogs/channels\",\"components\":[{\"component\":\"Header\",\"id\":\"root\",\"text\":\"Summary\"}]}}}'",
+    "curl_example": "curl -X POST http://localhost:8791/api/discord/card -H 'Content-Type: application/json' -d '{\"bot\":\"notify\",\"channel_id\":\"42\",\"card\":{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"report\",\"catalogId\":\"https://openui.com/catalogs/channels\",\"components\":[{\"component\":\"Header\",\"id\":\"root\",\"text\":\"Summary\"}]}}}'",
     "description": "Publish a Discord card in an agent-bound channel or its thread",
     "error_example": {
       "request": {
@@ -448,7 +448,8 @@
             },
             "version": "1.0"
           },
-          "channel_id": "42"
+          "channel_id": "42",
+          "bot": "notify"
         }
       },
       "response": {
@@ -473,6 +474,12 @@
         "description": "Destination Discord snowflake",
         "location": "body",
         "required": true,
+        "type": "string"
+      },
+      "bot": {
+        "description": "Select a configured bot as for POST /api/discord/send, for example notify or command. Omit it for the provider bot bound to the channel. Only the channel bot can send interactive controls. Other bots receive HTTP 400 interactive_card_requires_channel_bot before publication.",
+        "location": "body",
+        "required": false,
         "type": "string"
       }
     },
@@ -3005,7 +3012,7 @@
   {
     "category": "integrations",
     "curl_example": "curl 'http://localhost:8791/api/discord/channels/123456789012345678/messages?limit=5'",
-    "description": "Read recent messages and their attachments from a Discord channel or thread with the usual AgentDesk API authentication. The channel or thread may have a role binding, a thread may use its parent's role binding, or the requested ID may be listed in discord.message_read_channel_ids in agentdesk.yaml. Use positive numeric IDs in that list (default empty). To allow an unbound thread, list the thread's own ID. The proxy uses the command bot token. A local 403 with error 'channel not in role-map' means AgentDesk denied the channel read. A Discord 403 with error 'discord upstream returned 403' and context.upstream_status = 403 means Discord denied the command bot's message request. Check the bot's channel and message history permissions.",
+    "description": "The response is an object with a messages array. Read .messages[].id, .author, .content and .attachments[] on each raw Discord message. Read recent messages and their attachments from a Discord channel or thread with the usual AgentDesk API authentication. The channel or thread may have a role binding, a thread may use its parent's role binding, or the requested ID may be listed in discord.message_read_channel_ids in agentdesk.yaml. Use positive numeric IDs in that list (default empty). To allow an unbound thread, list the thread's own ID. The proxy uses the command bot token. A local 403 with error 'channel not in role-map' means AgentDesk denied the channel read. A Discord 403 with error 'discord upstream returned 403' and context.upstream_status = 403 means Discord denied the command bot's message request. Check the bot's channel and message history permissions.",
     "error_example": {
       "request": {
         "path": {
@@ -3035,12 +3042,14 @@
             "attachments": [
               {
                 "filename": "gallery.png",
-                "id": "300"
+                "id": "300",
+                "url": "https://example.org/gallery.png"
               }
             ],
             "author": {
               "id": "100",
-              "username": "bot"
+              "username": "bot",
+              "bot": true
             },
             "content": "hello",
             "id": "200"
@@ -3080,6 +3089,59 @@
     },
     "path": "/api/discord/channels/{id}/messages",
     "subcategory": "discord"
+  },
+  {
+    "category": "integrations",
+    "subcategory": "discord",
+    "method": "DELETE",
+    "path": "/api/discord/channels/{id}/messages/{message_id}",
+    "description": "Delete a post by the bound provider bot. Use the same loopback or server authentication as Discord send. An active agent turn must own the channel. A parent channel may address its verified thread. A thread may address only itself. Human, webhook and other bot messages return 403. Pending decisions, active cards and enabled controls return 409. A missing post returns 404.",
+    "params": {
+      "id": {
+        "description": "Destination channel or thread ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "message_id": {
+        "description": "Message ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "X-Agent-Id": {
+        "description": "Calling agent id",
+        "location": "header",
+        "required": true,
+        "type": "string"
+      },
+      "X-Channel-Id": {
+        "description": "Channel or thread of the current turn",
+        "location": "header",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "example": {
+      "request": {
+        "path": {
+          "id": "42",
+          "message_id": "43"
+        },
+        "headers": {
+          "X-Agent-Id": "reviewer",
+          "X-Channel-Id": "42"
+        }
+      },
+      "response": {
+        "ok": true,
+        "channel_id": "42",
+        "message_id": "43"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "curl_example": "curl -X DELETE http://localhost:8791/api/discord/channels/42/messages/43 -H 'X-Agent-Id: reviewer' -H 'X-Channel-Id: 42'"
   },
   {
     "category": "integrations",
@@ -3354,7 +3416,7 @@
   },
   {
     "category": "routines",
-    "description": "List durable routines with optional agent/status filters. Each routine includes its configured `post_prompt` and carries `last_run`: its newest run in the `/api/routines/{id}/runs` record shape, or null before the first run. The display name, saved description, Korean script_description fallback, is_test flag and schedule_timezone are separate from execution inputs.",
+    "description": "List routines. By default detached routines are omitted. Use status=detached to inspect them. last_run is null before the first run. Otherwise it contains id, routine_id, status, action, started_at and result_json limited to reason and input_thread_id. Fetch full records at GET /api/routines/{id}/runs. The display name, saved description, Korean script_description fallback, is_test flag and schedule_timezone are separate from execution inputs.",
     "example": {
       "request": {
         "query": {
@@ -3368,11 +3430,12 @@
             "id": "routine-1",
             "is_test": false,
             "last_run": {
-              "finished_at": "2026-10-31T03:00:04Z",
               "id": "run-1",
               "routine_id": "routine-1",
               "started_at": "2026-10-31T03:00:00Z",
-              "status": "succeeded"
+              "status": "succeeded",
+              "action": "complete",
+              "result_json": null
             },
             "name": "오늘 요약",
             "post_prompt": true,
@@ -3631,7 +3694,7 @@
         "type": "string"
       },
       "provider": {
-        "description": "Choose an attached agent's provider channel instead of its primary channel. A missing requested channel returns 422",
+        "description": "Set provider with agent_id to select the agent’s registered channel for just this routine, for example {\"agent_id\":\"reviewer\",\"provider\":\"codex\",\"prompt\":\"Review changes\",\"schedule\":\"0 9 * * *\"}. Omit provider for the primary channel. A missing requested channel returns 422.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -3661,7 +3724,7 @@
         "type": "string"
       },
       "wake_on_check": {
-        "description": "Watch: open an agent turn only when the scheduled check passes. Requires agent_id, execution_mode channel or thread, a schedule, and a script_ref with a check or a built-in one: builtin/watch-web, builtin/watch-build or builtin/watch-mail",
+        "description": "Open an agent turn only when a scheduled check passes. For a loaded QuickJS script, omit this field to use metadata.check.wake_on_check (false if undeclared). A conflicting value returns 422. For builtin/watch-web, builtin/watch-build or builtin/watch-mail, set it to true. A watch requires agent_id, channel or thread execution, a schedule and no webhook.",
         "location": "body",
         "required": false,
         "type": "boolean"
@@ -3671,7 +3734,7 @@
   },
   {
     "category": "routines",
-    "description": "Patch routine metadata, schedule, checkpoint, execution definition, or attached agent. Definition changes apply from the next claim; an in-flight run keeps its claim-time run_spec.",
+    "description": "Patch routine metadata, schedule, checkpoint, execution definition, or attached agent. Definition changes apply from the next claim; an in-flight run keeps its claim-time run_spec. To switch provider, detach the old routine when idle and POST /api/routines with agent_id and provider. PATCH has no provider field.",
     "example": {
       "request": {
         "body": {
@@ -3768,6 +3831,12 @@
         "location": "body",
         "required": false,
         "type": "string|null"
+      },
+      "wake_on_check": {
+        "description": "Optional consistency check. PATCH preserves the stored value. A conflicting request or a loaded script whose metadata.check.wake_on_check differs from the stored value returns 422. Restore the declaration or register a new routine to change it.",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
       }
     },
     "path": "/api/routines/{id}"
@@ -3828,7 +3897,7 @@
   },
   {
     "category": "routines",
-    "description": "Detach a non-running routine without deleting its run history; Discord log failure is returned only as discord_log.warning_code/warning.",
+    "description": "Detach an idle routine and retain its runs. A 409 reports routine_missing (including outside the caller scope), routine_already_detached or routine_running. Discord log failure is returned as discord_log.warning_code/warning.",
     "method": "POST",
     "params": {
       "id": {
@@ -7619,7 +7688,7 @@
   },
   {
     "category": "queue",
-    "description": "Add one item without a revision. It can name predecessors while other items have live sessions. An item without acceptance or priority stays `draft`. To close a GitHub issue when the work ends, send `repo`, `issue_number` and `closes_issue: true` together. 422 `dependency_in_other_project` carries the request that resolves it. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "The project id belongs in the URL. The JSON body must contain a separate id for the new item, for example {\"id\":\"review\",\"title\":\"Review changes\"}. Add one item without a revision. It can name predecessors while other items have live sessions. An item without acceptance or priority stays `draft`. To close a GitHub issue when the work ends, send `repo`, `issue_number` and `closes_issue: true` together. 422 `dependency_in_other_project` carries the request that resolves it. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "acceptance": {
@@ -7647,7 +7716,7 @@
         "type": "array"
       },
       "id": {
-        "description": "In the path, the project id. In the body, the id of the new item: 1 to 64 lowercase letters, digits, `-` or `_`, unique in the project and never changed later.",
+        "description": "Use the project id in the URL and the new item's id as the top-level `id` in the JSON body. The item id must be unique within the project and cannot change. Use 1 to 64 lowercase letters, digits, hyphens or underscores.",
         "location": "path, body",
         "required": true,
         "type": "string"
@@ -7708,7 +7777,26 @@
       }
     },
     "path": "/api/projects/{id}/items",
-    "subcategory": "projects"
+    "subcategory": "projects",
+    "example": {
+      "request": {
+        "path": {
+          "id": "desk"
+        },
+        "body": {
+          "id": "review",
+          "title": "Review changes"
+        }
+      },
+      "response": {
+        "item": {
+          "id": "review",
+          "title": "Review changes"
+        }
+      },
+      "scenario": "happy",
+      "status": 201
+    }
   },
   {
     "category": "queue",
@@ -8189,7 +8277,7 @@
   },
   {
     "category": "queue",
-    "description": "Submit a run result. Use needs_decision with question and options rather than pending when waiting for human input (422 waiting_decision_required unless the run already has an open provider question card). A late result answers `accepted: false` and changes nothing; 409 `token_mismatch` for anyone but the holder. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "For a pipeline stage, read work.submit from GET /api/project-runs/{run}. Use the object as the CLI report file. In HTTP JSON put it under report and include the claim token. Replace sample values with actual results. For a successful check with just one criterion named proof the report is {\"status\":\"ok\",\"criteria\":[{\"id\":\"proof\",\"pass\":true}]}. Submit a run result. Use needs_decision with question and options rather than pending when waiting for human input (422 waiting_decision_required unless the run already has an open provider question card). A late result answers `accepted: false` and changes nothing; 409 `token_mismatch` for anyone but the holder. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "report": {

@@ -731,7 +731,12 @@ mod ticketless_run {
         let prefix = std::fs::read(&script.path).unwrap();
         drop(capture);
         stop_shared(shared).await;
-        script.answer("typed-answer", "typed reply");
+        let marker = json!({"endpoint":"GET /api/sessions","friction_type":"missing_endpoint",
+            "summary":"채널과 프로바이더의 실행 기록", "suggested_fix":"조회(채널, 종류)".repeat(40)});
+        script.answer(
+            "typed-answer",
+            &format!("typed reply\nAPI_FRICTION: {marker}"),
+        );
         let typed = script.close();
         script.row(
             json!({"type":"user", "uuid":"fire", "isMeta":true, "promptSource":"system",
@@ -793,6 +798,10 @@ mod ticketless_run {
         }
         let newest_first: Vec<_> = rows.iter().rev().map(|row| row.0.clone()).collect();
         assert_eq!(listed, newest_first);
+        let reports: Vec<String> = sqlx::query_scalar(
+            "SELECT provider FROM api_friction_events WHERE endpoint='GET /api/sessions' AND channel_id=$1"
+        ).bind(channel.to_string()).fetch_all(&pool).await.unwrap();
+        assert_eq!(reports, ["claude"]);
         rig.close().await;
     }
 

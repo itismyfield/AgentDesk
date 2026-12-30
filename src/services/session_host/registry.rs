@@ -604,10 +604,11 @@ impl CoreExecution {
     }
 
     #[cfg(unix)]
-    pub(super) fn command_count(&self) -> Option<usize> {
+    pub(super) fn commands(&self, before: &[u32]) -> Option<Vec<u32>> {
         let process = &self.expected.provider_process;
-        let count = crate::services::process::tree::command_sessions(process.pid).ok()?;
-        (process_liveness(process) == HostLiveness::Live).then_some(count)
+        let commands =
+            crate::services::process::tree::command_roots(process.pid, Some(before)).ok()?;
+        (process_liveness(process) == HostLiveness::Live).then_some(commands)
     }
 
     fn closable(&self) -> Result<(), HostedGateRefusal> {

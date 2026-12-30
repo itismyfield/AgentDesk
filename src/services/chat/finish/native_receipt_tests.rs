@@ -1343,10 +1343,10 @@ async fn codex_shared(pool: &sqlx::PgPool, root: &Path, channel: u64) -> Arc<Sha
 }
 
 fn codex_rollout(f: &Fixture) -> (u64, u64) {
-    codex_rollout_at(f, 1_796_439_600_250)
+    codex_rollout_at(f, 1_796_439_600_250, "codex answer")
 }
 
-fn codex_rollout_at(f: &Fixture, started: i64) -> (u64, u64) {
+fn codex_rollout_at(f: &Fixture, started: i64, answer: &str) -> (u64, u64) {
     let source = f.ticket.source.as_ref().unwrap();
     let mut file = File::create(&source.transcript).unwrap();
     let start = codex_prompt(&mut file, &source.session_id, started);
@@ -1356,7 +1356,7 @@ fn codex_rollout_at(f: &Fixture, started: i64) -> (u64, u64) {
             "item":{"type":"CommandExecution","id":"command"},
             "started_at_ms":started + 100,"completed_at_ms":started + 350}}),
         json!({"type":"response_item","payload":{"type":"message","role":"assistant","id":"answer",
-            "phase":"final_answer","content":[{"type":"output_text","text":"codex answer"}]}}),
+            "phase":"final_answer","content":[{"type":"output_text","text":answer}]}}),
         json!({"type":"event_msg","payload":{"type":"token_count","info":{
             "last_token_usage":{"input_tokens":20,"cached_input_tokens":13,"output_tokens":42}}}}),
         json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"one"}}),
@@ -1785,7 +1785,12 @@ async fn codex_rollout_completes_and_marks_the_original_input_pg() {
         .turn_view_reconciler
         .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
     let (turn, _actor) = b2b_active(&f, &shared).await;
-    codex_rollout(&f);
+    let report = json!({"endpoint":"GET /api/sessions","friction_type":"docs","summary":"gap"});
+    codex_rollout_at(
+        &f,
+        1_796_439_600_250,
+        &format!("done\nAPI_FRICTION: {report}"),
+    );
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
     native_poll(&mut capture, &shared).await;
     reactions_drained(&owner).await;
@@ -1797,6 +1802,10 @@ async fn codex_rollout_completes_and_marks_the_original_input_pg() {
         .filter(|op| op.add && op.emoji == '✅')
         .map(|op| (op.target.channel_id.get(), op.target.message_id.get()))
         .collect::<Vec<_>>();
+    let reports: Vec<String> = sqlx::query_scalar(
+        "SELECT provider FROM api_friction_events WHERE channel_id=$1 AND endpoint='GET /api/sessions'"
+    ).bind(channel.to_string()).fetch_all(&pool).await.unwrap();
+    assert_eq!(reports, ["codex"]);
     pool.close().await;
     db.drop().await;
     assert_eq!(
@@ -2141,7 +2150,11 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
     )
     .await;
     let (turn, _actor) = b2b_active(&f, &shared).await;
-    let (row, end) = codex_rollout_at(&f, chrono::Utc::now().timestamp_millis() + 1);
+    let (row, end) = codex_rollout_at(
+        &f,
+        chrono::Utc::now().timestamp_millis() + 1,
+        "codex answer",
+    );
     let source = f.ticket.source.as_ref().unwrap();
     let bytes = std::fs::read(&source.transcript).unwrap();
     let through = bytes.len() as u64;

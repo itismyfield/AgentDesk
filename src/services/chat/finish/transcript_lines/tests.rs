@@ -927,7 +927,7 @@ mod delegation_runs {
     use crate::db::session_transcripts::{
         PersistSessionTranscript as Row, RecentContextBoundary, RecentContextBoundaryKind,
         SessionTranscriptEvent as Event, SessionTranscriptEventKind as Kind,
-        persist_ticketless_run_pg, persist_turn_db, record_recent_context_boundary,
+        begin_ticketless_run_pg, persist_turn_db, record_recent_context_boundary,
     };
     use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
     use crate::services::agents::delegation::*;
@@ -1008,7 +1008,11 @@ mod delegation_runs {
             turn_started_at_millis: None,
         };
         if turn.starts_with("claude-run:") {
-            persist_ticketless_run_pg(pool, row, turn, chrono::Utc::now(), Default::default())
+            begin_ticketless_run_pg(pool, row, turn, chrono::Utc::now(), Default::default())
+                .await
+                .unwrap()
+                .expect("new transcript")
+                .commit()
                 .await
                 .unwrap();
         } else {

@@ -1,8 +1,0 @@
-adk-engine services::imsg_reply::tests::obligations_flag_defaults_off_and_only_imessage_uses_it | removed | #12528 옛 회신 설정과 출처별 활성 분기를 삭제했다.
-adk-engine services::imsg_reply::tests::s1b_started_contract_leads_only_a_marked_imessage_start | removed | #12528 시작한 턴에 옛 명령을 다시 붙이는 처리를 삭제했다.
-adk-engine services::imsg_reply::contract_tests::the_v1_contract_names_the_guid_and_both_reply_commands | removed | #12528 진행 및 최종 회신 명령을 생성하지 않는다.
-adk-engine services::imsg_reply::contract_tests::p1_2_d_contract_rendered_exactly_once | removed | #12528 옛 명령 삽입 자체를 삭제했다.
-adk-runtime db::imsg_reply::tests::s1b_multiple_origins_share_one_episode | removed | #12528 여러 옛 회신 의무를 같은 주입 번호와 실행에 연결하던 시험이다. 새 채널은 각 요청을 단독 처리한다.
-agentdesk server::routes::agents_turn_deliver::pg_tests::s1a::s1b::p1_2_c_queue_restart_contract_roundtrip | removed | #12528 재시작 뒤 옛 명령을 큐에서 복원하지 않는다.
-agentdesk server::routes::agents_turn_deliver::pg_tests::s1a::s1a_origin_required_and_collision | removed | #12528 옛 명령용 필수 GUID 검사를 삭제하고 외부 접수 충돌 검증은 external_origin_normalization_and_collision에 유지했다.
-agentdesk server::routes::agents_turn_deliver::agy_input_pg_tests::s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_pg | removed | #12528 옛 받기 전용 409 전환을 삭제하고 동시 접수와 복원 검증은 agy_external_origin_delivers_and_restores_once_pg에 유지했다.

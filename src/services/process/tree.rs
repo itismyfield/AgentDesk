@@ -30,46 +30,58 @@ fn listed(args: &[&str]) -> io::Result<String> {
 }
 
 pub(crate) fn parents() -> io::Result<HashMap<u32, u32>> {
-    let processes = listed(&["-eo", "pid=,ppid="])?;
+    process_tree(None).map(|(parents, _)| parents)
+}
+
+fn process_tree(provider: Option<u32>) -> io::Result<(HashMap<u32, u32>, Vec<u32>)> {
+    let processes = listed(&["-eo", "pid=,ppid=,tty=,stat="])?;
     let mut parents = HashMap::new();
+    let mut direct = Vec::new();
     for line in processes.lines() {
-        let mut fields = line.split_whitespace().map(str::parse::<u32>);
-        let (Some(Ok(pid)), Some(Ok(parent)), None) = (fields.next(), fields.next(), fields.next())
-        else {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let [pid, parent, tty, state] = fields.as_slice() else {
             return Err(unreadable());
         };
+        let pid = pid.parse().map_err(|_| unreadable())?;
+        let parent = parent.parse().map_err(|_| unreadable())?;
+        if provider == Some(parent) && (state.contains('+') || tty.starts_with('?')) {
+            direct.push(pid);
+        }
         if parents.insert(pid, parent).is_some() {
             return Err(unreadable());
         }
     }
-    Ok(parents)
+    Ok((parents, direct))
 }
 
 pub(crate) fn has_command_session(pid: u32) -> io::Result<bool> {
-    command_sessions(pid).map(|count| count > 0)
+    command_roots(pid, None).map(|commands| !commands.is_empty())
 }
 
-pub(crate) fn command_sessions(pid: u32) -> io::Result<usize> {
-    let parents = parents()?;
-    let mut count = 0;
+pub(crate) fn command_roots(pid: u32, before: Option<&[u32]>) -> io::Result<Vec<u32>> {
+    let (parents, direct) = process_tree(before.map(|_| pid))?;
     if !parents.contains_key(&pid) {
         return Err(unreadable());
     }
+    let mut commands = Vec::new();
     let parent = |child: &u32| parents.get(child).copied().filter(|id| *id > 0);
     for &child in parents.keys() {
         let mut ancestors = std::iter::successors(parent(&child), parent).take(parents.len());
-        if child == pid || !ancestors.any(|id| id == pid) {
+        let tracked = before.is_some_and(|pids| pids.contains(&child));
+        if child == pid || !tracked && !ancestors.any(|id| id == pid) {
             continue;
         }
         let session = unsafe { libc::getsid(child as i32) };
         if session < 0 && io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
             return Err(unreadable());
         }
-        if session == child as i32 && !super::pid_is_zombie(child) {
-            count += 1;
+        if (tracked || session == child as i32 || session >= 0 && direct.contains(&child))
+            && !super::pid_is_zombie(child)
+        {
+            commands.push(child);
         }
     }
-    Ok(count)
+    Ok(commands)
 }
 
 pub(crate) fn mark_tools(command: &mut Command, channel: u64) {
