@@ -12,6 +12,8 @@ use tower::ServiceExt;
 
 use super::super::{AppState, domains};
 
+const REMOTE: &str = "100.64.0.11:50000";
+
 fn router_with(config: crate::config::Config, pg_pool: Option<sqlx::PgPool>) -> Router {
     let cluster_instance_id = config.cluster.instance_id.clone();
     let broadcast_tx = crate::eventbus::new_broadcast();
@@ -63,7 +65,7 @@ type Case<'a> = (
 );
 
 #[tokio::test]
-async fn only_a_local_process_or_the_server_token_reaches_the_lookup() {
+async fn direct_input_result_requires_a_local_process_or_the_server_token() {
     let open = router_with(crate::config::Config::default(), None);
     let uri = "/agents/a/input-result?origin_id=G-1";
     let looked_up = (
@@ -75,7 +77,7 @@ async fn only_a_local_process_or_the_server_token_reaches_the_lookup() {
     let cases: Vec<Case> = vec![
         (Some("127.0.0.1:50000"), vec![], looked_up),
         (Some("[::1]:50000"), vec![], looked_up),
-        (Some("100.64.0.11:50000"), vec![], refused),
+        (Some(REMOTE), vec![], refused),
         (None, vec![], refused),
         (Some("127.0.0.1:50000"), vec![("x-forwarded-for", "100.64.0.11")], refused),
         (Some("127.0.0.1:50000"), vec![("origin", "https://evil.example")], refused),
@@ -91,7 +93,6 @@ async fn only_a_local_process_or_the_server_token_reaches_the_lookup() {
     let mut config = crate::config::Config::default();
     config.server.auth_token = Some("server-token".into());
     let guarded = router_with(config, None);
-    let remote = Some("100.64.0.11:50000");
     #[rustfmt::skip]
     let cases = [
         ("Bearer server-token", looked_up),
@@ -99,7 +100,7 @@ async fn only_a_local_process_or_the_server_token_reaches_the_lookup() {
     ];
     for (authorization, expected) in cases {
         let headers = [("authorization", authorization)];
-        let (status, body) = get_from(&guarded, uri, remote, &headers).await;
+        let (status, body) = get_from(&guarded, uri, Some(REMOTE), &headers).await;
         assert_eq!(
             (status, body["error"].as_str()),
             expected,
@@ -202,10 +203,109 @@ pub(in crate::server::routes) fn hold_recorded(channel: u64, message: u64, origi
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn input_result_follows_the_live_owner_until_terminal_pg() {
+    follow_live_owner(true, crate::db::turns::TerminalOutcome::Cancelled).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn input_result_follows_the_live_owner_without_a_server_token_pg() {
+    follow_live_owner(false, crate::db::turns::TerminalOutcome::Completed).await;
+}
+
+#[cfg(unix)]
+async fn registered_node(
+    pool: &sqlx::PgPool,
+    id: &str,
+    address: SocketAddr,
+    token: bool,
+) -> crate::config::Config {
+    use crate::services::cluster::node_registry;
+
+    let mut config = crate::config::Config::default();
+    config.server.auth_token = token.then(|| "server-token".into());
+    config.cluster.enabled = true;
+    config.cluster.instance_id = Some(id.into());
+    config.cluster.api_base_url = Some(format!("http://{address}"));
+    node_registry::register_boot_for_tests(pool, &config, config.cluster.role)
+        .await
+        .unwrap();
+    config
+}
+
+#[cfg(unix)]
+fn trust_peer(receiver: &mut crate::config::Config, peer: &crate::config::Config) {
+    receiver.cluster.nodes.insert(
+        peer.cluster.instance_id.clone().unwrap(),
+        crate::config::ClusterNodeConfig {
+            trusted_forward_origin: peer.cluster.api_base_url.clone(),
+            allow_private_forwarding: true,
+            allow_insecure_http_forwarding: true,
+        },
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn only_a_verified_forwarder_can_read_input_result_and_cannot_write_pg() {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let sender = REMOTE.parse::<SocketAddr>().unwrap();
+    let gateway = registered_node(&pool, "gateway", sender, false).await;
+    let mut config = crate::config::Config::default();
+    config.cluster.enabled = true;
+    config.cluster.instance_id = Some("executor".into());
+    trust_peer(&mut config, &gateway);
+    let app = router_with(config, Some(pool.clone()));
+    let uri = "/agents/work/input-result?origin_id=missing";
+    let by = ("x-agentdesk-forwarded-by", "gateway");
+    let owner = ("x-agentdesk-session-owner", "executor");
+    let forwarded = [by, owner];
+    assert_eq!(
+        get_from(&app, uri, Some(REMOTE), &forwarded).await.0,
+        StatusCode::NOT_FOUND
+    );
+    for (peer, headers) in [
+        (None, vec![by, owner]),
+        (Some("100.64.0.12:50000"), vec![by, owner]),
+        (Some(REMOTE), vec![]),
+        (Some(REMOTE), vec![(by.0, "unknown"), owner]),
+        (Some(REMOTE), vec![by, (by.0, "unknown"), owner]),
+        (Some(REMOTE), vec![by, owner, (owner.0, "unknown")]),
+        (Some(REMOTE), vec![by, owner, ("via", "proxy")]),
+        (Some(REMOTE), vec![by, owner, ("forwarded", "for=unknown")]),
+        (
+            Some(REMOTE),
+            vec![by, owner, ("x-forwarded-for", "unknown")],
+        ),
+        (
+            Some(REMOTE),
+            vec![by, owner, ("origin", "https://evil.example")],
+        ),
+    ] {
+        let (status, body) = get_from(&app, uri, peer, &headers).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"], "caller_not_allowed");
+    }
+    for path in ["/agents/work/turn/deliver", "/agents/work/remote-requests"] {
+        let request = Request::post(path)
+            .extension(ConnectInfo(sender))
+            .header(by.0, by.1)
+            .header(owner.0, owner.1)
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+async fn follow_live_owner(token: bool, outcome: crate::db::turns::TerminalOutcome) {
     use crate::db::agents::insert_agent_channels_for_tests as bind;
     use crate::domain::provider::ProviderKind::Codex;
     use crate::services::agents::delegation::{DelegationTerms, handoff_origin, record_target};
-    use crate::services::cluster::{intake_router_hook::owner_record::*, node_registry};
+    use crate::services::cluster::intake_router_hook::owner_record::*;
     use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
     use crate::test_support::wait::{WAIT_CAP, await_within};
 
@@ -220,23 +320,13 @@ async fn input_result_follows_the_live_owner_until_terminal_pg() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let _allowed = allow_loopback_for_test(address);
-    let url = format!("http://{address}");
-    let mut config = crate::config::Config::default();
-    config.server.auth_token = Some("server-token".into());
-    config.cluster.enabled = true;
-    config.cluster.instance_id = Some("executor".into());
-    config.cluster.api_base_url = Some(url.clone());
-    config.cluster.nodes.insert(
-        "executor".into(),
-        crate::config::ClusterNodeConfig {
-            trusted_forward_origin: Some(url),
-            allow_private_forwarding: true,
-            allow_insecure_http_forwarding: true,
-        },
-    );
-    node_registry::register_boot_for_tests(&pool, &config, config.cluster.role)
-        .await
-        .unwrap();
+    let sender = REMOTE.parse::<SocketAddr>().unwrap();
+    let mut config = registered_node(&pool, "executor", address, token).await;
+    let mut gateway = registered_node(&pool, "gateway", sender, token).await;
+    trust_peer(&mut gateway, &config);
+    if !token {
+        trust_peer(&mut config, &gateway);
+    }
     let identity = OwnerIdentity::new("codex", &raw);
     let mut tx = pool.begin().await.unwrap();
     let acquired = acquire_owner_in_tx(&mut tx, &identity, "executor")
@@ -244,13 +334,21 @@ async fn input_result_follows_the_live_owner_until_terminal_pg() {
         .unwrap();
     assert!(matches!(acquired, AcquireOutcome::AcquiredLocal { .. }));
     tx.commit().await.unwrap();
-    let peer = Router::new().nest("/api", router_with(config.clone(), Some(pool.clone())));
+    let peer = Router::new()
+        .nest("/api", router_with(config, Some(pool.clone())))
+        .layer(axum::Extension(ConnectInfo(sender)));
     let server = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
-    config.cluster.instance_id = Some("gateway".into());
-    let gateway = router_with(config, Some(pool.clone()));
+    let gateway = router_with(gateway, Some(pool.clone()));
     let ask = async |uri: &str| {
-        let headers = [("authorization", "Bearer server-token")];
-        let mut get = std::pin::pin!(get_from(&gateway, uri, None, &headers));
+        let get = async {
+            if token {
+                let headers = [("authorization", "Bearer server-token")];
+                get_from(&gateway, uri, None, &headers).await
+            } else {
+                local_get(&gateway, uri).await
+            }
+        };
+        let mut get = std::pin::pin!(get);
         let request = std::future::poll_fn(|cx| {
             let _gateway = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
                 "AGENTDESK_ROOT_DIR",
@@ -320,19 +418,10 @@ async fn input_result_follows_the_live_owner_until_terminal_pg() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{unknown}");
     assert_eq!(unknown["error"], "input_result_unavailable");
     assert_eq!(unknown["reason"], "owner_unavailable");
-    commit_receipt(
-        &pool,
-        &turn,
-        &raw,
-        "codex",
-        origin,
-        crate::db::turns::TerminalOutcome::Cancelled,
-        Some("work"),
-    )
-    .await;
+    commit_receipt(&pool, &turn, &raw, "codex", origin, outcome, Some("work")).await;
     let (status, done) = ask(uri).await;
     assert_eq!(status, StatusCode::OK, "{done}");
-    assert_eq!(done["terminal"]["outcome"], "cancelled");
+    assert_eq!(done["terminal"]["outcome"], outcome.as_str());
     pool.close().await;
     db.drop().await;
 }
