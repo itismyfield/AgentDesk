@@ -27,6 +27,7 @@ mod runtime {
                 request: &DecisionRequest,
                 body: &Value,
                 budget: Duration,
+                status: &mut Option<u16>,
             ) -> Result<(DecisionResult, Option<u64>), NoAnswerReason> {
                 let client = self
                     .client
@@ -35,10 +36,8 @@ mod runtime {
                 let mut headers = self.keys.iter().flatten().filter_map(SecretString::header);
                 let header = headers.next().ok_or(NoAnswerReason::ClientUnavailable)?;
                 self.calls.fetch_add(1, Ordering::Relaxed);
-                let data = match (
-                    self.fetch(client, header, body, budget).await,
-                    headers.next(),
-                ) {
+                let primary = self.fetch(client, header, body, budget, status).await;
+                let data = match (primary, headers.next()) {
                     (
                         Err(
                             NoAnswerReason::Authentication
@@ -46,7 +45,7 @@ mod runtime {
                             | NoAnswerReason::RateLimited,
                         ),
                         Some(fallback),
-                    ) => self.fetch(client, fallback, body, budget).await?,
+                    ) => self.fetch(client, fallback, body, budget, status).await?,
                     (result, _) => result?,
                 };
                 let tokens = data.get("usage").and_then(|usage| {
@@ -67,7 +66,9 @@ mod runtime {
                 header: HeaderValue,
                 body: &Value,
                 budget: Duration,
+                status: &mut Option<u16>,
             ) -> Result<Value, NoAnswerReason> {
+                *status = None;
                 let response = client
                     .post(&self.endpoint)
                     .header("x-goog-api-key", header)
@@ -76,6 +77,7 @@ mod runtime {
                     .send()
                     .await
                     .map_err(classify)?;
+                *status = Some(response.status().as_u16());
                 match response.status() {
                     StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
                         Err(NoAnswerReason::Authentication)
@@ -217,9 +219,18 @@ mod runtime {
         }
 
         pub async fn decide(&self, request: &DecisionRequest) -> DecisionAttempt {
+            self.decide_with_status(request, &mut None).await
+        }
+
+        pub async fn decide_with_status(
+            &self,
+            request: &DecisionRequest,
+            status: &mut Option<u16>,
+        ) -> DecisionAttempt {
+            *status = None;
             let start = Instant::now();
             let result = self
-                .attempt(request, start)
+                .attempt(request, start, status)
                 .await
                 .unwrap_or_else(|reason| (DecisionResult::NoAnswer(reason), None));
             DecisionAttempt {
@@ -236,6 +247,7 @@ mod runtime {
             &self,
             request: &DecisionRequest,
             start: Instant,
+            status: &mut Option<u16>,
         ) -> Result<(DecisionResult, Option<u64>), NoAnswerReason> {
             let budget = match self.availability(&request.scope) {
                 Ok(budget) => budget,
@@ -243,9 +255,10 @@ mod runtime {
             };
             let body = request::body(request)?;
             let deadline = start + budget;
-            let result = tokio::time::timeout_at(deadline, self.send(request, &body, budget))
-                .await
-                .map_err(|_| NoAnswerReason::Timeout)?;
+            let result =
+                tokio::time::timeout_at(deadline, self.send(request, &body, budget, status))
+                    .await
+                    .map_err(|_| NoAnswerReason::Timeout)?;
             if Instant::now() >= deadline {
                 return Err(NoAnswerReason::Timeout);
             }

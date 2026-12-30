@@ -20,9 +20,15 @@ use crate::services::routines::discord_port::{
 use crate::services::routines::provider_choice::{
     AgentProviderChannels, ProviderChoice, channel_snowflake,
 };
+use crate::services::session_host::thread_host;
+use crate::services::tui_o::{cutover, ownership::execution};
 
 pub const THREADS: &str = "threads";
 const START_MINUTES: i64 = 10;
+const NO_SEAT: &str = "배정할 컴퓨터에서 이 스레드를 실행할 수 없다";
+const THREAD_BUSY: &str = "다른 실행이 이 스레드를 사용하고 있습니다.";
+const WRONG_THREAD: &str = "스레드의 담당 컴퓨터나 작업 공간이 배정과 다릅니다.";
+const CHECK_OWNER: &str = "스레드의 실행 권한을 확인하지 못했습니다.";
 
 fn origin(run: &Run) -> String {
     match run.evidence["turn"].as_u64().unwrap_or_default() {
@@ -143,6 +149,119 @@ async fn opened(
     target.open_thread(parent, name).await
 }
 
+async fn claim_thread(
+    pool: &PgPool,
+    run: &Run,
+    node: &str,
+    (agent, provider): (&str, &str),
+    (thread, parent): (u64, u64),
+) -> Result<Option<i64>> {
+    use crate::services::cluster::intake_router_hook::owner_record::{
+        AcquireOutcome, OwnerIdentity, acquire_owner_in_tx, custody,
+    };
+    let boot = cutover::boot_snapshot().context(NO_SEAT)?;
+    anyhow::ensure!(
+        boot.configured_id() == Some(node) && !boot.configured_binding(thread),
+        NO_SEAT
+    );
+    let id = OwnerIdentity::new(provider, &thread.to_string());
+    let mut tx = pool.begin().await.context(CHECK_OWNER)?;
+    sqlx::query(
+        "SELECT r.id FROM projects p JOIN project_items i ON i.project_id=p.id
+         JOIN stage_runs r ON r.item_uid=i.uid
+         WHERE r.id=$1 AND r.node_id=$2 AND r.control_epoch=$3 AND p.control_epoch=$3
+           AND p.control='running' AND r.state IN ('consumed','started')
+           AND r.evidence->>'thread_id'=$4 AND r.evidence ? 'parent' AND r.evidence->'cancel' IS DISTINCT FROM 'true'
+           AND r.evidence->'released' IS DISTINCT FROM 'true'
+           AND r.evidence->>'turn_id' IS NULL AND r.evidence->>'turn' IS NOT DISTINCT FROM $5
+         FOR SHARE OF p,i FOR UPDATE OF r",
+    )
+    .bind(run.id)
+    .bind(node)
+    .bind(run.control_epoch)
+    .bind(id.raw_channel_id())
+    .bind(run.evidence["turn"].as_u64().map(|turn| turn.to_string()))
+    .fetch_optional(&mut *tx)
+    .await.context(CHECK_OWNER)?
+    .context("단계의 배정이나 실행 상태가 바뀌었습니다.")?;
+    custody::lock(&mut tx, &id).await.context(CHECK_OWNER)?;
+    let session = runs::thread_session(&mut *tx, (thread, parent), (agent, provider))
+        .await
+        .context(WRONG_THREAD)?;
+    anyhow::ensure!(session.is_some_and(|s| s.node_id == node), WRONG_THREAD);
+    crate::db::dispatched_sessions::hosted_execution::external::lock_thread_claim(
+        &mut tx,
+        id.raw_channel_id(),
+    )
+    .await
+    .context(CHECK_OWNER)?;
+    let previous = sqlx::query_as::<_, (i64, Option<uuid::Uuid>, bool)>(
+        "SELECT o.generation, o.project_run_id, project_thread_has_input(o)
+         FROM intake_session_owners o JOIN stage_runs r ON r.id=COALESCE(o.project_run_id,o.project_handoff_id)
+         WHERE o.provider=$1 AND o.raw_channel_id=$2 AND o.owner_instance_id=$3
+           AND o.status='active' AND o.routing_cleanup IS NULL
+           AND r.item_uid=$4 AND r.node_id=$3 AND r.evidence->>'thread_id'=$2
+           AND r.evidence->>'parent'=$5 AND r.executor->>'provider'=$1 AND r.executor->>'agent'=$6
+         FOR UPDATE OF o",
+    )
+    .bind(provider).bind(id.raw_channel_id()).bind(node).bind(run.item_uid).bind(parent.to_string()).bind(agent)
+    .fetch_optional(&mut *tx).await.context(CHECK_OWNER)?;
+    if let Some((generation, owner, waiting)) = previous
+        && owner != Some(run.id)
+    {
+        if owner.is_some()
+            || waiting
+            || !thread_unoccupied(&mut *tx, thread, provider, Some(agent))
+                .await
+                .context(CHECK_OWNER)?
+        {
+            return Ok(None);
+        }
+        sqlx::query("UPDATE intake_session_owners SET status='released',updated_at=now()
+            WHERE provider=$1 AND raw_channel_id=$2 AND generation=$3 AND project_handoff_id IS NOT NULL")
+            .bind(provider).bind(id.raw_channel_id()).bind(generation)
+            .execute(&mut *tx).await.context(CHECK_OWNER)?;
+    }
+    let acquired = match acquire_owner_in_tx(&mut tx, &id, node)
+        .await
+        .context(CHECK_OWNER)?
+    {
+        AcquireOutcome::AcquiredLocal { generation } => Some(generation),
+        AcquireOutcome::Blocked { reason } if reason == "external_owned" => {
+            anyhow::bail!("외부 세션이 이 스레드를 사용하고 있습니다.")
+        }
+        AcquireOutcome::Blocked { .. } => None,
+    };
+    let generation = sqlx::query_scalar::<_, i64>(
+        "UPDATE intake_session_owners SET project_run_id=$1, project_origin_id=$6
+         WHERE provider=$2 AND raw_channel_id=$3 AND owner_instance_id=$4 AND status='active'
+           AND routing_cleanup IS NULL AND (generation=$5 OR project_run_id=$1)
+           AND NOT EXISTS (SELECT FROM intake_session_owners WHERE raw_channel_id=$3
+                           AND provider<>$2 AND status='active')
+         RETURNING generation",
+    )
+    .bind(run.id)
+    .bind(provider)
+    .bind(id.raw_channel_id())
+    .bind(node)
+    .bind(acquired)
+    .bind(origin(run))
+    .fetch_optional(&mut *tx)
+    .await
+    .context(CHECK_OWNER)?
+    .context(THREAD_BUSY)?;
+    tx.commit().await.context(CHECK_OWNER)?;
+    let _refresh = boot.lock_execution_refresh(thread).await;
+    let permit = execution::read_observation(pool, provider, thread, node)
+        .await
+        .map_err(|e| AnyError::msg(e.reason))
+        .context(CHECK_OWNER)?
+        .filter(|p| p.project_run == Some(run.id) && p.generation == generation)
+        .context(CHECK_OWNER)?;
+    boot.observe_for(provider, thread, Ok(Some(permit)));
+    Ok(Some(generation))
+}
+
 async fn account_reset(
     pool: &PgPool,
     by: Option<&Candidate>,
@@ -189,11 +308,13 @@ fn allowed(
     parent: u64,
     danger: Option<u64>,
     account: Option<String>,
+    ownership: Option<(u64, i64)>,
 ) -> RoutineInputClaim {
     let def = &open.case.definition;
     let work = def.stage(&run.stage_id).filter(|_| run.kind == Kind::Work);
     let makes = run.started_at.is_none() && work.is_some_and(|s| s.judges().is_none());
     let turn = run.evidence["turn"].as_u64();
+    let input = origin(run);
     let routed = work.is_some_and(|s| def.code_stage(s));
     let project = account.is_some();
     let by = run
@@ -209,9 +330,14 @@ fn allowed(
              WHERE r.id = $1 AND r.state <> 'settled' AND p.control = 'running'
                AND r.control_epoch = $2 AND p.control_epoch = $2
                AND (r.evidence->>'recheck_at' IS NULL OR r.check_after IS NULL)
-               AND (r.started_at IS NOT NULL OR r.evidence->'released' IS DISTINCT FROM 'true'))",
+               AND (r.started_at IS NOT NULL OR r.evidence->'released' IS DISTINCT FROM 'true')
+               AND ($3::bigint IS NULL OR EXISTS (SELECT FROM intake_session_owners o
+                    WHERE o.project_run_id=r.id AND o.status='active' AND o.generation=$3
+                    AND o.owner_instance_id=r.node_id AND o.raw_channel_id=$4 AND o.routing_cleanup IS NULL
+                    AND o.project_origin_id=$5)))",
         );
         let (pool, by, mut account) = (pool.clone(), by.clone(), account.clone());
+        let input = input.clone();
         Box::pin(async move {
             let reset = account_reset(
                 &pool,
@@ -223,7 +349,15 @@ fn allowed(
                 &mut account,
             )
             .await?;
-            if !live.bind(id).bind(epoch).fetch_one(&pool).await? {
+            if !live
+                .bind(id)
+                .bind(epoch)
+                .bind(ownership.map(|(_, generation)| generation))
+                .bind(ownership.map(|(thread, _)| thread.to_string()))
+                .bind(input)
+                .fetch_one(&pool)
+                .await?
+            {
                 return Ok(false);
             }
             let Some(until) = reset else {
@@ -457,6 +591,22 @@ impl Engine {
             .as_ref()
             .context("실행 노드의 봇이 준비되지 않았습니다.")?;
         let (provider, parent) = parent_of(&self.pool, agent, Some(&by.provider)).await?;
+        let home = cutover::intake_route::configured_home(&provider, parent);
+        let remote = run.node_id.as_ref() == Some(&self.node)
+            && self.node != THREADS
+            && config.cluster.enabled
+            && home.as_ref().is_some_and(|(_, home, _)| home != &self.node);
+        if remote {
+            anyhow::ensure!(
+                execution::project_binding(config, agent, &provider, parent)
+                    && home.is_some_and(|(policy, _, _)| policy == parent)
+                    && cutover::with_boot_channels(
+                        |b| b.and_then(|b| b.configured_id()) == Some(self.node.as_str())
+                    )
+                    && thread_host::project_seat(parent, &self.node),
+                NO_SEAT
+            );
+        }
         let target = bots.input_target(&provider, parent, true).await?;
         let def = &open.case.definition;
         let stage = def.stage(&run.stage_id).filter(|s| def.code_stage(s));
@@ -527,11 +677,48 @@ impl Engine {
             })
             .await?;
         }
+        let generation = if remote {
+            anyhow::ensure!(
+                thread != parent && target.read_parent(thread).await == Ok(Some(parent)),
+                "이 스레드가 배정된 부모 채널에 속하는지 확인하지 못했습니다."
+            );
+            let Some(generation) = claim_thread(
+                &self.pool,
+                &run,
+                &self.node,
+                (agent, &provider),
+                (thread, parent),
+            )
+            .await?
+            else {
+                let why = "이 스레드의 이전 답변이나 대기 중인 입력이 끝나기를 기다리고 있어요";
+                if run.evidence["recheck_block"] != why || !run.evidence["error_at"].is_null() {
+                    mark(&self.pool, config, &run, |r, _| {
+                        r.evidence["recheck_block"] = json!(why);
+                        r.evidence["error"] = Value::Null;
+                        r.evidence["error_at"] = Value::Null;
+                    })
+                    .await?;
+                }
+                return Ok(());
+            };
+            Some(generation)
+        } else {
+            None
+        };
         let request = RoutineTurnStartRequest {
             interrupt_policy: run.evidence["recheck_at"]
                 .as_str()
                 .map(|_| crate::domain::agent_handoff::InterruptPolicy::NextTurn),
-            admission: allowed(self, open, &run, parent, danger, account),
+            admission: allowed(
+                self,
+                open,
+                &run,
+                parent,
+                danger,
+                account,
+                generation.map(|g| (thread, g)),
+            ),
             provider,
             parent_channel_id: parent,
             channel_id: thread,
@@ -574,6 +761,7 @@ impl Engine {
                 || run.executor == Executor::Decision
             {
                 run.evidence["error"] = json!(why);
+                run.evidence["recheck_block"] = Value::Null;
                 if run.evidence["error_at"].is_null() {
                     run.evidence["error_at"] = json!(now);
                 }

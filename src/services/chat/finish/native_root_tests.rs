@@ -721,6 +721,15 @@ const CHANNEL: u64 = 9_054_401;
 const LABEL: &str = "receipt-kickoff";
 const ORIGINAL: &str = "C 원문 그대로 전달";
 
+struct HostedExecutionGuard(String, String);
+
+impl Drop for HostedExecutionGuard {
+    fn drop(&mut self) {
+        let Self(logical, nonce) = self;
+        crate::services::tui_prompt_dedupe::release_hosted_execution(logical, nonce);
+    }
+}
+
 #[test]
 fn an_old_receipt_beside_a_not_sent_sibling_does_not_hold_the_next_turn_open_pg() {
     run_receipt_kickoff(false);
@@ -804,7 +813,12 @@ async fn receipt_pane(
     pool: &sqlx::PgPool,
     rig: &SessionFixture,
     dir: &Path,
-) -> (host::ManagedWriterHandle, oneshot::Receiver<()>, Value) {
+) -> (
+    host::ManagedWriterHandle,
+    oneshot::Receiver<()>,
+    Value,
+    HostedExecutionGuard,
+) {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLocation, HostedState, test_support,
     };
@@ -818,6 +832,7 @@ async fn receipt_pane(
         PreparedIncarnation::prepare("claude", &logical, Some(CHANNEL), Some(&session), false)
             .unwrap();
     let nonce = &launch.context.execution_nonce;
+    let registration = HostedExecutionGuard(logical.clone(), nonce.clone());
     let path = crate::services::claude_tui::transcript_tail::claude_transcript_path(
         dir,
         &session,
@@ -932,6 +947,7 @@ async fn receipt_pane(
         writer,
         rx,
         target(Path::new(&owner.runtime_root), &owner.logical_key, nonce),
+        registration,
     )
 }
 
@@ -976,7 +992,7 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     let (proxy, gateway, server) = discord_mock::start(mock).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
     chat::ready_gateway_for_test(&shared, ctx);
-    let (writer, entered, target) = receipt_pane(&shared, &pool, rig, dir).await;
+    let (writer, entered, target, registration) = receipt_pane(&shared, &pool, rig, dir).await;
     let mut transcript = File::create(root.join("kickoff.jsonl")).unwrap();
     let (dev, ino) =
         crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
@@ -1238,6 +1254,7 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
         assert_ne!(event.turn_id, Some(message));
     }
     writer.stop_and_join().await.unwrap();
+    drop(registration);
     let cancel = complete_independent_cancel(&shared, &base, CHANNEL + 10).await;
     assert_eq!(checks(&shared, cancel.user_msg_id), 0);
     server.abort();
@@ -2081,6 +2098,7 @@ fn started_codex(root: &Path, channel: u64) -> (String, String, PathBuf) {
     crate::services::tmux_common::spawn_markers::stamp_spawn_markers(logical, Some(&prepared))
         .unwrap();
     let nonce = prepared.context.execution_nonce.clone();
+    let registration = HostedExecutionGuard(logical.to_owned(), nonce.clone());
     dedupe::install_hosted_execution(logical, &nonce);
     dedupe::register_codex_hosted_placeholder(logical, channel);
     let hook = HookSignal {
@@ -2095,7 +2113,7 @@ fn started_codex(root: &Path, channel: u64) -> (String, String, PathBuf) {
         observed: Default::default(),
     };
     assert!(dedupe::observe_codex_hosted_hook(&native, &hook, Some(&envelope)).is_some());
-    dedupe::release_hosted_execution(logical, &nonce);
+    drop(registration);
     let _ = dedupe::clear_tmux_runtime_binding(logical);
     (nonce, native, rollout)
 }

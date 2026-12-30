@@ -49,6 +49,7 @@ pub enum Topic {
     GlobalStop,
     SessionChoice,
     ChannelControl,
+    Handoff,
 }
 
 const TOPICS: &[(Topic, &str)] = &[
@@ -62,6 +63,7 @@ const TOPICS: &[(Topic, &str)] = &[
     (Topic::GlobalStop, "adk_global_stop"),
     (Topic::SessionChoice, "adk_session_choice"),
     (Topic::ChannelControl, "adk_channel_control"),
+    (Topic::Handoff, "adk_handoff"),
 ];
 
 #[derive(Clone)]

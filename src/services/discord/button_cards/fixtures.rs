@@ -72,7 +72,11 @@ async fn press(pool: &PgPool, provider: &str, channel: u64, token: &str, revisio
     );
 }
 
-pub(super) fn click(token: &str, revision: i64, index: usize) -> ComponentInteraction {
+pub async fn press_button(http: &Arc<Http>, i: &ComponentInteraction, data: &Data) -> bool {
+    select(http, i, data).await.unwrap()
+}
+
+pub fn click(token: &str, revision: i64, index: usize) -> ComponentInteraction {
     serde_json::from_value(json!({
         "id":"9001","application_id":"99","type":3,
         "data":{"custom_id":format!("a2c:{token}:{revision}:{index}"),"component_type":2},

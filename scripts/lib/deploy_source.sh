@@ -221,7 +221,7 @@ _verify_deploy_target_sha() {
 
 _verify_deploy_target_ci_green() {
     local conclusions
-    if ! conclusions="$(cd "$REPO" && gh run list --workflow ci-main.yml --commit "$DEPLOY_TARGET_SHA" \
+    if ! conclusions="$(cd "$REPO" && gh run list --workflow ci-main.yml --commit "$DEPLOY_TARGET_SHA" --branch main \
         --limit 20 --json conclusion --jq '.[].conclusion' 2>&1)"; then
         echo "✗ Refusing release deploy: could not query CI Main for ${DEPLOY_TARGET_SHA}: ${conclusions}"
         exit 1

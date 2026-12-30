@@ -34,14 +34,14 @@ sccache_action=".github/actions/sccache-or-nothing/action.yml"
 early_helper_pins=()
 verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 
-verify_helper_hash scripts/ci/actions_supply_chain.rb 965108a92c571e701475f937ce6fed475a72e5b201b7c7a88b2fbd220fd1f42f || exit 1
+verify_helper_hash scripts/ci/actions_supply_chain.rb 4fe69684d365a6cda3bfd65f26499bdfb60b93d7d710e7b646a3cc59c0bc1165 || exit 1
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 682955f0c5347641eb0255c7e028d538961659bb6df7bc6324d59b1bcf79b4f5 || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb 9b7b9758b51c51c1f91e82d4510771c111000c8f3770d10ddc4df9d7d04e314d || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb 32d90f76589c27a595f1dd48b4faff44b07b404d8f44aef56a00005b3a6260c8 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 2b5aa542915f45e7b440e28b93bc126d96970b498fbdd2afa4a192882dc224e5 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 306d9945a4e74403f6a32378382748d80e9784f0e2253ce423d760ec3078d141 || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh c5bb4f10d6b2038167a50130d66aa04d1b1c9f503d9544eeff28976c4e13cd8f || exit 1
 verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb fe51df9a39aa96bffbf469a8ed3efd9c6f84f88547c5b319c91585febaefd18c || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 0fd72812e06bad784f82fe05a072cb2bc011d58cf21253e043c48e7d37556c5d || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest_base_rerun.py e9891fce7c2c29241205ddd48d7277deeaa456dbdddaafd0d5714090a187f8d9 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 66a73f6b3cca1208f6e0c96f5620db97a743f415671fd16f2dafbd9d3db44e89 || exit 1
@@ -955,6 +955,9 @@ checkout_pairs.each do |job_id, pair|
 end
 expected_concurrency = {"group" => 'ci-main-${{ github.ref }}-${{ github.sha }}', "cancel-in-progress" => false}
 errors << "main must retain its per-SHA concurrency with cancel-in-progress disabled" unless main["concurrency"] == expected_concurrency
+red_input = (main["on"] || main[true]).dig("workflow_dispatch", "inputs", "red_tests")
+errors << "main RED must be opt-in" unless red_input&.reject { |key, _| key == "description" } == {"type" => "string", "default" => ""}
+errors << "main RED must retain the isolated read-only job" unless PrNextestWiring.job_fingerprint(main_jobs["red_tests"]) == PrNextestWiring::MAIN_JOB_SHA.fetch("red_tests")
 reuse_shape = PrNextestWiring.job_fingerprint(main_jobs["reuse_pr_sweep"])
 errors << "main must retain the exact PR sweep verifier and artifact publication" unless reuse_shape == PrNextestWiring::MAIN_REUSE_JOB_SHA
 lint = main_jobs["lint"]
@@ -1150,7 +1153,7 @@ if action
   end
 end
 
-{pr_path => [], main_path => %w[rust_build lint scripts scripts_windows]}.each do |path, bounded|
+{pr_path => [], main_path => %w[red_tests rust_build lint scripts scripts_windows]}.each do |path, bounded|
   jobs = cached_yaml(path).fetch("jobs", {})
   bounded.each do |job_id|
     name = job_id == "scripts" ? "Setup sccache for lib inventory" : "Setup sccache"

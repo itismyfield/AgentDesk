@@ -25,6 +25,10 @@ pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
     resolve_mode(channel, *provider == ProviderKind::Antigravity)
 }
 
+pub(super) fn project_execution(channel: u64) -> bool {
+    PROJECT.get().is_some_and(|active| active(channel))
+}
+
 fn resolve_mode(channel: u64, agy: bool) -> Result<Mode, String> {
     let relation = relation(channel);
     let policy = match relation {
@@ -36,6 +40,7 @@ fn resolve_mode(channel: u64, agy: bool) -> Result<Mode, String> {
         Some(home) => core_on(policy, home).is_none(),
         None => !has_core_assignment(policy, None),
     };
+    let project = project_execution(channel);
     let choices = choices();
     if let Some(error) = &choices.unread {
         return Err(error.clone());
@@ -44,6 +49,9 @@ fn resolve_mode(channel: u64, agy: bool) -> Result<Mode, String> {
     let moving = |id| choices.switching.get(&id)?.mode;
     let own = saved(channel)?.filter(|mode| !direct || *mode == Mode::Stream);
     let live = choices.live.get(&channel).map(|(_, mode)| *mode);
+    if project {
+        return Ok(moving(channel).or(live).unwrap_or(Mode::Stream));
+    }
     let automatic = direct && (cfg!(windows) || !explicit && home.is_some());
     let default = Mode::running(agy || automatic);
     match (moving(channel).or(live).or(own), relation) {
@@ -111,6 +119,7 @@ pub fn known_thread_parent(thread: ChannelId) -> Option<u64> {
 type HomeLookup = fn(u64) -> Option<(String, bool)>;
 
 pub(crate) static RELATION: OnceLock<fn(u64) -> Relation> = OnceLock::new();
+pub(crate) static PROJECT: OnceLock<fn(u64) -> bool> = OnceLock::new();
 pub(crate) static AGY: OnceLock<fn(u64) -> bool> = OnceLock::new();
 pub(crate) static EXECUTOR: OnceLock<fn(u64, &str) -> Option<String>> = OnceLock::new();
 pub(crate) static HOME: OnceLock<HomeLookup> = OnceLock::new();

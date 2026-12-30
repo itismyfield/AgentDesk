@@ -299,10 +299,18 @@ where
         #[cfg(unix)]
         let native_checked = {
             let (source_revision, _) = actor.sources.native_state();
-            if _offer.permits(source_revision != before_sources.0)
-                && !actor.writer.is_stopped()
-                && let Some(port) = &native
+            let port = native.as_ref().filter(|_| {
+                _offer.permits(source_revision != before_sources.0) && !actor.writer.is_stopped()
+            });
+            if port.is_some()
+                && (!actor.notice_only_owed()
+                    || actor.writer.has_local_retry()
+                    || actor.writer.store().ledger().unresolved().is_some())
+                && crate::services::tui_o::cutover::project_execution(actor.writer.channel())
             {
+                tick.native_changed();
+                false
+            } else if let Some(port) = port {
                 let retry = tick.retry_input(_offer, source_revision, actor.writer.store());
                 tokio::select! {
                     biased;

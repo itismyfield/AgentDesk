@@ -205,7 +205,8 @@ pub(super) async fn discard_waiting(
                     provider,
                     channel,
                     cleared.discarded_message_ids.iter().map(|id| id.get()),
-                );
+                )
+                .await;
             }
             report.absorb(&cleared);
             tracing::info!(channel_id = channel.get(), discarded_ids = ?cleared.discarded_message_ids, failed = ?report.failed, "hosted_clear_waiting_discard");

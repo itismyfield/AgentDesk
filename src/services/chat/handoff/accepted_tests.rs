@@ -7,7 +7,7 @@ async fn decision_server() -> tokio::task::JoinHandle<()> {
     use serde_json::{Value, json};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let url = format!("http://{}/?q=canary", listener.local_addr().unwrap());
     let gate = DecisionGate::for_test(Default::default(), [Some("fixture"), None], url);
     assert!(gate.install_for_test());
     let provider = post(|Json(body): Json<Value>| async move {
@@ -33,7 +33,7 @@ async fn decision_server() -> tokio::task::JoinHandle<()> {
             "누가 맡을지 애매해" => ("0", 0.6),
             "다른 사람한테 맡겨" => ("unlisted", 0.0),
             "모르는 답" => ("invalid", 0.0),
-            "오류" => return Err(StatusCode::BAD_GATEWAY),
+            "오류" => return Err(StatusCode::SERVICE_UNAVAILABLE),
             "시간 초과" => return std::future::pending().await,
             "담당 없음" => ("none", 0.0),
             _ => panic!("unexpected routing input: {text}"),
@@ -195,12 +195,30 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
         submit("auto", "assigned", task, 1).await["to_agent_id"],
         "expert"
     );
-    for (origin, text) in [
-        ("error", "오류"),
-        ("invalid", "모르는 답"),
-        ("timeout", "시간 초과"),
+    let elapsed = regex::Regex::new(r"\belapsed_ms=\d+\b").unwrap();
+    let private = regex::Regex::new("앞 대화|회의록|call key|fixture|canary").unwrap();
+    for (origin, text, reason, status) in [
+        ("error", "오류", "provider_error", "503"),
+        ("invalid", "모르는 답", "invalid_response", "200"),
+        ("timeout", "시간 초과", "timeout", "none"),
     ] {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(log.reopen().unwrap())
+            .finish();
+        let _capture = tracing::subscriber::set_default(subscriber);
         fallback(origin, text, 1).await;
+        let logs = std::fs::read_to_string(log.path()).unwrap();
+        let mut entries = logs
+            .lines()
+            .filter(|line| line.contains("handoff selection"));
+        let line = entries.next().expect(reason);
+        assert!(entries.next().is_none());
+        assert!(line.contains(&format!("reason={reason}")));
+        assert!(line.contains(&format!("http_status={status}")));
+        assert!(elapsed.is_match(line));
+        assert!(!line.contains(text) && !private.is_match(line));
     }
     let secret = ["ghp", "0123456789abcdefABCDEF0123456789abcd"].join("_");
     assert_eq!(

@@ -18,6 +18,9 @@ pub struct Origin {
     pub(super) nonce: String,
     pub(super) incarnation: String,
     pub(super) binding: serde_json::Value,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[sqlx(skip)]
+    project: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +48,9 @@ impl Origin {
         let guard = scope
             .acquire(&self.channel, "", Some(&self.seal("")))
             .await?;
+        if self.delivery == 0 {
+            return Ok(());
+        }
         let mut tx = guard.0.ok_or(AcquireError::Withheld(MISSING_STAMP))?;
         let updated = sqlx::query("UPDATE intake_outbox SET replay_disposition='started_unclassified'
             WHERE id=$1 AND replay_episode_nonce=$2 AND replay_disposition IN ('registered_not_started','started_unclassified')")
@@ -104,15 +110,29 @@ impl Scope {
         .unwrap_or(false)
     }
 
-    pub fn stamp(&self) -> Option<Artifact> {
+    fn owner_origin(&self, channel: String) -> Option<Origin> {
         let (executor, generation) = self.execution.clone()?;
-        let origin = Origin {
+        Some(Origin {
             provider: self.provider.clone(),
+            channel,
             executor,
             generation,
             ..Origin::default()
-        };
-        Some(origin.seal(""))
+        })
+    }
+
+    pub fn stamp(&self) -> Option<Artifact> {
+        Some(self.owner_origin(String::new())?.seal(""))
+    }
+
+    pub fn execution_origin(&self, channel: u64) -> Option<Origin> {
+        let mut origin = self.owner_origin(channel.to_string())?;
+        origin.project = true;
+        Some(origin)
+    }
+
+    pub fn stamp_for(&self, channel: u64) -> Option<Artifact> {
+        Some(self.owner_origin(channel.to_string())?.seal(""))
     }
 
     pub(crate) async fn reply_origin(
@@ -179,7 +199,7 @@ impl Scope {
         match (input, artifact) {
             (Some(artifact), _) => {
                 let o = &artifact.origin;
-                let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id JOIN intake_session_owners o ON o.provider=d.provider AND o.raw_channel_id=d.channel_id AND o.owner_instance_id=d.owner_instance_id AND o.generation=d.owner_generation AND o.status='active' AND o.routing_cleanup IS NULL WHERE d.id=$1 AND d.provider=$2 AND d.channel_id=$3 AND d.routing_state='admitted' AND d.owner_instance_id=$4 AND d.owner_generation=$5 AND r.id=$6 AND r.replay_episode_nonce=$7 AND r.replay_owner_incarnation=$8 AND r.replay_disposition IN ('registered_not_started','started_unclassified','classified_normal') AND r.replay_preserved #> '{projection,binding}'=$9::jsonb)")
+                let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id JOIN intake_session_owners o ON o.provider=d.provider AND o.raw_channel_id=d.channel_id AND o.owner_instance_id=d.owner_instance_id AND o.generation=d.owner_generation AND o.status='active' AND o.routing_cleanup IS NULL WHERE d.id=$1 AND d.provider=$2 AND d.channel_id=$3 AND d.routing_state='admitted' AND d.owner_instance_id=$4 AND d.owner_generation=$5 AND r.id=$6 AND r.replay_episode_nonce=$7 AND r.replay_owner_incarnation=$8 AND r.replay_disposition IN ('registered_not_started','started_unclassified','classified_normal') AND r.replay_preserved #> '{projection,binding}'=$9::jsonb FOR SHARE OF o)")
                     .bind(o.delivery).bind(&o.provider).bind(&o.channel).bind(&o.executor)
                     .bind(o.generation).bind(o.receipt).bind(&o.nonce).bind(&o.incarnation)
                     .bind(&o.binding).fetch_one(&mut *tx).await?;
@@ -190,14 +210,24 @@ impl Scope {
                 }
             }
             (None, Some(Artifact { origin, .. })) => {
-                let owns: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND owner_instance_id=$3 AND generation=$4 AND status='active')")
-                    .bind(id.provider()).bind(id.raw_channel_id()).bind(&origin.executor).bind(origin.generation).fetch_one(&mut *tx).await?;
+                if origin.provider != id.provider()
+                    || !origin.channel.is_empty() && origin.channel != id.raw_channel_id()
+                {
+                    return Err(AcquireError::Withheld("output owner scope changed"));
+                }
+                let owns: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_session_owners
+                    WHERE provider=$1 AND raw_channel_id=$2 AND owner_instance_id=$3 AND generation=$4 AND status='active'
+                      AND (NOT $6 OR project_run_id IS NOT NULL)
+                      AND (COALESCE(project_run_id,project_handoff_id) IS NULL OR raw_channel_id=$5 AND routing_cleanup IS NULL) FOR SHARE)")
+                    .bind(id.provider()).bind(id.raw_channel_id()).bind(&origin.executor).bind(origin.generation)
+                    .bind(&origin.channel).bind(origin.project).fetch_one(&mut *tx).await?;
                 if !owns {
                     return Err(AcquireError::Withheld("output owner revoked"));
                 }
             }
             (None, None) => {
-                let managed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL)")
+                let managed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL)
+                    OR EXISTS(SELECT 1 FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND COALESCE(project_run_id,project_handoff_id) IS NOT NULL AND status='active')")
                     .bind(id.provider()).bind(id.raw_channel_id()).fetch_one(&mut *tx).await?;
                 if managed || self.execution.is_some() {
                     return Err(AcquireError::Withheld(MISSING_STAMP));

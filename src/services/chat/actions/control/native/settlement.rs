@@ -362,7 +362,7 @@ pub async fn commit_verified_clear_host(
         super::clear_session_memory(shared, channel).await?;
     }
     use crate::services::chat::shared_state::catch_up_retry::scan::discard_cleared_backlog;
-    discard_cleared_backlog(shared, &shared.provider, channel, discarded.into_iter());
+    discard_cleared_backlog(shared, &shared.provider, channel, discarded.into_iter()).await;
     let mut state = owner.lock().await;
     progress(&state, request)?;
     ack(&mut state, ClearAck::MemoryApplied).await?;

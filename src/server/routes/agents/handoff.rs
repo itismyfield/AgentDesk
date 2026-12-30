@@ -71,7 +71,8 @@ pub(super) async fn pick_agent(
     use super::super::respond::{ok, pool_unavailable};
     use crate::services::agents::delegation::masked_text;
     use crate::services::decision_gate::{
-        DecisionRequest, DecisionResult, DecisionValue, Feature, Question, Scope, installed,
+        DecisionRequest, DecisionResult, DecisionValue, Feature, NoAnswerReason, OffReason,
+        Question, Scope, installed,
     };
     use sqlx::Row;
     let rows = crate::db::agent_read::list_agent_rows(pool)
@@ -91,7 +92,14 @@ pub(super) async fn pick_agent(
     if candidates.is_empty() {
         return Ok(from.into());
     }
-    let undecided = || {
+    let started = tokio::time::Instant::now();
+    let record = |reason: &str, status: Option<u16>| {
+        let http_status = status.map_or_else(|| "none".into(), |code| code.to_string());
+        let elapsed_ms = started.elapsed().as_millis();
+        tracing::info!(%reason, %http_status, elapsed_ms, "handoff selection");
+    };
+    let undecided = |reason: &str, status| {
+        record(reason, status);
         let peers: Vec<_> = candidates
             .iter()
             .map(|(id, keywords, row)| {
@@ -104,9 +112,9 @@ pub(super) async fn pick_agent(
             .collect();
         ok(json!({"ok":false,"reason":"undecided","candidates":peers}))
     };
-    let gate = installed().ok_or_else(undecided)?;
+    let gate = installed().ok_or_else(|| undecided(OffReason::NotInstalled.as_str(), None))?;
     if masked_text(&input_text) != input_text {
-        return Err(undecided());
+        return Err(undecided("masked", None));
     }
     let mut options = vec![
         ("none".into(), "특정 담당의 일이 아니거나 애매함".into()),
@@ -133,27 +141,37 @@ pub(super) async fn pick_agent(
             options,
         },
     };
-    let attempt = tokio::time::timeout(std::time::Duration::from_secs(3), gate.decide(&request))
-        .await
-        .map_err(|_| undecided())?;
-    let DecisionResult::Answer {
-        choice: DecisionValue::Choice(id),
-        probabilities,
-        ..
-    } = attempt.result
-    else {
-        return Err(undecided());
+    let mut status = None;
+    let decision = gate.decide_with_status(&request, &mut status);
+    let attempt = tokio::time::timeout(std::time::Duration::from_secs(3), decision).await;
+    let invalid = || undecided(NoAnswerReason::InvalidResponse.as_str(), status);
+    let (id, probabilities) = match attempt.map(|attempt| attempt.result) {
+        Err(_) => return Err(undecided(NoAnswerReason::Timeout.as_str(), status)),
+        Ok(DecisionResult::Off(reason)) => return Err(undecided(reason.as_str(), status)),
+        Ok(DecisionResult::NoAnswer(reason)) => return Err(undecided(reason.as_str(), status)),
+        Ok(DecisionResult::Answer {
+            choice: DecisionValue::Choice(id),
+            probabilities,
+            ..
+        }) => (id, probabilities),
+        _ => return Err(invalid()),
     };
     match id.as_str() {
-        "unlisted" => Err(ok(json!({"ok":false,"reason":"unlisted"}))),
+        "unlisted" => {
+            record("unlisted", status);
+            Err(ok(json!({"ok":false,"reason":"unlisted"})))
+        }
         "none" => Ok(from.into()),
-        _ if probabilities[&id] <= 0.6 => Ok(from.into()),
+        _ if probabilities[&id] <= 0.6 => {
+            record("below_threshold", status);
+            Ok(from.into())
+        }
         _ => id
             .parse::<usize>()
             .ok()
             .and_then(|index| candidates.get(index))
             .map(|(id, _, _)| (*id).to_owned())
-            .ok_or_else(undecided),
+            .ok_or_else(invalid),
     }
 }
 
