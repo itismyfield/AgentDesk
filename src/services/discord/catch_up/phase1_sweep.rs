@@ -1,4 +1,3 @@
-use super::retry_state::rebase_retry_to_scan_progress;
 use super::*;
 
 pub(super) const RECOVERY_WINDOW: Duration = Duration::from_secs(24 * 3600);
@@ -47,35 +46,11 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     let fetch_mode = catch_up_fetch_mode_for_scan(progress, retry_checkpoint);
     let scan_checkpoint = fetch_mode.checkpoint();
 
-    let failed = || {
-        if let Some(retry_state) = retry_state {
-            rearm_catch_up_retry_after_fetch_failure(shared, channel_id, retry_state);
-        }
-        Phase1ChannelOutcome::default()
-    };
-    match context
+    let binding = context
         .deps
         .api
         .resolve_runtime_channel_binding_status(provider, channel_id)
-        .await
-    {
-        RuntimeChannelBindingStatus::Owned => {}
-        RuntimeChannelBindingStatus::Unowned => {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(target: "agentdesk::services::discord::catch_up",
-                "  [{ts}] ⏭ catch-up: dropping stale checkpoint for unowned channel {} ({})",
-                channel_id,
-                candidate
-                    .checkpoint_path
-                    .as_ref()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_else(|| "no checkpoint".to_string())
-            );
-            retire_unowned_candidate(shared, provider, candidate, channel_scan);
-            return Phase1ChannelOutcome::default();
-        }
-        RuntimeChannelBindingStatus::Unknown => return failed(),
-    }
+        .await;
 
     let recovery_after = if matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
         || (provider == &ProviderKind::Antigravity
@@ -101,12 +76,50 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     } else {
         None
     };
+    let after = scan_checkpoint
+        .or_else(|| (recovery_after == Some(0)).then(|| channel_id.get().saturating_sub(1).max(1)));
+    let retry_unlisted = |checkpoint: Option<u64>| {
+        if context.deps.boot.is_some() && context.deps.announced(channel_id).is_none() {
+            arm_catch_up_retry_preserving_prior(
+                shared,
+                channel_id,
+                checkpoint.unwrap_or_else(|| recent_window_cursor(context, channel_id)),
+                None,
+                context.deps.clock,
+            );
+        }
+    };
+    let failed = || {
+        if let Some(retry_state) = retry_state {
+            rearm_catch_up_retry_after_fetch_failure(shared, channel_id, retry_state);
+        } else {
+            retry_unlisted(after);
+        }
+        Phase1ChannelOutcome::default()
+    };
+    match binding {
+        RuntimeChannelBindingStatus::Owned => {}
+        RuntimeChannelBindingStatus::Unowned => {
+            let ts = chrono::Local::now().format("%H:%M:%S");
+            tracing::info!(target: "agentdesk::services::discord::catch_up",
+                "  [{ts}] ⏭ catch-up: dropping stale checkpoint for unowned channel {} ({})",
+                channel_id,
+                candidate
+                    .checkpoint_path
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| "no checkpoint".to_string())
+            );
+            retire_unowned_candidate(shared, provider, candidate, channel_scan);
+            return Phase1ChannelOutcome::default();
+        }
+        RuntimeChannelBindingStatus::Unknown => return failed(),
+    }
     let mut incomplete = false;
     let messages = match fetch_messages(
         context,
         channel_id,
-        fetch_mode,
-        recovery_after == Some(0),
+        after,
         retry_state.is_some(),
         &mut incomplete,
     )
@@ -144,9 +157,10 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
                 return None;
             }
             let from = read_through.unwrap_or_else(|| messages[0].id.get() - 1);
-            let state = retry_state
+            let mut state = retry_state
                 .unwrap_or_else(|| CatchUpRetryState::new_at(from, context.scan_instant));
-            Some(rebase_retry_to_scan_progress(state, from))
+            state.checkpoint = state.checkpoint.max(from);
+            Some(state)
         });
         return Phase1ChannelOutcome::default();
     };
@@ -258,6 +272,9 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
 
     channel_scan.settled(frontier.newest());
     finish_hold_scan(shared, channel_id, retry_state, frontier.newest(), retained);
+    if incomplete && retained.is_none() {
+        retry_unlisted(frontier.newest().or(after));
+    }
     if actionable_too_old_count > 0 {
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::warn!(target: "agentdesk::services::discord::catch_up",
@@ -299,8 +316,7 @@ fn recent_window_cursor<A: CatchUpDiscordApi + ?Sized>(
 async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
     context: &SweepContext<'_, A>,
     channel_id: ChannelId,
-    fetch_mode: CatchUpFetchMode,
-    new_channel: bool,
+    after: Option<u64>,
     retry: bool,
     incomplete: &mut bool,
 ) -> Result<Vec<serenity::Message>, api::FetchError> {
@@ -308,13 +324,7 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
 
     let api = context.deps.api;
     let request = CatchUpFetchRequest::new(CATCH_UP_FETCH_LIMIT);
-    let mut query = match fetch_mode {
-        CatchUpFetchMode::After(id) => request.after(id),
-        CatchUpFetchMode::Recent if new_channel => {
-            request.after(channel_id.get().saturating_sub(1).max(1))
-        }
-        CatchUpFetchMode::Recent => request,
-    };
+    let mut query = after.map_or(request, |id| request.after(id));
     let mut messages = Vec::new();
     for page in 1..=CATCH_UP_RECENT_MAX_PAGES {
         if page > 1 {

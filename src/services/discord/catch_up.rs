@@ -421,7 +421,14 @@ async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
                             .shutting_down
                             .load(std::sync::atomic::Ordering::Acquire);
                         if current == Some(seq) && !stopping {
-                            catch_up_missed_messages(&http, &shared, &provider).await;
+                            let api = SerenityCatchUpDiscordApi { http: &http };
+                            let pending = collect_catch_up_retry_pending_channels(&shared);
+                            let mut deps = CatchUpDeps::new(&api, &shared, &provider)
+                                .with_pending_retry_channels(&pending);
+                            deps.boot = Some(register_candidates);
+                            deps.gateway = super::outbound::bot_http::context(&shared.http)
+                                .map(|ctx| ctx.cache.as_ref());
+                            run_catch_up_sweep(deps).await;
                         }
                     },
                 );
@@ -850,6 +857,8 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
             };
             if let Some(announced) = announced
                 && first.fully_read
+                && scan_wall_time.signed_duration_since(MessageId::new(announced).created_at())
+                    >= chrono::Duration::minutes(1)
             {
                 scan_progress::advance(
                     provider,
@@ -1470,7 +1479,6 @@ mod catch_up_recovery_tests {
                 fetch_failures: 2,
                 deferred_rearms: 0,
                 armed_at: older_armed_at,
-                phase2_range: None,
             },
         );
 
@@ -1481,7 +1489,6 @@ mod catch_up_recovery_tests {
                 fetch_failures: 1,
                 deferred_rearms: 0,
                 armed_at: newer_armed_at,
-                phase2_range: None,
             },
         )]);
 
@@ -1775,7 +1782,6 @@ mod catch_up_recovery_tests {
                 fetch_failures: 1,
                 deferred_rearms: 0,
                 armed_at,
-                phase2_range: None,
             };
             let retry_checkpoints = HashMap::from([(channel_id, retry_state)]);
 
@@ -1811,7 +1817,6 @@ mod catch_up_recovery_tests {
             fetch_failures: 0,
             deferred_rearms: CATCH_UP_RETRY_DEFERRED_REARM_LIMIT,
             armed_at,
-            phase2_range: None,
         };
         assert!(
             rearm_catch_up_retry_after_defer(
@@ -1839,7 +1844,6 @@ mod catch_up_recovery_tests {
             fetch_failures: 0,
             deferred_rearms: CATCH_UP_RETRY_DEFERRED_REARM_LIMIT - 1,
             armed_at,
-            phase2_range: None,
         };
         assert_eq!(
             rearm_catch_up_retry_after_defer(
@@ -1868,7 +1872,6 @@ mod catch_up_recovery_tests {
             fetch_failures: 0,
             deferred_rearms: CATCH_UP_RETRY_DEFERRED_REARM_LIMIT + 1,
             armed_at: Instant::now(),
-            phase2_range: None,
         };
         shared.catch_up_retry_pending.insert(channel_id, hold);
         let finish = super::retry_state::finish_hold_scan;

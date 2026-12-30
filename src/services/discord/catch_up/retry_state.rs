@@ -183,25 +183,7 @@ pub(super) fn merge_catch_up_retry_state(
         fetch_failures: existing.fetch_failures.max(retry_state.fetch_failures),
         deferred_rearms: existing.deferred_rearms.max(retry_state.deferred_rearms),
         armed_at: existing.armed_at.min(retry_state.armed_at),
-        phase2_range: match (existing.phase2_range, retry_state.phase2_range) {
-            (Some((first, last)), Some((new_first, new_last))) => {
-                Some((first.min(new_first), last.max(new_last)))
-            }
-            (existing, incoming) => existing.or(incoming),
-        },
     }
-}
-
-pub(super) fn rebase_retry_to_scan_progress(
-    mut state: CatchUpRetryState,
-    after: u64,
-) -> CatchUpRetryState {
-    state.checkpoint = state.checkpoint.max(after);
-    state.phase2_range = state
-        .phase2_range
-        .filter(|&(_, last)| last > state.checkpoint)
-        .map(|(first, last)| (first.max(state.checkpoint + 1), last));
-    state
 }
 
 pub(super) fn catch_up_retry_prior(

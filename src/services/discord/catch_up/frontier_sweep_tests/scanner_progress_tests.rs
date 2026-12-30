@@ -1145,11 +1145,11 @@ async fn periodic_sweeps_read_only_new_gateway_messages_and_recover_each_once() 
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
         let [channel, thread] = [8_620_501, 8_620_502].map(ChannelId::new);
         let (fx, _, last) = settled_channels(provider, &[channel, thread]).await;
-        let (offline, dropped) = (id(3, 50), id(4, 20));
+        let (offline, dropped) = (id(3, 50), id(4, 1));
         let api = StrictApi::new(&fx.shared)
             .with_history(channel, vec![own_reply(channel, last)])
             .with_history(thread, vec![human(thread, offline)])
-            .arriving_at(1, human(channel, dropped));
+            .arriving_at(2, human(channel, dropped));
         let cache = Arc::new(gateway(
             &[(channel, Some(last))],
             &[(thread, Some(offline))],
@@ -1179,9 +1179,20 @@ async fn periodic_sweeps_read_only_new_gateway_messages_and_recover_each_once() 
             serde_json::from_value(serde_json::to_value(message).unwrap()).unwrap();
         cache.update(&mut event);
         sweep().await;
+        assert_eq!(api.fetch_log().len(), 2);
+        assert_eq!(accepted(&api), [offline.get()]);
+        sweep().await;
+        assert_eq!(accepted(&api), [offline.get(), dropped.get()]);
         sweep().await;
         server.abort();
-        assert_eq!(api.fetch_log().len(), 2);
+        assert_eq!(
+            api.fetch_log(),
+            [
+                (thread, after(last), vec![offline.get()]),
+                (channel, after(last), Vec::new()),
+                (channel, after(last), vec![dropped.get()]),
+            ]
+        );
         assert_eq!(accepted(&api), [offline.get(), dropped.get()]);
     }
 }
@@ -1197,23 +1208,38 @@ async fn periodic_sweeps_skip_archived_threads_until_reopened_and_keep_unlisted_
         RuntimeChannelBindingStatus::Owned
     );
     server.abort();
+    let mut failed = StrictApi::new(&fx.shared);
+    failed.fetch_failure = Some("503 Service Unavailable".into());
+    let listed = gateway(&[(parent, Some(last)), (unlisted, Some(last))], &[]);
+    boot(&fx, &failed, &listed).await;
+    assert_eq!(*failed.bindings.lock().unwrap(), [thread]);
+
     let cache = gateway(&[(parent, Some(last))], &[]);
-    let missed = id(3, 30);
+    let (archived, missed) = (id(3, 50), id(4, 30));
     let api = StrictApi::new(&fx.shared)
         .with_history(unlisted, vec![own_reply(unlisted, last)])
-        .with_history(thread, vec![own_reply(thread, last)])
+        .with_history(
+            thread,
+            vec![own_reply(thread, last), human(thread, archived)],
+        )
         .arriving_at(2, human(thread, missed));
-    boot(&fx, &api, &cache).await;
-    assert_eq!(fetched(&api), HashSet::from([thread, unlisted]));
-    let sweep = || {
+    let sweep = || async {
+        let pending = chat::catch_up::collect_catch_up_retry_pending_channels(&fx.shared);
         let mut deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider);
         deps.gateway = Some(&cache);
-        run_catch_up_sweep(deps)
+        run_catch_up_sweep(deps.with_pending_retry_channels(&pending)).await;
     };
+    sweep().await;
+    assert_eq!(fetched(&api), HashSet::from([thread, unlisted]));
+    assert!(
+        api.fetch_log()
+            .contains(&(thread, after(last), vec![archived.get()]))
+    );
+    assert_eq!(accepted(&api), [archived.get()]);
     sweep().await;
     assert_eq!(api.fetch_log().len(), 3);
     assert_eq!(api.fetch_log()[2], (unlisted, after(last), Vec::new()));
-    assert!(accepted(&api).is_empty());
+    assert_eq!(accepted(&api), [archived.get()]);
     let mut opened: serenity::model::event::ThreadUpdateEvent =
         serde_json::from_value(serde_json::json!({
             "id": thread.to_string(), "guild_id": "42000", "parent_id": parent.to_string(),
@@ -1231,7 +1257,7 @@ async fn periodic_sweeps_skip_archived_threads_until_reopened_and_keep_unlisted_
             .count(),
         2
     );
-    assert_eq!(accepted(&api), [missed.get()]);
+    assert_eq!(accepted(&api), [archived.get(), missed.get()]);
 }
 
 #[cfg(unix)]
