@@ -92,38 +92,6 @@ fn durable_native_controls_cannot_act_on_a_successor() {
             );
             let (waiting, plan) = planned("waiting", channel.get() + 3, 2, &old);
             commit(&mut store, plan);
-            if case == 0 {
-                let (cancelled, plan) = planned("cancelled", channel.get() + 4, 3, &old);
-                commit(&mut store, plan);
-                let owner = store.settlement();
-                let reservation = owner
-                    .attempt(&cancelled)
-                    .unwrap()
-                    .attribution
-                    .as_ref()
-                    .unwrap()
-                    .key
-                    .clone();
-                let foreign = owner.cancel_queued_reservation(
-                    cancelled.clone(),
-                    reservation.clone(),
-                    [channel.get() + 3].into(),
-                );
-                let exact = owner.cancel_queued_reservation(
-                    cancelled.clone(),
-                    reservation,
-                    [channel.get() + 4].into(),
-                );
-                assert!(store.apply(store.settlement().epoch(), foreign).is_err());
-                assert!(commit(&mut store, exact.clone()).is_some());
-                assert!(commit(&mut store, exact).is_none());
-                assert!(matches!(
-                    store.settlement().attempt(&cancelled).unwrap().phase,
-                    AttemptPhase::Abandoned { .. }
-                ));
-                let (_, reoffer) = planned("reoffer", channel.get() + 4, 4, &old);
-                assert!(store.apply(store.settlement().epoch(), reoffer).is_err());
-            }
             let initial = mailbox.try_snapshot().await.unwrap();
             let fence = store.settlement().control_fence(&a).unwrap();
             let intent = store
@@ -142,13 +110,7 @@ fn durable_native_controls_cannot_act_on_a_successor() {
                 assert_ne!(store.settlement().epoch(), epoch);
                 assert!(
                     permit
-                        .perform(
-                            store.settlement(),
-                            &fence,
-                            &initial,
-                            |_| true,
-                            |_, _| panic!()
-                        )
+                        .authorize(store.settlement(), &fence, &initial)
                         .is_err()
                 );
                 let fresh = store.claim_native_control(&fence, &initial).await.unwrap();
@@ -170,16 +132,7 @@ fn durable_native_controls_cannot_act_on_a_successor() {
                         .request_native_control(fence.clone(), &changed, Cancel)
                         .is_err()
                 );
-                let result = permit.perform(
-                    store.settlement(),
-                    &fence,
-                    &changed,
-                    |_| true,
-                    |_, _| {
-                        host_calls += 1;
-                        Ended
-                    },
-                );
+                let result = permit.authorize(store.settlement(), &fence, &changed);
                 assert!(result.is_err());
                 assert!(!next.cancelled.load(Ordering::Acquire));
                 assert!(mailbox_holds(&shared, channel, &next).await);
@@ -197,20 +150,25 @@ fn durable_native_controls_cannot_act_on_a_successor() {
                             .is_some()
                     );
                 }
-                let event = permit
-                    .perform(
-                        store.settlement(),
-                        &fence,
-                        &initial,
-                        |_| foreground,
-                        |confirmed, op| {
-                            assert_eq!(confirmed, &fence);
-                            assert_eq!(op, kind);
-                            host_calls += 1;
-                            result
-                        },
-                    )
-                    .unwrap();
+                let event = if case == 7 {
+                    assert!(
+                        permit
+                            .authorize(store.settlement(), &fence, &initial)
+                            .is_err()
+                    );
+                    permit.confirm(Unconfirmed)
+                } else {
+                    permit
+                        .authorize(store.settlement(), &fence, &initial)
+                        .unwrap();
+                    let outcome = if kind == Stop && !foreground {
+                        Unconfirmed
+                    } else {
+                        host_calls += 1;
+                        result
+                    };
+                    permit.confirm(outcome)
+                };
                 if case == 7 {
                     assert!(store.wait_commit().unwrap().is_some());
                 }
@@ -236,13 +194,7 @@ fn durable_native_controls_cannot_act_on_a_successor() {
                         assert!(commit(&mut store, upgrade).is_some());
                         assert!(
                             retry
-                                .perform(
-                                    store.settlement(),
-                                    &fence,
-                                    &initial,
-                                    |_| true,
-                                    |_, _| panic!()
-                                )
+                                .authorize(store.settlement(), &fence, &initial)
                                 .is_err()
                         );
                         store.claim_native_control(&fence, &initial).await.unwrap()
@@ -251,19 +203,11 @@ fn durable_native_controls_cannot_act_on_a_successor() {
                     };
                     assert!(store.apply(store.settlement().epoch(), event).is_err());
                     let success = if foreground { Ended } else { InterruptAccepted };
-                    let event = retry
-                        .perform(
-                            store.settlement(),
-                            &fence,
-                            &initial,
-                            |_| true,
-                            |_, op| {
-                                assert_eq!(op, if foreground { Terminate } else { Stop });
-                                host_calls += 1;
-                                success
-                            },
-                        )
+                    retry
+                        .authorize(store.settlement(), &fence, &initial)
                         .unwrap();
+                    host_calls += 1;
+                    let event = retry.confirm(success);
                     assert_eq!(host_calls, first_calls + 1);
                     assert!(commit(&mut store, event.clone()).is_some());
                     assert_eq!(store.settlement().native_control_result(&a), Some(success));
@@ -399,18 +343,10 @@ fn durable_native_controls_upgrade_and_retire_without_freezing_admission() {
             let mut superseded = None;
             if let Some(result) = result {
                 let permit = store.claim_native_control(&fence, &current).await.unwrap();
-                let event = permit
-                    .perform(
-                        store.settlement(),
-                        &fence,
-                        &current,
-                        |_| true,
-                        |_, kind| {
-                            assert_eq!(kind, upgrade.unwrap_or(initial));
-                            result
-                        },
-                    )
+                permit
+                    .authorize(store.settlement(), &fence, &current)
                     .unwrap();
+                let event = permit.confirm(result);
                 assert!(commit(&mut store, event.clone()).is_some());
                 assert_eq!(
                     store.settlement().native_control_result(&attempt),

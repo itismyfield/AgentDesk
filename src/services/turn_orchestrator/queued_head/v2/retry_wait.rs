@@ -164,22 +164,6 @@ impl Owner {
         Ok(false)
     }
 
-    pub fn enter_retry_wait_granted(
-        &mut self,
-        (front, grant): (&Front, u64),
-        cause: RetryCause,
-        now: u64,
-    ) -> Result<Option<u64>, String> {
-        let granted = self.grant_number_of(front) == Some(grant)
-            && self
-                .front()
-                .is_some_and(|current| is_front(&current, front));
-        if !granted {
-            return Ok(None);
-        }
-        self.enter_retry_wait(front, cause, now, None)
-    }
-
     pub fn enter_retry_wait_claimed(
         &mut self,
         (front, number): (&Front, u64),
