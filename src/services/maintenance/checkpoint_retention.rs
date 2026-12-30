@@ -27,14 +27,26 @@ pub fn prune_stale_checkpoint_files(
         .flatten()
         .filter_map(|entry| channel_stem(entry.file_name().to_str()?))
         .collect();
+    let mut transferred = HashSet::new();
     for binding in registered {
         if dir.ends_with(binding.owner_provider.as_str()) {
             channels.remove(&binding.channel_id);
+        } else {
+            transferred.insert(binding.channel_id);
         }
     }
     channels
         .into_iter()
-        .map(|channel| prune_channel(dir, channel, now, max_checkpoint_age, cutoff))
+        .map(|channel| {
+            prune_channel(
+                dir,
+                channel,
+                now,
+                max_checkpoint_age,
+                cutoff,
+                transferred.contains(&channel),
+            )
+        })
         .sum()
 }
 
@@ -56,6 +68,7 @@ fn prune_channel(
     now: SystemTime,
     max_checkpoint_age: Duration,
     cutoff: SystemTime,
+    keep_scan: bool,
 ) -> usize {
     let checkpoint = dir.join(format!("{channel}.txt"));
     let scan = checkpoint.with_extension("sweep.json");
@@ -66,7 +79,10 @@ fn prune_channel(
             .and_then(|mtime| now.duration_since(mtime).ok())
             .is_some_and(|age| age > max_checkpoint_age)
     };
-    let old = |path: &Path| runtime_retention::regular_file_expired(path, cutoff);
+    let old = |path: &Path| {
+        !(keep_scan && (path == scan || path == scan_lock))
+            && runtime_retention::regular_file_expired(path, cutoff)
+    };
     if !checkpoint_expired() && !old(&scan) && !old(&checkpoint_lock) && !old(&scan_lock) {
         return 0;
     }

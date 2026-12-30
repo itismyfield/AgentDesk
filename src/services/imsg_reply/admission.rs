@@ -7,7 +7,7 @@ use sqlx::PgPool;
 
 use crate::db::imsg_reply::{
     AdmissionIdentity, AdmissionSettlement, DeliveryAuditEntry, Obligation, read_obligation,
-    reserve_admission, reserve_admission_for_source, settle_admission, settle_audited_admission,
+    reserve_admission_for_source, settle_admission, settle_audited_admission,
     stage_audited_admission,
 };
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
@@ -55,7 +55,6 @@ async fn replay(
     pool: &PgPool,
     row: &Obligation,
     identity: &AdmissionIdentity<'_>,
-    source: &str,
     legacy_hash: &str,
 ) -> AdmissionResponse {
     let (stored_parent, stored_hash) = super::agy_input::split_hash(&row.request_hash);
@@ -65,7 +64,7 @@ async fn replay(
     } else {
         legacy_hash
     };
-    if row.source != source
+    if row.source != "external"
         || row.agent_id != identity.agent_id
         || row.channel_id != identity.channel_id
         || row.person_id != identity.person_id
@@ -76,7 +75,8 @@ async fn replay(
     }
     match row.admission.as_str() {
         "admitting" => {
-            let path = audit_receipts::origin_path(pool, &row.origin_id, source, &row.request_hash);
+            let path =
+                audit_receipts::origin_path(pool, &row.origin_id, "external", &row.request_hash);
             let pending = row
                 .admission_result
                 .clone()
@@ -94,7 +94,7 @@ async fn replay(
         "unknown" => failure(StatusCode::ACCEPTED, "admission_unknown"),
         "admitted" => {
             if let Some(path) =
-                audit_receipts::origin_path(pool, &row.origin_id, source, &row.request_hash)
+                audit_receipts::origin_path(pool, &row.origin_id, "external", &row.request_hash)
             {
                 audit_receipts::remove(&path);
             }
@@ -142,15 +142,13 @@ async fn finish_audited(
 pub async fn replay_existing(
     pool: &PgPool,
     input: &AdmissionInput<'_>,
-    source: &str,
 ) -> Option<AdmissionResponse> {
-    replay_with_hash(pool, input, source, &request_hash(input)).await
+    replay_with_hash(pool, input, &request_hash(input)).await
 }
 
 pub async fn replay_with_hash(
     pool: &PgPool,
     input: &AdmissionInput<'_>,
-    source: &str,
     hash: &str,
 ) -> Option<AdmissionResponse> {
     let Ok(person_id) = i64::try_from(input.author_id) else {
@@ -177,7 +175,7 @@ pub async fn replay_with_hash(
         person_id,
         request_hash: hash,
     };
-    Some(replay(pool, &row, &identity, source, &legacy_request_hash(input)).await)
+    Some(replay(pool, &row, &identity, &legacy_request_hash(input)).await)
 }
 
 pub type AuditedDelivery = (
@@ -188,7 +186,6 @@ pub type AuditedDelivery = (
 pub async fn deliver_once<A, AF, D, DF, S>(
     pool: &PgPool,
     input: &AdmissionInput<'_>,
-    source: &str,
     authorize: A,
     deliver: D,
     serialize: S,
@@ -201,12 +198,12 @@ where
     S: FnOnce(Result<HumanInputDelivery, HumanInputError>) -> AdmissionResponse,
 {
     let hash = request_hash(input);
-    deliver_with_hash(pool, (input, source, &hash), authorize, deliver, serialize).await
+    deliver_with_hash(pool, (input, &hash), authorize, deliver, serialize).await
 }
 
 pub async fn deliver_with_hash<A, AF, D, DF, S>(
     pool: &PgPool,
-    (input, source, request_hash): (&AdmissionInput<'_>, &str, &str),
+    (input, request_hash): (&AdmissionInput<'_>, &str),
     authorize: A,
     deliver: D,
     serialize: S,
@@ -232,18 +229,12 @@ where
         person_id,
         request_hash,
     };
-    let reserved = if source == "imessage" {
-        reserve_admission(pool, &identity).await
-    } else {
-        reserve_admission_for_source(pool, &identity, source).await
-    };
+    let reserved = reserve_admission_for_source(pool, &identity, "external").await;
     match reserved {
         Ok(true) => {}
         Ok(false) => {
             return match read_obligation(pool, input.origin_id).await {
-                Ok(Some(row)) => {
-                    replay(pool, &row, &identity, source, &legacy_request_hash(input)).await
-                }
+                Ok(Some(row)) => replay(pool, &row, &identity, &legacy_request_hash(input)).await,
                 _ => failure(StatusCode::SERVICE_UNAVAILABLE, "admission_unavailable"),
             };
         }
@@ -292,7 +283,7 @@ where
             "kind": settlement.kind,
             "turn_id": settlement.turn_id,
         });
-        let path = audit_receipts::origin_path(pool, input.origin_id, source, request_hash);
+        let path = audit_receipts::origin_path(pool, input.origin_id, "external", request_hash);
         audit_receipts::save(path.as_deref(), &pending);
         let mut staged = stage_audited_admission(pool, input.origin_id, &pending).await;
         if matches!(

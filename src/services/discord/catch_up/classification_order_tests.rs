@@ -374,6 +374,27 @@ impl TestCatchUpApi {
     }
 }
 
+fn history_page<'a>(
+    messages: impl Iterator<Item = &'a serenity::Message>,
+    request: CatchUpFetchRequest,
+) -> Vec<serenity::Message> {
+    let mut page: Vec<_> = messages
+        .filter(|message| match request.cursor {
+            Some(CatchUpFetchCursor::Before(id)) => message.id.get() < id,
+            Some(CatchUpFetchCursor::After(id)) => message.id.get() > id,
+            None => true,
+        })
+        .collect();
+    page.sort_unstable_by_key(|message| std::cmp::Reverse(message.id));
+    let limit = usize::from(request.limit.min(100));
+    if matches!(request.cursor, Some(CatchUpFetchCursor::After(_))) {
+        page.drain(..page.len().saturating_sub(limit));
+    } else {
+        page.truncate(limit);
+    }
+    page.into_iter().cloned().collect()
+}
+
 impl CatchUpDiscordApi for TestCatchUpApi {
     fn discord_http(&self) -> Option<&Arc<serenity::Http>> {
         self.history_http.as_ref().or(self.http.as_ref())
@@ -413,20 +434,11 @@ impl CatchUpDiscordApi for TestCatchUpApi {
                     .await;
             }
             if self.http.is_some() {
-                return Ok(self
+                let history = self
                     .messages
                     .iter()
-                    .filter(|msg| {
-                        ids::channel_id(msg.channel_id) == channel_id
-                            && match request.cursor {
-                                Some(CatchUpFetchCursor::Before(id)) => msg.id.get() < id,
-                                Some(CatchUpFetchCursor::After(id)) => msg.id.get() > id,
-                                None => true,
-                            }
-                    })
-                    .take(request.limit.into())
-                    .cloned()
-                    .collect());
+                    .filter(|msg| ids::channel_id(msg.channel_id) == channel_id);
+                return Ok(history_page(history, request));
             }
             let call = self.fetch_calls.fetch_add(1, Ordering::Relaxed);
             if let Some(fetches) = &self.scripted_fetches {
@@ -1426,6 +1438,7 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
     });
     let mid = ids::message_id(msg.id);
     let old = message_id_with_age(3, Duration::from_secs(4000));
+    let followup = message_id_with_age(5, Duration::from_secs(540));
     let mut messages = (1..=50)
         .map(|n| {
             discord_message(
@@ -1437,6 +1450,10 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
             )
         })
         .collect::<Vec<_>>();
+    messages.insert(
+        0,
+        discord_message(thread, followup, HUMAN_ID, false, "follow-up"),
+    );
     messages.extend([
         msg,
         discord_message(thread, old, HUMAN_ID, false, "before first scan"),
@@ -1451,7 +1468,7 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
             .await
             .is_empty()
     );
-    assert_eq!(queued_sources(&shared, thread).await, [old, mid]);
+    assert_eq!(queued_sources(&shared, thread).await, [old, mid, followup]);
     let mailbox =
         crate::services::chat::catch_up::fixtures::queued_items_for_tests(&shared, thread).await;
     assert_eq!(

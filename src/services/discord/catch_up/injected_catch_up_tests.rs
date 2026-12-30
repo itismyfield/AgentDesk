@@ -292,7 +292,7 @@ async fn both_phases_refresh_custody_without_replaying_an_answered_command() {
         .collect::<Vec<_>>();
     assert_eq!((second, queued), (1, vec![fresh]));
     assert_eq!(checkpoint(&shared, channel), Some(anchor.get()));
-    assert_eq!(scan_progress::read(&provider, channel), Some(anchor.get()));
+    assert_eq!(scan_progress::read(channel), Some(anchor.get()));
     assert_eq!(state.open_barriers[&channel].barrier, held.get());
 }
 
