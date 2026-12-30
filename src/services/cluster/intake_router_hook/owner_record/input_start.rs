@@ -48,6 +48,7 @@ pub async fn admit_source(
                AND o.generation=d.owner_generation AND o.status='active' AND o.routing_cleanup IS NULL) AS owned
            FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id AND r.provider=d.provider AND r.channel_id=d.channel_id
            WHERE r.replay_request_key=$1 AND ($8::bigint IS NULL OR d.id=$8)
+           FOR UPDATE OF d, r
          ), eligible AS (
            SELECT * FROM delivery WHERE matches_input AND owned AND writer_ready AND routing_state='admitted'
              AND (($8 IS NOT NULL AND status='spawned') OR ($6 IS NOT NULL AND status IN ('spawned','done')))
