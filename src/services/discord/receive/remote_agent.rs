@@ -32,7 +32,12 @@ pub async fn consumes(
     let settings = data.shared.settings.read().await.clone();
     let bot_ids = roles.with_allowed(&settings.allowed_bot_ids);
     let known = bot_ids.is_known_sender(author);
-    if bot_ids.notify == Some(author)
+    if (binding.personal()
+        && (known
+            || message.author.bot
+            || message.author.system
+            || !binding.admits_writer(author, settings.owner_user_id)))
+        || bot_ids.notify == Some(author)
         || (!known && (message.author.bot || !settings.allows_human_input(author)))
         || (known && !should_admit_turn_message(bot_ids, message))
         || !settings::bot_settings_allow_channel(&settings, channel)
@@ -81,7 +86,7 @@ pub async fn consumes(
             return Ok(true);
         }
         let pool = data.shared.pg_pool.as_ref();
-        remote_agent_mailbox::accept(
+        let accepted = remote_agent_mailbox::accept(
             pool.ok_or("remote mailbox storage unavailable")?,
             NewRequest {
                 discord_message_id: message.id.get(),
@@ -89,12 +94,32 @@ pub async fn consumes(
                 origin_channel_id: channel.get(),
                 reply_bot_identity,
                 service: &binding.service,
+                grok_agent: binding.grok_agent.as_deref(),
                 mailbox: remote_agents::mailbox().ok_or("remote mailbox unavailable")?,
                 text: &message.content,
-                timeout_secs: 600,
+                timeout_secs: if binding.personal() { 2400 } else { 600 },
             },
         )
-        .await?;
+        .await;
+        if accepted == Err(remote_agent_mailbox::Error::Secret) {
+            if http::send_notice(
+                &ctx.http,
+                channel,
+                "비밀값이 있어 보내지 않았어요.",
+                "전송 중단",
+                None,
+            )
+            .await
+            .is_err()
+            {
+                tracing::warn!(
+                    message_id = message.id.get(),
+                    "remote mailbox refusal notice failed"
+                );
+            }
+        } else {
+            accepted?;
+        }
         Ok(true)
     }
     .await;

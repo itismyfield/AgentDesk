@@ -37,6 +37,81 @@ pub struct RemoteBinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_bot: Option<String>,
     pub service: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grok_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer_user_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication: Option<ChannelPublication>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelPublication {
+    pub guild_id: u64,
+    pub reply_bot_user_id: u64,
+}
+
+pub fn is_pull(service: &str) -> bool {
+    matches!(service, "pickle" | "pickle-b" | "muse")
+}
+
+impl RemoteBinding {
+    pub fn personal(&self) -> bool {
+        self.service == "grokbot" || is_pull(&self.service)
+    }
+
+    pub fn admits_writer(&self, author: u64, owner: Option<u64>) -> bool {
+        match self.service.as_str() {
+            "pickle-b" => {
+                self.writer_user_id == Some(author) && owner.is_some_and(|id| id != author)
+            }
+            _ => owner == Some(author),
+        }
+    }
+
+    fn validate_target(&self) -> Result<()> {
+        let service = self.service.as_str();
+        ensure!(
+            match (service, self.grok_agent.as_deref()) {
+                ("grokbot", Some(name)) =>
+                    !name.is_empty()
+                        && name.len() <= 128
+                        && name == name.trim()
+                        && !name.starts_with('-')
+                        && !name.chars().any(char::is_control),
+                ("grokbot", None) | (_, Some(_)) => false,
+                _ => true,
+            },
+            "grokbot needs a fixed agent name"
+        );
+        ensure!(
+            self.writer_user_id != Some(0)
+                && self.writer_user_id.is_some() == (service == "pickle-b"),
+            "only the secondary pickup account requires a writer"
+        );
+        if self.personal() {
+            let slot = if service == "pickle-b" {
+                "pickle"
+            } else {
+                service
+            };
+            ensure!(
+                self.reply_bot.as_deref() == Some(slot),
+                "remote channel needs its service reply bot"
+            );
+        }
+        if let Some(target) = &self.publication {
+            ensure!(
+                is_pull(service)
+                    && target.guild_id != 0
+                    && target.reply_bot_user_id != 0
+                    && target.reply_bot_user_id != self.ingress_bot_user_id,
+                "invalid pickup publication"
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -122,7 +197,13 @@ impl RemoteAgentsConfig {
             );
         }
         let mut channels = HashSet::new();
+        let mut targets = HashSet::new();
         for binding in &self.bindings {
+            binding.validate_target()?;
+            ensure!(
+                !binding.personal() || targets.insert((&binding.service, &binding.grok_agent)),
+                "duplicate remote channel target"
+            );
             let channel = binding.channel_id;
             ensure!(
                 channels.insert(channel),
@@ -169,8 +250,18 @@ pub fn binding(channel: u64) -> Option<&'static RemoteBinding> {
         .find(|binding| binding.channel_id == channel)
 }
 
-pub fn publication() -> Option<&'static Publication> {
-    BOOT.get()?.config.publication.as_ref()
+pub fn publication(service: &str) -> Option<Publication> {
+    let config = &BOOT.get()?.config;
+    if service == CALLABLE_SERVICE {
+        return config.publication.clone();
+    }
+    let binding = config.bindings.iter().find(|b| b.service == service)?;
+    let target = binding.publication.as_ref()?;
+    Some(Publication {
+        channel_id: binding.channel_id,
+        guild_id: target.guild_id,
+        reply_bot_user_id: target.reply_bot_user_id,
+    })
 }
 
 pub fn mailbox() -> Option<&'static Mailbox> {
@@ -199,6 +290,44 @@ pub(crate) fn requires_storage() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_binding_contract() {
+        use serde_json::json;
+        let parse = |bindings| {
+            serde_json::from_value::<RemoteAgentsConfig>(json!({
+                "mailbox":{"home_node":"single-node","register":"127.0.0.1:1","replies":"127.0.0.1:2"},
+                "bindings":bindings
+            })).unwrap()
+        };
+        let mut bindings = json!([
+            {"channel_id":1,"ingress_bot_user_id":6,"reply_bot":"grokbot","service":"grokbot","grok_agent":"a"},
+            {"channel_id":2,"ingress_bot_user_id":6,"reply_bot":"grokbot","service":"grokbot","grok_agent":"b"},
+            {"channel_id":3,"ingress_bot_user_id":6,"reply_bot":"pickle","service":"pickle"},
+            {"channel_id":4,"ingress_bot_user_id":6,"reply_bot":"pickle","service":"pickle-b","writer_user_id":8},
+            {"channel_id":5,"ingress_bot_user_id":6,"reply_bot":"muse","service":"muse",
+             "publication":{"guild_id":9,"reply_bot_user_id":10}}
+        ]);
+        let config = parse(bindings.clone());
+        config.validate(false).unwrap();
+        for (i, b) in config.bindings.iter().enumerate() {
+            assert_eq!(b.admits_writer(7, Some(7)), i != 3);
+            assert_eq!(b.admits_writer(8, Some(7)), i == 3);
+        }
+        for (i, key, value) in [
+            (0, "grok_agent", json!("b")),
+            (1, "grok_agent", json!(null)),
+            (2, "writer_user_id", json!(8)),
+            (3, "writer_user_id", json!(null)),
+            (4, "reply_bot", json!("pickle")),
+            (1, "publication", bindings[4]["publication"].clone()),
+        ] {
+            let original = bindings[i][key].take();
+            bindings[i][key] = value;
+            assert!(parse(bindings.clone()).validate(false).is_err());
+            bindings[i][key] = original;
+        }
+    }
 
     #[test]
     fn external_calls_are_refused_unless_an_agent_is_listed_for_dot() {
