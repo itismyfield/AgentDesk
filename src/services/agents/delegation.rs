@@ -17,6 +17,7 @@ use crate::db::postgres::shared_config;
 use crate::db::turns::{OriginReceipt, find_agent_input_receipt};
 use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::channel_owner;
+use adk_runtime::services::tui_task_card::{markdown_fence_marker, strip_markdown_line_prefix};
 
 pub mod thread_worker;
 
@@ -828,8 +829,13 @@ pub fn request_title(prompt: &str) -> String {
 }
 
 fn title(masked: &str) -> String {
-    let first_line = masked.trim().lines().next().unwrap_or_default();
-    format!("위임 · {}", clip(first_line.trim_end(), TITLE_CHARS).0)
+    static BOLD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(^|[^0-9A-Za-z_])\*\*([^*\s/](?:.*?[^*\s/])??)\*\*")
+            .expect("valid bold markdown regex")
+    });
+    let first_line = masked.trim().lines().next().unwrap_or_default().trim_end();
+    let plain = BOLD.replace_all(strip_markdown_line_prefix(first_line), "$1$2");
+    format!("위임 · {}", clip(plain.trim(), TITLE_CHARS).0)
 }
 
 fn masked_text(text: &str) -> String {
@@ -887,7 +893,7 @@ async fn change(pool: &PgPool, key: &str, patch: Value) -> Result<bool, String> 
 fn preview(text: &str) -> String {
     let lines = text
         .lines()
-        .filter(|s| !s.trim().is_empty())
+        .filter(|s| !s.trim().is_empty() && markdown_fence_marker(s).is_none())
         .map(short_text);
     let mut last: Vec<_> = lines.rev().take(2).collect();
     last.reverse();
