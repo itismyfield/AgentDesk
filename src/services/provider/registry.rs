@@ -93,7 +93,6 @@ pub mod fixture {
             id: adapter.provider_id(),
             aliases: &[],
             display_name: "Limited CLI",
-            channel_suffix: None,
             default_channel_provider: false,
             capabilities: adapter.supported_capabilities(),
             execution_adapter: adapter,

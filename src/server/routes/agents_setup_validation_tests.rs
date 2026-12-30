@@ -154,10 +154,11 @@ impl Definitions {
 
 #[tokio::test]
 async fn codex_only_registration_and_execution_lookup_agree_pg() {
-    use crate::domain::agent_handoff::AgentHandoffChannelKind;
     use crate::services::{chat::handoff::handoff_channel, cluster::agent_execution_node};
     let fixture = Definitions::open("codex registration").await;
-    let request = json!({"id":"solo", "name":"Solo", "discord_channel_cdx": CHANNEL});
+    let request = json!({
+        "id": "solo", "name": "Solo", "provider": "codex", "discord_channel_id": CHANNEL
+    });
     let (_, Json(created)) = agents_crud::create_agent(
         State(fixture.state.clone()),
         Json(serde_json::from_value(request).unwrap()),
@@ -169,8 +170,7 @@ async fn codex_only_registration_and_execution_lookup_agree_pg() {
         .await
         .unwrap()
         .unwrap();
-    let (_, provider, channel) =
-        handoff_channel(&bindings, "solo", AgentHandoffChannelKind::Cc).unwrap();
+    let (_, provider, channel) = handoff_channel(&bindings, "solo").unwrap();
     assert_eq!(provider, ProviderKind::Codex);
     assert_eq!(channel.to_string(), CHANNEL);
     assert!(
@@ -268,7 +268,10 @@ async fn an_edited_agent_survives_restarts_and_a_failed_config_write_changes_not
     let refused = agents.refuse_writes();
     let lost = agents.patch(AGENT, json!({"name": "Lost"})).await;
     let error = lost.unwrap_err();
-    assert!(error.message().contains("typed section agents"), "{error}");
+    assert!(
+        error.message().contains("Failed to parse config"),
+        "{error}"
+    );
     assert_eq!(agents.rows().await, expected);
     assert_eq!(std::fs::read_to_string(agents.path()).unwrap(), refused);
     agents.close().await;
@@ -288,7 +291,10 @@ async fn a_deleted_agent_stays_deleted_after_a_restart_and_its_id_can_be_used_ag
     let stored = agents.rows().await;
     let refused = agents.refuse_writes();
     let error = agents.delete(AGENT).await.unwrap_err();
-    assert!(error.message().contains("typed section agents"), "{error}");
+    assert!(
+        error.message().contains("Failed to parse config"),
+        "{error}"
+    );
     assert_eq!(agents.rows().await, stored);
     assert_eq!(std::fs::read_to_string(agents.path()).unwrap(), refused);
     agents.close().await;
@@ -414,17 +420,18 @@ async fn a_refused_edit_leaves_the_prompt_file_alone_pg() {
     await_within(row.execute(&agents.pool), WAIT_CAP)
         .await
         .unwrap();
-    let prompt =
-        |id: &str| crate::services::agent_prompt::resolve_agent_prompt_path(id, None).unwrap();
-    for id in [AGENT, "retired"] {
-        std::fs::create_dir_all(prompt(id).parent().unwrap()).unwrap();
-        std::fs::write(prompt(id), "before").unwrap();
-    }
+    let prompts = [AGENT, "retired"].map(|id| {
+        let path = crate::services::agent_prompt::resolve_agent_prompt_path(id, None).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "before").unwrap();
+        (id, path)
+    });
+    let prompts = std::collections::HashMap::from(prompts);
     let refused = async |id: &str, mut edit: Value| {
         edit["prompt_content"] = json!("after");
         let error = agents.patch(id, edit).await.unwrap_err();
         assert_eq!(
-            std::fs::read_to_string(prompt(id)).unwrap(),
+            std::fs::read_to_string(&prompts[id]).unwrap(),
             "before",
             "{error}"
         );
@@ -432,7 +439,7 @@ async fn a_refused_edit_leaves_the_prompt_file_alone_pg() {
     };
     let unknown = json!({"provider": "no-such-provider"});
     assert_eq!(refused(AGENT, unknown).await, StatusCode::BAD_REQUEST);
-    let cleared = json!({"discord_channel_cc": ""});
+    let cleared = json!({"discord_channel_id": ""});
     assert_eq!(refused(AGENT, cleared).await, StatusCode::BAD_REQUEST);
     let profile = json!({"auth_profile": 7});
     assert_eq!(refused(AGENT, profile).await, StatusCode::BAD_REQUEST);
@@ -453,14 +460,13 @@ async fn a_provider_change_moves_the_only_channel_and_keeps_several_pg() {
     let agents = Definitions::open("agent provider").await;
     let single = json!({"id": AGENT, "name": "Single", "discord_channel_id": CHANNEL});
     agents.create(single).await.unwrap();
-    let pair = json!({"id": "pair", "name": "Pair", "discord_channel_cc": "201", "discord_channel_cdx": "202"});
+    let pair = json!({"id": "pair", "name": "Pair", "discord_channel_id": "201"});
     agents.create(pair).await.unwrap();
     let mut config = agents.config();
-    let mut channel = config.agents[0].channels.get("claude").unwrap().clone();
-    channel.provider = Some("claude".into());
-    channel.model = Some("claude-only".into());
+    let mut channel = config.agents[0].channel.as_ref().unwrap().clone();
+    channel.providers.entry("claude".into()).or_default().model = Some("claude-only".into());
     channel.workspace = Some("/srv/kept".into());
-    config.agents[0].channels.insert("claude", channel);
+    config.agents[0].channel = Some(channel);
     crate::config::save_to_path(&agents.path(), &config).unwrap();
 
     for id in [AGENT, "pair"] {
@@ -476,8 +482,7 @@ async fn a_provider_change_moves_the_only_channel_and_keeps_several_pg() {
     };
     let kept = Some("/srv/kept".to_owned());
     assert_eq!(role(CHANNEL), (ProviderKind::Codex, None, kept));
-    assert_eq!(role("201"), (ProviderKind::Claude, None, None));
-    assert_eq!(role("202"), (ProviderKind::Codex, None, None));
+    assert_eq!(role("201"), (ProviderKind::Codex, None, None));
     let stored = crate::db::agents::load_agent_channel_bindings_pg(&agents.pool, AGENT);
     let stored = await_within(stored, WAIT_CAP).await.unwrap().unwrap();
     assert_eq!(

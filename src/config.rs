@@ -38,7 +38,7 @@ pub use agent_memory::{
     MemoryConfig, SecretaryScope, SharedKnowledgeInjection,
 };
 mod agent_channels;
-pub use agent_channels::{AgentChannelConfig, AgentChannels, normalize_dispatch_profile};
+pub use agent_channels::{AgentChannelConfig, ChannelExecution, normalize_dispatch_profile};
 use agent_channels::{default_true, is_default};
 mod discord;
 pub use discord::{BotConfig, DiscordBotAuthConfig, DiscordConfig};
@@ -100,7 +100,7 @@ pub fn configured_workspaces() -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut workspaces = Vec::new();
     for agent in &config.agents {
-        for (_provider_key, channel) in agent.channels.iter() {
+        for (_provider_key, channel) in agent.binding() {
             let Some(workspace) = channel
                 .workspace()
                 .map(|value| crate::utils::format::expand_tilde_string(&value))
@@ -166,7 +166,7 @@ pub struct Config {
     pub shared_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "agent_memory::deserialize_agents")]
     pub agents: Vec<AgentDef>,
     #[serde(default)]
     pub github: GitHubConfig,
@@ -402,7 +402,7 @@ mod runtime_hook_registry_config_tests {
                 "  tui_hook_buffer_ttl_secs: 60\n  tui_unclaimed_stop_delay_ms: 1500\n",
                 "agents:\n  - id: a\n    name: A\n    aliases: [x]\n    wake_word: w\n",
                 "    voice_enabled: false\n    sensitivity_mode: conservative\n    voice: {channel_id: '2'}\n",
-                "    channels:\n      claude: {id: '41'}\n",
+                "    channel: {id: '41'}\n",
             ),
         )
         .unwrap();

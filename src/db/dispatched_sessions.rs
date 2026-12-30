@@ -434,10 +434,12 @@ pub async fn load_agent_status_payload_pg(
 ) -> Result<Option<serde_json::Value>, String> {
     sqlx::query_scalar(
         "SELECT to_jsonb(payload) FROM (
-            SELECT a.id, a.name, a.name_ko, s.status, s.session_info, a.provider AS cli_provider,
-                   a.avatar_emoji, a.discord_channel_id, a.discord_channel_alt, a.discord_channel_cc,
-                   a.discord_channel_cdx, a.discord_channel_cdx AS discord_channel_id_codex
-            FROM agents a LEFT JOIN sessions s ON s.agent_id = a.id AND s.session_key = $2
+            SELECT a.id, a.name, a.name_ko, s.status, s.session_info,
+                   COALESCE(k.value::jsonb->>'provider', a.provider) AS cli_provider,
+                   a.avatar_emoji, a.discord_channel_id
+            FROM agents a
+            LEFT JOIN kv_meta k ON k.setting_name='channel_ai' AND k.scope_key=a.discord_channel_id
+            LEFT JOIN sessions s ON s.agent_id = a.id AND s.session_key = $2
             WHERE a.id = $1
          ) payload",
     )

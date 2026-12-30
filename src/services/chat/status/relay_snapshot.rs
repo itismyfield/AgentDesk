@@ -26,7 +26,7 @@ pub fn build_relay_health_snapshot(
         if front_wait
             .as_ref()
             .is_some_and(|front| front.waits_for_turn)
-            && autonomous::progressing(channel_id)
+            && autonomous::progressing(channel_id, provider)
         {
             RelayActiveTurn::ExplicitBackground
         } else {
@@ -47,7 +47,7 @@ pub fn build_relay_health_snapshot(
     let writer_active = mailbox_has_cancel_token
         && match ProviderKind::from_str(provider) {
             Some(provider) if uses_relay(&provider, channel_id) => {
-                crate::services::chat::agy_delivery::custody_open(channel_id)
+                crate::services::chat::agy_delivery::custody_for(channel_id, provider.as_str())
             }
             Some(ProviderKind::Claude | ProviderKind::Codex) => {
                 crate::services::tui_o::cutover::owns_output(channel_id)

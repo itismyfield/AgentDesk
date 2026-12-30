@@ -356,7 +356,7 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         self.config = self.root / "fixture.yaml"
         self.config.write_text(
             "agents:\n  - id: adk-claude-tui-e2e\n"
-            f"    channels: {{claude: {{id: '{SAVED_CHANNEL}'}}}}\n", encoding="utf-8")
+            f"    channel: {{id: '{SAVED_CHANNEL}'}}\n", encoding="utf-8")
         self.detail = self.root / "detail.json"
         self.detail.write_text(json.dumps({"session_cores": {"hc/local": "reachable"}, "tui_o_writer_readiness": [
             {"provider": "claude", "channel_id": SAVED_CHANNEL, "session_host": HC}]}))
@@ -425,7 +425,7 @@ class UserVisibleTurnVerdict(unittest.TestCase):
                 (self.root / "mismatched.yaml").rename(self.config)
             elif case == "other agent only":
                 self.config.write_text("agents:\n  - id: other-agent\n"
-                                       f"    channels: {{claude: {{id: '{SAVED_CHANNEL}'}}}}\n", encoding="utf-8")
+                                       f"    channel: {{id: '{SAVED_CHANNEL}'}}\n", encoding="utf-8")
             with self.subTest(config=case):
                 rc, line = self.judge_cli(report, driver_rc=0)
                 self.assertEqual(rc, 1, line)
@@ -478,7 +478,7 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         self.assertEqual(path_cli(), (2, ""))
         self.config.write_text("[", encoding="utf-8")
         self.assertEqual(path_cli(), (2, ""))
-        self.config.write_text("agents:\n  - id: adk-claude-tui-e2e\n    channels: {claude: {id: '1'}}\n", encoding="utf-8")
+        self.config.write_text("agents:\n  - id: adk-claude-tui-e2e\n    channel: {id: '1'}\n", encoding="utf-8")
         self.assertEqual(path_cli(), (2, ""))
 
 class TransportEvidence(unittest.TestCase):
@@ -516,9 +516,9 @@ class CellResetTest(unittest.TestCase):
         self.addCleanup(self.lease_patch.stop)
         self.config.write_text("""agents:
   - id: adk-claude-tui-e2e
-    channels: {claude: {id: '222'}}
+    channel: {id: '222'}
   - id: adk-codex-tui-e2e
-    channels: {codex: {id: '333'}}
+    channel: {id: '333'}
 """, encoding="utf-8")
         self.detail_status = 200
         self.core_status = "reachable"
@@ -974,7 +974,7 @@ exit "$rc"
         entry = {"until": f"{time.gmtime().tm_year + 1}-12-27T14:10:00Z", "reason": "weekly quota reserved"}
         self.persisted_queues["antigravity"] = {}
         self.config.write_text(self.config.read_text() + """  - id: adk-agy-e2e
-    channels: {antigravity: {id: '444'}}
+    channel: {id: '444'}
 """)
         for content, paused in ((json.dumps({"antigravity": entry}), True), ("{", False),
                                 (json.dumps({"antigravity": {**entry, "until": "2000-01-01T00:00:00Z"}}), False)):

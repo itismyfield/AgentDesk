@@ -2,21 +2,38 @@ use super::*;
 use crate::services::chat::http::message_text;
 use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::bot_http::RuntimeHttpCache;
-use crate::services::chat::shared_state::PortFuture;
+use crate::services::chat::shared_state::{HistoryFloor, PortFuture};
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::http::{LightMethod, Request, Route};
 
 pub(in crate::services::chat) async fn build_reply_context(
     http: &serenity::Http,
+    pool: Option<&sqlx::PgPool>,
     channel_id: ChannelId,
     new_message: &serenity::Message,
 ) -> Option<String> {
-    new_message.message_reference.as_ref()?;
-    let ref_msg = new_message.referenced_message.as_ref()?;
+    let target = new_message
+        .message_reference
+        .as_ref()?
+        .message_id
+        .or_else(|| new_message.referenced_message.as_ref().map(|m| m.id))?;
+    let floor = match HistoryFloor::load(pool, channel_id.get()).await {
+        Ok(floor) => floor,
+        Err(error) => {
+            tracing::warn!(%channel_id, %error, "reply clear boundary unavailable");
+            return Some("[대화 초기화 여부를 확인할 수 없어 답글의 원문을 싣지 않았다.]".into());
+        }
+    };
+    let original = new_message
+        .referenced_message
+        .as_deref()
+        .filter(|m| m.id == target);
+    if target.get() <= floor.human || original.is_some_and(|m| !floor.selected(m)) {
+        return Some("[지운 대화의 글에 단 답글이라 내용을 싣지 않았다.]".into());
+    }
+    let ref_msg = original?;
     let history = Span::start(new_message.id.get(), "reply_history_http");
-    let page = serenity::builder::GetMessages::new()
-        .before(ref_msg.id)
-        .limit(4);
+    let page = serenity::GetMessages::new().before(ref_msg.id).limit(4);
     let preceding = admitted(ids::sdk_channel(channel_id).messages(http, page)).await;
     history.finish(if preceding.is_ok() {
         "read"
@@ -26,6 +43,7 @@ pub(in crate::services::chat) async fn build_reply_context(
     let preceding = preceding.unwrap_or_default();
     let preceding = preceding
         .iter()
+        .filter(|m| floor.allows(m))
         .map(|m| (m.author.name.as_str(), message_text(m)))
         .collect::<Vec<_>>();
     message_context(ref_msg, &preceding)
@@ -88,11 +106,7 @@ fn message_context(
     message: &serenity::Message,
     preceding_newest_first: &[(&str, &str)],
 ) -> Option<String> {
-    let attachments = message
-        .attachments
-        .iter()
-        .map(AttachmentReplyItem::from)
-        .collect::<Vec<_>>();
+    let attachments: Vec<_> = message.attachments.iter().map(Into::into).collect();
     format_reply_context(
         &message.author.name,
         message.id.get(),
@@ -295,6 +309,57 @@ mod tests {
                 "[End of reply context — the user's reply follows]"
             )
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reply_target_and_preceding_messages_obey_the_clear_floor_pg() -> anyhow::Result<()> {
+        use crate::db::session_transcripts::{
+            clear_fence_pg_tests::CLEARED, record_recent_context_boundary,
+        };
+        use crate::services::chat::terminal::relay_e2e::discord_mock as mock;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let channel = ChannelId::new(mock::CHANNEL_ID);
+        let pg = Some(&pool);
+        record_recent_context_boundary(pg, &channel.to_string(), &CLEARED).await?;
+        let old = mock::CHANNEL_ID + 1;
+        let new = (chrono::Utc::now().timestamp_millis() as u64 + 60_000 - 1_420_070_400_000) << 22;
+        let state = mock::DiscordMockState::new();
+        state.seed_history_message(mock::history_message_json(old, "cleared-walnut", false));
+        state.seed_history_message(mock::history_message_json(new - 1, "late-before", true));
+        state.seed_history_message(mock::history_message_json(new, "fresh-apricot", false));
+        let (proxy, gateway, server) = mock::start(state).await;
+        let ctx = mock::serenity_context(proxy, gateway).await;
+        let reply = |target, bot| -> serde_json::Result<serenity::Message> {
+            let mut message = mock::history_message_json(new + 2, "current", false);
+            message["message_reference"] = serde_json::json!({
+                "type":0, "channel_id":channel.to_string(), "message_id":format!("{target}")
+            });
+            message["referenced_message"] = mock::history_message_json(target, "target", bot);
+            serde_json::from_value(message)
+        };
+        let quote = |msg| build_reply_context(&ctx.http, pg, channel, msg);
+        let old_reply = reply(old, false)?;
+        let omitted = quote(&old_reply).await.unwrap();
+        assert!(omitted.contains("지운 대화의 글에 단 답글"));
+        assert!(!omitted.contains("target") && !omitted.contains("cleared-walnut"));
+        let card = reply(new + 1, true)?;
+        let text = quote(&card).await.unwrap();
+        assert!(
+            text.contains("target") && text.contains("fresh-apricot"),
+            "selected notification missing: {text}"
+        );
+        assert!(!text.contains("cleared-walnut") && !text.contains("late-before"));
+        let mut stale = reply(new + 1, true)?;
+        stale.referenced_message.as_mut().unwrap().message_reference =
+            old_reply.message_reference.clone();
+        let omitted = quote(&stale).await.unwrap();
+        assert!(omitted.contains("지운 대화의 글에 단 답글"));
+        server.abort();
+        pool.close().await;
+        db.drop().await;
+        Ok(())
     }
 
     #[cfg(unix)]

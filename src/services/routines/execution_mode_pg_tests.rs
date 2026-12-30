@@ -62,7 +62,7 @@ fn thread_definition(script_ref: &str) -> ExecutionDefinition {
 
 async fn insert_boot_agent(pool: &PgPool) {
     sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_cc)
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
          VALUES ('boot-agent', 'boot agent', 'claude', '6551001')",
     )
     .execute(pool)
@@ -1156,17 +1156,11 @@ async fn routine_thread_uses_saved_non_primary_provider_channel() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     insert_boot_agent(&pool).await;
-    let agy_parent = 8_484_201_u64;
-    sqlx::query("UPDATE agents SET provider_channels=$1 WHERE id='boot-agent'")
-        .bind(json!({"antigravity": agy_parent.to_string()}))
-        .execute(&pool)
-        .await
-        .unwrap();
     let store = store(&pool);
     let temp = tempfile::tempdir().unwrap();
     let (loader, script_ref) = input_script(temp.path(), "brief");
     for (chosen, expected, parent, thread) in [
-        (Some("antigravity"), "antigravity", agy_parent, 8_484_202),
+        (Some("antigravity"), "antigravity", PARENT, 8_484_202),
         (None, "claude", PARENT, 8_484_203),
         (Some("codex"), "codex", PARENT, 8_484_204),
     ] {
@@ -1213,36 +1207,23 @@ async fn routine_thread_uses_saved_non_primary_provider_channel() {
         .await
         .unwrap()
         .unwrap();
-        if expected == "codex" {
-            assert_eq!(outcome.status, "failed");
-            assert_eq!(
-                outcome.error.as_deref(),
-                Some("agent boot-agent has no codex provider channel for this routine")
-            );
-            assert!(bot.starts.lock().unwrap().is_empty());
-            assert!(mock.every_write().is_empty());
-        } else {
-            assert_eq!(outcome.status, "succeeded", "{:?}", outcome.error);
-            let result = outcome.result_json.unwrap();
-            assert_eq!(result["provider"], expected);
-            assert_eq!(result["input_thread_id"], thread.to_string());
-            bot.assert_start(thread, "brief", &row.id, &run, 1);
-            assert_eq!(
-                mock.calls_for(parent),
-                vec![format!("POST /api/v10/channels/{parent}/threads")]
-            );
-            assert_eq!(posted_bodies(&mock, thread).len(), 1);
-        }
+        assert_eq!(outcome.status, "succeeded", "{:?}", outcome.error);
+        let result = outcome.result_json.unwrap();
+        assert_eq!(result["provider"], expected);
+        assert_eq!(result["input_thread_id"], thread.to_string());
+        bot.assert_start(thread, "brief", &row.id, &run, 1);
+        assert_eq!(
+            mock.calls_for(parent),
+            vec![format!("POST /api/v10/channels/{parent}/threads")]
+        );
+        assert_eq!(posted_bodies(&mock, thread).len(), 1);
         let audit_channel: Option<String> =
             sqlx::query_scalar("SELECT detail->>'channel_id' FROM audit_logs WHERE action='run_now' AND detail->>'run_id'=$1")
                 .bind(&run)
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(
-            audit_channel,
-            (expected != "codex").then(|| parent.to_string())
-        );
+        assert_eq!(audit_channel, Some(parent.to_string()));
     }
     pool.close().await;
     db.drop().await;

@@ -53,23 +53,24 @@ seconds with content comparison, independently of native filesystem notification
 | `agents.*.provider` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.provider) |
 | `agents.*.link_previews` | live | `src/services/channel_roles/config_projection.rs` channel_link_previews_enabled (validated snapshot per lookup; defaults to false; applies to agent-authored text in the agent’s channels and their threads, including edits; slash responses and cards remain suppressed). |
 | `agents.*.claude.code_mode` | live | `src/services/claude/tui_session_launch.rs` launch_code_mode (validated snapshot per TUI launch). Set `claude: {code_mode: true}` on an agent entry to request Code Mode; omitted or `false` does not set or unset the mode on fresh TUI launches. Enabled launches request `1` through per-session `--settings` without exporting it in the shell. A user or managed `0` still wins. Reload affects new launches, not open panes. Resumes keep the verified transcript mode when known and otherwise do not override it. |
-| `agents.*.channels.*.o_home` | restart | `src/services/tui_o/channel_policy.rs` BootChannels::validate |
-| `agents.*.channels.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (discord_channel_id/alt/cc/cdx) |
-| `agents.*.channels.*.owner_id` | live | `src/services/discord/delegation_card.rs` component |
-| `agents.*.channels.*.name` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (target fallback when id absent) |
-| `agents.*.channels.*.aliases` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (target fallback only when id and name absent) |
-| `agents.*.channels.*.prompt_file` | live | `src/services/channel_roles/config_projection.rs` role_projection_from_channel via `src/services/channel_roles.rs` resolve_role_binding |
-| `agents.*.channels.*.workspace` | live | `src/services/channel_roles.rs` resolve_workspace |
-| `agents.*.channels.*.provider` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
-| `agents.*.channels.*.tui_hosting` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
-| `agents.*.channels.*.e2e_cell` | live | `src/services/chat/status/e2e_cells.rs` reads the validated snapshot |
-| `agents.*.channels.*.runtime` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
-| `agents.*.channels.*.model` | live | `src/services/channel_roles/config_projection.rs` role_projection_from_channel via `src/services/channel_roles.rs` resolve_role_binding |
-| `agents.*.channels.*.reasoning_effort` | live | `src/services/chat/models/launch.rs` channel_effort_level |
-| `agents.*.channels.*.thread_inherit` | live | `src/services/channel_roles/config_projection.rs` thread_inheritance_enabled (validated snapshot per intake) |
-| `agents.*.channels.*.peer_agents` | live | `src/services/channel_roles/config_projection.rs` role_projection_from_channel via `src/services/channel_roles.rs` resolve_role_binding |
-| `agents.*.channels.*.dispatch_profile` | live | `src/services/chat/settings/agentdesk_config.rs` resolve_dispatch_profile |
-| `agents.*.channels.*.isolate_override` | live | `src/services/chat/settings/agentdesk_config.rs` resolve_worktree_isolation_policy |
+| `agents.*.channel.o_home` | restart | `src/services/tui_o/channel_policy.rs` BootChannels::validate |
+| `agents.*.channel.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (discord_channel_id) |
+| `agents.*.channel.owner_id` | live | `src/services/discord/delegation_card.rs` component |
+| `agents.*.channel.name` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (target fallback when id absent) |
+| `agents.*.channel.aliases` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (target fallback only when id and name absent) |
+| `agents.*.channel.prompt_file` | live | `src/services/channel_roles/config_projection.rs` role_projection_from_channel via `src/services/channel_roles.rs` resolve_role_binding |
+| `agents.*.channel.workspace` | live | `src/services/channel_roles.rs` resolve_workspace |
+| `agents.*.channel.tui_hosting` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
+| `agents.*.channel.providers.*.tui_hosting` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
+| `agents.*.channel.e2e_cell` | live | `src/services/chat/status/e2e_cells.rs` reads the validated snapshot |
+| `agents.*.channel.runtime` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
+| `agents.*.channel.providers.*.runtime` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
+| `agents.*.channel.providers.*.model` | live | `src/services/channel_roles/config_projection.rs` role_projection_from_channel via `src/services/channel_roles.rs` resolve_role_binding |
+| `agents.*.channel.providers.*.reasoning_effort` | live | `src/services/chat/models/launch.rs` channel_effort_level |
+| `agents.*.channel.thread_inherit` | live | `src/services/channel_roles/config_projection.rs` thread_inheritance_enabled (validated snapshot per intake) |
+| `agents.*.channel.peer_agents` | live | `src/services/channel_roles/config_projection.rs` role_projection_from_channel via `src/services/channel_roles.rs` resolve_role_binding |
+| `agents.*.channel.dispatch_profile` | live | `src/services/chat/settings/agentdesk_config.rs` resolve_dispatch_profile |
+| `agents.*.channel.isolate_override` | live | `src/services/chat/settings/agentdesk_config.rs` resolve_worktree_isolation_policy |
 | `agents.*.peer_keywords` | live | `src/services/chat/settings/agentdesk_config.rs` load_peer_agents (directory only; validated snapshot per prompt) |
 | `agents.*.peer_directory` | live | `src/services/chat/settings/agentdesk_config.rs` load_peer_agents (validated snapshot per prompt) |
 | `agents.*.avatar_emoji` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.avatar_emoji) |
@@ -141,7 +142,6 @@ seconds with content comparison, independently of native filesystem notification
 | `routines.max_consecutive_failures` | restart | `src/server/routes/routines/helpers.rs` log_run (AppState.config) |
 | `onboarding.guild_id` | restart | `src/server/routes/agents.rs` agent_dispatched_sessions (effective_guild_id) |
 | `onboarding.default_categories` | live | `src/services/onboarding/channel.rs` apply_config_defaults (OnboardingConfig::resolve_category) |
-| `onboarding.provider_suffix_map` | live | `src/services/provider/runtime.rs` ProviderRuntimeExt::from_channel_suffix (current()) |
 | `onboarding.default_provider` | live | `src/config_live_reload.rs` default_channel_provider (current()) |
 | `memory.backend` | live | `src/services/channel_roles.rs` resolve_memory_settings calls `src/runtime_layout/mod.rs` load_memory_backend for the runtime root |
 | `memory.file.sak_path` | live | `src/runtime_layout/mod.rs` load_memory_backend (validated snapshot for the runtime root; disk only before publication or for another root) via runtime_layout/mod.rs:shared_agent_knowledge_path |

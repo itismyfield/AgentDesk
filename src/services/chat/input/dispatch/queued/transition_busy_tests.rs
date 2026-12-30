@@ -607,7 +607,7 @@ async fn missing_workspace_notifies_once_then_starts_the_next_message_pg() {
         f.root.path(),
         serde_json::json!([{
             "id":"project", "name":"Project", "provider":"codex",
-            "channels":{"codex":{"id":channel.to_string(),"workspace":workspace}}
+            "channel":{"id":channel.to_string(),"workspace":workspace}
         }]),
     );
     let api = chat::admin_host_guard::tests::Recorder::start_with(Arc::new(move |_, path| {
@@ -768,7 +768,7 @@ async fn recovered_and_forwarded_inputs_start_in_the_attached_folder_pg() {
             f.root.path(),
             serde_json::json!([{
                 "id":"parent", "name":"Parent", "provider":"codex",
-                "channels":{"codex":{"id":"8093310","workspace":f.root.path(),"thread_inherit":true}}
+                "channel":{"id":"8093310","workspace":f.root.path(),"thread_inherit":true}
             }]),
         );
         let _rest = chat::outbound::test_rest::install(f.http.clone());
@@ -1025,7 +1025,7 @@ async fn queued_before_self_delivery_routes_at_the_front_then_starts_once_pg() {
         "server": {},
         "cluster": {"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-b"},
         "agents":[{"id":"custody-agent","name":"fixture",
-            "channels":{"codex":{"id":channel.to_string(),"runtime":"tui","o_home":"mac-a"}}}],
+            "provider":"codex","channel":{"id":channel.to_string(),"runtime":"tui","o_home":"mac-a"}}],
         "tui_o":{"writer":{"all_tui":true}}
     }))
     .unwrap();

@@ -270,7 +270,7 @@ async fn agy_home_removal_admits_the_return_before_local_execution_pg() {
             "server": {}, "agy_acp":{"enabled":true},
             "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
             "agents":[{"id":"custody-agent","name":"fixture","o_home":home,
-                "channels":{"antigravity":{"id":f.channel,"runtime":"tui"}}}],
+                "provider":"antigravity","channel":{"id":f.channel,"runtime":"tui"}}],
             "tui_o":{"writer":{"channels":[8486019],"all_tui":false}}
         })).unwrap();
         crate::services::agy_acp::install(&config);

@@ -32,11 +32,11 @@ async fn provider_channels_antigravity_new_session_pg() {
     let thread = ChannelId::new(9_747_302);
     let host = HeadlessHost::with_thread(channel, thread, ProviderKind::Antigravity).await;
     sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_cc, discord_channel_cdx, provider_channels)
-         VALUES ($1, $1, 'claude', '101', '102', $2)",
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ($1, $1, 'antigravity', $2)",
     )
     .bind(agent)
-    .bind(json!({"claude":"101","codex":"102","antigravity":agy}))
+    .bind(&agy)
     .execute(&host.pool)
     .await
     .unwrap();
@@ -140,10 +140,10 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
         &host.pool,
         AGENT,
         Some(&parent.to_string()),
-        None,
+        "claude",
     )
     .await;
-    crate::db::agents::insert_agent_channels_for_tests(&host.pool, EXPERT, Some(expert), None)
+    crate::db::agents::insert_agent_channels_for_tests(&host.pool, EXPERT, Some(expert), "claude")
         .await;
     host.mock.add_thread_kind(worker.get(), parent.get(), 12);
     host.mock.add_thread_kind(requester.get(), parent.get(), 12);
@@ -191,7 +191,7 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
         .await
         .unwrap()
         .unwrap();
-    assert!(!bindings.all_channels().contains(&requester.to_string()));
+    assert!(!bindings.binds_channel(&requester.to_string()));
     let scope = delegation_requester(
         &host.pool,
         &host.registry,
@@ -253,20 +253,18 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
         .allowed_channel_ids
         .push(other.get());
     let mut other_only = bindings.clone();
-    other_only.discord_channel_cc = Some(other.to_string());
+    other_only.discord_channel_id = Some(other.to_string());
     assert_eq!(
         handoff_parent_turn_id(&host.pool, &host.registry, Some(&other_only), AGENT, None)
             .await
             .as_deref(),
         Some(other_id.as_str()),
     );
-    let mut multiple = bindings.clone();
-    multiple
-        .provider_channels
-        .insert("claude".to_owned(), other.to_string());
+    let mut unbound = bindings.clone();
+    unbound.discord_channel_id = None;
     assert_eq!(
-        handoff_parent_turn_id(&host.pool, &host.registry, Some(&multiple), AGENT, None).await,
-        None,
+        handoff_parent_turn_id(&host.pool, &host.registry, Some(&unbound), AGENT, None).await,
+        None
     );
     host.shared
         .settings
@@ -465,7 +463,7 @@ async fn first_turn_start_opens_after_input_restore_before_provider_reconcile_pg
         &host.pool,
         agent,
         Some(&channel.to_string()),
-        None,
+        "claude",
     )
     .await;
     let generation = crate::services::chat::runtime_store::generation_path().unwrap();
@@ -686,7 +684,7 @@ async fn owner_channel_deliver_is_admitted_pg() {
         &pool,
         agent,
         Some(&channel.to_string()),
-        None,
+        "claude",
     )
     .await;
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
@@ -831,7 +829,7 @@ async fn assert_origin_retry_audits_once(staging_failed: bool) {
         &pool,
         agent,
         Some(&channel.to_string()),
-        None,
+        "claude",
     )
     .await;
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
@@ -906,7 +904,7 @@ async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
         &pool,
         "equal-origin-agent",
         Some(&channel.to_string()),
-        None,
+        "claude",
     )
     .await;
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
@@ -958,7 +956,7 @@ async fn a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg() {
     let pool = pg_db.connect_and_migrate().await;
     let cc = 6_813_001_u64;
     let seed = crate::db::agents::insert_agent_channels_for_tests;
-    seed(&pool, "head-agent", Some(&cc.to_string()), None).await;
+    seed(&pool, "head-agent", Some(&cc.to_string()), "claude").await;
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     use crate::services::chat::status::{end_turn, hold_busy_channel, register_inject_runtime};
     let shared = register_inject_runtime(&registry, &[cc], Some(pool.clone())).await;
@@ -1058,7 +1056,7 @@ async fn turn_start_rejects_dm_user_id_without_starting_in_the_channel_pg() {
         &pool,
         "dm-start-agent",
         Some(&channel.to_string()),
-        None,
+        "claude",
     )
     .await;
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
@@ -1079,14 +1077,13 @@ async fn turn_start_rejects_dm_user_id_without_starting_in_the_channel_pg() {
 async fn target_and_author_gates_run_at_the_route_boundary_pg() {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
-    let (cc, cdx) = (6_245_101_u64, 6_245_102_u64);
-    let (cc_id, cdx_id) = (cc.to_string(), cdx.to_string());
+    let channel = 6_245_101_u64;
     let seed = crate::db::agents::insert_agent_channels_for_tests;
-    seed(&pool, "deliver-agent", Some(&cc_id), Some(&cdx_id)).await;
-    seed(&pool, "unbound-agent", None, None).await;
+    seed(&pool, "deliver-agent", Some(&channel.to_string()), "claude").await;
+    seed(&pool, "unbound-agent", None, "claude").await;
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
-    register_bot_auth_for_tests(&registry, "claude", cc, Some(100), vec![200], false).await;
-    register_bot_auth_for_tests(&registry, "codex", cdx, None, vec![200], true).await;
+    register_bot_auth_for_tests(&registry, "claude", channel, Some(100), vec![200], false).await;
+    register_bot_auth_for_tests(&registry, "codex", channel, None, vec![200], true).await;
     let app = router(Some(pool.clone()), Some(registry));
     let with = |extra: Value| {
         let mut payload = json!({"text": "status?", "author_discord_user_id": "200"});
@@ -1179,7 +1176,7 @@ mod s1a {
                 &pool,
                 "s1a-agent",
                 Some(&channel.to_string()),
-                None,
+                "claude",
             )
             .await;
             let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
@@ -1402,7 +1399,7 @@ async fn dashboard_tracks_turn_presence_despite_stale_last_tool_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = CHANNEL.to_string();
-    crate::db::agents::insert_agent_channels_for_tests(&pool, "presence", Some(&channel), None)
+    crate::db::agents::insert_agent_channels_for_tests(&pool, "presence", Some(&channel), "claude")
         .await;
     sqlx::query(
         "INSERT INTO sessions (session_key, instance_id, agent_id, provider, thread_channel_id,
@@ -1505,7 +1502,7 @@ async fn new_session_waits_for_the_running_turn_then_starts_the_handoff_pg() {
         &host.pool,
         agent,
         Some(&channel.to_string()),
-        None,
+        "claude",
     )
     .await;
     host.hold_owner_wakes();
@@ -1592,7 +1589,7 @@ async fn new_session_waits_for_the_running_turn_then_starts_the_handoff_pg() {
     let answer = post(&app, &uri, &refused).await;
     assert_eq!(answer.1["status"], "queued", "{}", answer.1);
     end_turn(&host.shared, thread.get()).await;
-    sqlx::query("UPDATE agents SET discord_channel_id = NULL, discord_channel_cc = NULL")
+    sqlx::query("UPDATE agents SET discord_channel_id = NULL")
         .execute(&host.pool)
         .await
         .unwrap();
@@ -1887,7 +1884,8 @@ async fn imessage_retry_on_new_owner_routes_missing_quote_to_personal_default_pg
     let env = crate::config::TestRuntimeRootGuard::with_env_lock();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    crate::db::agents::insert_agent_channels_for_tests(&pool, "personal", Some("701"), None).await;
+    crate::db::agents::insert_agent_channels_for_tests(&pool, "personal", Some("701"), "claude")
+        .await;
     let broadcast_tx = crate::eventbus::new_broadcast();
     let mut state = super::AppState {
         pg_pool: Some(pool.clone()),
@@ -1931,7 +1929,8 @@ async fn imessage_deleted_thread_retries_only_unverified_reads_pg() {
     let _role = env.set_value("ADK_IMESSAGE_CHANNEL", "owner");
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    crate::db::agents::insert_agent_channels_for_tests(&pool, "personal", Some("701"), None).await;
+    crate::db::agents::insert_agent_channels_for_tests(&pool, "personal", Some("701"), "claude")
+        .await;
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
     let shared = register_inject_runtime(&registry, &[701], Some(pool.clone())).await;
     let broadcast_tx = crate::eventbus::new_broadcast();
@@ -1996,7 +1995,7 @@ async fn imessage_retry_can_move_after_full_queue_rejection_pg() {
         &pool,
         "personal",
         Some(&channel.to_string()),
-        None,
+        "claude",
     )
     .await;
     let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());

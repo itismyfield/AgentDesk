@@ -172,7 +172,7 @@ mod tests {
         std::fs::create_dir(&cwd).unwrap();
         config.agents.push(
             serde_json::from_value(
-                json!({"id":"fixture","name":"Agent","channels":{"antigravity":{"workspace":cwd}}}),
+                json!({"id":"fixture","name":"Agent","provider":"antigravity","channel":{"workspace":cwd}}),
             )
             .unwrap(),
         );

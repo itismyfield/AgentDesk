@@ -21,6 +21,9 @@ pub async fn restore(
 ) {
     let mut state = state;
     restore_cached(shared, provider, channel_id, &mut state).await;
+    if state.cleared {
+        return;
+    }
     #[cfg(unix)]
     if let Some(tmux) = state
         .tmux
@@ -44,16 +47,18 @@ pub async fn restore_cached(
     channel_id: ChannelId,
     state: &mut Restore<'_>,
 ) {
-    if state.session_id.is_some() {
-        return;
-    }
     if state.cleared {
+        *state.session_id = None;
+        *state.memento_context_loaded = false;
         *state.reason = "session_cleared_by_user";
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(
             "  [{ts}] ↻ Skipping DB provider session restore for channel {} due to prior /clear",
             channel_id.get()
         );
+        return;
+    }
+    if state.session_id.is_some() {
         return;
     }
     let Some(key) = state.session_key else {
