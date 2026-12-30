@@ -10,46 +10,55 @@
 
 ## 진입점
 
-아래 위치는 저장소 루트 기준이다. 표에서 R은 `src/services/agy_acp/relay`, D는 `src/services`, A는 `src/services/chat/answer/agy`다.
+표의 이름은 파일명과 함수명으로 찾는다. 채팅 처리의 기준 경로는 `src/services/chat/`이고,
+아래 표에서 `binding`은 [세션 연결](../../../src/services/chat/session/adopt/binding.rs),
+`external`은 [외부 스레드 저장소](../../../src/db/dispatched_sessions/hosted_execution/external.rs)를 가리킨다.
+
+- [화면 감시](../../../src/services/chat/answer/agy/autonomous/screens.rs)의 `restore`가 읽기와 게시를 반복한다.
+  [게시](../../../src/services/chat/answer/agy/autonomous.rs)는 `post`와 `show`,
+  [답 확정](../../../src/services/chat/answer/agy/live.rs)은 `seal`과 `save_seal`에서 찾는다.
+- [기록된 턴](../../../src/services/agy_acp/relay/recorded_turn.rs)에서 `Screen::typed`는 직접 입력을,
+  `Screen::follow`는 Discord 턴을 추적한다.
+  [화면 기록](../../../src/services/agy_acp/relay/screen.rs)의 `Log`와 `Step`이 읽기 위치와 기록 한 건을 나타낸다.
 
 | 경로 | 최초 호출과 합류 지점 |
 |---|---|
-| 외부 창 등록 | `src/server/routes/session_termination.rs:165` → `D/chat/session/adopt.rs:276` → `D/chat/session/adopt/binding.rs:269,309,336` |
-| 관리 화면 시작 또는 전환 | `A/producer.rs:1093,1046` → `D/chat/session/adopt/binding.rs:163,174,87` |
-| 서버 복구, 한 채널 깨우기, 재시작한 턴 인계 | `D/discord/answer_port/agy/recovery.rs:37,68,150` → `A/recovery_ports.rs:138` → `A/autonomous/screens.rs:19,49,53` |
-| 기록 폴더 변경, 상태 변경, 정산 신호, 미완료 재검사 | `A/autonomous/screens.rs:69,91,179`, `A/projection.rs:521`, `A/autonomous.rs:47` → `A/autonomous/screens.rs:151` → `R/recorded_turn.rs:907` |
-| Discord 입력 및 복구 | `R/recorded_turn.rs:174,803`, `A/recovery.rs:478` → `R/recorded_turn.rs:1013,1017` |
-| 창에서 해제, 스레드 번호로 해제, 원래 창의 대화 전환 감지 | `src/server/routes/session_termination.rs:235,246`, `D/chat/session/adopt/binding.rs:351,391` → `D/chat/session/adopt/binding.rs:354` |
-| 스레드 삭제 | `D/discord/receive.rs:140` → `src/db/dispatched_sessions/hosted_execution/external.rs:190,210`. 삭제된 목적지는 `A/recovery_ports.rs:160`에서 별도 정산한다. |
-| 직접 답 게시 완료, 주기적 정산 | `A/autonomous/screens.rs:165`, `D/chat/recovery/boot/owner_cleanup.rs:131` → `D/chat/session/adopt/binding.rs:365,447` → `src/services/cluster/intake_router_hook/owner_record/plan.rs:325` |
-| 게시 중 경계 변경 | `A/autonomous/screens.rs:157-161` → `D/chat/session/adopt/binding.rs:109-115` → `A/autonomous/screens.rs:146` |
-| 감시가 끊긴 채 해제 보류 | `D/chat/session/adopt/binding.rs:425-431` → `A/autonomous.rs:59` → `D/discord/answer_port/agy/recovery.rs:32,37,68` → `A/recovery_ports.rs:138` |
+| 외부 창 등록 | `src/server/routes/session_termination.rs`의 `adopt` → `session/adopt.rs`의 `adopt` → `binding::bind` |
+| 관리 화면 시작 또는 전환 | `answer/agy/producer.rs`의 `launch_bound`와 `bound_execution` → `binding::switch_window` 또는 `binding::screen_window` → `Window::update` |
+| 서버 복구, 한 채널 깨우기, 재시작한 턴 인계 | `src/services/discord/answer_port/agy/recovery.rs`의 `recover_pending`, `wake_timer`, `adopt_restarted_turns` → `answer/agy/recovery_ports.rs`의 `recover_channels` → `restore` |
+| 기록 폴더 변경, 상태 변경, 정산 신호, 미완료 재검사 | `restore`의 관찰 루프와 `answer/agy/projection.rs`의 `wake_queue`가 보내는 `signal_screen` → `Screen::typed` |
+| Discord 입력 및 복구 | `prompt_on` → `drive_screen`, `answer/agy/recovery.rs`의 `ScreenRecovery::read` → `Screen::recover`. 두 경로 모두 `Screen::follow`에서 이어진다. |
+| 창에서 해제, 스레드 번호로 해제, 원래 창의 대화 전환 감지 | `src/server/routes/session_termination.rs`의 `unbind` → `binding::release_self` 또는 `binding::request`. 대화 전환은 `binding::settle_ended`에서 확인한다. |
+| 스레드 삭제 | `src/services/discord/receive.rs`의 `handle_event` → `external::request_release_on_delete`. 삭제된 목적지는 `answer/agy/recovery_ports.rs`의 `settle_deleted_agy`에서 정산한다. |
+| 직접 답 게시 완료, 주기적 정산 | `restore` 또는 `recovery/boot/owner_cleanup.rs`의 `settle_external` → `binding::settle_ended` → `binding::finish` → `src/services/cluster/intake_router_hook/owner_record/plan.rs`의 `release_thread` |
+| 게시 중 경계 변경 | `restore`에서 `Window::update`로 확인한 경계가 바뀌면 다시 읽는다. |
+| 감시가 끊긴 채 해제 보류 | `binding::settle_ended`에서 채널 복구를 깨운다. `recover_pending` → `recover_channels`로 이어진다. |
 
 ## 모델 전이와 구현
 
 | 전이 | 구현 | 판정 |
 |---|---|---|
-| Init | `A/autonomous/screens.rs:38-62`, `R/recorded_turn.rs:707,985` | 소유권과 대화 확인 |
-| Consume | `R/recorded_turn.rs:535-558,592-602` | 합친 입력과 단건 입력 대조 |
-| Stop | `R/recorded_turn.rs:1053,1087,878` | 요청 확인 후 호스트에 중단 전달 |
-| Observe | `R/recorded_turn.rs:619-680,1033-1051,1075` | 도구, 발신자, 휴지와 종료 관측 |
-| Boundary | `R/recorded_turn.rs:595,849` | 다른 입력에서 원래 작업 구분 |
-| Retry | `R/recorded_turn.rs:864-880` | 복구 중인 화면에 중단 재요청 |
-| Close | `R/recorded_turn.rs:871-876` | 일반 턴의 소유한 화면 종료 확인 |
-| Seal | `R/recorded_turn.rs:823-863,1090-1102,1133` | 중지 성공과 거절 구분 |
-| Discover | `R/screen.rs:187-192`, `R/recorded_turn.rs:917-939` | 새 입력의 완성 줄 위치와 게시 이력 대조 |
-| PostInput | `R/recorded_turn.rs:939-941`, `A/autonomous.rs:339-377` | 직접 입력 안내 게시 |
-| Restart | `D/chat/session/adopt/binding.rs:55-64`, `A/autonomous/screens.rs:61,129-151`, `A/autonomous.rs:358-373` | 저장된 경계와 영수증 복원, 구버전의 연결 전 기록 제외 |
-| TypedExit | `A/autonomous/screens.rs:107-125,157-167` | 호스트 또는 원래 프로세스 종료 |
-| Provisional | `R/recorded_turn.rs:958-969`, `A/autonomous/screens.rs:153-156` | 중간 답과 활동 전달 |
-| TypedReady | `R/recorded_turn.rs:615,971-980`, `A/autonomous/screens.rs:107-127` | 답 완료, 다음 입력 또는 끝을 모를 때의 기존 만료 |
-| TypedTerminal | `R/screen.rs:108`, `R/recorded_turn.rs:951-966` | 중단된 답의 본문 보존, 연속된 도구 취소 반영과 실패 구분 |
-| FinishTyped | `R/recorded_turn.rs:976-980`, `A/autonomous.rs:379-382`, `A/live.rs:683-709,814-817` | 끝 표시와 입력 번호를 함께 확정 |
-| Admit | `A/autonomous/screens.rs:103`, `D/chat/session/adopt/wait.rs:12-29`, `R/recorded_turn.rs:769` | Discord 턴 인계 |
-| IdleAgain | `A/autonomous/screens.rs:169-171` | 다음 읽기 위치 이동 |
-| RequestUnbind | `D/chat/session/adopt/binding.rs:354-362`, `src/db/dispatched_sessions/hosted_execution/external.rs:182-188` | 해제 요청을 기록 |
-| Freeze | `D/chat/session/adopt/binding.rs:87-158,188,358`, `A/autonomous/screens.rs:146` | 소유 노드에서 경계 확정, 측정 중 변경된 값은 다시 읽음 |
-| Unbind | `A/autonomous/screens.rs:157-167`, `D/chat/session/adopt/binding.rs:179-201,447,512-531` | 게시 완료 확인 뒤 연결 종료 |
-| LateReply | `R/recorded_turn.rs:922-937,949` | 경계 안의 시스템 알림 뒤 새 답을 별도 처리 |
+| Init | `restore`, `ScreenTurn::default`, `Screen::recover` | 소유권과 대화 확인 |
+| Consume | `ScreenTurn::consume`, `ScreenTurn::apply` | 합친 입력과 단건 입력 대조 |
+| Stop | `Screen::follow`, `ScreenTurn::stop` | 요청 확인 후 호스트에 중단 전달 |
+| Observe | `ScreenTurn::apply`, `TurnProgress::observe`, `Screen::follow` | 도구, 발신자, 휴지와 종료 관측 |
+| Boundary | `ScreenTurn::consume`, `Screen::follow` | 다른 입력에서 원래 작업 구분 |
+| Retry | `Screen::recover`, `ScreenTurn::stop` | 복구 중인 화면에 중단 재요청 |
+| Close | `ScreenTurn::stop`, `Screen::close` | 일반 턴의 소유한 화면 종료 확인 |
+| Seal | `ScreenTurn::stop`, `Screen::follow` | 중지 성공과 거절 구분 |
+| Discover | `Log::take`, `Screen::typed` | 새 입력의 완성 줄 위치와 게시 이력 대조 |
+| PostInput | `Screen::typed`, `post`, `show` | 직접 입력 안내 게시 |
+| Restart | `Window::cursor`, `restore`, `show` | 저장된 경계와 영수증 복원, 구버전의 연결 전 기록 제외 |
+| TypedExit | `restore`, `Screen::typed` | 호스트 또는 원래 프로세스 종료 |
+| Provisional | `Screen::typed`, `TurnProgress::observe` | 중간 답과 활동 전달 |
+| TypedReady | `Screen::typed`, `restore` | 답 완료, 다음 입력 또는 끝을 모를 때의 기존 만료 |
+| TypedTerminal | `Step::cancelled`, `Screen::typed` | 중단된 답의 본문 보존, 연속된 도구 취소 반영과 실패 구분 |
+| FinishTyped | `Screen::typed`, `show`, `seal`, `save_seal` | 끝 표시와 입력 번호를 함께 확정 |
+| Admit | `restore`, `session/adopt/wait.rs`의 `waiting`과 `window_wait`, `drive_screen` | Discord 턴 인계 |
+| IdleAgain | `restore`, `Log::position` | 다음 읽기 위치 이동 |
+| RequestUnbind | `binding::request`, `external::request_release` | 해제 요청을 기록 |
+| Freeze | `Window::update`, `binding::screen_window`, `restore` | 소유 노드에서 경계 확정, 측정 중 변경된 값은 다시 읽음 |
+| Unbind | `restore`, `binding::delivered`, `binding::settle_ended`, `binding::finish` | 게시 완료 확인 뒤 연결 종료 |
+| LateReply | `Screen::typed`, `ScreenTurn::apply` | 경계 안의 시스템 알림 뒤 새 답을 별도 처리 |
 
 `Advance`와 `Next`는 위 전이의 합이다. [검사 설정](AgyAcpScreen.cfg)의 `DirectEvidence`는 확정 전후 중단·실패 판정과 부분 답 보존을, `NoNewInput`은 해제 뒤 신규 턴 차단을 검사한다. `ReleaseWaits`와 `Released`는 요청 시 턴 보존과 최종 해제를 검사한다. `NoReopen`은 소유 노드가 확정한 경계를 다시 열지 않는지 검사한다. 원격 요청과 측정 사이에 파일에 쓰인 줄의 구분, 구버전 저장 형식, 파일 삭제, 개별 도구 카드, 실제 시간, 공급자가 기록하지 않은 글, Discord 전송 성공 여부는 이 모델의 검사 범위에서 제외한다.
