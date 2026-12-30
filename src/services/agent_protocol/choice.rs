@@ -137,7 +137,11 @@ impl ChoiceRequest {
             reason: reason.map(str::to_owned),
             directory: command.then(|| field("cwd")).flatten(),
             private: !command,
-            allow: allow.filter(|_| !command || target.is_some_and(complete)),
+            allow: allow.filter(|_| {
+                !command
+                    || target.is_some_and(complete)
+                        && reason.is_some_and(|why| !why.trim().is_empty() && complete(why))
+            }),
             deny,
         }
     }

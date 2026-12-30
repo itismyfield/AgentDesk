@@ -2742,11 +2742,17 @@ fn a_screen_waiting_for_trust_delivers_its_first_input_once_pg() {
         );
         let request = rig.request("waiting");
         let screen = prepared_screen(rig, &log, &request).await;
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path().canonicalize().unwrap();
+        let folder = cwd.clone();
         answer_screen(
             rig,
             &mut rig.world.lock().unwrap(),
             screen.selector.as_deref().unwrap(),
-            |screen| screen.ask("permission", "trust this folder"),
+            move |screen| {
+                screen.cwd = serde_json::json!(folder);
+                screen.ask("permission", "trust this folder");
+            },
             "trust reply",
         );
         let provider = rig.dialect.provider();
@@ -2782,7 +2788,12 @@ fn a_screen_waiting_for_trust_delivers_its_first_input_once_pg() {
         let posted = contents(&rig.wire);
         let notices = posted
             .iter()
-            .filter(|post| post.contains("test-node") && post.contains("hc attach t"))
+            .filter(|post| {
+                post.contains("test-node")
+                    && post.contains("hc attach t")
+                    && post.contains(cwd.to_str().unwrap())
+                    && post.contains("훅이 명령")
+            })
             .count();
         let typed = rig
             .world

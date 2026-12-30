@@ -115,6 +115,8 @@ mod desk {
         pub hold: Option<(Arc<Notify>, Arc<Notify>)>,
         pub upload: Option<(u64, String, Value)>,
         pub refuse_upload: bool,
+        pub cut_upload: bool,
+        pub cut_body: bool,
     }
 
     fn attachment(card: &Value, size: usize) -> Value {
@@ -398,7 +400,10 @@ mod desk {
                         reply["id"] = json!(id.to_string());
                         reply["channel_id"] = json!(channel.to_string());
                         let mut state = discord.lock().unwrap();
-                        if let Some(content) = upload {
+                        if let Some(mut content) = upload {
+                            if state.cut_upload {
+                                content.pop();
+                            }
                             state.upload = Some((id, content, Value::Null));
                         }
                         if let Some((at, content, parts)) = &mut state.upload && *at == id {
@@ -407,6 +412,19 @@ mod desk {
                             }
                             reply["flags"] = json!(32772);
                             reply["components"] = parts.clone();
+                        } else if method == Method::GET {
+                            if let Some((_, _, saved)) = log.iter().rev().find(|(_, at, _)| *at == id) {
+                                reply["components"] = saved["components"].clone();
+                            }
+                        } else {
+                            reply["components"] = body["components"].clone();
+                        }
+                        if state.cut_body && let Some(parts) = reply["components"][0]["components"].as_array_mut() {
+                            for part in parts {
+                                if let Some((prefix, _)) = part["content"].as_str().and_then(|s| s.split_once("printf ")) {
+                                    part["content"] = json!(prefix);
+                                }
+                            }
                         }
                         if method != Method::GET {
                             log.push((method, id, body));
@@ -601,6 +619,14 @@ mod desk {
 
         pub async fn press(&self, id: u64, card: &Value, index: usize) -> bool {
             assert!(!buttons(card)[index].2);
+            self.interact(
+                id,
+                json!({"custom_id":buttons(card)[index].1,"component_type":2}),
+            )
+            .await
+        }
+
+        pub async fn interact(&self, id: u64, data: Value) -> bool {
             let mut shown = message();
             shown["id"] = json!(id.to_string());
             let channel = self.rig.channel.to_string();
@@ -614,7 +640,7 @@ mod desk {
             }
             let click: ComponentInteraction = serde_json::from_value(json!({
                 "id":"9001","application_id":"99","type":3,"guild_id":"12",
-                "data":{"custom_id":buttons(card)[index].1,"component_type":2},
+                "data":data,
                 "channel_id":channel,"user":{"id":"77","username":"anyone","discriminator":null},
                 "token":"t","version":1,"locale":"ko","entitlements":[],
                 "authorizing_integration_owners":{},"attachment_size_limit":1,"message":shown

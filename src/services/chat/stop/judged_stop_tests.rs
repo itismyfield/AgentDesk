@@ -25,7 +25,7 @@ fn stopping_a_root_permission_never_claims_an_unsent_interrupt_pg() {
         false,
         async |desk| {
             let hook =
-                desk.permission("Bash", serde_json::json!({"tool_input":{"command":"make"}}));
+                desk.permission("Bash", serde_json::json!({"tool_input":{"command":"make"},"permission_reason":"빌드 실행"}));
             let card = desk.shown(1).await;
             let stop = begin_user_stop(
                 &desk.rig.shared,

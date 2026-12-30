@@ -158,6 +158,7 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
                         "/api/v10/users/@me" => (Code::OK, Json(json!({"id":"99","username":"bot","discriminator":"0","bot":true}))),
                         "/api/v10/channels/42/messages" => (Code::OK, Json(json!([]))),
                         "/api/v10/channels/42" => (Code::OK, Json(json!({"id":"42","type":11,"name":"thread","guild_id":"12","parent_id":"41"}))),
+                        "/api/v10/channels/86030061/messages/8" => (Code::OK, Json(json!({"components":[{"type":17,"components":[{"type":10,"content":"### t"},{"type":10,"content":"pwd"}]}]}))),
                         "/api/v10/channels/86030061" => (Code::OK, Json(json!({"id":"86030061","type":0,"name":"desk","guild_id":"12"}))),
                         "/api/v10/channels/860302" => (Code::OK, Json(json!({"id":"860302","type":11,"name":"known","guild_id":"12","parent_id":"860301"}))),
                         "/api/v10/channels/860303" => (Code::OK, Json(json!({"id":"860303","type":11,"name":"unknown","guild_id":"12"}))),
@@ -1698,7 +1699,10 @@ fn check_discord_pick() {
         let ctx = discord_mock::serenity_context(format!("http://127.0.0.1:{port}"), url).await;
         ctx.http.set_application_id(99.into());
         let command = "rm -- /tmp/fixture";
-        let hook = desk.permission("Bash", json!({"tool_input":{"command":command}}));
+        let hook = desk.permission(
+            "Bash",
+            json!({"tool_input":{"command":command},"permission_reason":"명령 실행 확인"}),
+        );
         let card = desk.shown(1).await;
         let _active = crate::services::chat::status::claim_kinded(
             &data.shared,
@@ -1869,7 +1873,7 @@ fn a_card_reports_one_pick_and_distinguishes_a_window_close_pg() {
             .finish();
         crate::logging::test_capture::pin_callsite_interest();
         let _capture = tracing::subscriber::set_default(subscriber);
-        let hook = desk.permission("Bash", json!({"tool_input":{"command":"rm private-name"}}));
+        let hook = desk.permission("Bash", json!({"tool_input":{"command":"rm private-name"},"permission_reason":"명령 실행 확인"}));
         let card = desk.shown(1).await;
         assert!(desk.press(1, &card, 1).await);
         await_within(hook, WAIT_CAP).await.unwrap();
@@ -1892,6 +1896,52 @@ fn a_card_reports_one_pick_and_distinguishes_a_window_close_pg() {
         assert!(events[1].contains("folder_trust") && events[1].contains("closed_without_click"));
         assert!(!events[0].contains("private-name") && !events[1].contains("/tmp/workspace"));
     });
+}
+
+#[cfg(unix)]
+#[test]
+fn pending_codex_trust_reports_the_unregistered_folder_once_pg() {
+    let host = crate::services::session_host::HostKind::HerdrCore;
+    provider_desk(
+        Some(ProviderKind::Codex),
+        host,
+        (86_032_780, Some(86_032_781)),
+        true,
+        async |desk| {
+            let dir = desk
+                .rig
+                .root
+                .path()
+                .canonicalize()
+                .unwrap()
+                .join("unregistered folder");
+            std::fs::create_dir(&dir).unwrap();
+            {
+                let mut world = desk.core.world();
+                world.startup_trust = true;
+                world.sessions[0].cwd = json!(dir);
+            }
+            desk.ask("permission", "").await;
+            let card = desk.shown(1).await;
+            let body = card.to_string();
+            assert!(
+                body.contains(dir.to_str().unwrap())
+                    && body.contains("test-node")
+                    && body.contains("훅이 명령"),
+                "{card}"
+            );
+            assert_eq!(
+                buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
+                ["신뢰", "거절"]
+            );
+            desk.tick().await;
+            desk.core.world().sessions[0].report("idle");
+            desk.tick().await;
+            desk.disabled(1).await;
+            assert_eq!(desk.posts(), 1);
+            assert!(desk.keys().is_empty() && desk.core.world().sessions[0].typed.is_empty());
+        },
+    );
 }
 
 #[cfg(unix)]
@@ -2082,8 +2132,7 @@ fn permission_reconnect(forged: bool) {
             } else {
                 "printf x".to_owned()
             };
-            let request =
-                json!({"prompt_id":"turn","tool_name":"Bash","tool_input":{"command":command}});
+            let request = json!({"prompt_id":"turn","tool_name":"Bash","tool_input":{"command":command},"permission_reason":"명령 실행 확인"});
             hook.stdin
                 .take()
                 .unwrap()
@@ -2172,7 +2221,7 @@ fn answered_hook_leaves_one_card_until_the_next_permission_pg() {
         (HostKind::Rex, 86_030_078, Some(86_030_079), 1),
     ] {
         on_desk(kind, (id, parent), async |desk| {
-            let input = json!({"tool_input":{"command":"rm build.out"}});
+            let input = json!({"tool_input":{"command":"rm build.out"},"permission_reason":"출력 파일 정리"});
             let hook = desk.permission("Bash", input);
             let card = desk.shown(1).await;
             desk.ask("permission", "approve Bash: rm build.out").await;
@@ -2453,6 +2502,64 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
 
 #[cfg(unix)]
 #[test]
+fn multiple_hook_selections_are_sent_once_on_confirmation_pg() {
+    let host = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(host, (86_032_790, Some(86_032_791)), async |desk| {
+        let question = json!({"tool_input":{"questions":[{"question":"Colors?", "multiSelect":true,
+            "options":[{"label":"Red"},{"label":"Blue"},{"label":"Gold"}]}]}});
+        let request = desk.permission("AskUserQuestion", question);
+        let initial = desk.shown(1).await;
+        {
+            let mut world = desk.core.world();
+            world.sessions[0].report("idle");
+            world.sessions[0].screen = CLAUDE_DEFAULT.to_owned();
+        }
+        desk.tick().await;
+        assert_eq!(desk.posts(), 1);
+        desk.core.world().sessions[0].screen.clear();
+        let picker = |card: &Value| {
+            card["components"][0]["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find_map(|row| {
+                    let control = &row["components"][0];
+                    (control["type"] == 3).then(|| control.clone())
+                })
+                .unwrap()
+        };
+        let choose = |card: &Value, values: &[&str]| {
+            json!({
+                "component_type":3,"custom_id":picker(card)["custom_id"],"values":values
+            })
+        };
+        assert!(buttons(&initial).is_empty());
+        assert!(!desk.interact(1, choose(&initial, &["0", "0"])).await);
+        assert!(!desk.interact(1, choose(&initial, &["3"])).await);
+        assert!(desk.interact(1, choose(&initial, &["0", "1"])).await);
+        let first = desk.renewed(1, &initial).await;
+        assert_eq!(buttons(&first)[0].0, "선택 확정");
+        assert_eq!(picker(&first)["options"][0]["default"], true);
+        assert!(desk.interact(1, choose(&first, &["1", "2"])).await);
+        let final_pick = desk.renewed(1, &first).await;
+        assert_eq!(picker(&final_pick)["options"][0]["default"], false);
+        assert!(!desk.press(1, &first, 0).await);
+        assert!(!request.is_finished());
+        let (a, b) = tokio::join!(desk.press(1, &final_pick, 0), desk.press(1, &final_pick, 0));
+        assert_ne!(a, b);
+        let result = await_within(request, WAIT_CAP).await.unwrap();
+        assert_eq!(
+            result["hookSpecificOutput"]["decision"]["updatedInput"]["answers"]["Colors?"],
+            "Blue, Gold"
+        );
+        desk.card(Method::PATCH, 1, "Blue, Gold").await;
+        assert!(desk.keys().is_empty());
+        assert_eq!(desk.posts(), 1);
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
     let kind = crate::services::session_host::HostKind::Rex;
     on_desk(kind, (86_030_003, None), async |desk| {
@@ -2508,7 +2615,7 @@ fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
 fn background_subagent_choices_keep_names_and_exact_calls_after_root_stop_pg() {
     let kind = crate::services::session_host::HostKind::HerdrCore;
     on_desk(kind, (86_030_025, Some(86_030_026)), async |desk| {
-        let bash = json!({"agent_id":"child-a","agent_type":"Explore\u{200b}","tool_input":{"command":"make"}});
+        let bash = json!({"agent_id":"child-a","permission_reason":"빌드 실행","agent_type":"Explore\u{200b}","tool_input":{"command":"make"}});
         desk.hook("PreToolUse", "Bash", Some("a1"), bash.clone())
             .await;
         let hook = desk.permission("Bash", bash);
@@ -2948,7 +3055,7 @@ E
             let expected = rows.iter().map(|row| row.1).collect::<Vec<_>>().join("\n");
             let pending = desk.permission(
                 "Bash",
-                json!({"tool_input":{"command":command,"description":description}}),
+                json!({"tool_input":{"command":command,"description":description},"permission_reason":"실행 범위 확인"}),
             );
             let card = desk.shown(id).await;
             let shown = card.to_string();
@@ -2971,7 +3078,7 @@ E
                     assert!(!detail.contains(*word) && !shown.contains(*word), "{word}");
                 }
             }
-            assert!(shown.contains(description) && !shown.contains("묻는 이유"));
+            assert!(shown.contains(description) && shown.contains("묻는 이유 · 실행 범위 확인"));
             let count = expected.matches("***").count();
             if count == 0 {
                 assert!(shown.contains("가린 내용 없음"));
@@ -2991,11 +3098,81 @@ E
 
 #[cfg(unix)]
 #[test]
+fn an_incomplete_command_or_reason_leaves_only_refusal_pg() {
+    let host = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(host, (86_032_770, None), async |desk| {
+        for id in 1..=11 {
+            let command = format!(
+                "printf '%s' {}",
+                "a".repeat(if (4..=10).contains(&id) { 4300 } else { 901 })
+            );
+            let mut input = json!({"tool_input":{"command":command}});
+            if id != 1 {
+                input["permission_reason"] = if id == 2 {
+                    json!("검사".repeat(401))
+                } else {
+                    json!("출력 길이 확인")
+                };
+            }
+            {
+                let mut http = desk.discord.lock().unwrap();
+                http.cut_body = id == 11;
+                http.cut_upload = id == 4;
+                http.refuse_upload = id == 5;
+            }
+            let request = desk.permission("Bash", input);
+            let mut card = desk.shown(id).await;
+            if id == 3 || (6..=10).contains(&id) {
+                assert!(card.to_string().contains("출력 길이 확인"));
+                {
+                    let mut http = desk.discord.lock().unwrap();
+                    if id == 3 {
+                        assert!(card.to_string().contains(&command));
+                        http.cut_body = true;
+                    } else if id == 6 {
+                        http.upload = None;
+                    } else {
+                        let (_, text, parts) = http.upload.as_mut().unwrap();
+                        let file = &mut parts[0]["components"][2];
+                        match id {
+                            7 => file["file"]["attachment_id"] = Value::Null,
+                            8 => file["file"]["attachment_id"] = json!("502"),
+                            9 => file["name"] = json!("wrong.txt"),
+                            _ => file["size"] = json!(text.len() - 1),
+                        }
+                    }
+                }
+                assert!(!desk.press(id, &card, 0).await);
+                desk.discord.lock().unwrap().cut_body = false;
+                desk.card(Method::PATCH, id, "거절만").await;
+                assert!(!desk.press(id, &card, 0).await);
+                card = desk.shown(id).await;
+            }
+            assert_eq!(
+                buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
+                ["거절"]
+            );
+            assert!(desk.press(id, &card, 0).await);
+            assert_eq!(
+                request.await.unwrap()["hookSpecificOutput"]["decision"]["behavior"],
+                "deny"
+            );
+            desk.disabled(id).await;
+        }
+        assert!(desk.keys().is_empty());
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
     let kind = crate::services::session_host::HostKind::HerdrCore;
     on_desk(kind, (86_030_004, None), async |desk| {
         let command = format!("echo {}", "a".repeat(1200));
-        let first = desk.permission("Bash", json!({"tool_input":{"command":command}}));
+        let first = desk.permission(
+            "Bash",
+            json!({"tool_input":{"command":command},"permission_reason":"명령 실행 확인"}),
+        );
         let card = desk.shown(1).await;
         assert!(card.to_string().contains(&command));
         assert!(desk.press(1, &card, 0).await);
@@ -3043,7 +3220,10 @@ fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
                 "echo '***' && echo ok",
             ),
         ] {
-            let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
+            let pending = desk.permission(
+                "Bash",
+                json!({"tool_input":{"command":command},"permission_reason":"명령 실행 확인"}),
+            );
             let card = desk.shown(id).await;
             let shown = card.to_string();
             assert!(!shown.contains("violet") && !shown.contains("acorn"));
@@ -3063,7 +3243,10 @@ fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
             "echo before TOKEN={split} \u{202e}```{}끝",
             "가".repeat(4100)
         );
-        let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
+        let pending = desk.permission(
+            "Bash",
+            json!({"tool_input":{"command":command},"permission_reason":"명령 실행 확인"}),
+        );
         let card = desk.shown(8).await;
         assert!(card.to_string().contains("attachment://command.txt"));
         let upload = desk.discord.lock().unwrap().upload.take().unwrap();
@@ -3075,17 +3258,6 @@ fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
             )
         );
         assert!(card.to_string().contains("echo before TOKEN=***"));
-        assert!(!desk.press(8, &card, 0).await);
-        for (path, value) in [
-            ("/file/attachment_id", Value::Null),
-            ("/name", json!("wrong.txt")),
-            ("/size", json!(upload.1.chars().count())),
-        ] {
-            let mut changed = upload.clone();
-            *changed.2[0]["components"][2].pointer_mut(path).unwrap() = value;
-            desk.discord.lock().unwrap().upload = Some(changed);
-            assert!(!desk.press(8, &card, 0).await, "{path}");
-        }
         let mut minimal = upload;
         let file = minimal.2[0]["components"][2].as_object_mut().unwrap();
         file.remove("name");
@@ -3098,7 +3270,10 @@ fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
         );
         desk.closed_with(8, "attachment://command.txt").await;
         desk.discord.lock().unwrap().refuse_upload = true;
-        let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
+        let pending = desk.permission(
+            "Bash",
+            json!({"tool_input":{"command":command},"permission_reason":"명령 실행 확인"}),
+        );
         let card = desk.shown(9).await;
         let shown = card.to_string();
         assert!(shown.contains("echo before TOKEN=***") && shown.contains("첨부하지 못해 거절만"));
@@ -3114,7 +3289,10 @@ fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
         );
         desk.disabled(9).await;
         let command = format!("echo begin\ncat <<EOF\n-----BEGIN PRIVATE KEY-----\n{secret}");
-        let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
+        let pending = desk.permission(
+            "Bash",
+            json!({"tool_input":{"command":command},"permission_reason":"명령 실행 확인"}),
+        );
         let card = desk.shown(10).await;
         let shown = card.to_string();
         assert!(shown.contains("echo begin") && shown.contains("비밀값 1곳"));
@@ -3359,6 +3537,164 @@ const CLAUDE_MODELS: &str = r#"Select model
   ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel"#;
 
 #[cfg(unix)]
+const CLAUDE_DEFAULT: &str = r#"Select model
+  Your pick is the default for new sessions. For other models, use --model.
+  ❯ 1.  Default (recommended) ✔  Opus 5.6 · For complex work and everyday tasks
+    2.  Opus 5.6                 For complex work and everyday tasks
+    3.  Fable 5.2                For your toughest challenges
+    4.  Sonnet 5.6               Most efficient for simpler tasks
+    5.  Haiku 5.5                Fastest for quick answers
+    ▸   More models
+  ◐ Medium effort (default) ←/→ to adjust
+  Use /fast to turn on fast mode (Opus 5.5).
+  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel"#;
+
+#[cfg(unix)]
+const CODEX_MODELS: &str = r#"Select Model and Effort
+
+
+  1. GPT-6.3 Astra          Our most capable and intuitive model.
+  2. GPT-6.2 Astra          Previous generation model for complex coding and professional work.
+› 3. GPT-6.2 Sol (current)  Fast, go-to model for coding and everyday work.
+  4. GPT-6.1 Terra          Efficient model that excels at visual understanding and computer use.
+  5. GPT-6.1 Sol            Previous generation model for coding and everyday work.
+  6. GPT-6 Astra            Previous generation model for complex coding and professional work.
+  7. GPT-6 Sol              Legacy model for coding and everyday work.
+  8. GPT-6 Luna             Fast and affordable model for easier tasks.
+↓
+  enter select · esc back"#;
+
+#[cfg(unix)]
+const EFFORT: &str = r#"Select Reasoning Level for GPT-6.2 Sol
+› 1. Low (default)    Fast responses with lighter reasoning
+  2. Medium           Balances speed and reasoning depth for everyday tasks
+  3. High             Greater reasoning depth for complex problems
+  4. Extra high       Extra high reasoning depth for complex problems
+  5. More reasoning…  Max and Ultra consume usage limits faster
+  enter default · s session · esc back"#;
+
+#[cfg(unix)]
+const CURRENT_EFFORT: &str = r#"Select Reasoning Level for GPT-6.2 Sol
+  1. Low (default) (current)  Fast responses with lighter reasoning
+› 2. Medium                   Balances speed and reasoning depth for everyday tasks
+  3. High                     Greater reasoning depth for complex problems
+  4. Extra high               Extra high reasoning depth for complex problems
+  5. More reasoning…          Max and Ultra consume usage limits faster
+  enter default · s session · esc back"#;
+
+#[cfg(unix)]
+#[test]
+fn codex_effort_replaces_the_model_card_even_after_a_lost_reply_pg() {
+    use crate::services::session_host::HostKind::HerdrCore;
+    for thread in [false, true] {
+        let id = 86_032_760 + u64::from(thread);
+        provider_desk(
+            Some(ProviderKind::Codex),
+            HerdrCore,
+            (id, thread.then_some(id + 2)),
+            false,
+            async |desk| {
+                {
+                    let mut host = desk.core.world();
+                    host.sessions[0].report("idle");
+                    host.sessions[0].screen = CODEX_MODELS.to_owned();
+                    host.lose_reply = thread;
+                    host.on_key = Some(Box::new(move |session, key| {
+                        session.screen = match key {
+                            "3" if thread => CURRENT_EFFORT.to_owned(),
+                            "3" => EFFORT.to_owned(),
+                            "1" => String::new(),
+                            _ => panic!("unexpected menu key {key}"),
+                        };
+                    }));
+                }
+                desk.tick().await;
+                let model = desk.shown(1).await;
+                assert!(desk.press(1, &model, 2).await);
+                desk.closed_with(
+                    1,
+                    if thread {
+                        "보냈는지 확인하지 못했어요"
+                    } else {
+                        "앞 메뉴가 닫혔어요"
+                    },
+                )
+                .await;
+                desk.core.world().incomplete_screen = true;
+                desk.tick().await;
+                desk.tick().await;
+                let effort = desk.shown(2).await;
+                assert!(!desk.press(1, &model, 1).await);
+                assert_eq!(desk.keys(), ["3"]);
+                assert_eq!(
+                    super::super::session_choice::waiting(&desk.rig.shared, id).await,
+                    Ok(None)
+                );
+                let labels: Vec<_> = buttons(&effort).into_iter().map(|b| b.0).collect();
+                assert_eq!(
+                    labels,
+                    [
+                        if thread {
+                            "1. Low (default) (current)"
+                        } else {
+                            "1. Low (default)"
+                        },
+                        "2. Medium",
+                        "3. High",
+                        "4. Extra high",
+                        "5. More reasoning…",
+                    ]
+                );
+                let shown = effort.to_string();
+                assert!(shown.contains("Select Reasoning Level for GPT-6.2 Sol"));
+                assert!(shown.contains("Max and Ultra consume usage limits faster"));
+                let (a, b) = tokio::join!(desk.press(2, &effort, 0), desk.press(2, &effort, 0));
+                assert_ne!(a, b);
+                desk.closed_with(2, "앞 메뉴가 닫혔어요").await;
+                desk.tick().await;
+                assert_eq!(desk.keys(), ["3", "1"]);
+                assert_eq!(desk.posts(), 2);
+            },
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_recovered_screen_checks_the_new_menu_before_sending_pg() {
+    let host = crate::services::session_host::HostKind::HerdrCore;
+    provider_desk(
+        Some(ProviderKind::Codex),
+        host,
+        (86_032_800, None),
+        false,
+        async |desk| {
+            {
+                let mut world = desk.core.world();
+                world.sessions[0].report("idle");
+                world.sessions[0].screen = CODEX_MODELS.to_owned();
+            }
+            desk.tick().await;
+            let first = desk.shown(1).await;
+            desk.core.world().sessions[0].screen = EFFORT.to_owned();
+            desk.core.world().incomplete_screen = true;
+            assert!(desk.press(1, &first, 0).await);
+            desk.closed_with(1, "창이 바뀌어").await;
+            desk.tick().await;
+            let effort = desk.shown(2).await;
+            desk.core.world().sessions[0].screen = format!(
+                "{EFFORT}\nSelect login method:\n > 1. Continue with Google\n   2. Use enterprise SSO"
+            );
+            assert!(desk.press(2, &effort, 0).await);
+            desk.closed_with(2, "창이 바뀌어").await;
+            desk.tick().await;
+            assert_eq!(desk.posts(), 2);
+            assert!(desk.keys().is_empty());
+        },
+    );
+}
+
+#[cfg(unix)]
 #[test]
 fn a_menu_click_cannot_answer_a_login_that_replaced_it_pg() {
     let host = crate::services::session_host::HostKind::HerdrCore;
@@ -3390,13 +3726,7 @@ fn incomplete_screen_reads_preserve_the_model_card_and_its_pending_pick_pg() {
         {
             let mut world = desk.core.world();
             world.sessions[0].report("idle");
-            world.sessions[0].screen = CLAUDE_MODELS
-                .replace("Sonnet 5.6 ✔", "Sonnet 5.6")
-                .replace("Default (recommended)", "Default (recommended) ✔")
-                .replace(
-                    "Use /fast to turn on fast mode (Opus 5.5).",
-                    "Fast mode is on (/fast). Switching models can turn it off.",
-                );
+            world.sessions[0].screen = CLAUDE_DEFAULT.to_owned();
             world.on_key = Some(Box::new(|session, _| session.screen.clear()));
         }
         desk.tick().await;
@@ -3418,19 +3748,6 @@ fn incomplete_screen_reads_preserve_the_model_card_and_its_pending_pick_pg() {
 #[test]
 fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
     use crate::services::session_host::HostKind::HerdrCore;
-    let codex = r#"Select Model and Effort
-
-
-  1. GPT-6.3 Astra          Our most capable and intuitive model.
-  2. GPT-6.2 Astra          Previous generation model for complex coding and professional work.
-› 3. GPT-6.2 Sol (current)  Fast, go-to model for coding and everyday work.
-  4. GPT-6.1 Terra          Efficient model that excels at visual understanding and computer use.
-  5. GPT-6.1 Sol            Previous generation model for coding and everyday work.
-  6. GPT-6 Astra            Previous generation model for complex coding and professional work.
-  7. GPT-6 Sol              Legacy model for coding and everyday work.
-  8. GPT-6 Luna             Fast and affordable model for easier tasks.
-↓
-  enter select · esc back"#;
     let models = &[
         "1. Default (recommended)",
         "2. Opus 5.6",
@@ -3457,7 +3774,7 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
         ),
         (
             ProviderKind::Codex,
-            codex,
+            CODEX_MODELS,
             gpt,
             "Fast and affordable model for easier tasks.",
         ),
@@ -3686,7 +4003,7 @@ fn a_stopped_channel_retires_its_choices_pg() {
 fn a_failed_command_can_be_asked_again_pg() {
     let kind = crate::services::session_host::HostKind::HerdrCore;
     on_desk(kind, (86_030_017, None), async |desk| {
-        let input = json!({"tool_input":{"command":"make"}});
+        let input = json!({"tool_input":{"command":"make"},"permission_reason":"빌드 실행"});
         let first = desk.permission("Bash", input.clone());
         let old = desk.shown(1).await;
         assert!(desk.press(1, &old, 0).await);
