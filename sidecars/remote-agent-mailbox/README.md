@@ -41,7 +41,7 @@ Each process allows eight general verifications, two work verifications and two 
 
 ## Pickle
 
-Pickle runs in the phone app. The app checks this mailbox. AgentDesk never signs in to Pickle. Check the [service limits](../../docs/remote-agent-mailbox.md#pickle-and-muse) and get approval before enabling access. The app's ability to use a secure input card for a custom HTTP header on a schedule is unverified. Stop if that capability is missing.
+Pickle runs in the phone app. The app checks this mailbox. AgentDesk never signs in to Pickle. Check the [service limits](../../docs/design/i11422-external-ai-mcp.design.md#피클과-뮤즈) and get approval before enabling access. The app's ability to use a secure input card for a custom HTTP header on a schedule is unverified. Stop if that capability is missing.
 
 After approval, upgrade the home node and sidecar together. Configure `remote_agents.callers.pickle` for the calling agents and restart AgentDesk. Set `ADK_MAILBOX_PICKLE_PULL=1` on the existing sidecar and restart it. Forward only the two exact POST paths below over HTTPS on the configured resource host. Disable request body and authorization logging everywhere, including the proxy. Do not forward the private registration or reply ports.
 

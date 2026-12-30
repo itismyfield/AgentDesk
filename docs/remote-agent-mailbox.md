@@ -135,14 +135,7 @@ Start queues the approved text for a separate turn on the agent’s primary chan
 
 **Upgrade and rollback.** Pause submissions at the work client and let accepted work finish before upgrading every serving AgentDesk node. Keep the previous sidecar release and its settings. Build and test the new [sidecar](../sidecars/remote-agent-mailbox/README.md#run-locally), set `ADK_MAILBOX_DOT_CLIENT` to Dot’s registered OAuth client ID and restart the single sidecar using the same private state and key. Check Dot access and a harmless approved job on a test agent before reopening submissions. For rollback, pause submissions, drain accepted work, stop the sidecar and restore its previous release and settings with work disabled. Keep the state and key intact. Retain the updated AgentDesk nodes and restrict Dot grants at the identity provider.
 
-## Pickle and Muse
-
-Public guidance checked 2026-12-30. Neither phone app has completed a live mailbox exchange.
-
-| Service | Send a task | Receive the answer | Limits |
-| --- | --- | --- | --- |
-| [Pickle](https://www.pickle.com/ko) | Give instructions in the app. It would poll `/pickle/pull` hourly. | The app would post to `/pickle/reply`. Scheduled use of a secret header is unverified. | [Terms](https://pickle.com/terms-of-service) prohibit accessing Pickle outside its app, scraping and bypassing controls. Check each destination's automation rules. |
-| [Meta Muse](https://ai.meta.com/muse/) | Use an app or WhatsApp conversation. [Scheduled work](https://muse.ai/blog/how-we-designed-muse) is supported. | Read the reply in that conversation. No AgentDesk connector is enabled. | [Meta guidance](https://www.meta.com/en-gb/help/superintelligence/1385290430137537/) requires oversight and permissions. [Muse terms](https://muse.ai/terms) required sign-in. Whether automated control is prohibited remains unclear. |
+[Compare how Pickle and Muse receive tasks, return answers and restrict automation.](design/i11422-external-ai-mcp.design.md#피클과-뮤즈)
 
 ## Verification level by service
 
