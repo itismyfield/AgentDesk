@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use regex::Regex;
 use serde_json::Value;
 use tokio::time::Instant;
 
@@ -452,7 +453,10 @@ impl ToolCardRun {
 
     pub(super) fn resolve(&mut self, id: &str, failed: Option<bool>) {
         let script = self.scripts.calls.iter().find(|s| s.id == id);
-        let code = script.and_then(|s| s.exit_code);
+        let (failed, code) = match script {
+            Some(script) if script.stopped_by_user => (None, None),
+            _ => (failed, script.and_then(|s| s.exit_code)),
+        };
         let status = match (failed, code) {
             (Some(true), _) | (_, Some(_)) => '✗',
             (Some(false), _) => '✓',
@@ -513,12 +517,14 @@ impl ToolCardRun {
 #[derive(Default)]
 struct Scripts {
     turn: Option<String>,
+    user_interrupt: bool,
     calls: Vec<Script>,
 }
 
 struct Script {
     id: String,
     ended: Option<DateTime<Utc>>,
+    stopped_by_user: bool,
     exit_code: Option<i64>,
 }
 
@@ -529,6 +535,7 @@ impl Scripts {
         let started = payload["type"] == "task_started" && turn != self.turn.as_deref();
         if started {
             self.turn = turn.map(Into::into);
+            self.user_interrupt = false;
             self.calls.clear();
         }
         started
@@ -545,10 +552,31 @@ impl Scripts {
             ("custom_tool_call", None) if payload["name"] == "exec" => self.calls.push(Script {
                 id: id?.into(),
                 ended: None,
+                stopped_by_user: false,
                 exit_code: None,
             }),
-            ("custom_tool_call_output", Some(script)) => {
-                script.ended.get_or_insert(at.unwrap_or_default());
+            ("custom_tool_call_output", Some(script)) if script.ended.is_none() => {
+                static USER_STOP: LazyLock<Regex> = LazyLock::new(|| {
+                    Regex::new(r"^aborted by user after [0-9]+\.[0-9]s$")
+                        .expect("Codex exec interruption")
+                });
+                script.ended = Some(at.unwrap_or_default());
+                script.stopped_by_user = value["type"] == "response_item"
+                    && payload["output"]
+                        .as_str()
+                        .is_some_and(|text| USER_STOP.is_match(text));
+            }
+            ("message", _) if value["type"] == "response_item" && payload["role"] == "user" => {
+                self.user_interrupt = payload["internal_chat_message_metadata_passthrough"]["content_item_kinds"]
+                    == serde_json::json!(["generic.turn_aborted"]);
+            }
+            ("turn_aborted", _)
+                if self.user_interrupt
+                    && value["type"] == "event_msg"
+                    && payload["reason"] == "interrupted"
+                    && payload["turn_id"].as_str()? == self.turn.as_deref()? =>
+            {
+                self.turn = None;
             }
             ("item_completed", _) => return self.command_failed(payload),
             _ => {}
@@ -579,6 +607,9 @@ impl Scripts {
             })
             .or(self.calls.len().checked_sub(1))?;
         let script = &mut self.calls[owner];
+        if script.stopped_by_user {
+            return None;
+        }
         script.exit_code = Some(code);
         script.ended.map(|_| (script.id.clone(), code))
     }

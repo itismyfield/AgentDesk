@@ -170,6 +170,51 @@ fn pending_script_stays_separate_from_completed_repeats() {
 }
 
 #[test]
+fn user_stop_keeps_the_codex_card_unknown_without_hiding_a_real_failure() {
+    let result = |second, id: &str, output: Value| {
+        timed(
+            second,
+            "response_item",
+            json!({
+                "type":"custom_tool_call_output","call_id":id,"output":output,
+            }),
+        )
+    };
+    let stopped = "aborted by user after 0.5s";
+    for stop_first in [false, true] {
+        let mut end = [
+            command(1, "exec-b", 1, 130),
+            result(1, "second", json!(stopped)),
+        ];
+        if stop_first {
+            end.reverse();
+        }
+        let posted = turn_cards(
+            [
+                turn(0),
+                script(0, "first"),
+                result(
+                    0,
+                    "first",
+                    json!([
+                        {"type":"input_text","text":"Script completed\nOutput:"},
+                        {"type":"input_text","text":stopped}
+                    ]),
+                ),
+                command(1, "exec-a", 0, 130),
+                script(1, "second"),
+            ]
+            .into_iter()
+            .chain(end),
+        );
+        assert_eq!(
+            posted,
+            ["-# ▸ Bash  exit 130  ✗\n-# ▸ Bash  Bash · git status  ?"]
+        );
+    }
+}
+
+#[test]
 fn a_failed_command_marks_the_script_that_started_it() {
     let cases = [
         (

@@ -403,10 +403,21 @@ async fn a_card_edit_waits_for_an_unfinished_post_and_ends_when_it_cannot_apply(
 
 #[tokio::test(start_paused = true)]
 async fn a_command_that_fails_after_its_script_marks_the_posted_card() {
+    late_command_exit(8_800_014, None).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_user_interrupt_of_the_same_turn_keeps_a_late_exit_unknown() {
+    late_command_exit(8_800_021, Some(("turn-1", true))).await;
+    late_command_exit(8_800_022, Some(("another-turn", true))).await;
+    late_command_exit(8_800_023, Some(("turn-1", false))).await;
+}
+
+async fn late_command_exit(channel: u64, interrupt: Option<(&str, bool)>) {
     use std::time::Duration;
     use tokio::time::{Instant, advance};
 
-    let (harness, _path, _bindings) = live_card_fixture(8_800_014);
+    let (harness, _path, _bindings) = live_card_fixture(channel);
     let mut writer = harness.writer();
     let mut deriver = UnitDeriver::new(harness.channel_id, ShadowProvider::Codex).with_tool_cards(
         pieces::ToolCardInputs {
@@ -463,6 +474,24 @@ async fn a_command_that_fails_after_its_script_marks_the_posted_card() {
     assert_eq!(posts.len(), 1);
     let waiting = posts[0].strip_suffix('?').expect("no failure yet");
 
+    if let Some((_, true)) = interrupt {
+        derive(
+            &mut deriver,
+            "response_item",
+            serde_json::json!({
+                "type":"message","role":"user",
+                "content":[{"type":"input_text","text":"<turn_aborted>\nThe user interrupted the previous turn on purpose.\n</turn_aborted>"}],
+                "internal_chat_message_metadata_passthrough":{"content_item_kinds":["generic.turn_aborted"]}
+            }),
+        );
+    }
+    if let Some((turn, _)) = interrupt {
+        derive(
+            &mut deriver,
+            "event_msg",
+            serde_json::json!({"type":"turn_aborted","turn_id":turn,"reason":"interrupted"}),
+        );
+    }
     derive(
         &mut deriver,
         "event_msg",
@@ -475,13 +504,18 @@ async fn a_command_that_fails_after_its_script_marks_the_posted_card() {
     let cards = deriver.cards.as_mut().unwrap();
     advance(Duration::from_secs(2)).await;
     let due = cards.edits.due(Instant::now());
-    assert_eq!(due.len(), 1, "a late failure must edit the posted card");
-    assert!(writer.edit_card(&due[0], cards.edits.edit(&due[0])).await);
-    cards.edits.ack(&due[0]);
+    for key in due {
+        assert!(writer.edit_card(&key, cards.edits.edit(&key)).await);
+        cards.edits.ack(&key);
+    }
     assert_eq!(cards.projection_debt(), 0);
     let edits = harness.port.edits.lock().unwrap().clone();
-    assert_eq!(edits.len(), 1);
-    assert_eq!(edits[0].1, format!("{waiting}✗"));
+    if interrupt == Some(("turn-1", true)) {
+        assert!(edits.is_empty(), "{edits:?}");
+    } else {
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].1, format!("{waiting}✗"));
+    }
     drop(writer);
     assert_eq!(harness.channel().ledger().violation(), None);
 }
