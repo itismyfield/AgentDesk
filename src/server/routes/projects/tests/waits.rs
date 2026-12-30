@@ -1668,7 +1668,7 @@ async fn a_free_seat_goes_to_urgent_work_then_to_the_quieter_project_and_to_begu
     let one = |source: &mut Value| source["projects"]["max_agent_runs"] = json!(1);
     let mut world = World::with(one).await;
     let server = world.serve(FALLBACK);
-    for project in ["code", "tools"] {
+    for project in ["app", "code", "tools"] {
         world.project(project, thread()).await;
     }
     world.rank("tools", "asker", "초안", "2").await;
@@ -1684,13 +1684,22 @@ async fn a_free_seat_goes_to_urgent_work_then_to_the_quieter_project_and_to_begu
         ("code", "soon"),
         ("tools", "asker"),
         ("code", "later"),
+        ("app", "hotfix"),
         ("code", "urgent"),
         ("tools", "newer"),
     ] {
         let turn = world.turn().await;
         assert!(turn.prompt.contains(id), "{id}: {}", turn.prompt);
+        if id == "urgent" {
+            world.lift("check-later.hold");
+            world.status("code", "later", "done").await;
+        }
         if let Some((project, id)) = before.replace((project, id)) {
-            world.status(project, id, "done").await;
+            if id == "later" {
+                world.reached("check-later", 1).await;
+            } else {
+                world.status(project, id, "done").await;
+            }
         }
         if id == "holder" {
             world.rank("code", "later", "초안", "1").await;
@@ -1700,6 +1709,8 @@ async fn a_free_seat_goes_to_urgent_work_then_to_the_quieter_project_and_to_begu
             world.waits("tools", "asker", "agent_runs_full").await;
         }
         if id == "later" {
+            world.flag("check-later.hold");
+            world.rank("app", "hotfix", "초안", "0").await;
             world.rank("code", "urgent", "초안", "0").await;
         }
         assert!(world.quiet());
