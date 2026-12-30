@@ -655,14 +655,15 @@ async fn mode_switch_restarts_at_each_durable_boundary() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_switch_restored_past_its_wait_is_told_once() {
-    let restart = async |rig: &Rig, asked_secs_ago: i64| {
+    let restart = async |rig: &Rig, age_seconds: Option<i64>| {
         let id = rig.channel.to_string();
         let saved = Setting("channel_pref:terminal_move", &id);
         let row = saved.read(&rig.pool).await.unwrap().unwrap();
         let mut row: serde_json::Value = serde_json::from_str(&row).unwrap();
-        row["asked"]["at"] =
-            serde_json::json!(chrono::Utc::now() - chrono::Duration::seconds(asked_secs_ago));
-        saved.put(&rig.pool, &row.to_string(), false).await.unwrap();
+        if let Some(seconds) = age_seconds {
+            row["asked"]["at"] = json!(Utc::now() - chrono::Duration::seconds(seconds));
+            saved.put(&rig.pool, &row.to_string(), false).await.unwrap();
+        }
         end_switch(rig.channel, false);
         note_live(rig.channel, None);
         restore_choices(&rig.pool).await.unwrap();
@@ -687,8 +688,8 @@ async fn a_switch_restored_past_its_wait_is_told_once() {
         let moving = changing(&rig, Mode::Stream, None, unopened()).await;
         rig.end(HostKind::HerdrCore);
         drop(moving);
-        for _ in 0..2 {
-            restart(&rig, 121).await;
+        for age_seconds in [Some(121), None] {
+            restart(&rig, age_seconds).await;
             assert_eq!(told(&rig).await, 1, "{provider:?}");
         }
         let resume = switch_resume(channel);
@@ -697,13 +698,13 @@ async fn a_switch_restored_past_its_wait_is_told_once() {
 
         let answered = changing(&rig, Mode::Tui, resume.clone(), unopened()).await;
         answered.settle(true).await;
-        let row = restart(&rig, 121).await;
+        let row = restart(&rig, None).await;
         assert_eq!(row.get("asked"), Some(&serde_json::Value::Null));
         assert_eq!(told(&rig).await, 1, "already answered {provider:?}");
         arrive().await.unwrap();
 
         drop(changing(&rig, Mode::Stream, resume, unopened()).await);
-        restart(&rig, 118).await;
+        restart(&rig, Some(118)).await;
         arrive().await.unwrap();
         assert_eq!(told(&rig).await, 1, "finished in time {provider:?}");
     }
