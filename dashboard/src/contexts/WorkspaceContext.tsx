@@ -78,8 +78,9 @@ export function WorkspaceProvider({
   const agentsRef = useRef<Agent[]>(sessionAwareAgents);
   useEffect(() => { agentsRef.current = sessionAwareAgents; }, [sessionAwareAgents]);
 
-  const refreshAgents = useCallback(() => {
-    api.getAgents({ suppressErrorToast: true, maxRetries: 0 }).then((next) => {
+  const refreshAgents = useCallback((reason?: "resync") => {
+    const options = reason === "resync" ? { shareInflight: false } : { maxRetries: 0 };
+    api.getAgents({ suppressErrorToast: true, ...options }).then((next) => {
       setAgents(next);
       setAgentsFailed(false);
     }).catch(() => {});
@@ -89,8 +90,12 @@ export function WorkspaceProvider({
     if (agentsFailed) return pollWhileVisible(refreshAgents, 30_000);
   }, [agentsFailed, refreshAgents]);
 
-  const refreshSessions = useCallback(() => {
-    api.getDispatchedSessions("live", { suppressErrorToast: true, maxRetries: 0, shareInflight: false }).then(setSessions).catch(() => {});
+  const refreshSessions = useCallback((reason?: "resync") => {
+    const options = reason === "resync" ? {} : { maxRetries: 0 };
+    api.getDispatchedSessions("live", { suppressErrorToast: true, shareInflight: false, ...options }).then((next) => {
+      setSessions(next);
+      setSessionsFailed(false);
+    }).catch(() => {});
   }, []);
 
   const pushNotificationRef = useRef(pushNotification);
@@ -139,8 +144,8 @@ export function WorkspaceProvider({
           refreshAgents();
           break;
         case "dashboard_resync":
-          refreshAgents();
-          refreshSessions();
+          refreshAgents("resync");
+          refreshSessions("resync");
           break;
         case "dispatched_session_new": {
           const s = event.payload as DispatchedSession;

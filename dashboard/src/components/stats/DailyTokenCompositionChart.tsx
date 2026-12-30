@@ -17,14 +17,10 @@ export default function DailyTokenCompositionChart({
 }) {
   const records = useMemo<BreakdownRecord[]>(
     () =>
-      daily.flatMap((day) =>
-        series.map((item, index) => ({
-          date: day.date,
-          kind: item.key,
-          tokens: day[item.key],
-          cost: index === 0 ? day.cost : 0,
-        })),
-      ),
+      daily.flatMap((day) => [
+        { date: day.date, cost: day.cost },
+        ...series.map((item) => ({ date: day.date, kind: item.key, tokens: day[item.key] })),
+      ]),
     [daily, series],
   );
 
