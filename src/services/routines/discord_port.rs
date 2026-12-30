@@ -176,6 +176,14 @@ pub(crate) async fn forward_receipt(pool: &sqlx::PgPool, owner: &str, path: &str
 }
 
 pub trait RoutineBotHttpPort: Send + Sync {
+    fn official_ready(
+        &self,
+        _provider: &str,
+        _thread: u64,
+    ) -> BoxFuture<'static, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn previous_input<'a>(
         &'a self,
         pool: &'a sqlx::PgPool,

@@ -25,7 +25,6 @@ use crate::services::session_host::thread_host;
 use crate::services::tui_o::{
     channel_policy::Adoption, cutover, ownership::execution, writer::host,
 };
-use crate::services::turn_orchestrator::HeadlessTurnStartError;
 
 pub const THREADS: &str = "threads";
 const START_MINUTES: i64 = 10;
@@ -732,6 +731,17 @@ impl Engine {
         } else {
             None
         };
+        if let Err(why) = bots.official_ready(&provider, thread).await
+            && matches!(why.as_str(), MISSING_ADAPTER | NODE_REQUIRED)
+        {
+            if super::settle(&self.pool, config, &run, Outcome::Stopped, &why).await? {
+                let notice = RoutineNotice::Detection(format!("단계를 멈췄어요. {why}"));
+                if let Err(error) = target.post_notice(thread, notice).await {
+                    tracing::warn!(%error, "project stop notice failed");
+                }
+            }
+            return Ok(());
+        }
         let request = RoutineTurnStartRequest {
             interrupt_policy: run.evidence["recheck_at"]
                 .as_str()
@@ -751,24 +761,7 @@ impl Engine {
             prompt: work::prompt(open, &run, agent),
             origin_id: origin(&run),
         };
-        let turn = match bots.start_agent_turn(&target, request).await {
-            Ok(turn) => turn,
-            Err(error) => {
-                let Some(HeadlessTurnStartError::SetupFailed(why)) = error.downcast_ref() else {
-                    return Err(error);
-                };
-                if !matches!(why.as_str(), MISSING_ADAPTER | NODE_REQUIRED) {
-                    return Err(error);
-                }
-                if super::settle(&self.pool, config, &run, Outcome::Stopped, why).await? {
-                    let notice = RoutineNotice::Detection(format!("단계를 멈췄어요. {why}"));
-                    if let Err(error) = target.post_notice(thread, notice).await {
-                        tracing::warn!(%error, "project stop notice failed");
-                    }
-                }
-                return Ok(());
-            }
-        };
+        let turn = bots.start_agent_turn(&target, request).await?;
         mark(&self.pool, config, &run, |run, now| {
             run.evidence["turn_id"] = json!(turn.turn_id);
             run.evidence["told"] = json!(told);

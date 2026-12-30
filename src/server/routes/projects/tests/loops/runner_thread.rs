@@ -531,6 +531,7 @@ async fn resume_thread(fault: Option<StartFault>) {
         let why = crate::services::agy_acp::MISSING_ADAPTER;
         assert_eq!(runs[1]["outcome"], "stopped");
         assert_eq!(runs[1]["evidence"]["error"], why);
+        assert!(runs[1]["evidence"]["turn_id"].is_null());
         leader.tick(&config).await.unwrap();
         wake_worker(&world).await;
         let card = world.site.get("/projects/remote/items/design").await;

@@ -69,14 +69,17 @@ _stage_release_prompts() {
 
 _stage_release_acp_agents() {
     local source="$REPO/sidecars/acp-agents" sets="$ADK_REL/acp-agents/sets" staged
-    local digest
+    local digest cached
     digest="$(_sha256_file "$source/package-lock.json")"
     [ -n "$digest" ] || return 1
     ACP_AGENTS_SET="$sets/$digest"
-    if [ -d "$ACP_AGENTS_SET" ]; then
-        [ "${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}" = 1 ] || node "$source/verify.mjs" "$ACP_AGENTS_SET"
-        return
-    fi
+    for cached in "$sets/$digest".* "$sets/$digest"; do
+        [ -d "$cached" ] || continue
+        if [ "${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}" = 1 ] || node "$source/verify.mjs" "$cached"; then
+            ACP_AGENTS_SET="$cached"
+            return 0
+        fi
+    done
     if [ "${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}" = 1 ]; then
         echo "⚠ Offline/emergency deploy keeps the linked ACP adapters"
         ACP_AGENTS_SET=""
@@ -91,6 +94,9 @@ _stage_release_acp_agents() {
         rm -rf "$staged"
         echo "✗ ACP adapters did not initialize; the linked adapters are unchanged" >&2
         return 1
+    fi
+    if [ -e "$ACP_AGENTS_SET" ] || [ -L "$ACP_AGENTS_SET" ]; then
+        ACP_AGENTS_SET="$sets/$digest.${staged##*.}"
     fi
     mv "$staged" "$ACP_AGENTS_SET"
 }

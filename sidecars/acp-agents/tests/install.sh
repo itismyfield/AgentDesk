@@ -43,8 +43,15 @@ pinned_adapters_initialize_without_replacing_last_good_install() {
     REPO="$SOURCE_ROOT"
     mv "$LINK/.bin/codex-acp" "$WORK/broken"
     if _stage_release_acp_agents 2>/dev/null; then
-        fail "a cached set missing an adapter was accepted"
+        fail "a broken cache and a failed replacement were accepted"
     fi
+    [ "$(readlink "$LINK")" = "$good" ] || fail "failed repair switched the live link"
+    unset -f npm
+    _stage_release_acp_agents || fail "a broken cache could not be repaired"
+    [ "$(readlink "$LINK")" = "$good" ] || fail "repair switched the link before activation"
+    _link_release_acp_agents
+    [ "$(readlink "$LINK")" != "$good" ] || fail "repair reused the broken set"
+    "$REPO/sidecars/acp-agents/verify.mjs" "$ADK_REL/acp-agents" || fail "repaired adapters did not initialize"
 }
 
 node --test "$SOURCE_ROOT/sidecars/acp-agents/tests/verify.test.js"

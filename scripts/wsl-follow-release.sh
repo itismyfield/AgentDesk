@@ -172,10 +172,12 @@ def stage(directory, sha, rid):
     return bundle, record["sha256"]
 
 
-def node_path():
+@cache
+def node_bin():
     home = Path.home()
-    paths = os.get_exec_path()
-    candidates = [*map(Path, paths), home / ".local/bin", *sorted(home.glob(".nvm/versions/node/*/bin")),
+    managers = (".local/bin", "bin", ".volta/bin", ".asdf/shims", ".local/share/mise/shims", ".local/share/rtx/shims")
+    candidates = [*map(Path, os.get_exec_path()), *(home / folder for folder in managers),
+                  *sorted(home.glob(".nvm/versions/node/*/bin")),
                   *sorted(home.glob(".cache/*node*/node-v*-linux-x64/bin"))]
     for folder in dict.fromkeys(candidates):
         if folder.is_absolute() and os.pathsep not in str(folder) and (folder / "node").is_file():
@@ -184,14 +186,21 @@ def node_path():
             except (OSError, subprocess.SubprocessError):
                 continue
             if (match := re.fullmatch(r"v(\d+)\.\d+\.\d+", version)) and int(match[1]) >= 22:
-                return os.pathsep.join(dict.fromkeys([str(folder), *paths]))
+                return str(folder)
 
 
-def acp(bundle, path, prepared=None):
+def node_setting():
+    if folder := node_bin():
+        return "AGENTDESK_WSL_NODE_BIN=" + json.dumps(folder, ensure_ascii=False) + "\n"
+    return "AGENTDESK_WSL_NODE_MISSING=1\n"
+
+
+def acp(bundle, prepared=None):
     if adapters.parent.is_symlink() or (adapters.parent / "sets").is_symlink():
         raise ValueError("ACP install directory is linked")
     if adapters.exists() and not adapters.is_symlink():
         raise ValueError("ACP node_modules is not a managed link")
+    path = os.pathsep.join(dict.fromkeys([node_bin(), *os.get_exec_path()]))
     env = dict(os.environ, PATH=path, REPO=str(bundle), ADK_REL=str(root), AGENTDESK_DEPLOY_SKIP_FRESHNESS="0")
     script = '. "$REPO/scripts/lib/deploy_source.sh"; . "$REPO/scripts/lib/deploy_assets.sh"; '
     if prepared is None:
@@ -277,13 +286,12 @@ def restore():
     start_server(restart=server_running())
 
 
-def activate(directory, bundle, sha, digest, running, old_boot, path, prepared):
+def activate(directory, bundle, sha, digest, running, old_boot, prepared):
     staged = directory / "assets"
     installer = runpy.run_path(str(bundle / "scripts/install_runtime_assets.py"))
     manifest = json.loads((bundle / "release-manifest.json").read_bytes())
     installed = installer["install"](bundle, root, history=manifest["asset_history"], stage=staged)
-    setting = "PATH=" + json.dumps(path, ensure_ascii=False) if path else "AGENTDESK_WSL_NODE_MISSING=1"
-    (staged / node_env.relative_to(root)).write_text(setting + "\n")
+    (staged / node_env.relative_to(root)).write_text(node_setting())
     user_config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     dropin = user_config / "systemd/user" / (unit + ".d") / "agentdesk-wsl-node.conf"
     config = directory / "wsl-node.conf"
@@ -314,7 +322,7 @@ def activate(directory, bundle, sha, digest, running, old_boot, path, prepared):
         for dest in sorted(changes, key=lambda path: path != follower):
             dest.parent.mkdir(parents=True, exist_ok=True)
             if dest == adapters:
-                acp(bundle, path, prepared)
+                acp(bundle, prepared)
             elif changes[dest] is None:
                 dest.unlink(missing_ok=True)
             else:
@@ -345,6 +353,8 @@ def activate(directory, bundle, sha, digest, running, old_boot, path, prepared):
 
 
 def follow(sha, current):
+    if notify_socket and node_bin() and not server_running():
+        start_server()
     if github(f"compare/{sha}...main")["status"] not in ("identical", "ahead"):
         raise ValueError("target is not on main")
     if current and current != sha and compare(current, sha)["status"] != "ahead":
@@ -354,14 +364,13 @@ def follow(sha, current):
         return
     with tempfile.TemporaryDirectory(dir=binary.parent) as tmp:
         bundle, digest = stage(Path(tmp), sha, rid)
-        path = node_path()
-        prepared = acp(bundle, path) if path else None
+        prepared = acp(bundle) if node_bin() else None
         if before := wait_idle(sha):
-            return activate(Path(tmp), bundle, sha, digest, *before, path, prepared)
+            return activate(Path(tmp), bundle, sha, digest, *before, prepared)
 
 
 def main(lock, refresh):
-    refresh = refresh or (not previous.exists() and not node_env.exists())
+    refresh = refresh or (not previous.exists() and (not node_env.exists() or node_env.read_text() != node_setting()))
     if previous.exists():
         if server_running():
             wait_idle()
