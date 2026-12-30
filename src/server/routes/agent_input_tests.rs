@@ -575,20 +575,28 @@ if tool == "bring_to_front":
 if tool == "list_windows":
     if context.with_name("permission").exists() and not context.with_name("foreground").exists():
         print(json.dumps({"windows":[
-            {"pid":41,"window_id":93,"title":"Workspace","is_on_screen":True,"z_index":1},
-            {"pid":41,"window_id":97,"title":"Camera permission","is_on_screen":True,"z_index":3},
+            {"pid":41,"window_id":93,"title":"Workspace","is_on_screen":True,"layer":0,"z_index":1},
+            {"pid":41,"window_id":97,"title":"Camera permission","is_on_screen":True,"layer":8,"z_index":3},
             {"pid":41,"window_id":98,"title":"Hidden","is_on_screen":False,"z_index":4},
-            {"pid":42,"window_id":99,"title":"Other app","is_on_screen":True,"z_index":5}]}))
+            {"pid":42,"window_id":99,"title":"Other app","is_on_screen":True,"z_index":5},
+            {"pid":41,"window_id":100,"title":"Menu icon","is_on_screen":True,"layer":25,"z_index":6}]}))
         sys.exit()
-    print(json.dumps({"windows":[{"pid":41,"window_id":93,"bounds":{"x":1300,"y":10,"width":500,"height":300}}]}))
+    print(json.dumps({"windows":[{"pid":41,"window_id":93,"title":"Workspace","bounds":{"x":1300,"y":10,"width":500,"height":300}}]}))
     sys.exit()
 if tool == "get_window_state":
     if args.get("include_accessibility_tree") and args.get("tree_format") == "elements":
-        page = context.with_name("page").read_text() if context.with_name("foreground").exists() else ""
+        page = json.loads(context.with_name("page").read_text()) if context.with_name("foreground").exists() else {}
+        rows = [{"role":"TabItem","title":"결제 승인"},
+                {"role":"AXRadioButton","subrole":"AXTabButton","label":"결제 승인","selected":False}]
+        rows.extend(page.pop("elements", []))
+        if args.get("query"):
+            terms = args["query"].casefold().split("|")
+            rows = [r for r in rows if any(t in (r.get("label") or r.get("title", "")).casefold() for t in terms)]
+        if len(rows) > 2000:
+            page["truncated"] = True
         print(json.dumps({"structuredContent": {
             "pid":args["pid"],"window_id":args["window_id"],"window_title":"Workspace",
-            "elements":[{"role":"TabItem","title":"결제 승인"}],
-            "observations":[{"role":"AXStaticText","value":page}]}}))
+            "elements":rows[:2000], **page}}))
         sys.exit()
     assert args["max_image_dimension"] == 0 and args["include_accessibility_tree"] is False
     Path(sys.argv[sys.argv.index("--screenshot-out-file") + 1]).write_bytes(b"discard")
@@ -916,13 +924,13 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         (app, pool, db, capture, (runtime, bot))
     }
 
-    async fn handoff_from_tab(page: &str) -> (StatusCode, Value, Vec<String>) {
+    async fn handoff_from_tab(text: &str, page: Value) -> (StatusCode, Value, Vec<String>) {
         let root = tempfile::tempdir().unwrap();
         let (app, pool, db, _, (_runtime, bot)) = pg_app(root.path(), Fake::windows()).await;
         let _rest = crate::services::chat::test_fixtures::rest_for_test(bot.http.clone());
-        std::fs::write(root.path().join("page"), page).unwrap();
+        std::fs::write(root.path().join("page"), page.to_string()).unwrap();
         let mut body = card_request(true);
-        body["expect_text"] = json!("결제 승인");
+        body["expect_text"] = json!(text);
         let response = post_card(&app, body).await;
         let result = (
             response.status(),
@@ -937,16 +945,47 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
 
     #[tokio::test]
     async fn other_tab_posts_no_card_pg() {
-        let (status, reply, writes) = handoff_from_tab("개인 메일").await;
+        let page = json!({"observations":[{"role":"AXStaticText","value":"개인 메일"}]});
+        let (status, reply, writes) = handoff_from_tab("결제 승인", page).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert!(reply["message"].as_str().unwrap().contains("Workspace"));
+        assert!(reply["message"].as_str().unwrap().contains("찾지 못했어요"));
         assert!(!reply.to_string().contains("개인 메일"));
         assert!(writes.is_empty());
     }
 
     #[tokio::test]
+    async fn incomplete_page_requests_retry_without_posting_pg() {
+        for page in [
+            json!({"code":"unavailable", "window_title":"Unverified"}),
+            json!({"web_content_pending":"Loading", "observations":[{"value":"결제 승인"}]}),
+            json!({"truncated":true}),
+        ] {
+            let (status, reply, writes) = handoff_from_tab("결제 승인", page).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            let message = reply["message"].as_str().unwrap();
+            assert!(message.contains("다시 요청") && message.contains("Workspace"));
+            assert!(writes.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn large_page_requires_literal_text_pg() {
+        let mut rows = vec![json!({"role":"AXButton","label":"다음"}); 2000];
+        rows.push(json!({"role":"AXRadioButton","label":"Pay|Later"}));
+        let page = json!({"elements":rows});
+        let (status, _, writes) = handoff_from_tab("PAY|Later", page.clone()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(writes.is_empty());
+        let (status, _, writes) = handoff_from_tab("Pay|Later", page).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(writes.iter().filter(|w| w.starts_with("POST ")).count(), 1);
+    }
+
+    #[tokio::test]
     async fn matching_tab_posts_one_card_pg() {
-        let (status, _, writes) = handoff_from_tab("결제 승인 요청").await;
+        let page = json!({"observations":[{"role":"AXStaticText","value":"결제 승인 요청"}]});
+        let (status, _, writes) = handoff_from_tab("결제 승인", page).await;
         assert_eq!(status, StatusCode::CREATED);
         assert_eq!(writes.iter().filter(|w| w.starts_with("POST ")).count(), 1);
         assert_eq!(writes.iter().filter(|w| w.contains("화면 열기")).count(), 1);

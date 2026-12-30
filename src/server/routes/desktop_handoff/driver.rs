@@ -135,6 +135,7 @@ impl Desktop {
             return app.find(|w| w["window_id"] == args["window_id"]).cloned();
         }
         app.filter(|w| w["is_on_screen"] == true && w["kind"].is_null())
+            .filter(|w| matches!(w["layer"].as_i64(), None | Some(0 | 8)))
             .filter_map(|w| Some((w["z_index"].as_i64()?, w)))
             .max_by_key(|(z, _)| *z)
             .map(|(_, w)| w.clone())
@@ -144,29 +145,32 @@ impl Desktop {
         args["include_accessibility_tree"] = json!(true);
         args["include_screenshot"] = json!(false);
         args["tree_format"] = json!("elements");
-        args["full_output"] = json!(true);
+        args["query"] = json!(text);
         let state = match call(&self.driver_bin, "get_window_state", args.clone()).await {
-            Ok(state) if state["pid"] == args["pid"] && state["window_id"] == args["window_id"] => {
-                state
-            }
+            Ok(v) if v["pid"] == args["pid"] && v["window_id"] == args["window_id"] => v,
             Err(HandoffError::WindowClosed) => return Err(HandoffError::WindowClosed.into()),
             _ => Value::Null,
         };
-        if ["elements", "observations"]
-            .iter()
-            .filter_map(|key| state[*key].as_array())
-            .flatten()
-            .any(|row| {
-                !matches!(
-                    row["role"].as_str(),
-                    Some("AXWindow" | "Window" | "AXTab" | "TabItem" | "page tab")
-                ) && ["label", "title", "value", "description"]
+        let rows = ["elements", "observations"].map(|key| state[key].as_array());
+        let pending = &state["web_content_pending"];
+        let ready =
+            matches!(pending, Value::Null | Value::Bool(false)) && rows.iter().any(Option::is_some);
+        let found = rows.into_iter().flatten().flatten().any(|row| {
+            let role = row["role"].as_str();
+            row["subrole"] != "AXTabButton"
+                && !matches!(role, Some("AXWindow" | "Window" | "TabItem" | "page tab"))
+                && ["label", "title", "value", "description"]
                     .iter()
                     .any(|key| row[*key].as_str().is_some_and(|s| s.contains(text)))
-            })
-        {
+        });
+        let truncated = state["truncated"] == true || state["observations_truncated"] == true;
+        let reason = if ready && found {
             return Ok(());
-        }
+        } else if !ready || truncated {
+            "화면 글을 아직 다 읽지 못했어요. 잠시 후 다시 요청해 주세요."
+        } else {
+            "요청한 문구를 찾지 못했어요."
+        };
         let window;
         let title = if let Some(title) = state["window_title"].as_str() {
             title
@@ -174,8 +178,7 @@ impl Desktop {
             window = self.window(&args, false).await.unwrap_or_default();
             window["title"].as_str().unwrap_or("제목 확인 불가")
         };
-        let message = format!("요청한 문구를 찾지 못했어요. 현재 창 제목은 {title:?}입니다.");
-        Err(remote_error(&message).into())
+        Err(remote_error(&format!("{reason} 현재 창 제목은 {title:?}입니다.")).into())
     }
 }
 
@@ -294,7 +297,9 @@ fn outside(rect: &Value, display: &Value) -> Option<bool> {
 }
 
 pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<Value, HandoffError> {
-    let limit = Duration::from_millis(3000 + args["duration_ms"].as_u64().unwrap_or(0));
+    let read_tree = tool == "get_window_state" && args["include_accessibility_tree"] == true;
+    let base_ms = if read_tree { 7000 } else { 3000 };
+    let limit = Duration::from_millis(base_ms + args["duration_ms"].as_u64().unwrap_or(0));
     let run = async {
         let mut command = Command::new(bin);
         command
