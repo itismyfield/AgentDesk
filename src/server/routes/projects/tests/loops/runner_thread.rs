@@ -12,6 +12,292 @@ use crate::services::tui_o::{
 
 const PARENT: u64 = 4242;
 
+async fn ready_input_worker(pool: &sqlx::PgPool, node: &str, provider: &str) {
+    use crate::services::cluster::node_registry::force_kill::Authority;
+
+    let now = Utc::now().timestamp_millis();
+    let caps = json!({
+        "intake_worker":{"enabled":true,"providers":[provider],"features":["execution_requirements_v1","preserve_on_cancel_v1"]},
+        "intake_poller":{(provider):now},"routing_owner":{"control":[provider],"rest":[provider]},
+        "execution_readiness":{"schema":1,"boot_id":"fixture","observed_at_ms":now,"expires_at_ms":now+120000,
+            "os":"linux","arch":"x86_64","runtime_profile":"worker","release":{},
+            "providers":{(provider):{"cli_usable":true,"credential_profiles":{"default":true},
+                "authentication_verified":false,"quota_verified":false}},
+            "tools":{},"repositories":{},"backends":["process"],"disk_free_bytes":null}
+    });
+    Authority::register_for_test(pool, node, false, caps).await;
+}
+
+async fn route_input(
+    pool: &sqlx::PgPool,
+    provider: &str,
+    child: u64,
+    parent: u64,
+    message: &str,
+    text: &str,
+) -> (i64, crate::db::replay_disposition::write::CanonicalInput) {
+    use crate::services::cluster::intake_router_hook::{
+        self as router, IntakeRouterDecision, IntakeRoutingMode,
+    };
+    let channel = child.to_string();
+    let policy = parent.to_string();
+    let mut ctx = router::pg_tests::ctx_for_channel(IntakeRoutingMode::Enforce, &channel);
+    ctx.leader_instance_id = "gateway";
+    ctx.policy_channel_id = &policy;
+    ctx.provider = provider;
+    ctx.verified_human = true;
+    ctx.user_msg_id = message;
+    ctx.user_text = text;
+    let decision = router::try_route_intake(pool, &ctx).await;
+    let IntakeRouterDecision::Forwarded { outbox_id, .. } = decision else {
+        panic!("{decision:?}");
+    };
+
+    let input = chat::input::replay_admission::discord_input(
+        provider,
+        child,
+        message.parse().unwrap(),
+        [],
+        text,
+    );
+    (outbox_id, input)
+}
+
+#[tokio::test]
+async fn stopping_a_project_thread_keeps_queued_input_for_one_reply_pg() {
+    use crate::db::intake_outbox as outbox;
+    use crate::services::cluster::{
+        intake_router_hook::owner_record::{cleanup, input_start, output},
+        intake_worker::test_executor::request,
+    };
+    use crate::services::turn_cancel_queue_guard::record_cancelled_inputs;
+    use adk_chat::services::chat::input::start::worker_replay_admission;
+
+    for (provider, parent, receipt_first) in [
+        ("claude", PARENT, false),
+        ("codex", 4343, true),
+        ("antigravity", 4444, false),
+    ] {
+        let (mut world, config) = remote_stage(provider, parent).await;
+        let node = world.node;
+        let _local = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_INSTANCE_ID",
+            node.as_ref(),
+        );
+        let _agy = (provider == "antigravity")
+            .then(crate::services::agy_acp::relay::steering_tests::enable);
+        let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+        let boot = || cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+        let first = boot();
+        wake_worker(&world).await;
+        let turn = world.try_turn().unwrap();
+        let child = turn.channel;
+        let channel = child.to_string();
+        let pool = &world.site.pool;
+        ready_input_worker(pool, node, provider).await;
+        let kind = ProviderKind::from_str(provider).unwrap();
+        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        Arc::get_mut(&mut shared).unwrap().provider = kind.clone();
+        let claim = || outbox::claim_pending_for_target(pool, node, provider, "consumer");
+        let receive = async |id: i64, text: &str, queued: bool| {
+            let row = claim().await.unwrap().unwrap();
+            assert_eq!(row.id, id);
+            assert_eq!(row.user_text, text);
+            assert!(
+                outbox::mark_accepted(pool, row.id, "consumer")
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                outbox::mark_spawned(pool, row.id, "consumer")
+                    .await
+                    .unwrap()
+            );
+            let req = request(&row);
+            assert_eq!(worker_replay_admission(&shared, &req, queued).await, None);
+            assert!(outbox::mark_done(pool, row.id, "consumer").await.unwrap());
+            req
+        };
+        let text = "보류 중에 취소할 질문";
+        let (id, input) = route_input(pool, provider, child, parent, "940000007438120", text).await;
+        let cancel = receive(id, text, true).await;
+        let mut waiting = vec![(id, input)];
+        let messages = [
+            ("940000007438121", "중단 뒤에도 답해 주세요"),
+            ("940000007438122", "두 번째 질문"),
+        ];
+        let count = if provider == "claude" { 2 } else { 1 };
+        for (message, text) in &messages[..count] {
+            let (id, input) = route_input(pool, provider, child, parent, message, text).await;
+            receive(id, text, true).await;
+            waiting.push((id, input));
+        }
+        if receipt_first {
+            world.leave(&turn).await;
+            let text = "이미 답변을 시작한 글";
+            let (id, _) = route_input(pool, provider, child, parent, "940000007438123", text).await;
+            receive(id, text, false).await;
+        }
+        world
+            .site
+            .done(
+                "POST",
+                "/projects/remote/stop",
+                json!({"mode":"immediate","reason":"점검"}),
+            )
+            .await;
+        let leader = Engine {
+            node: "here".into(),
+            ..tick_engine(&world, Some(world.bots()))
+        };
+        leader.tick(&config).await.unwrap();
+        let admit = async |index: usize, front: u64| {
+            let relay = crate::services::session_host::surface_policy::uses_relay(&kind, child);
+            input_start::admit_source(
+                pool,
+                &waiting[index].1,
+                None,
+                Some((json!(["queue", front, 123]), relay)),
+                cutover::intake_route::input_writer,
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        };
+        for index in 0..waiting.len() {
+            let queued = admit(index, 1).await;
+            assert_eq!(queued.routing_state, "held");
+            assert!(queued.waiting && !queued.local);
+        }
+        let item = chat::input::input_payload::owned_original(&cancel, false, vec![], false);
+        let missing =
+            record_cancelled_inputs(Some(pool), cancel.channel_id, &[&item], "cancel_queued").await;
+        assert!(missing.is_empty());
+        assert_eq!(admit(0, 1).await.routing_state, "superseded");
+        cleanup::advance_pending(pool, provider).await.unwrap();
+        assert!(claim().await.unwrap().is_none());
+        if !receipt_first {
+            world
+                .finish_turn(&turn, crate::db::turns::TerminalOutcome::Cancelled)
+                .await;
+        }
+        wake_worker(&world).await;
+        leader.tick(&config).await.unwrap();
+        assert_eq!(
+            world.site.get("/projects/remote").await["project"]["control"],
+            "stopped"
+        );
+        drop(first);
+        let _restart = boot();
+        let io = chat::outbound::channel::turn_io(&world.discord.http);
+        chat::session_runtime::read_thread_parent(&io, ChannelId::new(child))
+            .await
+            .unwrap();
+        chat::connect::owner_execution::prepare(&kind, Some(pool)).await;
+        let scope = output::Scope {
+            pool: pool.clone(),
+            provider: provider.into(),
+            execution: chat::agy_delivery::projection::execution_of(child),
+        };
+        assert!(
+            scope
+                .execution_origin(child)
+                .unwrap()
+                .start_prompt(pool)
+                .await
+                .is_err()
+        );
+        for (index, (id, input)) in waiting.iter().enumerate().skip(1) {
+            cleanup::advance_pending(pool, provider).await.unwrap();
+            let req = receive(*id, &input.original_text, true).await;
+            assert!(admit(index, 1).await.local);
+            let origin = output::source_origin(
+                Some(pool),
+                provider,
+                &channel,
+                &req.user_msg_id.get().to_string(),
+                Some(*id),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            origin.start_prompt(pool).await.unwrap();
+            assert!(!admit(index, 2).await.local);
+            assert!(
+                worker_replay_admission(&shared, &req, false)
+                    .await
+                    .is_some()
+            );
+            deliver_final_reply(child, &scope, Some(&origin)).await;
+        }
+        cleanup::advance_pending(pool, provider).await.unwrap();
+        assert!(claim().await.unwrap().is_none());
+        wake_worker(&world).await;
+        assert!(world.quiet());
+        world.site.close().await;
+    }
+}
+
+pub(super) async fn reassign_thread(world: &World, config: &Config) {
+    let item = world.site.get("/projects/remote/items/design").await;
+    let uid = item["item"]["uid"].as_str().unwrap().parse().unwrap();
+    crate::db::projects::runs::change(
+        &world.site.pool,
+        &config.workspaces,
+        uid,
+        false,
+        "planner",
+        |open| {
+            let run = open.case.runs.iter_mut().find(|run| run.open()).unwrap();
+            run.node_id = Some("elsewhere".into());
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn reassigned_project_thread_returns_claimed_input_to_the_queue_pg() {
+    use crate::db::intake_outbox as outbox;
+    use crate::services::cluster::intake_router_hook::owner_record::cleanup;
+
+    let provider = "claude";
+    let (mut world, config) = remote_stage(provider, PARENT).await;
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let _boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    wake_worker(&world).await;
+    let child = world.try_turn().unwrap().channel;
+    let pool = &world.site.pool;
+    let node = world.node;
+    ready_input_worker(pool, node, provider).await;
+    let (delivery, _) = route_input(
+        pool,
+        provider,
+        child,
+        PARENT,
+        "940000007438124",
+        "단계가 옮겨져도 남을 질문",
+    )
+    .await;
+    let old = outbox::claim_pending_for_target(pool, node, provider, "old")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(old.id, delivery);
+    reassign_thread(&world, &config).await;
+    assert!(!outbox::mark_accepted(pool, old.id, "old").await.unwrap());
+    cleanup::advance_pending(pool, provider).await.unwrap();
+    let fresh = outbox::claim_pending_for_target(pool, node, provider, "new")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fresh.id, old.id);
+    assert_eq!(fresh.user_text, old.user_text);
+    assert_ne!(fresh.owner_generation, old.owner_generation);
+    world.site.close().await;
+}
+
 #[tokio::test]
 async fn unverified_project_thread_ends_once_with_a_reason_pg() {
     let (mut world, config) = remote_stage("claude", PARENT).await;
