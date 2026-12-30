@@ -161,9 +161,9 @@ agents: [{id: local, name: Local, channels: {codex: '423'}}]
         (runner, log)
     };
     let (_, log) = start("idle");
-    for part in ["배정한 작업 공간이 없습니다", "nodes에 idle"] {
-        assert!(log.contains(part), "{log}");
-    }
+    assert!(log.contains("배정한 작업 공간이 없습니다") && log.contains("nodes에 idle"));
+    let joined = join::read(&pool, "idle").await.unwrap();
+    assert!(log.contains(&joined.unassigned_message("idle").unwrap()));
     let (runner, log) = start("runner");
     assert!(!log.contains("작업 공간"), "{log}");
     let saved = crate::config::load_from_path(&path).unwrap();
