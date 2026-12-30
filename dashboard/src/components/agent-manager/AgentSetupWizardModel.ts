@@ -51,8 +51,6 @@ export function buildDefaultDraft(sourceAgent?: Agent | null): WizardDraft {
       sourceAgent?.prompt_path ?? "~/.adk/release/config/agents/_shared.prompt.md",
     promptContent: sourceAgent?.prompt_content ?? "",
     skillsText: "",
-    cronEnabled: false,
-    cronSpec: "0 9 * * 1-5",
   };
 }
 
@@ -66,8 +64,6 @@ export function labelForStep(step: (typeof steps)[number], tr: Translator): stri
       return tr("프롬프트", "Prompt");
     case "workspace":
       return tr("작업 폴더", "Workspace");
-    case "cron":
-      return tr("Cron", "Cron");
     case "preview":
       return tr("확인", "Confirm");
   }

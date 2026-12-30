@@ -188,7 +188,8 @@ export function routineSchedule(routine: RoutineRecord, language: "ko" | "en" | 
     if (!routine.schedule && routine.next_due_at) return "지정 시각";
     if (routine.schedule && !seoulSchedule(routine)) return "예약 실행";
   }
-  return describeRoutineSchedule(routine.schedule, language);
+  const label = describeRoutineSchedule(routine.schedule, language);
+  return !routine.schedule || seoulSchedule(routine) || routine.schedule.startsWith("@every") ? label : `${label} (${routine.schedule_timezone})`;
 }
 
 export type RoutineTone = "info" | "success" | "warn" | "neutral" | "danger";

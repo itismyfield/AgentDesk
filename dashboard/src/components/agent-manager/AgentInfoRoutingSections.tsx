@@ -17,7 +17,7 @@ import {
   SectionLoading,
   type DetailFold,
 } from "./AgentInfoCardSections";
-import { bindingSourceLabel, inferBindingSource } from "./AgentInfoCardModel";
+import { bindingSourceLabel, inferBindingSource, sessionChannelId } from "./AgentInfoCardModel";
 import type { Read } from "./useAgentDetailData";
 import {
   describeDiscordTarget,
@@ -45,7 +45,7 @@ export function AgentConnectionSection({ tr, fold, summary, bindings, sessions, 
   const rest = finished.length - shown;
 
   const sessionRow = (session: DispatchedSession, open: boolean) => {
-    const channelInfo = open ? resolveChannel(session.thread_channel_id ?? null) : null;
+    const channelInfo = open ? resolveChannel(sessionChannelId(session)) : null;
     const target = describeDispatchedSession(session, channelInfo, resolveParent(channelInfo));
     return (
       <li key={session.id} className={DETAIL_ROW_CLASS}>

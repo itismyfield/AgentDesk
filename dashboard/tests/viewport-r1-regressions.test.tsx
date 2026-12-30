@@ -92,15 +92,17 @@ describe("Dashboard Round 1 — Multi-Viewport & Overlay Regressions", () => {
       });
       expect(windowBubbleKeySpy).not.toHaveBeenCalled();
 
-      const wizardInput = portalDialog.querySelector<HTMLInputElement>('[data-testid="onboarding-input"]');
-      if (wizardInput) {
-        act(() => {
-          wizardInput.dispatchEvent(
-            new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }),
-          );
-        });
-        expect(windowBubbleKeySpy).toHaveBeenCalledTimes(1);
-      }
+      const wizardInput = await vi.waitFor(() => {
+        const input = portalDialog.querySelector<HTMLInputElement>('[data-testid="onboarding-input"]');
+        expect(input).not.toBeNull();
+        return input!;
+      });
+      act(() => {
+        wizardInput.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(windowBubbleKeySpy).toHaveBeenCalledTimes(1);
 
       await act(async () => {
         root.render(

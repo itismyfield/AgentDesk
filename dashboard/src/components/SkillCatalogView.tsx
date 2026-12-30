@@ -26,7 +26,8 @@ import {
 const RANKING_DAYS = 30;
 
 const readCatalog = () => api.getSkillCatalog();
-const readRanking = () => api.getSkillRanking("30d", 50);
+const RANKING_LIMIT = 50;
+const readRanking = () => api.getSkillRanking("30d", RANKING_LIMIT);
 
 type Load<T> = { status: "loading" } | { status: "error" } | { status: "ready"; data: T };
 
@@ -189,7 +190,7 @@ export default function SkillCatalogView({ tr, locale, roster, onOpenAgent }: {
           testId="skills-top"
           aside={ranking && top.items.length > 0 ? (
             <Cap className="ml-auto tabular-nums">
-              {tr(`상위 ${top.items.length}개 합계 ${topCalls.toLocaleString()}회 · 부른 스킬 ${top.called}개`, `Top ${top.items.length} sum ${topCalls.toLocaleString()} · ${top.called} skills called`)}
+              {tr(`상위 ${top.items.length}개 합계 ${topCalls.toLocaleString()}회 · 부른 스킬 ${top.called}개${top.called >= RANKING_LIMIT ? " 이상" : ""}`, `Top ${top.items.length} sum ${topCalls.toLocaleString()} · ${top.called}${top.called >= RANKING_LIMIT ? "+" : ""} skills called`)}
             </Cap>
           ) : undefined}
         >

@@ -153,12 +153,12 @@ export function useConfigEntriesDraft() {
     setEdits((current) => withoutKeys(current, keys));
     try {
       await api.patchSettingsConfig(pending);
-      await load();
     } catch (saveError) {
       setEntries(previous);
       setEdits((current) => ({ ...current, ...pending }));
       throw saveError;
     }
+    await load().catch(() => {});
   }, [entries, load]);
 
   return { entries, edits, loaded, error, edit, discard, save, dirty: Object.keys(edits).length > 0 };

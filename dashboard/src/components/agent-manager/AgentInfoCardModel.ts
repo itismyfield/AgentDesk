@@ -20,6 +20,9 @@ const STEP_KINDS: Array<[RegExp, AgentMonitorStepKind]> = [
 
 export const isTurnSession = (session: DispatchedSession) => TURN_STATUSES.has(session.status);
 
+export const sessionChannelId = (session: DispatchedSession) =>
+  session.thread_channel_id ?? session.resolved_thread_channel_id ?? session.thread_id ?? session.channel_id ?? null;
+
 export function turnMonitorSteps(turn: HomeTurn | undefined, tr: Translator): AgentMonitorStep[] {
   const raw = turn?.tool_events;
   if (!Array.isArray(raw) || raw.length === 0) return [];

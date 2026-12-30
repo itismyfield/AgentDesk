@@ -675,8 +675,8 @@ export function TokenBudget({
             aria-label={selectedReadout ? `${text.chartAria} — ${selectedReadout}` : text.chartAria}
             onKeyDown={handleKeyDown}
             onPointerUp={handlePointerUp}
-            onFocus={() => {
-              if (selectedIdx === null && validRuns.length > 0) {
+            onFocus={(event) => {
+              if (selectedIdx === null && validRuns.length > 0 && event.currentTarget.matches(":focus-visible")) {
                 setSelectedIdx(validRuns.length - 1);
               }
             }}

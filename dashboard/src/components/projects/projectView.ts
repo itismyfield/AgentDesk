@@ -1,6 +1,7 @@
 import type { ProjectRunOutcome } from "../../api/generated/dashboardResponses";
 import type { Project, ProjectItem, ProjectItemDetail, TaskState } from "../../api/projects";
 import { plainLine } from "../../lib/plainLine";
+import type { Agent } from "../../types";
 import { dayLabel, seoulDate, seoulTime } from "../../lib/seoulTime";
 import type { DotTone } from "../common/KitPrimitives";
 import { decisionPath } from "../decisions/decisionModel";
@@ -217,11 +218,12 @@ export function leadLine(body: string, title: string): string | null {
 export const newestStageFirst = (a: ProjectItem, b: ProjectItem) =>
   Number(needsAttention(b)) - Number(needsAttention(a)) || b.stage_entered_at.localeCompare(a.stage_entered_at);
 
-export function findItems(items: ProjectItem[], query: string): ProjectItem[] {
+export function findItems(items: ProjectItem[], query: string, agents?: ReadonlyArray<Pick<Agent, "id" | "name" | "name_ko">> | null): ProjectItem[] {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return items;
+  const names = new Map(agents?.map((agent) => [agent.id, `${agent.name} ${agent.name_ko}`]));
   return items.filter((item) => {
-    const text = [item.id, itemNumber(item), item.title, plainLine(item.title), item.agent?.id, ...item.labels].filter(Boolean).join(" ").toLowerCase();
+    const text = [item.id, itemNumber(item), item.title, plainLine(item.title), item.agent?.id, names.get(item.agent?.id ?? ""), ...item.labels].filter(Boolean).join(" ").toLowerCase();
     return words.every((word) => text.includes(word));
   });
 }
