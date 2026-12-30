@@ -23,7 +23,7 @@ const owner = snow(1), channel = snow(2), parent = snow(3), message = snow(4)
 const turn = (id: string) => `discord:${channel}:${id}`
 const origin = (id: string) => `dlg:${turn(id)}#delivered`
 
-type Task = { state: string; name?: string }
+type Task = { state: string; name?: string; result?: string }
 
 async function room(t: TestContext, prepare?: (file: string) => void) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
@@ -35,7 +35,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const state = {
     allowed: true, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
     decision: {} as Record<string, unknown>, probabilities: {}, failedSend: '', pending: false, approvals: 0, daily: false, watcherWait: Promise.resolve(),
-    reply: '테스트 대답.', replyWait: Promise.resolve(), exhaustAfter: '', voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', classificationWait: Promise.resolve(), asrMs: 0, classifyMs: 0, scenes: [] as { recent: { role: string; text: string }[] }[], classificationSignals: [] as (AbortSignal | null | undefined)[], askedAt: [] as number[], results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
+    reply: '테스트 대답.', compose: undefined as ((tasks: Task[]) => string) | undefined, replyWait: Promise.resolve(), exhaustAfter: '', voice: 'Kore', chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', classificationWait: Promise.resolve(), asrMs: 0, classifyMs: 0, scenes: [] as { recent: { role: string; text: string }[] }[], classificationSignals: [] as (AbortSignal | null | undefined)[], askedAt: [] as number[], results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
   let key = '', playing: number | undefined
   async function api(path: string, init: RequestInit) {
@@ -115,8 +115,9 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
           state.contexts.push(context)
           state.asked.push(context.request)
           state.askedAt.push(Date.now())
+          const reply = state.compose?.(context.tasks)
           await state.replyWait
-          yield { type: 'text', text: state.reply }
+          yield { type: 'text', text: reply ?? state.reply }
         } else {
           spoken.push(body.input)
           if (body.input === state.exhaustAfter) for (const model of ttsModels) new VoiceBudget(db).exhaust(model)
@@ -1389,4 +1390,30 @@ test('voice_interrupted_result_is_marked_without_unheard_words', async t => {
   const history = f.state.contexts.at(-1)!.conversation.map(l => l.text)
   assert.ok(history.includes('첫 결과야. (말하다가 끊김)'))
   assert.ok(!history.some(l => l.includes('아직 다 못 읽은 결과야.')))
+})
+
+test('voice_call_remembers_what_it_started_from_handoff_to_the_question_after_the_result', async t => {
+  const f = await room(t), work = '두 날짜가 다른지 조사해 줘', result = '두 날짜는 같은 날이야.'
+  const nothing = '아직 아무 일도 시작하지 않았어.', slow = Promise.withResolvers<void>()
+  Object.assign(f.state, { answer: 'chat', replyWait: slow.promise, compose: (tasks: Task[]) => {
+    const task = tasks.at(-1)
+    return !task ? nothing : task.result ? '그 일은 끝났어. ' + task.result : '맡긴 일이 있어.'
+  } })
+  await f.say('오늘 할 일을 정리하자')
+  f.state.answer = 'research'
+  await f.say(work, owner, true)
+  slow.resolve()
+  await setImmediate()
+  await f.drain()
+  f.result(message, result)
+  await f.poll()
+  await f.progress(2)
+  f.state.answer = 'chat'
+  await f.say('그 일은 어떻게 됐어?', owner, true)
+  await f.drain()
+  assert.deepEqual({
+    deniedTheWork: f.played.includes(nothing),
+    saidWhatWasHandedOff: f.played.some(text => text.includes(work) && text.includes('맡겼어')),
+    knowsTheResult: f.played.at(-1),
+  }, { deniedTheWork: false, saidWhatWasHandedOff: true, knowsTheResult: '그 일은 끝났어. ' + result })
 })
