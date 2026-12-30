@@ -89,7 +89,7 @@ async fn follow_channel_selector(
     {
         return false;
     }
-    if super::super::terminal::sync_terminal_clear(pool, channel_id.get())
+    if super::super::terminal::clears::sync(pool, channel_id.get())
         .await
         .is_err()
     {
@@ -160,7 +160,7 @@ pub async fn follow_pending_rotation_selector(
 ) -> Option<String> {
     let rotation = dedupe::claude_session_rotation_for_tmux(tmux_session_name)?;
     if let Some(pool) = &shared.pg_pool {
-        super::super::terminal::sync_terminal_clear(pool, channel_id.get())
+        super::super::terminal::clears::sync(pool, channel_id.get())
             .await
             .ok()?;
     }

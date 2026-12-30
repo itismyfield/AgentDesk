@@ -12,10 +12,7 @@ tokio::task_local! {
     static CLEAR_REQUEST: u64;
 }
 
-pub fn discord_floor_at(at: chrono::DateTime<chrono::Utc>) -> u64 {
-    let millis = u64::try_from(at.timestamp_millis() - 1_420_070_400_000).unwrap_or_default();
-    (millis << 22) | ((1 << 22) - 1)
-}
+use crate::db::agents::discord_floor_at;
 
 pub fn clear_request_floor() -> u64 {
     CLEAR_REQUEST

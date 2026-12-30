@@ -391,6 +391,11 @@ pub fn channel_history_floor(state: &Value) -> Option<u64> {
     state["floor"].as_u64().filter(|&floor| floor > 0)
 }
 
+pub(crate) fn discord_floor_at(at: chrono::DateTime<chrono::Utc>) -> u64 {
+    let millis = u64::try_from(at.timestamp_millis() - 1_420_070_400_000).unwrap_or_default();
+    (millis << 22) | ((1 << 22) - 1)
+}
+
 pub async fn channel_clear_floor(
     db: impl sqlx::PgExecutor<'_>,
     channel: u64,
@@ -409,7 +414,7 @@ pub async fn channel_clear_floor(
     .fetch_optional(db)
     .await?;
     let Some(at) = cleared else { return Ok(0) };
-    Ok(crate::db::session_transcripts::discord_floor_at(at))
+    Ok(discord_floor_at(at))
 }
 
 pub async fn quote_floor(pool: Option<&PgPool>, channel: u64) -> Result<u64> {
