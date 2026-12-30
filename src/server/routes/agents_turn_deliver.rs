@@ -278,6 +278,9 @@ async fn deliver(
         &headers,
     );
     let audit = audit::DeliveryAudit::new(pool, registry, &target, caller);
+    let resend = body
+        .resend
+        .filter(|_| source == "a2ui_card" && card_parent.is_some());
     if let Some((gate, origin)) = agy {
         return agy_input::deliver(
             &audit,
@@ -286,6 +289,7 @@ async fn deliver(
             (id, origin, notice.as_deref()),
             obligations_enabled,
             approval,
+            resend,
         )
         .await;
     }
@@ -302,9 +306,6 @@ async fn deliver(
         };
         let reply =
             obligations_enabled.then(|| imsg_reply::ReplyObligation::new(pool.clone(), origin_id));
-        let resend = body
-            .resend
-            .filter(|_| source == "a2ui_card" && card_parent.is_some());
         origin_admission::deliver(
             &audit,
             &input,

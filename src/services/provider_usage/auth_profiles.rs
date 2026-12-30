@@ -1,19 +1,60 @@
 use super::policy::{DEFAULT_DANGER_PCT, live_setting, stale_sec};
 use super::pressure::account_key;
 use super::snapshots::with_pressure;
+use crate::domain::provider::ProviderKind;
+use crate::services::cswap::ClaudeAccountsResponse;
 use crate::services::settings;
 
-pub(crate) fn profile_deferred(
-    provider: &crate::domain::provider::ProviderKind,
-    profile: &str,
-) -> bool {
-    let danger = if live_setting(&settings::DISPATCH_GATE_ENABLED, None).value {
+pub(crate) fn project_choice<'a>(
+    accounts: &ClaudeAccountsResponse,
+    candidates: impl Iterator<Item = (&'a str, &'a str)>,
+    makes: bool,
+    danger: u64,
+) -> Option<Result<String, i64>> {
+    let now = chrono::Utc::now().timestamp();
+    let stale = stale_sec();
+    let line = super::policy::work_line();
+    let evaluate = |(id, alias): (&'a str, &'a str)| {
+        let (fetched_at, buckets) = accounts.project_usage(alias)?;
+        let data =
+            serde_json::json!({"provider":"claude","fetched_at":fetched_at,"buckets":buckets});
+        let (_, quota) = super::pressure::snapshot_from_provider_payload(&data)?;
+        let latest = with_pressure(|map| {
+            map.get(&account_key("claude", id))
+                .filter(|q| q.fetched_at > fetched_at)
+                .cloned()
+        });
+        let quota = latest.unwrap_or(quota);
+        let used = quota.utilization(stale, now)?;
+        let work = makes
+            .then(|| quota.work_reset(line.pct, line.free_sec, stale, now))
+            .flatten();
+        Some(match quota.reset(danger, stale, now).max(work) {
+            Some(until) => Err(until),
+            None => Ok((used, id)),
+        })
+    };
+    candidates
+        .filter_map(evaluate)
+        .min_by_key(|result| match result {
+            Ok((used, _)) => (0, *used as i64),
+            Err(until) => (1, *until),
+        })
+        .map(|choice| choice.map(|(_, id)| id.to_owned()))
+}
+
+pub(crate) fn profile_deferred(provider: &ProviderKind, profile: &str) -> bool {
+    let danger = launch_danger();
+    let now = chrono::Utc::now().timestamp();
+    profile_reset(provider.as_str(), profile, danger, now).is_some()
+}
+
+fn launch_danger() -> u64 {
+    if live_setting(&settings::DISPATCH_GATE_ENABLED, None).value {
         live_setting(&settings::DISPATCH_GATE_DANGER_PCT, None).value
     } else {
         DEFAULT_DANGER_PCT
-    };
-    let now = chrono::Utc::now().timestamp();
-    profile_reset(provider.as_str(), profile, danger, now).is_some()
+    }
 }
 
 pub fn profile_reset(provider: &str, profile: &str, danger: u64, now: i64) -> Option<i64> {
@@ -21,8 +62,19 @@ pub fn profile_reset(provider: &str, profile: &str, danger: u64, now: i64) -> Op
     with_pressure(|map| map.get(&key)?.reset(danger, stale_sec(), now))
 }
 
+pub(crate) fn configured(
+    candidates: &[String],
+    prior: Option<&str>,
+    available: impl Fn(&str) -> bool,
+) -> Option<String> {
+    prior
+        .filter(|id| candidates.iter().any(|c| c == id) && available(id))
+        .map(str::to_owned)
+        .or_else(|| candidates.iter().find(|id| available(id)).cloned())
+}
+
 pub(crate) fn launch_choice<'a>(
-    provider: &'a crate::domain::provider::ProviderKind,
+    provider: &'a ProviderKind,
     candidates: &'a [String],
     project: Option<&'a (u64, Option<String>)>,
     valid: impl Fn(&str) -> bool + 'a,
@@ -36,38 +88,20 @@ pub(crate) fn launch_choice<'a>(
     });
     move |prior: Option<&str>| {
         let Some(eligible) = eligible else {
-            return prior
-                .filter(|id| available(id))
-                .map(str::to_owned)
-                .or_else(|| candidates.iter().find(|id| available(id)).cloned());
+            return configured(candidates, prior, available);
         };
-        let recorded = project.and_then(|(_, profile)| profile.as_deref());
-        let held = recorded.or(prior);
-        if let Some(id) = eligible.iter().find(|id| Some(id.as_str()) == held) {
-            return Some(id.to_string());
-        }
+        let held = project
+            .and_then(|(_, profile)| profile.as_deref())
+            .or(prior);
         let now = chrono::Utc::now().timestamp();
         let stale = stale_sec();
-        let best = with_pressure(|map| {
-            eligible
-                .iter()
-                .copied()
-                .filter_map(|id| {
-                    let used = map
-                        .get(&account_key(provider.as_str(), id))?
-                        .utilization(stale, now)?;
-                    Some((id, used))
-                })
-                .min_by_key(|(_, used)| *used)
-                .map(|(id, _)| id)
-        });
-        best.or_else(|| {
-            tracing::info!(
-                provider = provider.as_str(),
-                "project quota unavailable, using configured profile order"
-            );
-            eligible.first().copied()
+        with_pressure(|map| {
+            let rank = |id: &&String| {
+                let pressure = map.get(&account_key(provider.as_str(), id));
+                let used = pressure.and_then(|p| p.utilization(stale, now));
+                (Some(id.as_str()) != held, used.unwrap_or(u64::MAX))
+            };
+            eligible.into_iter().min_by_key(rank).cloned()
         })
-        .cloned()
     }
 }

@@ -27,6 +27,7 @@ mod tests {
                 &path,
                 "work",
                 ProviderAuthProfileDef {
+                    cswap_account: None,
                     provider: "codex".into(),
                     home: Some("~/.adk/profiles/codex/work".into()),
                     env: BTreeMap::new(),
@@ -60,6 +61,7 @@ mod tests {
             &path,
             "work",
             ProviderAuthProfileDef {
+                cswap_account: None,
                 provider: "codex".into(),
                 home: Some("~/.adk/profiles/codex/work".into()),
                 env: BTreeMap::new(),
@@ -106,6 +108,7 @@ mod tests {
         )
         .unwrap();
         let profile = ProviderAuthProfileDef {
+            cswap_account: None,
             provider: "codex".into(),
             home: Some("~/.adk/profiles/codex/work".into()),
             env: BTreeMap::new(),
@@ -135,6 +138,7 @@ mod tests {
             &path,
             "claude-work",
             ProviderAuthProfileDef {
+                cswap_account: None,
                 provider: "claude".into(),
                 home: Some("~/.adk/profiles/claude/claude-work".into()),
                 env: BTreeMap::new(),
@@ -154,6 +158,7 @@ mod tests {
             &path,
             "work",
             ProviderAuthProfileDef {
+                cswap_account: None,
                 provider: "codex".into(),
                 home: Some("~/.adk/profiles/codex/work".into()),
                 env: BTreeMap::new(),

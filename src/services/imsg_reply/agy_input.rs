@@ -94,13 +94,24 @@ pub fn request_hash(input: &AdmissionInput<'_>, logical_channel: u64) -> String 
     )
 }
 
+pub fn bind_queued_text(hash: &mut String, input: &AdmissionInput<'_>, text: &str) {
+    let queued = AdmissionInput { text, ..*input };
+    hash.push('|');
+    hash.push_str(&admission::request_hash(&queued));
+}
+
 pub(super) fn split_hash(hash: &str) -> (Option<u64>, &str) {
     if let Some((parent, canonical)) = hash
         .strip_prefix(HASH_PREFIX)
         .and_then(|value| value.split_once(':'))
         && let Ok(parent) = parent.parse()
     {
-        (Some(parent), canonical)
+        (
+            Some(parent),
+            canonical
+                .split_once('|')
+                .map_or(canonical, |(request, _)| request),
+        )
     } else {
         (None, hash)
     }
@@ -254,10 +265,14 @@ pub fn restore_bound(
     {
         input.source = "handoff";
     }
+    let bound = match row.request_hash.split_once('|') {
+        Some((_, queued)) => card.is_some() && queued == admission::request_hash(&input),
+        None => row.request_hash == request_hash(&input, parent),
+    };
     if Some(row.person_id) != i64::try_from(author).ok()
         || row.channel_id != channel.to_string()
         || !matches!(row.admission.as_str(), "admitting" | "admitted" | "unknown")
-        || row.request_hash != request_hash(&input, parent)
+        || !bound
     {
         return Err(mismatch());
     }

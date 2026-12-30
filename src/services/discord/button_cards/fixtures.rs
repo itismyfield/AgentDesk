@@ -63,7 +63,7 @@ async fn press(pool: &PgPool, provider: &str, channel: u64, token: &str, revisio
     button.channel_id = poise::serenity_prelude::ChannelId::new(channel);
     button.user.id = 200.into();
     assert!(
-        accept(pool, &button, provider, |_, _| true)
+        accept(pool, &button, provider, None, |_, _| true)
             .await
             .unwrap()
             .is_some()

@@ -22,7 +22,8 @@ use crate::domain::pipeline::{
 };
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
-use crate::services::provider_usage::policy;
+use crate::services::org_schema::project_accounts_enabled;
+use crate::services::provider_usage::{policy, snapshots::project_reset};
 
 const TEND_LIMIT: Duration = Duration::from_secs(60);
 pub(super) const FINISHED: &str = "SELECT e.seq, i.title FROM project_events e
@@ -99,7 +100,9 @@ fn reviewing(run: &Run) -> bool {
 }
 
 fn worker_handles(run: &Run) -> bool {
-    run.evidence["cancel"] == true || run.evidence["turn_id"].is_null() && !agent::postponed(run)
+    run.evidence["cancel"] == true
+        || run.evidence["turn_id"].is_null() && !agent::postponed(run)
+        || run.evidence["project_profile"].is_string() && run.check_after.is_none()
 }
 
 fn assigned(run: &Run) -> bool {
@@ -175,19 +178,23 @@ impl Room {
         }
     }
 
-    fn provider(&self, name: &str, routed: bool, makes: bool) -> Result<(), W> {
+    fn provider(&self, name: &str, stage: Option<(bool, bool)>) -> Result<(), W> {
         if self.paused.iter().any(|by| by == name) {
             return Err(W::ProviderPaused);
         }
+        let (routed, makes) = stage.unwrap_or_default();
+        if stage.is_some() && name == "claude" && project_accounts_enabled() {
+            return Ok(());
+        }
         let now = Utc::now().timestamp();
-        if agent::limited(name, routed, makes, self.danger, now) {
+        if project_reset(name, routed, makes, self.danger, now).is_some() {
             return Err(W::ProviderLimited);
         }
         Ok(())
     }
 
     fn admit_review(&mut self, name: &str, needed: usize) -> bool {
-        if self.slots < needed || self.provider(name, false, false).is_err() {
+        if self.slots < needed || self.provider(name, None).is_err() {
             return false;
         }
         self.slots -= needed;
@@ -214,7 +221,7 @@ impl Room {
         if asked.is_none() && judged.is_some_and(|key| !self.trusted.contains(&key)) {
             return Err(W::JudgeNotEvaluated);
         }
-        self.provider(&by.provider, code, makes)?;
+        self.provider(&by.provider, Some((code, makes)))?;
         let taken = self.open.iter().filter(|run| !self.parked(run));
         let threads = taken
             .clone()
@@ -234,7 +241,8 @@ impl Engine {
         let ids = sqlx::query_scalar::<_, Uuid>(
             "SELECT id FROM stage_runs WHERE node_id = $1 AND state IN ('reserved', 'consumed', 'started')
              AND executor->>'type' = 'agent'
-             AND (evidence->>'turn_id' IS NULL OR evidence->'cancel' = 'true')
+             AND (evidence->>'turn_id' IS NULL OR evidence->'cancel' = 'true'
+                  OR (evidence->>'project_profile' IS NOT NULL AND check_after IS NULL))
              ORDER BY reserved_at",
         )
         .bind(&self.node)
