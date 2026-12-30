@@ -460,16 +460,20 @@ def author_relay_body(message: dict[str, Any], author_id: str | None) -> str | N
 
 
 def chunked_reply_complete(messages: Sequence[dict[str, Any]], *, author_id: str, expected: str) -> bool:
-    parts = [row.get("content", "") for row in messages if row.get("author", {}).get("id") == author_id]
-    for i, first in enumerate(parts):
-        if not first.startswith("a."):
-            continue
-        for j in range(i + 1, len(parts)):
-            if parts[j].endswith("END12880"):
-                if "".join(parts[i:j + 1]) != expected:
-                    raise AssertionError("body mismatch")
-                return True
-    return False
+    parts = [body for row in messages if (body := author_relay_body(row, author_id))]
+    actual = "".join(parts)
+    tail = expected.rsplit("\n", 1)[-1]
+    if tail not in actual:
+        return False
+    if len(parts) < 2:
+        raise AssertionError(f"expected a split reply, got {len(actual)} characters in one post")
+    for part in parts:
+        units = len(part.encode("utf-16-le")) // 2
+        if units > 2000:
+            raise AssertionError(f"post exceeds the Discord limit with {units} UTF-16 units")
+    if actual != expected:
+        raise AssertionError(f"body mismatch in {len(parts)} posts, got {len(actual)} characters, expected {len(expected)}")
+    return True
 
 
 def provider_text_present(window: Window, *, needle: str, author_id: str) -> None:

@@ -106,10 +106,12 @@ class OrderedTextPresent(unittest.TestCase):
         short = _reply_msg(1, "a." + "1234567890abcdef" * 100 + "\nEND12880")
         with self.assertRaises(assertions.AssertionError):
             check([short])
-        head, middle, tail = _reply_msg(1, "a."), _relay_msg(2, expected[2:1992]), _relay_msg(3, expected[1992:])
+        head = _reply_msg(1, "a.")
+        middle = _relay_msg(2, expected[2:1992])
+        tail = _relay_msg(3, expected[1992:])
         self.assertFalse(check([head, middle]))
         self.assertTrue(check([head, middle, tail]))
-        for rows in ([head, tail], [head, middle, middle, tail]):
+        for rows in ([head, tail], [head, middle, middle, tail], [head, middle, tail, tail]):
             with self.assertRaises(assertions.AssertionError):
                 check(rows)
 
