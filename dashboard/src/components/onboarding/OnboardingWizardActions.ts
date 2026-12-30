@@ -304,7 +304,7 @@ export function useOnboardingWizardActions({
         );
       }
     } catch {
-      setError(tr("프롬프트 초안을 만들지 못했어요.", "Failed to generate prompt"));
+      setError(tr("초안을 만들지 못했어요. 다시 시도하거나 프롬프트를 직접 적어 주세요.", "Could not generate a draft. Try again or enter the prompt yourself."));
     }
     setGeneratingPrompt(false);
   }

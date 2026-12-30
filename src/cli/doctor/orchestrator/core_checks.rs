@@ -179,7 +179,7 @@ fn check_config_audit(snapshot: &HealthSnapshot) -> Check {
     } else {
         tmpl.warn(
             detail.clone(),
-            "agentdesk.yaml/legacy role map/bot settings drift summary를 확인하세요. public health에는 raw source path를 노출하지 않습니다.",
+            "agentdesk.yaml과 기존 역할 배정, 봇 설정이 서로 다른 항목을 확인해 주세요.",
         )
         .with_expected_actual("config audit ok", detail)
         .with_next_steps(vec![format!("curl -s {endpoint}")])

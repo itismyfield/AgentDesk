@@ -330,7 +330,12 @@ fn truthful_failed_fast_save_never_publishes_or_resets_live_pg() {
         let live = fast_save_notice(shared, token, channel, &provider, async { channel });
         let error = await_within(live, WAIT_CAP).await.unwrap_err();
         assert_eq!(core.world().sessions[0].typed, ["/fast on"]);
-        assert!(error.to_string().contains("채널 설정 저장 실패"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("지금 세션에 적용했지만 채널 설정을 저장하지 못했어요."),
+            "{error}"
+        );
         let current = shared.channel_fast_mode_setting(channel).await;
         assert_eq!(current, Some(false));
         assert!(!save_off().await.unwrap());
@@ -542,7 +547,7 @@ fn a_session_core_takes_effort_and_compact_at_rest_pg() {
                 std::fs::write(&path, taken.to_string()).unwrap();
             }));
             let told = fx.command().await;
-            assert_eq!(told, "effort 설정을 적용했습니다: `high`.", "{kind:?}");
+            assert_eq!(told, "추론 강도를 `high`로 적용했어요.", "{kind:?}");
             {
                 let session = &mut core.world().sessions[0];
                 assert_eq!(std::mem::take(&mut session.typed), ["/effort high"]);
@@ -779,7 +784,7 @@ fn codex_effort_saved_during_compaction_keeps_execution_pg() {
         let told = effort_save_notice(&fx.shared, "test-token", channel, &provider, "high").await;
         assert_eq!(
             told,
-            "effort 설정을 저장했습니다: `high`. 다음 글부터 적용됩니다."
+            "추론 강도를 `high`로 저장했어요. 다음 글부터 적용돼요."
         );
         let stored: serde_json::Value =
             sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1")
@@ -880,7 +885,7 @@ fn settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
                     "{case}: {notice}"
                 );
             }
-            assert!(!notice.contains("적용했습니다"), "{case}: {notice}");
+            assert!(!notice.contains("적용했어요"), "{case}: {notice}");
             assert!(
                 notice.contains("세션")
                     || notice.contains("작업 폴더")
