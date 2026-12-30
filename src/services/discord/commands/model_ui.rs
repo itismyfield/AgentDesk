@@ -33,7 +33,7 @@ pub(super) struct ModelPickerOptionSpec {
 
 fn display_model_value(raw: &str) -> &str {
     match raw {
-        "(default)" | "system default" => "default",
+        "default" | "(default)" | "system default" => "기본값",
         other => other,
     }
 }
@@ -57,31 +57,24 @@ pub(super) fn build_model_picker_summary_lines(
     } else {
         effective_model
     };
+    let current = |value: &str| override_model.is_some_and(|m| m.eq_ignore_ascii_case(value));
     let status = match (notice, pending_model) {
         (Some(notice), _) => notice.to_owned(),
-        (_, Some(value)) if is_default_picker_value(value) => {
-            if override_model.is_some() {
-                "기본값 복귀 대기".to_string()
-            } else {
-                "기본 설정 유지".to_string()
-            }
+        (_, Some(v)) if is_default_picker_value(v) => match override_model {
+            Some(_) => "기본값 복귀 대기".into(),
+            None => "기본 설정 유지".into(),
+        },
+        (_, Some(v)) if current(v) && replaces_own_effort => {
+            "저장하면 기존 추론 강도를 지우고 모델 이름의 등급을 써요".into()
         }
-        (_, Some(value))
-            if override_model.is_some_and(|current| current.eq_ignore_ascii_case(value)) =>
-        {
-            if replaces_own_effort {
-                "저장하면 기존 추론 강도를 지우고 모델 이름의 등급을 써요".to_string()
-            } else {
-                "현재 오버라이드 유지".to_string()
-            }
-        }
+        (_, Some(v)) if current(v) => "현재 오버라이드 유지".into(),
         (_, Some(value)) => format!("`{}` 저장 대기", display_model_value(value)),
-        (_, None) if override_model.is_some() => "채널 오버라이드 적용 중".to_string(),
-        (_, None) => "기본 설정 사용 중".to_string(),
+        (_, None) if override_model.is_some() => "채널 오버라이드 적용 중".into(),
+        (_, None) => "기본 설정 사용 중".into(),
     };
     [
-        format!("Provider : `{}`", provider.as_str()),
-        format!("Current Model : `{}`", display_model_value(model)),
+        format!("AI : `{}`", provider.as_str()),
+        format!("현재 모델 : `{}`", display_model_value(model)),
         format!("현재 작업 상태 : {status}"),
     ]
 }
@@ -96,11 +89,8 @@ fn default_picker_option_description(
     }
     let behavior = provider.default_model_behavior();
     let source = behavior.source_label;
-    match behavior.runtime_model {
-        Some(model) => format!(
-            "오버라이드 해제 -> {} ({source})",
-            display_model_value(model)
-        ),
+    match behavior.runtime_model.map(display_model_value) {
+        Some(model) => format!("오버라이드 해제 -> {model} ({source})"),
         None => format!("오버라이드 해제 -> {source}"),
     }
 }

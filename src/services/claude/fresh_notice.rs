@@ -20,14 +20,16 @@ pub(super) fn announce_hosted(
     requested: &str,
     lost: Lost<'_>,
 ) {
+    const LOST: &str = "이전 대화를 이어 가지 못했어요.";
+    const OTHER: &str = "이 계정에서 이전 대화를 이어 가지 못했어요.";
     let (reason, missing, why) = match lost {
         Lost::Missing(missing) => (
             "transcript_missing",
             Some(missing.display().to_string()),
             "이전 대화 기록을 찾지 못해",
         ),
-        Lost::Unresumable => ("resume_never_started", None, "이전 대화를 잇지 못해"),
-        Lost::OtherAccount => ("other_account", None, "이 계정에서 이전 대화를 잇지 못해"),
+        Lost::Unresumable => ("resume_never_started", None, LOST),
+        Lost::OtherAccount => ("other_account", None, OTHER),
         Lost::Replaced => ("transcript_replaced", None, "이전 대화 기록이 바뀌어"),
     };
     tracing::warn!(
@@ -76,8 +78,7 @@ pub async fn announce_unverified(pool: Option<&sqlx::PgPool>, channel: u64, requ
     let (true, Some(pool)) = (claim(channel, requested), pool) else {
         return;
     };
-    let content =
-        "이전 대화를 잇지 못해 이 글타래의 최근 대화만 전달해요. 필요한 내용을 다시 알려 주세요.";
+    let content = "이전 대화를 이어 가지 못했어요. 이 글타래의 최근 대화만 전달해요. 필요한 내용을 다시 알려 주세요.";
     let (target, session_key) = (
         format!("channel:{channel}"),
         format!("claude_resume_unverified:{requested}"),

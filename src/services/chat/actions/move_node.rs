@@ -31,14 +31,14 @@ pub fn message(reason: &str) -> &'static str {
         "unverified idle clear" => {
             "이동할 채널과 스레드를 확인하지 못했어요 (unverified idle clear)."
         }
-        "invalid clear command" => "지원하지 않는 비우기 명령이에요 (invalid clear command).",
+        "invalid clear command" => "지원하지 않는 대화 초기화 명령이에요 (invalid clear command).",
         "health registry unavailable in this runtime" => {
             "이전 컴퓨터에서 채널 목록을 확인하지 못했어요."
         }
         "expired" => "이전 컴퓨터가 10초 안에 요청을 시작하지 못했어요.",
         "restarted" => "요청 중 컴퓨터가 다시 시작됐어요. 현재 배정을 확인해 주세요.",
         "duplicate" => "이미 받은 요청이에요. /status로 결과를 확인해 주세요.",
-        "invalid_request" => "비우기 요청의 형식을 확인하지 못했어요.",
+        "invalid_request" => "대화 초기화 요청의 형식을 확인하지 못했어요.",
         "unknown_result" | "invalid_reply" => {
             "이전 컴퓨터의 처리 결과를 확인하지 못했어요. /status를 확인해 주세요."
         }
@@ -46,7 +46,7 @@ pub fn message(reason: &str) -> &'static str {
         "host_state" => "이전 실행이 종료 가능한 상태인지 확인하지 못했어요.",
         "host_owner" => "이전 실행의 컴퓨터 또는 봇이 채널 배정과 달라요.",
         "provider_session" => "AI 대화의 세션 번호를 확인하지 못했어요.",
-        "queue_load" => "저장된 대기 글을 불러오지 못했어요.",
+        "queue_load" => "저장된 대기열을 읽지 못했어요.",
         "mailbox" => "채널에 처리 중인 글이 있는지 확인하지 못했어요.",
         "unread" => "저장한 화면 설정을 읽지 못했어요.",
         "owner" => "현재 대화를 담당하는 컴퓨터나 봇을 확인해 주세요.",
@@ -57,7 +57,9 @@ pub fn message(reason: &str) -> &'static str {
         "clear_failed" | "retire_changed" | "blocked_writer" | "memory" => {
             "종료 여부를 /status로 확인해 주세요."
         }
-        "unproven" => "대기 글을 이미 보냈는지 알 수 없어요. 이전 컴퓨터에서 글을 확인해 주세요.",
+        "unproven" => {
+            "대기 중인 글을 이미 보냈는지 알 수 없어요. 이전 컴퓨터에서 글을 확인해 주세요."
+        }
         "clear in progress" | "clear_driver" => SWITCHING,
         "unresolved" => UNRESOLVED,
         "agy_registration" => "agy 채널의 ACP 등록을 확인해 주세요.",
@@ -71,7 +73,7 @@ const ANSWERING: &str = "지금 답이 끝난 뒤에 다시 골라 주세요.";
 const QUEUED: &str =
     "아직 답하지 않은 글이 있어요. 답이 끝나거나 글을 취소한 뒤에 다시 골라 주세요.";
 const SWITCHING: &str = "대화를 시작하거나 끝내는 중이에요. 잠시 뒤에 다시 골라 주세요.";
-const UNRESOLVED: &str = "어느 채널의 스레드인지 확인하지 못했어요. 잠시 뒤에 다시 골라 주세요.";
+const UNRESOLVED: &str = "스레드의 부모 채널을 확인하지 못했어요. 잠시 뒤 다시 골라 주세요.";
 
 async fn family(
     db: &mut sqlx::PgConnection,

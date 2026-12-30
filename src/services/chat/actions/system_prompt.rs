@@ -55,7 +55,7 @@ pub async fn build(
     let path = super::super::config::channel::current_working_dir(shared, channel)
         .await
         .or(workspace)
-        .ok_or("현재 세션의 작업 디렉터리가 없어요.")?;
+        .ok_or("현재 세션의 작업 폴더가 없어요.")?;
     let memory = settings::memory_settings_for_binding(role.as_ref());
     let shared_knowledge =
         if profile == DispatchProfile::Full && matches!(provider, ProviderKind::Claude) {

@@ -171,7 +171,7 @@ fn notice_chunks(
 ) -> Vec<RoutineNotice> {
     let name = compact_multiline(name, 80);
     if !post_prompt {
-        let start = format!("-# ⏰ 루틴 {name} 실행 시작");
+        let start = format!("-# ⏰ 예약 작업 {name} 실행 시작");
         return vec![RoutineNotice::Text(
             prepend_inline_operational_alert_origin(&start),
         )];
@@ -189,7 +189,7 @@ fn notice_chunks(
         }
         return vec![RoutineNotice::Detection(text)];
     }
-    let header = format!("-# ⏰ 루틴 {name} 프롬프트");
+    let header = format!("-# ⏰ 예약 작업 {name} 프롬프트");
     let digits = prompt.len().max(1).ilog10() as usize + 1;
     let marked_header = prepend_inline_operational_alert_origin(&header);
     let limit =

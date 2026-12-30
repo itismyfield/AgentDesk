@@ -319,12 +319,12 @@ def response_ids(assertions, rows, bot, target, message, marker):
 
 def is_stop_success(text):
     return isinstance(text, str) and text.strip() in (
-        '이미 중지 중이에요.', '중지할 활성 턴이 없어요.',
+        '이미 중지 요청을 받았어요. 다시 보내지 않아요.', '중지할 활성 턴이 없어요.',
         '작업을 멈춰 달라고 요청했어요. 멈추면 알려 드릴게요.')
 
 
 def is_clear_success(text):
-    return (isinstance(text, str) and text.strip().startswith(('세션을 초기화했어요.', '대화는 초기화했어요.'))
+    return (isinstance(text, str) and text.strip().startswith(('대화 세션을 초기화했어요.', '세션을 초기화했어요.', '대화는 초기화했어요.'))
             and not any(marker in text for marker in ('못했어요', '실패', '거절', '정리가 남아 있어요', '⚠️')))
 
 

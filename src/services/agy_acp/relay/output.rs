@@ -590,7 +590,7 @@ impl TurnOutput {
                         continue;
                     }
                     if may_still_run {
-                        payload.push_str("\n-# 답은 멈췄고 이 명령은 뒤에서 계속 돌 수 있어요.");
+                        payload.push_str("\n-# 답변을 멈췄어요. 이 명령은 남아 있을 수 있어요.");
                     }
                     vec![payload]
                 }

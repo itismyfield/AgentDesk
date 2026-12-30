@@ -316,7 +316,12 @@ impl Switch {
                 return Err(Self::already_running(engine));
             }
             (Some((wanted, old)), _) if current_mode(provider, channel, old)? == wanted => {
-                return Err(format!("현재 설정은 ‘{}’입니다", wanted.label()));
+                let ending = if wanted == Mode::Tui {
+                    "예요"
+                } else {
+                    "이에요"
+                };
+                return Err(format!("현재 설정은 ‘{}’{ending}", wanted.label()));
             }
             _ => {}
         }

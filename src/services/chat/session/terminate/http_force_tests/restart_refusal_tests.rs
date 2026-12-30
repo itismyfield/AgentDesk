@@ -132,8 +132,8 @@ fn restart_common_refuses_future_unplaced_and_foreign_canonical_rows_pg() {
                 .await.expect("the actual restart common entry completes").unwrap();
             let final_reply = replies.last().expect("a refusal is visible to the user");
             let expected = match index {
-                2 => "세션을 재시작하지 않았어요. 새 세션이 만들어졌는지 아직 확인하지 못했어요.\n글을 보내면 이어서 처리해요.",
-                _ => "세션을 재시작하지 않았어요. 현재 세션을 안전하게 확인할 수 없어요.",
+                2 => "세션을 다시 시작하지 않았어요. 새 세션 생성 여부는 아직 확인하지 못했어요.\n글을 보내면 이어서 처리해요.",
+                _ => "세션을 다시 시작하지 않았어요. 현재 세션을 안전하게 확인할 수 없어요.",
             };
             assert_eq!(final_reply, expected, "{case}: {replies:?}");
             assert!(replies.iter().all(|reply| !reply.contains("진행 중인 답변은 여기서 멈춰요")),

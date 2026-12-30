@@ -681,8 +681,10 @@ impl UnitDeriver {
         }
         let notice = if version < SAFETY_REFUSAL_VERSION {
             "Claude의 응답이 안전 분류기에 의해 중단되었습니다."
-        } else {
+        } else if version < crate::services::tui_o::shadow::SAFETY_REQUEST_VERSION {
             "안전 검토로 답변이 멈췄어요. 이 글은 다음 요청에 포함되지 않으니 표현을 바꿔 다시 보내 주세요."
+        } else {
+            "안전 검토로 답변이 멈췄어요. 이 글은 다음 요청에 포함되지 않으니 요청 내용을 고쳐서 다시 보내 주세요."
         };
         let mut items = self.unit(
             self.unit_key(format!("{target}#safety_classifier"), UnitKind::Body),

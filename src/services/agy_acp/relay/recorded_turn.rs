@@ -1317,7 +1317,7 @@ impl Screen {
                 if stopped == Some(RecordedTerminal::Refused) {
                     say(
                         &mut prompt.output,
-                        "중단 요청이 전달됐는지 확인하지 못했어요. 작업 창을 확인해 주세요.",
+                        "중지 요청이 전달됐는지 확인하지 못했어요. 작업 창을 확인해 주세요.",
                         false,
                     );
                 } else if stopped.is_some() {

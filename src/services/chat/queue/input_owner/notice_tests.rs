@@ -89,7 +89,9 @@ async fn owed_notices_post_once_by_kind_and_a_local_submit_owes_none_pg() {
         "one per retained original, none for the local submit: {posted:?}"
     );
     assert!(
-        posted[0].0.contains("전달 여부를 확인하지 못해"),
+        posted[0]
+            .0
+            .contains("보낸 글이 전달됐는지 확인하지 못했어요."),
         "{posted:?}"
     );
     assert!(
@@ -200,7 +202,9 @@ async fn a_restart_retains_an_expired_unsettled_head_and_posts_its_notice_pg() {
     let posted = posts(&pool).await;
     assert_eq!(posted.len(), 1, "{posted:?}");
     assert!(
-        posted[0].0.contains("전달 여부를 확인하지 못해"),
+        posted[0]
+            .0
+            .contains("보낸 글이 전달됐는지 확인하지 못했어요."),
         "{posted:?}"
     );
     pool.close().await;

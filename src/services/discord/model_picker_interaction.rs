@@ -98,7 +98,7 @@ pub(super) async fn handle_model_picker_interaction(
     }
 
     if state_snapshot.owner_user_id != user_id {
-        return ephemeral_reply(ctx, component, "목록을 연 사람만 모델을 선택할 수 있어요.").await;
+        return ephemeral_reply(ctx, component, "패널을 연 사람만 모델을 선택할 수 있어요.").await;
     }
 
     if state_snapshot.target_channel_id != target_channel_id {

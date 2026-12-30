@@ -211,8 +211,8 @@ pub fn format_slash_command_control_note(
 ) -> String {
     let (icon, label) = match kind {
         "/loop" => ("🔁", "자동 점검(/loop)"),
-        "/compact" => ("🧹", "컨텍스트 정리(/compact)"),
-        "/clear" => ("⚙️", "대화 맥락을 초기화하는 /clear 명령을 감지했습니다."),
+        "/compact" => ("🧹", "대화 압축(/compact)"),
+        "/clear" => ("⚙️", "대화 초기화 명령 /clear를 감지했어요."),
         _ => ("⚙️", "머신 슬래시 명령"),
     };
     let header = format!("{label} (tmux: {tmux_session_name}) — 시스템 주입 (활성 턴 아님)");

@@ -91,7 +91,7 @@ struct Cursor {
 impl Cursor {
     fn advance(&mut self, source: &SubagentSource) -> Option<Projection> {
         use crate::services::tui_o::shadow::capture::{file_identity, stat};
-        let fallback = |waiting: bool| Some(Projection::end(waiting.then_some("알 수 없음"), None));
+        let fallback = |waiting: bool| Some(Projection::end(waiting.then_some("확인 불가"), None));
         let meta = match stat::path(&source.parent) {
             Ok(meta) => meta,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return fallback(self.waiting),
@@ -275,7 +275,7 @@ fn load_pending_entries_in_root(
     })
 }
 
-pub const SUBAGENT_WAITING: &str = "기다리는 중";
+pub const SUBAGENT_WAITING: &str = "대기";
 
 pub(super) fn subagent_help(status: &str) -> &'static str {
     match status {
@@ -516,7 +516,15 @@ async fn edit_projection(
         "백그라운드 서브에이전트"
     };
     let label = |status| format!("{start}{name} · {status}");
-    let mut states = ["진행 중", SUBAGENT_WAITING, "완료", "실패", "멈춤"].into_iter();
+    let live = [
+        "진행 중",
+        SUBAGENT_WAITING,
+        "기다리는 중",
+        "알 수 없음",
+        "확인 불가",
+    ];
+    let ended = ["완료", "실패", "멈춤"];
+    let mut states = live.into_iter().chain(ended);
     let Some((status, (header, detail))) =
         states.find_map(|s| Some((s, text.split_once(&label(s))?)))
     else {
@@ -527,15 +535,15 @@ async fn edit_projection(
     } else {
         detail
     };
-    let terminal = matches!(status, "완료" | "실패" | "멈춤");
+    let terminal = ended.contains(&status);
     let target = projection
         .status
-        .unwrap_or(if terminal { status } else { "알 수 없음" });
+        .unwrap_or(if terminal { status } else { "확인 불가" });
     let usage = projection.summary.as_ref().and_then(render_subagent_usage);
     let next = match (target, usage) {
         (_, Some(usage)) if boxed.is_some() => format!(" · {usage}"),
         (_, Some(usage)) => format!("** · {usage}"),
-        (SUBAGENT_WAITING | "알 수 없음", _) if terminal && boxed.is_some() => String::new(),
+        (SUBAGENT_WAITING | "확인 불가", _) if terminal && boxed.is_some() => String::new(),
         ("실패" | "멈춤", _) => detail.replacen(" · Done ", " · ", 1),
         _ => detail.to_owned(),
     };

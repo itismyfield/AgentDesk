@@ -626,8 +626,8 @@ class DriverTests(unittest.TestCase):
 
     def test_thread_lifecycle_records_all_success_steps(self):
         cases = (
-            ('claude', '이미 중지 중이에요.', '대화는 초기화했어요.'),
-            ('codex', '중지할 활성 턴이 없어요.', '세션을 초기화했어요.'),
+            ('claude', '이미 중지 요청을 받았어요. 다시 보내지 않아요.', '대화는 초기화했어요.'),
+            ('codex', '중지할 활성 턴이 없어요.', '대화 세션을 초기화했어요.'),
             ('codex', '작업을 멈춰 달라고 요청했어요. 멈추면 알려 드릴게요.', '대화는 초기화했어요.'),
         )
         for provider, stop, clear in cases:
