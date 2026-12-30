@@ -14,6 +14,7 @@ use super::{BootChannels, SelectedChannelKind, Site};
 #[derive(Clone, Debug, Default)]
 pub(super) struct AgySelection {
     pub(super) selected: BTreeSet<u64>,
+    pub(super) channels: BTreeSet<u64>,
     children: Arc<Mutex<BTreeMap<u64, Option<AgyThread>>>>,
 }
 
@@ -39,33 +40,45 @@ impl AgySelection {
                 }
             }
         }
+        selection.channels.clone_from(&selection.selected);
         (selection, tui)
+    }
+
+    pub(super) fn isolate_pane_stores<V>(&mut self, pane_states: &mut BTreeMap<u64, V>) {
+        self.channels
+            .retain(|channel| pane_states.remove(channel).is_none());
     }
 }
 
 impl BootChannels {
+    pub fn provider_conflict(&self, channel: u64) -> bool {
+        self.agy.selected.contains(&channel) && !self.agy_selected(channel)
+    }
+
     pub fn agy_acp_enabled(&self) -> bool {
-        !self.routes.is_empty() && self.agy_acp_enabled
+        !self.agy.channels.is_empty()
+            && crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn agy_home(&self) -> bool {
-        self.agy.selected.iter().chain(&self.channels).any(|&id| {
+        self.agy.channels.iter().any(|&id| {
             self.site(id) == &Site::Home
-                || self
-                    .execution_for(id, "antigravity")
-                    .is_some_and(|view| view.permit.is_ok())
+                || self.execution(id).is_some_and(|view| view.permit.is_ok())
         })
     }
 
     pub fn agy_channels(&self) -> &BTreeSet<u64> {
-        &self.agy.selected
+        &self.agy.channels
     }
 
     pub(crate) fn agy_selected(&self, channel: u64) -> bool {
-        self.agy.selected.contains(&channel)
+        self.agy.channels.contains(&channel)
     }
 
     pub fn agy_target(&self, destination: u64) -> Option<AgyTarget> {
+        if self.provider_conflict(destination) {
+            return None;
+        }
         let logical_channel = if self.agy_selected(destination) {
             destination
         } else {
@@ -94,7 +107,7 @@ impl BootChannels {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         self.agy
-            .selected
+            .channels
             .iter()
             .copied()
             .chain(children.iter().filter_map(|(&id, child)| child.map(|_| id)))

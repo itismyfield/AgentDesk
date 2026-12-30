@@ -92,13 +92,10 @@ pub fn prelaunch_runtime_kind(
     channel: u64,
     logical: Option<&str>,
 ) -> Option<RuntimeHandoffKind> {
-    use crate::services::session_host::thread_host::{PolicyHost, parent_policy_for};
+    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
     use crate::services::turn_host::ExecutionMode;
     (ExecutionMode::for_request(provider, channel, logical) == ExecutionMode::Interactive
-        && matches!(
-            parent_policy_for(channel, provider.as_str()),
-            PolicyHost::Hosted { .. }
-        ))
+        && matches!(parent_policy(channel), PolicyHost::Hosted { .. }))
     .then(|| crate::services::tui_o::cutover::intake_route::provider_kind(provider.as_str()))
     .flatten()
 }
@@ -207,6 +204,13 @@ pub fn resolve_headless_workspace(
 mod feature_settings;
 pub use feature_settings::{feature_key, native_fast_mode_override_for_turn};
 
+pub fn should_force_provider_worktree_isolation(
+    non_main_provider_channel: bool,
+    isolate_override: Option<bool>,
+) -> bool {
+    isolate_override.unwrap_or(non_main_provider_channel)
+}
+
 #[derive(Debug, Default)]
 pub struct ProviderWorktreeIsolationOutcome {
     pub applied: bool,
@@ -220,12 +224,16 @@ pub async fn ensure_provider_worktree_isolation(
     provider: &ProviderKind,
     channel_name: Option<&str>,
 ) -> ProviderWorktreeIsolationOutcome {
-    if !super::super::super::agentdesk_config::resolve_worktree_isolation_policy(
+    let Some(policy) = super::super::super::agentdesk_config::resolve_worktree_isolation_policy(
         channel_id,
         channel_name,
-    )
-    .unwrap_or_default()
-    {
+    ) else {
+        return ProviderWorktreeIsolationOutcome::default();
+    };
+    if !should_force_provider_worktree_isolation(
+        policy.non_main_provider_channel,
+        policy.isolate_override,
+    ) {
         return ProviderWorktreeIsolationOutcome::default();
     }
 
@@ -401,7 +409,7 @@ pub(in crate::services::chat) mod thread_role_inheritance_tests {
         crate::services::chat::agentdesk_config::write_bindings_for_test(
             root,
             serde_json::json!([{"id": "parent-role", "name": "Parent", "provider": "claude",
-                "channel":channel}]),
+                "channels": {"claude": channel}}]),
         );
     }
     #[test]
@@ -413,8 +421,8 @@ pub(in crate::services::chat) mod thread_role_inheritance_tests {
         let agent = |id: &str, channel: ChannelId| {
             serde_json::json!({
                 "id": id, "name": id, "provider": "claude",
-                "channel":{"id": channel.to_string(), "thread_inherit": true,
-                    "prompt_file": root.path().join(format!("{id}.md")), "workspace": root.path().join(id)}
+                "channels": {"claude": {"id": channel.to_string(), "thread_inherit": true,
+                    "prompt_file": root.path().join(format!("{id}.md")), "workspace": root.path().join(id)}}
             })
         };
         let agents =

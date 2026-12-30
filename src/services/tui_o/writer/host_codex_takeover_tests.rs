@@ -29,7 +29,7 @@ fn booted(
     let config: Config = serde_json::from_value(serde_json::json!({
         "server": {},
         "agents": [{"id": "w", "name": "W",
-            "provider":"codex","channel":{"id": channel.to_string(), "runtime": "tui"}}],
+            "channels": {"codex": {"id": channel.to_string(), "runtime": "tui"}}}],
         "tui_o": {"writer": {"channels": [channel], "late_adopt": true},
             "turn": {"channels": [channel]}}
     }))

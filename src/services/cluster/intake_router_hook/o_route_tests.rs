@@ -116,7 +116,7 @@ async fn agy_home_keeps_intake_despite_live_foreign_session_pg() {
     let config = serde_json::from_value(json!({
         "server": {},
         "cluster":{"enabled":true,"instance_id":ctx.leader_instance_id,"gateway_preferred_instance_id":ctx.leader_instance_id},
-        "agents":[{"id":"one","name":"One","provider":"antigravity","channel":O}],
+        "agents":[{"id":"one","name":"One","channels":{"agy":O}}],
         "agy_acp":{"enabled":true},
         "tui_o":{"writer":{"channels":[4370001],"all_tui":false}}
     })).unwrap();
@@ -124,8 +124,6 @@ async fn agy_home_keeps_intake_despite_live_foreign_session_pg() {
     let _boot = test_override::force_boot(
         crate::services::tui_o::channel_policy::BootChannels::validate(&config).unwrap(),
     );
-    let gate = crate::services::tui_o::ownership::gate(ctx.provider);
-    gate.acquired();
     assert!(matches!(
         resolve_session_owner(&pool, ctx.provider, O, ctx.leader_instance_id, 60, false)
             .await
@@ -144,7 +142,6 @@ async fn agy_home_keeps_intake_despite_live_foreign_session_pg() {
             .unwrap(),
         None
     );
-    gate.lost();
     pool.close().await;
     fixture.drop().await;
 }
@@ -203,8 +200,8 @@ async fn preferred_node_applies_to_an_agy_channel_bound_only_by_provider_channel
     let (legacy, mapped) = ("9307401", "9307402");
     let labels = json!(["preferred"]);
     seed_agent_with_preference(&pool, "two-ai", legacy, labels.clone()).await;
-    sqlx::query("UPDATE agents SET discord_channel_id = $1 WHERE id = 'two-ai'")
-        .bind(mapped)
+    sqlx::query("UPDATE agents SET provider_channels = $1 WHERE id = 'two-ai'")
+        .bind(json!({"claude": legacy, "antigravity": mapped}))
         .execute(&pool)
         .await
         .unwrap();
@@ -219,6 +216,6 @@ async fn preferred_node_applies_to_an_agy_channel_bound_only_by_provider_channel
     }
     pool.close().await;
     fixture.drop().await;
-    assert!(!forwarded_to_runner(&decisions[0]), "legacy: {decisions:?}");
+    assert!(forwarded_to_runner(&decisions[0]), "legacy: {decisions:?}");
     assert!(forwarded_to_runner(&decisions[1]), "mapped: {decisions:?}");
 }

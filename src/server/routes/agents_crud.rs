@@ -27,7 +27,6 @@ use crate::services::onboarding::secretary;
 use crate::utils::input_validation::validate_agent_id;
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct CreateAgentBody {
     id: String,
     name: String,
@@ -35,17 +34,22 @@ pub(super) struct CreateAgentBody {
     provider: Option<String>,
     avatar_emoji: Option<String>,
     discord_channel_id: Option<String>,
+    discord_channel_alt: Option<String>,
+    discord_channel_cc: Option<String>,
+    discord_channel_cdx: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
-#[serde(deny_unknown_fields)]
 pub(super) struct UpdateAgentBody {
     name: Option<String>,
     name_ko: Option<String>,
     provider: Option<String>,
     avatar_emoji: Option<String>,
     discord_channel_id: Option<String>,
+    discord_channel_alt: Option<String>,
+    discord_channel_cc: Option<String>,
+    discord_channel_cdx: Option<String>,
     cli_provider: Option<String>,
     sprite_number: Option<i64>,
     status: Option<String>,
@@ -150,6 +154,7 @@ fn agent_row(row: &PgRow, request_id: Option<&str>, config: Option<&Config>) -> 
         turn_busy(text("runtime_channel_id").as_deref()),
         row.try_get("current_active_children").unwrap_or(0),
     );
+    let discord_channel_cdx = text("discord_channel_cdx");
     let peer_keywords =
         crate::db::agent_read::directory_entry(row, config).map(|(_, keywords)| keywords.to_vec());
     AgentListItem {
@@ -161,6 +166,10 @@ fn agent_row(row: &PgRow, request_id: Option<&str>, config: Option<&Config>) -> 
         provider,
         avatar_emoji: text("avatar_emoji"),
         discord_channel_id: text("discord_channel_id"),
+        discord_channel_alt: text("discord_channel_alt"),
+        discord_channel_cc: text("discord_channel_cc"),
+        discord_channel_id_codex: discord_channel_cdx.clone(),
+        discord_channel_cdx,
         status,
         visual_status: visual.display(),
         visual_status_emoji: visual.emoji().into(),
@@ -282,9 +291,26 @@ pub(super) async fn create_agent(
     let mut edit = AgentDefinitionEdit::created(id)
         .map_err(config_error)?
         .ok_or_else(|| agent_taken(id))?;
-    edit.rebind(body.provider.as_deref(), body.discord_channel_id.as_deref())
+    let channels = [
+        body.discord_channel_id.as_deref(),
+        body.discord_channel_alt.as_deref(),
+        body.discord_channel_cc.as_deref(),
+        body.discord_channel_cdx.as_deref(),
+    ];
+    edit.rebind(body.provider.as_deref(), channels)
         .map_err(AppError::bad_request)?;
     let agent = edit.agent();
+    if body.provider.is_none() {
+        let mut bound = agent
+            .channels
+            .iter()
+            .filter(|(_, channel)| channel.target().is_some());
+        if let Some((provider, _)) = bound.next()
+            && bound.next().is_none()
+        {
+            agent.provider = provider.to_string();
+        }
+    }
     agent.name = body.name;
     agent.name_ko = body.name_ko;
     agent.avatar_emoji = body.avatar_emoji;
@@ -308,6 +334,12 @@ pub(super) async fn update_agent(
 ) -> AppResult<(StatusCode, Json<AgentUpdateResponse>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
     let provider = body.provider.or(body.cli_provider);
+    let channels = [
+        body.discord_channel_id,
+        body.discord_channel_alt,
+        body.discord_channel_cc,
+        body.discord_channel_cdx,
+    ];
     let patch = AgentPatch {
         sprite_number: body.sprite_number,
         status: body.status,
@@ -318,7 +350,7 @@ pub(super) async fn update_agent(
         || body.name_ko.is_some()
         || body.avatar_emoji.is_some()
         || provider.is_some()
-        || body.discord_channel_id.is_some();
+        || channels.iter().any(Option::is_some);
     if !defines
         && patch == AgentPatch::default()
         && body.prompt_content.is_none()
@@ -339,8 +371,11 @@ pub(super) async fn update_agent(
         let mut edit = AgentDefinitionEdit::existing(&id)
             .map_err(config_error)?
             .ok_or_else(|| AppError::not_found("agent is not defined in agentdesk.yaml"))?;
-        edit.rebind(provider.as_deref(), body.discord_channel_id.as_deref())
-            .map_err(AppError::bad_request)?;
+        edit.rebind(
+            provider.as_deref(),
+            channels.each_ref().map(Option::as_deref),
+        )
+        .map_err(AppError::bad_request)?;
         let agent = edit.agent();
         agent.name = body.name.unwrap_or_else(|| std::mem::take(&mut agent.name));
         agent.name_ko = body.name_ko.or_else(|| agent.name_ko.take());
@@ -385,9 +420,16 @@ pub(super) async fn duplicate_agent(
         name_ko: clean_optional_text(body.name_ko).or(source.item.name_ko),
         avatar_emoji: clean_optional_text(body.avatar_emoji).or(source.item.avatar_emoji),
     };
-    let provider = clean_optional_text(body.provider)
-        .or(source.item.provider)
-        .unwrap_or_else(|| "claude".to_string());
+    let provider = match clean_optional_text(body.provider) {
+        Some(provider) => provider,
+        None => agents::load_agent_channel_bindings_pg(pool, &id)
+            .await
+            .map_err(database_error)?
+            .and_then(|bindings| bindings.sole_mapped_provider_kind())
+            .map(|provider| provider.as_str().to_owned())
+            .or(source.item.provider)
+            .unwrap_or_else(|| "claude".to_string()),
+    };
     let prompt_template_path = source
         .fields
         .prompt_path

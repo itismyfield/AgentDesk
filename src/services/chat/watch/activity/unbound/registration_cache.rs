@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
-use super::{Config, RegisteredChannelBinding};
+use super::{Config, ProviderKind, RegisteredChannelBinding};
 
 type Bindings = Arc<[RegisteredChannelBinding]>;
 type ChannelBindings = BTreeMap<u64, RegisteredChannelBinding>;
@@ -106,7 +106,33 @@ pub(super) fn org_bindings(
 
 pub(super) fn merge(mut bindings: ChannelBindings, config: Option<&Config>) -> Bindings {
     if let Some(config) = config {
-        crate::services::channel_roles::merge_registered(&mut bindings, config);
+        for agent in &config.agents {
+            for (key, channel) in agent.channels.iter() {
+                if !crate::config::retired_providers::binding_runs(key, channel) {
+                    continue;
+                }
+                let Some(id) = channel.channel_id().and_then(|id| id.parse::<u64>().ok()) else {
+                    continue;
+                };
+                let provider = channel.provider().unwrap_or_else(|| agent.provider.clone());
+                let Some(owner_provider) =
+                    ProviderKind::from_str(&provider).filter(ProviderKind::is_supported)
+                else {
+                    continue;
+                };
+                let fallback_name = channel
+                    .channel_name()
+                    .or_else(|| channel.aliases().into_iter().next());
+                bindings.insert(
+                    id,
+                    RegisteredChannelBinding {
+                        channel_id: id,
+                        owner_provider,
+                        fallback_name,
+                    },
+                );
+            }
+        }
     }
     bindings.into_values().collect()
 }

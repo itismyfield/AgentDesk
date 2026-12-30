@@ -540,7 +540,7 @@ async fn handoff_restores_reply_contract_only_for_the_receiving_session_pg() {
         "확인",
         Some(HandoffMessageKind::Request),
         Some(true),
-        ReplyRoute::Bound,
+        ReplyRoute::Bound(crate::domain::agent_handoff::AgentHandoffChannelKind::Cdx),
     );
     short.handoff = Some(super::HandoffPost::new(
         &pool,

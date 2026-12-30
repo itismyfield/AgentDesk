@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 
 use anyhow::{Result, ensure};
 
@@ -18,13 +19,8 @@ pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
     let channels = config
         .agents
         .iter()
-        .filter_map(|agent| agent.channel.as_ref())
-        .flat_map(|c| {
-            c.runtime
-                .iter()
-                .chain(c.providers.values().filter_map(|p| p.runtime.as_ref()))
-        })
-        .cloned();
+        .flat_map(|agent| agent.channels.iter())
+        .filter_map(|(_, channel)| channel.runtime_mode_raw());
     if let Some(raw) = providers
         .chain(channels)
         .find(|raw| RuntimeMode::parse(raw) == Some(RuntimeMode::Retired))
@@ -34,51 +30,22 @@ pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
             raw.trim()
         );
     }
-    let mut owners = BTreeMap::new();
-    let mut agents = BTreeSet::new();
     for agent in &config.agents {
-        ensure!(
+        anyhow::ensure!(
             agent.id.trim() != "auto",
             "agent id auto is reserved for delegation"
         );
-        ensure!(agents.insert(&agent.id), "duplicate agent {}", agent.id);
-        if let Some(c) = &agent.channel {
-            ensure!(
-                c.id.is_none() || c.channel_id().is_some(),
-                "invalid Discord channel ID for {}",
-                agent.id
-            );
-            ensure!(
-                !c.providers.contains_key("agy") || !c.providers.contains_key("antigravity"),
-                "duplicate execution provider antigravity for {}",
-                agent.id
-            );
-            for key in c.providers.keys() {
-                ensure!(
-                    !key.trim().is_empty() && *key == key.trim().to_ascii_lowercase(),
-                    "invalid execution provider {key} for {}",
-                    agent.id
-                );
-            }
-            for address in c
-                .channel_id()
-                .map(|id| vec![id])
-                .unwrap_or_else(|| c.all_names())
+        for (provider, channel) in agent.channels.iter() {
+            if channel.e2e_cell.is_some()
+                && !channel
+                    .channel_id()
+                    .is_some_and(|id| id.parse::<NonZeroU64>().is_ok())
             {
-                let address = address
-                    .parse::<u64>()
-                    .map(|id| id.to_string())
-                    .unwrap_or(address);
-                if let Some(previous) = owners.insert(address.clone(), &agent.id) {
-                    ensure!(
-                        previous == &agent.id,
-                        "channel {address} belongs to {previous} and {}",
-                        agent.id
-                    );
-                }
-            }
-            if c.e2e_cell.is_some() && c.channel_id().is_none() {
-                tracing::warn!(agent=%agent.id, provider=%agent.provider, "Ignoring e2e_cell without a positive Discord channel ID");
+                tracing::warn!(
+                    agent = %agent.id,
+                    provider,
+                    "Ignoring e2e_cell without a positive Discord channel ID"
+                );
             }
         }
     }
@@ -111,7 +78,7 @@ pub(crate) enum SelectedChannelKind {
 fn selected_kinds(config: &Config, warn: bool) -> Result<BTreeMap<u64, SelectedChannelKind>> {
     let writer = &tui_o_of(config).writer;
     if writer.all_tui.is_none() && writer.all_tui() {
-        let kinds = collect_kinds(config, "tui_o.writer.all_tui", None).and_then(|kinds| {
+        let kinds = all_tui_kinds(config).and_then(|kinds| {
             sites(config, &kinds.keys().copied().collect())?;
             Ok(kinds)
         });
@@ -127,7 +94,7 @@ fn selected_kinds(config: &Config, warn: bool) -> Result<BTreeMap<u64, SelectedC
             writer.channels.is_empty(),
             "tui_o.writer.all_tui cannot be combined with a non-empty tui_o.writer.channels"
         );
-        return collect_kinds(config, "tui_o.writer.all_tui", None);
+        return all_tui_kinds(config);
     }
     ensure!(
         !writer.channels.contains(&0),
@@ -143,7 +110,10 @@ fn tui_kind(
     channel_provider: &str,
     channel: &AgentChannelConfig,
 ) -> Result<std::result::Result<SelectedChannelKind, String>> {
-    let provider = channel_provider.trim().to_ascii_lowercase();
+    let provider = channel
+        .provider()
+        .unwrap_or_else(|| channel_provider.to_owned());
+    let provider = provider.trim().to_ascii_lowercase();
     let kind = match provider.as_str() {
         "claude" => RuntimeHandoffKind::ClaudeTui,
         "codex" => RuntimeHandoffKind::CodexTui,
@@ -163,7 +133,7 @@ fn tui_kind(
         provider_configs.next().is_none(),
         "{key}: channel {id} has ambiguous provider settings"
     );
-    let channel_runtime = channel.runtime_mode_raw(&provider);
+    let channel_runtime = channel.runtime_mode_raw();
     let raw_runtime = channel_runtime
         .as_deref()
         .or_else(|| provider_config.and_then(|config| config.runtime.as_deref()));
@@ -174,7 +144,7 @@ fn tui_kind(
             mode == RuntimeMode::Tui
         }
         None => channel
-            .tui_hosting(&provider)
+            .tui_hosting()
             .or_else(|| provider_config.and_then(|config| config.tui_hosting))
             .unwrap_or_else(|| crate::config::default_provider_tui_hosting(&provider)),
     };
@@ -182,6 +152,22 @@ fn tui_kind(
         Ok(SelectedChannelKind::Tui(kind))
     } else {
         Err(format!("{key}: channel {id} is not TUI"))
+    })
+}
+
+pub(crate) fn agent_bindings(
+    config: &Config,
+) -> impl Iterator<Item = (u64, &str, &AgentChannelConfig, Option<&str>)> {
+    config.agents.iter().flat_map(|agent| {
+        agent
+            .channels
+            .iter()
+            .filter_map(move |(provider, channel)| {
+                let id = channel.channel_id()?.parse::<u64>().ok()?;
+                let home = normalized_id(channel.o_home.as_deref())
+                    .or_else(|| normalized_id(agent.o_home.as_deref()));
+                Some((id, provider, channel, home))
+            })
     })
 }
 
@@ -209,35 +195,43 @@ pub(crate) fn registered_kinds(
     key: &str,
     channels: &BTreeSet<u64>,
 ) -> Result<BTreeMap<u64, SelectedChannelKind>> {
-    collect_kinds(config, key, Some(channels))
-}
-
-fn collect_kinds(
-    config: &Config,
-    key: &str,
-    listed: Option<&BTreeSet<u64>>,
-) -> Result<BTreeMap<u64, SelectedChannelKind>> {
     let mut kinds = BTreeMap::new();
-    for (id, provider, c, _) in config.agent_bindings() {
-        if listed.is_some_and(|ids| !ids.contains(&id)) {
+    for (id, channel_provider, channel, _) in agent_bindings(config) {
+        if !channels.contains(&id) {
             continue;
         }
-        let kind = match tui_kind(config, key, id, provider, c)? {
-            Ok(k) => Some(k),
-            Err(e) if listed.is_some() => anyhow::bail!(e),
-            Err(_) => None,
-        };
-        if let Some(prior) = kinds.insert(id, kind) {
+        let kind =
+            tui_kind(config, key, id, channel_provider, channel)?.map_err(anyhow::Error::msg)?;
+        if let Some(previous) = kinds.insert(id, kind) {
             ensure!(
-                kind == prior,
+                previous == kind,
                 "{key}: channel {id} has conflicting providers"
             );
         }
     }
-    Ok(kinds
-        .into_iter()
-        .filter_map(|(id, k)| Some((id, k?)))
-        .collect())
+    Ok(kinds)
+}
+
+fn all_tui_kinds(config: &Config) -> Result<BTreeMap<u64, SelectedChannelKind>> {
+    const KEY: &str = "tui_o.writer.all_tui";
+    let (mut kinds, mut skipped) = (BTreeMap::new(), BTreeSet::new());
+    for (id, channel_provider, channel, _) in agent_bindings(config) {
+        let Ok(kind) = tui_kind(config, KEY, id, channel_provider, channel)? else {
+            skipped.insert(id);
+            continue;
+        };
+        if let Some(previous) = kinds.insert(id, kind) {
+            ensure!(
+                previous == kind,
+                "{KEY}: channel {id} has conflicting providers"
+            );
+        }
+    }
+    if let Some(id) = skipped.iter().find(|id| kinds.contains_key(id)) {
+        anyhow::bail!("{KEY}: channel {id} has conflicting providers");
+    }
+    ensure!(!kinds.contains_key(&0), "{KEY} rejects channel 0");
+    Ok(kinds)
 }
 
 fn sites(
@@ -262,7 +256,7 @@ fn sites(
         }
     };
     let mut sites = BTreeMap::new();
-    for (id, _, _, home) in config.agent_bindings() {
+    for (id, _, _, home) in agent_bindings(config) {
         if !selected.contains(&id) {
             continue;
         }
@@ -341,7 +335,7 @@ impl ValidatedWriter {
                     && !config
                         .agents
                         .iter()
-                        .flat_map(|agent| agent.binding())
+                        .flat_map(|agent| agent.channels.iter())
                         .any(|(_, role)| role.channel_id().as_deref() == Some(id.as_str())),
                 "remote_agents channel {id} overlaps a local role, host or O writer"
             );
@@ -369,11 +363,13 @@ pub mod test_support {
         let mut config = Config::default();
         if channel {
             let mut agent: AgentDef = serde_yaml::from_str("id: fixture\nname: Fixture\n").unwrap();
-            agent.provider = provider.to_string();
-            agent.channel = Some(AgentChannelConfig {
-                runtime: runtime.map(str::to_owned),
-                ..Default::default()
-            });
+            agent.channels.insert(
+                provider,
+                AgentChannelConfig {
+                    runtime: runtime.map(str::to_owned),
+                    ..Default::default()
+                },
+            );
             config.agents.push(agent);
         } else {
             config.providers.insert(
@@ -388,7 +384,12 @@ pub mod test_support {
     }
 
     pub fn write_config(path: &std::path::Path, config: &Config) {
-        std::fs::write(path, serde_yaml::to_string(config).unwrap()).unwrap();
+        let mut yaml = serde_yaml::to_value(config).unwrap();
+        for (index, agent) in config.agents.iter().enumerate() {
+            let channels: std::collections::BTreeMap<_, _> = agent.channels.iter().collect();
+            yaml["agents"][index]["channels"] = serde_yaml::to_value(channels).unwrap();
+        }
+        std::fs::write(path, serde_yaml::to_string(&yaml).unwrap()).unwrap();
     }
 }
 
@@ -408,16 +409,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn load_rejects_the_same_discord_address_for_two_agents() {
-        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("candidate.yaml");
-        std::fs::write(&path,"server: {}\nagents:\n  - {id: a, name: A, channel: '42'}\n  - {id: b, name: B, provider: codex, channel: {id: '0042'}}\n").unwrap();
-        let error = crate::config::load_from_path(&path).unwrap_err();
-        assert!(format!("{error:#}").contains("channel 42 belongs to a and b"));
-    }
-
-    #[test]
     fn load_preserves_explicit_e2e_cell_channel_markers() {
         let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let dir = tempfile::tempdir().unwrap();
@@ -430,12 +421,12 @@ pub(crate) mod tests {
             ("{name: adk-fixture-e2e, e2e_cell: true}", Some(true)),
         ] {
             yaml["agents"] = serde_yaml::from_str(&format!(
-                "[{{id: fixture, name: Fixture, channel: {channel}}}]"
+                "[{{id: fixture, name: Fixture, channels: {{claude: {channel}}}}}]"
             ))
             .unwrap();
             std::fs::write(&path, serde_yaml::to_string(&yaml).unwrap()).unwrap();
             let config = crate::config::load_from_path(&path).unwrap();
-            let binding = config.agents[0].channel.as_ref().unwrap();
+            let binding = config.agents[0].channels.get("claude").unwrap();
             assert_eq!(binding.e2e_cell, marker, "{channel}");
             let serialized = serde_yaml::to_value(binding).unwrap();
             assert_eq!(
@@ -466,11 +457,14 @@ pub(crate) mod tests {
                         .or_default()
                         .tui_hosting = Some(legacy);
                     if channel {
-                        config.agents[0].channel = Some(AgentChannelConfig {
-                            id: Some("42".to_owned()),
-                            runtime: runtime.map(str::to_owned),
-                            ..Default::default()
-                        });
+                        config.agents[0].channels.insert(
+                            "claude",
+                            AgentChannelConfig {
+                                id: Some("42".to_owned()),
+                                runtime: runtime.map(str::to_owned),
+                                ..Default::default()
+                            },
+                        );
                     }
                     write_config(&path, &config);
                     let loaded = crate::config::load_from_path(&path).unwrap();

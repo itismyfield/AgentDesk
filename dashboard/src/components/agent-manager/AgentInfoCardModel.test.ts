@@ -26,6 +26,6 @@ describe("splitLinkedSessions", () => {
 });
 
 it("shows the source of a config binding whose primary channel is null", () => {
-  const response = JSON.parse('{"bindings":[{"agentId":"alternate","channelId":null,"provider":null,"source":"config"}]}');
+  const response = JSON.parse('{"bindings":[{"agentId":"alternate","channelId":null,"counterModelChannelId":null,"provider":null,"discord_channel_id":null,"discord_channel_alt":" ","discord_channel_cc":null,"discord_channel_cdx":null,"source":"config"}]}');
   expect(inferBindingSource(response.bindings[0])).toBe("config");
 });

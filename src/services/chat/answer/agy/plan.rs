@@ -117,12 +117,12 @@ impl Plan {
             None,
         )
         .unwrap();
-        crate::services::tui_o::store::agy_delivery::Journal::live_for(
+        crate::services::tui_o::store::agy_delivery::Journal::live_recorded(
             root,
             lease,
             (execution, &[], None),
             None,
-            Some("antigravity"),
+            true,
         )
         .unwrap()
         .seal(plan.stamp())

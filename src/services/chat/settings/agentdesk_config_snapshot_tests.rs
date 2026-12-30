@@ -42,7 +42,7 @@ fn shared_config_keeps_standalone_missing_and_invalid_file_contract() {
 fn card_channel_binding_tracks_validated_reload() {
     isolated(|| {
         let fixture = Fixture::new();
-        let omitted = "agents:\n  - id: relay\n    name: Relay\n    provider: claude\n    channel: {id: '42'}\n  - id: second\n    name: second\n    provider: codex\n    channel: '43'\n";
+        let omitted = "agents:\n  - id: relay\n    name: Relay\n    provider: claude\n    channels:\n      claude: {id: '42'}\n      codex: '43'\n";
         let legacy = omitted.replace("'42'", "'42', a2ui_enabled: false");
         fixture.install(omitted, &legacy);
 
@@ -74,7 +74,7 @@ fn card_channel_binding_tracks_validated_reload() {
 fn remote_reply_slot_cannot_start_a_gateway() {
     let config: Config = serde_json::from_value(serde_json::json!({
         "server": {},
-        "agents": [{"id":"local","name":"Local","provider":"claude","channel":"123"}],
+        "agents": [{"id":"local","name":"Local","provider":"claude","channels":{"claude":"123"}}],
         "discord":{"bots":{"reply_only":{},"claude":{},"provider":{"provider":"claude"}}},
         "remote_agents":{"bindings":[{"channel_id":321,"ingress_bot_user_id":789,"service":"pilot","reply_bot":"reply_only"}]}
     })).unwrap();

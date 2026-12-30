@@ -137,7 +137,7 @@ async fn scenario(cleanup_first: bool) {
     let config: crate::config::Config = serde_json::from_value(json!({"server":{},
         "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
         "agents":[{"id":"park-agent","name":"fixture","provider":"claude",
-            "channel":{"id":channel.to_string(),"name":name,"runtime":"tui"}}],
+            "channels":{"claude":{"id":channel.to_string(),"name":name,"runtime":"tui"}}}],
         "tui_o":{"writer":{"channels":[channel]}}}))
     .unwrap();
     crate::config_live_reload::install(config.clone());

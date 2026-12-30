@@ -114,18 +114,13 @@ impl Fixture {
         .unwrap()
     }
 
-    fn pane_dir(&self) -> PathBuf {
+    fn dir(&self) -> PathBuf {
         self.root.path().join("o_store/7/agy-delivery")
-    }
-
-    fn recorded_dir(&self) -> PathBuf {
-        self.pane_dir().join("antigravity")
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Wire {
-    store: Option<(sqlx::PgPool, &'static str)>,
     titles: Mutex<Vec<Option<&'static str>>>,
     attachments: Mutex<Vec<Vec<u8>>>,
     replies: Mutex<Vec<(String, u64)>>,
@@ -148,13 +143,6 @@ pub(crate) struct Wire {
 }
 
 impl Wire {
-    pub(super) fn for_channel(pool: &sqlx::PgPool, provider: &'static str) -> Self {
-        Self {
-            store: Some((pool.clone(), provider)),
-            ..Self::default()
-        }
-    }
-
     fn append_unrelated(&self, channel: u64, count: usize) {
         let mut messages = self.messages.lock().unwrap();
         let start = 1000 + messages.len() as u64;
@@ -197,12 +185,6 @@ pub(crate) fn contents(wire: &Wire) -> Vec<String> {
 }
 
 impl Transport for Wire {
-    fn channel_store(&self) -> Option<(&sqlx::PgPool, &str)> {
-        self.store
-            .as_ref()
-            .map(|(pool, provider)| (pool, *provider))
-    }
-
     fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {
         self.alarms.clone()
     }
@@ -491,7 +473,7 @@ async fn reject_first_receipt(
             tokio::join!(replay.advance(wire, &Delivery, effects), async {
                 made.await.unwrap();
                 let fault = fault::plant(
-                    &fixture.pane_dir(),
+                    &fixture.dir(),
                     fault::Step::Write,
                     io::ErrorKind::StorageFull,
                     Some(1),
@@ -546,7 +528,7 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
         Some(&origin),
     )
     .unwrap();
-    let path = fixture.pane_dir().join("100.json");
+    let path = fixture.dir().join("100.json");
     let read = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
     let restore =
         || Plan::restore(&serde_json::from_slice::<State>(&fs::read(&path).unwrap()).unwrap());
@@ -717,7 +699,7 @@ fn grouped_tool_journal_names_a_version_older_readers_refuse() {
     live.capture(root, &output, None).unwrap();
     drop(live);
     let version = || {
-        let saved = std::fs::read(fixture.recorded_dir().join("100.json")).unwrap();
+        let saved = std::fs::read(fixture.dir().join("100.json")).unwrap();
         let saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
         assert_eq!(saved["live"]["cards"][0]["tool_end"], 2);
         saved["version"].as_u64().unwrap()
@@ -737,7 +719,7 @@ fn grouped_tool_journal_names_a_version_older_readers_refuse() {
         terminal,
     };
     let plan = Plan::record(seal, None, Some(DONE_FOOTER.into()), None).unwrap();
-    Journal::live_for(root, lease, turn, None, None)
+    Journal::live_recorded(root, lease, turn, None, false)
         .unwrap()
         .seal(plan.stamp())
         .unwrap();
@@ -888,7 +870,7 @@ async fn agy_unconfirmed_image_does_not_hold_the_rest_of_the_turn() {
             },
         };
         let plan = Plan::record(seal, None, Some(DONE_FOOTER.into()), None).unwrap();
-        Journal::live_for(root, lease, turn, None, None)
+        Journal::live_recorded(root, lease, turn, None, false)
             .unwrap()
             .seal(plan.stamp())
             .unwrap();
@@ -1323,38 +1305,6 @@ async fn agy_restart_settles_tool_edits_and_delivers_the_remaining_reply_once() 
     }
 }
 
-#[test]
-fn concurrent_boot_migrates_the_pending_journal_once() {
-    use crate::services::tui_o::store::agy_delivery::{Journal, holds_recorded, journal_channels};
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let lease = turn_lease(7, 100);
-    let execution = Uuid::new_v4();
-    drop(
-        Journal::live_for(
-            root,
-            lease,
-            (execution, &[], None),
-            None,
-            Some("antigravity"),
-        )
-        .unwrap(),
-    );
-    let old = root.join("o_store/7/agy-delivery");
-    std::fs::rename(old.join("antigravity/100.json"), old.join("100.json")).unwrap();
-    let barrier = std::sync::Barrier::new(3);
-    std::thread::scope(|scope| {
-        for _ in 0..3 {
-            scope.spawn(|| {
-                barrier.wait();
-                assert_eq!(journal_channels(root).unwrap(), [7]);
-                assert!(holds_recorded(root, lease.key, execution).unwrap());
-            });
-        }
-    });
-    assert!(!old.join("100.json").exists());
-}
-
 #[tokio::test]
 async fn recovered_question_and_identical_reply_keep_their_own_titles() {
     use crate::services::agy_acp::relay::output::RenderedActivity;
@@ -1512,11 +1462,11 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         None,
     )
     .unwrap();
-    Journal::live_for(root, lease, (execution, &[], None), None, None)
+    Journal::live_recorded(root, lease, (execution, &[], None), None, false)
         .unwrap()
         .seal(plan.stamp())
         .unwrap();
-    let path = root.join("o_store/7/agy-delivery/antigravity/100.json");
+    let path = root.join("o_store/7/agy-delivery/100.json");
     let sealed = std::fs::read(&path).unwrap();
     let mut replay = Replay::recover_recorded(root, &gate, epoch, &plan).unwrap();
     assert!(matches!(
@@ -1531,9 +1481,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         [7]
     );
     assert_eq!(
-        recovery::sealed_plans(root, 7, "antigravity")
-            .unwrap()
-            .as_slice(),
+        recovery::sealed_plans(root, 7).unwrap().as_slice(),
         std::slice::from_ref(&plan)
     );
 
@@ -1691,12 +1639,7 @@ async fn clear_hands_back_the_exact_posted_turn_without_clearing_its_successor()
         );
         let deadline =
             tokio::time::Instant::now() + adk_runtime::services::discord_http::REQUEST_LIMIT;
-        let mut clear = Box::pin(wait_for_channel_writers(
-            root.to_owned(),
-            "antigravity",
-            channel,
-            deadline,
-        ));
+        let mut clear = Box::pin(wait_for_channel_writers(root.to_owned(), channel, deadline));
         assert!(futures::poll!(clear.as_mut()).is_pending());
         assert!(
             close_for_clear(root, &gate, epoch, channel, execution)
@@ -1788,7 +1731,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
     let epoch = gate.acquired();
     let config = serde_json::from_value(serde_json::json!({
         "server": {},
-        "agents": [{"id":"fixture","name":"Fixture","provider":"antigravity","channel":{"id":"7","runtime":"tui"}}],
+        "agents": [{"id":"fixture","name":"Fixture","channels":{"antigravity":{"id":"7","runtime":"tui"}}}],
         "tui_o":{"writer":{"channels":[7],"all_tui":false}}
     })).unwrap();
     let _home = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
@@ -1819,7 +1762,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
             )
             .unwrap(),
         );
-        Journal::live_for(root.path(), lease, (execution, &[], None), None, None)
+        Journal::live_recorded(root.path(), lease, (execution, &[], None), None, false)
             .unwrap()
             .seal(plan.stamp())
             .unwrap();
@@ -2031,7 +1974,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
             "server": {},
             "cluster": {"enabled":true,"instance_id":node,"gateway_preferred_instance_id":"gateway"},
             "agents": [
-                {"id":"local","name":"Local","provider":"antigravity","channel":{"id":"50","runtime":"tui"}}
+                {"id":"local","name":"Local","channels":{"antigravity":{"id":"50","runtime":"tui"}}}
             ],
             "tui_o":{"writer":{"channels":[50],"all_tui":false}}
         })).unwrap();
@@ -2096,7 +2039,7 @@ async fn one_boot_pass_closes_an_orphan_before_the_pool_takes_back_its_connectio
     let epoch = gate.acquired();
     let config = serde_json::from_value(serde_json::json!({
         "server": {},
-        "agents": [{"id":"fixture","name":"Fixture","provider":"antigravity","channel":{"id":"7","runtime":"tui"}}],
+        "agents": [{"id":"fixture","name":"Fixture","channels":{"antigravity":{"id":"7","runtime":"tui"}}}],
         "tui_o":{"writer":{"channels":[7],"all_tui":false}}
     }))
     .unwrap();
@@ -2190,7 +2133,7 @@ async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_i
     .seal_unsent(FailureCause::Other)
     .unwrap();
     assert!(plan.body.is_empty());
-    let plans = recovery::sealed_plans(root.path(), 7, "antigravity").unwrap();
+    let plans = recovery::sealed_plans(root.path(), 7).unwrap();
     assert_eq!(plans, [plan]);
     assert!(
         finish_recorded(
@@ -2205,11 +2148,7 @@ async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_i
         .await
         .unwrap()
     );
-    assert!(
-        recovery::sealed_plans(root.path(), 7, "antigravity")
-            .unwrap()
-            .is_empty()
-    );
+    assert!(recovery::sealed_plans(root.path(), 7).unwrap().is_empty());
     assert_eq!(
         wire.messages.lock().unwrap()[0].content,
         "-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."
@@ -3513,16 +3452,10 @@ fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) 
     )
     .unwrap();
     assert_eq!(plan.body.len(), 20);
-    Journal::live_for(
-        root.path(),
-        lease,
-        (execution, &[], None),
-        None,
-        Some("antigravity"),
-    )
-    .unwrap()
-    .seal(plan.stamp())
-    .unwrap();
+    Journal::live_recorded(root.path(), lease, (execution, &[], None), None, true)
+        .unwrap()
+        .seal(plan.stamp())
+        .unwrap();
     (root, lease, body, plan)
 }
 
@@ -3580,7 +3513,7 @@ async fn only_the_first_agy_text_replies_to_the_original_discord_message() {
         };
         let plan = Plan::record(seal, None, Some(DONE_FOOTER.into()), None).unwrap();
         assert!(plan.body.len() > 1);
-        Journal::live_for(root, lease, recorded, None, None)
+        Journal::live_recorded(root, lease, recorded, None, false)
             .unwrap()
             .seal(plan.stamp())
             .unwrap();
@@ -3649,7 +3582,7 @@ async fn contended_journals_stay_pending_while_unlocked_turns_settle_once() {
     let pending = unfinished(root, 7).unwrap();
     assert!(matches!(pending.as_slice(), [turn] if turn.lease == lease && turn.sealed));
     drop(replay);
-    let lock = root.join("o_store/7/agy-delivery/antigravity/100.lock");
+    let lock = root.join("o_store/7/agy-delivery/100.lock");
     std::fs::remove_file(&lock).unwrap();
     std::fs::create_dir(&lock).unwrap();
     for (result, step) in [
@@ -3925,7 +3858,7 @@ async fn replay_footer(footer: &str, title: Option<&str>) {
         Progress::More,
     );
     drop(replay);
-    let path = fixture.pane_dir().join("100.json");
+    let path = fixture.dir().join("100.json");
     let first: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(first["version"], 5);
     assert_eq!(first["recorded"]["footer"], footer);
@@ -4167,9 +4100,9 @@ fn posted_v1_no_reply_journal_does_not_block_the_next_turn() {
         "ended": "Complete",
         "live": { "execution_nonce": execution, "origin": null, "cards": [] }
     });
-    std::fs::create_dir_all(fixture.recorded_dir()).unwrap();
+    std::fs::create_dir_all(fixture.dir()).unwrap();
     std::fs::write(
-        fixture.recorded_dir().join("100.json"),
+        fixture.dir().join("100.json"),
         serde_json::to_vec(&saved).unwrap(),
     )
     .unwrap();
@@ -4473,7 +4406,7 @@ async fn lost_body_piece_is_posted_again_once_unless_history_is_ambiguous() {
         look(&mut replay).await;
     }
     let full = io::ErrorKind::StorageFull;
-    let fault = fault::plant(&fixture.pane_dir(), fault::Step::Write, full, Some(1));
+    let fault = fault::plant(&fixture.dir(), fault::Step::Write, full, Some(1));
     tokio::time::advance(SECOND_PASS_AFTER).await;
     let failed = replay.advance(&wire, &Delivery, &effects).await;
     assert!(matches!(failed, Err(Error::Store(_))));
@@ -4756,7 +4689,7 @@ async fn posted_offset_is_sealed_with_the_body_and_left_out_of_its_pieces() {
     let step = replay.advance(&wire, &Delivery, &effects).await;
     assert_eq!(step.unwrap(), Progress::More);
     drop(replay);
-    let saved = std::fs::read(fixture.pane_dir().join("100.json")).unwrap();
+    let saved = std::fs::read(fixture.dir().join("100.json")).unwrap();
     let mut journal: serde_json::Value = serde_json::from_slice(&saved).unwrap();
     let restore = |journal: &serde_json::Value| {
         Plan::restore(&serde_json::from_value::<State>(journal.clone()).unwrap())
@@ -5339,7 +5272,9 @@ IFS= read -r stop
             use crate::services::tui_o::{channel_policy::BootChannels, cutover};
             let config = serde_json::from_value(serde_json::json!({
                 "server": {},
-                "agents": [{"id": "fixture", "name": "Fixture", "provider":"antigravity","channel":{"id": owner.channel_id, "runtime": "tui"}}],
+                "agents": [{"id": "fixture", "name": "Fixture", "channels": {
+                    "antigravity": {"id": owner.channel_id, "runtime": "tui"}
+                }}],
                 "tui_o": {"writer": {"channels": [channel], "all_tui": false}}
             }))
             .unwrap();
@@ -5653,8 +5588,7 @@ IFS= read -r stop
         runtime.block_on(async {
             let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
-            let Some(RecordedSeat::Core(target)) = recorded_seat(channel, channel, "antigravity")
-            else {
+            let Some(RecordedSeat::Core(target)) = recorded_seat(channel, channel) else {
                 panic!("missing core seat");
             };
             let endpoint = crate::services::turn_host::launch_endpoint(target.clone());

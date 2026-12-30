@@ -33,8 +33,7 @@ pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<BusyOffer>
 }
 
 pub(in crate::services::chat::input) fn steerable(provider: &ProviderKind, channel: u64) -> bool {
-    uses_relay(provider, channel)
-        && crate::services::chat::agy_delivery::custody_for(channel, provider.as_str())
+    uses_relay(provider, channel) && crate::services::chat::agy_delivery::custody_open(channel)
 }
 
 pub async fn offer_seat(
@@ -109,7 +108,7 @@ pub async fn offer_body(
     let Some(pool) = shared.pg_pool.as_ref() else {
         return Some(Held);
     };
-    if let Some(seat) = recorded_steering::active_for(channel, shared.provider.as_str()) {
+    if let Some(seat) = recorded_steering::active(channel) {
         return Some(offer_seat(shared, (channel, &seat), pool, message, content.await?).await);
     }
     let provider = shared.provider.clone();

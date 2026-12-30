@@ -21,10 +21,10 @@ pub(in crate::services::chat) fn thread_child(
     thread: u64,
     parent: u64,
 ) -> test_override::ChannelsGuard {
-    let channel = json!({"id": parent.to_string(), "runtime": "tui"});
+    let channels = json!({"claude": {"id": parent.to_string(), "runtime": "tui"}});
     let writer = json!({"channels": [parent], "late_adopt": true});
     let config: crate::config::Config = serde_json::from_value(json!({
-        "server": {}, "agents": [{"id": "c", "name": "C", "channel": channel}],
+        "server": {}, "agents": [{"id": "c", "name": "C", "channels": channels}],
         "tui_o": {"writer": writer, "turn": {"channels": [parent]}}
     }))
     .unwrap();

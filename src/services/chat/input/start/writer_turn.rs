@@ -4,8 +4,7 @@ use crate::services::agent_protocol::StreamMessage;
 use crate::services::chat::finish::terminal_handler::native_supply::native_completion;
 
 pub fn owns(provider: &ProviderKind, channel: ChannelId) -> bool {
-    !crate::services::session_host::surface_policy::uses_relay(provider, channel.get())
-        && matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
+    matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
         && crate::services::tui_o::cutover::owns_output(channel.get())
 }
 

@@ -10,7 +10,7 @@ fn write_channel_config(channels: &[u64]) {
         .iter()
         .map(|id| {
             format!(
-                "  - id: held-{id}\n    name: \"held {id}\"\n    provider: claude\n    channel:\n        id: \"{id}\"\n        name: \"held-{id}\"\n"
+                "  - id: held-{id}\n    name: \"held {id}\"\n    provider: claude\n    channels:\n      claude:\n        id: \"{id}\"\n        name: \"held-{id}\"\n"
             )
         })
         .collect();

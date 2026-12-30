@@ -182,7 +182,9 @@ async fn an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store
             append(&path, &row("m1", "undelivered"));
         }
         let agents = if registered {
-            serde_json::json!([{"id": "fixture", "name": "Fixture", "channel":{"id": CHANNEL.to_string(), "runtime": "tui"}}])
+            serde_json::json!([{"id": "fixture", "name": "Fixture", "channels": {
+                "claude": {"id": CHANNEL.to_string(), "runtime": "tui"}
+            }}])
         } else {
             serde_json::json!([])
         };
@@ -196,7 +198,9 @@ async fn an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!({
-                "id": "selected", "name": "Selected", "provider":"codex","channel":{"id": OTHER.to_string(), "runtime": "tui"}
+                "id": "selected", "name": "Selected", "channels": {
+                    "codex": {"id": OTHER.to_string(), "runtime": "tui"}
+                }
             }));
         value["tui_o"]["writer"]["channels"] = serde_json::json!([OTHER]);
         let config = serde_json::from_value::<crate::config::Config>(value).unwrap();

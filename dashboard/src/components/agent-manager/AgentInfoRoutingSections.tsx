@@ -20,8 +20,10 @@ import {
 import { bindingSourceLabel, inferBindingSource, sessionChannelId } from "./AgentInfoCardModel";
 import type { Read } from "./useAgentDetailData";
 import {
+  extractRawChannelSnowflake,
   describeDiscordTarget,
   describeDispatchedSession,
+  formatDiscordSummary,
 } from "./discord-routing";
 
 type ChannelLookup = (channelId: string | null | undefined) => api.DiscordChannelInfo | null;
@@ -70,6 +72,11 @@ export function AgentConnectionSection({ tr, fold, summary, bindings, sessions, 
             const source = inferBindingSource(binding);
             const channelInfo = resolveChannel(binding.channelId);
             const target = describeDiscordTarget(binding.channelId, channelInfo, resolveParent(channelInfo));
+            const counterInfo = resolveChannel(binding.counterModelChannelId ?? null);
+            const counter = binding.counterModelChannelId && binding.counterModelChannelId !== binding.channelId
+              ? describeDiscordTarget(binding.counterModelChannelId, counterInfo, resolveParent(counterInfo))
+              : null;
+            const counterRawId = counter ? extractRawChannelSnowflake(counter.title) : null;
             return (
               <li key={`${binding.channelId}:${source}`} className={`${DETAIL_ROW_CLASS} items-center`}>
                 <div className="min-w-0 flex-1">
@@ -77,6 +84,18 @@ export function AgentConnectionSection({ tr, fold, summary, bindings, sessions, 
                     <DiscordSummaryLabel summary={target} shortenIdWith={tr("#채널", "#channel")} />
                     <DiscordDeepLinkChip deepLink={target.deepLink} label={tr("앱", "App")} />
                   </div>
+                  {counter ? (
+                    <div className="mt-0.5 truncate text-xs text-(--fg-muted)">
+                      counter:{" "}
+                      {counterRawId ? (
+                        <span className="font-mono text-xs" title={counterRawId}>
+                          {`${tr("#채널", "#channel")} · ...${counterRawId.slice(-6)}`}
+                        </span>
+                      ) : (
+                        formatDiscordSummary(counter)
+                      )}
+                    </div>
+                  ) : null}
                 </div>
                 <Cap className="shrink-0">{bindingSourceLabel(source)}</Cap>
               </li>
