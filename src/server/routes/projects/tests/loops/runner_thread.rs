@@ -1,9 +1,11 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use adk_chat::services::chat::connect::answer_host;
+
 use super::*;
 use crate::domain::{ids::ChannelId, provider::ProviderKind};
-use crate::services::chat::{self, connect::answer_host};
+use crate::services::chat;
 use crate::services::tui_o::{
     channel_policy::BootChannels, cutover, shadow::ShadowProvider, store::OStore, writer::host,
 };
