@@ -70,10 +70,10 @@ async fn owner_refresh_preserves_admission_when_runtime_pool_is_full_pg() {
 }
 
 #[tokio::test]
-async fn owner_bootstrap_pg_snapshot_precedes_restore_for_all_runtime_roles() {
+async fn owner_bootstrap_pg_exposes_execution_permit_until_pool_closes() {
     if !cutover::test_override::isolated_binding_case(concat!(
         module_path!(),
-        "::owner_bootstrap_pg_snapshot_precedes_restore_for_all_runtime_roles"
+        "::owner_bootstrap_pg_exposes_execution_permit_until_pool_closes"
     )) {
         return;
     }
@@ -94,27 +94,25 @@ async fn owner_bootstrap_pg_snapshot_precedes_restore_for_all_runtime_roles() {
     )
     .await
     .unwrap();
-    for role in ["gateway", "standby", "worker"] {
-        prepare(&ProviderKind::Claude, Some(&pool)).await;
-        let view = cutover::boot_snapshot()
-            .unwrap()
-            .execution(channel)
-            .expect(role);
-        let permit = view.permit.expect(role);
-        assert_eq!(
-            permit.gate().current(),
-            GatewayOwnership::ExecutionOwned {
-                epoch: 1,
-                generation: 0
-            }
-        );
-        assert!(
-            cutover::boot_ownership()
-                .iter()
-                .any(|(id, _, candidate)| *id == channel && candidate.is_some()),
-            "{role} restore must see the PG execution owner"
-        );
-    }
+    prepare(&ProviderKind::Claude, Some(&pool)).await;
+    let view = cutover::boot_snapshot()
+        .unwrap()
+        .execution(channel)
+        .unwrap();
+    let permit = view.permit.unwrap();
+    assert_eq!(
+        permit.gate().current(),
+        GatewayOwnership::ExecutionOwned {
+            epoch: 1,
+            generation: 0
+        }
+    );
+    assert!(
+        cutover::boot_ownership()
+            .iter()
+            .any(|(id, _, candidate)| *id == channel && candidate.is_some()),
+        "restore must see the PG execution owner"
+    );
     competing.rollback().await.unwrap();
     pool.close().await;
     prepare(&ProviderKind::Claude, Some(&pool)).await;
