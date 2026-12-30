@@ -713,6 +713,11 @@ impl TurnOutput {
                 self.activity
                     .push((self.body.len(), Activity::Thought(text)));
             }
+            SessionUpdate::Subagent(data) if self.dialect == Dialect::Codex => {
+                if let Some(call) = self.subagent_call(data, phase) {
+                    self.update(SessionUpdate::Tool(&call), phase, observed_ms, None);
+                }
+            }
             SessionUpdate::Tool(data) => {
                 let history = phase == Phase::History;
                 let new_call = data["sessionUpdate"] == "tool_call";
@@ -769,6 +774,12 @@ impl TurnOutput {
                     }
                     tool.merge(call, data);
                     tool.merge_stream(&call, data);
+                    if self.dialect == Dialect::Codex
+                        && call.title == Some("spawnAgent")
+                        && call.kind == Some("other")
+                    {
+                        tool.name = Some("spawn_agent".into());
+                    }
                     if self.dialect == Dialect::Claude
                         && !history
                         && tool_progress
@@ -899,6 +910,16 @@ impl<'a> SessionOutput<'a> {
 
     pub fn observe(&mut self, entry: &Entry) {
         self.observe_entry(entry, Phase::Live);
+    }
+
+    fn request_params(&self, mut params: Value) -> Value {
+        if self.turn.dialect == Dialect::Codex
+            && let Some(id) = params["sessionId"].as_str()
+            && self.turn.open_tools.contains(&format!("subagent:{id}"))
+        {
+            params["sessionId"] = self.session.as_ref().into();
+        }
+        params
     }
 
     fn observe_entry(&mut self, entry: &Entry, phase: Phase) {
