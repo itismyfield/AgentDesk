@@ -112,3 +112,22 @@ pub async fn reopen(
     .await?;
     Ok(())
 }
+
+pub async fn renew_notice(
+    pool: &PgPool,
+    token: &str,
+    revision: i64,
+    (channel, message): (i64, i64),
+    provider: &str,
+    surface: &str,
+) -> Result<(), Error> {
+    sqlx::query(
+        "UPDATE discord_chat_cards SET expires_at=now()+interval '24 hours'
+         WHERE card_token=$1 AND revision=$2 AND channel_id=$3 AND card_message_id=$4
+           AND provider=$5 AND status='active' AND delivery_state='idle' AND displayed_revision=revision
+           AND snapshot#>>'{createSurface,surfaceId}'=$6 AND expires_at<=now()",
+    )
+    .bind(token).bind(revision).bind(channel).bind(message).bind(provider).bind(surface)
+    .execute(pool).await?;
+    Ok(())
+}

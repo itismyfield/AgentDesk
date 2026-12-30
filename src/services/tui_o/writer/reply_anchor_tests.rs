@@ -310,7 +310,11 @@ async fn check_answer_after_exit(second: &str, send_card: bool, expected: &[Opti
 
 #[tokio::test]
 async fn http_turn_first_body_posts_without_a_discord_reply() {
-    for (id, expected) in [(A, Some(A)), (17_219_935_083_925_223_181, None)] {
+    for (id, expected, safety) in [
+        (A, Some(A), false),
+        (17_219_935_083_925_223_181, None, false),
+        (A, Some(A), true),
+    ] {
         let f = Fixture::new();
         f.register("start", "prompt");
         let range = append(&f, &[user("opener", "prompt"), answer("first")]);
@@ -319,7 +323,18 @@ async fn http_turn_first_body_posts_without_a_discord_reply() {
         let (mut writer, anchors) = (harness.writer(), Anchors::default());
         writer.attach_reply_anchors(anchors.clone());
         settle(&f, &anchors, &registrations(&f, &[("start", id)]));
-        let body = piece(&f, "first", range);
+        let mut body = piece(
+            &f,
+            if safety {
+                "u1#safety_classifier"
+            } else {
+                "first"
+            },
+            range,
+        );
+        if safety && let Derived::Piece(ref mut work) = body {
+            work.summary = Some(crate::services::turn_summary_line::Outcome::Failed);
+        }
         assert_eq!(writer.deliver(&body).await, Step::Done);
         assert_eq!(*harness.port.reply_to.lock().unwrap(), [expected], "{id}");
     }
