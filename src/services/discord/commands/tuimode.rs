@@ -188,7 +188,40 @@ pub(in crate::services::chat) mod native {
     pub(super) async fn admit(
         data: &Data,
         (ctx, channel, user): (&serenity::Context, ChannelId, &serenity::User),
+        target: (Mode, bool),
+    ) -> Result<Option<Switch>, String> {
+        use crate::services::chat::input::{
+            HeadlessTurnReservation, start::start_reserved_headless_turn_with_owner,
+        };
+        let (http, user) = (ctx.http.clone(), user.clone());
+        let (shared, token) = (Arc::clone(&data.shared), data.token.clone());
+        admit_with(data, channel, target, async move {
+            start_reserved_headless_turn_with_owner(
+                &crate::services::chat::outbound::channel::turn_io(&http),
+                channel,
+                "",
+                &user.name,
+                ids::user_id(user.id),
+                &shared,
+                &token,
+                None,
+                None,
+                None,
+                None,
+                HeadlessTurnReservation::opening(),
+            )
+            .await
+            .map(drop)
+            .map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    pub async fn admit_with(
+        data: &Data,
+        channel: ChannelId,
         (wanted, old): (Mode, bool),
+        start: impl Future<Output = Result<(), String>> + Send + 'static,
     ) -> Result<Option<Switch>, String> {
         let (shared, provider) = (&data.shared, &data.provider);
         let adopted = ingress::adopt_command(shared, channel).await?;
@@ -207,37 +240,18 @@ pub(in crate::services::chat) mod native {
             }
         }
         let at = (shared.pg_pool.as_ref(), provider, channel.get());
-        let (ctx, user) = (ctx.clone(), user.clone());
-        let (shared, token) = (Arc::clone(shared), data.token.clone());
+        let shared = Arc::clone(shared);
         let opener = Box::new(move || {
             Box::pin(async move {
                 let selected = || select(&shared, &shared.provider, channel);
                 let id = channel.get();
                 let pool = (shared.pg_pool.as_ref()).ok_or("데이터베이스에 연결할 수 없어요")?;
                 let before = official_range::conversation(selected().await, id).await;
-                use crate::services::chat::input::{
-                    HeadlessTurnReservation, start::start_reserved_headless_turn_with_owner,
-                };
                 use futures::FutureExt;
-                let opened = std::panic::AssertUnwindSafe(start_reserved_headless_turn_with_owner(
-                    &crate::services::chat::outbound::channel::turn_io(&ctx.http),
-                    channel,
-                    "",
-                    &user.name,
-                    ids::user_id(user.id),
-                    &shared,
-                    &token,
-                    None,
-                    None,
-                    None,
-                    None,
-                    HeadlessTurnReservation::opening(),
-                ))
-                .catch_unwind()
-                .await;
-                let result = opened
-                    .map_err(|_| "mode opener panicked".to_owned())
-                    .and_then(|start| start.map_err(|error| error.to_string()));
+                let result = std::panic::AssertUnwindSafe(start)
+                    .catch_unwind()
+                    .await
+                    .unwrap_or_else(|_| Err("mode opener panicked".to_owned()));
                 if let Err(error) = result {
                     official_range::abandon(pool, selected().await, id).await;
                     return Err(error);
