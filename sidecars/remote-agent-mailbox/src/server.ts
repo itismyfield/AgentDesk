@@ -97,13 +97,18 @@ async function agentField(cfg: Config, principal: string) {
     }
   } catch {}
 }
+function privateText(cfg: Config, text: string) {
+  return /(?:pickle|muse)_[0-9a-f]{64}/.test(text) ||
+    [cfg.work?.token, cfg.publishToken, cfg.clientSecret, ...cfg.pulls.map(p => p.publishToken)]
+      .some(value => value && text.includes(value))
+}
+
 async function work(cfg: Config, principal: string, tool: string, params: unknown) {
   const input = (tool === 'submit_work' ? submit : read).safeParse(params)
   if (!input.success) return answer('invalid arguments', true)
   try {
     const action = { tool, ...input.data }
-    const privateValues = [cfg.work?.token, cfg.publishToken, cfg.clientSecret]
-    const containsSecret = (s: string) => privateValues.some(value => value && s.includes(value))
+    const containsSecret = (s: string) => privateText(cfg, s)
     if ('text' in action && typeof action.text === 'string' && containsSecret(action.text)) return answer('invalid arguments', true)
     const reply = await postWork(cfg, principal, action)
     if (reply.status === 400) return answer('Revise the invalid work input.', true)
@@ -180,9 +185,8 @@ async function mcp(
       if (!b || b.phase || b.final || !b.body || b.expires <= mail.hooks.now()) return answer('not open', true)
       return answer(JSON.stringify({ service: b.service, text: mail.s.open(b.id, b.body) }))
     }
-    const token = mail.s.cfg.publishToken
     const text = z.string().refine((x) =>
-      x.length <= maxLength && x.isWellFormed() && !x.includes('\0') && x.trim().length > 0 && !(token && x.includes(token)),
+      x.length <= maxLength && x.isWellFormed() && !x.includes('\0') && x.trim().length > 0 && !privateText(mail.s.cfg, x),
     )
     if (name === 'publish_message') {
       const arg = z.object({ publication_id: z.uuid(), text }).strict().safeParse(params)
@@ -308,7 +312,7 @@ async function json(req: IncomingMessage) {
   return JSON.parse(await bytes(req, 65536))
 }
 
-function pickleHash(path: string) {
+function pickupHash(path: string) {
   try {
     const hex = readFileSync(path, 'utf8').trim()
     if (/^[a-f0-9]{64}$/.test(hex)) return Buffer.from(hex, 'hex')
@@ -316,11 +320,19 @@ function pickleHash(path: string) {
 }
 
 const readOnly = '찾기와 읽기만 한다. 주문, 메일이나 글 보내기, 게시, 설정 변경은 하지 않는다'
-const pickleReply = read.extend({
+const pickupReply = read.extend({
   text: z.string().max(8000).refine(x => x.isWellFormed() && !!x.trim() && !x.includes('\0')),
 })
 
-function pickleRoutes(mail: Mailbox, path: string) {
+const notice = z.object({ publication_id: z.uuid(), text: pickupReply.shape.text }).strict()
+
+function pickupRoutes(mail: Mailbox, route: 'pickle' | 'muse') {
+  const accounts = [...mail.s.pickups].filter(([, p]) => p.enabled && (p.service === 'muse') === (route === 'muse'))
+  const format = route === 'muse' ? /^Muse (muse_[a-f0-9]{64})$/ : /^Pickle (pickle_[a-f0-9]{64})$/
+  const available = () => accounts.flatMap(([owner, profile]) => {
+    const hash = pickupHash(profile.path)
+    return hash ? [{ owner, profile, hash }] : []
+  })
   let failures = 0, reset = 0
   return async (req: IncomingMessage, res: ServerResponse) => {
     const now = mail.hooks.now()
@@ -329,30 +341,38 @@ function pickleRoutes(mail: Mailbox, path: string) {
       reset = now + 60000
     }
     if (failures >= 8) return end(res, 429)
-    const expected = pickleHash(path)
-    if (!expected) return end(res, 404)
+    const current = available()
+    if (!current.length) return end(res, 404)
     if (req.method !== 'POST') return end(res, 405)
-    const key = /^Pickle (pickle_[a-f0-9]{64})$/.exec(req.headers.authorization ?? '')?.[1]
-    if (!key || !timingSafeEqual(expected, createHash('sha256').update(key).digest())) {
+    const key = format.exec(req.headers.authorization ?? '')?.[1]
+    const hash = createHash('sha256').update(key ?? '').digest()
+    const identify = (entries: typeof current) => {
+      const matches = entries.filter(p => timingSafeEqual(p.hash, hash))
+      return matches.length === 1 ? matches[0] : undefined
+    }
+    const account = identify(current)
+    if (!key || !account) {
       failures++
       return end(res, 401)
     }
+    const { owner, profile } = account
     const body = await json(req).catch(() => null)
-    const authorized = () => {
-      const current = pickleHash(path)
-      return !!current && timingSafeEqual(expected, current)
-    }
-    if (req.url === '/pickle/pull') {
+    const authorized = () => identify(available())?.owner === owner
+    if (req.url === '/' + route + '/pull') {
       if (!z.object({}).strict().safeParse(body).success) return end(res, 400)
       if (!authorized()) return end(res, 404)
-      const task = mail.s.pull(mail.hooks.now())
+      const task = mail.s.pull(mail.hooks.now(), owner)
       if (!task) return end(res, 204)
       mail.kick()
-      return end(res, 200, { request_id: task.request_id, text: readOnly + '\n' + task.text })
+      return end(res, 200, { request_id: task.request_id, text: task.direct ? task.text : readOnly + '\n' + task.text })
     }
-    const reply = pickleReply.safeParse(body)
-    if (!reply.success || reply.data.text.includes(key)) return end(res, 400)
-    const code = await mail.write(reply.data.request_id, 'final', reply.data.text, authorized)
+    const publish = req.url === '/' + route + '/publish'
+    if (publish && !profile.publishToken) return end(res, 404)
+    const parsed = (publish ? notice : pickupReply).safeParse(body)
+    if (!parsed.success || privateText(mail.s.cfg, parsed.data.text)) return end(res, 400)
+    const value = parsed.data
+    const id = 'publication_id' in value ? 'pub:' + value.publication_id.toLowerCase() : value.request_id
+    const code = await mail.write(id, publish ? 'publish' : 'final', value.text, { owner, authorized })
     return end(res, code === unknown ? 503 : code)
   }
 }
@@ -362,7 +382,7 @@ export async function launch(cfg: Config, hooks: Hooks = liveHooks(cfg)) {
   const verify = authorizer(cfg, hooks)
   const mail = new Mailbox(new Store(cfg), hooks),
     u = new URL(cfg.resource)
-  const pickle = cfg.pickle && pickleRoutes(mail, cfg.pickle)
+  const pickle = pickupRoutes(mail, 'pickle'), muse = pickupRoutes(mail, 'muse')
   const metadata = '/.well-known/oauth-protected-resource/mcp'
   async function handle(priv: boolean, req: IncomingMessage, res: ServerResponse) {
     try {
@@ -381,8 +401,8 @@ export async function launch(cfg: Config, hooks: Hooks = liveHooks(cfg)) {
       } else {
         if (![cfg.mcp.host, u.host].includes(h.host ?? '') || ('origin' in h && h.origin !== u.origin))
           return end(res, 403)
-        if (pickle && (req.url === '/pickle/pull' || req.url === '/pickle/reply'))
-          return await pickle(req, res)
+        if (/^\/pickle\/(pull|reply|publish)$/.test(req.url ?? '')) return await pickle(req, res)
+        if (/^\/muse\/(pull|reply|publish)$/.test(req.url ?? '')) return await muse(req, res)
         if (req.url === metadata || req.url === '/.well-known/oauth-protected-resource') {
           return req.method === 'GET'
             ? end(res, 200, {
@@ -407,8 +427,12 @@ export async function launch(cfg: Config, hooks: Hooks = liveHooks(cfg)) {
         } catch {
           return end(res, 400)
         }
-        const status = p.service === 'pickle' && cfg.pickle && pickleHash(cfg.pickle)
-          ? mail.s.register(p.request_id, p.service, p.text, hooks.now(), undefined, Number(h['x-mailbox-deadline-ms']))
+        const profile = cfg.pulls.find(account => account.service === p.service)
+        const direct = h['x-mailbox-direct']
+        if (direct !== undefined && (direct !== '1' || !profile)) return end(res, 400)
+        if (profile && (!profile.enabled || !pickupHash(profile.path))) return end(res, 403)
+        const status = profile
+          ? mail.s.register(p.request_id, p.service, p.text, hooks.now(), undefined, Number(h['x-mailbox-deadline-ms']), direct === '1')
           : await mail.events.register(p.request_id, p.service, p.text)
         end(res, status)
         if (status === 202) mail.kick()

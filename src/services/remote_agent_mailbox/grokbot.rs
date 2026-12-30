@@ -20,16 +20,18 @@ enum Response {
     Unknown,
 }
 
-async fn invoke(
-    id: Uuid,
-    question: Option<&str>,
-    timeout: Duration,
-) -> Result<Response, WakeResult> {
+fn invocation(id: Uuid, agent: &str, question: Option<&Wake>) -> (Command, Option<String>) {
     let mut command = Command::new("grok");
-    let prompt = question.map(|text| {
+    let prompt = question.map(|wake| {
+        let text = &wake.text;
+        let prefix = if wake.direct {
+            ""
+        } else {
+            "찾기와 읽기만 한다. 주문, 메일이나 글 보내기, 게시, 설정 변경은 하지 않는다\n"
+        };
         command.arg("send").stdin(Stdio::piped());
         format!(
-            "찾기와 읽기만 한다. 주문, 메일이나 글 보내기, 게시, 설정 변경은 하지 않는다\n[request:{id}]\n답 본문은 UTF-16 {MAX_REPLY_UTF16}단위 이내로 쓰고 최종 답의 마지막 줄에만 [final:{id}] 를 적는다.\n{text}"
+            "{prefix}[request:{id}]\n답 본문은 UTF-16 {MAX_REPLY_UTF16}단위 이내로 쓰고 최종 답의 마지막 줄에만 [final:{id}] 를 적는다.\n{text}"
         )
     });
     if prompt.is_none() {
@@ -37,11 +39,21 @@ async fn invoke(
             .args(["read", "--after", &id.to_string()])
             .stdin(Stdio::null());
     }
+    command.args(["--agent", agent, "--json"]);
+    (command, prompt)
+}
+
+async fn invoke(
+    id: Uuid,
+    agent: &str,
+    question: Option<&Wake>,
+    timeout: Duration,
+) -> Result<Response, WakeResult> {
+    let (mut command, prompt) = invocation(id, agent, question);
     configure_child_process_group(&mut command);
     let output = tokio::task::spawn_blocking(move || {
         std::thread::scope(|scope| {
             let mut child = command
-                .args(["--agent", "뉴스견", "--json"])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn()
@@ -73,13 +85,13 @@ async fn invoke(
     }
 }
 
-async fn send(wake: &Wake) -> WakeResult {
+async fn send(wake: &Wake, agent: &str) -> WakeResult {
     let remaining = (wake.deadline_at - Utc::now()).to_std().unwrap_or_default();
     if remaining.is_zero() {
         return WakeResult::Rejected;
     }
     let timeout = remaining.min(Duration::from_secs(20));
-    match invoke(wake.request_id, Some(&wake.text), timeout).await {
+    match invoke(wake.request_id, agent, Some(wake), timeout).await {
         Ok(Response::Accepted) => WakeResult::Accepted,
         Ok(Response::Busy) => WakeResult::Busy,
         Err(result) => result,
@@ -87,31 +99,37 @@ async fn send(wake: &Wake) -> WakeResult {
     }
 }
 
-async fn step(pool: &PgPool, mailbox: &Mailbox) -> Result<bool, Error> {
+async fn step(pool: &PgPool, mailbox: &Mailbox, agent: &str) -> Result<(), Error> {
     let id = sqlx::query_scalar::<_, Uuid>(
         "SELECT request_id FROM remote_agent_requests
-         WHERE home_node=$1 AND mailbox=$2 AND service='grokbot' AND caller_agent_id IS NOT NULL
+         WHERE home_node=$1 AND mailbox=$2 AND service='grokbot' AND (caller_agent_id IS NOT NULL OR grok_agent IS NOT NULL)
+           AND COALESCE(grok_agent,'뉴스견')=$3
            AND wake_started_at IS NOT NULL AND settled_at IS NULL AND deadline_at>statement_timestamp()
          ORDER BY deadline_at,request_id LIMIT 1",
     )
     .bind(&mailbox.home_node)
     .bind(store::endpoint(mailbox))
+    .bind(agent)
     .fetch_optional(pool)
     .await?;
     let Some(request_id) = id else {
-        let Some(wake) = store::begin_wake(pool, mailbox, true).await?.pop() else {
-            return Ok(false);
+        let Some(wake) = store::begin_wake(pool, mailbox, Some(agent)).await?.pop() else {
+            return Ok(());
         };
-        let outcome = send(&wake).await;
+        let outcome = send(&wake, agent).await;
         store::finish_wake(pool, mailbox, wake.request_id, outcome).await?;
-        return Ok(true);
+        return Ok(());
     };
-    read(pool, mailbox, request_id).await?;
-    Ok(true)
+    read(pool, mailbox, request_id, agent).await
 }
 
-async fn read(pool: &PgPool, mailbox: &Mailbox, request_id: Uuid) -> Result<(), Error> {
-    let outcome = match invoke(request_id, None, Duration::from_secs(15)).await {
+async fn read(
+    pool: &PgPool,
+    mailbox: &Mailbox,
+    request_id: Uuid,
+    agent: &str,
+) -> Result<(), Error> {
+    let outcome = match invoke(request_id, agent, None, Duration::from_secs(15)).await {
         Err(failure @ WakeResult::Failed(_)) => failure,
         Ok(Response::Final { ref reply }) if reply.encode_utf16().count() > MAX_REPLY_UTF16 => {
             WakeResult::Failed("reply_too_long")
@@ -120,6 +138,7 @@ async fn read(pool: &PgPool, mailbox: &Mailbox, request_id: Uuid) -> Result<(), 
             let answer = Reply {
                 request_id,
                 kind: Kind::GrokFinal,
+                service: None,
                 text: reply,
             };
             match store::receive(pool, mailbox, answer).await {
@@ -150,7 +169,7 @@ async fn late_reply(pool: &PgPool, mailbox: &Mailbox, cursor: &mut Uuid) -> Resu
     .await?;
     if let Some(id) = next {
         *cursor = id;
-        read(pool, mailbox, id).await?;
+        read(pool, mailbox, id, "뉴스견").await?;
     }
     Ok(())
 }
@@ -161,32 +180,113 @@ pub(super) async fn poll(
     reads: &tokio::sync::Notify,
     fallback: Duration,
 ) {
-    let mut cursor = Uuid::nil();
-    let mut late = time::interval(fallback);
-    late.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+    let background = async {
+        let mut cursor = Uuid::nil();
+        let mut late = time::interval(fallback);
+        late.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+        loop {
+            late.tick().await;
+            if late_reply(pool, mailbox, &mut cursor).await.is_err() {
+                tracing::warn!("grokbot late reply unavailable");
+            }
+        }
+    };
+    tokio::select! {
+        () = background => (),
+        () = poll_agents(pool,mailbox,reads,fallback) => (),
+    }
+}
+
+async fn poll_agents(
+    pool: &PgPool,
+    mailbox: &Mailbox,
+    reads: &tokio::sync::Notify,
+    fallback: Duration,
+) {
+    use futures::{StreamExt, stream::FuturesUnordered};
+    let mut tasks = FuturesUnordered::new();
+    let mut active = HashSet::<String>::new();
     let mut next = time::Instant::now();
     let mut idle = false;
     loop {
         tokio::select! {
-            _ = late.tick() => {
-                if late_reply(pool, mailbox, &mut cursor).await.is_err() {
-                    tracing::warn!("grokbot late reply unavailable");
-                }
+            Some(agent) = tasks.next(), if !tasks.is_empty() => {
+                active.remove(&agent);
                 continue;
             }
             _ = time::sleep_until(next) => (),
             _ = reads.notified(), if idle => (),
         }
-        let result = step(pool, mailbox).await;
-        if result.is_err() {
-            tracing::warn!("grokbot mailbox unavailable");
-        }
-        idle = matches!(result, Ok(false));
+        let agents = sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT COALESCE(grok_agent,'뉴스견') FROM remote_agent_requests
+             WHERE home_node=$1 AND mailbox=$2 AND service='grokbot' AND settled_at IS NULL
+               AND (caller_agent_id IS NOT NULL OR grok_agent IS NOT NULL) AND deadline_at>statement_timestamp()"
+        ).bind(&mailbox.home_node).bind(store::endpoint(mailbox)).fetch_all(pool).await;
+        idle = matches!(&agents, Ok(names) if names.is_empty());
         next = time::Instant::now()
             + if idle {
                 fallback
             } else {
                 Duration::from_secs(3)
             };
+        let Ok(names) = agents else {
+            tracing::warn!("grokbot mailbox unavailable");
+            continue;
+        };
+        for name in names {
+            if active.insert(name.clone()) {
+                tasks.push(async move {
+                    if step(pool, mailbox, &name).await.is_err() {
+                        tracing::warn!("grokbot mailbox step unavailable");
+                    }
+                    name
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_agent_for_send_and_read_with_restrictions_only_on_calls() {
+        let id = Uuid::new_v4();
+        let args = |cmd: &Command| {
+            cmd.get_args()
+                .map(|s| s.to_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let mut wake = Wake {
+            request_id: id,
+            service: "grokbot".into(),
+            text: "sample".into(),
+            direct: true,
+            deadline_at: Utc::now(),
+        };
+        let (send, prompt) = invocation(id, "example", Some(&wake));
+        let prompt = prompt.unwrap();
+        assert_eq!(args(&send), ["send", "--agent", "example", "--json"]);
+        assert!(prompt.starts_with(&format!("[request:{id}]")));
+        assert!(prompt.contains(&format!("[final:{id}]")));
+        assert!(prompt.ends_with("\nsample"));
+        let (read, body) = invocation(id, "example", None);
+        assert_eq!(
+            args(&read),
+            [
+                "read",
+                "--after",
+                &id.to_string(),
+                "--agent",
+                "example",
+                "--json"
+            ]
+        );
+        assert!(body.is_none());
+        wake.direct = false;
+        let delegated = invocation(id, "example", Some(&wake)).1.unwrap();
+        assert!(delegated.starts_with("찾기와 읽기만"));
+        assert!(delegated.ends_with(&prompt));
     }
 }
