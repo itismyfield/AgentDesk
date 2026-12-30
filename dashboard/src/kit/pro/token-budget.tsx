@@ -682,7 +682,7 @@ export function TokenBudget({
             }}
           >
             {limitPct !== undefined && validLimit !== undefined && (
-              <div className="aui-token-budget-limit-line" style={{ bottom: `${limitPct}%` }} aria-hidden="true">
+              <div className="aui-token-budget-limit-line" style={{ bottom: `calc(8px + (100% - 24px) * ${limitPct / 100})` }} aria-hidden="true">
                 <span className="aui-token-budget-limit-tag">{formatTokens(validLimit)}</span>
               </div>
             )}
