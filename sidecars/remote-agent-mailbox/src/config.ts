@@ -1,5 +1,5 @@
 import { isIP } from 'node:net'
-import { isAbsolute } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 
 export function demand(ok: unknown): asserts ok {
   if (!ok) throw new Error('invalid mailbox configuration or input')
@@ -57,6 +57,7 @@ export function config(env: NodeJS.ProcessEnv) {
     : undefined
   if (work) demand(work.client !== dotClient && work.subject !== get('OWNER') && /^[!-~]{32,}$/.test(work.token) && work.token !== env.ADK_MAILBOX_PUBLISH_TOKEN)
   return {
+    pickle: env.ADK_MAILBOX_PICKLE_PULL === '1' ? join(state, 'pickle.sha256') : undefined,
     work,
     dotClient,
     register,
