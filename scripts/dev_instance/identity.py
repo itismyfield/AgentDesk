@@ -138,10 +138,31 @@ def _transport(deadline):
 
 
 class HttpStatusError(InstanceError):
-    def __init__(self, status, local_health_port=None):
+    def __init__(self, status, local_health_port=None, body=None):
         super().__init__('identity or health request was refused')
         self.status = status
         self.local_health_port = local_health_port
+        self.body = body or {}
+
+
+def _open_json(opener, url, headers, timeout, limit):
+    try:
+        response = opener.open(urllib.request.Request(url, headers=headers), timeout=timeout)
+    except urllib.error.HTTPError as error:
+        response = error
+    if response.status == 200:
+        return response
+    with response:
+        health = re.fullmatch(r'http://127\.0\.0\.1:([1-9][0-9]{0,4})/api/health', url)
+        if (not health or response.geturl() != url or int(health[1]) > 65535
+                or 'Authorization' in headers):
+            raise HttpStatusError(response.status)
+        try:
+            data = response.read(limit + 1)
+            body = json.loads(data) if len(data) <= limit else None
+        except (OSError, ValueError, RecursionError, http.client.HTTPException):
+            body = None
+        raise HttpStatusError(response.status, int(health[1]), body if type(body) is dict else None)
 
 
 def request_json(url, deadline, token=None, *, max_body_bytes=16384):
@@ -155,10 +176,10 @@ def request_json(url, deadline, token=None, *, max_body_bytes=16384):
         except UnicodeError:
             raise InstanceError('identity credential encoding is invalid') from None
     try:
-        with _transport(deadline) as opener, opener.open(
-                urllib.request.Request(url, headers=headers), timeout=min(5, remaining)) as response:
+        with _transport(deadline) as opener, _open_json(
+                opener, url, headers, min(5, remaining), max_body_bytes) as response:
             data = response.read(max_body_bytes + 1)
-            if response.status != 200 or len(data) > max_body_bytes:
+            if len(data) > max_body_bytes:
                 raise InstanceError('identity or health response is invalid')
             result = json.loads(data)
             if time.monotonic() >= deadline:
@@ -166,11 +187,8 @@ def request_json(url, deadline, token=None, *, max_body_bytes=16384):
             if type(result) is not dict:
                 raise InstanceError('identity or health response is invalid')
             return result
-    except urllib.error.HTTPError as error:
-        health = re.fullmatch(r'http://127\.0\.0\.1:([1-9][0-9]{0,4})/api/health', error.geturl()) if error.geturl() == url else None
-        port = int(health.group(1)) if health and int(health.group(1)) <= 65535 else None
-        error.close()
-        raise HttpStatusError(error.code, port) from None
+    except HttpStatusError:
+        raise
     except (urllib.error.URLError, TimeoutError, OSError):
         raise ConnectionError('identity or health endpoint unavailable') from None
     except (ValueError, UnicodeError, http.client.HTTPException):
@@ -260,25 +278,57 @@ def verify_health(body, manifest, nonce, pid, digest, observed):
     return expected
 
 
-def wait_health(manifest, nonce, pid, digest, observed, deadline, alive=lambda: True):
+class HealthRefused(InstanceError):
+    pass
+
+
+def _health_detail(status, body):
+    reasons = body.get('degraded_reasons')
+    if type(reasons) is not list:
+        reasons = []
+    codes = [reason for reason in reasons if type(reason) is str
+             and re.fullmatch(r'[a-z][a-z0-9_]{0,38}(?::[a-z0-9_]{1,39}){0,3}', reason)]
+    return f"HTTP {status} degraded_reasons=[{', '.join(codes)[:512]}]"
+
+
+def _check_current_health(body, manifest, nonce, pid, detail):
+    current = body.get('test_instance')
+    if (type(current) is not dict or current.get('instance_id') != manifest['instance_id']
+            or current.get('nonce') != nonce or type(current.get('pid')) is not int or current['pid'] != pid):
+        raise HealthRefused(f'current instance health identity mismatch: {detail}')
+
+
+def wait_health(manifest, nonce, pid, digest, observed, deadline, alive=lambda: True, *, request=None):
+    request = request or request_json
+    port = manifest['api']['port']
+    detail = ''
     while time.monotonic() < deadline:
         if not alive():
             raise InstanceError('runtime exited before health verification')
         try:
-            body = request_json(f"http://127.0.0.1:{manifest['api']['port']}/api/health", deadline)
-        except (ConnectionError, HttpStatusError) as error:
-            if isinstance(error, HttpStatusError) and (error.status != 503 or error.local_health_port != manifest['api']['port']):
-                raise
-            time.sleep(min(.02, max(0, deadline-time.monotonic())))
-            continue
-        current = body.get('test_instance')
-        if (type(current) is not dict or current.get('instance_id') != manifest['instance_id']
-                or current.get('nonce') != nonce or type(current.get('pid')) is not int or current['pid'] != pid):
-            raise InstanceError('current instance health identity mismatch')
-        return {'schema':1, 'instance_id':manifest['instance_id'], 'nonce':nonce, 'pid':pid,
-                'head':manifest['head'], 'binary_sha256':digest, 'port':manifest['api']['port'],
-                'identities':observed, 'live_ready':True}
-    raise InstanceError('health did not become available before deadline')
+            body = request(f"http://127.0.0.1:{port}/api/health", deadline)
+        except HttpStatusError as error:
+            detail = _health_detail(error.status, error.body)
+            if error.status != 503 or error.local_health_port != port:
+                raise HealthRefused(f'health request refused: {detail}') from None
+            if 'test_instance' in error.body:
+                _check_current_health(error.body, manifest, nonce, pid, detail)
+        except ConnectionError as error:
+            detail = detail or type(error).__name__
+        except InstanceError:
+            if detail and time.monotonic() >= deadline:
+                break
+            raise
+        else:
+            detail = _health_detail(200, body)
+            _check_current_health(body, manifest, nonce, pid, detail)
+            if time.monotonic() >= deadline:
+                break
+            return {'schema':1, 'instance_id':manifest['instance_id'], 'nonce':nonce, 'pid':pid,
+                    'head':manifest['head'], 'binary_sha256':digest, 'port':port,
+                    'identities':observed, 'live_ready':True}
+        time.sleep(min(.02, max(0, deadline-time.monotonic())))
+    raise HealthRefused('health did not become available before deadline' + (f': {detail}' if detail else ''))
 
 
 class ControlRefused(Exception):
