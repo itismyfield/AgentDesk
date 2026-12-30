@@ -9,8 +9,17 @@ pub(super) async fn archive(
     http: &Http,
     thread: &str,
     expect_parent: &str,
-    owner: Option<UserId>,
+    remove_owner: bool,
+    owner_id: Option<u64>,
 ) -> Result<Value, String> {
+    let owner = if remove_owner {
+        let id = owner_id
+            .filter(|id| *id != 0)
+            .ok_or("cannot remove owner: discord.owner_id is not configured")?;
+        Some(UserId::new(id))
+    } else {
+        None
+    };
     let thread_id = thread
         .parse::<ChannelId>()
         .map_err(|err| format!("invalid thread id {thread:?}: {err}"))?;

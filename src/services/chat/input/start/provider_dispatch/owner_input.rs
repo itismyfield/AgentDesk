@@ -709,8 +709,10 @@ mod claim {
     }
 
     #[cfg(unix)]
-    #[derive(Clone, Copy, Default)]
+    #[derive(Default)]
     pub(in crate::services::chat) struct LateRead {
+        pub(super) resident:
+            Option<Box<crate::db::dispatched_sessions::hosted_execution::HostedExecution>>,
         pub(super) own_turn: bool,
         pub(super) expired_start: bool,
     }
@@ -736,6 +738,13 @@ mod claim {
     }
 }
 impl OwnerTurn {
+    #[cfg(unix)]
+    pub(in crate::services::chat) fn resident(
+        &self,
+    ) -> Option<&crate::db::dispatched_sessions::hosted_execution::HostedExecution> {
+        self.late.resident.as_deref()
+    }
+
     #[cfg(all(unix, any(test, feature = "test-support")))]
     pub fn local_for_test(
         mailbox: ChannelMailboxHandle,
@@ -970,7 +979,7 @@ pub async fn start_granted_front(shared: Shared, channel: ChannelId, front: Fron
     use crate::services::chat::finish::{active_supply::settle_switched, native_prepare};
     use crate::services::chat::queue::transport::QueueTransport;
     #[cfg(unix)]
-    use crate::services::chat::recovery::session_reader::first_input_hold;
+    use crate::services::chat::recovery::session_reader::first_input;
     #[cfg(unix)]
     use owned_busy::dead_bound::DeadBound::{Refused, Reobserve, Retry};
     let transport = QueueTransport::from_runtime(&shared);
@@ -1011,7 +1020,7 @@ pub async fn start_granted_front(shared: Shared, channel: ChannelId, front: Fron
     }
     let origin = InputOrigin::from_context(kept.as_ref());
     #[cfg(unix)]
-    let (refusal_reason, recovery, seed) = {
+    let (refusal_reason, recovery, seed, resident) = {
         let seed = kept.as_ref().filter(|_| origin == InputOrigin::RestartSeed);
         if seed.is_none()
             && let Err(reason) = settle_switched(&shared, channel).await
@@ -1031,16 +1040,16 @@ pub async fn start_granted_front(shared: Shared, channel: ChannelId, front: Fron
             && let Err(why) = start_wait::recover_dead(&shared, channel, context, &recovery).await
         {
             Err(why)
-        } else if seed.is_none()
-            && let Some(hold) = first_input_hold(&shared, &shared.provider, channel, None).await
-        {
-            Err(Reobserve(format!("first input held: {hold:?}")))
+        } else if seed.is_none() {
+            first_input(&shared, channel, None, true)
+                .await
+                .map_err(|hold| Reobserve(format!("first input held: {hold:?}")))
         } else {
-            Ok(())
+            Ok(None)
         };
-        let refusal_reason = match observed {
-            Ok(()) => None,
-            Err(Refused(reason)) => Some(reason),
+        let (refusal_reason, resident) = match observed {
+            Ok(resident) => (None, resident),
+            Err(Refused(reason)) => (Some(reason), None),
             Err(Retry(reason) | Reobserve(reason)) => {
                 hold_start(&mailbox, channel, &front).await;
                 let transition = shared.session_transition_locks.lock(channel);
@@ -1052,7 +1061,7 @@ pub async fn start_granted_front(shared: Shared, channel: ChannelId, front: Fron
                 return Err(Failure::dead_bound_recovery(&reason));
             }
         };
-        (refusal_reason, recovery, seed)
+        (refusal_reason, recovery, seed, resident)
     };
     let (held, holder) = (front.clone(), mailbox.clone());
     #[cfg(windows)]
@@ -1090,6 +1099,7 @@ pub async fn start_granted_front(shared: Shared, channel: ChannelId, front: Fron
         origin,
         #[cfg(unix)]
         late: LateRead {
+            resident,
             own_turn: !channel_input(origin, kept.as_ref()),
             ..LateRead::default()
         },

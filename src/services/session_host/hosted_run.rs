@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -195,8 +195,27 @@ pub fn apply_setting<G>(
     request: &SettingRequest<'_>,
     acquire_idle: impl Fn() -> Option<G>,
 ) -> Result<SettingApplied, SettingError> {
+    use crate::services::tui_input::locks::KeyedMutexTable;
+    static SETTINGS: KeyedMutexTable = KeyedMutexTable::new();
+
+    let root = execution_context("claude", pane.nonce())?.provider_root;
+    let file = root
+        .ok_or_else(|| "Claude 홈 없음".to_owned())?
+        .with_file_name("settings.json");
+    let file = file.canonicalize().unwrap_or(file);
+    SETTINGS.with_lock(&file.to_string_lossy(), || {
+        apply_locked(pane, request, acquire_idle, &file)
+    })
+}
+
+fn apply_locked<G>(
+    pane: &dyn HostedRun,
+    request: &SettingRequest<'_>,
+    acquire_idle: impl Fn() -> Option<G>,
+    file: &Path,
+) -> Result<SettingApplied, SettingError> {
     let logical = request.logical_key;
-    let (mut applied, sent_at, was, shared) = wait(request.timeout, || {
+    let (mut applied, sent_at, was, shared, sent) = wait(request.timeout, || {
         ready_pane(pane, logical)?;
         let _transition = acquire_idle().ok_or(BUSY)?;
         composer_lock::try_with_composer_mutation_lock(logical, || {
@@ -225,7 +244,14 @@ pub fn apply_setting<G>(
                 relaunch,
                 note: String::new(),
             };
-            let shared = shared_settings(pane.nonce());
+            let shared = if command.is_some() {
+                match read_json(file) {
+                    Ok(shared) => shared,
+                    Err(error) => return Ok(Err(SettingError::NotSent(error))),
+                }
+            } else {
+                Value::Null
+            };
             let sent_at = seconds(SystemTime::now())?;
             let sent = command.map_or(Ok(()), |command| {
                 let run = pane.enter(&command);
@@ -235,10 +261,13 @@ pub fn apply_setting<G>(
                 };
                 run.into_legacy().map_err(why)
             });
-            Ok(sent.map(|()| (applied, sent_at, was, shared)))
+            Ok(Ok((applied, sent_at, was, shared, sent)))
         })
         .ok_or(BUSY)?
     })??;
+    if let Err(SettingError::NotSent(reason)) = sent {
+        return Err(SettingError::NotSent(reason));
+    }
     if !applied.changed {
         return Ok(applied);
     }
@@ -246,23 +275,31 @@ pub fn apply_setting<G>(
         LiveSetting::Effort(level) => ("/effort/level", json!(level)),
         LiveSetting::Fast(next) => ("/fast_mode", json!(next)),
     };
-    let report = wait(request.timeout, || {
-        let report = record(request.provider_session, sent_at)?;
-        match report.pointer(at) {
-            Some(seen) if *seen == written => Ok(report),
-            seen => Err(format!("{at} 불일치: `{seen:?}`")),
-        }
-    })
-    .map_err(SettingError::Unconfirmed)?;
-    let model = report["model"]["id"].as_str().unwrap_or_default();
-    let path: &[&str] = match applied.setting {
-        LiveSetting::Effort(_) => &["modelSettings", model, "effortLevel"],
-        LiveSetting::Fast(_) => &["fastMode"],
-    };
-    let written = Some(written).filter(|written| *written != false);
-    if let Err(error) = shared.and_then(|shared| restore(shared, path, written)) {
+    let report = sent.and_then(|()| {
+        wait(request.timeout, || {
+            let report = record(request.provider_session, sent_at)?;
+            match report.pointer(at) {
+                Some(seen) if *seen == written => Ok(report),
+                seen => Err(format!("{at} 불일치: `{seen:?}`")),
+            }
+        })
+        .map_err(SettingError::Unconfirmed)
+    });
+    let model = report
+        .as_ref()
+        .ok()
+        .and_then(|value| value["model"]["id"].as_str())
+        .filter(|id| !id.is_empty())
+        .unwrap_or(&was);
+    if let Err(error) = restore(shared, file, model, written) {
         tracing::warn!(%error, logical, "shared Claude settings not restored");
         applied.note = " 이 컴퓨터의 Claude 기본값은 되돌리지 못했습니다.".into();
+    }
+    if let Err(error) = &report {
+        return Err(SettingError::Unconfirmed(format!(
+            "{error}{}",
+            applied.note
+        )));
     }
     if was != model && !was.is_empty() && !model.is_empty() {
         applied.note += &format!(" 모델이 바뀌었습니다: `{model}`.");
@@ -270,25 +307,51 @@ pub fn apply_setting<G>(
     Ok(applied)
 }
 
-fn shared_settings(nonce: &str) -> Result<(Value, PathBuf), String> {
-    let root = execution_context("claude", nonce)?.provider_root;
-    let file = (root.ok_or("Claude 홈 없음")?).with_file_name("settings.json");
-    Ok((read_json(&file)?, file))
-}
-
-fn restore((old, file): (Value, PathBuf), at: &[&str], set: Option<Value>) -> Result<(), String> {
+fn restore(old: Value, file: &Path, model: &str, written: Value) -> Result<(), String> {
+    let snapshot;
+    let effort;
+    let at: &[&str] = if written.is_boolean() {
+        &["fastMode"]
+    } else {
+        let model = if model.is_empty() {
+            snapshot = read_json(file)?;
+            let mut changed = snapshot["modelSettings"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(id, values)| {
+                    values["effortLevel"] == written
+                        && old["modelSettings"][id.as_str()]["effortLevel"] != written
+                });
+            let Some((id, _)) = changed.next() else {
+                return Ok(());
+            };
+            if changed.next().is_some() {
+                return Err("변경된 Claude 모델을 구분하지 못했습니다.".into());
+            }
+            id.as_str()
+        } else {
+            model
+        };
+        effort = ["modelSettings", model, "effortLevel"];
+        &effort
+    };
     let cell = |cells: &Value| at.iter().try_fold(cells, |at, key| at.get(key)).cloned();
     let mut old = cell(&old);
-    if old == set {
+    if old.as_ref() == Some(&written) && written != false {
         return Ok(());
     }
     let Ok(mut now) = wait(Duration::from_secs(1), || {
-        let now = read_json(&file)?;
-        let own = cell(&now) == set;
+        let now = read_json(file)?;
+        let value = cell(&now);
+        let own = value.as_ref() == Some(&written) || (written == false && value.is_none());
         own.then_some(now).ok_or(String::new())
     }) else {
-        return read_json(&file).map(drop);
+        return read_json(file).map(drop);
     };
+    if cell(&now) == old {
+        return Ok(());
+    }
     for (depth, key) in at.iter().enumerate().rev() {
         let parent = at[..depth].iter().fold(&mut now, |at, key| &mut at[*key]);
         match old.take() {
@@ -299,7 +362,7 @@ fn restore((old, file): (Value, PathBuf), at: &[&str], set: Option<Value>) -> Re
             break;
         }
     }
-    atomic_replace_preserving_permissions(&file, &format!("{now:#}"))
+    atomic_replace_preserving_permissions(file, &format!("{now:#}"))
 }
 
 fn read_json(file: &Path) -> Result<Value, String> {
@@ -307,7 +370,11 @@ fn read_json(file: &Path) -> Result<Value, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => b"{}".to_vec(),
         read => read.map_err(|error| error.to_string())?,
     };
-    serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+    let value: Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    value
+        .is_object()
+        .then_some(value)
+        .ok_or_else(|| "Claude 설정이 객체가 아닙니다.".into())
 }
 
 fn seconds(at: SystemTime) -> Result<f64, String> {

@@ -96,8 +96,16 @@ pub async fn reset_provider_session_if_pending(
     }
     let reset =
         reset_channel_provider_state(io.clone(), shared, provider, channel_id, true, start).await;
-    if let ManagedReset::Refused(reason) = &reset {
-        let notice = format!("{SETTINGS_CHANGE}을(를) 적용하지 않았어요: {reason}");
+    let notice = match &reset {
+        ManagedReset::Applied(_) => None,
+        ManagedReset::Refused(reason) => Some(format!(
+            "{SETTINGS_CHANGE}을(를) 적용하지 않았어요: {reason}"
+        )),
+        ManagedReset::SaveFailed(reason) => Some(format!(
+            "{reason} 다음 실행 전에 설정 변경을 다시 적용할게요."
+        )),
+    };
+    if let Some(notice) = notice {
         if let Err(error) = (io.notify)(channel_id, notice).await {
             tracing::warn!(channel_id = channel_id.get(), %error, "refusal notice failed");
         }
@@ -257,10 +265,17 @@ pub async fn reset_channel_provider_state(
     if reset_provider_state {
         let key = resolve_session_key_for_clear(&io, shared, channel_id, provider).await;
         let finish = crate::services::chat::adk_session::finish_provider_reset;
-        if let Some(key) = key {
-            match finish(shared.pg_pool.as_ref(), shared.api_port, &key, false).await {
-                Ok(previous) => (io.archive)(shared, provider, channel_id, previous.as_deref()),
-                Err(error) => tracing::warn!(%error, "session reset write failed"),
+        let saved = match key {
+            Some(key) => finish(shared.pg_pool.as_ref(), shared.api_port, &key, false).await,
+            None => Err("no session key resolved for the channel".into()),
+        };
+        match saved {
+            Ok(previous) => (io.archive)(shared, provider, channel_id, previous.as_deref()),
+            Err(error) => {
+                tracing::warn!(%error, "session reset write failed");
+                return ManagedReset::SaveFailed(
+                    "메모리에서 세션을 지웠지만 초기화를 저장하지 못했어요.".into(),
+                );
             }
         }
     }
