@@ -9,9 +9,9 @@ use crate::config::{
 };
 use crate::server::routes::AppState;
 use crate::services::cluster::node_registry;
-use crate::services::settings::join;
+use crate::services::settings::join::{self, JoinSettings};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use std::{io::Write, time::Duration};
+use std::{io::Write, path::Path, time::Duration};
 
 pub(crate) fn run_async<F>(future: F) -> Result<(), String>
 where
@@ -153,9 +153,8 @@ pub(super) fn prepare_runner(
         Ok(())
     })?;
     run_async(async {
-        let settings = verify_runner_database(&request, options, config.cluster.lease_ttl_secs)
-            .await?
-            .ok_or("restart the hub to publish runner settings before joining")?;
+        let settings =
+            verify_runner_database(&request, options, config.cluster.lease_ttl_secs).await?;
         install_runner_config(&path, &mut config, &settings)?;
         settings.report_missing().await;
         Ok(())
@@ -193,46 +192,42 @@ async fn verify_runner_database(
     request: &RunnerJoin,
     options: PgConnectOptions,
     lease_ttl_secs: u64,
-) -> Result<Option<join::JoinSettings>, String> {
+) -> Result<JoinSettings, String> {
     tokio::time::timeout(Duration::from_secs(8), async {
         let pool = PgPoolOptions::new().max_connections(1).connect_with(options).await
             .map_err(|_| "could not connect to the shared PostgreSQL database with the local credentials")?;
         let nodes = node_registry::list_worker_nodes(&pool, lease_ttl_secs).await
             .map_err(|_| "could not confirm the shared cluster registry")?;
         request.verify_registry(&nodes)?;
-        let settings = join::read(&pool).await;
+        let settings = join::read(&pool, &request.runner_id).await;
         pool.close().await;
         settings
     }).await.map_err(|_| "shared cluster verification timed out")?.map_err(str::to_owned)
 }
 
-fn install_runner_config(
-    path: &std::path::Path,
-    config: &mut Config,
-    settings: &join::JoinSettings,
-) -> Result<(), String> {
-    if !config.cluster.enabled || config.cluster.role != ClusterRole::Runner {
+fn install_runner_config(path: &Path, cfg: &mut Config, hub: &JoinSettings) -> Result<(), String> {
+    if !cfg.cluster.enabled || cfg.cluster.role != ClusterRole::Runner {
         return Err("join writes only a cluster.role=runner configuration".into());
     }
-    settings.fill(config, path)?;
     let dir = path
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(std::path::Path::new("."));
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)
+        .map_err(|_| "could not prepare the runner configuration directory")?;
+    hub.fill(cfg, path)?;
     let document = serde_json::json!({
         "server": {},
-        "database": config.database,
-        "discord": {"bots": config.discord.bots},
-        "agents": config.agents,
-        "workspaces": config.workspaces,
-        "projects": {"resources": config.projects.resources},
-        "agy_acp": config.agy_acp,
-        "cluster": config.cluster,
+        "database": cfg.database,
+        "discord": {"bots": cfg.discord.bots},
+        "agents": cfg.agents,
+        "workspaces": cfg.workspaces,
+        "projects": {"resources": cfg.projects.resources},
+        "agy_acp": cfg.agy_acp,
+        "cluster": cfg.cluster,
     });
     let text = serde_yaml::to_string(&document)
         .map_err(|_| "could not render the runner configuration")?;
-    std::fs::create_dir_all(dir)
-        .map_err(|_| "could not prepare the runner configuration directory")?;
     let mut draft = tempfile::NamedTempFile::new_in(dir)
         .map_err(|_| "could not prepare the runner configuration")?;
     draft
@@ -520,15 +515,19 @@ mod guild_tests {
         hub.cluster.instance_id = Some(request.hub_id.clone());
         hub.cluster.role = ClusterRole::Hub;
         hub.cluster.api_base_url = Some(request.hub_origin.clone());
-        hub.agents = serde_json::from_value(json!([{
-            "id": "worker", "name": "Worker", "provider": "claude",
-            "channels": {"claude": {"id": "123", "workspace": "lab"}}
-        }]))
+        hub.agents = serde_json::from_value(json!([
+            {"id": "worker", "name": "Worker", "provider": "claude",
+             "channels": {"claude": {"id": "123", "workspace": "lab"}}},
+            {"id": "spare", "name": "Spare", "channels": {"claude": "124"}}
+        ]))
         .unwrap();
-        hub.workspaces = serde_json::from_value(json!({"lab": {
-            "name": "Lab", "decision_agent": "worker", "tools_dir": "tools",
-            "tools": {"check": {"argv": ["check"], "resource": "slot"}}
-        }}))
+        hub.workspaces = serde_json::from_value(json!({
+            "lab": {
+                "name": "Lab", "decision_agent": "worker", "tools_dir": "tools", "nodes": [request.runner_id],
+                "tools": {"check": {"argv": ["check"], "resource": "slot"}}
+            },
+            "unassigned": {"name": "Spare", "decision_agent": "spare", "tools_dir": "elsewhere"}
+        }))
         .unwrap();
         hub.projects.resources.insert("slot".into(), 2);
         let dir = root.path().join("config");
@@ -545,15 +544,15 @@ mod guild_tests {
             runner.cluster.lease_ttl_secs,
         )
         .await
-        .unwrap()
         .unwrap();
         let empty = tempfile::tempdir().unwrap();
         let path = empty.path().join("config/agentdesk.yaml");
         install_runner_config(&path, &mut runner, &settings).unwrap();
         let saved = crate::config::load_from_path(&path).unwrap();
-        assert_eq!(saved.workspaces, hub.workspaces);
+        assert_eq!(saved.workspaces.len(), 1);
+        assert_eq!(saved.workspaces["lab"], hub.workspaces["lab"]);
         assert_eq!(saved.projects.resources, hub.projects.resources);
-        assert_eq!(saved.agents, hub.agents);
+        assert_eq!(saved.agents, hub.agents[..1]);
         let org = adk_runtime::services::org_catalog::parse_org_schema(
             &std::fs::read_to_string(path.with_file_name("org.yaml")).unwrap(),
         )
@@ -574,6 +573,7 @@ mod guild_tests {
 
     #[tokio::test]
     async fn tunnel_to_another_database_is_refused_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let options = (*pool.connect_options()).clone();
@@ -588,7 +588,14 @@ mod guild_tests {
         let verify = async |hub_id, options| {
             verify_runner_database(&runner_join(hub_id), options, hub.cluster.lease_ttl_secs).await
         };
-        assert!(verify("hub", options.clone()).await.unwrap().is_none());
+        assert!(
+            verify("hub", options.clone())
+                .await
+                .unwrap_err()
+                .contains("허브 설정 게시")
+        );
+        join::publish(&pool, &hub).await.unwrap();
+        verify("hub", options.clone()).await.unwrap();
         verify("hub", options.clone().database("postgres"))
             .await
             .unwrap_err();

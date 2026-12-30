@@ -282,7 +282,7 @@ pub fn contains_sensitive_header_prefix(input: &str) -> bool {
         || (CURL_COMMAND_RE.is_match(input) && CURL_COOKIE_OPTION_PREFIX_RE.is_match(input))
 }
 
-fn is_cookie_header_name(name: &str) -> bool {
+pub(crate) fn is_cookie_header_name(name: &str) -> bool {
     let name = name.trim();
     name.eq_ignore_ascii_case("cookie") || name.eq_ignore_ascii_case("set-cookie")
 }

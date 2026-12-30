@@ -1,12 +1,12 @@
-use crate::config::{
-    self, AgentChannelConfig, AgentChannels, AgentDef, ClusterRole, Config, WorkspaceConfig,
-};
+use crate::config::{self, AgentDef, ClusterRole, Config, WorkspaceConfig};
 use crate::db::postgres::shared_config;
+use crate::domain::tool_text::redact_sensitive_for_placeholder;
+use crate::services::cluster::node_registry;
 use crate::services::cswap::{ClaudeAccount, CswapService};
 use crate::services::{org_catalog, runtime_store};
-use crate::utils::{redact, secret_file};
+use crate::utils::{format::expand_tilde_path, redact, secret_file};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{collections::BTreeMap, io, path::Path, time::Duration};
 
@@ -20,61 +20,69 @@ pub struct JoinSettings {
     resources: BTreeMap<String, u32>,
 }
 
+fn check(value: &Value, at: &str) -> Result<(), String> {
+    let private =
+        |s: &str| redact::redact_known_secrets(s) != s || redact_sensitive_for_placeholder(s) != s;
+    let secret = |s: &str| redact::is_secret_key_name(s) || redact::is_cookie_header_name(s);
+    let arg = |s: &str| at.contains(".argv[") && secret(s.trim_start_matches('-'));
+    let denied = || Err(format!("check private values in {at}"));
+    match value {
+        Value::Object(m) => m.iter().try_for_each(|(key, v)| {
+            if private(key) || secret(key) {
+                return denied();
+            }
+            check(v, &format!("{at}.{key}"))
+        }),
+        Value::Array(a) => a
+            .iter()
+            .enumerate()
+            .try_for_each(|(i, v)| check(v, &format!("{at}[{i}]"))),
+        Value::String(s) if private(s) || arg(s) => denied(),
+        Value::String(s) => match serde_json::from_str(s) {
+            Ok(v @ (Value::Object(_) | Value::Array(_))) => check(&v, at),
+            _ => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn document(config: &Config, org: &Path) -> Result<String, String> {
     let mut profiles = Vec::new();
-    if let Some(auth) =
-        org_catalog::read_auth_catalog_at(org).map_err(|_| "invalid hub org.yaml")?
+    let catalog = org_catalog::read_auth_catalog_at(org).map_err(|_| "invalid hub org.yaml")?;
+    if let Some(auth) = catalog
         && let Some(policy) = auth.fallback_policies.get("claude")
     {
         for id in &policy.project_profiles {
-            let alias = auth.profiles[id]
-                .cswap_account
-                .as_deref()
-                .ok_or("missing project alias")?;
-            profiles.push((id.clone(), alias.to_owned()));
+            let alias = &auth.profiles[id].cswap_account;
+            profiles.push((id.clone(), alias.clone().ok_or("missing project alias")?));
         }
     }
+    let mut workspaces = config.workspaces.clone();
+    workspaces.retain(|_, w| !w.nodes.is_empty());
     let mut agents = Vec::new();
-    for agent in &config.agents {
-        let mut channels = AgentChannels::default();
-        for (key, channel) in agent.channels.iter() {
-            channels.insert(
-                key,
-                AgentChannelConfig {
-                    id: channel.id.clone(),
-                    name: channel.name.clone(),
-                    provider: channel.provider.clone(),
-                    workspace: channel.workspace.clone(),
-                    runtime: channel.runtime.clone(),
-                    model: channel.model.clone(),
-                    reasoning_effort: channel.reasoning_effort.clone(),
-                    tui_hosting: channel.tui_hosting,
-                    thread_inherit: channel.thread_inherit,
-                    e2e_cell: channel.e2e_cell,
-                    ..Default::default()
-                },
-            );
+    for a in &config.agents {
+        if !workspaces.values().any(|w| w.decision_agent == a.id) {
+            continue;
+        }
+        let mut channels = json!({});
+        for (key, c) in a.channels.iter() {
+            channels[key] = json!({
+                "id":c.id, "name":c.name, "aliases":c.aliases, "provider":c.provider,
+                "workspace":c.workspace, "runtime":c.runtime, "model":c.model,
+                "reasoning_effort":c.reasoning_effort, "tui_hosting":c.tui_hosting,
+                "thread_inherit":c.thread_inherit, "e2e_cell":c.e2e_cell,
+            });
         }
         agents.push(json!({
-            "id": agent.id, "name": agent.name, "provider": agent.provider, "channels": channels,
+            "id": a.id, "name": a.name, "provider": a.provider, "channels": channels,
         }));
     }
     let data = json!({
         "profiles": profiles, "agents": agents,
-        "workspaces": config.workspaces, "resources": config.projects.resources,
+        "workspaces": workspaces, "resources": config.projects.resources,
     });
-    let text = data.to_string();
-    if text.contains('@')
-        || text != redact::serialize_redacted_json(&data, "***", redact::redact_known_secrets)
-        || config
-            .workspaces
-            .values()
-            .flat_map(|w| w.tools.values())
-            .any(|t| t.argv.iter().any(|a| redact::is_secret_key_name(a)))
-    {
-        return Err("remove private values from project execution settings".into());
-    }
-    Ok(text)
+    check(&data, "settings")?;
+    Ok(data.to_string())
 }
 
 pub async fn publish(pool: &PgPool, config: &Config) -> Result<(), String> {
@@ -88,69 +96,64 @@ pub async fn publish(pool: &PgPool, config: &Config) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn read(pool: &PgPool) -> Result<Option<JoinSettings>, &'static str> {
-    shared_config::value(pool, KEY)
+pub async fn read(pool: &PgPool, node: &str) -> Result<JoinSettings, &'static str> {
+    let text = shared_config::value(pool, KEY)
         .await
         .map_err(|_| "could not read runner settings")?
-        .map(|text| serde_json::from_str(&text).map_err(|_| "invalid hub runner settings"))
-        .transpose()
-}
-
-fn fill_map<T: Clone>(local: &mut BTreeMap<String, T>, shared: &BTreeMap<String, T>) -> bool {
-    let before = local.len();
-    for (name, value) in shared {
-        local.entry(name.clone()).or_insert_with(|| value.clone());
-    }
-    local.len() != before
+        .ok_or("허브 설정 게시 경고를 확인하고 해당 항목을 고친 뒤 허브 설정을 다시 불러오세요.")?;
+    let mut data: JoinSettings = serde_json::from_str(&text)
+        .map_err(|_| "invalid hub settings, check hub and runner versions")?;
+    data.workspaces
+        .retain(|_, w| w.nodes.iter().any(|n| n == node));
+    data.agents
+        .retain(|a| data.workspaces.values().any(|w| w.decision_agent == a.id));
+    Ok(data)
 }
 
 impl JoinSettings {
-    pub fn fill(&self, config: &mut Config, path: &Path) -> Result<bool, String> {
-        let mut changed = fill_map(&mut config.workspaces, &self.workspaces);
-        changed |= fill_map(&mut config.projects.resources, &self.resources);
+    pub fn fill(&self, config: &mut Config, path: &Path) -> Result<(), String> {
+        let spaces = &mut config.workspaces;
+        for (id, w) in &self.workspaces {
+            let local = spaces.entry(id.clone()).or_insert_with(|| w.clone());
+            if local != w {
+                tracing::warn!(workspace = %id, "workspace differs from hub, keeping local settings");
+            }
+        }
+        for (name, n) in &self.resources {
+            config.projects.resources.entry(name.clone()).or_insert(*n);
+        }
         for agent in &self.agents {
             if !config.agents.iter().any(|local| local.id == agent.id) {
                 config.agents.push(agent.clone());
-                changed = true;
             }
         }
         config::validate_config(config).map_err(|_| "invalid runner execution settings")?;
         if !self.profiles.is_empty() {
             let org = path.with_file_name("org.yaml");
-            std::fs::create_dir_all(org.parent().unwrap())
-                .map_err(|_| "cannot create config directory")?;
-            secret_file::update_private_config(&org, Duration::from_secs(1), |raw| {
-                self.fill_org(raw)
-            })
-            .map_err(|_| "cannot add project accounts to org.yaml")?;
+            let edit = |raw: &str| self.fill_org(raw);
+            secret_file::update_private_config(&org, Duration::from_secs(1), edit)
+                .map_err(|_| "cannot add project accounts to org.yaml")?;
         }
-        Ok(changed)
+        Ok(())
     }
 
     fn fill_org(&self, raw: &str) -> io::Result<Option<String>> {
-        use serde_yaml::Value;
-        let source = if raw.trim().is_empty() {
-            "version: 1\nagents: {}"
+        let mut org: Value = if raw.trim().is_empty() {
+            json!({"version":1,"agents":{}})
         } else {
             org_catalog::RegistrationDocument::decode(raw).map_err(io::Error::other)?;
-            raw
+            serde_yaml::from_str(raw).map_err(io::Error::other)?
         };
-        let mut org: Value = serde_yaml::from_str(source).map_err(io::Error::other)?;
         let original = org.clone();
         for (id, alias) in &self.profiles {
-            if org["provider_auth_profiles"].get(id.as_str()).is_none() {
-                org["provider_auth_profiles"][id.as_str()] =
-                    serde_yaml::to_value(json!({"provider":"claude", "cswap_account":alias}))
-                        .map_err(io::Error::other)?;
+            if org["provider_auth_profiles"].get(id).is_none() {
+                org["provider_auth_profiles"][id] =
+                    json!({"provider":"claude","cswap_account":alias});
             }
         }
-        if org["provider_auth_fallbacks"]["claude"]
-            .get("project_profiles")
-            .is_none()
-        {
-            let ids: Vec<_> = self.profiles.iter().map(|(id, _)| id).collect();
-            org["provider_auth_fallbacks"]["claude"]["project_profiles"] =
-                serde_yaml::to_value(ids).map_err(io::Error::other)?;
+        let policy = &mut org["provider_auth_fallbacks"]["claude"];
+        if policy.get("project_profiles").is_none() {
+            policy["project_profiles"] = self.profiles.iter().map(|(id, _)| json!(id)).collect();
         }
         if original == org {
             return Ok(None);
@@ -160,39 +163,45 @@ impl JoinSettings {
         Ok(Some(rendered))
     }
 
+    pub(super) fn missing_dirs(&self) -> impl Iterator<Item = String> {
+        self.agents
+            .iter()
+            .flat_map(|a| a.channels.iter())
+            .filter_map(|(_, c)| c.workspace())
+            .filter(|d| !expand_tilde_path(d).is_dir())
+    }
+
     pub async fn report_missing(&self) {
+        for dir in self.missing_dirs() {
+            eprintln!("이 컴퓨터에 작업 폴더가 없습니다. {dir}");
+        }
         if self.profiles.is_empty() {
             return;
         }
-        let Ok(list) = CswapService::global()
-            .list_accounts(String::new(), None)
-            .await
-        else {
-            eprintln!("cswap 로그인 이름을 확인하지 못했습니다.");
-            return;
+        let service = CswapService::global();
+        let message = match service.list_accounts(String::new(), None).await {
+            Ok(list) => self.missing_message(&list.accounts),
+            Err(_) => Some("cswap 로그인 이름을 확인하지 못했습니다.".into()),
         };
-        if let Some(message) = self.missing_message(&list.accounts) {
+        if let Some(message) = message {
             eprintln!("{message}");
         }
     }
 
     pub(super) fn missing_message(&self, accounts: &[ClaudeAccount]) -> Option<String> {
-        let mut aliases = accounts
+        let mut known = accounts
             .iter()
-            .filter_map(|row| row.extra.get("alias")?.as_str())
+            .filter_map(|a| a.extra.get("alias")?.as_str())
             .collect::<std::collections::BTreeSet<_>>();
-        let missing = self
-            .profiles
-            .iter()
-            .map(|(_, name)| name.as_str())
-            .filter(|&name| !name.contains('@') && aliases.insert(name))
-            .collect::<Vec<_>>();
-        (!missing.is_empty()).then(|| {
-            format!(
-                "이 컴퓨터에 다음 이름의 cswap 로그인이 필요합니다: {}",
-                missing.join(", ")
-            )
-        })
+        let mut missing = Vec::new();
+        for (_, name) in &self.profiles {
+            if !name.contains('@') && known.insert(name.as_str()) {
+                missing.push(name.as_str());
+            }
+        }
+        let names = missing.join(", ");
+        (!names.is_empty())
+            .then(|| format!("이 컴퓨터에 다음 이름의 cswap 로그인이 필요합니다: {names}"))
     }
 }
 
@@ -201,10 +210,20 @@ pub async fn prepare_server(pool: &PgPool, config: &mut Config) -> Result<(), St
     if config.cluster.enabled
         && config.cluster.role == ClusterRole::Runner
         && let Some(path) = config.runtime_source.as_ref().map(|s| s.path.clone())
-        && let Some(settings) = read(pool).await?
-        && settings.fill(config, &path)?
+        && let Err(error) = supplement(pool, config, &path).await
     {
-        config::save_to_path(&path, config).map_err(|_| "cannot save runner settings")?;
+        tracing::warn!(%error, "could not supplement runner settings, using local configuration");
+    }
+    Ok(())
+}
+
+async fn supplement(pool: &PgPool, config: &mut Config, path: &Path) -> Result<(), String> {
+    let node = node_registry::resolve_instance_id(&config.cluster);
+    let mut draft = config.clone();
+    read(pool, &node).await?.fill(&mut draft, path)?;
+    if draft != *config {
+        config::save_to_path(path, &draft).map_err(|_| "cannot save runner settings")?;
+        *config = draft;
     }
     Ok(())
 }
