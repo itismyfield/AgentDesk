@@ -291,6 +291,10 @@ impl Case {
             Some(id),
         );
     }
+    pub async fn permission_hook_end(&self, nonce: &str) -> &'static str {
+        self.shared.permission_hook_end(self.channel, nonce).await
+    }
+
     pub async fn delivery(&self, reason: &str) -> HostedDelivery {
         match admit_hosted_command(
             &self.token,

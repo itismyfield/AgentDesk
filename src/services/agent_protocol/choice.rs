@@ -19,7 +19,7 @@ pub(crate) struct Pending {
     pub(crate) started: DateTime<Utc>,
     pub(crate) agent: Value,
     pub(crate) question: ChoiceRequest,
-    pub(crate) sender: tokio::sync::oneshot::Sender<Value>,
+    pub(crate) sender: tokio::sync::oneshot::Sender<(Value, tokio::sync::mpsc::Sender<bool>)>,
 }
 
 pub static CHOICE_REQUESTS: LazyLock<watch::Sender<Requests>> = LazyLock::new(Default::default);
@@ -184,10 +184,14 @@ impl ChoiceRequest {
         let option = |it: &Value| {
             let label = if field.is_empty() { it } else { &it[field] };
             let label = label.as_str()?.to_owned();
-            let about = it["description"]
-                .as_str()
-                .or_else(|| it["title"].as_str())
-                .unwrap_or_default();
+            let title = it["title"].as_str().filter(|name| !name.trim().is_empty());
+            let description = it["description"].as_str();
+            let about = if field == "const" && message.is_some() {
+                title.or(description)
+            } else {
+                description.or(title)
+            }
+            .unwrap_or_default();
             (!label.trim().is_empty()).then(|| (label, about.into()))
         };
         let title = match field {
@@ -195,7 +199,14 @@ impl ChoiceRequest {
             _ => &q["title"],
         };
         let title = title.as_str().or_else(|| q["description"].as_str());
-        let title = match (message.filter(|s| !s.trim().is_empty()), title) {
+        let message = message.map(
+            |s| match s.trim().strip_prefix("The agent has a question.") {
+                Some(rest) if rest.trim().is_empty() && title.is_none() => "질문에 답해 주세요.",
+                Some(rest) => rest.trim(),
+                None => s.trim(),
+            },
+        );
+        let title = match (message.filter(|s| !s.is_empty()), title) {
             (Some(question), Some(label)) if question != label && !label.is_empty() => {
                 format!("{question}\n{label}")
             }

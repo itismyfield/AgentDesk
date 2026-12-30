@@ -89,6 +89,27 @@ test('voice_google_speech_contract', async t => {
   assert.deepEqual(await read(), [{ type: 'error', status: 502, rejected: true }])
 })
 
+test('voice_speech_survives_cancellation_at_monthly_limit_and_serves_the_next_call', async t => {
+  const server = http2.createServer()
+  server.on('session', session => t.after(() => session.destroy()))
+  server.on('stream', stream => {
+    stream.on('end', () => {
+      stream.respond({ ':status': 200, 'content-type': 'application/grpc', 'grpc-status': '0' })
+      stream.end(Buffer.from([0, 0, 0, 0, 4, 10, 2, 1, 2]))
+    }).resume()
+  })
+  server.listen(0, '127.0.0.1')
+  await new Promise(resolve => server.once('listening', resolve))
+  t.after(() => server.close())
+  const { port } = server.address() as { port: number }
+  const io = { speech: googleSpeech('test', 'http://127.0.0.1:' + port) }
+  const w = world(t, { monthlyMicros: 36_000, onLimit: () => w.scope.leave() })
+  w.budget.reserve(speechVoice, 1_000_000)({ inputTokens: 1_000_000, outputTokens: 0, thoughtTokens: 0 })
+  assert.deepEqual(await synthesize(w.scope, owner, '가'.repeat(1200), io), { error: 'cancelled' })
+  assert.equal(w.charged(), 36_000)
+  assert.deepEqual(await synthesize(world(t).scope, owner, '다음', io), { clip: { text: '다음', pcm16: Buffer.from([1, 2]) } })
+})
+
 test('voice_speech_cost_counts_characters_and_is_free_up_to_a_million_a_month', async t => {
   const w = world(t), text = '가'.repeat(1000)
   const ask = (event: SpeechEvent) => synthesize(w.scope, owner, text, { speech: speech(event) })
