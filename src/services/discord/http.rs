@@ -108,20 +108,27 @@ const DISCORD_CONTENT_HARD_CAP_UNITS: usize = crate::domain::message_split::DISC
 const DISCORD_CONTENT_LIMIT_ERROR: &str =
     "Invalid Form Body (content: BASE_TYPE_MAX_LENGTH Must be 2000 or fewer in length)";
 
+pub(super) fn content_too_long(status: reqwest::StatusCode, path: &str, code: &str) -> bool {
+    status == reqwest::StatusCode::BAD_REQUEST
+        && path == "content"
+        && code == "BASE_TYPE_MAX_LENGTH"
+}
+
 pub fn classify_discord_post_error(error: serenity::Error) -> DispatchMessagePostError {
     let detail = crate::utils::redact::redact_known_secrets(&error.to_string());
-    let lowered = detail.to_ascii_lowercase();
-    let kind = if detail.contains("BASE_TYPE_MAX_LENGTH")
-        || lowered.contains("2000 or fewer in length")
-        || lowered.contains("length")
-    {
-        DispatchMessagePostErrorKind::MessageTooLong
-    } else {
-        DispatchMessagePostErrorKind::Other
-    };
     if let serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) = &error
         && let Ok(status) = reqwest::StatusCode::from_u16(response.status_code.as_u16())
     {
+        let kind = if response
+            .error
+            .errors
+            .iter()
+            .any(|error| content_too_long(status, &error.path, &error.code))
+        {
+            DispatchMessagePostErrorKind::MessageTooLong
+        } else {
+            DispatchMessagePostErrorKind::Other
+        };
         return DispatchMessagePostError::http(
             kind,
             status,
@@ -129,6 +136,13 @@ pub fn classify_discord_post_error(error: serenity::Error) -> DispatchMessagePos
             detail,
         );
     }
+    let kind = match &error {
+        serenity::Error::Model(serenity::ModelError::MessageTooLong(_))
+        | serenity::Error::Other(DISCORD_CONTENT_LIMIT_ERROR) => {
+            DispatchMessagePostErrorKind::MessageTooLong
+        }
+        _ => DispatchMessagePostErrorKind::Other,
+    };
     DispatchMessagePostError::new(kind, detail).with_unsent(certainly_unsent(&error))
 }
 
@@ -396,6 +410,27 @@ pub async fn channel_message_value(
     discord_json(http, Request::new(route, LightMethod::Get), "read").await
 }
 
+pub(super) const MISSING_ORIGINAL: &str = "원래 글이 삭제됐거나 읽을 수 없어요.";
+pub(super) const UNAUTHORIZED_ORIGINAL: &str = "원래 글을 다시 보낼 권한이 없어요.";
+
+pub(super) async fn human_original(
+    http: &serenity::Http,
+    channel: ChannelId,
+    message: u64,
+) -> Result<Message, &'static str> {
+    let value = channel_message_value(http, channel, MessageId::new(message))
+        .await
+        .map_err(|_| MISSING_ORIGINAL)?;
+    let original: Message = serde_json::from_value(value).map_err(|_| MISSING_ORIGINAL)?;
+    if original.id.get() != message
+        || original.channel_id.get() != channel.get()
+        || !super::ids::prompt_origin(&original).verified_human()
+    {
+        return Err(UNAUTHORIZED_ORIGINAL);
+    }
+    Ok(original)
+}
+
 pub(super) enum Handoff {
     Ordinary,
     Received(Box<Message>),
@@ -485,12 +520,12 @@ pub(super) async fn original_handoff(
     Ok(Handoff::Received(restored))
 }
 
-pub(super) async fn dispatch_channel_files(
+pub(super) async fn dispatch_channel_files<T: serde::de::DeserializeOwned>(
     http: &serenity::Http,
     id: ChannelId,
     mut body: serde_json::Value,
     uploads: Vec<(String, Vec<u8>, &str)>,
-) -> Result<Message, axum::http::StatusCode> {
+) -> Result<T, axum::http::StatusCode> {
     use axum::http::StatusCode as Code;
     use reqwest::multipart::{Form, Part};
     use serde_json::json;
@@ -514,11 +549,16 @@ pub(super) async fn dispatch_channel_files(
         channel_id: sdk_channel(id),
     }
     .path();
+    let failed = |error: reqwest::Error| {
+        let status = error.status().unwrap_or(Code::BAD_GATEWAY);
+        tracing::warn!(status = status.as_u16(), "Discord file upload failed");
+        Code::BAD_GATEWAY
+    };
     let post = reqwest::Client::builder()
         .timeout(adk_runtime::services::discord_http::REQUEST_LIMIT)
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|_| Code::BAD_GATEWAY)?
+        .map_err(failed)?
         .post(route.replacen("https://discord.com", base, 1))
         .header(reqwest::header::AUTHORIZATION, http.token())
         .header(reqwest::header::USER_AGENT, serenity::USER_AGENT)
@@ -526,10 +566,10 @@ pub(super) async fn dispatch_channel_files(
     admitted("post", post.send())
         .await
         .and_then(reqwest::Response::error_for_status)
-        .map_err(|_| Code::BAD_GATEWAY)?
+        .map_err(failed)?
         .json()
         .await
-        .map_err(|_| Code::BAD_GATEWAY)
+        .map_err(failed)
 }
 
 pub async fn dispatch_channel_card(
@@ -730,6 +770,50 @@ mod tests {
     use crate::domain::message_split::DISCORD_MSG_LIMIT;
     use crate::services::chat::formatting::discord_message_units;
     use poise::serenity_prelude::{CreateActionRow, CreateButton, EditMessage, HttpBuilder};
+
+    #[tokio::test]
+    async fn only_content_max_length_or_local_content_rejection_allows_compaction() {
+        use super::serenity::{Error, ModelError};
+        use crate::services::chat::test_fixtures::discord_http::MockDiscord;
+        use serde_json::json;
+        for (field, code, expected) in [
+            ("content", "BASE_TYPE_MAX_LENGTH", true),
+            ("name", "BASE_TYPE_MAX_LENGTH", false),
+            ("content", "BASE_TYPE_MIN_LENGTH", false),
+        ] {
+            let mock = MockDiscord::start_with(std::sync::Arc::new(move |_, _| {
+                Some((
+                    400,
+                    json!({
+                        "code":50035,"message":"Invalid Form Body","errors":{(field):{
+                            "_errors":[{"code":code,"message":"Must be 100 or fewer in length"}]}}
+                    }),
+                ))
+            }))
+            .await;
+            let error = super::post_message(
+                &mock.http,
+                ChannelId::new(7354),
+                super::text_message(None).content("body"),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                super::classify_discord_post_error(error).is_length_error(),
+                expected
+            );
+        }
+        for (error, expected) in [
+            (Error::Other(DISCORD_CONTENT_LIMIT_ERROR), true),
+            (ModelError::MessageTooLong(1).into(), true),
+            (Error::Other("timeout reading content-length"), false),
+        ] {
+            assert_eq!(
+                super::classify_discord_post_error(error).is_length_error(),
+                expected
+            );
+        }
+    }
 
     #[tokio::test]
     async fn stopped_answer_keeps_one_body_in_the_card_and_on_text_fallback() {

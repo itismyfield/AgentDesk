@@ -421,7 +421,7 @@ def _retire_ack(root, verified):
 
 def _supervise_resources(manifest, specification, binary, environment, lease, deadline, grace, spawn, control_stream,
                          verification=None, measurement=None, *, bots=None):
-    specification, _ = resource_spec(specification, environment)
+    specification = resource_spec(specification, environment)
     if specification["stop_grace"] != grace or specification["startup_timeout"] > deadline-time.monotonic():
         raise InstanceError("resource bounds exceed supervisor admission")
     purpose = "measure" if measurement is not None else "gateway"

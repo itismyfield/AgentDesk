@@ -254,20 +254,15 @@ impl HostedStop {
     }
 
     pub fn reply(self) -> &'static str {
+        use super::notice::{ALREADY_STOPPING_RESPONSE, STOPPING_RESPONSE, UNCONFIRMED_RESPONSE};
         use HostedNotSent::*;
         let reason = match self {
-            Self::Requested(HostedDelivery::Sent) => {
-                return "작업을 멈춰 달라고 요청했어요. 멈추면 알려 드릴게요.";
-            }
-            Self::Requested(HostedDelivery::Indeterminate) => {
-                return "중지 요청이 전달됐는지 확인하지 못했어요. 작업이 끝나면 알려 드릴게요. 다시 요청하실 필요는 없어요.";
-            }
+            Self::Requested(HostedDelivery::Sent) => return STOPPING_RESPONSE,
+            Self::Requested(HostedDelivery::Indeterminate) => return UNCONFIRMED_RESPONSE,
             Self::Settled => {
                 return "이미 끝난 작업을 확인하고 대기열을 열었어요. 중지 키는 보내지 않았어요.";
             }
-            Self::AlreadyRequested => {
-                return "이미 중지 요청을 받았어요. 키를 추가로 보내지 않아요.";
-            }
+            Self::AlreadyRequested => return ALREADY_STOPPING_RESPONSE,
             Self::Requested(HostedDelivery::NotSent(reason)) | Self::Refused(reason) => reason,
         };
         match reason {
@@ -292,7 +287,7 @@ impl HostedStop {
                 "현재 작업을 멈출 권한을 확인할 수 없어 중지 키를 보내지 않았어요."
             }
             SettlementUnavailable => "종료 기록 정산이 아직 활성화되지 않아 키를 보내지 않았어요.",
-            Duplicate => "이미 중지 요청을 받았어요. 키를 추가로 보내지 않아요.",
+            Duplicate => ALREADY_STOPPING_RESPONSE,
         }
     }
 }

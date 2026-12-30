@@ -185,6 +185,29 @@ pub async fn prior_offer(
         Ok(Some((true, false))) => persist(provider, channel, message, record).await,
         Ok(Some((true, true))) => Joined,
         Ok(None) => Queue,
+        Ok(Some((false, _))) if provider == ProviderKind::Antigravity => {
+            let Some(seat) = active(channel) else {
+                return Held;
+            };
+            let accepted = match &seat.target {
+                Target::Relay(dir, epoch) => {
+                    observe_steering_at_barrier(dir, &seat.header, seat.key, message, *epoch, None)
+                        .await
+                        .unwrap_or(false)
+                }
+                Target::Screen(_, inputs) => inputs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .accepted
+                    .iter()
+                    .any(|(id, _)| *id == message),
+            };
+            if accepted {
+                persist(provider, channel, message, record).await
+            } else {
+                Held
+            }
+        }
         Ok(Some((false, _))) | Err(_) => Held,
     }
 }
@@ -280,7 +303,8 @@ impl Active {
             Ok(Joined::AlreadyOwned) if streams => {
                 self.judge(pool, message, std::time::Duration::ZERO).await
             }
-            Ok(Joined::AlreadyOwned) => SteeringOffer::Joined,
+            Ok(Joined::AlreadyOwned) if message == key.id.get() => SteeringOffer::Joined,
+            Ok(Joined::AlreadyOwned) => return prior.await,
             Ok(Joined::Closed) => SteeringOffer::Queue,
             Ok(Joined::New) => self.submit(pool, message, original, admit).await,
             Err(error) => {

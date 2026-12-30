@@ -1,13 +1,11 @@
 use std::fs::OpenOptions;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom};
 
 use serde::{Deserialize, Serialize};
 
-use super::ChannelStore;
+use super::{ANCHOR_BINDINGS_FILE, ChannelStore, durable};
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::SourceId;
-
-pub(super) const FILE: &str = "anchor_bindings.jsonl";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AnchorBinding {
@@ -20,7 +18,7 @@ pub(crate) struct AnchorBinding {
 
 impl ChannelStore {
     pub(crate) fn anchor_bindings(&self) -> io::Result<Vec<AnchorBinding>> {
-        let bytes = match std::fs::read(self.dir.join(FILE)) {
+        let bytes = match std::fs::read(self.dir.join(ANCHOR_BINDINGS_FILE)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             other => other?,
         };
@@ -37,16 +35,36 @@ impl ChannelStore {
                 super::StoreError::Io(error) => error,
                 other => io::Error::other(format!("{other:?}")),
             })?;
-        let path = self.dir.join(FILE);
-        let created = !path.exists();
+        let path = self.dir.join(ANCHOR_BINDINGS_FILE);
+        let created = !path.try_exists()?;
         let mut line = serde_json::to_vec(binding).map_err(io::Error::other)?;
         line.push(b'\n');
-        let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
-        file.write_all(&line)?;
-        file.sync_data()?;
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(&path)?;
+        let mut file = durable::LockedFile::lock(file)?;
         if created {
             fsync_parent_dir(&path)?;
         }
-        Ok(())
+        let len = file.metadata()?.len();
+        let mut end = len;
+        let mut buffer = [0; 4096];
+        while end > 0 {
+            let start = end.saturating_sub(buffer.len() as u64);
+            file.seek(SeekFrom::Start(start))?;
+            let bytes = &mut buffer[..(end - start) as usize];
+            file.read_exact(bytes)?;
+            if let Some(index) = bytes.iter().rposition(|byte| *byte == b'\n') {
+                end = start + index as u64 + 1;
+                break;
+            }
+            end = start;
+        }
+        if end < len {
+            durable::truncate_synced(&path, end)?;
+        }
+        durable::append_file_synced(&mut file, &path, &line)
     }
 }

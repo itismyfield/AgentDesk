@@ -109,13 +109,20 @@ mod desk {
         pub archive_after_read: Option<Arc<Notify>>,
         pub archived: bool,
         pub hold: Option<(Arc<Notify>, Arc<Notify>)>,
-        pub upload: Option<(u64, String)>,
+        pub upload: Option<(u64, String, Value)>,
         pub refuse_upload: bool,
     }
 
-    fn attachment(content: &str) -> Value {
-        json!([{"id":"501","filename":"command.txt","size":content.len(),
-            "url":"https://example.invalid/command.txt","proxy_url":"https://example.invalid/command.txt"}])
+    fn attachment(card: &Value, size: usize) -> Value {
+        let mut components = card["components"].clone();
+        for part in components[0]["components"].as_array_mut().unwrap() {
+            if part["type"] == 13 && part["file"]["url"] == "attachment://command.txt" {
+                *part = json!({"type":13,"name":"command.txt","size":size,"file":{
+                    "attachment_id":"501","content_type":"text/plain",
+                    "url":"https://cdn.discordapp.com/attachments/42/501/command.txt"}});
+            }
+        }
+        components
     }
 
     pub struct Desk<'a> {
@@ -386,11 +393,20 @@ mod desk {
                         let id = last.parse().unwrap_or(posts as u64 + 1);
                         reply["id"] = json!(id.to_string());
                         reply["channel_id"] = json!(channel.to_string());
+                        let mut state = discord.lock().unwrap();
                         if let Some(content) = upload {
-                            reply["attachments"] = attachment(&content);
-                            discord.lock().unwrap().upload = Some((id, content));
+                            state.upload = Some((id, content, Value::Null));
                         }
-                        log.push((method, id, body));
+                        if let Some((at, content, parts)) = &mut state.upload && *at == id {
+                            if method != Method::GET {
+                                *parts = attachment(&body, content.len());
+                            }
+                            reply["flags"] = json!(32772);
+                            reply["components"] = parts.clone();
+                        }
+                        if method != Method::GET {
+                            log.push((method, id, body));
+                        }
                     });
                     if let Some((entered, release)) = hold {
                         entered.notify_one();
@@ -564,7 +580,10 @@ mod desk {
         pub async fn disabled(&self, id: u64) -> Value {
             let mut seen = self.sent.subscribe();
             let closed = |(how, at, body): &&(Method, u64, Value)| {
-                *how == Method::PATCH && *at == id && buttons(body).iter().all(|button| button.2)
+                *how == Method::PATCH
+                    && *at == id
+                    && !body.to_string().contains("답을 전달하는 중이에요.")
+                    && buttons(body).iter().all(|button| button.2)
             };
             let log = seen.wait_for(|log| log.iter().any(|sent| closed(&sent)));
             let log = await_within(log, WAIT_CAP).await.unwrap();
@@ -583,10 +602,11 @@ mod desk {
             let channel = self.rig.channel.to_string();
             shown["channel_id"] = json!(channel);
             shown["author"]["bot"] = json!(true);
-            if let Some((at, content)) = &self.discord.lock().unwrap().upload
+            if let Some((at, _, parts)) = &self.discord.lock().unwrap().upload
                 && *at == id
             {
-                shown["attachments"] = attachment(content);
+                shown["flags"] = json!(32772);
+                shown["components"] = parts.clone();
             }
             let click: ComponentInteraction = serde_json::from_value(json!({
                 "id":"9001","application_id":"99","type":3,"guild_id":"12",

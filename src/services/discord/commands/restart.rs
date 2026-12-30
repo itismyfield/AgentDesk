@@ -1,8 +1,6 @@
 use crate::domain::ids::ChannelId;
 use crate::services::chat::formatting::text_reply;
 use crate::services::chat::ids;
-use crate::services::chat::outbound::bot_http::provider_http;
-use crate::services::chat::outbound::channel::turn_io;
 use poise::serenity_prelude as serenity;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 use std::sync::Arc;
@@ -24,44 +22,6 @@ pub(super) use channel::{keeps_old, known_conversation, run_switch};
 #[cfg(unix)]
 pub(in crate::services::chat) use hosted::seed_permit as hosted_seed_permit;
 
-#[cfg(unix)]
-use crate::services::chat::queue::input_owner::restart_seed::PROMPT as RESTART_SEED_PROMPT;
-#[cfg(not(unix))]
-const RESTART_SEED_PROMPT: &str = "안녕하세요. 세션 재시작 완료.";
-
-async fn start_restart_seed_turn(
-    serenity_ctx: &serenity::Context,
-    data: &Data,
-    channel_id: ChannelId,
-    command_name: &'static str,
-) -> RestartSeedStatus {
-    let channel_name_hint = {
-        let core = data.shared.core.lock().await;
-        core.sessions
-            .get(&channel_id)
-            .and_then(|session| session.channel_name.clone())
-    };
-    let metadata = serde_json::json!({
-        "command": command_name,
-        "provider": data.provider.as_str(),
-    });
-
-    retry_restart_seed(|| async {
-        super::super::input::start::start_headless_turn(
-            (&turn_io(&serenity_ctx.http), &data.shared, &data.token),
-            channel_id,
-            RESTART_SEED_PROMPT,
-            command_name,
-            Some(command_name),
-            Some(metadata.clone()),
-            channel_name_hint.clone(),
-        )
-        .await
-        .map(|_| ())
-    })
-    .await
-}
-
 #[doc = "현재 대화 세션을 다시 시작합니다"]
 #[poise::command(slash_command, rename = "restart")]
 pub(in crate::services::chat) async fn cmd_restart(ctx: Context<'_>) -> Result<(), Error> {
@@ -72,21 +32,11 @@ pub(in crate::services::chat) async fn cmd_restart(ctx: Context<'_>) -> Result<(
         return Ok(());
     }
     let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
-    let serenity_ctx = ctx.serenity_context();
     restart_channel(
-        &provider_http(&ctx.data().shared.http, serenity_ctx),
         ctx.data(),
         ids::channel_id(ctx.channel_id()),
         (user_name, command_name, ctx.id()),
         say,
-        || {
-            start_restart_seed_turn(
-                serenity_ctx,
-                ctx.data(),
-                ids::channel_id(ctx.channel_id()),
-                command_name,
-            )
-        },
     )
     .await
 }
@@ -104,12 +54,10 @@ pub(super) async fn run_text_restart(
             .map_err(Error::from)
     };
     restart_channel(
-        &ctx.http,
         data,
         channel_id,
         (&msg.author.name, "!restart", msg.id.get()),
         say,
-        || start_restart_seed_turn(ctx, data, channel_id, "!restart"),
     )
     .await
 }
@@ -190,8 +138,6 @@ async fn choose_terminal<SayFut: Future<Output = Result<(), Error>>>(
 #[cfg(unix)]
 #[path = "restart/host_guard_tests"]
 mod host_guard_tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     use super::*;
     use crate::domain::provider::ProviderKind;
     use crate::services::chat::admin_host_guard::tests::live_core;
@@ -205,7 +151,7 @@ mod host_guard_tests {
     async fn restart_keeps_the_turn_and_process_of_a_refused_session_pg() {
         let (db, pool) = postgres().await;
         let shared = shared_on(&pool).await;
-        let (provider, http) = (ProviderKind::Claude, Arc::new(serenity::Http::new("")));
+        let provider = ProviderKind::Claude;
         use crate::services::chat::host_teardown_gate::test_support::Stored;
         use crate::services::hosted_admission::{Admission, force_for_test};
         let channel = ChannelId::new(1_479_671_303_173_000_000);
@@ -219,23 +165,14 @@ mod host_guard_tests {
         let configured = [(channel.get(), "test-node")];
         let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &configured);
         let _off = force_for_test(Admission::new(false, None));
-        let warned = AtomicBool::new(false);
-        let warn = || {
-            warned.store(true, Ordering::SeqCst);
-            async { Ok(()) }
-        };
-        let restart = restart_managed_session(&http, &shared, &provider, channel, "/restart", warn);
-        let restarted = restart.await.expect("restart");
+        let reason = restart_refusal(&shared, &provider, channel)
+            .await
+            .expect("a configured channel refuses the restart");
         assert!(
             turn_kept(&shared, channel, &token).await,
             "configured: turn kept"
         );
         assert!(core.untouched(), "configured: execution kept");
-        assert!(
-            !warned.load(Ordering::SeqCst),
-            "configured: no in-flight warning"
-        );
-        let reason = restarted.expect_err("a configured channel refuses the restart");
         assert!(
             reason.contains("이름이 지정된 세션은 초기화할 수 없어요"),
             "{reason}"
@@ -244,16 +181,12 @@ mod host_guard_tests {
     }
 }
 
-#[cfg(test)]
-#[path = "restart/seed_tests.rs"]
-mod seed_tests;
-
 #[cfg(all(test, unix))]
 #[path = "restart/host_hold_tests.rs"]
 mod host_hold_tests;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub use channel::{GREETING_STARTED, TERMINAL_SWITCH_REFUSED};
+pub use channel::TERMINAL_SWITCH_REFUSED;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use hosted::{probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests};
 
@@ -315,15 +248,12 @@ pub type SayProbe = Arc<dyn Fn(String) -> futures::future::BoxFuture<'static, ()
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub async fn restart_channel_probed_for_tests(
-    http: &Arc<serenity::Http>,
+    _http: &Arc<serenity::Http>,
     data: &Data,
     channel: ChannelId,
     identity: (&str, &'static str, u64),
     probe: SayProbe,
 ) -> Result<Vec<String>, Error> {
-    async fn forbidden_seed() -> RestartSeedStatus {
-        panic!("a Hosted restart must not invoke the legacy greeting seed");
-    }
     let replies = Arc::new(std::sync::Mutex::new(Vec::new()));
     let written = replies.clone();
     let say = move |text: String| {
@@ -334,7 +264,7 @@ pub async fn restart_channel_probed_for_tests(
             Ok::<(), Error>(())
         }
     };
-    restart_channel(http, data, channel, identity, say, forbidden_seed).await?;
+    restart_channel(data, channel, identity, say).await?;
     let replies = replies.lock().unwrap().clone();
     Ok(replies)
 }

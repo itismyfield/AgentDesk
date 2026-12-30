@@ -647,8 +647,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 .reply_anchors
                 .as_ref()
                 .and_then(|a| a.single_opener(coord))
-            && let Some(scope) = self.port.output_scope()
-            && scope.verified_foreground(self.channel, message).await
+            && self.port.verified_human_input(self.channel, message).await
         {
             summary = Some(PreparedNotice::Resend { outcome, message });
         }
@@ -721,7 +720,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     let post: Request = match attachment {
                         Some(image) => Box::pin(port.post_unit_attachment(
                             channel, piece.payload.clone(), origin.clone(),
-                            image.bytes.clone(), image.filename.clone(),
+                            reply_to, image.bytes.clone(), image.filename.clone(),
                         )),
                         None => Box::pin(port.post_origin_reply(
                             channel, piece.payload.clone(), origin.clone(),

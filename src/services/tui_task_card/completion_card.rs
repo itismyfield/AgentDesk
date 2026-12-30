@@ -1,6 +1,6 @@
 use super::{
-    BACKGROUND_COMMAND, TaskNotification, clamp_discord_message_content, decode_entities_once,
-    extract_pr_urls, format_duration_ms, render_result_preview, sanitize_oneline, status_icon,
+    BACKGROUND_COMMAND, TaskNotification, decode_entities_once, extract_pr_urls,
+    format_duration_ms, render_result_preview, sanitize_oneline, status_icon,
 };
 
 pub fn format_task_notification_card(note: &TaskNotification, update_count: u64) -> String {
@@ -43,7 +43,7 @@ pub fn format_task_notification_card(note: &TaskNotification, update_count: u64)
     if !usage.is_empty() {
         lines.push(format!("-# {}", usage.join(" · ")))
     }
-    clamp_discord_message_content(&lines.join("\n"))
+    lines.join("\n")
 }
 
 pub fn note_title(note: &TaskNotification) -> (&'static str, String) {

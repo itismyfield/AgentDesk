@@ -45,11 +45,13 @@ fn recorded_setup(action: &Action, frame: &Value) -> bool {
 
 pub(super) const OPENED: &str = "recorded_opened";
 
+type PendingChoice = (Value, Option<Value>);
+
 pub(super) struct Activity {
     since: Instant,
     outgoing: HashMap<Value, Outgoing>,
-    incoming: HashSet<Value>,
-    writes: HashMap<u64, bool>,
+    incoming: HashMap<Value, Option<Value>>,
+    writes: HashMap<u64, (bool, Option<PendingChoice>)>,
     setup_write_failed: bool,
     tools: HashSet<(String, String)>,
     tasks: HashSet<String>,
@@ -66,7 +68,7 @@ impl Activity {
         Self {
             since: now,
             outgoing: HashMap::new(),
-            incoming: HashSet::new(),
+            incoming: HashMap::new(),
             writes: HashMap::new(),
             setup_write_failed: false,
             tools: HashSet::new(),
@@ -108,12 +110,17 @@ impl Activity {
                         at: tokio::time::Instant::now() + STARTUP_GRACE,
                     });
                 }
+                let reply = action
+                    .rpc_id
+                    .as_ref()
+                    .filter(|_| action.is_choice())
+                    .and_then(|id| self.incoming.remove_entry(id));
                 let setup = self.rpc(&action.raw, true, Some(action));
                 if self.has_open_prompt() {
                     self.prompt_admitted.get_or_insert(start);
                     self.setup = None;
                 }
-                self.writes.insert(start, setup);
+                self.writes.insert(start, (setup, reply));
             }
             Record::Inbound { raw, .. } => {
                 self.rpc(raw, false, None);
@@ -132,19 +139,28 @@ impl Activity {
                 unsent,
             } => match self.writes.remove(accepted_start) {
                 None => self.unreadable = true,
-                Some(true) => self.setup_write_failed |= !complete,
-                Some(false) if *unsent && self.prompt_admitted == Some(*accepted_start) => {
+                Some((true, _)) => self.setup_write_failed |= !complete,
+                Some((false, Some((id, prompt)))) if *unsent => {
+                    self.incoming.entry(id).or_insert(prompt);
+                }
+                Some((false, _)) if *unsent && self.prompt_admitted == Some(*accepted_start) => {
                     self.prompt_admitted = None;
                     let sent = |kind: &Outgoing| !matches!(kind, Outgoing::Prompt(_));
                     self.outgoing.retain(|_, kind| sent(kind));
                 }
-                Some(false) => self.unreadable |= !complete,
+                Some((false, _)) => self.unreadable |= !complete,
             },
             Record::Barrier { .. } | Record::Exit { .. } | Record::Seal | Record::Header { .. } => {
                 return;
             }
         }
         self.since = now;
+    }
+
+    fn prompts_for<'a>(&'a self, session: &'a str) -> impl Iterator<Item = &'a Value> {
+        self.outgoing.iter().filter_map(move |(id, kind)| {
+            matches!(kind, Outgoing::Prompt(owner) if owner == session).then_some(id)
+        })
     }
 
     fn rpc(&mut self, raw: &[u8], outgoing: bool, action: Option<&Action>) -> bool {
@@ -180,18 +196,36 @@ impl Activity {
                     };
                     self.unreadable |= self.outgoing.insert(id.clone(), kind).is_some();
                 }
-                (false, true) => self.unreadable |= !self.incoming.insert(id.clone()),
+                (false, true) => {
+                    let prompt = frame["params"]["sessionId"].as_str().and_then(|session| {
+                        let mut prompts = self.prompts_for(session);
+                        let id = prompts.next()?;
+                        (frame["method"] == "session/request_permission"
+                            && prompts.next().is_none())
+                        .then(|| id.clone())
+                    });
+                    self.unreadable |= self.incoming.insert(id.clone(), prompt).is_some();
+                }
                 (true, false) => {
                     self.incoming.remove(id);
                 }
                 (false, false) => match self.outgoing.remove(id) {
-                    Some(Outgoing::Prompt(session))
-                        if !self.outgoing.values().any(
-                            |kind| matches!(kind, Outgoing::Prompt(owner) if owner == &session),
-                        ) && !(self.dialect.streams()
-                            && wire::parse_stop_reason(&frame["result"]).completed()) =>
-                    {
-                        self.tools.retain(|(owner, _)| owner != &session);
+                    Some(Outgoing::Prompt(session)) => {
+                        let reason = wire::parse_stop_reason(&frame["result"]);
+                        if self.prompts_for(&session).next().is_none()
+                            && !(self.dialect.streams() && reason.completed())
+                        {
+                            self.tools.retain(|(owner, _)| owner != &session);
+                        }
+                        if crate::services::agy_acp::rpc::exact_prompt_terminal(&frame)
+                            && reason == wire::StopReason::Cancelled
+                        {
+                            self.incoming
+                                .retain(|_, prompt| prompt.as_ref() != Some(id));
+                            for (_, reply) in self.writes.values_mut() {
+                                reply.take_if(|(_, prompt)| prompt.as_ref() == Some(id));
+                            }
+                        }
                     }
                     Some(Outgoing::Setup) if frame["result"]["agentInfo"].is_object() => {
                         self.dialect = Dialect::of_agent(&frame["result"]);
@@ -203,6 +237,9 @@ impl Activity {
         let params = &frame["params"];
         if !outgoing && frame["method"] == "$/cancel_request" {
             self.incoming.remove(&params["requestId"]);
+            for (_, reply) in self.writes.values_mut() {
+                reply.take_if(|(id, _)| *id == params["requestId"]);
+            }
         }
         let update = &params["update"];
         let kind = update["sessionUpdate"].as_str();
@@ -288,7 +325,10 @@ impl Activity {
                 .outgoing
                 .values()
                 .all(|op| allow_setup_debt && matches!(op, Outgoing::Setup))
-            && self.writes.values().all(|setup| allow_setup_debt && *setup)
+            && self
+                .writes
+                .values()
+                .all(|(setup, _)| allow_setup_debt && *setup)
     }
 
     fn resting(&self, now: Instant) -> bool {
@@ -308,27 +348,32 @@ impl Activity {
 impl State {
     pub(super) fn retire_idle(&mut self, header: &Header, end: u64, now: Instant) -> bool {
         let retiring = header == &self.header && self.progress.borrow().retiring;
-        retiring || self.idle.expired(now) && self.retire_at(header, end)
+        retiring || self.retire_if(self.idle.expired(now) && self.can_retire_at(header, end))
+    }
+
+    pub(super) fn can_retire_quiet(&self, header: &Header, end: u64) -> bool {
+        !self.idle.repeating && self.idle.resting(Instant::now()) && self.can_retire_at(header, end)
+    }
+
+    fn can_retire_at(&self, header: &Header, end: u64) -> bool {
+        let progress = *self.progress.borrow();
+        header == &self.header
+            && end == progress.end
+            && !progress.exited
+            && !progress.retiring
+            && !self.input_failed
+            && self.idle.quiet()
     }
 
     pub(super) fn retire_quiet(&mut self, header: &Header, end: u64) -> bool {
-        !self.idle.repeating && self.idle.resting(Instant::now()) && self.retire_at(header, end)
+        self.retire_if(self.can_retire_quiet(header, end))
     }
 
-    fn retire_at(&mut self, header: &Header, end: u64) -> bool {
-        let progress = *self.progress.borrow();
-        if header != &self.header
-            || end != progress.end
-            || progress.exited
-            || progress.retiring
-            || self.input_failed
-            || !self.idle.quiet()
-        {
-            return false;
+    fn retire_if(&self, ready: bool) -> bool {
+        if ready {
+            self.retire();
         }
-        self.progress
-            .send_modify(|progress| progress.retiring = true);
-        true
+        ready
     }
 }
 

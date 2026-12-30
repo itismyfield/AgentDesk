@@ -377,6 +377,24 @@ async fn a_queued_origin_reads_accepted_then_its_owed_receipt_pg() {
             "execution_id": null, "turn_id": null, "terminal": null})
     );
 
+    let lookup = "/agents/auto/input-result?origin_id=G-owed";
+    let (status, missing) = local_get(&app, lookup).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(missing["error"], "origin_not_found");
+    let handoff = crate::services::agents::delegation::handoff_origin(
+        &pool,
+        "owed-agent",
+        "owed-agent",
+        true,
+        Some("G-owed"),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    handoff.route.unwrap().commit().await.unwrap();
+    assert_eq!(local_get(&app, lookup).await, (StatusCode::OK, body));
+
     assert_eq!(
         handle.clear(persistence).await.discarded_message_ids.len(),
         1
@@ -843,7 +861,11 @@ async fn remote_delegation(stop: bool) {
                 |axum::extract::State(state): axum::extract::State<AppState>,
                  axum::extract::Path(agent): axum::extract::Path<String>,
                  headers: axum::http::HeaderMap,
-                 axum::Json(work): axum::Json<Value>| async move {
+                 axum::Json(mut work): axum::Json<Value>| async move {
+                    work["body"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("routing_prompt");
                     let submit = async |payload: Value| {
                         Box::pin(super::super::agents::agent_handoff(
                             axum::extract::State(state.clone()),
@@ -871,7 +893,8 @@ async fn remote_delegation(stop: bool) {
     let delegate = async |from: &str, origin: Option<&str>, prompt: &str| {
         let body = serde_json::from_value(json!({
             "from_agent_id":"work", "requester_channel_id":from, "delegation":origin.is_some(),
-            "parent_turn_id":format!("discord:{from}:123"), "prompt":prompt, "origin_id":origin
+            "parent_turn_id":format!("discord:{from}:123"), "prompt":prompt, "origin_id":origin,
+            "requester_key":origin.map(|_| "caller key"), "routing_prompt":"choose a worker"
         }))
         .unwrap();
         let (status, axum::Json(response)) = Box::pin(super::super::agents::agent_handoff(
@@ -958,6 +981,11 @@ async fn remote_delegation(stop: bool) {
     );
     let detail: Value = sqlx::query_scalar("SELECT detail FROM audit_logs WHERE entity_type='delegation_target' AND detail->>'original'='reverse-7340821' ORDER BY id LIMIT 1")
         .fetch_one(&pool).await.unwrap();
+    assert!(response.get("requester_key").is_none(), "{response}");
+    assert_eq!(
+        detail["requester_key"],
+        crate::services::agents::delegation::thread_worker::key_hash("caller key")
+    );
     assert_eq!(&detail["card"]["id"], card);
     assert_eq!(detail["card"]["parent"], 7_340_822);
     assert_eq!(detail["parent_turn_id"], "discord:7340829:123");

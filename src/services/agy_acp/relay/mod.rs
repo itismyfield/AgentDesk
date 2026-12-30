@@ -50,7 +50,7 @@ pub use journal::{
 pub(crate) use steering::observe_steering_at_barrier;
 pub use steering::{SteerRequest, Steered, steering_outcome};
 pub use transport::Controller;
-pub(crate) use transport::{cancel_execution, close, fence_steering, retire_idle};
+pub(crate) use transport::{cancel_execution, check_quiet, close, fence_steering, retire_idle};
 pub use transport::{retire_quiet, submit_steering};
 
 use journal::{Journal, invalid};
@@ -838,7 +838,7 @@ async fn capture(
 async fn pump(
     dir: &Path,
     header: &Header,
-    stdin: &mut ChildStdin,
+    stdin: &mut (impl tokio::io::AsyncWrite + Unpin),
     shared: &Shared,
     mut progress: watch::Receiver<Progress>,
 ) -> io::Result<()> {
@@ -854,15 +854,17 @@ async fn pump(
         let (next, pending) = tokio::task::spawn_blocking(move || -> io::Result<_> {
             while let Some(entry) = reader.next_until(frontier.end)? {
                 if let Record::Accepted { action, .. } = entry.record {
-                    return Ok((reader, Some((entry.span.start, action.raw))));
+                    return Ok((reader, Some((entry.span.start, action))));
                 }
             }
             Ok((reader, None))
         })
         .await??;
         reader = next;
-        if let Some((accepted_start, raw)) = pending {
+        if let Some((accepted_start, action)) = pending {
+            let raw = &action.raw;
             let mut sent = 0;
+            let attempted = writable;
             if writable {
                 writable = tokio::select! {
                     biased;
@@ -879,16 +881,23 @@ async fn pump(
                 };
             }
             let (complete, unsent) = (writable, sent == 0);
+            let retry = attempted && unsent && action.is_choice() && !progress.borrow().exited;
             shared
                 .with(move |s| {
-                    s.input_failed |= !complete;
                     s.append(Record::WriteResult {
                         accepted_start,
                         complete,
                         unsent,
-                    })
+                    })?;
+                    if retry {
+                        s.accepted.remove(&action.key);
+                    } else {
+                        s.input_failed |= !complete;
+                    }
+                    Ok(())
                 })
                 .await?;
+            writable |= retry;
         } else if frontier.exited {
             return Ok(());
         } else {

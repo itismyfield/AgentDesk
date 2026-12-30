@@ -27,9 +27,11 @@ readonly runtime_store="src/services/runtime_store.rs"
     services::runtime_store::windows_contract::tests required \
   --owner-id runtime_store \
     services::runtime_store::windows_contract::tests::windows_parent_dir_sync_succeeds_without_flushing \
+  --owner-id runtime_store \
+    services::runtime_store::windows_contract::tests::windows_generation_and_record_locks_exclude_other_handles \
   || status=$?
 # The CLI parse test pins the Windows 1 MiB default main-thread stack contract on Windows debug.
 cargo nextest run --workspace --lib --profile ci --no-tests fail \
-  -E 'test(=cli::args::tests::cli_parse_fits_in_the_windows_default_main_thread_stack) | test(=runtime_layout::skill_sync::provider_sync_tests::windows_link_removal_preserves_live_targets_and_removes_dangling_links)' \
+  -E 'test(=cli::args::tests::cli_parse_fits_in_the_windows_default_main_thread_stack) | test(=runtime_layout::skill_sync::provider_sync_tests::windows_link_removal_preserves_live_targets_and_removes_dangling_links) | test(=cli::init::tests::windows_registration_uses_installed_exe_and_runtime_root)' \
   || { rc=$?; [ "$status" -ne 0 ] || status=$rc; }
 exit "$status"

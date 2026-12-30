@@ -35,7 +35,18 @@ async fn common_http_client_preserves_errors_retries_and_unknown_destinations() 
             vec![reply(
                 "400 Bad Request",
                 &[],
-                r#"{"code":50035,"message":"BASE_TYPE_MAX_LENGTH"}"#,
+                r#"{"code":50035,"message":"Invalid Form Body","errors":{"content":{"_errors":[{"code":"BASE_TYPE_MAX_LENGTH","message":"too long"}]}}}"#,
+            )],
+            1,
+            "rejected",
+            Some(400),
+        ),
+        (
+            "thread-name-too-long",
+            vec![reply(
+                "400 Bad Request",
+                &[],
+                r#"{"code":50035,"errors":{"name":{"_errors":[{"code":"BASE_TYPE_MAX_LENGTH","message":"100 or fewer in length"}]}}}"#,
             )],
             1,
             "rejected",

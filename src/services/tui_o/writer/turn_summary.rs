@@ -261,7 +261,9 @@ impl TurnSummaryRun {
     }
 
     pub(super) fn assistant(&mut self, value: &Value) {
-        if self.provider != ShadowProvider::Claude {
+        if self.provider != ShadowProvider::Claude
+            || crate::services::tui_turn_state::claude_sidechain_record(value)
+        {
             return;
         }
         if self.open.is_none() {
@@ -273,32 +275,30 @@ impl TurnSummaryRun {
         let Some(turn) = self.open.as_mut() else {
             return;
         };
-        if value["isSidechain"] != true {
-            turn.failure = claude_failure(value);
-            let session = value["sessionId"].as_str();
-            if value["isMeta"] != true
-                && session
-                    .zip(turn.session_id.as_deref())
-                    .is_none_or(|(row, open)| row == open)
-            {
-                if turn.session_id.is_none() {
-                    turn.session_id = session.map(str::to_owned);
+        turn.failure = claude_failure(value);
+        let session = value["sessionId"].as_str();
+        if value["isMeta"] != true
+            && session
+                .zip(turn.session_id.as_deref())
+                .is_none_or(|(row, open)| row == open)
+        {
+            if turn.session_id.is_none() {
+                turn.session_id = session.map(str::to_owned);
+            }
+            if turn.failure.is_none() && value["message"]["model"] != "<synthetic>" {
+                if let Some(name) = value["message"]["model"].as_str().and_then(model_name)
+                    && turn.model.as_deref() != Some(name)
+                {
+                    if turn.model.is_some() {
+                        turn.effort = None;
+                    }
+                    turn.model = Some(name.to_owned());
                 }
-                if turn.failure.is_none() && value["message"]["model"] != "<synthetic>" {
-                    if let Some(name) = value["message"]["model"].as_str().and_then(model_name)
-                        && turn.model.as_deref() != Some(name)
-                    {
-                        if turn.model.is_some() {
-                            turn.effort = None;
-                        }
-                        turn.model = Some(name.to_owned());
-                    }
-                    if let Some(effort) = ["perTurnEffort", "effort"]
-                        .into_iter()
-                        .find_map(|field| quota::claude_effort(value[field].as_str()?))
-                    {
-                        turn.effort = Some(effort.to_owned());
-                    }
+                if let Some(effort) = ["perTurnEffort", "effort"]
+                    .into_iter()
+                    .find_map(|field| quota::claude_effort(value[field].as_str()?))
+                {
+                    turn.effort = Some(effort.to_owned());
                 }
             }
         }
@@ -616,7 +616,7 @@ impl TurnSummaryRun {
                 },
             );
         if let Some(pairs) = restored_pairs {
-            payload.push_str(&format!("\n-# {}", recovery::notice(pairs)));
+            payload.push_str(&format!("\n-# {}", recovery::notice(pairs, cancelled)));
         }
         work.push(piece(key, payload, summary));
         work

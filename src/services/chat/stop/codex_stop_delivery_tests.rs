@@ -30,10 +30,12 @@ fn hosted_delivery_sends_once_for_both_providers() {
         assert!(after_hosted_intent().now_or_never().is_some());
         assert!(before_late_stop().now_or_never().is_some());
         let state = case.token.hosted_interrupt_state().unwrap();
+        let end = |nonce| runtime.block_on(case.permission_hook_end(nonce));
+        let nonce = "claude-stop-cleanup";
         if matches!(case.provider, ProviderKind::Claude) {
             use crate::services::provider::cancel_token_claude_interrupt::HostedTurnStart;
             let start = HostedTurnStart {
-                execution_nonce: "claude-stop-cleanup".into(),
+                execution_nonce: nonce.into(),
                 source: std::env::temp_dir().join("claude-stop-cleanup-absent.jsonl"),
                 file: None,
                 offset: 0,
@@ -41,6 +43,7 @@ fn hosted_delivery_sends_once_for_both_providers() {
                 submitted_at: Some(chrono::Utc::now()),
             };
             assert!(state.turn_start.set(start).is_ok());
+            assert!(end(nonce).contains("카드 대기가 끝났어요"));
         }
         assert_eq!(
             runtime.block_on(case.delivery("/stop")),
@@ -50,6 +53,13 @@ fn hosted_delivery_sends_once_for_both_providers() {
             state.stop_sent.get().is_some(),
             matches!(case.provider, ProviderKind::Claude)
         );
+        if case.provider == ProviderKind::Claude {
+            assert_eq!(
+                end(nonce),
+                crate::services::turn_summary_line::CANCELLED_MARK
+            );
+            assert!(end("other").contains("카드 대기가 끝났어요"));
+        }
         let next = runtime.block_on(interrupt_hosted(
             case.shared.pg_pool.as_ref().unwrap(),
             &case.token,

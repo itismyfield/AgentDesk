@@ -11,7 +11,7 @@ use crate::domain::provider::ProviderKind;
 use crate::services::chat::{
     finish::{
         TurnKey,
-        active_supply::{cancel_captured, canonical_host, recover_ended, settle_ended},
+        active_supply::{cancel_captured, canonical_host, recover_ended},
         cleanup::schedule_input_reaction,
         native_effects::NativeEffectPorts,
     },
@@ -314,7 +314,11 @@ pub async fn commit_verified_clear_host(
         .collect();
     drop(state);
     for (id, cancel) in followers {
-        if !settle_ended(shared, owner, &id, cancel).await? {
+        if !shared
+            .native_effects()
+            .settle_clear_follower(owner, &id, cancel)
+            .await?
+        {
             return Err("native clear follower settlement pending".into());
         }
     }
@@ -400,7 +404,18 @@ fn pending_window(host: &HostedExecution) -> bool {
     host.state == HostedState::Pending && host.external().is_none() && !host.is_recorded()
 }
 
-fn idle_host(host: &HostedExecution, channel: u64) -> bool {
+async fn idle_host(host: &HostedExecution, channel: u64) -> Result<(), ClearFailure> {
+    use crate::services::chat::session_idle_cleanup::{MovePhase, move_relay};
+    if !resting_host(host, channel) {
+        return Err("host busy".into());
+    }
+    if host.state == HostedState::Bound && host.is_recorded() {
+        move_relay(host, false, MovePhase::Check).await?;
+    }
+    Ok(())
+}
+
+fn resting_host(host: &HostedExecution, channel: u64) -> bool {
     use crate::services::{
         claude::hosted_turn::not_held, hosted_launch::unplaced::launch_in_flight,
         tui_prompt_dedupe::binding_events::records_strict,
@@ -503,10 +518,12 @@ pub(in super::super) async fn prepare<'a>(
         let lookup = canonical_host(shared, pool, channel).await;
         let selected = match &lookup {
             HostedLookup::Found(row) => match &row.record {
-                HostedRecord::Known(host) if idle_only && !idle_host(host, channel.get()) => {
-                    return Err("host busy".into());
+                HostedRecord::Known(host) => {
+                    if idle_only {
+                        idle_host(host, channel.get()).await?;
+                    }
+                    Some(host)
                 }
-                HostedRecord::Known(host) => Some(host),
                 HostedRecord::Legacy => None,
                 HostedRecord::Unknown(_) => return Err("native clear host unknown".into()),
             },

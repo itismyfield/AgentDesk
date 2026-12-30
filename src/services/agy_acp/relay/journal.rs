@@ -298,6 +298,17 @@ pub struct Action {
     pub raw: Vec<u8>,
 }
 
+impl Action {
+    pub(super) fn is_choice(&self) -> bool {
+        self.direction == Direction::Response
+            && self.key == format!("reply:{}", self.cause)
+            && serde_json::from_slice::<Value>(&self.raw).is_ok_and(|frame| {
+                let result = &frame["result"];
+                result["action"] == "accept" || result["outcome"]["outcome"] == "selected"
+            })
+    }
+}
+
 mod raw_bytes {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use serde::{Deserialize, Deserializer, Serializer};
@@ -568,6 +579,15 @@ impl Prefix {
         };
         Ok(identity(&current)? != identity(&self.file)?
             || current.metadata()?.len() < self.limit.end)
+    }
+
+    pub(super) fn fork(&self) -> io::Result<Self> {
+        Ok(Self {
+            file: self.file.try_clone()?,
+            frontier_path: self.frontier_path.clone(),
+            cursor: Scan(self.cursor.0),
+            limit: self.limit,
+        })
     }
 
     pub(super) fn replay_before(

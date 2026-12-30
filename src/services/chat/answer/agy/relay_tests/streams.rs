@@ -160,9 +160,17 @@ impl Stream {
     }
 
     async fn start_on(dialect: Dialect, channel: u64, base: &Path) -> Self {
+        Self::with_gate(dialect, channel, base, ownership::gate(dialect.id())).await
+    }
+
+    async fn with_gate(
+        dialect: Dialect,
+        channel: u64,
+        base: &Path,
+        gate: Arc<OwnershipGate>,
+    ) -> Self {
         let root = tempfile::tempdir_in(base).unwrap();
         let (relay, peer) = Peer::start_as(root.path(), dialect.id(), channel).await;
-        let gate = ownership::gate(dialect.id());
         Self {
             root,
             relay,
@@ -193,7 +201,11 @@ impl Stream {
     }
 
     async fn settled(dialect: Dialect) -> Self {
-        let mut stream = Self::start(dialect).await;
+        Self::start(dialect).await.first_answer().await
+    }
+
+    async fn first_answer(mut self) -> Self {
+        let stream = &mut self;
         let first = stream.relay.request(None);
         let (done, seen) = stream
             .turn(first, async |agent: &mut Agent| {
@@ -205,7 +217,7 @@ impl Stream {
         done.unwrap();
         assert_eq!(seen.bound.as_deref(), Some(stream.agent.session()));
         stream.relay.reattach();
-        stream
+        self
     }
 
     fn source(&self) -> (std::path::PathBuf, Header) {
@@ -252,7 +264,7 @@ impl Stream {
     }
 
     fn journals(&self) -> Vec<Value> {
-        survey(self.root.path(), CHANNEL)
+        survey(self.root.path(), self.relay.key.destination.get())
             .unwrap()
             .iter()
             .map(|state| serde_json::to_value(state).unwrap())
@@ -1085,7 +1097,7 @@ async fn codex_form_returns_one_answer_even_after_end_turn() {
         let (done, _) = stream.turn(request, async |agent: &mut Agent| {
             let id = agent.open().await;
             ask(agent, "color", json!({"autoResolutionMs":null}), vec!["color"]).await;
-            assert!(open().await.pick("Blue".into(), || {}));
+            assert!(open().await.pick("Blue".into(), || {}).is_some());
             reply(agent, "color").await;
             agent.say("asked").await;
             ask(agent, "question_0", json!({"delivery":"async"}), vec![]).await;
@@ -1100,9 +1112,9 @@ async fn codex_form_returns_one_answer_even_after_end_turn() {
         stream.restart().await;
         stream.watch(&wire);
         let turn = open().await;
-        assert!(!before.pick("Red".into(), || {}));
-        assert!(turn.pick("Blue".into(), || stream.watch(&wire)));
-        assert!(!turn.pick("Red".into(), || stream.watch(&wire)));
+        assert!(before.pick("Red".into(), || {}).is_none());
+        assert!(turn.pick("Blue".into(), || stream.watch(&wire)).is_some());
+        assert!(turn.pick("Red".into(), || stream.watch(&wire)).is_none());
         reply(&mut stream.agent, "question_0").await;
         stream.agent.update(json!({"sessionUpdate":"session_info_update",
             "_meta":{"codex":{"threadStatus":{"type":"active","activeFlags":[]}}}})).await;
@@ -1266,15 +1278,26 @@ async fn output_after_the_terminal_is_published_once_across_restart() {
 
 #[test]
 fn concurrent_tool_turns_finish_once_and_continue_across_restart_pg() {
-    concurrent_tool_turns(false);
+    restarted_turns(Restart::Sweep);
 }
 
 #[test]
 fn adopted_tool_turns_publish_without_a_periodic_sweep_pg() {
-    concurrent_tool_turns(true);
+    restarted_turns(Restart::Adopt);
 }
 
-fn concurrent_tool_turns(adopt: bool) {
+#[test]
+fn agy_answer_after_restart_reaches_discord_once_pg() {
+    restarted_turns(Restart::AgyQuestion);
+}
+
+enum Restart {
+    Sweep,
+    Adopt,
+    AgyQuestion,
+}
+
+fn restarted_turns(restart: Restart) {
     use crate::db::dispatched_sessions::hosted_execution::{
         ExpectedExecution, HostedState, ProcessStamp, test_support,
     };
@@ -1397,8 +1420,28 @@ fn concurrent_tool_turns(adopt: bool) {
             call["status"] = json!("in_progress");
             stream.agent.update(call).await;
             running.notified().await;
+            if dialect == Dialect::Agy {
+                let color = json!({"title":"Color?", "type":"string", "oneOf":[
+                    {"const":"1","title":"Red"},{"const":"2","title":"Blue"}]});
+                let ask = json!({"jsonrpc":"2.0","method":"elicitation/create",
+                    "id":"ask","params":{"sessionId":SESSION,"mode":"form",
+                    "message":"The agent has a question.",
+                    "requestedSchema":{"properties":{"color":color}}}});
+                stream.agent.peer.send(ask).await;
+                until(|| recorded_state(channel).is_some_and(|t| t.question.is_some())).await;
+            }
             both.wait().await;
-            gate.lost();
+            if dialect == Dialect::Agy {
+                let first =
+                    crate::services::chat::session_choice::tests::agy_pick(channel, &record);
+                tokio::select! {
+                    biased;
+                    _ = first => panic!("reported acceptance before the agent write"),
+                    _ = std::future::ready(()) => gate.lost(),
+                }
+            } else {
+                gate.lost();
+            }
             id
         });
         assert!(matches!(done, Err(PromptFailure::Held(_))), "{done:?}");
@@ -1457,6 +1500,14 @@ fn concurrent_tool_turns(adopt: bool) {
             skip(Duration::from_secs(11)).await;
         }
         both.wait().await;
+        if dialect == Dialect::Agy {
+            until(|| recorded_state(channel).is_some_and(|t| t.question.is_some())).await;
+            let accepted = crate::services::chat::session_choice::tests::agy_pick(channel, &record);
+            let reply = stream.agent.frame().await;
+            assert_eq!(reply["id"], "ask");
+            assert_eq!(reply["result"]["content"]["color"], "2");
+            await_within(accepted, WAIT_CAP).await;
+        }
         stream
             .agent
             .update(
@@ -1468,8 +1519,21 @@ fn concurrent_tool_turns(adopt: bool) {
         stream.agent.end(id).await;
         recovery.await.unwrap();
         if adopt {
-            let published = until(|| unfinished(root, channel).unwrap().is_empty());
-            await_within(published, Duration::from_secs(10)).await;
+            crate::test_support::wait::poll_within(
+                async || {
+                    let posts = mock.successful_requests_for(channel);
+                    let posted = posts
+                        .iter()
+                        .any(|p| p.starts_with("POST ") && p.contains(&answer));
+                    (posted && unfinished(root, channel).unwrap().is_empty())
+                        .then_some(())
+                        .ok_or_else(|| format!("{dialect:?} posted={posted}, {posts:?}"))
+                },
+                Duration::from_secs(10),
+                "publish the adopted turn without another restart",
+            )
+            .await
+            .unwrap();
         }
         let posted = mock.successful_requests_for(channel);
         let answers: Vec<_> = posted
@@ -1511,7 +1575,21 @@ fn concurrent_tool_turns(adopt: bool) {
     };
     let channels = [(88341, ClaudeTui), (88342, CodexTui)];
     let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
-    let _boot = test_override::force_channels(&channels);
+    let agy = matches!(restart, Restart::AgyQuestion);
+    let adopt = !matches!(restart, Restart::Sweep);
+    let _boot = if agy {
+        use crate::services::tui_o::channel_policy::BootChannels;
+        let config = serde_json::from_value(json!({
+            "server": {}, "agents":[{"id":"fixture","name":"Fixture",
+            "channels":{"antigravity":{"id":"88341","runtime":"tui"}}}],
+            "tui_o":{"writer":{"channels":[88341],"all_tui":false}}
+        }))
+        .unwrap();
+        test_override::force_boot(BootChannels::validate(&config).unwrap())
+    } else {
+        test_override::force_channels(&channels)
+    };
+    let boot = crate::services::tui_o::cutover::boot_snapshot().unwrap();
     let mut builder = if adopt {
         tokio::runtime::Builder::new_current_thread()
     } else {
@@ -1525,7 +1603,7 @@ fn concurrent_tool_turns(adopt: bool) {
                 Some("test-node"),
                 &[],
             ));
-            std::mem::forget(test_override::force_channels(&channels));
+            std::mem::forget(test_override::force_boot(boot.clone()));
         })
         .enable_all()
         .build()
@@ -1533,10 +1611,14 @@ fn concurrent_tool_turns(adopt: bool) {
         .block_on(async {
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
-            let both = Barrier::new(2);
+            let both = Barrier::new(if agy { 1 } else { 2 });
             let turn = |d, c| Box::pin(run(d, c, &both, &base, &pool, owners(d), adopt));
             within(async {
-                tokio::join!(turn(Dialect::Claude, 88341), turn(Dialect::Codex, 88342));
+                if agy {
+                    turn(Dialect::Agy, 88341).await;
+                } else {
+                    tokio::join!(turn(Dialect::Claude, 88341), turn(Dialect::Codex, 88342));
+                }
             })
             .await;
             pool.close().await;
@@ -1610,6 +1692,48 @@ async fn consecutive_autonomous_turns_are_each_published_once_pg() {
     }
     pool.close().await;
     db.drop().await;
+}
+
+#[tokio::test]
+async fn a_queued_followup_waits_for_live_autonomous_output_only() {
+    use crate::services::chat::status::test_support::observation::WaitingInput;
+    let _runtime = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let channel = 808318;
+    let mut stream = await_within(
+        async {
+            Stream::with_gate(Dialect::Agy, channel, Path::new("/tmp"), Arc::default())
+                .await
+                .first_answer()
+                .await
+        },
+        WAIT_CAP,
+    )
+    .await;
+    let wire = Wire::default();
+    stream.watch(&wire);
+    stream.agent.say("working").await;
+    within(until(|| !stream.journals().is_empty())).await;
+    let waiting = WaitingInput::enqueue(channel).await;
+    waiting.check(true).await;
+    skip(Duration::from_secs(300)).await;
+    waiting.check(false).await;
+    stream.agent.say(" again").await;
+    waiting.wait_until_active().await;
+    waiting.check(true).await;
+    skip(Duration::from_secs(300)).await;
+    waiting.check(false).await;
+    let mut call = tool();
+    call["status"] = json!("in_progress");
+    stream.agent.update(call).await;
+    waiting.wait_until_active().await;
+    skip(Duration::from_secs(360)).await;
+    waiting.check(true).await;
+    drop(stream.agent);
+    await_within(&mut stream.relay.running, WAIT_CAP)
+        .await
+        .unwrap()
+        .unwrap();
+    waiting.check(false).await;
 }
 
 #[tokio::test]
@@ -1694,8 +1818,8 @@ async fn official_permissions_wait_for_one_decision_on_the_current_call() {
                     if kind == "edit" { assert!(visible.contains("notes.txt")); }
                     if kind == "execute" { assert!(visible.contains("pwd")); }
                     current.permission_shown();
-                    assert!(current.pick(pick.into(), || {}));
-                    assert!(!current.pick("allow".into(), || {}));
+                    assert!(current.pick(pick.into(), || {}).is_some());
+                    assert!(current.pick("allow".into(), || {}).is_none());
                     let frame = agent.frame().await;
                     assert_eq!(frame["id"], index);
                     assert_eq!(frame["result"]["outcome"]["optionId"], expected);
