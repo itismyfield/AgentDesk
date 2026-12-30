@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
@@ -247,7 +248,7 @@ function authorizer(cfg: Config, hooks: Hooks) {
   let verifiedDot: { key: string; until: number } | undefined
   return async (req: IncomingMessage): Promise<Grant | number> => {
     const token = /^Bearer ([^\s,]{1,8192})$/i.exec(req.headers.authorization ?? '')?.[1]
-    if (!token) return 401
+    if (!token || /^pickle_[a-f0-9]{64}$/.test(token)) return 401
     const key = createHash('sha256').update(token).digest('hex')
     const cached = rejected.get(key)
     if (cached && cached.until > hooks.now()) return cached.status
@@ -307,11 +308,61 @@ async function json(req: IncomingMessage) {
   return JSON.parse(await bytes(req, 65536))
 }
 
+function pickleHash(path: string) {
+  try {
+    const hex = readFileSync(path, 'utf8').trim()
+    if (/^[a-f0-9]{64}$/.test(hex)) return Buffer.from(hex, 'hex')
+  } catch {}
+}
+
+const readOnly = '찾기와 읽기만 한다. 주문, 메일이나 글 보내기, 게시, 설정 변경은 하지 않는다'
+const pickleReply = read.extend({
+  text: z.string().max(8000).refine(x => x.isWellFormed() && !!x.trim() && !x.includes('\0')),
+})
+
+function pickleRoutes(mail: Mailbox, path: string) {
+  let failures = 0, reset = 0
+  return async (req: IncomingMessage, res: ServerResponse) => {
+    const now = mail.hooks.now()
+    if (now >= reset) {
+      failures = 0
+      reset = now + 60000
+    }
+    if (failures >= 8) return end(res, 429)
+    const expected = pickleHash(path)
+    if (!expected) return end(res, 404)
+    if (req.method !== 'POST') return end(res, 405)
+    const key = /^Pickle (pickle_[a-f0-9]{64})$/.exec(req.headers.authorization ?? '')?.[1]
+    if (!key || !timingSafeEqual(expected, createHash('sha256').update(key).digest())) {
+      failures++
+      return end(res, 401)
+    }
+    const body = await json(req).catch(() => null)
+    const authorized = () => {
+      const current = pickleHash(path)
+      return !!current && timingSafeEqual(expected, current)
+    }
+    if (req.url === '/pickle/pull') {
+      if (!z.object({}).strict().safeParse(body).success) return end(res, 400)
+      if (!authorized()) return end(res, 404)
+      const task = mail.s.pull(mail.hooks.now())
+      if (!task) return end(res, 204)
+      mail.kick()
+      return end(res, 200, { request_id: task.request_id, text: readOnly + '\n' + task.text })
+    }
+    const reply = pickleReply.safeParse(body)
+    if (!reply.success || reply.data.text.includes(key)) return end(res, 400)
+    const code = await mail.write(reply.data.request_id, 'final', reply.data.text, authorized)
+    return end(res, code === unknown ? 503 : code)
+  }
+}
+
 export async function launch(cfg: Config, hooks: Hooks = liveHooks(cfg)) {
   if (!cfg.dotClient) console.warn('ADK_MAILBOX_DOT_CLIENT unset. Dot access is restricted by subject only.')
   const verify = authorizer(cfg, hooks)
   const mail = new Mailbox(new Store(cfg), hooks),
     u = new URL(cfg.resource)
+  const pickle = cfg.pickle && pickleRoutes(mail, cfg.pickle)
   const metadata = '/.well-known/oauth-protected-resource/mcp'
   async function handle(priv: boolean, req: IncomingMessage, res: ServerResponse) {
     try {
@@ -330,6 +381,8 @@ export async function launch(cfg: Config, hooks: Hooks = liveHooks(cfg)) {
       } else {
         if (![cfg.mcp.host, u.host].includes(h.host ?? '') || ('origin' in h && h.origin !== u.origin))
           return end(res, 403)
+        if (pickle && (req.url === '/pickle/pull' || req.url === '/pickle/reply'))
+          return await pickle(req, res)
         if (req.url === metadata || req.url === '/.well-known/oauth-protected-resource') {
           return req.method === 'GET'
             ? end(res, 200, {
@@ -354,7 +407,9 @@ export async function launch(cfg: Config, hooks: Hooks = liveHooks(cfg)) {
         } catch {
           return end(res, 400)
         }
-        const status = await mail.events.register(p.request_id, p.service, p.text)
+        const status = p.service === 'pickle' && cfg.pickle && pickleHash(cfg.pickle)
+          ? mail.s.register(p.request_id, p.service, p.text, hooks.now(), undefined, Number(h['x-mailbox-deadline-ms']))
+          : await mail.events.register(p.request_id, p.service, p.text)
         end(res, status)
         if (status === 202) mail.kick()
         return

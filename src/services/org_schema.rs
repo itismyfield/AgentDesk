@@ -854,6 +854,13 @@ printf '%s\n' "$SELECTED" "$@""#,
                     .any(|pair| pair == ["--permission-mode", "auto"])
             );
             assert!(!args.contains(&"--dangerously-skip-permissions"));
+            let settings = args
+                .windows(2)
+                .find_map(|pair| (pair[0] == "--settings").then_some(pair[1]))
+                .unwrap();
+            let settings: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(settings).unwrap()).unwrap();
+            assert_eq!(settings["env"]["CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"], "0");
             executable(
                 "acp-agents/node_modules/.bin/claude-agent-acp",
                 r#"exec "$CLAUDE_CODE_EXECUTABLE" "$@""#,
