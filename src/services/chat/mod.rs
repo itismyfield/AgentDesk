@@ -176,7 +176,8 @@ pub(crate) mod input {
             use super::recorded_admission::ReadyChannel;
             use super::test_support::replay_start::{OwnedEnd, SetupError, settle_owner_setup};
             use super::test_support::{
-                Candidate, Handoff, Input, RestartHold, Start, candidate, recorded_failure,
+                Candidate, ChannelInput, Handoff, Input, RestartHold, Start, candidate,
+                recorded_failure,
             };
             use super::*;
             use crate::services::agy_acp::ToolPolicy;

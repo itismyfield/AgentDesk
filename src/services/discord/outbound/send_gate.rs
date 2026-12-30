@@ -6,7 +6,7 @@ use sqlx::PgPool;
 
 use super::manual_delivery::{
     ManualNotification, ManualOutboundDeliveryId, ResolvedManualMessage,
-    SerenityManualOutboundClient, send_authorized_manual_message,
+    SerenityManualOutboundClient, post_status, send_authorized_manual_message,
 };
 use super::send_target::{
     SendTargetResolutionError, resolve_send_target_channel_id_with_backends,
@@ -66,9 +66,7 @@ pub async fn post_routing_notice(
 ) -> Result<String, (&'static str, String)> {
     let channel = ChannelId::new(channel_id);
     let http = resolve_manual_bot_http(registry, bot, channel, &Default::default()).await?;
-    post_stored_notice(http, channel_id, content, nonce, false, title)
-        .await
-        .map_err(|(_, reason)| ("500 Internal Server Error", reason))
+    post_stored_notice(http, channel_id, content, nonce, false, title).await
 }
 
 pub async fn post_stored_notice(
@@ -207,11 +205,7 @@ pub async fn original_with_parent(
             Ok(_) => Err(refused("mailbox guild, channel type or role mismatch")),
             Err(error) => {
                 let error = super::super::http::classify_discord_post_error(error);
-                let status = if error.is_transient() {
-                    "503 Service Unavailable"
-                } else {
-                    "422 Unprocessable Entity"
-                };
+                let status = post_status(&error, "503 Service Unavailable");
                 Err((status, error.to_string()))
             }
         }
@@ -325,49 +319,38 @@ async fn authorize_manual_send(
         let mut target_read_error = None;
         let http = resolve_manual_bot_http(registry, bot, channel_id, options).await;
         if let Ok(http) = &http {
-            let channel_info = timed_channel_read(http, channel_id, "send_http_target").await;
-            if options.trusted_internal_outbox
-                && let Err(error) = &channel_info
-            {
-                target_read_error = Some(match error {
-                    serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(
-                        response,
-                    )) if response.status_code.as_u16() == 403 => "403 Forbidden",
-                    serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(
-                        response,
-                    )) if response.status_code.as_u16() == 404 => "404 Not Found",
-                    serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(
-                        response,
-                    )) if response.status_code.as_u16() == 422 => "422 Unprocessable Entity",
-                    _ => "503 Service Unavailable",
-                });
-            }
-            if let Ok(channel) = channel_info {
-                if matches!(&channel, serenity::Channel::Private(_)) {
-                    return Err((
-                        "403 Forbidden",
-                        r#"{"ok":false,"error":"channel not in role-map"}"#.to_string(),
-                    ));
+            match timed_channel_read(http, channel_id, "send_http_target").await {
+                Err(error) => {
+                    let error = super::super::http::classify_discord_post_error(error);
+                    target_read_error = Some(post_status(&error, "503 Service Unavailable"));
                 }
-                target_channel_accessible = true;
-                let guild = channel.guild();
-                authorized = crate::services::chat::settings::direct_role_binding(
-                    channel_id,
-                    guild.as_ref().map(|target| target.name.as_str()),
-                )
-                .is_some();
-                discord_parent = guild
-                    .and_then(|target| target.parent_id)
-                    .map(ids::channel_id);
-                if let (Some(actual), Some(expected)) = (discord_parent, routine_parent_hint)
-                    && actual != expected
-                {
-                    tracing::warn!(
-                        target_channel_id = channel_id.get(),
-                        actual_parent_id = actual.get(),
-                        expected_parent_id = expected.get(),
-                        "routine thread parent hint did not match Discord parent"
-                    );
+                Ok(channel) => {
+                    if matches!(&channel, serenity::Channel::Private(_)) {
+                        return Err((
+                            "403 Forbidden",
+                            r#"{"ok":false,"error":"channel not in role-map"}"#.to_string(),
+                        ));
+                    }
+                    target_channel_accessible = true;
+                    let guild = channel.guild();
+                    authorized = crate::services::chat::settings::direct_role_binding(
+                        channel_id,
+                        guild.as_ref().map(|target| target.name.as_str()),
+                    )
+                    .is_some();
+                    discord_parent = guild
+                        .and_then(|target| target.parent_id)
+                        .map(ids::channel_id);
+                    if let (Some(actual), Some(expected)) = (discord_parent, routine_parent_hint)
+                        && actual != expected
+                    {
+                        tracing::warn!(
+                            target_channel_id = channel_id.get(),
+                            actual_parent_id = actual.get(),
+                            expected_parent_id = expected.get(),
+                            "routine thread parent hint did not match Discord parent"
+                        );
+                    }
                 }
             }
         }
@@ -375,11 +358,16 @@ async fn authorize_manual_send(
             discord_parent.or(routine_parent_hint.filter(|_| !authorized)),
             &http,
         ) {
-            (Some(parent), Ok(http)) => timed_channel_read(http, parent, "send_http_parent")
+            (Some(parent), Ok(http)) => match timed_channel_read(http, parent, "send_http_parent")
                 .await
-                .ok()
-                .and_then(|value| value.guild())
-                .map(|guild| guild.name),
+            {
+                Ok(value) => value.guild().map(|guild| guild.name),
+                Err(error) => {
+                    let error = super::super::http::classify_discord_post_error(error);
+                    target_read_error.get_or_insert(post_status(&error, "503 Service Unavailable"));
+                    None
+                }
+            },
             _ => None,
         };
         if let Some(parent) = discord_parent {
@@ -412,10 +400,8 @@ async fn authorize_manual_send(
             if retry_routine_preflight && let Err(unavailable) = http {
                 return Err(unavailable);
             }
-            if let Some(status) = target_read_error
-                && (retry_routine_preflight || status == "503 Service Unavailable")
-            {
-                return Err((status, "target channel metadata could not be read".into()));
+            if let Some(status) = target_read_error {
+                return Err((status, serde_json::json!({"ok":false,"error":"target channel metadata could not be read"}).to_string()));
             }
             return Err((
                 "403 Forbidden",

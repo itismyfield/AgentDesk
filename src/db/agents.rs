@@ -140,7 +140,18 @@ impl AgentChannelBindings {
             .or_else(crate::config_live_reload::default_channel_provider)
     }
 
+    pub fn sole_mapped_provider_kind(&self) -> Option<ProviderKind> {
+        let mut mapped = self.mapped_channels();
+        let (kind, channel) = mapped.next()?;
+        (mapped.next().is_none() && self.channel_values().all(|id| id == channel)).then_some(kind)
+    }
+
     pub fn resolved_primary_provider_kind(&self) -> Option<ProviderKind> {
+        if self.retired_provider().is_none()
+            && let Some(kind) = self.sole_mapped_provider_kind()
+        {
+            return Some(kind);
+        }
         let configured = self.primary_provider_kind()?;
         let counterparts = configured.preferred_counterparts();
         std::iter::once(configured)
