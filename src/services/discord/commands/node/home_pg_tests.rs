@@ -1759,7 +1759,11 @@ mod movement_tests {
         let _id = local("mac-a");
         let fixture = Fixture::new(&parent.to_string()).await;
         let pool = &fixture.pool;
-        let delivery = execution::tests::thread_admission(&fixture, child, "mac-b").await;
+        let completed = execution::tests::thread_admission(&fixture, child, "mac-a").await;
+        assert_eq!(spawn(pool, "mac-a", "claude").await.id, completed);
+        assert!(outbox::mark_done(pool, completed, "worker").await.unwrap());
+        let independent = parent + 18;
+        let delivery = execution::tests::thread_admission(&fixture, independent, "mac-b").await;
         assert_eq!(spawn(pool, "mac-b", "claude").await.id, delivery);
 
         let mut config = boot_config(("mac-a", &parent.to_string(), &Claude), HerdrCore, &[]);
@@ -1783,21 +1787,15 @@ mod movement_tests {
         register_thread(parent, empty);
         acquire(pool, parent, "mac-a").await;
         let runtime = IdleClear(&turn_io(&http), &shared);
-        assert!(
-            movement::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
-                .await
-                .is_err()
-        );
-        assert!(!cleared);
-        assert!(outbox::mark_done(pool, delivery, "worker").await.unwrap());
         {
             let _unresolved = force_boot(BootChannels::validate(&config).unwrap());
             assert!(record_discord_channel_read(child, Err("unavailable".into())).is_err());
-            assert!(
-                movement::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
-                    .await
-                    .is_err()
-            );
+            let error = movement::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
+                .await
+                .unwrap_err();
+            let blocked = error.downcast_ref::<IdleBlock>().unwrap();
+            assert_eq!(blocked.channel, child);
+            assert_eq!(blocked.reason, "unresolved");
             assert!(!cleared);
         }
         let result = movement::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
@@ -1807,6 +1805,8 @@ mod movement_tests {
         placement(pool, &pick, parent, "mac-b").await;
         placement(pool, &pick, child, "mac-b").await;
         placement(pool, &pick, empty, "mac-b").await;
+        placement(pool, &pick, independent, "mac-b").await;
+        assert!(outbox::mark_done(pool, delivery, "worker").await.unwrap());
         assert_only_parent_cleared(pool, parent).await;
         let _id = local("mac-b");
         let fresh = execution::tests::thread_admission(&fixture, parent + 19, "mac-b").await;
