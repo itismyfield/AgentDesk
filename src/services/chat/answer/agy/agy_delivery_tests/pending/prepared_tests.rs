@@ -2176,7 +2176,9 @@ fn typed_screen(case: TypedCase) {
                 poll_within(released, Duration::from_secs(5), "recover remote unbind")
                     .await
                     .unwrap_or_else(|e| panic!("{e}: {:?}", mock.calls_for(channel)));
-                let posted = mock.successful_requests_for(channel).join("\n");
+                let mut delivered = contents(&rig.wire);
+                delivered.extend(mock.successful_requests_for(channel));
+                let posted = delivered.join("\n");
                 assert!(!posted.contains("private"), "{posted}");
                 for text in ["from terminal", "terminal answer"] {
                     assert_eq!(posted.matches(text).count(), 1, "{posted}");
@@ -3306,4 +3308,20 @@ fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
             assert_eq!(counts, expected_posts, "{:?}", contents(&rig.wire));
         });
     }
+}
+
+#[tokio::test]
+async fn screen_watch_wakes_when_missing_log_directories_appear() {
+    use crate::services::chat::queue_dispatch::canary_workspace::watch_directory;
+    let root = tempfile::tempdir().unwrap();
+    let logs = root
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join(".system_generated/logs");
+    let (tx, mut changed) = tokio::sync::watch::channel(true);
+    let _watch = watch_directory(&logs, tx).unwrap();
+    std::fs::create_dir_all(&logs).unwrap();
+    await_within(changed.changed(), WAIT_CAP).await.unwrap();
+    assert!(*changed.borrow());
 }

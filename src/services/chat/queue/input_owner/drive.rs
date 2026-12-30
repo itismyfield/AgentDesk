@@ -8,6 +8,7 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until};
 
 use super::hold_once;
+use super::origin::steerable;
 use super::refusal::{Attempt, Cause, Refusal};
 use crate::domain::provider::ProviderKind;
 use crate::logging::observation::{Change, Observations};
@@ -238,6 +239,7 @@ pub(super) const WARN_AFTER: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Pass {
+    Steer,
     Recheck,
     Follower,
     Due,
@@ -273,8 +275,7 @@ impl Recheck {
                 return None;
             }
             (Some(DriveBlock::OutstandingClaim), _) | (None, None) if passing => return None,
-            (Some(DriveBlock::TurnRunning), _)
-            | (_, Some(Refusal::BeforeKey(Cause::TurnRunning))) => {
+            _ if hold_once::waits_for_turn(state.blocked, refused) => {
                 if self.held_since.take().is_some() {
                     ops_alerts::released_input(channel);
                 }
@@ -609,6 +610,23 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
     }
 }
 
+pub(in crate::services::chat) async fn steer_waiting(drive: Arc<Drive>) -> bool {
+    let waiting = || {
+        drive.mailbox.v2_request(|slot| {
+            let owner = slot.as_ref().ok_or("V2 not adopted")?;
+            Ok(owner.snapshot.items.iter().any(steerable))
+        })
+    };
+    match waiting().await {
+        Ok(false) => true,
+        Ok(true) => {
+            run_pass(drive.clone(), Pass::Steer).await;
+            waiting().await == Ok(false)
+        }
+        Err(_) => false,
+    }
+}
+
 async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
     let mut stalled = false;
     let mut settle = pass != Pass::Recheck;
@@ -839,7 +857,7 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
         return None;
     }
     let episode = staged(drive).then(|| wall_ms(drive.channel));
-    let recheck = pass == Pass::Recheck;
+    let recheck = matches!(pass, Pass::Recheck | Pass::Steer);
     let running = drive.mailbox.has_active_turn().await.unwrap_or(true);
     let shutdown = drive.shutdown.clone();
     let channel = drive.channel;
@@ -850,14 +868,30 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
                 return Ok(Err(None));
             }
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            let mut front = owner.front();
-            if (stalled || recheck) && owner.front_outstanding() {
+            let steering = owner.is_for(&Antigravity)
+                && crate::services::agy_acp::recorded_steering::active(channel).is_some();
+            if (stalled || recheck || steering) && owner.front_outstanding() {
                 return Ok(Err(owner.front_state()));
             }
+            let eligible = if steering {
+                owner.snapshot.items.iter().position(steerable)
+            } else {
+                None
+            };
+            if let Some(index @ 1..) = eligible
+                && !owner.promote(index)?
+            {
+                return Ok(Err(owner.front_state()));
+            }
+            if pass == Pass::Steer && eligible.is_none() {
+                return Ok(Err(None));
+            }
+            let mut front = owner.front();
             let acp = [Antigravity, Claude, Codex]
                 .iter()
                 .any(|provider| owner.is_for(provider) && uses_relay(provider, channel));
             if running
+                && eligible.is_none()
                 && let Some(waiting) = (front.as_ref()).filter(|_| acp || owner.waits_for_turn(0))
             {
                 if acp || !owner.prefer_person(waiting)? {

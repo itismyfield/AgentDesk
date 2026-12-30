@@ -699,7 +699,7 @@ impl Seat for CoreExecution {
             InputRun::Indeterminate { .. } => Err(SubmissionError::Guarded(run)),
             _ => {
                 if !first {
-                    watch_retry(logical, &submitted.attached);
+                    watch_retry(logical, submitted.attached);
                 }
                 let detail = format!("session took no key: {run:?}");
                 let unproven = match run {
