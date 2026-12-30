@@ -111,11 +111,12 @@ impl crate::services::tui_o::writer::binding::BindingEvents for SupplyBindings {
     }
 }
 
-pub type SupplyWriter = crate::services::tui_o::writer::deliver::ChannelWriter<
-    crate::services::tui_o::writer::host::test_io::Posts,
-    crate::services::tui_o::writer::host::test_io::AnyLease,
-    crate::services::tui_o::writer::host::test_io::Alarms,
->;
+pub type SupplyWriter<P = crate::services::tui_o::writer::host::test_io::Posts> =
+    crate::services::tui_o::writer::deliver::ChannelWriter<
+        P,
+        crate::services::tui_o::writer::host::test_io::AnyLease,
+        crate::services::tui_o::writer::host::test_io::Alarms,
+    >;
 
 pub struct SupplyCapture {
     pub writer: SupplyWriter,
@@ -1200,13 +1201,13 @@ pub async fn running_fixture(
     (target, hosts)
 }
 
-pub fn serve_writer(
+pub fn serve_writer<P: crate::services::tui_o::writer::DiscordPort>(
     channel: u64,
     shared: &Arc<SharedData>,
     provider: ShadowProvider,
-    writer: SupplyWriter,
+    writer: SupplyWriter<P>,
     bindings: Arc<SupplyBindings>,
-) -> impl AsyncFnOnce() + use<> {
+) -> impl AsyncFnOnce() + use<P> {
     use crate::services::tui_o::{
         turn_mode::TestConfirmation,
         writer::{

@@ -40,6 +40,7 @@ struct Entry {
     launch_start: Option<HookSignal>,
     pending: Option<(u64, u64)>,
     compact: Option<u64>,
+    effort_sent_at: f64,
     submitted: bool,
     recovery: Option<(u64, DateTime<Utc>)>,
     file: Option<(u64, u64)>,
@@ -186,6 +187,19 @@ pub struct Proof {
     origin: ProofOrigin,
 }
 impl Proof {
+    pub(crate) fn effort_sent_at(&self) -> f64 {
+        ledger()
+            .entries
+            .get(&self.source)
+            .map_or(0.0, |entry| entry.effort_sent_at)
+    }
+
+    pub(crate) fn note_effort_sent(&self, at: f64) {
+        if let Some(entry) = ledger().entries.get_mut(&self.source) {
+            entry.effort_sent_at = at;
+        }
+    }
+
     pub(crate) fn restart(&self) -> bool {
         use ProofOrigin::{RestoredHard, RestoredReply};
         matches!(self.origin, RestoredHard | RestoredReply)
@@ -200,10 +214,15 @@ pub fn observe_restored(session: &str, path: Option<&Path>) -> Option<Proof> {
         .or_else(|| observe_restored_reply(session, path))
 }
 pub fn control_ready(session: &str, nonce: Option<&str>) -> bool {
-    !dialog_open(session)
-        && observe_restored(session, None).is_some_and(|proof| {
-            nonce.is_none_or(|nonce| proof.source.nonce.as_deref() == Some(nonce))
-        })
+    control_proof(session, nonce).is_some()
+}
+
+pub(crate) fn control_proof(session: &str, nonce: Option<&str>) -> Option<Proof> {
+    if dialog_open(session) {
+        return None;
+    }
+    observe_restored(session, None)
+        .filter(|proof| nonce.is_none_or(|nonce| proof.source.nonce.as_deref() == Some(nonce)))
 }
 pub fn observe_restored_reply(session: &str, path: Option<&Path>) -> Option<Proof> {
     evidence(session, path, Some(ProofOrigin::RestoredReply))

@@ -484,7 +484,7 @@ sys.exit({exit_code})
         with (
             mock.patch.object(lifecycle, "initial_frame", return_value=({}, None)),
             mock.patch.object(identity, "probe", return_value=[]),
-            mock.patch("scripts.dev_instance.lifecycle.resource_spec", return_value=({"startup_timeout": 1, "stop_grace": .1}, None)),
+            mock.patch("scripts.dev_instance.lifecycle.resource_spec", return_value={"startup_timeout": 1, "stop_grace": .1}),
             mock.patch.object(keeper, "launch", return_value=(process, mock.Mock())),
             mock.patch.object(keeper, "receive", side_effect=[ready, closed]),
             mock.patch.object(keeper, "send"),
@@ -498,6 +498,9 @@ sys.exit({exit_code})
     def test_runtime_witness_refusal_reports_the_health_failure_reason(self):
         from scripts.dev_instance import identity, keeper
         digest = self.binary_fixture()
+        self.binary.with_name("tmux").touch(mode=0o700)
+        spec = dict.fromkeys(("postgres_bin", "initdb_bin", "psql_bin", "hc_bin"), str(self.binary))
+        spec.update(startup_timeout=1, stop_grace=.1, max_aux=3, pg_pool=4, pg_reserve=1)
         child = mock.Mock(pid=313131, returncode=0)
         child.poll.return_value = child.wait.return_value = 0
         process = mock.Mock()
@@ -513,14 +516,13 @@ sys.exit({exit_code})
         with (
             mock.patch.object(lifecycle, "initial_frame", return_value=({}, None)),
             mock.patch.object(identity, "probe", return_value=[]),
-            mock.patch.object(lifecycle, "resource_spec", return_value=({"startup_timeout": 1, "stop_grace": .1}, None)),
             mock.patch.object(keeper, "launch", return_value=(process, mock.Mock())),
             mock.patch.object(keeper, "receive", side_effect=[ready, closed]),
             mock.patch.object(keeper, "send"),
             mock.patch.object(identity, "wait_health", side_effect=InstanceError(reason)),
             self.assertRaises(InstanceError) as refused,
         ):
-            self.supervise(digest, spawn=launch, resources={})
+            self.supervise(digest, spawn=launch, resources=spec)
         self.assertEqual(str(refused.exception), f"runtime witness verification refused: {reason}")
         tail = getattr(refused.exception, "gateway_log_tail", [])
         self.assertEqual(len(tail), 40)
@@ -973,15 +975,17 @@ class ResourceAuthorityTests(ResourceFixture):
                 owner.start()
         spawn.assert_not_called()
 
-    def test_instance_without_tmux_on_its_path_owns_no_tmux_server(self):
-        with mock.patch("scripts.dev_instance.manifest.provider_runtime_path", return_value=str(self.scratch)):
-            self.spec["max_aux"] = 2
-            owner = self.owner()
-            owner._start_tmux()
-            self.assertEqual(owner.witness()["resources"], [])
-            self.spec["max_aux"] = 3
-            with self.assertRaisesRegex(InstanceError, "resource capacity"):
-                self.owner()
+    def test_instance_rejects_capacity_for_a_different_path(self):
+        (self.scratch / "tmux").touch(mode=0o700)
+        for directory, valid, invalid in ((self.base, 2, 3), (self.scratch, 3, 2)):
+            with self.subTest(directory=directory), mock.patch(
+                "scripts.dev_instance.manifest.provider_runtime_path", return_value=str(directory)
+            ):
+                self.spec["max_aux"] = invalid
+                with self.assertRaisesRegex(InstanceError, "resource capacity"):
+                    self.owner()
+                self.spec["max_aux"] = valid
+                self.assertEqual(self.owner().witness()["resources"], [])
 
     def test_unreaped_handle_is_retained_as_pending(self):
         owner = self.owner()
@@ -1152,7 +1156,7 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         stop = {'action':'stop', 'nonce':nonce, 'deadline':10.5}
         closed = {'state':'STOPPED', 'known_resources_closed':True, 'live_ready':False}
         with mock.patch('scripts.dev_instance.lifecycle.resource_spec',
-                        return_value=({'startup_timeout':1, 'stop_grace':1}, None)), \
+                        return_value={'startup_timeout':1, 'stop_grace':1}), \
                 mock.patch.object(keeper, 'launch', return_value=(process, control)), \
                 mock.patch.object(keeper, 'receive', side_effect=[ready, closed] if bots else [ready, stop, closed]), \
                 mock.patch.object(keeper, 'send', side_effect=acknowledge) as send, \

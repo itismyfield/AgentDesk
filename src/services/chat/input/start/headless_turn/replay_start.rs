@@ -1,6 +1,5 @@
 use super::*;
 use crate::db::replay_disposition::write::CanonicalInput;
-use crate::domain::agent_handoff::InterruptPolicy;
 use crate::domain::human_input::ExternalHold;
 use crate::services::agy_acp::recorded_steering::SteeringOffer;
 use crate::services::chat::input::dispatch::replay_admission::{
@@ -21,41 +20,44 @@ pub(super) struct Request<'a> {
     pub reservation: HeadlessTurnReservation,
 }
 
+fn frame(
+    text: &str,
+    owner: u64,
+    name: &str,
+    source: Option<&str>,
+    metadata: Option<&serde_json::Value>,
+) -> String {
+    let mut metadata = metadata.cloned();
+    if let Some(serde_json::Value::Object(fields)) = metadata.as_mut() {
+        fields.remove("human_input");
+    }
+    let metadata = metadata.filter(|value| value.as_object().is_none_or(|f| !f.is_empty()));
+    let context = build_headless_trigger_context(source, metadata.as_ref());
+    let body = render_input_chunks(&[], context, decision_drain::turn_input(text));
+    super::super::input_payload::steering_frame("http_start", owner, name, &body)
+}
+
+pub(in crate::services::chat::input::start) fn queued_steering(
+    text: &str,
+    ctx: &serde_json::Value,
+) -> Option<String> {
+    let source = ctx["source"].as_str();
+    let name = ctx["request_owner_name"]
+        .as_str()
+        .or(source)
+        .unwrap_or("system");
+    let owner = ctx["request_owner"].as_u64().unwrap_or(1);
+    let metadata = ctx.get("metadata").filter(|m| !m.is_null());
+    can_steer(source, metadata).then(|| frame(text, owner, name, source, metadata))
+}
+
 impl Request<'_> {
-    fn check_delivery_options(&self) -> Result<(), HeadlessTurnStartError> {
-        if metadata_silent_flag(self.metadata) || metadata_delivery_bot(self.metadata).is_some() {
-            return Err(HeadlessTurnStartError::Internal(
-                "queued input cannot preserve delivery options".into(),
-            ));
-        }
-        Ok(())
-    }
-
-    fn steering_context(&self) -> Option<String> {
-        let mut metadata = self.metadata.cloned();
-        if let Some(serde_json::Value::Object(fields)) = metadata.as_mut() {
-            fields.remove("human_input");
-        }
-        let metadata = metadata.filter(|value| value.as_object().is_none_or(|f| !f.is_empty()));
-        build_headless_trigger_context(self.source, metadata.as_ref())
-    }
-
     pub(super) async fn steer(&self) -> Option<SteeringOffer> {
-        use super::super::input_payload::steering_frame;
         use crate::services::chat::input::receive::busy_inject::acp_steer;
-        use crate::services::routines::discord_port::RoutineTurnStartRequest;
-        if !acp_steer::steerable(self.shared, self.channel.get()) {
+        if !acp_steer::steerable(&self.shared.provider, self.channel.get()) {
             return None;
         }
-        if self.check_delivery_options().is_err()
-            || self.source == Some(RoutineTurnStartRequest::SOURCE)
-            || InterruptPolicy::waits_for_turn(self.metadata)
-            || self.metadata.is_some_and(|metadata| {
-                ["routine_id", "routine_run_id", "routine_run_mode"]
-                    .iter()
-                    .any(|key| metadata.get(*key).is_some())
-            })
-        {
+        if !can_steer(self.source, self.metadata) {
             return Some(SteeringOffer::Queue);
         }
         acp_steer::offer_body(
@@ -64,16 +66,12 @@ impl Request<'_> {
             self.reservation.user_msg_id().get(),
             self.text,
             async {
-                let body = render_input_chunks(
-                    &[],
-                    self.steering_context(),
-                    decision_drain::turn_input(self.text),
-                );
-                Some(steering_frame(
-                    "http_start",
+                Some(frame(
+                    self.text,
                     self.owner.get(),
                     self.owner_name,
-                    &body,
+                    self.source,
+                    self.metadata,
                 ))
             },
         )
@@ -94,7 +92,11 @@ impl Request<'_> {
 
     pub(super) async fn enqueue(&self) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
         use crate::services::chat::mailbox_ops::{mailbox_enqueue_intervention, soft_input};
-        self.check_delivery_options()?;
+        if has_delivery_options(self.metadata) {
+            return Err(HeadlessTurnStartError::Internal(
+                "queued input cannot preserve delivery options".into(),
+            ));
+        }
         let entry = soft_input(
             self.reservation.user_msg_id(),
             self.owner,

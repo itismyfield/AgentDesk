@@ -307,6 +307,99 @@ pub mod observation {
             .unwrap()
     }
 
+    pub struct WaitingInput(super::super::HealthRegistry, ChannelId);
+
+    impl WaitingInput {
+        pub async fn enqueue(channel: u64) -> Self {
+            use crate::domain::provider::ProviderKind;
+            use crate::services::chat::{
+                self,
+                input::start::provider_dispatch::owner_input::acp_input::hold,
+                queue::input_owner::{
+                    admission::{Admission, AdmissionTicket, admit},
+                    drive::{Drive, wake},
+                },
+            };
+            use crate::services::turn_orchestrator::test_support::queue_item;
+            use crate::test_support::wait::{WAIT_CAP, await_within};
+            let registry = chat::outbound::registry::new_registry();
+            let mut shared = chat::make_shared_data_for_tests();
+            let provider = ProviderKind::Antigravity;
+            Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+            registry
+                .register(provider.as_str().to_string(), shared.clone())
+                .await;
+            let id = ChannelId::new(channel);
+            let mailbox = shared.mailbox(id);
+            let persistence = chat::queue_dispatch::persistence_context(&shared, &provider, id);
+            mailbox.v2_ensure_channel(&persistence, id).await.unwrap();
+            let input = queue_item(channel, 7123, 7, 1, "follow up");
+            assert!(matches!(
+                admit(&mailbox, &input, AdmissionTicket::new()).await,
+                Admission::Accepted(_)
+            ));
+            let settled = Arc::new(tokio::sync::Notify::new());
+            let done = settled.clone();
+            wake(Arc::new(Drive {
+                channel,
+                mailbox: mailbox.clone(),
+                shutdown: None,
+                notice: None,
+                handoff: Arc::new(move |front| {
+                    let mailbox = mailbox.clone();
+                    Box::pin(async move { hold(&mailbox, front, None, false).await })
+                }),
+                settled: Some(Arc::new(move || {
+                    done.notify_one();
+                    Box::pin(async {})
+                })),
+            }));
+            await_within(settled.notified(), WAIT_CAP).await;
+
+            Self(registry, id)
+        }
+
+        pub async fn wait_until_active(&self) {
+            use crate::test_support::wait::{WAIT_CAP, await_within};
+            await_within(
+                async {
+                    loop {
+                        let snapshot = super::super::build_health_snapshot(&self.0).await;
+                        let json = serde_json::to_value(snapshot).unwrap();
+                        if mailbox(&json, "antigravity", self.1)
+                            .is_some_and(|row| row["agent_turn_status"] == "active")
+                        {
+                            return;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                },
+                WAIT_CAP,
+            )
+            .await;
+        }
+
+        pub async fn check(&self, busy: bool) {
+            let id = self.1;
+            let channel = id.get();
+            let provider = crate::domain::provider::ProviderKind::Antigravity.as_str();
+            let snapshot = super::super::build_health_snapshot(&self.0).await;
+            let json = serde_json::to_value(&snapshot).unwrap();
+            let mailbox = mailbox(&json, provider, id).unwrap();
+            assert_eq!(mailbox["queue_depth"], 1);
+            assert_eq!(
+                mailbox["agent_turn_status"],
+                if busy { "active" } else { "idle" }
+            );
+            assert_eq!(mailbox["relay_stall_state"] == "queue_blocked", !busy);
+            let ops = snapshot.ops_sample(&crate::config::runtime_config(), 0, Vec::new());
+            assert!(
+                ops.blocked
+                    .contains_key(&(provider.into(), channel.to_string()))
+            );
+        }
+    }
+
     pub fn parked_runtime() -> Runtime {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()

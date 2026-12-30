@@ -1,6 +1,6 @@
 use sha2::{Digest, Sha256};
 
-use super::Wake;
+use super::{Hold, Observed, Wake};
 use crate::services::tui_o::channel_policy::{Adoption, Candidate};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
@@ -8,7 +8,7 @@ use crate::services::tui_o::store::{InitOrigin, InitSource, OStore};
 use crate::services::tui_o::writer::activation::{self, ActivationFacts};
 use crate::services::tui_o::writer::adoption;
 use crate::services::tui_o::writer::binding::{BindingEvent, BindingEvents, bound_source};
-use crate::services::tui_o::writer::host::{FencedFacts, HostIo, release, until_owned};
+use crate::services::tui_o::writer::host::{FencedFacts, HostIo, Waiting, release, until_owned};
 use crate::services::tui_o::writer::renumbered;
 
 mod eof;
@@ -23,6 +23,7 @@ struct Checked {
 #[derive(Debug)]
 pub(super) enum Taken {
     Retry(String),
+    Wait(String, Hold),
     Again(String),
     Skip(String),
     Final(String),
@@ -31,7 +32,8 @@ pub(super) enum Taken {
 impl Taken {
     pub(super) fn detail(&self) -> &str {
         match self {
-            Self::Retry(detail)
+            Self::Wait(detail, _)
+            | Self::Retry(detail)
             | Self::Again(detail)
             | Self::Skip(detail)
             | Self::Final(detail) => detail,
@@ -84,17 +86,19 @@ pub(super) async fn activate<I: HostIo>(
         }
         if io.late_adopt_enabled() {
             until_owned(gate).await;
-            let sampled = baseline.map_or_else(|| takeover.baseline(), Ok);
+            let events = takeover.events();
+            let observed = Observed::new(events.as_deref().unwrap_or_default());
             let parts = ((store, log), candidate, gate);
             let refusal = match super::unbound(io, (channel, takeover.provider), parts).await {
                 Ok(done) => return done,
                 Err(reason) => reason,
             };
-            let outcome = match sampled {
-                Ok(after) => {
+            let outcome = match events {
+                Ok(_) => {
+                    let after = baseline.unwrap_or(observed.seq);
                     baseline = Some(after);
                     match eof::take(&takeover, after).await {
-                        Ok(false) => takeover.attempt(after, &refusal).await,
+                        Ok(false) => takeover.attempt(after, refusal).await,
                         Ok(true) => {
                             tracing::info!(channel, "[tui_o] Codex takeover committed at EOF");
                             return true;
@@ -128,18 +132,32 @@ pub(super) async fn activate<I: HostIo>(
                     tokio::task::yield_now().await;
                     continue;
                 }
-                Err(Taken::Retry(detail)) => {
+                Err(taken @ (Taken::Retry(_) | Taken::Wait(_, _))) => {
+                    let detail = taken.detail().to_owned();
                     let reason = super::claude::safe_reason(&detail, "Codex takeover waits");
                     candidate.observe_late_adoption_reason(reason);
                     if logged.as_ref() != Some(&detail) {
                         tracing::info!(channel, detail, "[tui_o] Codex takeover waits");
                         logged = Some(detail);
                     }
+                    if let Taken::Wait(_, hold) = taken {
+                        let at = Waiting {
+                            io,
+                            channel,
+                            provider: takeover.provider,
+                            candidate,
+                            gate,
+                            store,
+                            log,
+                        };
+                        observed.wait(&mut wake, &at, hold).await;
+                        continue;
+                    }
                 }
             }
         }
         tokio::select! {
-            () = wake.wait() => {},
+            _ = wake.wait() => {},
             changed = changes.changed() => { if changed.is_err() { return false; } }
         }
     }
@@ -151,10 +169,6 @@ impl<I: HostIo> Takeover<'_, I> {
         events.map(renumbered::first_named).map_err(Taken::Final)
     }
 
-    fn baseline(&self) -> Result<u64, Taken> {
-        Ok(self.events()?.last().map_or(0, |event| event.seq))
-    }
-
     fn clear_excludes(&self) -> Result<(), Taken> {
         if self.provider == ShadowProvider::Codex && !self.candidate.first_ready() {
             return Err(Taken::Skip("a clear excludes this takeover".into()));
@@ -162,21 +176,25 @@ impl<I: HostIo> Takeover<'_, I> {
         Ok(())
     }
 
-    async fn attempt(&self, after: u64, refusal: &str) -> Result<(), Taken> {
+    async fn attempt(&self, after: u64, refusal: adoption::Refused) -> Result<(), Taken> {
         if !self.candidate.first_ready() {
             return Err(Taken::Retry("a clear is in progress".into()));
         }
         let events = self.events()?;
         let Some(bound) = bound_after(&events, after) else {
-            let reason = super::claude::safe_reason(refusal, "no rollout bound since the baseline");
-            return Err(Taken::Retry(reason.into()));
+            let reason = super::claude::safe_reason(
+                &refusal.to_string(),
+                "no rollout bound since the baseline",
+            );
+            return Err(Taken::Wait(reason.into(), refusal.hold));
         };
         match (self.judge)(&bound.0) {
-            Verdict::Eligible(prefix) if prefix.prompt_end.is_none() => Err(Taken::Retry(
+            Verdict::Eligible(prefix) if prefix.prompt_end.is_none() => Err(Taken::Wait(
                 "the takeover rollout has no first user prompt yet".into(),
+                Hold::OpenTurn,
             )),
             Verdict::Eligible(prefix) => self.commit(after, &bound, &prefix).await,
-            Verdict::Wait(detail) => Err(Taken::Retry(detail)),
+            Verdict::Wait(detail) => Err(Taken::Wait(detail, Hold::OpenTurn)),
             Verdict::Refuse(detail) => Err(Taken::Skip(detail)),
         }
     }

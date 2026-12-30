@@ -18,6 +18,9 @@ pub trait HostedPane: Send + Sync {
     fn host(&self) -> &'static str;
     fn alive(&self) -> bool;
     fn present(&self) -> bool;
+    fn waiting_for_choice(&self, _followup: bool) -> bool {
+        false
+    }
     fn paste(&self, provider: &ProviderKind, frame: &str) -> InputRun;
     fn empty_composer(&self) -> InputRun;
 }

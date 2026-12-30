@@ -884,52 +884,53 @@ fn setting_notices_across_providers_pg() {
             let shared =
                 &crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
             let mut mismatches = Vec::new();
+            let next = "다음 글부터 적용돼요.";
             for (offset, provider, model, timing) in [
-                (
-                    0,
-                    ProviderKind::Claude,
-                    "claude-opus-4-8",
-                    "다음 글부터 적용돼요.",
-                ),
+                (0, ProviderKind::Claude, "claude-opus-4-8", next),
                 (
                     1,
                     ProviderKind::Codex,
                     ASTRA,
                     "실행 중인 TUI가 없어 다음에 TUI를 시작할 때 적용돼요.",
                 ),
-                (
-                    2,
-                    ProviderKind::Antigravity,
-                    "gemini-pro",
-                    "지금 답이 끝난 뒤 보내는 글부터 적용돼요.",
-                ),
+                (2, ProviderKind::Antigravity, "gemini-pro", next),
             ] {
                 let channel = ChannelId::new(first.get() + offset);
                 let _hosted = on_hosted(channel);
                 let effort = effort_save_notice(shared, TOKEN, channel, &provider, "high").await;
+                let again = effort_save_notice(shared, TOKEN, channel, &provider, "high").await;
+                assert!(
+                    again.contains("`high`")
+                        && again.contains(super::super::channel_settings::NO_CHANGE),
+                    "{provider:?}: {again}"
+                );
                 let selected =
                     save_model(shared, TOKEN, channel, &provider, Some(Some(model.into())))
                         .await
                         .unwrap_or_else(|(_, e)| panic!("{e}"))
                         .1;
                 if effort != format!("추론 강도를 `high`로 저장했어요. {timing}")
-                    || !selected.starts_with(&format!(
-                        "모델을 `{model}`로 저장했어요. 다음 글부터 적용돼요."
-                    ))
+                    || !selected.starts_with(&format!("모델을 `{model}`로 저장했어요. {next}"))
                 {
                     mismatches.push((provider.clone(), effort, selected));
                 }
-                if provider != ProviderKind::Antigravity {
-                    let fast =
-                        fast_save_notice(shared, TOKEN, channel, &provider, async { channel })
-                            .await
-                            .unwrap();
-                    if !fast.starts_with("빠른 모드를 켜짐으로 저장했어요.")
-                        || provider == ProviderKind::Claude
-                            && !fast.contains("다음 글부터 적용돼요.")
+                let fast =
+                    fast_save_notice(shared, TOKEN, channel, &provider, async { channel }).await;
+                if provider == ProviderKind::Antigravity {
+                    let reason = fast.unwrap_err().to_string();
+                    if !reason.contains("빠른 모드")
+                        || reason.contains("ACP")
+                        || !reason.ends_with("없어요.")
                     {
-                        mismatches.push((provider, fast, String::new()));
+                        mismatches.push((provider, reason, String::new()));
                     }
+                    continue;
+                }
+                let fast = fast.unwrap();
+                if !fast.starts_with("빠른 모드를 켜짐으로 저장했어요.")
+                    || provider == ProviderKind::Claude && !fast.contains(next)
+                {
+                    mismatches.push((provider, fast, String::new()));
                 }
             }
             pool.close().await;

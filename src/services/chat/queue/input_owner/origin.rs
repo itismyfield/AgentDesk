@@ -1,3 +1,5 @@
+use crate::services::turn_orchestrator::PendingQueueItem;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputOrigin {
     Discord,
@@ -18,6 +20,24 @@ pub enum Execution {
     Acp,
     Process,
     NonTuiProvider,
+}
+
+pub(in crate::services::chat) fn steerable(item: &PendingQueueItem) -> bool {
+    use crate::domain::provider::ProviderKind;
+    use crate::services::chat::input::start::provider_isolation::can_steer;
+    let context = item.queued_execution();
+    let eligible = match (InputOrigin::from_context(context), context) {
+        (InputOrigin::Discord, None) => true,
+        (InputOrigin::HttpStart, Some(ctx)) => {
+            can_steer(ctx["source"].as_str(), ctx.get("metadata"))
+        }
+        _ => false,
+    };
+    eligible
+        && item.pending_uploads.is_empty()
+        && !item.text.trim().is_empty()
+        && !crate::services::chat::actions::is_text_command(&item.text)
+        && !crate::services::agy_acp::plan::independent_task(&ProviderKind::Antigravity, &item.text)
 }
 
 impl InputOrigin {
