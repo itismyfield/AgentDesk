@@ -2015,6 +2015,7 @@ fn pending_codex_trust_reports_the_unregistered_folder_once_pg() {
             desk.core.world().sessions[0].report("idle");
             desk.tick().await;
             desk.disabled(1).await;
+            assert!(!desk.press(1, &card, 0).await);
             assert_eq!(desk.posts(), 1);
             assert!(desk.keys().is_empty() && desk.core.world().sessions[0].typed.is_empty());
         },
