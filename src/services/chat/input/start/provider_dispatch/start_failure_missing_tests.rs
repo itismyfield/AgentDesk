@@ -1274,14 +1274,14 @@ fn silent_start(id: u64, event: StartEvent) {
             }
             StartEvent::Restart => {
                 use crate::services::chat::queue::input_owner::recovery;
-                use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 
                 let (registry, token) = shared.queue_fixture_parts();
                 let drained = registry
                     .restart_drain_all(&ProviderKind::Claude, token)
                     .await;
                 assert_eq!(drained.queued_count, 1);
-                let restored = ChannelMailboxRegistry::default().handle(id.into());
+                registry.remove_fixture_for_test(id.into());
+                let restored = shared.mailbox(id.into());
                 recovery::recover_owner(
                     &restored,
                     (path, "owner".into()),
