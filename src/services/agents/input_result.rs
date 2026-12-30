@@ -156,7 +156,10 @@ pub async fn lookup(
 }
 
 fn held(origin_id: &str, channels: &[OriginChannel]) -> Result<Option<InputResult>, String> {
+    use crate::services::agy_acp::dialect::Dialect;
+    use crate::services::tui_o::store::agy_delivery::running_input;
     use crate::services::turn_orchestrator::{Waiting, waiting_origin};
+    let mut surveyed = std::collections::HashSet::new();
     for channel in channels {
         let id = channel.channel_id;
         match waiting_origin(&channel.provider, id, origin_id)? {
@@ -178,7 +181,13 @@ fn held(origin_id: &str, channels: &[OriginChannel]) -> Result<Option<InputResul
             }
             None => {}
         }
-        if let Some(message) = recorded_input(channel, origin_id)? {
+        if Dialect::named(&channel.provider).is_none() || !surveyed.insert(id) {
+            continue;
+        }
+        let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
+        let recorded = running_input(&root, id, origin_id)
+            .map_err(|error| format!("agy delivery journal unreadable: {error:?}"))?;
+        if let Some(message) = recorded {
             return Ok(Some(running(id, message.get())));
         }
     }
@@ -190,19 +199,6 @@ fn running(channel_id: u64, message: u64) -> InputResult {
         channel_id,
         execution_id: format!("discord:{channel_id}:{message}"),
     }
-}
-
-fn recorded_input(
-    channel: &OriginChannel,
-    origin_id: &str,
-) -> Result<Option<std::num::NonZeroU64>, String> {
-    use crate::services::tui_o::store::agy_delivery::running_input;
-    if channel.provider != ProviderKind::Antigravity.as_str() {
-        return Ok(None);
-    }
-    let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
-    running_input(&root, channel.channel_id, origin_id)
-        .map_err(|error| format!("agy delivery journal unreadable: {error:?}"))
 }
 
 #[derive(Debug, PartialEq, Eq)]
