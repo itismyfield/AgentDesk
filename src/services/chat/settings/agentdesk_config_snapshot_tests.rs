@@ -42,9 +42,8 @@ fn shared_config_keeps_standalone_missing_and_invalid_file_contract() {
 fn card_channel_binding_tracks_validated_reload() {
     isolated(|| {
         let fixture = Fixture::new();
-        let omitted = "agents:\n  - id: relay\n    name: Relay\n    provider: claude\n    channel: {id: '42'}\n  - id: second\n    name: second\n    provider: codex\n    channel: '43'\n";
-        let legacy = omitted.replace("'42'", "'42', a2ui_enabled: false");
-        fixture.install(omitted, &legacy);
+        let initial = "agents:\n  - id: relay\n    name: Relay\n    provider: claude\n    channel: {id: '42'}\n  - id: second\n    name: second\n    provider: codex\n    channel: '43'\n";
+        fixture.install(initial, &initial.replace("name: Relay", "name: Relay2"));
 
         let bound = |id| channel_has_agent_binding(ChannelId::new(id), None);
         assert!(bound(42));
@@ -63,7 +62,7 @@ fn card_channel_binding_tracks_validated_reload() {
         assert!(bound(42));
         assert!(bound(43));
         assert!(!bound(44));
-        fixture.write(&omitted.replace("'42'", "'44'"));
+        fixture.write(&initial.replace("'42'", "'44'"));
         fixture.reload();
         assert!(!bound(42));
         assert!(bound(44));

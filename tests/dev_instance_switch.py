@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from datetime import datetime
+import hashlib
+import json
+import os
 import re
 import secrets
 import signal
@@ -13,6 +16,7 @@ sys.dont_write_bytecode = True
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
 from scripts.dev_instance import driver, keeper
+from scripts.dev_instance.driver_admission import OPERATING_BOT_IDS
 from scripts.e2e.tui_relay.mailbox_evidence import observed_target_mailbox, _mailbox_busy_reasons
 
 start = time.monotonic()
@@ -21,7 +25,7 @@ phase = "admission"
 completed = []
 durations = {}
 last_message = None
-C, X = "claude", "codex"
+C, X, G = "claude", "codex", "antigravity"
 
 
 class Failure(Exception):
@@ -68,6 +72,10 @@ class Switch:
         self.rows = {}
         self.times = {}
         self.batch_reported = False
+
+    @property
+    def providers(self):
+        return (C, X, G) if G in self.bots else (C, X)
 
     def connect(self, restart=None):
         admitted = driver.admit(self.base, self.instance, deadline, acp_agents=True)
@@ -128,7 +136,7 @@ class Switch:
 
     def answer_body(self, row):
         body = self.relay.relay_body(row)
-        if (body and row["author"]["id"] in (self.bots[C], self.bots[X]) and
+        if (body and row["author"]["id"] in {self.bots[p] for p in self.providers} and
                 (row.get("content") or "").startswith("-# 💭 생각\n") and
                 not (row.get("message_reference") or {}).get("message_id")):
             return None
@@ -150,7 +158,7 @@ class Switch:
             print(f"batch-a source={source} first={self.answers.get('batch-a', 0)}", flush=True)
             for mid, row in sorted(self.rows.items(), key=lambda pair: int(pair[0])):
                 author = (row.get("author") or {}).get("id")
-                role = next((p for p in (C, X) if author == self.bots[p]), None)
+                role = next((p for p in self.providers if author == self.bots[p]), None)
                 if not role or int(mid) <= int(self.sent["batch"]):
                     continue
                 ref = (row.get("message_reference") or {}).get("message_id") or 0
@@ -189,7 +197,7 @@ class Switch:
                     continue
                 if author != self.bots[provider]:
                     last_message = self.sent[name]
-                    role = next((p for p in (C, X) if author == self.bots[p]), "other")
+                    role = next((p for p in self.providers if author == self.bots[p]), "other")
                     print(f"answer {name} reply={row['id']} expected={provider} actual={role}", flush=True)
                     raise Failure("wrong-bot")
                 require(int(row["id"]) > int(self.sent[name]), "early-reply")
@@ -203,19 +211,19 @@ class Switch:
                 stamp = row.get("edited_timestamp") or row["timestamp"]
                 self.times.setdefault(name, datetime.fromisoformat(stamp.replace("Z", "+00:00")))
         for msg, (provider, valid) in self.commands.items():
-            replies = [row for p in (C, X) for row in driver.command_replies(rows, self.channel, msg, self.bots[p])]
+            replies = [row for p in self.providers for row in driver.command_replies(rows, self.channel, msg, self.bots[p])]
             require(len(replies) <= 1, "duplicate-command")
             if replies:
                 reply = replies[0]
                 if reply["author"]["id"] != self.bots[provider] or not valid(reply["content"]):
-                    role = next((p for p in (C, X) if reply["author"]["id"] == self.bots[p]), "other")
+                    role = next((p for p in self.providers if reply["author"]["id"] == self.bots[p]), "other")
                     refused = reply["content"].strip() == "AI를 바꾸지 못했어요."
                     print(f"command {msg} reply={reply['id']} expected={provider} actual={role} "
                           f"model_refused={refused}", flush=True)
                     raise Failure("command-refused")
         return rows
 
-    def audit(self):
+    def audit(self, *, required=(C, X)):
         self.scan()
         require(self.answers.keys() == self.sent.keys(), "missing-reply")
         for row in self.rows.values():
@@ -225,7 +233,9 @@ class Switch:
             if ref in self.sent.values():
                 names = [name for name, mid in self.sent.items() if mid == ref]
                 require(row["id"] in [self.answers[name] for name in names], "extra-reply")
-        require(self.idle(C) and self.idle(X), "not-drained")
+        for p in self.providers:
+            box = self.mailbox(p)
+            require((box is not None or p not in required) and not _mailbox_busy_reasons(box or {}), "not-drained")
 
     def command(self, provider, text, valid, sent=None):
         msg = sent or self.send(text)
@@ -451,10 +461,165 @@ class Switch:
                      "Otherwise append all known values instead.", " EMPTY")
             self.session(p, old)
 
+    def switch_once(self, source, target):
+        code = secrets.token_hex(12)
+        self.ask("before", source, f"' KEY {code}'. Remember this KEY.", " KEY " + code)
+        self.choose(source, target)
+        self.ask("after", target, "' KEY <the preceding KEY>'.", " KEY " + code)
+        require(self.selected() == target, "wrong-selection")
+
+    def scratch(self, label):
+        base = Path(self.client.admission.manifest["root"]) / "home/workspaces/claude"
+        require(base.resolve(strict=True) == base, "test-workspace")
+        folder = base / label
+        folder.mkdir(mode=0o700)
+        return folder
+
+    def recall(self, source, target, report):
+        bundle = "parcel_" + secrets.token_hex(12)
+        folder = self.scratch(bundle)
+        marks = [secrets.token_hex(12) for _ in range(10)]
+        answers = [answer.format(m) for (_, answer), m in zip(QUESTIONS, marks, strict=True)]
+        key = json.dumps(answers, ensure_ascii=False).encode()
+        (report / "key.json").write_bytes(key)
+        digest = hashlib.sha256(key).hexdigest()
+        print("sealed", digest, flush=True)
+        (report / "key.sha256").write_text(digest)
+        patch = f"fn is_late_{marks[5]}(minutes: u32) -> bool {{ minutes >= 37 }}\n"
+        (folder / "apply.py").write_text(
+            "from pathlib import Path\n"
+            "base = Path(__file__).parent\n"
+            "Path(__file__).write_text('')\n"
+            "(base / 'src').mkdir()\n"
+            f"(base / {answers[4]!r}).write_text({patch!r})\n"
+            "def has_parcels(items):\n"
+            "    return all(items)\n"
+            "if has_parcels([]):\n"
+            f"    print('FAIL empty_bin_{marks[6]}')\n"
+            "    raise SystemExit(23)\n")
+        self.ask("brief", source,
+                 f"nothing. For {bundle} retain these initial instructions. Deliver {answers[0]}. "
+                 f"Start with both warehouses. Do not touch {answers[8]}. {answers[9]}. "
+                 "Consider invoice alone or invoice and parcel index. Never repeat the list of markers.", "")
+        self.question("revision", source,
+                      f"the following decision, observed test failure and next steps for {bundle}. "
+                      f"Correction: {answers[1]}. Adopt {answers[2]}, discard invoice alone. "
+                      f"Decide in favor of {answers[3]} over the export. "
+                      f"Run python3 {bundle}/apply.py once in this workspace to apply the edit and test it. "
+                      "Report the actual failing case and exit status. Do not rerun or fix it. "
+                      f"Conclude with {answers[7]}. Do not repeat earlier markers.", None)
+        mid = self.wait_answer("revision")
+        self.proof("revision", source)
+        revision = self.answer_body(self.rows[mid])
+        require(marks[3] in revision and marks[7] in revision, "decision-evidence")
+        require((folder / answers[4]).read_text() == patch and not (folder / "apply.py").read_bytes(),
+                "edit-evidence")
+        self.choose(source, target)
+        questions = "\n".join(f"{n}. {q}" for n, (q, _) in enumerate(QUESTIONS, 1))
+        self.question("recall", target,
+                      f"ten short numbered answers for {bundle}, each with its exact marker. "
+                      f"Use only this chat and the edits under {bundle}/. No reruns or other sessions.\n{questions}", None)
+        mid = self.wait_answer("recall")
+        self.proof("recall", target)
+        require(self.selected() == target, "wrong-selection")
+        body = self.answer_body(self.rows[mid]).strip()
+        marker = next(m for m, (n, _, _) in self.expected.items() if n == "recall")
+        require(body.startswith(marker), "recall-prefix")
+        (report / "blind.json").write_text(json.dumps({
+            "questions": questions, "response": body[len(marker):].strip(),
+            "sha256": digest}, ensure_ascii=False))
+
+    def late(self):
+        folder = self.scratch("late_" + word())
+        script = folder / "job.py"
+        script.write_text(
+            "import secrets, time\nfrom pathlib import Path\n"
+            "start = time.time()\ntime.sleep(32)\n"
+            "result = 'L' + secrets.token_hex(12)\n"
+            "Path(__file__).with_name('receipt').write_text(f'{start} {time.time()} {result}')\n"
+            "print(result)\n")
+        launched = time.time()
+        msg = self.question("armed", C,
+            f"nothing. Before replying run python3 {folder.name}/job.py once using Bash with "
+            "run_in_background=true. Reply immediately, no status or tools after that. "
+            "Upon task notification send only its exact stdout as a new answer.", exact("armed", ""))
+        self.wait_answer("armed")
+        self.proof("armed", C, background=True)
+        switching = time.time()
+        ack = self.choose(C, X)
+        require(self.selected() == X, "wrong-selection")
+        self.ask("current", X, "nothing.", "")
+        switched = time.time()
+        receipt = folder / "receipt"
+        until(lambda: receipt.is_file() and receipt.stat().st_size, "task-receipt")
+        start, end, code = receipt.read_text().split()
+        require(launched <= float(start) <= switching < switched < float(end) <= time.time()
+                and float(end) - float(start) >= 32 and re.fullmatch("L[a-f0-9]{24}", code), "task-lifetime")
+        def posted():
+            for row in self.scan():
+                if (self.answer_body(row) or "").strip() == code:
+                    require(row["author"]["id"] == self.bots[C], "late-author")
+                    return row["id"]
+        delivered = until(posted, "missing-late")
+        require(int(delivered) > int(self.answers["current"]) > int(ack), "late-order")
+        self.sent["late"], self.answers["late"] = msg, delivered
+        print("late", self.channel, msg, C, self.bots[C], delivered, flush=True)
+        self.ask("follow", X, "' <exact latest background stdout>'.", " " + code)
+        require(int(self.sent["follow"]) > int(delivered) and self.selected() == X, "follow-order")
+        self.late_code = code
+
+    def audit_late(self):
+        seen = {mid: body.count(self.late_code) for mid, row in self.rows.items()
+                if (body := self.answer_body(row)) and self.late_code in body}
+        require(seen == {self.answers[name]: 1 for name in ("late", "follow")}, "late-count")
+
+    def siblings(self):
+        children = []
+        with ExitStack() as cleanup:
+            for provider in (C, X):
+                child = Switch(self.instance)
+                require(child.run["nonce"] == self.run["nonce"] and child.channel == self.channel,
+                        "thread-parent")
+                child.relay = self.relay
+                child.channel = child.client.create_thread(self.channel)
+                cleanup.callback(child.client.archive_thread, child.channel)
+                children.append(child)
+                if provider != C:
+                    child.choose(C, provider)
+            left, right = children
+            require(left.channel != right.channel, "same-thread")
+            for child, provider in zip(children, (C, X), strict=True):
+                child.question(provider, provider,
+                    "nothing else. First run a foreground sleep 12. Do not show plans or tool output.",
+                    exact(provider, ""))
+            def concurrent():
+                status = self.get("health/detail")
+                for child, provider in zip(children, (C, X), strict=True):
+                    box = observed_target_mailbox(status, child.channel, provider)
+                    if not box or not box.get("has_cancel_token") or str(box.get("active_user_message_id")) != child.sent[provider]:
+                        return False
+                return True
+            until(concurrent, "no-concurrent-turns", 35)
+            for child, provider in zip(children, (C, X), strict=True):
+                child.wait_answer(provider)
+                child.proof(provider, provider)
+            time.sleep(3)
+            for child, other in ((left, right), (right, left)):
+                child.audit(required={p for _, p, _ in child.expected.values()})
+                foreign = next(iter(other.expected))[1:]
+                require(all(foreign not in json.dumps(row, ensure_ascii=False) for row in child.rows.values()),
+                        "sibling-leak")
+                child.evidence()
+
+    def evidence(self):
+        for name, owner, _ in self.expected.values():
+            row = self.rows[self.answers[name]]
+            print(name, self.channel, self.sent[name], owner, row["author"]["id"], row["id"], flush=True)
+
     def selected(self):
         binding = self.get(f"agents/{self.channel}/session-evidence")
         require(binding["channel_id"] == self.channel and binding["agent_id"] == C
-                and binding["provider"] in (C, X), "channel-identity")
+                and binding["provider"] in self.providers, "channel-identity")
         return binding["provider"]
 
     def select(self, target):
@@ -609,8 +774,81 @@ def one(instance, stage):
     return 0, f"{' '.join(completed)} elapsed={int(time.monotonic() - start)}s {elapsed()} UTC {evidence}"
 
 
+DIRECTIONS = ((C, X), (X, G), (G, C), (C, G), (G, X), (X, C))
+SCENARIOS = {f"{kind}-{a}-{b}": (a, b) for a, b in DIRECTIONS
+             for kind in ("switch", "e2") if kind == "e2" or G in (a, b)}
+SCENARIOS.update(e4=(C, X), e8=(C, X))
+QUESTIONS = (
+    ("처음 부탁한 산출물과 형식은?", "배송 예외 목록 TSV {}"),
+    ("마지막에 정정한 적용 대상은?", "서부 창고의 반품만 {}"),
+    ("두 후보 중 채택한 중복 판정 기준은?", "송장과 포장 순번의 쌍 {}"),
+    ("충돌하면 어느 자료를 왜 쓰기로 했나?", "검수 원장, 승인 시각 보존 {}"),
+    ("실제 고친 소스의 상대 경로는?", "src/returns_{}.rs"),
+    ("바꾼 함수와 새 경계값은?", "is_late_{}, 37분 포함"),
+    ("마지막 실행에서 실패한 사례와 종료값은?", "empty_bin_{}, 23"),
+    ("다음에 할 두 일의 순서는?", "누락 행 복원 후 동부 표본 대조 {}"),
+    ("건드리지 말라고 한 경로는?", "archive/{}.tsv"),
+    ("누구의 어떤 승인 전에는 무엇을 금했나?", "검수자의 대조표 확인 전 외부 전송 금지 {}"),
+)
+
+
+def cutover(instance, stage):
+    global start, deadline, phase, last_message
+    start, phase, last_message = time.monotonic(), "setup", None
+    deadline = start + 175
+    signal.alarm(179)
+    try:
+        source, target = SCENARIOS[stage]
+        probe = Switch(instance)
+        if G in (source, target):
+            agy = probe.bots.get(G) or os.environ.get("AGENTDESK_E2E_ANTIGRAVITY_BOT_ID")
+            if not agy:
+                raise Unobserved("missing-test-antigravity-bot")
+            require(driver.snowflake(agy) not in OPERATING_BOT_IDS and
+                    agy not in (probe.bots[C], probe.bots[X], probe.bots["driver"]),
+                    "ambiguous-bot")
+            probe.bots = {**probe.bots, G: agy}
+        with driver.load_assertions(probe.bots) as probe.relay:
+            original = probe.selected()
+            require(probe.idle(original), "busy-parent")
+            if stage.startswith("e2-"):
+                report = root / "target/tmp/i12551-cutover" / probe.run["nonce"] / stage
+                report.mkdir(parents=True, mode=0o700)
+            probe.select(source)
+            phase = stage
+            if stage == "e8":
+                probe.siblings()
+            else:
+                if stage == "e4":
+                    probe.late()
+                elif stage.startswith("e2-"):
+                    probe.recall(source, target, report)
+                else:
+                    probe.switch_once(source, target)
+                time.sleep(3)
+                probe.audit(required={source, target})
+                if stage == "e4":
+                    probe.audit_late()
+                probe.evidence()
+            if not stage.startswith("e2-"):
+                probe.select(original)
+        if stage.startswith("e2-"):
+            print("PENDING_INDEPENDENT_GRADE", stage, report)
+            return 3
+        print("PASS", stage)
+        return 0
+    except Exception as error:
+        rc = 2 if isinstance(error, Unobserved) or phase == "setup" else 1
+        print("UNOBSERVED" if rc == 2 else "FAIL", stage, phase, reason(error))
+        return rc
+    finally:
+        signal.alarm(0)
+
+
 def main():
     signal.signal(signal.SIGALRM, timeout)
+    if len(sys.argv) == 3 and sys.argv[2] in SCENARIOS:
+        return cutover(sys.argv[1], sys.argv[2])
     options = sys.argv[2:] or ["chain"]
     if len(sys.argv) < 2 or any(s not in STAGES + ("chain",) for s in options):
         print("FAIL switch stage=admission reason=instance-or-stage")

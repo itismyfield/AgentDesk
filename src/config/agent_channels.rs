@@ -28,17 +28,12 @@ impl<T: Into<String>> From<T> for AgentChannelConfig {
 pub(super) fn deserialize_channel<'de, D: Deserializer<'de>>(
     de: D,
 ) -> Result<Option<AgentChannelConfig>, D::Error> {
-    let mut raw = Option::<serde_yaml::Value>::deserialize(de)?;
-    if let Some(map) = raw.as_mut().and_then(serde_yaml::Value::as_mapping_mut) {
-        map.remove("a2ui_enabled");
-    }
-    raw.map(
-        |value| match ChannelEntry::deserialize(value).map_err(serde::de::Error::custom)? {
-            ChannelEntry::Target(target) => Ok(target.into()),
-            ChannelEntry::Binding(binding) => Ok(*binding),
-        },
+    Ok(
+        Option::<ChannelEntry>::deserialize(de)?.map(|entry| match entry {
+            ChannelEntry::Target(target) => target.into(),
+            ChannelEntry::Binding(binding) => *binding,
+        }),
     )
-    .transpose()
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
