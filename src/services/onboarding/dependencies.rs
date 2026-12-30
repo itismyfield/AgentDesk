@@ -270,7 +270,7 @@ pub(super) async fn optional_state(id: &str) -> ProgramState {
         "cua-driver" => binaries::desktop_driver_path()
             .filter(|path| path.is_file())
             .map(tokio::process::Command::new),
-        _ => runtime_command(id).ok().map(Into::into),
+        _ => runtime_command(id).ok().map(tokio::process::Command::from),
     };
     match command {
         Some(command) => command_state(id, command).await,
