@@ -1,7 +1,6 @@
 use super::fork_lineage::{Class, RowIds};
 use super::*;
 use crate::services::claude_tui::source_verify::FirstRecord;
-use crate::services::tui_o::shadow::capture::VerifiedPrefix;
 use crate::services::tui_o::shadow::identity::classify_with_version;
 use crate::services::tui_o::store::rotation::{BoundaryEvidence, HotCandidate};
 
@@ -105,44 +104,6 @@ impl<B: BindingEvents> Sources<B> {
         Ok(())
     }
 
-    async fn verify_child(
-        &mut self,
-        child: &Cursor,
-        stamp: Option<&Fingerprint>,
-    ) -> Result<bool, WriterAlarm> {
-        let Some(stamp) = stamp else { return Ok(false) };
-        let mut reader = self
-            .readers
-            .iter_mut()
-            .find(|reader| reader.source == child.source);
-        let through = child.captured_through;
-        let hash = child.prefix_hash.clone();
-        if let Some(prefix) = reader.as_ref().and_then(|r| r.verified_child.as_ref())
-            && prefix.matches(stamp, through, &hash)
-        {
-            return Ok(true);
-        }
-        let cached = reader
-            .as_mut()
-            .and_then(|reader| reader.verified_child.take());
-        let source = child.source.clone();
-        let checked = tokio::task::spawn_blocking(move || {
-            if !verified_first(&source) {
-                return None;
-            }
-            VerifiedPrefix::read(&source, through, &hash, cached.map(|p| (p, ())), || ())
-                .map(|pair| pair.0)
-        })
-        .await
-        .map_err(|error| halt(format!("child scan: {error}")))?;
-        let checked = checked.filter(|prefix| prefix.stamp() == stamp);
-        let valid = checked.is_some();
-        if let Some(reader) = reader {
-            reader.verified_child = checked;
-        }
-        Ok(valid)
-    }
-
     async fn boundary_proof<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
@@ -220,27 +181,39 @@ impl<B: BindingEvents> Sources<B> {
                             Vec::new()
                         ),
                         true,
+                        true,
+                        None
                     )
                     .await?,
-                    std::task::Poll::Ready(true)
+                    std::task::Poll::Ready(Some(_))
                 )
             {
                 return Ok(None);
             }
-        } else if !self.verify_child(&child, child_file.as_ref()).await? {
-            return Ok(None);
+        } else {
+            let cursor = child.clone();
+            if !tokio::task::spawn_blocking(move || {
+                verified_first(&cursor.source) && reopen(&cursor).is_ok()
+            })
+            .await
+            .map_err(|error| halt(format!("child scan: {error}")))?
+            {
+                return Ok(None);
+            }
         }
         let live_parent = parent.retired
             && replay
             && !child.retired
             && self.native.is_some()
             && writer.store().has_partial_spool(&candidate.parent);
-        let std::task::Poll::Ready(_) = self
+        let std::task::Poll::Ready(lineage) = self
             .read_lineage(
                 writer.store(),
                 &candidate.parent,
                 (parent_through, parent_hash.clone(), cuts),
                 parent.retired && !live_parent,
+                true,
+                None,
             )
             .await?
         else {
@@ -251,7 +224,7 @@ impl<B: BindingEvents> Sources<B> {
         {
             return Ok(None);
         }
-        let Some(lineage) = self.lineage.get(&source_key(&candidate.parent)) else {
+        let Some(lineage) = lineage else {
             if live_parent && renumbered::source_missing(&candidate.parent) {
                 return Err(renumbered::halt_if_missing(
                     &candidate.parent,
