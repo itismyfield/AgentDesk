@@ -29,6 +29,8 @@ follower = root / "scripts/wsl-follow-release.sh"
 files = [binary, source.sidecar(binary), root / "runtime/release-source.json"]
 state = root / "runtime/wsl-follow.json"
 previous = root / "bin/.wsl-previous"
+adapters = root / "acp-agents/node_modules"
+node_env = root / "runtime/wsl-node.env"
 hub = os.getenv("AGENTDESK_WSL_HUB_URL", "")
 macs = os.getenv("AGENTDESK_WSL_MACS", "").split()
 node = os.getenv("AGENTDESK_WSL_NODE_ID", "")
@@ -170,6 +172,41 @@ def stage(directory, sha, rid):
     return bundle, record["sha256"]
 
 
+def node_path():
+    home = Path.home()
+    paths = os.get_exec_path()
+    candidates = [*map(Path, paths), home / ".local/bin", *sorted(home.glob(".nvm/versions/node/*/bin")),
+                  *sorted(home.glob(".cache/*node*/node-v*-linux-x64/bin"))]
+    for folder in dict.fromkeys(candidates):
+        if folder.is_absolute() and os.pathsep not in str(folder) and (folder / "node").is_file():
+            try:
+                version = run(folder / "node", "--version", timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                continue
+            if (match := re.fullmatch(r"v(\d+)\.\d+\.\d+", version)) and int(match[1]) >= 22:
+                return os.pathsep.join(dict.fromkeys([str(folder), *paths]))
+
+
+def acp(bundle, path, prepared=None):
+    if adapters.parent.is_symlink() or (adapters.parent / "sets").is_symlink():
+        raise ValueError("ACP install directory is linked")
+    if adapters.exists() and not adapters.is_symlink():
+        raise ValueError("ACP node_modules is not a managed link")
+    env = dict(os.environ, PATH=path, REPO=str(bundle), ADK_REL=str(root), AGENTDESK_DEPLOY_SKIP_FRESHNESS="0")
+    script = '. "$REPO/scripts/lib/deploy_source.sh"; . "$REPO/scripts/lib/deploy_assets.sh"; '
+    if prepared is None:
+        script += '_stage_release_acp_agents >&2; printf %s "$ACP_AGENTS_SET"'
+    else:
+        env["ACP_AGENTS_SET"] = prepared
+        script += '_link_release_acp_agents'
+    try:
+        return run("bash", "-euc", script, env=env, timeout=600)
+    except subprocess.CalledProcessError as error:
+        code = re.search(r"npm (?:error|ERR!) code ([A-Z0-9_]+)", error.stderr)
+        reason = "link" if prepared else "npm ci or initialize"
+        raise RuntimeError(f"ACP {reason} failed" + (f" ({code[1]})" if code else "")) from error
+
+
 def server_running():
     return int(run("systemctl", "--user", "show", "--property=MainPID", "--value", unit, timeout=120)) != 0
 
@@ -223,7 +260,7 @@ def restore():
     for kind in ("missing", "saved"):
         base = previous / kind
         for path in sorted(base.rglob("*"), key=lambda p: root / p.relative_to(base) == follower):
-            if path.is_file():
+            if path.is_file() or path.is_symlink():
                 dest = root / path.relative_to(base)
                 if kind == "saved":
                     path.replace(dest)
@@ -240,20 +277,31 @@ def restore():
     start_server(restart=server_running())
 
 
-def activate(directory, bundle, sha, digest, running, old_boot):
+def activate(directory, bundle, sha, digest, running, old_boot, path, prepared):
     staged = directory / "assets"
     installer = runpy.run_path(str(bundle / "scripts/install_runtime_assets.py"))
     manifest = json.loads((bundle / "release-manifest.json").read_bytes())
     installed = installer["install"](bundle, root, history=manifest["asset_history"], stage=staged)
+    setting = "PATH=" + json.dumps(path, ensure_ascii=False) if path else "AGENTDESK_WSL_NODE_MISSING=1"
+    (staged / node_env.relative_to(root)).write_text(setting + "\n")
+    user_config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    dropin = user_config / "systemd/user" / (unit + ".d") / "agentdesk-wsl-node.conf"
+    config = directory / "wsl-node.conf"
+    config.write_text(f"[Service]\nEnvironmentFile=-{str(node_env).replace('%', '%%')}\n")
+    installer["atomic_write"](dropin, config)
+    run("systemctl", "--user", "daemon-reload")
     changes = {root / p.relative_to(staged): p for p in staged.rglob("*") if p.is_file()}
     changes.update({root / p: None for p, value in installed.items() if value is None})
     changes.update({dest: bundle / str(dest.relative_to(root)).removeprefix("bin/") for dest in files})
+    if prepared:
+        changes[adapters] = None
     backup = directory / "backup"
     for dest in changes:
-        saved = backup / ("saved" if dest.exists() else "missing") / dest.relative_to(root)
+        exists = dest.is_symlink() or dest.exists()
+        saved = backup / ("saved" if exists else "missing") / dest.relative_to(root)
         saved.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists():
-            os.link(dest, saved)
+        if exists:
+            os.link(dest, saved, follow_symlinks=False)
         else:
             saved.touch()
     backup.rename(previous)
@@ -265,7 +313,9 @@ def activate(directory, bundle, sha, digest, running, old_boot):
     try:
         for dest in sorted(changes, key=lambda path: path != follower):
             dest.parent.mkdir(parents=True, exist_ok=True)
-            if changes[dest] is None:
+            if dest == adapters:
+                acp(bundle, path, prepared)
+            elif changes[dest] is None:
                 dest.unlink(missing_ok=True)
             else:
                 changes[dest].replace(dest)
@@ -304,11 +354,14 @@ def follow(sha, current):
         return
     with tempfile.TemporaryDirectory(dir=binary.parent) as tmp:
         bundle, digest = stage(Path(tmp), sha, rid)
+        path = node_path()
+        prepared = acp(bundle, path) if path else None
         if before := wait_idle(sha):
-            return activate(Path(tmp), bundle, sha, digest, *before)
+            return activate(Path(tmp), bundle, sha, digest, *before, path, prepared)
 
 
 def main(lock, refresh):
+    refresh = refresh or (not previous.exists() and not node_env.exists())
     if previous.exists():
         if server_running():
             wait_idle()

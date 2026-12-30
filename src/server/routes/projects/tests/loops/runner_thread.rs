@@ -324,18 +324,41 @@ fn resumed_project_thread_relay_started_without_a_terminal_pg() {
         served.unwrap();
         return;
     }
-    if cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::resumed_project_thread_relay_started_without_a_terminal_pg"
-    )) {
+    run_thread(
+        concat!(
+            module_path!(),
+            "::resumed_project_thread_relay_started_without_a_terminal_pg"
+        ),
+        None,
+    );
+}
+
+#[test]
+fn missing_adapter_stops_project_and_notifies_thread_once_pg() {
+    run_thread(
+        concat!(
+            module_path!(),
+            "::missing_adapter_stops_project_and_notifies_thread_once_pg"
+        ),
+        Some(StartFault::Adapter),
+    );
+}
+
+enum StartFault {
+    Activation,
+    Adapter,
+}
+
+fn run_thread(name: &'static str, fault: Option<StartFault>) {
+    if cutover::test_override::isolated_binding_case(name) {
         std::thread::Builder::new()
             .stack_size(8 * 1024 * 1024)
-            .spawn(|| {
+            .spawn(move || {
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .unwrap()
-                    .block_on(Box::pin(resume_thread(false)));
+                    .block_on(Box::pin(resume_thread(fault)));
             })
             .unwrap()
             .join()
@@ -349,11 +372,11 @@ async fn repeated_project_thread_activation_failure_stops_with_a_reason_pg() {
         module_path!(),
         "::repeated_project_thread_activation_failure_stops_with_a_reason_pg"
     )) {
-        resume_thread(true).await;
+        resume_thread(Some(StartFault::Activation)).await;
     }
 }
 
-fn claude_fixture(root: &Path) -> crate::config::TestEnvVarGuard {
+fn claude_fixture(root: &Path, adapter: bool) -> crate::config::TestEnvVarGuard {
     use crate::services::claude_command::ClaudeBinary;
     let program = |name: &str, body: &str| {
         let path = root.join(name);
@@ -367,10 +390,12 @@ fn claude_fixture(root: &Path) -> crate::config::TestEnvVarGuard {
         r#"if [ "$1" = "--version" ]; then echo 9.9.9; exit; fi
 IFS= read -r request && printf '%s\n' "$request" >> "$0.started""#,
     );
-    program(
-        "acp-agents/node_modules/.bin/claude-agent-acp",
-        r#"exec "$CLAUDE_CODE_EXECUTABLE""#,
-    );
+    if adapter {
+        program(
+            "acp-agents/node_modules/.bin/claude-agent-acp",
+            r#"exec "$CLAUDE_CODE_EXECUTABLE""#,
+        );
+    }
     crate::services::agy_acp::CLAUDE_CLI
         .get_or_init(|| || ClaudeBinary::resolve().map(|(_, cli)| cli));
     crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -379,7 +404,7 @@ IFS= read -r request && printf '%s\n' "$request" >> "$0.started""#,
     )
 }
 
-async fn resume_thread(fail_activation: bool) {
+async fn resume_thread(fault: Option<StartFault>) {
     let (mut world, config) = remote_stage("claude", PARENT).await;
     chat::local_api::init(world.port, Some(world.site.pool.clone()));
     let _hosts = crate::config::session_hosts::force_config_for_test(&config);
@@ -423,7 +448,7 @@ async fn resume_thread(fail_activation: bool) {
     drop(first);
     let _restarted = boot();
     let root = crate::config::runtime_root().unwrap();
-    let _cli = claude_fixture(&root);
+    let _cli = claude_fixture(&root, !matches!(fault, Some(StartFault::Adapter)));
     let _rest = chat::test_fixtures::rest_for_test(world.discord.http.clone());
     let registry = Arc::new(chat::outbound::registry::new_registry());
     let mut shared = chat::make_shared_data_for_tests_with_storage(Some(world.site.pool.clone()));
@@ -459,7 +484,7 @@ async fn resume_thread(fail_activation: bool) {
         )
         .pop()
     };
-    if fail_activation {
+    if matches!(fault, Some(StartFault::Activation)) {
         use crate::services::tui_o::writer::activation::test_hook::{self, Step};
         world.busy.store(true, Ordering::SeqCst);
         wake_worker(&world).await;
@@ -502,6 +527,22 @@ async fn resume_thread(fail_activation: bool) {
     assert_eq!(runs.len(), 2);
     assert_eq!(runs[1]["evidence"]["thread_id"], thread);
     let writer = writer.unwrap();
+    if matches!(fault, Some(StartFault::Adapter)) {
+        let why = crate::services::agy_acp::MISSING_ADAPTER;
+        assert_eq!(runs[1]["outcome"], "stopped");
+        assert_eq!(runs[1]["evidence"]["error"], why);
+        leader.tick(&config).await.unwrap();
+        wake_worker(&world).await;
+        let card = world.site.get("/projects/remote/items/design").await;
+        assert_eq!(card["item"]["status"], "failed");
+        assert_eq!(card["item"]["waiting"]["text"], why);
+        assert_eq!(world.runs(&item).await.len(), 2);
+        let posts = world.discord.successful_requests_for(child);
+        assert_eq!(posts.iter().filter(|body| body.contains(why)).count(), 1);
+        writer.stop_and_join().await.unwrap();
+        world.site.close().await;
+        return;
+    }
     poll_within(
         async || {
             host::channel_accepts(child)

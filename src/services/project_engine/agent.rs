@@ -10,12 +10,13 @@ use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
 use crate::db::turns;
 use crate::domain::pipeline::{Candidate, Executor, Kind, Outcome, Run, Stage, State};
+use crate::services::agy_acp::{MISSING_ADAPTER, NODE_REQUIRED};
 use crate::services::git::{ProjectRepo, project_repo};
 use crate::services::org_schema::project_account;
 use crate::services::provider_usage::snapshots::project_reset;
 use crate::services::routines::discord_port::{
-    RoutineBotHttpPort, RoutineInputClaim, RoutineInputTarget, RoutineTurnStartRequest,
-    forward_receipt,
+    RoutineBotHttpPort, RoutineInputClaim, RoutineInputTarget, RoutineNotice,
+    RoutineTurnStartRequest, forward_receipt,
 };
 use crate::services::routines::provider_choice::{
     AgentProviderChannels, ProviderChoice, channel_snowflake,
@@ -24,6 +25,7 @@ use crate::services::session_host::thread_host;
 use crate::services::tui_o::{
     channel_policy::Adoption, cutover, ownership::execution, writer::host,
 };
+use crate::services::turn_orchestrator::HeadlessTurnStartError;
 
 pub const THREADS: &str = "threads";
 const START_MINUTES: i64 = 10;
@@ -749,7 +751,24 @@ impl Engine {
             prompt: work::prompt(open, &run, agent),
             origin_id: origin(&run),
         };
-        let turn = bots.start_agent_turn(&target, request).await?;
+        let turn = match bots.start_agent_turn(&target, request).await {
+            Ok(turn) => turn,
+            Err(error) => {
+                let Some(HeadlessTurnStartError::SetupFailed(why)) = error.downcast_ref() else {
+                    return Err(error);
+                };
+                if !matches!(why.as_str(), MISSING_ADAPTER | NODE_REQUIRED) {
+                    return Err(error);
+                }
+                if super::settle(&self.pool, config, &run, Outcome::Stopped, why).await? {
+                    let notice = RoutineNotice::Detection(format!("단계를 멈췄어요. {why}"));
+                    if let Err(error) = target.post_notice(thread, notice).await {
+                        tracing::warn!(%error, "project stop notice failed");
+                    }
+                }
+                return Ok(());
+            }
+        };
         mark(&self.pool, config, &run, |run, now| {
             run.evidence["turn_id"] = json!(turn.turn_id);
             run.evidence["told"] = json!(told);

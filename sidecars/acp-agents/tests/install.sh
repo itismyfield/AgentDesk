@@ -40,8 +40,17 @@ pinned_adapters_initialize_without_replacing_last_good_install() {
     [ "$(readlink "$LINK")" = "$good" ] || fail "a failed install replaced the last good one"
     "$REPO/sidecars/acp-agents/verify.mjs" "${good%/node_modules}" || fail "the last good set broke"
     [ "$(ls "$ADK_REL/acp-agents/sets" | wc -l)" -eq 1 ] || fail "a failed install left files behind"
+    REPO="$SOURCE_ROOT"
+    mv "$LINK/.bin/codex-acp" "$WORK/broken"
+    if _stage_release_acp_agents 2>/dev/null; then
+        fail "a cached set missing an adapter was accepted"
+    fi
 }
 
 node --test "$SOURCE_ROOT/sidecars/acp-agents/tests/verify.test.js"
 pinned_adapters_initialize_without_replacing_last_good_install
 echo "PASS: pinned_adapters_initialize_without_replacing_last_good_install"
+if [[ "$OSTYPE" == linux* ]]; then
+    cd "$SOURCE_ROOT"
+    WSL_ACP_SMOKE=1 python3 -m unittest tests.test_package_release.ReleasePackagingTests.test_wsl_follow_initializes_pinned_adapters
+fi

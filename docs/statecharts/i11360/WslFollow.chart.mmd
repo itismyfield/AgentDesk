@@ -10,7 +10,8 @@ stateDiagram-v2
     Lock --> [*] : 중복 실행
     Lock --> Recover : 단독 실행
     Recover --> Compare : 중단된 교체 복원, 소유 브랜치 정리
-    Compare --> [*] : 같은 판
+    Compare --> [*] : 같은 판, 설치 완료
+    Compare --> Find : 처음 합류 또는 자산 갱신 요청
     Compare --> Stop : 두 Mac 불일치 또는 상태 확인 실패
     Compare --> Find : 검증된 후속 커밋
     Find --> CheckTarget : 동일 커밋의 성공한 Linux 산출물
@@ -23,14 +24,17 @@ stateDiagram-v2
     Cleanup --> Stop : 정리 실패, 다음 실행에서 재확인
     CheckTarget --> Verify : 목표 유지
     CheckTarget --> Retarget : 목표 변경
-    Verify --> Wait : 실행 보고와 아카이브, 바이너리 검증 성공
+    Verify --> Prepare : 실행 보고와 아카이브, 바이너리 검증 성공
     Verify --> Retry : 커밋 또는 해시 불일치
+    Prepare --> Wait : 고정 목록으로 Claude와 Codex 설치 및 초기화 성공
+    Prepare --> Wait : Node 22 이상 없음, 공식 방식 제한 표시
+    Prepare --> Retry : 설치 또는 초기화 실패, 기존 판과 연결 유지
     Wait --> Wait : 활성 세션, 진행 중인 턴 또는 종료 처리
     Wait --> Retarget : 대기 중 목표 변경
     Retarget --> Compare : 이전 후보 폐기 후 한 번만 재선택
     Retarget --> Stop : 두 번째 변경
     Wait --> Swap : 유휴, 목표 재확인, 원본 보관
-    Swap --> Register : 교체 후 서버 시작 또는 재시작
+    Swap --> Register : 실행 파일과 자산, 서비스 환경, 준비한 연결 교체 후 서버 시작 또는 재시작
     Register --> [*] : 새 부팅과 실행 파일 일치, 원본 보관 해제
     Swap --> Restore : 교체 실패
     Register --> Restore : 등록 실패 또는 목표 변경

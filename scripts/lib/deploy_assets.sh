@@ -69,8 +69,14 @@ _stage_release_prompts() {
 
 _stage_release_acp_agents() {
     local source="$REPO/sidecars/acp-agents" sets="$ADK_REL/acp-agents/sets" staged
-    ACP_AGENTS_SET="$sets/$(_sha256_file "$source/package-lock.json")"
-    [ ! -d "$ACP_AGENTS_SET" ] || return 0
+    local digest
+    digest="$(_sha256_file "$source/package-lock.json")"
+    [ -n "$digest" ] || return 1
+    ACP_AGENTS_SET="$sets/$digest"
+    if [ -d "$ACP_AGENTS_SET" ]; then
+        [ "${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}" = 1 ] || node "$source/verify.mjs" "$ACP_AGENTS_SET"
+        return
+    fi
     if [ "${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}" = 1 ]; then
         echo "⚠ Offline/emergency deploy keeps the linked ACP adapters"
         ACP_AGENTS_SET=""

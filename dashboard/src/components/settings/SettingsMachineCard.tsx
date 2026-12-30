@@ -30,13 +30,16 @@ interface MachineProps {
 export function SettingsMachineCard({ open, onToggle, ...machine }: MachineProps & { open: boolean; onToggle: () => void }) {
   const { node, localId, leaseTtlSeconds, stale, now, tr } = machine;
   const connection = machineConnection(node, localId, stale, now, leaseTtlSeconds, tr);
+  const warning = node.capabilities.acp_node_missing === true
+    ? tr(" · 공식 방식은 Node 22 이상이 필요해요.", " · Official mode requires Node 22 or newer.")
+    : "";
   return (
     <SettingsDisclosure
       as="article"
       testId={`machine-node-${node.instance_id}`}
       tone={connection.tone}
       name={node.hostname || node.instance_id}
-      meta={`${nodeRoleLabel(node.effective_role, tr)} · ${connection.label}`}
+      meta={`${nodeRoleLabel(node.effective_role, tr)} · ${connection.label}${warning}`}
       open={open}
       onToggle={onToggle}
     >
