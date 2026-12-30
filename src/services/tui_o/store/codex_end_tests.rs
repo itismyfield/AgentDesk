@@ -222,6 +222,25 @@ fn seal_cas_first_writer_wins_and_end_retry_preserves_the_seal() {
 }
 
 #[test]
+fn unchanged_codex_end_does_not_wake_the_writer_again() {
+    use futures::FutureExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let end = record(93075003, 1);
+    let next = successor(&end);
+    append(root.path(), &end).unwrap();
+    seal(root.path(), end.channel, &end.end_id, &next).unwrap();
+    let listener = super::super::wake::Listener::new(end.channel);
+    read_durable(root.path(), end.channel).unwrap();
+    append(root.path(), &end).unwrap();
+    seal(root.path(), end.channel, &end.end_id, &next).unwrap();
+    assert!(listener.notified().now_or_never().is_none());
+    append(root.path(), &record(end.channel, 3)).unwrap();
+    assert!(listener.notified().now_or_never().is_some());
+    assert_eq!(read_durable(root.path(), end.channel).unwrap().len(), 2);
+}
+
+#[test]
 fn durable_read_rejects_published_unsynced_seal_until_the_same_evidence_is_durable() {
     let root = tempfile::tempdir().unwrap();
     let mut end = record(7, 1);
@@ -248,9 +267,9 @@ fn durable_read_rejects_published_unsynced_seal_until_the_same_evidence_is_durab
     assert_eq!(fs::read(path(root.path(), 7)).unwrap(), before);
 }
 
-#[test]
+#[tokio::test]
 #[cfg(unix)]
-fn channel_read_uses_its_own_store_root_and_reopened_reads_keep_the_durable_boundary() {
+async fn channel_read_uses_its_own_store_root_and_reopened_reads_keep_the_durable_boundary() {
     use crate::services::tui_o::store::tests::{enabled, sealed};
 
     let root = tempfile::tempdir().unwrap();
@@ -269,17 +288,17 @@ fn channel_read_uses_its_own_store_root_and_reopened_reads_keep_the_durable_boun
         ErrorKind::Other,
         None,
     );
-    assert!(channel.durable_codex_ends().is_err());
+    assert!(channel.durable_codex_ends().await.is_err());
     let reopened = store.open_channel(&era, 7).unwrap().unwrap();
     assert_eq!(reopened.codex_ends().unwrap(), [end.clone()]);
-    assert!(reopened.durable_codex_ends().is_err());
+    assert!(reopened.durable_codex_ends().await.is_err());
     drop(sync);
-    assert_eq!(reopened.durable_codex_ends().unwrap(), [end]);
+    assert_eq!(reopened.durable_codex_ends().await.unwrap(), [end]);
 }
 
-#[test]
+#[tokio::test]
 #[cfg(unix)]
-fn end_records_share_channel_store_root() {
+async fn end_records_share_channel_store_root() {
     use crate::services::tui_o::store::tests::{enabled, sealed};
 
     let root = tempfile::tempdir().unwrap();
@@ -294,7 +313,7 @@ fn end_records_share_channel_store_root() {
         assert_eq!(channel.runtime_root().err().as_deref(), missing);
         assert_eq!(channel.codex_end_path(), None);
         assert_eq!(channel.codex_ends().err().as_deref(), missing);
-        assert_eq!(channel.durable_codex_ends().err().as_deref(), missing);
+        assert_eq!(channel.durable_codex_ends().await.err().as_deref(), missing);
         assert_eq!(channel.durable_restart_ends().err().as_deref(), missing);
         assert_eq!(channel.clear_ends().err().as_deref(), missing);
     }

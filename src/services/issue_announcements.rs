@@ -150,7 +150,7 @@ pub(crate) async fn complete_open_issue_announcements_pg<C, F>(
     mainline_scanner: F,
 ) where
     C: FnOnce() -> Vec<IssueCompletionEvent>,
-    F: FnOnce(&str) -> Vec<i64>,
+    F: FnOnce(&str) -> Vec<i64> + Send + 'static,
 {
     let mut open_announcements = match load_open_announcements_for_repo_pg(pool, repo).await {
         Ok(announcements) => announcements,
@@ -182,7 +182,15 @@ pub(crate) async fn complete_open_issue_announcements_pg<C, F>(
         return;
     }
 
-    for issue_number in mainline_scanner(repo) {
+    let target = repo.to_owned();
+    let numbers = match tokio::task::spawn_blocking(move || mainline_scanner(&target)).await {
+        Ok(numbers) => numbers,
+        Err(error) => {
+            tracing::warn!("[github-sync] {repo}: mainline scan task failed: {error}");
+            return;
+        }
+    };
+    for issue_number in numbers {
         let Some(row) = open_announcements.remove(&issue_number) else {
             continue;
         };
@@ -240,13 +248,18 @@ async fn complete_loaded_issue_announcement_pg(
                      completion_pr_url = $5,
                      last_edit_error = NULL,
                      updated_at = NOW()
-                 WHERE repo = $1 AND issue_number = $2",
+                 WHERE repo = $1 AND issue_number = $2
+                   AND channel_id = $6 AND message_id = $7 AND created_at = $8
+                   AND completed_at IS NULL AND invalid_at IS NULL",
             )
             .bind(&event.repo)
             .bind(event.issue_number)
             .bind(event.kind.as_str())
             .bind(event.pr_number)
             .bind(&event.pr_url)
+            .bind(&row.channel_id)
+            .bind(&row.message_id)
+            .bind(row.created_at)
             .execute(pool)
             .await
             .map_err(|error| {
@@ -266,11 +279,16 @@ async fn complete_loaded_issue_announcement_pg(
                          ELSE invalid_at
                      END,
                      updated_at = NOW()
-                 WHERE repo = $1 AND issue_number = $2",
+                 WHERE repo = $1 AND issue_number = $2
+                   AND channel_id = $4 AND message_id = $5 AND created_at = $6
+                   AND completed_at IS NULL AND invalid_at IS NULL",
             )
             .bind(&event.repo)
             .bind(event.issue_number)
             .bind(&error)
+            .bind(&row.channel_id)
+            .bind(&row.message_id)
+            .bind(row.created_at)
             .execute(pool)
             .await
             .map_err(|update_error| {

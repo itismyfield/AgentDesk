@@ -49,7 +49,7 @@ impl BindingEvent {
 }
 
 impl<B: BindingEvents> Sources<B> {
-    pub(super) fn settle_codex_ends<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+    pub(super) async fn settle_codex_ends<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
     ) -> Result<(), WriterAlarm> {
@@ -58,10 +58,8 @@ impl<B: BindingEvents> Sources<B> {
         }
         self.codex_end_due = false;
         let store = writer.store();
-        let relevant = match store.codex_ends() {
-            Ok(records) => records
-                .iter()
-                .any(|record| self.codex_edge(store, record).is_some()),
+        let before = match store.codex_ends() {
+            Ok(records) => records,
             Err(_) => {
                 self.codex_end_due = self
                     .rotation
@@ -71,10 +69,14 @@ impl<B: BindingEvents> Sources<B> {
                 return Ok(());
             }
         };
-        if !relevant {
+        if !before
+            .iter()
+            .any(|record| self.codex_edge(store, record).is_some())
+        {
             return Ok(());
         }
-        let durable = store.durable_codex_ends();
+        let binding = *self.notice.borrow();
+        let durable = store.durable_codex_ends().await;
         let records = match durable {
             Ok(records) => records,
             Err(reason) => {
@@ -87,6 +89,14 @@ impl<B: BindingEvents> Sources<B> {
                 return Ok(());
             }
         };
+        if writer.stopping()
+            || binding != *self.notice.borrow()
+            || before != records
+            || writer.store().codex_ends().as_ref() != Ok(&records)
+        {
+            self.codex_end_due = true;
+            return Ok(());
+        }
         let Some((_, events)) = self.read_log(writer, 0)? else {
             return Ok(());
         };

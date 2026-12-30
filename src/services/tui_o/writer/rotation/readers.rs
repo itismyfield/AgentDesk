@@ -7,13 +7,20 @@ mod missing_park;
 const PARK_LOG_TARGET: &str = module_path!();
 
 impl<B: BindingEvents> Sources<B> {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn resume<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
         deriver: &mut UnitDeriver,
         owed: &mut impl Owe,
     ) -> Result<(), WriterAlarm> {
-        self.resume_with_clock(writer, deriver, owed, SystemTime::now(), &SystemTime::now)
+        run_for_test(self.resume_with_clock(
+            writer,
+            deriver,
+            owed,
+            SystemTime::now(),
+            &SystemTime::now,
+        ))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -24,19 +31,21 @@ impl<B: BindingEvents> Sources<B> {
         owed: &mut impl Owe,
         wall_now: SystemTime,
     ) -> Result<(), WriterAlarm> {
-        self.resume_with_clock(writer, deriver, owed, wall_now, &|| wall_now)
+        run_for_test(self.resume_with_clock(writer, deriver, owed, wall_now, &|| wall_now))
     }
 
-    pub(crate) fn resume_with_clock<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+    pub(crate) async fn resume_with_clock<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
         deriver: &mut UnitDeriver,
         owed: &mut impl Owe,
         wall_now: SystemTime,
-        check_clock: &dyn Fn() -> SystemTime,
+        check_clock: &(dyn Fn() -> SystemTime + Sync),
     ) -> Result<(), WriterAlarm> {
         let mut replay = ResumeReplay::new();
-        let result = self.resume_readers(writer, deriver, owed, wall_now, check_clock, &mut replay);
+        let result = self
+            .resume_readers(writer, deriver, owed, wall_now, check_clock, &mut replay)
+            .await;
         writer
             .boot
             .resume_replay(replay, result.is_ok().then_some(self.replayed));
@@ -59,13 +68,13 @@ impl<B: BindingEvents> Sources<B> {
         self.backfill_replayed(store, deriver, replay.backfill)
     }
 
-    fn resume_readers<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+    async fn resume_readers<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
         deriver: &mut UnitDeriver,
         owed: &mut impl Owe,
         wall_now: SystemTime,
-        check_clock: &dyn Fn() -> SystemTime,
+        check_clock: &(dyn Fn() -> SystemTime + Sync),
         replay: &mut ResumeReplay,
     ) -> Result<(), WriterAlarm> {
         self.replay_projection = deriver.replay_projection();
@@ -147,13 +156,19 @@ impl<B: BindingEvents> Sources<B> {
             })
             .collect();
         if checkpoint.is_some() {
-            self.reevaluate_boundaries(writer, deriver, owed, false, |_| true)?;
+            self.reevaluate_boundaries(writer, deriver, owed, false, |_| true)
+                .await?;
         }
         let bindings = logged.as_ref().map(|(raw, _)| raw.as_slice());
         for cursor in cursors {
             let key = self.owe_key(&cursor.source);
             let source = (&cursor.source, key.as_str());
-            self.sync_parent(writer.store(), &key, deriver, Some(&consumed))?;
+            if !self
+                .sync_parent(writer.store(), &key, deriver, Some(&consumed))
+                .await?
+            {
+                self.refined.push(cursor.source.clone());
+            }
             let missing_now = || renumbered::source_missing(&cursor.source);
             let reopened = (!cursor.retired).then(|| {
                 replay.costs.source_opens += 1;
@@ -339,7 +354,8 @@ impl<B: BindingEvents> Sources<B> {
             self.settle_cleared(writer)?;
             self.wake_resumed_proofs(writer)?;
         }
-        self.reconcile_boundary_pending(writer, deriver, owed, true)?;
+        self.reconcile_boundary_pending(writer, deriver, owed, true)
+            .await?;
         self.replayed = owed.finish_replay(writer.store().ledger());
         self.backfill_replayed(
             writer.store(),
@@ -592,7 +608,7 @@ impl<B: BindingEvents> Sources<B> {
         writer: &mut ChannelWriter<P, L, A>,
         index: usize,
         unsealed: bool,
-        check_clock: &dyn Fn() -> SystemTime,
+        check_clock: &(dyn Fn() -> SystemTime + Sync),
         source_open_verify: &mut Duration,
     ) -> Result<(), WriterAlarm> {
         let reader = &self.readers[index];
