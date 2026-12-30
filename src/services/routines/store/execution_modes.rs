@@ -60,7 +60,7 @@ impl RoutineStore {
     ) -> Result<HashMap<String, StoredExecutionDefinition>> {
         let rows: Vec<StoredExecutionDefinition> = sqlx::query_as(
             "SELECT id, execution_mode, runner, execution_strategy, script_ref,
-                    headless_failure_notice_limit
+                    headless_failure_notice_limit, wake_on_check
              FROM routines WHERE id = ANY($1)",
         )
         .bind(routine_ids)

@@ -13,7 +13,7 @@ impl RoutineStore {
             routine_select!(),
             " WHERE ",
             requester_scope!(),
-            " AND ($4::text IS NULL OR agent_id=$4) AND ($5::text IS NULL OR status=$5)
+            " AND ($4::text IS NULL OR agent_id=$4) AND CASE WHEN $5::text IS NULL THEN status <> 'detached' ELSE status=$5 END
               ORDER BY created_at DESC, id ASC"
         ))
         .bind(caller.channel_id)

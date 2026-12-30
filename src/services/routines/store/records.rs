@@ -39,6 +39,17 @@ pub struct RoutineRecord {
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+pub struct RoutineRunSummary {
+    pub id: String,
+    pub routine_id: String,
+    pub status: String,
+    pub action: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub result_json: Option<Value>,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
 pub struct RoutineRunRecord {
     pub id: String,
     pub routine_id: String,
