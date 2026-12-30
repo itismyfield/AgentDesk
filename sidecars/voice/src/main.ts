@@ -8,7 +8,7 @@ import { localModels, localTranscribe, ModelUnavailable, prepareModels } from '.
 import type { VoiceCall, VoiceEvent, VoiceFrame } from './events.ts'
 import { discord, startVoice } from './gateway.ts'
 import { modelConfig, price } from './model_config.ts'
-import { leftover, snowflake, type Api, type Job } from './results.ts'
+import { leftover, pendingRequests, snowflake, type Api, type Job } from './results.ts'
 import { voiceTransport } from './transport.ts'
 import { googleSpeech } from './tts.ts'
 
@@ -93,13 +93,13 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     session = undefined
     if (previous) closing = Promise.all([closing, previous.leave()]).then(() => {}, failed)
   }
-  const post = (to: typeof chat) => (ref: string, title: string, text: string) => to.card(room, ref, title, text)
   async function linger() {
     const { signal } = hush
     for (const until = Date.now() + lingerMs; !denied && !signal.aborted && Date.now() < until;) {
       {
         using late = openVoiceDb(gateway.stateDir)
-        if (!await leftover(late, path => get(path, undefined, signal), 'none', agentId!, post(roomChat(late, http, env.DISCORD_BOT_TOKEN!, failed, signal)))) return
+        const { card } = roomChat(late, http, env.DISCORD_BOT_TOKEN!, failed, signal)
+        if (!await leftover(late, path => get(path, undefined, signal), 'none', agentId!, card)) return
       }
       await timers.setTimeout(15_000, undefined, { signal }).catch(() => {})
     }
@@ -191,7 +191,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     await prepared.ready
     await chat.prune()
     const { interaction } = gemini(http, key), speak = speech(speechKey)
-    const binding = { guildId, channelId, parentId, ownerId, agentId, ownerVerified: true, externalConsent: true, callId: budget.callId }
+    const binding = { guildId, roomId: room, channelId, parentId, ownerId, agentId, ownerVerified: true, externalConsent: true, callId: budget.callId }
     function receive(event: VoiceEvent) {
       if (stopped) {
         if (farewell?.generation === event.generation) {
@@ -230,14 +230,14 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     hourly = setInterval(() => { try { prune(db); cleaning = cleaning.then(chat.prune).catch(failed) } catch { fatal() } }, 3_600_000)
     refresh = setInterval(() => {
       void confirm().catch(failed)
-      watching ??= leftover(db, get, `voice-${budget.callId}-`, agentId, post(chat)).catch(() => (failed(), 0)).finally(() => { watching = undefined })
+      watching ??= leftover(db, get, `voice-${budget.callId}-`, agentId, chat.card).catch(() => (failed(), 0)).finally(() => { watching = undefined })
     }, 10_000)
     let owed = false
     const finished = done.promise.then(() => {
       try {
         const timing = db.prepare(`SELECT end_ms,asr_ms,classified_ms,text_ms,sound_ms,reason FROM voice_answers
           JOIN voice_log USING(ref) WHERE call=? ORDER BY voice_log.rowid`).all(budget.callId)
-        owed = departed && !denied && !!db.prepare("SELECT 1 FROM recent_voice_requests WHERE state IN ('accepted','held','judging') AND created>voice_now()-86400").get()
+        owed = departed && !denied && pendingRequests(db).length > 0
         return { failures, limitReached, totals: budget.totals(), usage: budget.usage(), timing }
       } finally { db.close() }
     })

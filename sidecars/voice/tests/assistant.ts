@@ -15,7 +15,7 @@ export const settings = {
   VOICE_API_ORIGIN: 'https://voice.invalid', VOICE_API_TOKEN: 'server',
 }
 
-export function lab(stateDir: string) {
+export function lab(stateDir: string, room = settings.VOICE_CHANNEL_ID) {
   let receive: Parameters<Transport['open']>[0], ready: () => void, reconnect: () => void
   let stream: AudioReceiveStream, closed = false, disconnect: () => void
   const speaking = new SpeakingMap(), calls: string[] = [], notices: string[] = []
@@ -73,7 +73,7 @@ export function lab(stateDir: string) {
     },
     gateway, http, calls, notices, chat, closed: () => closed, disconnect: () => disconnect(),
     models: () => ({
-      async detect(pcm: Buffer): Promise<[number, Buffer][]> { return [[1, pcm]] },
+      async detect(pcm: Buffer): Promise<[number, Buffer][]> { return pcm.length ? [[1, pcm]] : [] },
       async end() { return true },
       async transcribe(pcm: Buffer) {
         if (pcm.some(Boolean)) process.send?.({ pcm: pcm.toString('hex') })
@@ -100,6 +100,7 @@ export function lab(stateDir: string) {
       speaking.emit('start', owner)
       stream.push(new AudioPacket(Buffer.from(new Encoder().encode(Buffer.from(pcm.buffer))), 0, 0, 1))
     },
+    endSpeech() { speaking.emit('end', owner) },
     depart() { dispatch('VOICE_STATE_UPDATE', { guild_id: guild, user_id: owner, channel_id: null }) },
   }
 }
