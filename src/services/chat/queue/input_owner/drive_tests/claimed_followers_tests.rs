@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::OnceLock;
 use crate::config::TestRuntimeRootGuard;
 
 fn original(channel: u64, n: u64) -> PendingQueueItem {
