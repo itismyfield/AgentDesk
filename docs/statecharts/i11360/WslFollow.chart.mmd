@@ -14,7 +14,7 @@ stateDiagram-v2
     Compare --> Stop : 두 Mac 불일치 또는 상태 확인 실패
     Compare --> Find : 검증된 후속 커밋
     Find --> CheckTarget : 동일 커밋의 성공한 Linux 산출물
-    Find --> Dispatch : 산출물 없음, 임시 브랜치 생성
+    Find --> Dispatch : 산출물 없음, 서버가 꺼져 있으면 옛 판으로 먼저 시작 후 임시 브랜치 생성
     Dispatch --> Watch : 발행 없이 Linux 실행 번호 수신
     Dispatch --> Cleanup : 요청 실패
     Watch --> Cleanup : 성공, 실패 또는 취소

@@ -107,6 +107,8 @@ def release(sha):
             items = github(f"actions/runs/{row['id']}/artifacts?name={artifact}")["artifacts"]
             if any(item["name"] == artifact and not item["expired"] for item in items):
                 return row["id"]
+    if not server_running():
+        start_server()
     branch = f"wsl-follow-{uuid.uuid4().hex}-{sha}"
     source.write(state, dict(sha=sha, branch=branch))
     try:
@@ -154,8 +156,8 @@ def stage(directory, sha, rid):
     return record["sha256"]
 
 
-def service(*args):
-    return run("systemctl", "--user", *args, unit, timeout=120)
+def server_running():
+    return int(run("systemctl", "--user", "show", "--property=MainPID", "--value", unit, timeout=120)) != 0
 
 
 def notify(*args):
@@ -163,29 +165,30 @@ def notify(*args):
         run("systemd-notify", *args, env=dict(os.environ, NOTIFY_SOCKET=notify_socket))
 
 
-def idle(local, running):
-    if local.get("active_session_count", 0) != 0:
-        return False
-    if not running:
-        return local.get("status") != "online"
-    health = api("health/detail", remote=False)
-    return (health["global_active"] == health["global_finalizing"] == 0
-            and not health.get("turn_presence_unknown") and local.get("status") == "online"
-            and all(p["runtime_state_complete"] and p["active_turns"] == 0 for p in health["providers"]))
+def start_server(restart=False):
+    notify("--ready")
+    run("systemctl", "--user", "restart" if restart else "start", unit, timeout=120)
 
 
 def wait_idle(sha=None):
     while True:
-        target, local = cluster()
-        if sha and target != sha:
-            return None
-        running = int(service("show", "--property=MainPID", "--value")) != 0
-        if idle(local, running):
-            latest, local = cluster()
-            if sha and latest != sha:
+        for _ in range(2):
+            target, local = cluster()
+            if sha and target != sha:
                 return None
-            if idle(local, running):
-                return running, (local.get("running_build") or {}).get("boot_id")
+            running = server_running()
+            online = local.get("status") == "online"
+            if running and not online:
+                raise RuntimeError("running WSL server is not registered with hub")
+            if online != running or local.get("active_session_count", 0) != 0:
+                break
+            if running:
+                health = api("health/detail", remote=False)
+                if (health["global_active"] != 0 or health["global_finalizing"] != 0 or health.get("turn_presence_unknown")
+                        or any(not p["runtime_state_complete"] or p["active_turns"] != 0 for p in health["providers"])):
+                    break
+        else:
+            return running, (local.get("running_build") or {}).get("boot_id")
         time.sleep(10)
 
 
@@ -197,8 +200,7 @@ def restore():
         elif (previous / (dest.name + ".absent")).exists():
             dest.unlink(missing_ok=True)
     shutil.rmtree(previous)
-    notify("--ready")
-    service("restart")
+    start_server(restart=True)
 
 
 def activate(directory, sha, digest, running, old_boot):
@@ -213,8 +215,7 @@ def activate(directory, sha, digest, running, old_boot):
     try:
         for dest in files:
             (directory / dest.name).replace(dest)
-        notify("--ready")
-        service("restart" if running else "start")
+        start_server(restart=running)
         for _ in range(30):
             target, local = cluster()
             build = local.get("running_build") or {}
@@ -244,11 +245,9 @@ def follow(sha, current):
         if cluster()[0] != sha:
             return False
         digest = stage(Path(tmp), sha, rid)
-        before = wait_idle(sha)
-        if before is None:
-            return False
-        activate(Path(tmp), sha, digest, *before)
-        return True
+        if before := wait_idle(sha):
+            activate(Path(tmp), sha, digest, *before)
+        return before is not None
 
 
 def main():

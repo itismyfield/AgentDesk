@@ -1,6 +1,7 @@
 """Exercise real zip/tar artifacts, not copies of packaging implementation."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import io
 import json
@@ -33,22 +34,20 @@ class ReleasePackagingTests(unittest.TestCase):
         validation = textwrap.dedent(workflow.split("python - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
         output = Path(self.temp.name) / "outputs"
 
-        def dispatch(**inputs):
+        for linux_only, publish in [("false", "false"), ("true", "false"), ("true", "true")]:
             output.write_text("")
             result = subprocess.run([sys.executable, "-c", validation], cwd=ROOT, capture_output=True, text=True,
                                     env={**os.environ, "GITHUB_EVENT_NAME": "workflow_dispatch",
-                                         "GITHUB_OUTPUT": str(output), "REQUEST_PUBLISH": "false",
-                                         "REQUEST_LINUX_ONLY": "false", **inputs})
-            return result, dict(row.split("=", 1) for row in output.read_text().splitlines())
-
-        for linux_only in ("false", "true"):
-            result, data = dispatch(REQUEST_LINUX_ONLY=linux_only)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(data["publish"], "false")
-        result, data = dispatch(REQUEST_LINUX_ONLY="true", REQUEST_PUBLISH="true")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("linux_only", result.stderr)
-        self.assertFalse(data)
+                                         "GITHUB_OUTPUT": str(output), "REQUEST_PUBLISH": publish,
+                                         "REQUEST_LINUX_ONLY": linux_only})
+            data = dict(row.split("=", 1) for row in output.read_text().splitlines())
+            if publish == "true":
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("linux_only", result.stderr)
+                self.assertFalse(data)
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(data["publish"], "false")
 
     def wsl_fixture(self):
         self.ignore_private_files()
@@ -182,12 +181,9 @@ class ReleasePackagingTests(unittest.TestCase):
 
         with (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "argv", ["-", str(script.parent)]),
               mock.patch.object(sys, "path", sys.path.copy()), mock.patch.object(sys, "stderr", io.StringIO()),
-              mock.patch("time.sleep", side_effect=[None] * 64), mock.patch.object(subprocess, "run", command)):
-            if failure:
-                with self.assertRaisesRegex(SystemExit, failure):
-                    exec(compile(program, str(script), "exec"), {})
-            else:
-                exec(compile(program, str(script), "exec"), {})
+              mock.patch("time.sleep", side_effect=[None] * 64), mock.patch.object(subprocess, "run", command),
+              self.assertRaisesRegex(SystemExit, failure) if failure else nullcontext()):
+            exec(compile(program, str(script), "exec"), {})
 
     @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_busy_then_idempotent(self):
