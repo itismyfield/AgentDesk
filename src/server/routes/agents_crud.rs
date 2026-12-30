@@ -155,16 +155,7 @@ fn agent_row(row: &PgRow, request_id: Option<&str>, config: Option<&Config>) -> 
         row.try_get("current_active_children").unwrap_or(0),
     );
     let discord_channel_cdx = text("discord_channel_cdx");
-    let channel = text("discord_channel_id").and_then(|id| id.parse::<u64>().ok());
-    let peer_keywords = config
-        .filter(|config| {
-            config
-                .secretary_scope(channel.unwrap_or_default(), Some(id))
-                .is_none()
-        })
-        .and_then(|config| config.agents.iter().find(|agent| agent.id == id))
-        .filter(|agent| agent.peer_directory)
-        .map(|agent| agent.peer_keywords.clone());
+    let peer_keywords = super::agents_directory::peer_keywords(row, config, id).cloned();
     AgentListItem {
         id: id.to_owned(),
         name: name.to_owned(),
@@ -198,102 +189,15 @@ pub(super) async fn list_agents(
     State(state): State<AppState>,
 ) -> AppResult<(StatusCode, Json<AgentListResponse>)> {
     let pool = require_db_pool(state.pg_pool_ref())?;
-    Ok(super::respond::ok(AgentListResponse {
-        agents: agent_list(pool).await?,
-    }))
-}
-
-async fn agent_list(pool: &sqlx::PgPool) -> AppResult<Vec<AgentListItem>> {
     let rows = crate::db::agent_read::list_agent_rows(pool)
         .await
         .map_err(AppError::database)?;
     let config = runtime_config_optional();
-    Ok(rows
+    let agents = rows
         .iter()
         .map(|row| agent_row(row, None, config.as_ref()))
-        .collect())
-}
-
-pub(super) async fn pick_agent(
-    pool: &sqlx::PgPool,
-    from: &str,
-    input_text: String,
-) -> Result<String, super::respond::Reply> {
-    use super::respond::ok;
-    use crate::services::agents::delegation::masked_text;
-    use crate::services::decision_gate::{
-        DecisionRequest, DecisionResult, DecisionValue, Feature, Question, Scope, installed,
-    };
-    let agents = agent_list(pool)
-        .await
-        .map_err(|_| super::respond::pool_unavailable())?;
-    let candidates: Vec<_> = agents
-        .iter()
-        .filter(|a| a.id != from)
-        .filter_map(|a| Some((a, a.peer_keywords.as_ref()?)))
         .collect();
-    if candidates.is_empty() {
-        return Ok(from.into());
-    }
-    let undecided = || {
-        let peers: Vec<_> = candidates.iter().map(|(a, keywords)| json!({
-            "id":a.id, "name":a.name_ko.as_ref().unwrap_or(&a.name), "peer_keywords":keywords
-        })).collect();
-        ok(json!({"ok":false,"reason":"undecided","candidates":peers}))
-    };
-    let gate = installed().ok_or_else(undecided)?;
-    if masked_text(&input_text) != input_text {
-        return Err(undecided());
-    }
-    let mut options = vec![
-        ("none".into(), "특정 담당의 일이 아니거나 애매함".into()),
-        (
-            "unlisted".into(),
-            "목록에 없는 이름을 불러 일을 시킴. 내용에 등장한 사람은 제외".into(),
-        ),
-    ];
-    for (index, (_, fields)) in candidates.iter().enumerate() {
-        let keywords = fields.join(", ");
-        options.push((
-            index.to_string(),
-            if keywords.is_empty() {
-                "분야 미지정".into()
-            } else {
-                masked_text(&keywords)
-            },
-        ));
-    }
-    let request = DecisionRequest {
-        scope: Scope { feature: Feature::Api },
-        template_version: "handoff-v1".into(),
-        input_text,
-        question: Question::Choice {
-            instructions: "다른 이름을 불러 일을 맡기면 분야와 관계없이 unlisted. 이름을 부르지 않으면 한 분야에 분명히 맞을 때만 그 담당을 고르고 나머지는 none.".into(),
-            options,
-        },
-    };
-    let attempt = tokio::time::timeout(std::time::Duration::from_secs(3), gate.decide(&request))
-        .await
-        .map_err(|_| undecided())?;
-    let DecisionResult::Answer {
-        choice: DecisionValue::Choice(id),
-        probabilities,
-        ..
-    } = attempt.result
-    else {
-        return Err(undecided());
-    };
-    match id.as_str() {
-        "unlisted" => Err(ok(json!({"ok":false,"reason":"unlisted"}))),
-        "none" => Ok(from.into()),
-        _ if probabilities[&id] <= 0.6 => Ok(from.into()),
-        _ => id
-            .parse::<usize>()
-            .ok()
-            .and_then(|index| candidates.get(index))
-            .map(|(agent, _)| agent.id.clone())
-            .ok_or_else(undecided),
-    }
+    Ok((StatusCode::OK, Json(AgentListResponse { agents })))
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]

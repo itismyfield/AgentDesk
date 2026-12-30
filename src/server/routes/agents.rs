@@ -632,7 +632,7 @@ async fn submit_handoff(
                 .routing_prompt
                 .take()
                 .unwrap_or_else(|| body.prompt.clone());
-            to_agent_id = super::agents_crud::pick_agent(pool, from, text).await?;
+            to_agent_id = super::agents_directory::pick_agent(pool, from, text).await?;
         }
         let mut prepared = handoff_origin(
             pool,
