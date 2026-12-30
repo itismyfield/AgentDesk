@@ -863,7 +863,11 @@ impl Fold {
                     Some(Inbound::Request { id, method, params }) => {
                         self.pending.insert(
                             entry.span.start,
-                            (id.clone(), method.clone(), params.clone()),
+                            (
+                                id.clone(),
+                                method.clone(),
+                                self.session.request_params(params.clone()),
+                            ),
                         );
                         true
                     }
@@ -876,7 +880,7 @@ impl Fold {
                         }
                         method == "session/update"
                             && wire::session_update(params, &prompt.session)
-                                .is_some_and(|update| update.is_progress())
+                                .is_some_and(|update| update.is_progress(self.session.turn.dialect))
                     }
                     _ => false,
                 };
@@ -1160,8 +1164,10 @@ impl Segments {
             }
             Record::Inbound { raw, .. } => match rpc::parse(raw) {
                 Some(Inbound::Request { id, method, params }) => {
-                    self.unanswered
-                        .insert(entry.span.start, (id, method, params));
+                    self.unanswered.insert(
+                        entry.span.start,
+                        (id, method, self.session.request_params(params)),
+                    );
                 }
                 Some(Inbound::Response { id, .. }) => {
                     self.requests.remove(&id);
@@ -1172,7 +1178,11 @@ impl Segments {
                     self.unanswered
                         .retain(|_, (id, _, _)| *id != params["requestId"]);
                 }
-                Some(Inbound::Notification { method, params }) if method == "session/update" => {
+                Some(Inbound::Notification { method, params })
+                    if method == "session/update"
+                        && (self.session.turn.dialect != Dialect::Codex
+                            || params["sessionId"] == self.session()) =>
+                {
                     if self.opens(&params) {
                         self.start(entry.span.start);
                     }
