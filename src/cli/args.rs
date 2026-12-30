@@ -445,7 +445,7 @@ mod tests {
             .filter(|topic| *topic != "<topic>")
             .collect();
         let index = crate::cli::guide::render(None, false).unwrap();
-        for topic in ["automation", "decisions"] {
+        for topic in ["automation", "decisions", "api-friction"] {
             assert!(topics.contains(&topic), "missing runtime shortcut {topic}");
             assert!(index.contains(&format!("`agentdesk guide {topic}`")));
         }
