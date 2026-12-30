@@ -3,7 +3,6 @@ mod agent_input_tests;
 mod agent_telemetry;
 pub mod agents;
 mod agents_crud;
-mod agents_directory;
 mod agents_input_result;
 mod agents_remote_requests;
 mod agents_setup;
