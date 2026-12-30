@@ -782,8 +782,11 @@ async fn hosted_session_catalog() {
         )
         .unwrap();
     }
+    let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+    let shared = command_runtime_with_registry(pool.clone(), &registry, ProviderKind::Claude);
+    registry.register("claude".into(), shared.clone()).await;
     let data = Data {
-        shared: crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone())),
+        shared,
         token: "fixture-token".into(),
         provider: ProviderKind::Claude,
     };
@@ -849,17 +852,19 @@ async fn hosted_session_catalog() {
         key
     );
     let rig = Rig::new().await;
+    let target = "claude|fed00000-0000-0000-0000-000000000001";
     crate::services::session_resume::catalog::scope_claude_home_for_tests(home, async {
         let prefix = rig
             .invoke(&data, "resume", Some(("session_id", "작업-0")))
             .await;
         let choices = prefix["choices"].as_array().unwrap();
         assert_eq!(choices.len(), 10);
-        assert!(
-            choices
-                .iter()
-                .all(|choice| uuid::Uuid::parse_str(choice["value"].as_str().unwrap()).is_ok())
-        );
+        assert!(choices.iter().all(|choice| {
+            choice["value"]
+                .as_str()
+                .and_then(|value| value.strip_prefix("claude|"))
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        }));
         let all = rig.invoke(&data, "resume", Some(("session_id", ""))).await;
         assert_eq!(all["choices"].as_array().unwrap().len(), 25);
         let empty = rig
@@ -874,8 +879,7 @@ async fn hosted_session_catalog() {
             )
             .unwrap();
         }
-        let target = "fed00000-0000-0000-0000-000000000001";
-        let transcript = directory.join(format!("{target}.jsonl"));
+        let transcript = directory.join("fed00000-0000-0000-0000-000000000001.jsonl");
         std::fs::write(
             &transcript,
             "{\"type\":\"ai-title\",\"aiTitle\":\"older target\"}\n",
@@ -916,6 +920,7 @@ async fn hosted_session_catalog() {
     })
     .await;
     drop(data);
+    drop(registry);
     pool.close().await;
     database.drop().await;
 }
