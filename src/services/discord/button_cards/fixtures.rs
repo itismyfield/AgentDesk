@@ -47,7 +47,9 @@ pub async fn pressed(pool: &PgPool, provider: &str, channel: u64, parent: u64) -
 pub async fn press_again(pool: &PgPool, provider: &str, channel: u64, token: &str) {
     use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     let discord = MockDiscord::start().await;
-    resume(pool, &discord.http, token).await.unwrap();
+    resume(pool, &discord.http, token, &RuntimeHttpCache::default())
+        .await
+        .unwrap();
     let revision =
         sqlx::query_scalar("SELECT displayed_revision FROM discord_chat_cards WHERE card_token=$1")
             .bind(token)
