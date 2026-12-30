@@ -155,7 +155,7 @@ run_case recovery_string 1 "$TMP_ROOT/recovery_string.json" 'unevaluable: health
 marker_template_output=$(MARKER_COVERAGE='marker-sentinel-%s' bash -s -- "$REGION" "$TMP_ROOT/tmux_dead.json" <<'CHILD'
 set -euo pipefail
 eval "$(<"$1")"; POST_DEPLOY_SMOKE_WEDGE_MARKER_COVERAGE="$MARKER_COVERAGE"; POST_DEPLOY_SMOKE_WEDGE_CLEAN_COVERAGE="${POST_DEPLOY_SMOKE_WEDGE_MARKER_COVERAGE/\%s/0}"
-POST_DEPLOY_SMOKE_EVIDENCE="${TMPDIR:-/tmp}/5244-marker-template.evidence"; POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY="$2"; POST_DEPLOY_SMOKE_FAILURES=(); POST_DEPLOY_SMOKE_WEDGE_COVERAGE="not run: wedge check did not execute"; : > "$POST_DEPLOY_SMOKE_EVIDENCE"
+POST_DEPLOY_SMOKE_EVIDENCE="${1%/*}/5244-marker-template.evidence"; POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY="$2"; POST_DEPLOY_SMOKE_FAILURES=(); POST_DEPLOY_SMOKE_WEDGE_COVERAGE="not run: wedge check did not execute"; : > "$POST_DEPLOY_SMOKE_EVIDENCE"
 if _post_deploy_smoke_check_wedges; then rc=0; else rc=$?; fi
 printf 'CASE_DONE rc=%s coverage=%s\n' "$rc" "$POST_DEPLOY_SMOKE_WEDGE_COVERAGE"
 CHILD
@@ -165,7 +165,7 @@ grep -q 'CASE_DONE rc=1 coverage=marker-sentinel-1' <<< "$marker_template_output
 missing_body_output=$(bash -s -- "$REGION" <<'CHILD'
 set -euo pipefail
 eval "$(<"$1")"
-POST_DEPLOY_SMOKE_EVIDENCE="${TMPDIR:-/tmp}/5244-missing.evidence"
+POST_DEPLOY_SMOKE_EVIDENCE="${1%/*}/5244-missing.evidence"
 POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY=""
 POST_DEPLOY_SMOKE_FAILURES=()
 POST_DEPLOY_SMOKE_WEDGE_COVERAGE="not run: wedge check did not execute"
@@ -179,12 +179,12 @@ grep -q 'CASE_DONE rc=1 coverage=unevaluable: /api/health/detail body unavailabl
 jq_missing_output=$(bash -s -- "$REGION" "$TMP_ROOT/clean.json" <<'CHILD'
 set -euo pipefail
 eval "$(<"$1")"
-POST_DEPLOY_SMOKE_EVIDENCE="${TMPDIR:-/tmp}/5244-jq-missing.evidence"
+POST_DEPLOY_SMOKE_EVIDENCE="${1%/*}/5244-jq-missing.evidence"
 POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY="$2"
 POST_DEPLOY_SMOKE_FAILURES=()
 POST_DEPLOY_SMOKE_WEDGE_COVERAGE="not run: wedge check did not execute"
 : > "$POST_DEPLOY_SMOKE_EVIDENCE"
-PATH="${TMPDIR:-/tmp}/does-not-contain-jq"
+PATH="${1%/*}/does-not-contain-jq"
 if _post_deploy_smoke_check_wedges; then rc=0; else rc=$?; fi
 printf 'CASE_DONE rc=%s coverage=%s\n' "$rc" "$POST_DEPLOY_SMOKE_WEDGE_COVERAGE"
 CHILD
@@ -197,7 +197,7 @@ run_contract_case() {
     output=$(COUNT_VALUE="$encoded_count" bash -s -- "$REGION" "$TMP_ROOT/clean.json" <<'CHILD'
 set -euo pipefail
 eval "$(<"$1")"
-POST_DEPLOY_SMOKE_EVIDENCE="${TMPDIR:-/tmp}/5244-contract.evidence"
+POST_DEPLOY_SMOKE_EVIDENCE="${1%/*}/5244-contract.evidence"
 POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY="$2"
 POST_DEPLOY_SMOKE_FAILURES=()
 POST_DEPLOY_SMOKE_WEDGE_COVERAGE="not run: wedge check did not execute"
@@ -221,7 +221,7 @@ run_contract_case count_empty ''
 observation_output=$(bash -s -- "$REGION" "$TMP_ROOT/observations.json" <<'CHILD'
 set -euo pipefail
 eval "$(<"$1")"
-POST_DEPLOY_SMOKE_EVIDENCE="${TMPDIR:-/tmp}/5244-observation.evidence"
+POST_DEPLOY_SMOKE_EVIDENCE="${1%/*}/5244-observation.evidence"
 POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY="$2"
 POST_DEPLOY_SMOKE_FAILURES=()
 POST_DEPLOY_SMOKE_WEDGE_COVERAGE="not run: wedge check did not execute"
@@ -285,7 +285,7 @@ POST_DEPLOY_SMOKE_WEDGE_COVERAGE="$COVERAGE"
 POST_DEPLOY_SMOKE_WEDGE_CLEAN_COVERAGE="$CLEAN_COVERAGE"
 POST_DEPLOY_SMOKE_DURABLE_COVERAGE="$DURABLE_COVERAGE"
 POST_DEPLOY_SMOKE_DURABLE_CLEAN_COVERAGE="$DURABLE_CLEAN_COVERAGE"
-POST_DEPLOY_SMOKE_EVIDENCE=/tmp/5244-disposition.evidence
+POST_DEPLOY_SMOKE_EVIDENCE="${1%/*}/5244-disposition.evidence"
 POST_DEPLOY_SMOKE_TMP_DIR=""
 POST_DEPLOY_SMOKE_FAILURES=()
 _run_post_deploy_functional_smoke() { return "$SMOKE_RC"; }
