@@ -164,11 +164,12 @@ pub(crate) fn prepare_claude_hosted_launch(
     let files =
         session::prepare_claude_tui_launch_with_continuation_owner(&launch_config, launch, false)?;
     session_prompt::record(launch_config.system_prompt.as_deref(), launch_config.resume);
-    project_trust::record_before_launch(
-        claude_home,
-        working_dir_path,
-        &crate::services::channel_roles::config_projection::configured_workspaces(),
-    );
+    if account.is_none() && claude_home.is_none() {
+        project_trust::record_before_launch(
+            working_dir_path,
+            &crate::services::channel_roles::config_projection::configured_workspaces(),
+        );
+    }
     let path = &files.launch_script_path;
     let written = std::fs::read_to_string(path)
         .map_err(|error| format!("read Claude TUI launch script: {error}"))
@@ -803,22 +804,50 @@ invalid
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
         let _bin = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &claude);
         let _home = Guard::set_path_after_shared_test_env_lock("HOME", &home);
-        let _config = Guard::set_path_after_shared_test_env_lock("CLAUDE_CONFIG_DIR", &home);
-        for (claude_home, dir) in [(None, &home), (Some(account.as_path()), &account)] {
+        let _config = Guard::remove_after_shared_test_env_lock("CLAUDE_CONFIG_DIR");
+        let _cswap = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CSWAP_PATH", &claude);
+        let launch = |cwd: &Path, claude_home: Option<&Path>, alias: Option<&str>| {
+            let name = "AgentDesk-claude-trust";
+            let prepared =
+                PreparedIncarnation::prepare("claude", name, Some(76000), Some(ID), false).unwrap();
+            super::prepare_claude_hosted_launch(
+                &prepared,
+                cwd,
+                (ID, None),
+                None,
+                (None, None, None),
+                "http://127.0.0.1:1".into(),
+                ("", claude_home, alias),
+            )
+            .unwrap();
+        };
+        let files = [
+            (account.join(".claude.json"), "{ \"projects\": {} }\n"),
+            (home.join(".claude.json"), "{}\n"),
+        ];
+        for (file, bytes) in &files {
+            std::fs::write(file, bytes).unwrap();
+        }
+        for (dir, alias) in [
+            (Some(account.as_path()), Some("work")),
+            (Some(account.as_path()), None),
+            (None, Some("work")),
+        ] {
+            launch(&plain, dir, alias);
+            for (file, bytes) in &files {
+                assert_eq!(
+                    std::fs::read(file).unwrap(),
+                    bytes.as_bytes(),
+                    "{file:?} {alias:?}"
+                );
+            }
+        }
+        for config_dir in [None, Some(&account)] {
+            let _config = config_dir
+                .map(|dir| Guard::set_path_after_shared_test_env_lock("CLAUDE_CONFIG_DIR", dir));
+            let dir = config_dir.unwrap_or(&home);
             let launch = |cwd: &Path| -> Value {
-                let name = "AgentDesk-claude-trust";
-                let prepared =
-                    PreparedIncarnation::prepare("claude", name, None, Some(ID), false).unwrap();
-                super::prepare_claude_hosted_launch(
-                    &prepared,
-                    cwd,
-                    (ID, None),
-                    None,
-                    (None, None, None),
-                    "http://127.0.0.1:1".into(),
-                    ("", claude_home, None),
-                )
-                .unwrap();
+                launch(cwd, None, None);
                 let raw = std::fs::read(dir.join(".claude.json")).unwrap();
                 serde_json::from_slice(&raw).unwrap()
             };
