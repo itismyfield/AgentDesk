@@ -69,10 +69,10 @@ fn menu(provider: &str, screen: &str) -> Option<(ChoiceRequest, usize)> {
         Regex::new(concat!(
             r"(?m)^ *(Select Model and Effort",
             r"|Approaching rate limits *\n +Switch to \S+ for lower credit usage\?",
-            r"|Usage limit reached *\n +Request a limit increase from your owner[^\n]*",
+            r"|Usage limit reached *\n +Request a limit increase from your owner[^\n]*(?:\n +[^1-9›\s][^\n]*){0,2}",
             r"|You can choose a rewrite to start a new chat with your earlier context:",
             r"|Start a new chat with a rewrite or switch models in this chat\.",
-            r"|Turn on Daybreak for this chat\?)\s+",
+            r"|Turn on Daybreak for (?:this chat|your next request)\?)\s+",
             r"((?: *(?:› )?[1-9]\. +\S[^\n]*\n(?: {5,}\S[^\n]*\n)*){2,9})",
             r"\s*(?:↓\s+)?enter select · esc back\s*\z"
         ))
