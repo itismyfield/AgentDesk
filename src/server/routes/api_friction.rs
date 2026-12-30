@@ -1,4 +1,5 @@
-use super::{AppState, respond};
+use super::respond;
+use crate::app_state::AppState;
 use crate::db::session_agent_resolution::{SessionAgentEvidence, resolve_session_agent_pg};
 use crate::domain::ids::ChannelId;
 use crate::error::{AppError, AppResult, ErrorCode};
@@ -6,6 +7,7 @@ use crate::services::api_friction::{
     ApiFrictionRecordContext, ApiFrictionReport, EXECUTION_HEADER, store_api_friction_report,
 };
 use crate::services::chat::session_runtime::known_thread_parent;
+use crate::services::chat::status::HealthRegistry;
 use axum::Json;
 use axum::extract::{State, rejection::JsonRejection};
 use axum::http::{HeaderMap, StatusCode};
@@ -29,7 +31,7 @@ fn inactive() -> AppError {
 }
 
 pub(super) async fn report(
-    State(state): State<AppState>,
+    State(state): State<AppState<HealthRegistry>>,
     headers: HeaderMap,
     body: Result<Json<ApiFrictionReport>, JsonRejection>,
 ) -> AppResult<respond::Reply> {
@@ -53,7 +55,8 @@ pub(super) async fn report(
     .await
     .map_err(respond::database_unavailable)?
     .ok_or_else(inactive)?;
-    let (channel_id, turn_id) = active_turn(&state, &session).await?;
+    let registry = state.health_registry.as_deref().ok_or_else(inactive)?;
+    let (channel_id, turn_id) = active_turn(registry, &session).await?;
     let parent = known_thread_parent(channel_id).map(|id| id.to_string());
     let agent = resolve_session_agent_pg(
         pool,
@@ -79,14 +82,16 @@ pub(super) async fn report(
     Ok(respond::ok(json!({"stored": stored})))
 }
 
-async fn active_turn(state: &AppState, session: &ActiveSession) -> AppResult<(ChannelId, String)> {
+async fn active_turn(
+    registry: &HealthRegistry,
+    session: &ActiveSession,
+) -> AppResult<(ChannelId, String)> {
     let channel = session
         .channel_id
         .parse::<u64>()
         .ok()
         .filter(|id| *id != 0)
         .ok_or_else(inactive)?;
-    let registry = state.health_registry.as_ref().ok_or_else(inactive)?;
     let runtime = registry
         .provider_runtimes()
         .await
