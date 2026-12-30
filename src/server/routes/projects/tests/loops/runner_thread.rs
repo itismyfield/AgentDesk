@@ -536,7 +536,7 @@ async fn resume_thread(fail_activation: bool) {
     );
     install();
     let initialization = poll_within(
-        async || {
+        async move || {
             let line = std::fs::read_to_string(&started).map_err(|e| e.to_string())?;
             serde_json::from_str::<Value>(&line).map_err(|e| e.to_string())
         },
