@@ -67,8 +67,13 @@ fn menu(provider: &str, screen: &str) -> Option<(ChoiceRequest, usize)> {
     });
     static CODEX: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"(?m)^ *(Select Model and Effort)\s+",
-            r"((?: *(?:› )?[1-9]\. +\S[^\n]*\n){2,9})",
+            r"(?m)^ *(Select Model and Effort",
+            r"|Approaching rate limits *\n +Switch to \S+ for lower credit usage\?",
+            r"|Usage limit reached *\n +Request a limit increase from your owner[^\n]*",
+            r"|You can choose a rewrite to start a new chat with your earlier context:",
+            r"|Start a new chat with a rewrite or switch models in this chat\.",
+            r"|Turn on Daybreak for this chat\?)\s+",
+            r"((?: *(?:› )?[1-9]\. +\S[^\n]*\n(?: {5,}\S[^\n]*\n)*){2,9})",
             r"\s*(?:↓\s+)?enter select · esc back\s*\z"
         ))
         .unwrap()
@@ -108,15 +113,23 @@ fn menu(provider: &str, screen: &str) -> Option<(ChoiceRequest, usize)> {
     let (Some((at, _)), None) = (marked.next(), marked.next()) else {
         return None;
     };
-    let mut options = Vec::new();
-    for (index, row) in rows() {
-        let row = row.trim().trim_start_matches(cursor).trim_start();
+    let mut options: Vec<(String, String)> = Vec::new();
+    for (_, line) in rows() {
+        let row = line.trim().trim_start_matches(cursor).trim_start();
         if !numbered {
             let label: Vec<_> = row.split_whitespace().collect();
             options.push((label.join(" "), String::new()));
             continue;
         }
-        let text = row.strip_prefix(&format!("{}. ", index + 1))?.trim_start();
+        let Some(text) = row.strip_prefix(&format!("{}. ", options.len() + 1)) else {
+            let (label, about) = options.last_mut()?;
+            let wraps_label = !line.starts_with("      ");
+            let wrapped = if wraps_label { label } else { about };
+            wrapped.push(' ');
+            wrapped.push_str(line.strip_prefix("     ")?.trim());
+            continue;
+        };
+        let text = text.trim_start();
         let (label, about) = text.split_once("  ").unwrap_or((text, ""));
         options.push((label.to_owned(), about.trim_start().to_owned()));
     }
