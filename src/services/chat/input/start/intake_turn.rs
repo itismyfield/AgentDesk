@@ -127,9 +127,9 @@ pub(super) async fn handle_text_message(
             let mut data = shared.core.lock().await;
             load_session_runtime_state(&mut data.sessions, channel_id).filter(|s| thread.accepts(&s.2))
         };
-        let mut channel_input = ChannelInput::new(preloaded_uploads, owner.is_some());
+        let mut channel_input = ChannelInput::new(shared, channel_id, preloaded_uploads, owner.is_some());
         if !pre_admission_control::may_complete_locally(user_text) {
-            channel_input.take(shared, channel_id).await;
+            channel_input.take().await;
             #[cfg(any(test, feature = "test-support"))]
             super::super::dispatch::after_upload_take(channel_id).await;
         }
@@ -284,7 +284,7 @@ pub(super) async fn handle_text_message(
                             (id, loaded, eff_path, provider_isolation_applied)
                         }
                     } else {
-                        channel_input.restore(shared, channel_id).await?;
+                        channel_input.restore().await?;
                         #[cfg(unix)]
                         if (thread.cwd.is_some() || early_thread_parent.is_some()) && let Some(owner) = owner.as_ref() {
                             owner.missing_workspace();
@@ -324,7 +324,7 @@ pub(super) async fn handle_text_message(
         let intake_runtime_transition = match transition {
             Ok(transition) => transition,
             Err(_) => {
-                channel_input.restore(shared, channel_id).await?;
+                channel_input.restore().await?;
                 if let Some(owner) = owner {
                     owner.hold_before_submit("intake_session_transition_busy").await;
                     crate::services::chat::queue::kick_after_transition(
@@ -374,16 +374,16 @@ pub(super) async fn handle_text_message(
         else {
             return pre_admission_control::handled_locally(owner).await;
         };
-        session.cleared = channel_input.take(shared, channel_id).await;
+        session.cleared = channel_input.take().await;
         if owner.is_none() {
-            channel_input.restore(shared, channel_id).await?;
+            channel_input.restore().await?;
             return Err("input owner unavailable".into());
         }
         let resumed = session
             .resume((shared, &provider, channel_id), intake_runtime_transition.guard(), None)
             .await;
         if let Err(reason) = resumed {
-            channel_input.restore(shared, channel_id).await?;
+            channel_input.restore().await?;
             drop(intake_runtime_transition);
             if let Some(owner) = owner {
                 owner.hold_before_submit(reason).await;
@@ -399,7 +399,7 @@ pub(super) async fn handle_text_message(
         ).await {
             Ok(owner) => owner,
             Err(()) => {
-                channel_input.restore(shared, channel_id).await?;
+                channel_input.restore().await?;
                 return Ok(IntakeExecution::Executed);
             }
         };
@@ -443,7 +443,7 @@ pub(super) async fn handle_text_message(
         .await;
 
         if !started {
-            channel_input.restore(shared, channel_id).await?;
+            channel_input.restore().await?;
             if let Some(owner) = owner {
                 owner.hold_before_submit("turn_claim_lost").await;
                 return Ok(IntakeExecution::Deferred);
@@ -517,7 +517,7 @@ pub(super) async fn handle_text_message(
         let prepared = match start.prepare(context, turn, Some(&mut intake_latency)).await {
             Ok(prepared) => prepared,
             Err(refused) => {
-                start.channel_input.deferred(shared, channel_id, &cancel_token, None).await;
+                start.channel_input.deferred(&cancel_token, None).await;
                 release_unstarted_turn(shared, channel_id, &cancel_token).await;
                 clear_view("attachment_prepare_failed").await;
                 return Err(match refused {
@@ -1231,9 +1231,7 @@ impl TurnStart<'_> {
                 Ok((handoff, host)) => (Some(handoff), host),
                 Err(error) => {
                     tracing::warn!(channel_id = channel.get(), %error, "agy recorded handoff refused before start");
-                    channel_input
-                        .deferred(shared, channel, &cancel, Some(&error))
-                        .await;
+                    channel_input.deferred(&cancel, Some(&error)).await;
                     return Err(SetupRefused { turn, error, owner });
                 }
             }

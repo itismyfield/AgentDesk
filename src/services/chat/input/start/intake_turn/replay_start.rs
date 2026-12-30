@@ -46,9 +46,7 @@ pub fn check<'a>(
                 let owned = owner.take();
                 let consumed = matches!(refused, StartStop::Consumed);
                 if !consumed {
-                    input
-                        .deferred(shared, ChannelId::new(turn.channel_id), cancel_token, None)
-                        .await;
+                    input.deferred(cancel_token, None).await;
                 }
                 crate::services::chat::mailbox_finish::release_unstarted_turn(
                     shared,

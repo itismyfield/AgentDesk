@@ -421,7 +421,8 @@ pub async fn start_reserved_headless_turn_admitted(
         "no_runtime_provider_session"
     };
 
-    let mut channel_input = super::intake_turn::race_loss::ChannelInput::default();
+    let mut channel_input =
+        super::intake_turn::race_loss::ChannelInput::new(shared, channel_id, Vec::new(), false);
     let session_was_cleared = if reservation.inputless() {
         shared
             .core
@@ -431,7 +432,7 @@ pub async fn start_reserved_headless_turn_admitted(
             .get(&channel_id)
             .is_some_and(|s| s.cleared)
     } else {
-        channel_input.take(shared, channel_id).await
+        channel_input.take().await
     };
 
     let continues = reservation.opening
@@ -454,9 +455,7 @@ pub async fn start_reserved_headless_turn_admitted(
         )
         .await;
     if let Err(reason) = resumed {
-        channel_input
-            .deferred(shared, channel_id, &cancel_token, None)
-            .await;
+        channel_input.deferred(&cancel_token, None).await;
         drop(session_transition_guard);
         unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
         #[cfg(unix)]
@@ -525,10 +524,7 @@ pub async fn start_reserved_headless_turn_admitted(
     let prepared = match start.prepare(context, turn, None).await {
         Ok(prepared) => prepared,
         Err(refused) => {
-            start
-                .channel_input
-                .deferred(shared, channel_id, &cancel_token, None)
-                .await;
+            start.channel_input.deferred(&cancel_token, None).await;
             *owner = start.owner.take();
             unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
             return Err(match refused {

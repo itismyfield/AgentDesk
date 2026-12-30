@@ -57,9 +57,10 @@ pub(super) async fn admitted_owner_uploads(
     };
     let channels = (channel_id, original_channel_id);
     notify(shared, channels, notice.into()).await;
-    let mut input = super::race_loss::ChannelInput::new(uploads, false);
-    input.take(shared, original_channel_id).await;
-    input.restore(shared, original_channel_id).await?;
+    let mut input =
+        super::race_loss::ChannelInput::new(shared, original_channel_id, uploads, false);
+    input.take().await;
+    input.restore().await?;
     Ok(None)
 }
 

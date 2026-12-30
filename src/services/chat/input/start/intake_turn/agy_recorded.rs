@@ -556,9 +556,7 @@ impl<P: LatePort> Handoff<P> {
         });
         let deferred = async |error: Option<&SetupError>| {
             let (owner, mut input) = owned()?;
-            input
-                .deferred(&shared, self.candidate.destination, &self.cancel, error)
-                .await;
+            input.deferred(&self.cancel, error).await;
             owner
         };
         let unsent = async |error: SetupError| {

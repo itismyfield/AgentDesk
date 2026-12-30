@@ -4236,8 +4236,8 @@ async fn failed_start(
         session.pending_uploads = waiting_files.clone();
         session.cleared = true;
     }
-    let mut input = ChannelInput::new(vec!["queue-file".into()], true);
-    input.take(&shared, channel).await;
+    let mut input = ChannelInput::new(&shared, channel, vec!["queue-file".into()], true);
+    input.take().await;
     let actor = shared.clone();
     let restarting = shared.clone();
     let restart_queue = tokio::spawn(async move {

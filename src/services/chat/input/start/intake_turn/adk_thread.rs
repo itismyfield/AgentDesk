@@ -40,7 +40,7 @@ pub(super) async fn turn_binding(
         return Ok(binding);
     }
     input
-        .restore(shared, channel)
+        .restore()
         .await
         .map_err(|error| Mismatch::KeepFront(error.to_string()))?;
     let reject = matches.contains(&Some(false))
@@ -152,7 +152,7 @@ mod route_claim_tests {
                 shared: &shared,
                 token: "route-fixture",
             };
-            let mut input = ChannelInput::default();
+            let mut input = ChannelInput::new(&shared, channel, Vec::new(), false);
             let uncertain = turn_binding(
                 &deps,
                 (

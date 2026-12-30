@@ -219,7 +219,7 @@ impl Request<'_> {
             return Ok(true);
         };
         if matches!(stop, StartStop::Deferred(_)) {
-            input.deferred(self.shared, self.channel, token, None).await;
+            input.deferred(token, None).await;
         }
         unwind_unstarted_turn(self.shared, self.channel, token).await;
         match stop {

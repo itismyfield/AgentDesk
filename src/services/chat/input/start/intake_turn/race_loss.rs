@@ -2,28 +2,36 @@ use super::*;
 
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 
-#[derive(Default)]
 pub struct ChannelInput {
+    shared: Arc<SharedData>,
+    channel: ChannelId,
     pub uploads: PendingUploads,
     taken: Option<(usize, bool)>,
     queued: bool,
 }
 
 impl ChannelInput {
-    pub fn new(uploads: PendingUploads, queued: bool) -> Self {
+    pub fn new(
+        shared: &Arc<SharedData>,
+        channel: ChannelId,
+        uploads: PendingUploads,
+        queued: bool,
+    ) -> Self {
         Self {
+            shared: shared.clone(),
+            channel,
             uploads,
             queued,
             taken: None,
         }
     }
 
-    pub async fn take(&mut self, shared: &SharedData, channel: ChannelId) -> bool {
+    pub async fn take(&mut self) -> bool {
         if let Some((_, cleared)) = self.taken {
             return cleared;
         }
-        let mut data = shared.core.lock().await;
-        let Some(session) = data.sessions.get_mut(&channel) else {
+        let mut data = self.shared.core.lock().await;
+        let Some(session) = data.sessions.get_mut(&self.channel) else {
             return false;
         };
         let cleared = std::mem::take(&mut session.cleared);
@@ -33,7 +41,7 @@ impl ChannelInput {
         cleared
     }
 
-    pub async fn restore(&mut self, shared: &SharedData, channel: ChannelId) -> Result<(), Error> {
+    pub async fn restore(&mut self) -> Result<(), Error> {
         let cleared = self.taken.take().map(|(count, cleared)| {
             if self.queued {
                 self.uploads.truncate(count);
@@ -44,28 +52,22 @@ impl ChannelInput {
             return Ok(());
         }
         let restore = (std::mem::take(&mut self.uploads), cleared);
-        if shared.return_intake_input(channel, restore).await {
+        if self.shared.return_intake_input(self.channel, restore).await {
             Ok(())
         } else {
             Err("could not restore session uploads after deferred intake".into())
         }
     }
 
-    pub async fn deferred(
-        &mut self,
-        shared: &SharedData,
-        channel: ChannelId,
-        cancel: &CancelToken,
-        refusal: Option<&SetupError>,
-    ) {
+    pub async fn deferred(&mut self, cancel: &CancelToken, refusal: Option<&SetupError>) {
         if cancel.cancel_source_kind()
             == Some(crate::services::provider::CancelSource::ExplicitStop)
             || matches!(refusal, Some(SetupError::AlreadySettled(_)))
         {
             return;
         }
-        if let Err(error) = self.restore(shared, channel).await {
-            tracing::warn!(channel_id = channel.get(), %error, "deferred input unavailable");
+        if let Err(error) = self.restore().await {
+            tracing::warn!(channel_id = self.channel.get(), %error, "deferred input unavailable");
         }
     }
 }
