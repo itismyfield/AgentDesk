@@ -217,14 +217,6 @@ pub(in crate::services::chat) mod native {
         .await
     }
 
-    async fn refresh(shared: &Arc<crate::services::chat::SharedData>) {
-        let config = crate::config_live_reload::current();
-        let tui_o = config
-            .as_deref()
-            .map(crate::services::tui_o::channel_policy::tui_o_of);
-        (shared.runtime_ports.refresh_writers)(shared, &shared.provider, tui_o).await;
-    }
-
     pub async fn admit_with(
         data: &Data,
         channel: ChannelId,
@@ -241,11 +233,21 @@ pub(in crate::services::chat) mod native {
         }
         let conversation = known_conversation(data, channel).await;
         let fresh = adopted && !old && conversation.is_none();
+        let refresh = {
+            let shared = Arc::clone(shared);
+            async move {
+                let config = crate::config_live_reload::current();
+                let tui_o = config
+                    .as_deref()
+                    .map(crate::services::tui_o::channel_policy::tui_o_of);
+                (shared.runtime_ports.refresh_writers)(&shared, &shared.provider, tui_o).await;
+            }
+        };
         if let Some(pool) = shared.pg_pool.as_ref().filter(|_| fresh) {
             let lookup = canonical_lookup(pool, &shared.token_hash, provider, channel);
             if Switch::save_first_mode(pool, channel.get(), wanted, lookup).await? {
                 if wanted == Mode::Tui && *provider != ProviderKind::Antigravity {
-                    refresh(shared).await;
+                    refresh.await;
                 }
                 return Ok(None);
             }
@@ -261,7 +263,8 @@ pub(in crate::services::chat) mod native {
                 use futures::FutureExt;
                 let open = async {
                     if wanted == Mode::Tui {
-                        Switch::prepare_screen(id, &shared.provider, refresh(&shared)).await?;
+                        use crate::services::tui_o::cutover::intake_route::prepare_screen;
+                        prepare_screen(id, &shared.provider, refresh).await?;
                     }
                     start.await
                 };
