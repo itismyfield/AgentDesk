@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import redirect_stdout
 import hashlib
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 
@@ -22,6 +25,26 @@ def runtime_assets(root: Path, contract: Path | None = None) -> tuple[str, ...]:
         if path.is_absolute() or ".." in path.parts or "\\" in asset or str(path) != asset or asset == ".":
             raise ValueError(f"unsafe runtime asset: {asset}")
     return assets
+
+
+def asset_history(root, revision, paths):
+    if not paths:
+        return {}
+    git = ["git", "--no-replace-objects", "-C", str(root)]
+    changes = subprocess.check_output([*git, "log", "--first-parent", "--no-renames", "--raw", "-z",
+                                       "--no-abbrev", "--format=", revision, "--", *paths]).split(b"\0")
+    versions = [(path.decode(), entry.split()[3]) for entry, path in zip(changes[::2], changes[1::2])
+                if entry.split()[1] in (b"100644", b"100755")]
+    blobs = io.BytesIO(subprocess.check_output([*git, "cat-file", "--batch"],
+                                               input=b"".join(oid + b"\n" for _, oid in versions)))
+    history = {}
+    for path, oid in versions:
+        found, kind, size = blobs.readline().split()
+        if found != oid or kind != b"blob":
+            raise ValueError("unexpected runtime asset history")
+        history.setdefault(path, []).append(hashlib.sha256(blobs.read(int(size))).hexdigest())
+        blobs.readline()
+    return history
 
 
 def sha256(path: Path) -> str:
@@ -69,7 +92,7 @@ def atomic_copy(source: Path, destination: Path) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def install(source: Path, destination: Path, contract: Path | None = None) -> None:
+def install(source: Path, destination: Path, contract: Path | None = None, *, history=None, stage=None, retired=()):
     source = source.resolve()
     destination = destination.absolute()
     ledger_relative = Path("runtime/install-assets.json")
@@ -80,29 +103,65 @@ def install(source: Path, destination: Path, contract: Path | None = None) -> No
     if not isinstance(prior, dict) or any(not isinstance(k, str) or not isinstance(v, str)
                                          for k, v in prior.items()):
         raise ValueError("invalid runtime asset ledger")
-    managed = dict(prior)
+    output = stage or destination
+    ledger = output / ledger_relative
     files = asset_files(source, contract)
-    for relative in files:
+    if history is None:
+        history = asset_history(source, "HEAD", files) if (source / ".git").exists() else {}
+    installed = {}
+    for relative in [*files, *retired]:
         target = destination / relative
         if linked_path(destination, Path(relative)) or (target.exists() and not target.is_file()):
             print(f"Preserved operator asset: {relative}")
             continue
-        if target.exists() and sha256(target) != prior.get(relative):
+        current = sha256(target) if target.exists() else None
+        digest = None if relative in retired else sha256(source / relative)
+        if current and current != digest and current != prior.get(relative) and current not in history.get(relative, ()):
             print(f"Preserved operator asset: {relative}")
             continue
-        atomic_copy(source / relative, target)
-        managed[relative] = sha256(target)
+        if digest is None:
+            target.unlink(missing_ok=True)
+            prior.pop(relative, None)
+            continue
+        if current != digest:
+            atomic_copy(source / relative, output / relative)
+            if sha256(output / relative) != digest:
+                raise ValueError(f"installed runtime asset checksum mismatch: {relative}")
+        installed[relative] = digest
     ledger.parent.mkdir(parents=True, exist_ok=True)
     descriptor, name = tempfile.mkstemp(prefix=".install-assets-", dir=ledger.parent)
     temporary = Path(name)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(managed, stream, indent=2, sort_keys=True)
+            json.dump({**prior, **installed}, stream, indent=2, sort_keys=True)
             stream.write("\n")
         os.replace(temporary, ledger)
     finally:
         temporary.unlink(missing_ok=True)
-    print(f"Installed runtime asset contract: {len(files)} files")
+    return installed
+
+
+def install_revision(root, destination, revision, guides_only):
+    contract = Path(__file__).with_name("runtime-assets.txt")
+    prefixes = ("prompts/",) if guides_only else ("prompts/", "scripts/")
+    paths = [path for path in runtime_assets(root, contract) if path.startswith(prefixes)]
+    git = ["git", "--no-replace-objects", "-C", str(root)]
+    names = subprocess.check_output([*git, "ls-tree", "-rz", "--name-only", revision, "--", *paths])
+    files = [path.decode() for path in names.split(b"\0") if path]
+    retired = {name for name in paths if name.startswith("prompts/") and name not in files and not guides_only}
+    if not files or not set(files).issubset(paths):
+        raise ValueError("unexpected release asset layout")
+    data = subprocess.check_output([*git, "archive", revision, "--", *files])
+    with tempfile.TemporaryDirectory() as tmp, tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        if {m.name for m in archive if m.isfile()} != set(files):
+            raise ValueError("missing or linked release asset")
+        archive.extractall(tmp, filter="data")
+        with redirect_stdout(sys.stderr):
+            installed = install(Path(tmp), destination, contract, history=asset_history(root, revision, paths),
+                                retired=retired)
+    if guides_only and set(installed) != set(files):
+        raise ValueError("guide sync incomplete because operator guidance was preserved")
+    return hashlib.sha256(json.dumps(installed, sort_keys=True).encode()).hexdigest()
 
 
 if __name__ == "__main__":
@@ -110,8 +169,14 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path)
     parser.add_argument("--contract", type=Path)
+    parser.add_argument("--revision")
+    parser.add_argument("--guides-only", action="store_true")
     args = parser.parse_args()
     try:
-        install(args.source, args.destination, args.contract)
+        if args.revision:
+            print(install_revision(args.source, args.destination, args.revision, args.guides_only))
+        else:
+            installed = install(args.source, args.destination, args.contract)
+            print(f"Installed runtime asset contract: {len(installed)} files")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"Runtime asset installation failed: {error}")
