@@ -1,9 +1,10 @@
 use adk_runtime::services::tui_task_card::truncate_chars_ascii;
 use sqlx::{PgConnection, PgPool};
 
+use crate::domain::tool_summary;
 use crate::github::{
     CreatedIssue,
-    issue_format::{IssueDraft, PreparedIssue},
+    issue_format::{IssueDraft, PreparedIssue, public_line},
 };
 use crate::services::github_issue_creation::{
     GitHubIssueCreateRequest, create_github_issue_with_side_effects,
@@ -214,12 +215,16 @@ fn prepare_issue(
         .map_err(|e| e.to_string())?;
     let public = |line: &str| public_text(line, hosts.as_ref());
     let lines = lines.iter().map(|line| public(line)).collect();
-    let title = public_line(&public(&pattern.summary))?;
+    let plain = public_line(public(&pattern.summary));
+    let title = tool_summary::safe_section(&plain).ok_or("공개할 수 없는 신고 제목입니다.")?;
+    let markdown =
+        |line: &str| tool_summary::text(line, 239).ok_or("공개할 수 없는 신고 문장입니다.");
+    let summary = markdown(&plain)?;
     let fix = fix.map(public);
     let change = if let Some(text) = &fix {
-        public_line(text)?
+        markdown(&public_line(text.clone()))?
     } else {
-        let subject = truncate_chars_ascii(&title, 60);
+        let subject = truncate_chars_ascii(&summary, 60);
         format!("‘{subject}’ 상황을 다시 시도해도 막히지 않는다.")
     };
     let kind = match pattern.friction_type.replace(['_', ' '], "-").as_str() {
@@ -228,7 +233,8 @@ fn prepare_issue(
         _ => "API 사용",
     };
     IssueDraft {
-        title,
+        title: truncate_chars_ascii(&title, 237),
+        summary: Some(summary),
         background: format!("{kind} 관련 신고가 {}건 들어왔다.", pattern.event_count),
         dod_summaries: [(1, truncate_chars_ascii(&change, 91))].into(),
         dod: vec![fix.unwrap_or_else(|| change.clone())],
@@ -238,12 +244,6 @@ fn prepare_issue(
     }
     .prepare()
     .map_err(|errors| errors.join(", "))
-}
-
-fn public_line(text: &str) -> Result<String, &'static str> {
-    let plain = text.replace("/api/", "API ").replace(['<', '>'], " ");
-    let plain = crate::utils::format::normalize_whitespace(&plain);
-    crate::domain::tool_summary::text(&plain, 239).ok_or("공개할 수 없는 신고 문장입니다.")
 }
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -261,7 +261,7 @@ fn public_text(line: &str, hosts: Option<&regex::Regex>) -> String {
         Regex::new(r"(?i)[0-9]{15,}|(?:host(?:name)?|machine|node|컴퓨터|호스트)[ =:]+[a-z0-9._-]+|(?:desktop|laptop)-[a-z0-9-]+|[a-z0-9.-]+[.](?:local|internal|lan)\b").unwrap()
     });
     let line = crate::utils::redact::redact_known_secrets(line);
-    let line = crate::domain::tool_summary::redact_token_prefixes(&line);
+    let line = tool_summary::redact_token_prefixes(&line);
     let line = crate::domain::tool_text::redact_sensitive_for_placeholder(&line);
     let safe = PRIVATE.replace_all(&line, "***");
     match hosts {
@@ -392,8 +392,10 @@ mod retention_pg_tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert!(title.starts_with("채널 "));
-        assert!(body.starts_with(&title));
+        assert!(title.starts_with("채널 ***"));
+        assert!(!title.contains('\\'));
+        assert!(body.starts_with(r"채널 \*\*\*"));
+        assert_eq!(body.lines().next().unwrap().replace('\\', ""), title);
         assert!(body.contains("목록(채널, 프로바이더)"));
         assert!(body.contains("### 기준 1 원문"));
         let visible = body.split_once("<details>").unwrap().0;
@@ -615,7 +617,7 @@ mod tests {
         pattern.docs_category = None;
         pattern.friction_type = "unknown".into();
         pattern.summary = format!(
-            "## 작업이 멈춤\r\n- [x] @someone `GET /api/sessions` WorkerOne {}",
+            "## 작업이 멈춤\r\n- [x] @someone `GET /api/github/issues/create` WorkerOne {}",
             "확인".repeat(180)
         );
         pattern.workaround = None;
@@ -624,7 +626,12 @@ mod tests {
         let issue = prepare_issue(&pattern, Vec::new(), &["workerone".into()]).unwrap();
         let (visible, body) = issue.body().split_once("<details>").unwrap();
         assert!(issue.title().chars().count() <= 240);
-        assert_eq!(visible.lines().next(), Some(issue.title()));
+        assert!(issue.title().contains("작업이 멈춤"));
+        assert!(!issue.title().contains(['\\', '\n', '\r']));
+        assert!(!issue.title().contains("@someone"));
+        assert!(!issue.title().contains("github/issues"));
+        assert!(!issue.title().contains("WorkerOne"));
+        assert!(visible.lines().next().unwrap().contains("작업이 멈춤"));
         assert!(!issue.body().contains("WorkerOne"));
         assert!(!visible.contains("안내"));
         assert!(!visible.contains("@someone"));
@@ -693,5 +700,44 @@ mod tests {
         assert!(body.contains("- itismyfield/AgentDesk#1835: repo issue evidence"));
         assert!(body.contains("- card card-1: card evidence"));
         assert!(body.contains("- runtime observation: runtime evidence"));
+
+        let mut report = docs;
+        report.summary = "세션 `current_model` (claude↔codex) 값이 없다".into();
+        report.suggested_fix =
+            Some("Kanban GET 카드 조회 엔드포인트를 /api/docs/kanban에 게시하세요.".into());
+        let issue = prepare_issue(&report, vec![], &[]).unwrap();
+        let (visible, details) = issue.body().split_once("<details>").unwrap();
+        assert_eq!(issue.title(), report.summary);
+        assert!(visible.starts_with(r"세션 \`current\_model\` \(claude↔codex\) 값이 없다"));
+        let criterion = visible.split_once("## 완료 기준\n- [ ] ").unwrap().1.trim();
+        assert!(criterion.starts_with("Kanban GET 카드 조회 엔드포인트를"));
+        assert!(criterion.ends_with("게시하세요."));
+        assert!(!visible.contains("docs/kanban"));
+        assert!(details.contains(report.suggested_fix.as_deref().unwrap()));
+
+        for (summary, hidden) in [
+            (
+                "provider 전환 시 agentdesk.yaml 파일을 직접 고쳐야 한다",
+                "agentdesk.yaml",
+            ),
+            (
+                "GET /api/agents returns error when id is missing",
+                " error ",
+            ),
+            (
+                "GET /api/docs/kanban 응답에 필드 설명이 없다",
+                "docs/kanban",
+            ),
+            ("src/services/discord/ 변경 확인 필요", "src/services"),
+            ("abcdeff 변경 후 1234567건 누락", "abcdeff"),
+        ] {
+            report.summary = summary.into();
+            let issue = prepare_issue(&report, vec![], &[]).unwrap();
+            let (visible, details) = issue.body().split_once("<details>").unwrap();
+            assert!(!issue.title().contains(hidden) && !visible.contains(hidden));
+            assert!(details.contains(summary));
+        }
+        report.summary = "provider 전환 API가 없어 agentdesk.yaml을 직접 고쳐야 한다".into();
+        assert!(prepare_issue(&report, vec![], &[]).is_ok());
     }
 }

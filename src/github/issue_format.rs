@@ -40,6 +40,28 @@ static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
 static TASK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:(?:[-+*]|\d+[.)])\s+)?\[[ xX]?\]").unwrap());
 
+fn private_fragment(text: &str) -> Option<regex::Match<'_>> {
+    PRIVATE.find(text).or_else(|| {
+        HASH.find_iter(text)
+            .find(|m| m.as_str().bytes().any(|b| b.is_ascii_alphabetic()))
+    })
+}
+
+fn starts_markup(text: &str) -> bool {
+    text.starts_with("# ") || text.starts_with("##") || text.starts_with('>') || TASK.is_match(text)
+}
+
+pub(crate) fn public_line(mut text: String) -> String {
+    while let Some(fragment) = private_fragment(&text) {
+        text.replace_range(fragment.range(), " 해당 항목 ");
+    }
+    let mut line = crate::utils::format::normalize_whitespace(&text);
+    if starts_markup(&line) || PREFIX.is_match(&line) {
+        line.insert_str(0, "신고 · ");
+    }
+    line
+}
+
 fn validate_public(text: &str) -> Result<()> {
     ensure!(!text.trim().is_empty(), "빈 문장입니다. 내용을 적으세요.");
     ensure!(
@@ -47,18 +69,11 @@ fn validate_public(text: &str) -> Result<()> {
         "줄바꿈이 있습니다. 한 줄로 적으세요."
     );
     ensure!(
-        !["# ", "##", ">"]
-            .iter()
-            .any(|p| text.trim_start().starts_with(*p))
-            && !TASK.is_match(text.trim_start()),
+        !starts_markup(text.trim_start()),
         "제목이나 체크 기호를 빼고 문장만 적으세요."
     );
     ensure!(
-        !PRIVATE.is_match(text)
-            && !text.contains(PROGRESS)
-            && !HASH
-                .find_iter(text)
-                .any(|m| m.as_str().contains(|c: char| c.is_ascii_alphabetic())),
+        private_fragment(text).is_none() && !text.contains(PROGRESS),
         "기계 표지·내부 이름·커밋·코드 위치·로그는 빼고 필요한 기록은 상세로 옮기세요."
     );
     Ok(())
@@ -96,11 +111,7 @@ pub struct IssueDraft {
 }
 
 fn literal(text: &str) -> String {
-    let width = text
-        .split(|c| c != '`')
-        .map(str::len)
-        .max()
-        .unwrap_or_default();
+    let width = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(3.max(width + 1));
     format!("{fence}text\n{text}\n{fence}")
 }
@@ -122,25 +133,19 @@ impl IssueDraft {
         {
             errors.push(format!("summary · {e}"));
         }
-        if self.background.trim().is_empty() {
+        let background = self.background.trim();
+        if background.is_empty() {
             errors.push("background is required".into());
-        } else {
-            for (i, line) in self.background.lines().enumerate() {
-                if !line.trim().is_empty()
-                    && let Err(e) = validate_public(line)
-                {
-                    errors.push(format!("background {}줄 · {e}", i + 1));
-                }
+        }
+        for (i, line) in self.background.lines().enumerate() {
+            if !line.trim().is_empty()
+                && let Err(e) = validate_public(line)
+            {
+                errors.push(format!("background {}줄 · {e}", i + 1));
             }
         }
-        let mut lines = vec![
-            summary.trim().to_owned(),
-            String::new(),
-            WHY.into(),
-            self.background.trim().into(),
-            String::new(),
-            WHAT.into(),
-        ];
+        let summary = summary.trim();
+        let mut lines = vec![format!("{summary}\n\n{WHY}\n{background}\n\n{WHAT}")];
         if self.content.is_empty() {
             errors.push("content must contain at least one item".into());
         }
@@ -197,13 +202,8 @@ impl IssueDraft {
             ));
         }
         let mut labels: Vec<String> = Vec::new();
-        for label in self
-            .labels
-            .iter()
-            .map(|l| l.trim())
-            .filter(|l| !l.is_empty())
-        {
-            if labels.iter().any(|s| s.eq_ignore_ascii_case(label)) {
+        for label in self.labels.iter().map(|l| l.trim()) {
+            if label.is_empty() || labels.iter().any(|s| s.eq_ignore_ascii_case(label)) {
                 continue;
             }
             if label.contains([',', '\r', '\n'])
