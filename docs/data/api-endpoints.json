@@ -3588,7 +3588,7 @@
         "type": "string"
       },
       "check_input": {
-        "description": "Check condition, at most 2 KiB. watch-web takes {url, expect: {contains: text} | {status: code} | {changed: true}}; watch-build takes {repo, run_id}; watch-mail takes {from_contains, subject_contains}. changed, watch-build and watch-mail require one_shot",
+        "description": "Check condition, at most 2 KiB. watch-web takes {url, expect: {contains: text} | {status: code} | {changed: true}}; watch-build takes {repo, run_id}; watch-mail takes {from_contains, subject_contains}. changed, watch-build and watch-mail require one_shot. For watch-web, contains and changed accept bodies up to 2 MiB. A changing visitor count or timestamp alone can trigger a change alert.",
         "location": "body",
         "required": false,
         "type": "object"
