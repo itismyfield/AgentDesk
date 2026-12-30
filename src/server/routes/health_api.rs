@@ -214,7 +214,55 @@ fn missing_mailbox(reason: &'static str, provider: Option<&str>) -> Response {
     (StatusCode::NOT_FOUND, Json(body)).into_response()
 }
 
-pub(super) fn discord_control_registry<'a>(
+pub(crate) async fn delete_owned_message(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    principal: Option<axum::Extension<crate::api_caller_observability::RequestPrincipal>>,
+    axum::extract::Path((channel, message)): axum::extract::Path<(String, String)>,
+) -> axum::response::Result<super::respond::Reply> {
+    use super::e2e_control::parse_snowflake;
+    use crate::domain::ids::MessageId;
+    use crate::services::automation::list::{Automations, forbidden};
+    let registry =
+        discord_control_registry(&state, peer, &headers).map_err(|response| *response)?;
+    let channel = parse_snowflake(&channel, "channel id", ChannelId::new)?;
+    let message = parse_snowflake(&message, "message id", MessageId::new)?;
+    let principal = principal.ok_or_else(|| forbidden("caller_required"))?.0;
+    let agent = principal
+        .claimed_agent_id
+        .ok_or_else(|| forbidden("caller_agent_required"))?;
+    let origin = principal
+        .claimed_channel_id
+        .ok_or_else(|| forbidden("caller_channel_required"))?;
+    let caller = Automations::new(&state)?
+        .routine_requester(&agent, &origin, true)
+        .await?;
+    let parent = caller
+        .registered_channel
+        .ok_or_else(|| forbidden("channel_not_owned"))?;
+    let origin = caller
+        .channel_id
+        .ok_or_else(|| forbidden("caller_channel_required"))?;
+    if origin != parent.to_string() && origin != channel.get().to_string() {
+        return Err(forbidden("channel_not_owned").into());
+    }
+    crate::services::chat::button_cards::delete_owned_message(
+        registry,
+        state.require_pg_pool()?,
+        &agent,
+        ChannelId::new(parent),
+        channel,
+        message,
+    )
+    .await
+    .map_err(|(status, reason)| AppError::new(status, ErrorCode::Discord, reason))?;
+    Ok(super::respond::ok(
+        serde_json::json!({"ok": true, "channel_id":channel.get().to_string(), "message_id":message.get().to_string()}),
+    ))
+}
+
+fn discord_control_registry<'a>(
     state: &'a AppState,
     peer_addr: SocketAddr,
     headers: &HeaderMap,

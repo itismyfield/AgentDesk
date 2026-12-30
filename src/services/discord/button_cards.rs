@@ -8,7 +8,6 @@ use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::channel::turn_io;
 use crate::services::chat::queue::retained_notice::ResendInput;
 use axum::http::StatusCode as Code;
-pub use owned_messages::delete_owned_message;
 use poise::serenity_prelude::{
     ActionRowComponent, ComponentInteraction, ComponentInteractionDataKind as Kind, Context, Http,
     ModalInteraction, User,
@@ -44,6 +43,35 @@ fn binding(id: ChannelId) -> Option<(String, ProviderKind)> {
     let cfg = crate::config::runtime_config_optional()?;
     let (agent, key, ch) = find_channel_binding(&cfg, id, None)?;
     Some((agent.id.clone(), binding_provider(agent, key, ch)?))
+}
+
+pub async fn delete_owned_message(
+    registry: &HealthRegistry,
+    pool: &PgPool,
+    agent: &str,
+    parent: ChannelId,
+    channel: ChannelId,
+    message: MessageId,
+) -> Result<(), (Code, &'static str)> {
+    let denied = (Code::FORBIDDEN, "channel_not_owned");
+    let (_, provider) = binding(parent)
+        .filter(|(owner, _)| owner == agent)
+        .ok_or(denied)?;
+    let http = registry
+        .shared_for_provider_on_channel(&provider, parent)
+        .await
+        .and_then(|s| bot_http::bot(&s.http))
+        .ok_or((Code::SERVICE_UNAVAILABLE, "bot_unavailable"))?;
+    if channel != parent
+        && (binding(channel).is_some()
+            || session_runtime::checked_thread_parent(&turn_io(&http), channel)
+                .await
+                .map_err(|_| (Code::FORBIDDEN, "thread_parent_unverified"))?
+                != Some(parent))
+    {
+        return Err(denied);
+    }
+    owned_messages::delete_verified(&http, pool, channel, message).await
 }
 
 async fn logical(registry: &HealthRegistry, id: ChannelId) -> Option<ChannelId> {

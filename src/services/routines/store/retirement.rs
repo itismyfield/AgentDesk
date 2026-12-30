@@ -1,13 +1,6 @@
 use anyhow::Result;
 
-use super::RoutineStore;
-
-pub enum DetachOutcome {
-    Detached,
-    Missing,
-    AlreadyDetached,
-    Running,
-}
+use super::{DetachOutcome, RoutineStore};
 
 impl RoutineStore {
     pub async fn detach_routine(

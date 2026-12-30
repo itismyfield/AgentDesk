@@ -1,7 +1,9 @@
-use super::super::{decision_forums, http, status::HealthRegistry};
-use super::{Code, Http, MessageId, PgPool, Value, binding, bot_http, session_runtime, turn_io};
-use crate::domain::ids::ChannelId;
-use poise::serenity_prelude as serenity;
+use super::super::{decision_forums, http};
+use crate::domain::ids::{ChannelId, MessageId};
+use axum::http::StatusCode as Code;
+use poise::serenity_prelude::{self as serenity, Http};
+use serde_json::Value;
+use sqlx::PgPool;
 
 type Refusal = (Code, &'static str);
 
@@ -24,36 +26,7 @@ fn awaiting_input(value: &Value) -> bool {
     }
 }
 
-pub async fn delete_owned_message(
-    registry: &HealthRegistry,
-    pool: &PgPool,
-    agent: &str,
-    parent: ChannelId,
-    channel: ChannelId,
-    message: MessageId,
-) -> Result<(), Refusal> {
-    let denied = (Code::FORBIDDEN, "channel_not_owned");
-    let (_, provider) = binding(parent)
-        .filter(|(owner, _)| owner == agent)
-        .ok_or(denied)?;
-    let http = registry
-        .shared_for_provider_on_channel(&provider, parent)
-        .await
-        .and_then(|s| bot_http::bot(&s.http))
-        .ok_or((Code::SERVICE_UNAVAILABLE, "bot_unavailable"))?;
-    if channel != parent
-        && (binding(channel).is_some()
-            || session_runtime::checked_thread_parent(&turn_io(&http), channel)
-                .await
-                .map_err(|_| (Code::FORBIDDEN, "thread_parent_unverified"))?
-                != Some(parent))
-    {
-        return Err(denied);
-    }
-    delete_verified(&http, pool, channel, message).await
-}
-
-async fn delete_verified(
+pub(super) async fn delete_verified(
     bot: &Http,
     pool: &PgPool,
     channel: ChannelId,

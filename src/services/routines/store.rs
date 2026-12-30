@@ -68,7 +68,12 @@ mod pause_resume;
 mod records;
 mod recovery;
 mod retirement;
-pub use retirement::DetachOutcome;
+pub enum DetachOutcome {
+    Detached,
+    Missing,
+    AlreadyDetached,
+    Running,
+}
 mod run_discord_log;
 
 mod run_history;
