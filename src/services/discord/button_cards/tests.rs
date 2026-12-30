@@ -2474,6 +2474,8 @@ E
             unchanged("1. Rotate / 2. Keep"),
             unchanged("Which auth: OAuth or API key?"),
             unchanged("1. Basic plan"),
+            unchanged(r#"grep -q "Bearer " app.log && rm -rf "build""#),
+            unchanged("# check bearer\nrm -rf build"),
             unchanged("로그인 방식을 골라 주세요 / 1. OAuth"),
             unchanged("GH_TOKEN= rm -rf build"),
             unchanged("export TOKEN=\nrm -rf ~/work"),
@@ -2605,6 +2607,21 @@ E
             (
                 "curl -H \"Authorization: Bearer {value}\" /path",
                 "curl -H \"Authorization: Bearer ***\" /path",
+                hidden,
+            ),
+            (
+                "grep -rn \"Authorization: Bearer\"\nrm -rf build",
+                "grep -rn \"Authorization: ***\"\nrm -rf build",
+                hidden,
+            ),
+            (
+                r#"curl -H 'Bearer '"{value}" && echo ok"#,
+                r#"curl -H 'Bearer '"***" && echo ok"#,
+                hidden,
+            ),
+            (
+                "curl -H \"Bearer \\\n{value}\" /path",
+                "curl -H \"Bearer \\\n***\" /path",
                 hidden,
             ),
             (
@@ -2941,21 +2958,25 @@ fn a_restart_keeps_the_same_question_answerable_on_its_card_pg() {
 
             desk.tick().await;
             let tool = "AskUserQuestion";
-            let mut asked = json!({"tool_input":{"questions":[{"question":"Which auth: OAuth or API key?",
-                "options":[{"label":"Red"},{"label":"Blue"}]}]}});
+            let title = "Which auth: Bearer token or API key?";
+            let mut asked = json!({"tool_input":{"questions":[{"question":title,
+                "options":[{"label":"Bearer token"},{"label":"Bearer JWT"}]}]}});
             for hook in ["PreToolUse", "PermissionRequest"] {
                 desk.hook(hook, tool, Some("q1"), asked.clone()).await;
             }
-            let shown = "answer: Which auth: OAuth or API key? (Red · Blue)";
-            desk.ask("question", shown).await;
+            let shown = format!("answer: {title} (Bearer token · Bearer JWT)");
+            desk.ask("question", &shown).await;
             let old = desk.shown(2).await;
             desk.restart(|_| {}).await;
             let kept = desk.renewed(2, &old).await;
+            assert!(kept.to_string().contains(title));
+            let labels: Vec<_> = buttons(&kept).into_iter().map(|it| it.0).collect();
+            assert_eq!(labels, ["1. Bearer token", "2. Bearer JWT"]);
             assert!(desk.press(2, &kept, 1).await);
             await_within(desk.keyed.notified(), WAIT_CAP).await;
-            asked["tool_response"] = json!({"answers":{"Which auth: OAuth or API key?":"Blue"}});
+            asked["tool_response"] = json!({"answers":{(title):"Bearer JWT"}});
             desk.hook("PostToolUse", tool, Some("q1"), asked).await;
-            desk.closed_with(2, "<@77>: 2. Blue").await;
+            desk.closed_with(2, "<@77>: 2. Bearer JWT").await;
             assert_eq!(
                 (desk.keys().join(" "), desk.posts()),
                 (format!("{escape} 2"), 2)
