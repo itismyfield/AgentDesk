@@ -411,7 +411,7 @@ async fn receive_hook(
         && matches!(hook_kind, HookEventKind::Stop | HookEventKind::SubagentStop)
         && !crate::services::claude_tui::memento_feedback::stop_hook_active(&payload)
     {
-        match crate::services::claude_tui::hook_output_guard::inspect_claude_hook_output(
+        match observation_ingress::inspect_claude_output(
             &payload,
             state.claude_projects_root.as_deref(),
             context.as_ref(),
