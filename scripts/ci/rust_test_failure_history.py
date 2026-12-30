@@ -231,15 +231,24 @@ def log_lines(raw):
 def rust_log(raw):
     cases, observed, failed, statuses = {}, 0, 0, defaultdict(dict)
     binary = "agentdesk"
+    in_nextest = False
     sha, checkout_next = None, False
     for line in log_lines(raw):
         if checkout_next and CHECKOUT_SHA.fullmatch(line):
             sha = line
         checkout_next = sha is None and line.endswith("git log -1 --format=%H")
-        if match := NEXTEST.fullmatch(line):
+        if line.startswith("Nextest run ID "):
+            in_nextest = True
+        elif match := NEXTEST.fullmatch(line):
             retry, status, flaky_try, _, seconds, crate, name = match.groups()
             n = int(retry or flaky_try or 1)
             statuses[crate, name][n] = ("passed" if flaky_try or status == "PASS" else "failed", float(seconds))
+        elif match := NEXT_SUMMARY.fullmatch(line):
+            in_nextest = False
+            observed += int(match[1]) + int(match[2] or 0)
+            failed += int(match[2] or 0)
+        elif in_nextest:
+            continue
         elif match := HARNESS.search(line):
             src, executable = match.groups()
             raw_name = re.split(r"[/\\]", executable)[-1]
@@ -256,9 +265,6 @@ def rust_log(raw):
         elif match := LIB_SUMMARY.match(line):
             observed += int(match[1]) + int(match[2])
             failed += int(match[2])
-        elif match := NEXT_SUMMARY.fullmatch(line):
-            observed += int(match[1]) + int(match[2] or 0)
-            failed += int(match[2] or 0)
     for key, attempts in statuses.items():
         n = max(attempts)
         outcome, seconds = attempts[n]
@@ -292,11 +298,15 @@ def run_red(selection, report):
     if args.lib:
         cmd.append("--lib")
     terms = [f"test(={name})" if args.exact else f"test(/(^|::){name}$/)" for name in args.names]
-    run = subprocess.run([*cmd, "-E", " | ".join(terms)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    cases, _, complete = rust_log(run.stdout)
+    output = bytearray()
+    with subprocess.Popen([*cmd, "-E", " | ".join(terms)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as run:
+        for line in run.stdout:
+            print(line.decode(errors="replace"), end="", flush=True)
+            output.extend(line)
+    cases, _, complete = rust_log(output)
     missing = [n for n in args.names if not any(name == n or (not args.exact and name.endswith("::" + n))
                                                 for _, name in cases)]
-    lines = list(log_lines(run.stdout))
+    lines = list(log_lines(output))
     failures = sum(status == "failed" for status, _ in cases.values())
     build = run.returncode not in (0, 4, 100)
     verdict = "빌드 실패" if build else "시험 실패" if failures or missing or not complete else "모두 통과"

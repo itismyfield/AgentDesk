@@ -41,7 +41,7 @@ verify_helper_hash scripts/ci/reuse_pr_sweep.py 2b5aa542915f45e7b440e28b93bc126d
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 306d9945a4e74403f6a32378382748d80e9784f0e2253ce423d760ec3078d141 || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh c5bb4f10d6b2038167a50130d66aa04d1b1c9f503d9544eeff28976c4e13cd8f || exit 1
 verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb e5b625c2a1d75a69d66df3e69e57e719fde8390fa5622d01502e813964dca194 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 0fd72812e06bad784f82fe05a072cb2bc011d58cf21253e043c48e7d37556c5d || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest_base_rerun.py e9891fce7c2c29241205ddd48d7277deeaa456dbdddaafd0d5714090a187f8d9 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 66a73f6b3cca1208f6e0c96f5620db97a743f415671fd16f2dafbd9d3db44e89 || exit 1
@@ -956,7 +956,7 @@ end
 expected_concurrency = {"group" => 'ci-main-${{ github.ref }}-${{ github.sha }}', "cancel-in-progress" => false}
 errors << "main must retain its per-SHA concurrency with cancel-in-progress disabled" unless main["concurrency"] == expected_concurrency
 red_input = (main["on"] || main[true]).dig("workflow_dispatch", "inputs", "red_tests")
-errors << "main RED must be opt-in" unless red_input&.except("description") == {"type" => "string", "default" => ""}
+errors << "main RED must be opt-in" unless red_input&.reject { |key, _| key == "description" } == {"type" => "string", "default" => ""}
 errors << "main RED must retain the isolated read-only job" unless PrNextestWiring.job_fingerprint(main_jobs["red_tests"]) == PrNextestWiring::MAIN_JOB_SHA.fetch("red_tests")
 reuse_shape = PrNextestWiring.job_fingerprint(main_jobs["reuse_pr_sweep"])
 errors << "main must retain the exact PR sweep verifier and artifact publication" unless reuse_shape == PrNextestWiring::MAIN_REUSE_JOB_SHA

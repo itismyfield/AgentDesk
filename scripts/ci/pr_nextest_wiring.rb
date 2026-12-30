@@ -183,7 +183,7 @@ module PrNextestWiring
   end
 
   MAIN_JOB_SHA = {
-    "red_tests" => "35f9d0778addde5a3aaa6865f65ab3df97e8032ddfbe3756102b7d9795c79793",
+    "red_tests" => "9f0935d75330d31c29daf73e92ab448039cf7d4ce4717967596f1a076b3cec5f",
     "rust_build" => "279f60548e2a66316e85119859272682e97a9648762261004c5cd4e369dabd6b",
     "rust_tests" => "e1a031b3eb88acf2981166049ac4b8bb96fbe34bc9cd498555e7de259e6af611",
     "test_inventory" => "f9e4375cb1e5adda209d56a30cbfd7e982bc9b06eb99c6d2c0a2872cbccf220d",
