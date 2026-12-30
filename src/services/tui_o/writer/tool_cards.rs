@@ -453,10 +453,8 @@ impl ToolCardRun {
 
     pub(super) fn resolve(&mut self, id: &str, failed: Option<bool>) {
         let script = self.scripts.calls.iter().find(|s| s.id == id);
-        let (failed, code) = match script {
-            Some(script) if script.stopped_by_user => (None, None),
-            _ => (failed, script.and_then(|s| s.exit_code)),
-        };
+        let failed = failed.filter(|_| !script.is_some_and(|s| s.stopped_by_user));
+        let code = script.and_then(|s| s.first_failure).map(|(_, code)| code);
         let status = match (failed, code) {
             (Some(true), _) | (_, Some(_)) => '✗',
             (Some(false), _) => '✓',
@@ -517,7 +515,6 @@ impl ToolCardRun {
 #[derive(Default)]
 struct Scripts {
     turn: Option<String>,
-    user_interrupt: bool,
     calls: Vec<Script>,
 }
 
@@ -526,7 +523,7 @@ struct Script {
     id: String,
     ended: Option<DateTime<Utc>>,
     stopped_by_user: bool,
-    exit_code: Option<i64>,
+    first_failure: Option<(Option<i64>, i64)>,
 }
 
 impl Scripts {
@@ -536,7 +533,6 @@ impl Scripts {
         let started = payload["type"] == "task_started" && turn != self.turn.as_deref();
         if started {
             self.turn = turn.map(Into::into);
-            self.user_interrupt = false;
             self.calls.clear();
         }
         started
@@ -545,6 +541,7 @@ impl Scripts {
     fn observe(&mut self, value: &Value, at: Option<DateTime<Utc>>) -> Option<(String, i64)> {
         let payload = &value["payload"];
         let id = payload["call_id"].as_str();
+        let at_ms = at.map(|time| time.timestamp_millis());
         let known = id.and_then(|id| self.calls.iter_mut().find(|script| script.id == id));
         match (payload["type"].as_str()?, known) {
             ("custom_tool_call", None) if payload["name"] == "exec" => self.calls.push(Script {
@@ -561,28 +558,27 @@ impl Scripts {
                     && payload["output"]
                         .as_str()
                         .is_some_and(|text| USER_STOP.is_match(text));
-            }
-            ("message", _) if value["type"] == "response_item" && payload["role"] == "user" => {
-                let meta = &payload["internal_chat_message_metadata_passthrough"];
-                self.user_interrupt = meta["content_item_kinds"]
-                    .as_array()
-                    .is_some_and(|items| items.len() == 1 && items[0] == "generic.turn_aborted");
+                if script.stopped_by_user {
+                    script.first_failure = script
+                        .first_failure
+                        .filter(|(end, _)| end.zip(at_ms).is_none_or(|(end, stop)| end < stop));
+                }
             }
             ("turn_aborted", _)
-                if self.user_interrupt
-                    && value["type"] == "event_msg"
+                if value["type"] == "event_msg"
                     && payload["reason"] == "interrupted"
+                    && payload["error"].is_null()
                     && payload["turn_id"].as_str()? == self.turn.as_deref()? =>
             {
                 self.turn = None;
             }
-            ("item_completed", _) => return self.command_failed(payload),
+            ("item_completed", _) => return self.command_failed(payload, at_ms),
             _ => {}
         }
         None
     }
 
-    fn command_failed(&mut self, payload: &Value) -> Option<(String, i64)> {
+    fn command_failed(&mut self, payload: &Value, at_ms: Option<i64>) -> Option<(String, i64)> {
         let item = &payload["item"];
         let code = item["exit_code"].as_i64()?;
         if item["type"] != "CommandExecution"
@@ -608,7 +604,8 @@ impl Scripts {
         if script.stopped_by_user {
             return None;
         }
-        script.exit_code = Some(code);
+        let completed = payload["completed_at_ms"].as_i64().or(at_ms);
+        let (_, code) = *script.first_failure.get_or_insert((completed, code));
         script.ended.map(|_| (script.id.clone(), code))
     }
 }

@@ -403,17 +403,26 @@ async fn a_card_edit_waits_for_an_unfinished_post_and_ends_when_it_cannot_apply(
 
 #[tokio::test(start_paused = true)]
 async fn a_command_that_fails_after_its_script_marks_the_posted_card() {
-    late_command_exit(8_800_014, None).await;
+    late_command_exit(8_800_014, None, false, '✗').await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn only_a_user_interrupt_of_the_same_turn_keeps_a_late_exit_unknown() {
-    late_command_exit(8_800_021, Some(("turn-1", true))).await;
-    late_command_exit(8_800_022, Some(("another-turn", true))).await;
-    late_command_exit(8_800_023, Some(("turn-1", false))).await;
+    let interrupt = |turn: &str| serde_json::json!({"type":"turn_aborted","turn_id":turn,"reason":"interrupted"});
+    let mut automatic = interrupt("turn-1");
+    automatic["error"] = serde_json::json!({"message":"session budget exceeded"});
+    late_command_exit(8_800_021, Some(interrupt("turn-1")), true, '?').await;
+    late_command_exit(8_800_022, Some(interrupt("another-turn")), true, '✗').await;
+    late_command_exit(8_800_023, Some(automatic), true, '✗').await;
+    late_command_exit(8_800_024, Some(interrupt("turn-1")), false, '?').await;
 }
 
-async fn late_command_exit(channel: u64, interrupt: Option<(&str, bool)>) {
+async fn late_command_exit(
+    channel: u64,
+    interrupt: Option<serde_json::Value>,
+    developer_marker: bool,
+    expected: char,
+) {
     use std::time::Duration;
     use tokio::time::{Instant, advance};
 
@@ -427,9 +436,10 @@ async fn late_command_exit(channel: u64, interrupt: Option<(&str, bool)>) {
         },
     );
     let at = chrono::Utc::now();
+    let start = Instant::now();
     let derive = |deriver: &mut UnitDeriver, kind: &str, payload: serde_json::Value| {
         let line = native(serde_json::json!({
-            "type": kind, "timestamp": at.to_rfc3339(), "payload": payload,
+            "type": kind, "timestamp": (at + start.elapsed()).to_rfc3339(), "payload": payload,
         }));
         let end = line.len() as u64;
         deriver.derive(&CapturedRecord {
@@ -451,14 +461,19 @@ async fn late_command_exit(channel: u64, interrupt: Option<(&str, bool)>) {
             "input": "await tools.exec_command({cmd: \"cargo check\"});",
         }),
     );
-    derive(
-        &mut deriver,
-        "response_item",
+    let result = |text: &str| {
         serde_json::json!({
             "type": "custom_tool_call_output", "call_id": "script",
-            "output": [{"type": "input_text", "text": "Script completed\nOutput:"}],
-        }),
-    );
+            "output": [{"type": "input_text", "text": text}],
+        })
+    };
+    if interrupt.is_none() {
+        derive(
+            &mut deriver,
+            "response_item",
+            result("Script completed\nOutput:"),
+        );
+    }
     let cards = deriver.cards.as_mut().unwrap();
     advance(Duration::from_secs(2)).await;
     let closed = cards.expire(Instant::now());
@@ -474,23 +489,28 @@ async fn late_command_exit(channel: u64, interrupt: Option<(&str, bool)>) {
     assert_eq!(posts.len(), 1);
     let waiting = posts[0].strip_suffix('?').expect("no failure yet");
 
-    if let Some((_, true)) = interrupt {
+    if interrupt.is_some() {
+        advance(Duration::from_secs(8)).await;
+        derive(
+            &mut deriver,
+            "response_item",
+            result("Script running with cell ID 1\nWall time 10.0 seconds\nOutput:"),
+        );
+        advance(Duration::from_secs(1)).await;
+    }
+    if developer_marker {
         derive(
             &mut deriver,
             "response_item",
             serde_json::json!({
-                "type":"message","role":"user",
-                "content":[{"type":"input_text","text":"<turn_aborted>\nThe user interrupted the previous turn on purpose.\n</turn_aborted>"}],
+                "type":"message","role":"developer",
+                "content":[{"type":"input_text","text":"<turn_aborted>\nThe previous turn was interrupted on purpose.\n</turn_aborted>"}],
                 "internal_chat_message_metadata_passthrough":{"content_item_kinds":["generic.turn_aborted"]}
             }),
         );
     }
-    if let Some((turn, _)) = interrupt {
-        derive(
-            &mut deriver,
-            "event_msg",
-            serde_json::json!({"type":"turn_aborted","turn_id":turn,"reason":"interrupted"}),
-        );
+    if let Some(abort) = interrupt {
+        derive(&mut deriver, "event_msg", abort);
     }
     derive(
         &mut deriver,
@@ -510,12 +530,9 @@ async fn late_command_exit(channel: u64, interrupt: Option<(&str, bool)>) {
     }
     assert_eq!(cards.projection_debt(), 0);
     let edits = harness.port.edits.lock().unwrap().clone();
-    if interrupt == Some(("turn-1", true)) {
-        assert!(edits.is_empty(), "{edits:?}");
-    } else {
-        assert_eq!(edits.len(), 1);
-        assert_eq!(edits[0].1, format!("{waiting}✗"));
-    }
+    assert!(edits.len() <= 1, "{edits:?}");
+    let final_card = edits.last().map_or(&posts[0], |edit| &edit.1);
+    assert_eq!(final_card, &format!("{waiting}{expected}"));
     drop(writer);
     assert_eq!(harness.channel().ledger().violation(), None);
 }
