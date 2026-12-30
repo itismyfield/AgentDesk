@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 from datetime import datetime
 import re
 import secrets
@@ -266,15 +268,17 @@ class Switch:
         else:
             item = name + "-a"
             first = self.question(item, X, "nothing. No tools.", exact(item, ""))
-            try:
-                pending.append(queued(item, C, first))
-            except Failure as error:
-                if str(error) == "pending-missing":
-                    self.unsampled = (item, first)
-                    raise Unobserved("no-pre-switch-queue-sample") from error
-                raise
-            command = self.send("!model " + X)
-            require(int(first) < int(command), "selection-order")
+            with ThreadPoolExecutor(max_workers=1) as observer:
+                previous = observer.submit(queued, item, C, first)
+                command = self.send("!model " + X)
+                require(int(first) < int(command), "selection-order")
+                try:
+                    pending.append(previous.result())
+                except Failure as error:
+                    if str(error) == "pending-missing":
+                        self.unsampled = (item, first)
+                        raise Unobserved("no-pre-switch-queue-sample") from error
+                    raise
             ack = self.choose(C, X, command)
             require(int(command) < int(ack), "selection-order")
             last_message = first
@@ -480,8 +484,8 @@ def one(instance, stage):
     finally:
         signal.alarm(0)
         if original is not None:
-            deadline = time.monotonic() + 36
-            signal.alarm(37)
+            deadline = min(deadline, time.monotonic() + 36)
+            signal.setitimer(signal.ITIMER_REAL, max(0.01, deadline + 1 - time.monotonic()))
             try:
                 restore = Switch(instance)
                 with driver.load_assertions(restore.bots) as restore.relay:
@@ -497,9 +501,10 @@ def one(instance, stage):
                             item, first = unseen
                             restore.after = first
                             restore.sent[item] = first
-                            restore.expected = {k: (item, C, v[2]) for k, v in probe.expected.items() if v[0] == item}
+                            owner = restore.selected()
+                            restore.expected = {k: (item, owner, v[2]) for k, v in probe.expected.items() if v[0] == item}
                             restore.wait_answer(item)
-                            restore.proof(item, C)
+                            restore.proof(item, owner)
                         began = time.monotonic()
                         until(quiet, "restore-busy", remaining)
                         remaining -= time.monotonic() - began
@@ -517,22 +522,26 @@ def one(instance, stage):
                 rc = 1
             finally:
                 signal.alarm(0)
-    if not rc:
-        evidence = " ".join(f"{name}={provider}/1/{probe.times[name]:%H%M%S}"
-                            for name, provider, _ in probe.expected.values())
-        print(f"PASS switch {' '.join(completed)} elapsed={int(time.monotonic() - start)}s "
-              f"{elapsed()} UTC {evidence}", flush=True)
-    return rc
+    if rc:
+        return rc, ""
+    evidence = " ".join(f"{name}={provider}/1/{probe.times[name]:%H%M%S}"
+                        for name, provider, _ in probe.expected.values())
+    return 0, f"{' '.join(completed)} elapsed={int(time.monotonic() - start)}s {elapsed()} UTC {evidence}"
 
 
 def main():
     signal.signal(signal.SIGALRM, timeout)
-    options = sys.argv[2:] or list(STAGES)
+    options = sys.argv[2:] or ["chain"]
     if len(sys.argv) < 2 or any(s not in STAGES + ("chain",) for s in options):
         print("FAIL switch stage=admission reason=instance-or-stage")
         return 1
-    results = [one(sys.argv[1], stage) for stage in options]
-    return 1 if 1 in results else 2 if 2 in results else 0
+    with redirect_stdout(sys.stderr):
+        results = [one(sys.argv[1], stage) for stage in options]
+    codes = [rc for rc, _ in results]
+    if any(codes):
+        return 1 if 1 in codes else 2
+    print("PASS switch", " ".join(summary for _, summary in results), flush=True)
+    return 0
 
 
 if __name__ == "__main__":
