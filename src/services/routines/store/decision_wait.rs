@@ -3,7 +3,7 @@ use sqlx::PgExecutor;
 
 use super::*;
 use crate::db::decisions::discussion::{Ending, end_if_decided};
-use crate::db::decisions::requests::NewRequest;
+use crate::db::decisions::requests::{NewRequest, Scope};
 use crate::domain::decision_options;
 use crate::services::routines::action::DecisionAsk;
 
@@ -85,7 +85,7 @@ impl RoutineStore {
             campaign_wait: None,
             recipient: None,
             stage_run_id: None,
-            scope: "both",
+            scope: Scope::Both,
         };
         self.pause_run(run_id, saved, last_result, Some(&decision))
             .await

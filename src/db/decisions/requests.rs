@@ -24,6 +24,15 @@ pub struct CampaignWait {
     pub approve: String,
 }
 
+#[derive(Clone, Copy, Default, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub enum Scope {
+    #[default]
+    Forum,
+    Both,
+    Dm,
+}
+
 #[derive(Default)]
 pub struct NewRequest<'a> {
     pub agent_id: &'a str,
@@ -43,7 +52,7 @@ pub struct NewRequest<'a> {
     pub expires_at: Option<DateTime<Utc>>,
     pub campaign_wait: Option<&'a CampaignWait>,
     pub recipient: Option<&'a str>,
-    pub scope: &'a str,
+    pub scope: Scope,
     pub stage_run_id: Option<Uuid>,
 }
 
@@ -524,8 +533,9 @@ async fn read(
                 p.moderated_at, p.moderation_error, (p.deleted_at IS NOT NULL OR r.forum_deleted_at IS NOT NULL) AS post_deleted,
                 COALESCE(p.button_handles, '{}') AS button_handles, COALESCE(p.draft, '{}') AS draft,
                 COALESCE(p.scanned_at < NOW() - INTERVAL '60 seconds', TRUE) AS scan_due,
-                COALESCE(p.moderation_tried_at < NOW() - INTERVAL '10 minutes', TRUE)
-                    AS moderation_due,
+                CASE WHEN p.moderation_tried_at IS NULL THEN TRUE
+                     WHEN p.moderation_error IS NOT NULL THEN p.moderation_tried_at < NOW() - INTERVAL '10 minutes'
+                     ELSE a.state IS NULL OR a.state NOT IN ('may_have_sent', 'closing') END AS moderation_due,
                 ",
         lifecycle!(),
         ",

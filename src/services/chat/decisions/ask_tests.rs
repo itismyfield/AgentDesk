@@ -231,6 +231,7 @@ mod forum {
         archived: bool,
         child_archived: bool,
         locked: bool,
+        lock_requests: usize,
         messages: Vec<(u64, u64, String)>,
         with_image: Vec<u64>,
         references: Vec<(u64, String)>,
@@ -463,6 +464,9 @@ mod forum {
             return Json(channel_json(id, &forum)).into_response();
         }
         forum.archived = body["archived"].as_bool().unwrap();
+        if body["locked"] == true {
+            forum.lock_requests += 1;
+        }
         forum.locked = body["locked"].as_bool().unwrap_or(forum.locked);
         Json(channel_json(id, &forum)).into_response()
     }
@@ -501,7 +505,7 @@ mod forum {
         let id = if body["message_reference"].is_object() {
             forum.dm_replies.push(body);
             10000 + forum.dm_replies.len() as u64
-        } else if body.to_string().contains("decision:") {
+        } else if body["components"][0]["type"] == 17 {
             forum.dm_cards.push(body);
             if std::mem::take(&mut forum.lose_dm) {
                 return refused(StatusCode::BAD_GATEWAY);
@@ -812,8 +816,11 @@ mod forum {
         }
 
         fn controls(&self) -> Vec<Value> {
-            let forum = self.mock.lock().unwrap();
-            let parts = &forum.starter["components"][0]["components"];
+            Self::card_controls(&self.mock.lock().unwrap().starter)
+        }
+
+        fn card_controls(card: &Value) -> Vec<Value> {
+            let parts = &card["components"][0]["components"];
             let rows = parts.as_array().unwrap().iter();
             rows.filter(|part| part["type"] == 1)
                 .flat_map(|row| row["components"].as_array().unwrap().clone())

@@ -147,7 +147,7 @@ async fn postgres_campaign_decision_waits_replay_choices_and_expiry_after_reconn
             campaign_wait: Some(&wait),
             recipient: None,
             stage_run_id: None,
-            scope: "forum",
+            scope: requests::Scope::Forum,
         };
         let mut tx = pool.begin().await.unwrap();
         let requests::Stored::Created(id) = requests::store_once(&mut tx, &ask).await.unwrap()

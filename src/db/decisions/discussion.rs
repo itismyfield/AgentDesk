@@ -203,7 +203,7 @@ pub async fn moderated(
     let mut tx = pool.begin().await?;
     sqlx::query(
         "UPDATE decision_publications
-         SET moderation_tried_at = CASE WHEN $3 THEN NOW() END, moderation_error = $2,
+         SET moderation_tried_at = CASE WHEN $3 OR $2::TEXT IS NULL THEN NOW() END, moderation_error = $2,
              moderated_at = CASE WHEN $2::TEXT IS NULL AND ($6::TEXT IS NULL OR $6 IN ('delivered', 'failed', 'unknown_closed')) THEN NOW() END
          WHERE request_id = $1 AND place=$4 AND EXISTS (
             SELECT FROM decision_requests WHERE request_id=$1 AND closed_at IS NOT DISTINCT FROM $5)",

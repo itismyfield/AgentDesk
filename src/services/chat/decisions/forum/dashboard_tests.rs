@@ -1134,11 +1134,15 @@ async fn decision_dm_multi_pick_reaches_forum_and_inbox_then_result_pg() {
         .await;
     rig.run_worker().await;
     let dm = rig.dm(id).await;
-    let press = |n: usize| click(&dm, OWNER, &dm.button_handles[n], 9001);
+    assert_eq!(dm.publication.publication, PublicationState::Disabled);
+    assert_eq!(dm.dm_message_id.as_deref(), Some("9001"));
+    let controls = Rig::card_controls(rig.mock.lock().unwrap().dm_edits.last().unwrap());
+    let press = |n: usize| click(&dm, OWNER, controls[n]["custom_id"].as_str().unwrap(), 9001);
     let mut select = press(0);
     select.data.kind = serenity::ComponentInteractionDataKind::StringSelect {
         values: vec!["1".into(), "3".into()],
     };
+    assert!(discussion::owned(&select, &rig.shared).await);
     let gateway = async |c| {
         rig.gateway(serenity::FullEvent::InteractionCreate {
             interaction: serenity::Interaction::Component(c),
@@ -1336,6 +1340,8 @@ async fn decision_close_during_delivery_refreshes_both_cards_after_settlement_pg
         .unwrap();
     rig.run_worker().await;
     rig.both_show("요청 종료");
+    rig.run_worker().await;
+    assert_eq!(rig.mock.lock().unwrap().lock_requests, 1);
     rig.settle_as(id, "selection", "delivered").await;
     rig.run_worker().await;
     rig.both_show("세션에 전달됨");
