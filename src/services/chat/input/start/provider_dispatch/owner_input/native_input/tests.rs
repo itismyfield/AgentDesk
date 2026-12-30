@@ -729,7 +729,11 @@ mod pre_key {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_producer_unwound_pre_key_start_keeps_its_input() {
-        for (channel, stop) in [(8_441_501, false), (8_441_502, true)] {
+        for (channel, late_stop, early_stop) in [
+            (8_441_501, false, false),
+            (8_441_502, true, false),
+            (8_441_503, false, true),
+        ] {
             let guard = crate::config::TestRuntimeRootGuard::new();
             let _binding_root = native_prepare::BindingRoot::enter(Some(guard.path()));
             let root = guard.path().join("runtime");
@@ -780,10 +784,21 @@ mod pre_key {
                 sources: vec![id.to_string()],
                 attempt,
             };
+            let current = (mailbox.clone(), token.clone());
             let leaf: effect::Leaf = Box::new(move |_| {
+                if early_stop {
+                    let stopped = tokio::runtime::Handle::current().block_on(
+                        current
+                            .0
+                            .admit_hosted_user_stop_if_current(current.1, "!stop".into()),
+                    );
+                    assert!(stopped.token.is_some() && !stopped.already_stopping);
+                }
                 let mut input = state.submission.lock().unwrap();
-                assert!(state.prepare_input(&mut input));
-                state.finish_input(&mut input, HostedSubmission::Unsubmitted, true);
+                assert_eq!(state.prepare_input(&mut input), !early_stop);
+                if !early_stop {
+                    state.finish_input(&mut input, HostedSubmission::Unsubmitted, true);
+                }
                 scope::vetoed("composer running");
                 Ok(Completion::Held(NoKey::new(
                     Cause::Other,
@@ -810,7 +825,7 @@ mod pre_key {
                 token.is_completion_cleanup()
                     && token.cancelled.load(std::sync::atomic::Ordering::Acquire)
             );
-            if stop {
+            if late_stop {
                 token.publish_cancel("explicit_stop");
             }
             let host = TurnHost::NonTerminal;
@@ -837,10 +852,14 @@ mod pre_key {
                 .await
                 .unwrap();
             let originals = queue["items"].as_array().unwrap();
-            assert_eq!(originals.len(), 1);
-            assert_eq!(originals[0]["message_id"], id);
+            if early_stop {
+                assert!(originals.is_empty());
+            } else {
+                assert_eq!(originals.len(), 1);
+                assert_eq!(originals[0]["message_id"], id);
+            }
             assert!(queue["head_injection"].is_null());
-            assert_eq!(token.cancel_source().is_some(), stop);
+            assert_eq!(token.cancel_source().is_some(), late_stop);
         }
     }
 }

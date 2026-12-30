@@ -276,10 +276,11 @@ impl From<Attribution> for StoredAttribution {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) enum NoKeyQueueDebt {
+pub(crate) enum NoKeyQueueDebt {
     Refused(String),
     Interrupted,
     Restart,
+    Cancelled,
 }
 
 impl Attribution {
@@ -2015,7 +2016,7 @@ impl ChannelStore {
     }
 
     #[cfg(unix)]
-    async fn finish_return(
+    pub async fn finish_return(
         &mut self,
         mailbox: &ChannelMailboxHandle,
         id: &AttemptId,
@@ -2026,16 +2027,15 @@ impl ChannelStore {
         };
         let ticket = attr.native_ticket().ok_or(missing)?;
         let (key, members) = attr.original_group();
-        let restart = attr.queue_refusal == Some(NoKeyQueueDebt::Restart);
-        let reason = match &attr.queue_refusal {
-            Some(NoKeyQueueDebt::Refused(reason)) => Some(reason.clone()),
-            _ => None,
-        };
+        let debt = attr
+            .queue_refusal
+            .clone()
+            .ok_or(StoreError::Refused(Refusal::UnknownAttempt))?;
         mailbox
             .v2_request(move |slot| {
                 slot.as_mut()
                     .ok_or("native queue owner unavailable")?
-                    .recover_native_no_key(&key, &members, &ticket, reason, restart)
+                    .recover_native_no_key(&key, &members, &ticket, debt)
             })
             .await
             .map_err(StoreError::Reservation)?;
@@ -2060,7 +2060,9 @@ impl ChannelStore {
                 }
                 Ok(NativeRefusal {
                     attempt: attempt.clone(),
-                    debt: if requeue {
+                    debt: if proof.hosted_user_stop() {
+                        NoKeyQueueDebt::Cancelled
+                    } else if requeue {
                         NoKeyQueueDebt::Interrupted
                     } else {
                         NoKeyQueueDebt::Refused(proof.reason().to_owned())

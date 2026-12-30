@@ -508,16 +508,18 @@ impl Owner {
         key: &AttemptRef,
         expected: &[QueueIdentity],
         ticket: &crate::services::tui_input::human_frame::history::v2::native::Ticket,
-        reason: Option<String>,
-        restart: bool,
+        debt: crate::services::turn_orchestrator::native_settlement::NoKeyQueueDebt,
     ) -> Result<(), String> {
+        use crate::services::turn_orchestrator::native_settlement::NoKeyQueueDebt;
         self.recover()?;
         if expected.first() != Some(&key.identity)
             || ticket.key != serde_json::to_value(key).map_err(|e| e.to_string())?
         {
             return Err("native no-key recovery identity changed".into());
         }
-        if restart && self.holds_native_group(&(key.clone(), expected.to_vec())) {
+        if debt == NoKeyQueueDebt::Restart
+            && self.holds_native_group(&(key.clone(), expected.to_vec()))
+        {
             let mut next = self.snapshot.clone();
             let at = self
                 .protected_unit()
@@ -542,13 +544,22 @@ impl Owner {
             if head.original.channel_id != Some(ticket.channel_id) || !head.same_members(expected) {
                 return Err("native no-key recovery original cohort changed".into());
             }
-            if let Some(reason) = reason {
+            if debt == NoKeyQueueDebt::Cancelled {
+                let mut next = self.snapshot.clone();
+                next.head_injection = None;
+                next.owe_attempt(head, TerminalOutcome::Cancelled, super::origin::now_ms());
+                remove_members(&mut next, head)?;
+                next.drop_attempt_binds(&key.attempt);
+                self.commit(next)?;
+                self.revoke_front();
+                self.held = None;
+            } else if let NoKeyQueueDebt::Refused(reason) = debt {
                 self.retain_known_not_sent(key, reason)?;
             } else {
                 let (next, _) = self.without_head()?;
                 self.commit(next)?;
             }
-        } else {
+        } else if debt != NoKeyQueueDebt::Cancelled {
             let queued = expected.iter().all(|identity| {
                 self.snapshot.items.iter().any(|item| {
                     item.channel_id == Some(ticket.channel_id)

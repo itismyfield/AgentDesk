@@ -76,6 +76,37 @@ async fn mailbox_holds(shared: &SharedData, channel: ChannelId, token: &Arc<Canc
 }
 
 #[tokio::test]
+async fn stop_acknowledges_withdrawal_before_clearing_the_queue_marker() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let shared = crate::services::chat::make_shared_data_for_tests();
+    let _ = shared
+        .http
+        .cached_bot_token
+        .set("Bot test-token".to_string());
+    let channel = ChannelId::new(13_023_190);
+    let mailbox = queued_pair(&shared, channel).await;
+    let reply = run_slash_stop(&shared, &shared.provider, channel).await;
+    assert_eq!(reply.text(), "시작하기 전에 멈췄어요.");
+    assert_eq!(waiting(&mailbox).await, [channel.get() + 2]);
+    let marks = || {
+        shared
+            .turn_view_reconciler
+            .ops()
+            .into_iter()
+            .filter(|op| {
+                op.target.channel_id == channel
+                    && op.target.message_id.get() == channel.get() + 1
+                    && op.add
+                    && op.emoji == '🚫'
+            })
+            .count()
+    };
+    assert_eq!(marks(), 0);
+    reply.finish(&shared, &shared.provider, channel).await;
+    assert_eq!(marks(), 1);
+}
+
+#[tokio::test]
 async fn a_fenced_stop_leaves_every_other_execution_running() {
     use crate::services::turn_orchestrator::FENCED_EXECUTION;
     let (shared, registry) = runtime().await;
@@ -301,11 +332,12 @@ async fn claimed_stop_and_start_serialize_without_losing_the_next_input() {
         Stopped,
         StartingDuringStop,
         Started,
+        QueueApi,
     }
     use Order::*;
-    let cases = [false, true]
-        .into_iter()
-        .flat_map(|slash| [Stopped, StartingDuringStop, Started].map(|order| (slash, order)));
+    let cases = [false, true].into_iter().flat_map(|slash| {
+        [Stopped, StartingDuringStop, Started, QueueApi].map(|order| (slash, order))
+    });
     for (index, (slash, order)) in cases.enumerate() {
         let id = 13_023_200 + 10 * index as u64;
         let channel = ChannelId::new(id);
@@ -330,6 +362,15 @@ async fn claimed_stop_and_start_serialize_without_losing_the_next_input() {
                 (result, answer)
             }
             Started => tokio::join!(biased; start, stop),
+            QueueApi => {
+                let result = start.await;
+                let until =
+                    slash.then(|| std::time::Instant::now() + std::time::Duration::from_secs(5));
+                let stop = ChannelStop::hosted_user_stop(&shared, &shared.provider, channel, until)
+                    .await
+                    .unwrap();
+                (result, command_text(&stop))
+            }
         };
         let start_first = !matches!(order, Stopped);
         assert_eq!(result.started, start_first);
@@ -337,6 +378,14 @@ async fn claimed_stop_and_start_serialize_without_losing_the_next_input() {
         if start_first {
             assert_eq!(answer, crate::services::chat::stop::STOPPING_RESPONSE);
             assert!(mailbox_holds(&shared, channel, &token).await);
+            let provider = shared.provider.clone();
+            let stopped = token.clone();
+            tokio::task::spawn_blocking(move || {
+                turn.dispatch_before_host_ready(&provider, id, stopped)
+            })
+            .await
+            .unwrap()
+            .unwrap();
         } else {
             assert_eq!(answer, "시작하기 전에 멈췄어요.");
             assert_eq!(waiting(&mailbox).await, [id + 2]);
@@ -347,7 +396,7 @@ async fn claimed_stop_and_start_serialize_without_losing_the_next_input() {
                 .await
                 .started
         );
-        assert_eq!(waiting(&mailbox).await.last(), Some(&(id + 2)));
+        assert_eq!(waiting(&mailbox).await, [id + 2]);
     }
 }
 
@@ -362,7 +411,7 @@ async fn overlapping_stops_cannot_withdraw_the_next_input() {
     use CommandStop::{NoActiveTurn, StoppedBeforeStart};
     assert!(matches!(
         answers,
-        (StoppedBeforeStart, NoActiveTurn) | (NoActiveTurn, StoppedBeforeStart)
+        (StoppedBeforeStart(_), NoActiveTurn) | (NoActiveTurn, StoppedBeforeStart(_))
     ));
     assert_eq!(waiting(&mailbox).await, [channel.get() + 2]);
 }

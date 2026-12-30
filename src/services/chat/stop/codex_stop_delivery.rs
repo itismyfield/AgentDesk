@@ -482,11 +482,7 @@ pub(super) async fn hosted_command_stop_on_row(
             Some(pool) => match interrupt_hosted_on_row(pool, &token, provider, expected, until)
                 .await
             {
-                delivery
-                    if delivery == HostedDelivery::NotSent(HostedNotSent::Pending)
-                        || (*provider == ProviderKind::Codex
-                            && delivery == HostedDelivery::NotSent(HostedNotSent::Unobserved)) =>
-                {
+                delivery if retries(provider, delivery) => {
                     #[cfg(all(any(test, feature = "test-support"), unix))]
                     test_hooks::before_late_stop().await;
                     let retried =
@@ -580,19 +576,19 @@ async fn late_stop(
     }
     let after = state.seen_progress().unwrap_or(0);
     let delivery = run.attempt(shared, token).await;
-    if retries(delivery) {
+    if delivery.is_some_and(|result| retries(provider, result)) {
         state.retry_late_stop(run.into_stop(), after);
     }
     delivery.unwrap_or(HostedDelivery::NotSent(HostedNotSent::Generation))
 }
 
-fn retries(delivery: Option<HostedDelivery>) -> bool {
-    matches!(
-        delivery,
-        Some(HostedDelivery::NotSent(
-            HostedNotSent::Pending | HostedNotSent::Unobserved
-        ))
-    )
+fn retries(provider: &ProviderKind, delivery: HostedDelivery) -> bool {
+    use HostedNotSent::*;
+    match delivery {
+        HostedDelivery::NotSent(Pending | Unobserved) => true,
+        HostedDelivery::NotSent(Idle) => *provider == ProviderKind::Claude,
+        _ => false,
+    }
 }
 
 #[derive(Clone)]
@@ -617,7 +613,7 @@ impl LateRun {
     ) -> Option<HostedDelivery> {
         let mailbox = shared.mailbox_peek(self.channel)?;
         let current = mailbox.cancel_token().await.ok()??;
-        if !Arc::ptr_eq(&current, token) {
+        if !Arc::ptr_eq(&current, token) || token.is_completion_cleanup() {
             return None;
         }
         let expected = self.expected.as_ref();
@@ -653,7 +649,7 @@ impl LateRun {
                 ?delivery,
                 "hosted late user stop"
             );
-            if retries(delivery)
+            if delivery.is_some_and(|result| retries(&self.provider, result))
                 && let Some(state) = token.hosted_interrupt_state()
             {
                 state.retry_late_stop(self.clone().into_stop(), after);
@@ -841,6 +837,15 @@ fn deliver(
                 None
             }
         };
+        if *provider == ProviderKind::Claude
+            && let Some(id) = state.seen_turn_id()
+        {
+            match &identity {
+                Some(TurnIdentity::Claude(turn)) if turn.is_prompt(&id) => {}
+                None => return Err(Unobserved),
+                _ => return Err(Identity),
+            }
+        }
         if let Some(TurnIdentity::Codex(turn)) = &identity {
             let seen = state.seen_turn_id();
             let start = state.turn_start.get().ok_or(Pending)?;

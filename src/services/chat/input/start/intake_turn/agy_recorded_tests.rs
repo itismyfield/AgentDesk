@@ -4237,6 +4237,7 @@ enum FailedStage {
     PoolMissing,
     GatewayLost,
     PlacementRefused,
+    UserStop,
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -4245,9 +4246,15 @@ async fn agy_start_failure_at_any_stage_frees_the_channel_and_queue_pg() {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    for (index, stage) in [SameInputCustody, PoolMissing, GatewayLost, PlacementRefused]
-        .into_iter()
-        .enumerate()
+    for (index, stage) in [
+        SameInputCustody,
+        PoolMissing,
+        GatewayLost,
+        PlacementRefused,
+        FailedStage::UserStop,
+    ]
+    .into_iter()
+    .enumerate()
     {
         for headless in [false, true] {
             let channel = ChannelId::new(833_900_700 + 2 * index as u64 + u64::from(headless));
@@ -4383,6 +4390,12 @@ async fn failed_start(
     }
     let mut input = ChannelInput::new(&shared, channel, vec!["queue-file".into()], true);
     input.take().await;
+    let stopped = matches!(stage, FailedStage::UserStop);
+    if stopped {
+        use crate::services::chat::stop::{CommandStop, begin_user_stop};
+        let stop = begin_user_stop(&shared, &shared.provider, channel, "!stop").await;
+        assert!(matches!(stop, CommandStop::Stop(_)));
+    }
     let actor = shared.clone();
     let restarting = shared.clone();
     let restart_queue = tokio::spawn(async move {
@@ -4406,7 +4419,7 @@ async fn failed_start(
         })
         .await;
     }
-    let waiting = &inputs[..];
+    let waiting = if stopped { &inputs[1..] } else { &inputs[..] };
     let saved = tokio::time::timeout(Duration::from_secs(5), restart_queue)
         .await
         .expect("a settled start releases the restart")
@@ -4415,11 +4428,15 @@ async fn failed_start(
     {
         let core = shared.core.lock().await;
         let session = &core.sessions[&channel];
-        assert_eq!(
-            (&session.pending_uploads, session.cleared),
-            (&waiting_files, true),
-            "{stage:?}"
-        );
+        if stopped {
+            assert!(session.pending_uploads.is_empty() && !session.cleared);
+        } else {
+            assert_eq!(
+                (&session.pending_uploads, session.cleared),
+                (&waiting_files, true),
+                "{stage:?}"
+            );
+        }
     }
     assert_channel_free(&shared, channel, waiting).await;
     assert!(

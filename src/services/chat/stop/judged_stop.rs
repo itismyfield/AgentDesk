@@ -7,7 +7,7 @@ use super::{StopOutcome, StopTarget, stop_active_turn_on};
 use crate::domain::ids::MessageId;
 #[cfg(unix)]
 use crate::services::agents::turn::AgentHostedStop;
-use crate::services::chat::queue::settle_cancelled;
+use crate::services::chat::queue::record_cancelled;
 use crate::services::provider::{CancelSource, cancel_token_claude_interrupt::StopCancel};
 use crate::services::turn_orchestrator::{
     CancelActiveTurnResult, ChannelMailboxHandle, ChannelMailboxSnapshot, fenced_execution,
@@ -191,7 +191,7 @@ pub enum CommandStop {
     NoActiveTurn,
     SubagentCardsClosed,
     ContinuationWithdrawn,
-    StoppedBeforeStart,
+    StoppedBeforeStart(Vec<crate::services::turn_orchestrator::QueueExitEvent>),
     Observed(bool),
     HostRefused,
     ActiveTurnRefused,
@@ -259,13 +259,13 @@ impl ChannelStop {
         let until = until.filter(|_| *provider == ProviderKind::Codex);
         match command_target(shared, provider, channel, command, until).await {
             Err(answer) => answer,
-            #[cfg(unix)]
-            Ok(stop) if stop.hosted() => Some(stop.deferred_stop("/stop", None, until).await),
+            Ok((stop, owns_front)) if owns_front || stop.hosted() => {
+                Some(stop_current(stop, "/stop", until).await.0)
+            }
             Ok(_) => None,
         }
     }
 
-    #[cfg(unix)]
     fn hosted(&self) -> bool {
         use crate::services::provider::cancel_token_claude_interrupt::hosted_stop_settlement_available;
         hosted_stop_settlement_available() && self.token.hosted_interrupt_state().is_some()
@@ -300,7 +300,7 @@ async fn command_target(
     channel: ChannelId,
     command: Option<&str>,
     until: Option<Instant>,
-) -> Result<ChannelStop, Option<CommandStop>> {
+) -> Result<(ChannelStop, bool), Option<CommandStop>> {
     let view = ChannelStop::observe(shared.mailbox_peek(channel), channel)
         .await
         .map_err(|_| command.map(|_| CommandStop::HostRefused))?;
@@ -312,7 +312,10 @@ async fn command_target(
     if let Some((mailbox, view)) = view {
         if let Some(token) = view.cancel_token {
             if !token.is_completion_cleanup() {
-                return Ok(active(mailbox, token));
+                let owns_front = view.v2_front.is_some_and(|front| {
+                    view.active_user_message_id.map(MessageId::get) == Some(front.source.0)
+                });
+                return Ok((active(mailbox, token), owns_front));
             }
             cleanup = Some(active(mailbox, token));
         } else if matches!(command, Some("!stop" | "/stop")) {
@@ -330,7 +333,7 @@ async fn command_target(
         return Err(Some(CommandStop::ContinuationWithdrawn));
     }
     if let Some(stop) = cleanup {
-        return Ok(stop);
+        return Ok((stop, false));
     }
     let answer = restarted_stop(shared, provider, channel, None, until).await;
     if let Some((mailbox, source)) = waiting {
@@ -346,23 +349,23 @@ async fn command_target(
                     && now.active_user_message_id.map(MessageId::get) == Some(source.0)
                     && let Some(token) = now.cancel_token
                 {
-                    return Ok(active(mailbox, token));
+                    return Ok((active(mailbox, token), true));
                 }
                 return Err(answer);
             }
             _ => return Err(answer),
         };
         if let Some(token) = token {
-            return Ok(active(mailbox, token));
+            return Ok((active(mailbox, token), true));
         }
         if !events.is_empty() {
             let mut error = None;
-            let settle = settle_cancelled(shared, &mailbox, provider, channel, &events, &mut error);
+            let settle = record_cancelled(shared, &mailbox, provider, channel, &events, &mut error);
             let missing = Box::pin(settle).await;
             if error.is_some() || !missing.is_empty() {
                 tracing::warn!(%channel, ?error, missing = missing.len(), "stopped input settlement incomplete");
             }
-            return Err(Some(CommandStop::StoppedBeforeStart));
+            return Err(Some(CommandStop::StoppedBeforeStart(events)));
         }
     }
     Err(withdrawn
@@ -451,14 +454,20 @@ async fn begin_local_stop(
     reason: &str,
 ) -> (CommandStop, Option<Arc<CancelToken>>) {
     let until = command_deadline(provider).filter(|_| user_command(reason));
-    let stop = match command_target(shared, provider, channel, Some(reason), until).await {
-        Err(answer) => return (answer.unwrap_or(CommandStop::NoActiveTurn), None),
-        Ok(stop) if stop.token.is_completion_cleanup() => {
-            return (CommandStop::NoActiveTurn, None);
-        }
-        Ok(stop) => stop,
-    };
-    #[cfg(unix)]
+    match command_target(shared, provider, channel, Some(reason), until).await {
+        Err(answer) => (answer.unwrap_or(CommandStop::NoActiveTurn), None),
+        Ok((stop, _)) => stop_current(stop, reason, until).await,
+    }
+}
+
+async fn stop_current(
+    stop: ChannelStop,
+    reason: &str,
+    until: Option<Instant>,
+) -> (CommandStop, Option<Arc<CancelToken>>) {
+    if stop.token.is_completion_cleanup() {
+        return (CommandStop::NoActiveTurn, None);
+    }
     if stop.hosted() {
         let cancelled = stop
             .token

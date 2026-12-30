@@ -330,6 +330,13 @@ impl CancelToken {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
     }
+
+    pub fn user_stopped(&self) -> bool {
+        self.cancel_source_kind() == Some(CancelSource::ExplicitStop)
+            || self
+                .hosted_interrupt_state()
+                .is_some_and(|state| state.user_stop.load(Ordering::Acquire))
+    }
 }
 
 pub fn cancel_requested(token: Option<&CancelToken>) -> bool {

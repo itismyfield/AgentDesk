@@ -166,6 +166,27 @@ impl Failure {
             .await
     }
 
+    async fn finish_claim(self, outcome: TerminalOutcome) -> Result<Option<bool>, String> {
+        self.mailbox
+            .v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("missing owner")?;
+                if !owner.owns_claim(&self.front, self.number) {
+                    return Ok(None);
+                }
+                let claimed = (&self.front, self.number);
+                let followers = self.members.len() - 1;
+                match outcome {
+                    TerminalOutcome::Cancelled => {
+                        owner.cancel_claimed_locally(claimed, followers)?
+                    }
+                    TerminalOutcome::Failed => owner.fail_claimed_locally(claimed, followers)?,
+                    _ => owner.complete_claimed_locally(claimed, followers)?,
+                }
+                Ok(Some(true))
+            })
+            .await
+    }
+
     async fn dispose(
         self,
         shared: Option<Shared>,
@@ -177,22 +198,7 @@ impl Failure {
         let mut notice = notice.lock().await;
         let anchor = crate::domain::ids::MessageId::new(self.front.1.message_id);
         let number = self.number;
-        let done = self
-            .mailbox
-            .v2_request(move |slot| {
-                let owner = slot.as_mut().ok_or("missing owner")?;
-                if !owner.owns_claim(&self.front, self.number) {
-                    return Ok(None);
-                }
-                let claimed = (&self.front, self.number);
-                let followers = self.members.len() - 1;
-                match outcome {
-                    TerminalOutcome::Failed => owner.fail_claimed_locally(claimed, followers)?,
-                    _ => owner.complete_claimed_locally(claimed, followers)?,
-                }
-                Ok(Some(true))
-            })
-            .await?;
+        let done = self.finish_claim(outcome).await?;
         if done.is_some() {
             *notice = Some(detail);
         }
@@ -349,8 +355,10 @@ impl Failure {
         }
         let proof = error.proof();
         let unsent = !self.recovery.repaired() && !bound && proof.no_key();
-        if self.hosted_seed_stopped(&turn.cancel) {
-            return Err(error);
+        if !turn.cancel.is_completion_cleanup() && turn.cancel.user_stopped() {
+            let settled = tokio::runtime::Handle::current()
+                .block_on(self.finish_claim(TerminalOutcome::Cancelled))?;
+            return settled.map(drop).ok_or(error);
         }
         if pre_key_hold && unsent && !stopped && proof == Refusal::BeforeKey(Cause::InvalidPrompt) {
             let channel = crate::domain::ids::ChannelId::new(turn.channel_id);
@@ -402,23 +410,6 @@ impl Failure {
     }
 }
 impl Failure {
-    fn hosted_seed_stopped(&self, cancel: &crate::services::provider::CancelToken) -> bool {
-        let stop = cancel.hosted_interrupt_state();
-        if !stop.is_some_and(|s| s.user_stop.load(std::sync::atomic::Ordering::Acquire)) {
-            return false;
-        }
-        let (front, number) = (self.front.clone(), self.number);
-        let authority =
-            crate::services::turn_orchestrator::SeedStopAuthority::Claimed { front, number };
-        let cancelled = self.mailbox.v2_request(move |slot| {
-            let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            owner.cancel_seed_not_sent(authority)
-        });
-        tokio::runtime::Handle::current()
-            .block_on(cancelled)
-            .is_ok()
-    }
-
     pub fn wait_for_retry(
         &self,
         channel: u64,

@@ -17,6 +17,18 @@ pub enum OwnedEnd {
 
 type Checked = Result<(), Result<IntakeExecution, Error>>;
 
+pub(in crate::services::chat::input::start) async fn pending_setup(
+    owner: Option<OwnerTurn>,
+    cancel: &CancelToken,
+) -> Option<OwnerTurn> {
+    let owner = owner?;
+    if cancel.user_stopped() {
+        owner.settle(OwnedEnd::Cancelled).await;
+        return None;
+    }
+    Some(owner)
+}
+
 pub fn check<'a>(
     shared: &'a Arc<SharedData>,
     provider: &'a ProviderKind,
@@ -65,13 +77,14 @@ pub fn check<'a>(
                         IntakeExecution::Deferred
                     }
                 };
-                if let Some(owner) = owned {
-                    let end = if consumed {
-                        OwnedEnd::HandOff
-                    } else {
-                        OwnedEnd::Deferred("replay_start_deferred")
-                    };
-                    owner.settle(end).await;
+                if consumed {
+                    if let Some(owner) = owned {
+                        owner.settle(OwnedEnd::HandOff).await;
+                    }
+                } else if let Some(owner) = pending_setup(owned, cancel_token).await {
+                    owner
+                        .settle(OwnedEnd::Deferred("replay_start_deferred"))
+                        .await;
                 }
                 Err(Ok(stopped))
             }
@@ -154,13 +167,18 @@ pub async fn settle_owner_setup(
     owner: OwnerTurn,
     error: SetupError,
 ) {
-    use crate::services::provider::CancelSource;
     let channel = ChannelId::new(state.channel_id);
     let hold = "agy_setup_unsettled";
-    let stopped = cancel.cancel_source_kind() == Some(CancelSource::ExplicitStop);
-    tracing::warn!(channel_id = channel.get(), %error, "agy setup unsettled; the owner keeps its input");
     let release = QueueReleaseWatch::observe(shared, &shared.provider, channel);
     crate::services::chat::mailbox_finish::release_unstarted_turn(shared, channel, cancel).await;
+    let owner = if matches!(error, SetupError::AlreadySettled(_)) {
+        owner
+    } else if let Some(owner) = pending_setup(Some(owner), cancel).await {
+        owner
+    } else {
+        return;
+    };
+    tracing::warn!(channel_id = channel.get(), %error, "agy setup unsettled");
     match error {
         SetupError::AlreadySettled(SettledInput::Reported) => {
             return owner.settle(OwnedEnd::HandOff).await;
@@ -172,7 +190,6 @@ pub async fn settle_owner_setup(
             }
             return;
         }
-        _ if stopped => return owner.settle(OwnedEnd::Cancelled).await,
         SetupError::Reconnect => {
             owner
                 .hold_before_submit("first input held: Reconnect")

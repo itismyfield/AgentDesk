@@ -330,6 +330,66 @@ fn hosted_text_stop_reaches_the_first_prompt_across_a_thread_reservation_pg() {
 }
 
 #[test]
+fn claude_stop_waits_for_its_submitted_turn_and_never_escapes_a_successor_pg() {
+    use crate::services::chat::stop::codex_stop_delivery::{
+        HostedDelivery, HostedNotSent, HostedStop,
+    };
+    use crate::services::claude::hosted_turn::HostedTurnLines;
+    use crate::services::claude_tui::hook_server::HookEventKind::PreToolUse;
+
+    with_pool(|pool, root, runtime| {
+        for (n, ended, next, keys) in [
+            (841, false, false, 1),
+            (842, true, false, 0),
+            (843, true, true, 0),
+        ] {
+            let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
+            case.screen(false);
+            let stop = text_stop(&case, runtime);
+            assert_eq!(
+                stop,
+                HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Idle))
+            );
+            assert_eq!(case.escapes(), 0);
+            if ended {
+                case.append_claude_row(json!({"type":"system","subtype":"turn_duration","sessionId":"parent","timestamp":chrono::Utc::now()}));
+            }
+            if next {
+                case.append_claude_row(json!({"type":"user","uuid":"turn-b","sessionId":"parent","timestamp":chrono::Utc::now(),"message":{"role":"user","content":"next"}}));
+            }
+            if !ended || next {
+                case.append_claude_row(json!({
+                    "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
+                        {"type":"tool_use","id":"fg","name":"Bash","input":{"command":"sleep 90"}}
+                    ]}
+                }));
+                case.claude_tool_hook(PreToolUse, "fg");
+            }
+            let state = case.token.hosted_interrupt_state().unwrap();
+            let install = case.rig.thread_installer();
+            let root = root.to_owned();
+            let rows = std::fs::read_to_string(&case.path).unwrap();
+            runtime.block_on(async move {
+                tokio::task::spawn_blocking(move || {
+                    let _root = TestBindingRoot::enter(Some(&root));
+                    install();
+                    let (sender, _rx) = std::sync::mpsc::channel();
+                    let mut turn = HostedTurnLines::default();
+                    for (index, line) in rows.lines().enumerate() {
+                        turn.process_live(line, &sender, &state, index as u64 + 1);
+                    }
+                })
+                .await
+                .unwrap();
+            });
+            assert_eq!(case.escapes(), keys);
+            let _ = text_stop(&case, runtime);
+            assert_eq!(case.escapes(), keys);
+        }
+    });
+}
+
+#[test]
 fn hosted_text_stop_escapes_streaming_without_recognizable_foreground_chrome() {
     use crate::services::chat::stop::codex_stop_delivery::{
         HostedDelivery, HostedNotSent, HostedStop,

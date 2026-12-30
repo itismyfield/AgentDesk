@@ -105,11 +105,17 @@ impl Producer {
                     &owner,
                 ))
             })();
-            if let Err(error) = prepared {
-                scope::vetoed(error.as_str());
-                return Ok(effect::Completion::NotSent(error));
+            let result = match prepared {
+                Ok(()) => leaf(frame),
+                Err(error) => {
+                    scope::vetoed(error.as_str());
+                    Ok(effect::Completion::NotSent(error))
+                }
+            };
+            if let Some(token) = &producer.actor {
+                scope::observe_user_stop(token);
             }
-            leaf(frame)
+            result
         })
     }
 

@@ -22,10 +22,14 @@ impl ClaudeStopTurnIdentity {
         uuid: &str,
         receipt: &crate::services::turn_orchestrator::native_settlement::Receipt,
     ) -> bool {
-        self.user_entry_id.as_deref() == Some(uuid)
+        self.is_prompt(uuid)
             && receipt.source.path == self.output_path
             && receipt.source.ino == self.file_identity.1
             && (receipt.row, receipt.end) == (self.user_line_start, self.user_line_end)
+    }
+
+    pub(super) fn is_prompt(&self, id: &str) -> bool {
+        self.user_entry_id.as_deref() == Some(id)
     }
 
     pub(super) fn still_current(&self) -> bool {

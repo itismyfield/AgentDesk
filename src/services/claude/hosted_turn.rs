@@ -614,6 +614,28 @@ impl HostedTurnLines {
         self.process(line, sender)
     }
 
+    pub fn process_live(
+        &mut self,
+        line: &str,
+        sender: &Sender<StreamMessage>,
+        state: &crate::services::provider::cancel_token_claude_interrupt::HostedInterruptState,
+        progress: u64,
+    ) -> bool {
+        let processed = self.process(line, sender);
+        if processed
+            && !self.mixed
+            && self.terminal().is_none()
+            && let Some(id) = self
+                .stream
+                .submitted_prompt
+                .as_deref()
+                .filter(|id| !id.is_empty())
+        {
+            state.own_start_observed(progress, id);
+        }
+        processed
+    }
+
     pub(crate) fn process(&mut self, line: &str, sender: &Sender<StreamMessage>) -> bool {
         let json = serde_json::from_str::<serde_json::Value>(line).ok();
         let row = json.as_ref().map(ClaudeRecord::new);

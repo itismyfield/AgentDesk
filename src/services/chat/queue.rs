@@ -76,7 +76,20 @@ async fn release_waiting_front(
         .map_err(|error| format!("{error:?}"))
 }
 
-pub(super) async fn settle_cancelled(
+async fn settle_cancelled(
+    shared: &SharedData,
+    mailbox: &ChannelMailboxHandle,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    events: &[QueueExitEvent],
+    error: &mut Option<String>,
+) -> Vec<u64> {
+    let missing = record_cancelled(shared, mailbox, provider, channel, events, error).await;
+    apply_queue_exit_feedback(shared, channel, events).await;
+    missing
+}
+
+pub(super) async fn record_cancelled(
     shared: &SharedData,
     mailbox: &ChannelMailboxHandle,
     provider: &ProviderKind,
@@ -106,7 +119,6 @@ pub(super) async fn settle_cancelled(
         channel,
     )
     .await;
-    apply_queue_exit_feedback(shared, channel, events).await;
     waiting_inputs::record_cancelled(shared, channel, events).await
 }
 
