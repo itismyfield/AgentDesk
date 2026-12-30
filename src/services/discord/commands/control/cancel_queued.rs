@@ -73,7 +73,9 @@ pub(in crate::services::chat) async fn cmd_cancel_queued(
         message_id,
     )
     .await;
-    if let Some(error) = result.persistence_error {
+    if let Some(refused) = result.refused {
+        text_reply::say(ctx, refused).await?;
+    } else if let Some(error) = result.persistence_error {
         text_reply::say(
             ctx,
             format!(

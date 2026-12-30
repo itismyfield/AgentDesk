@@ -60,7 +60,7 @@ pub(super) fn cancel(owner: &mut Owner, target: QueuedCancelTarget) -> CancelQue
     let (message_id, reject_ambiguous) = match target {
         QueuedCancelTarget::FirstMatch(id) => (id, false),
         QueuedCancelTarget::SingleSelection(id) => (id, true),
-        QueuedCancelTarget::Origin(origin) => match owner.message_of(&origin, untried(owner)) {
+        QueuedCancelTarget::Origin(origin) => match owner.message_of(&origin, attempted(owner)) {
             Some(id) => (MessageId::new(id), true),
             None => return CancelQueuedMessageResult::default(),
         },
@@ -71,7 +71,10 @@ pub(super) fn cancel(owner: &mut Owner, target: QueuedCancelTarget) -> CancelQue
             .get(&message_id.get())
             .is_some_and(|count| *count > 1)
     {
-        return failed(AMBIGUOUS_ID.into());
+        return CancelQueuedMessageResult {
+            refused: Some(AMBIGUOUS_ID),
+            ..Default::default()
+        };
     }
     let first = untried(owner);
     let named = |entry: &RetainedInput| {
@@ -100,7 +103,7 @@ pub(super) fn cancel(owner: &mut Owner, target: QueuedCancelTarget) -> CancelQue
             QueueExitKind::Cancelled,
         )],
         removed: Some(removed),
-        persistence_error: None,
+        ..Default::default()
     }
 }
 
@@ -163,15 +166,12 @@ impl Owner {
                 .members()
                 .filter(|member| member.message_id == id)
                 .count();
-            if inside == 0 {
-                return Ok(None);
-            }
             let outside = self
                 .cancelable_behind(untried(self))
                 .filter(|(member, _)| member.message_id == id)
                 .count();
-            if inside + outside > 1 {
-                return Err(AMBIGUOUS_ID.into());
+            if (inside, outside) != (1, 0) {
+                return Ok(None);
             }
         }
         match head.attempt {

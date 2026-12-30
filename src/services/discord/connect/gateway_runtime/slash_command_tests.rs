@@ -206,6 +206,8 @@ impl Rig {
 
     #[cfg(unix)]
     async fn invoke_cancel(&self, data: &Data, id: Option<&str>) -> Value {
+        self.replies.lock().unwrap().clear();
+        self.messages.lock().unwrap().clear();
         let _ =
             data.shared
                 .http

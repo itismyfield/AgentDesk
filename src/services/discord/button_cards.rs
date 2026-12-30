@@ -12,7 +12,7 @@ use poise::serenity_prelude::{
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::Arc;
 
 use super::{
     Data, Error, SharedData,
@@ -817,11 +817,8 @@ pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) 
             let (Some(pool), Some(ctx)) = (&s.pg_pool, bot_http::context(&s.http)) else {
                 break;
             };
-            if !s.restart.reconcile_done.load(Ordering::Acquire) {
-                continue;
-            }
-            let rows = sqlx::query_as::<_, (String, i64)>(
-                "SELECT card_token,COALESCE(parent_channel_id,channel_id)
+            let rows = sqlx::query_as::<_, (String, i64, i64)>(
+                "SELECT card_token,COALESCE(parent_channel_id,channel_id),channel_id
                 FROM discord_chat_cards WHERE provider=$1 AND expires_at>now()
                 AND displayed_revision<revision",
             )
@@ -834,14 +831,15 @@ pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) 
             };
             if !s.http.archived_cards.is_empty() {
                 let pending: std::collections::HashSet<_> =
-                    rows.iter().map(|(token, _)| token).collect();
+                    rows.iter().map(|(token, ..)| token).collect();
                 s.http
                     .archived_cards
                     .retain(|token, _| pending.contains(token));
             }
-            for (token, parent) in rows {
+            for (token, parent, channel) in rows {
                 let id = ChannelId::new(parent as u64);
-                if channel_has_agent_binding(id, None)
+                if s.delivery_ready(ChannelId::new(channel as u64))
+                    && channel_has_agent_binding(id, None)
                     && r.shared_for_provider_on_channel(&s.provider, id)
                         .await
                         .is_some_and(|bot| Arc::ptr_eq(&s, &bot))

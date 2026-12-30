@@ -1,4 +1,4 @@
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::Arc;
 
 use crate::domain::ids::ChannelId;
 
@@ -199,10 +199,7 @@ impl ThreadTurnRuntime {
     pub async fn check_ready(&self) -> Result<(), &'static str> {
         let shared = &self.shared;
         let channel = self.channel.get();
-        let restart = &shared.restart;
-        if !restart.reconcile_done.load(Ordering::Acquire)
-            || restart.restart_pending.load(Ordering::Acquire)
-        {
+        if !shared.live_input_ready(self.channel) {
             return Err("thread_boot_unverified");
         }
         if shared.turn_io().is_none() || shared.http.cached_bot_token.get().is_none() {

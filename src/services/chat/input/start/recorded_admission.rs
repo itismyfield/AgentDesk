@@ -40,11 +40,7 @@ pub fn ready_channel(
     if shared.pg_pool.is_none() {
         return Err("ACP database pool is unavailable");
     }
-    if !shared
-        .restart
-        .reconcile_done
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
+    if !shared.delivery_ready(destination) {
         return Err("ACP restart reconciliation is pending");
     }
     let channel = destination.get();

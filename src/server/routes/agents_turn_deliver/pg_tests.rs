@@ -434,6 +434,76 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_turn_start_opens_after_input_restore_before_provider_reconcile_pg() {
+    use crate::domain::ids::ChannelId;
+    use crate::services::chat::admin_host_guard::tests::api_child;
+    use crate::services::chat::queue::input_owner::restart_gate::BootRestore;
+    use crate::services::chat::status::{queue_texts, test_support::HeadlessHost};
+    use std::sync::atomic::Ordering::Release;
+
+    if !api_child(concat!(
+        module_path!(),
+        "::first_turn_start_opens_after_input_restore_before_provider_reconcile_pg"
+    )) {
+        return;
+    }
+    let channel = ChannelId::new(9_747_091);
+    let host = HeadlessHost::with_thread(
+        channel,
+        ChannelId::new(channel.get() + 1),
+        ProviderKind::Claude,
+    )
+    .await;
+    let _hosts = crate::config::session_hosts::force_for_test(
+        Some("test-node"),
+        &[(channel.get(), "test-node")],
+    );
+    let agent = "thread-start-agent";
+    crate::db::agents::insert_agent_channels_for_tests(
+        &host.pool,
+        agent,
+        Some(&channel.to_string()),
+        None,
+    )
+    .await;
+    let generation = crate::services::chat::runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "5").unwrap();
+    host.hold_owner_wakes();
+    let app = router(Some(host.pool.clone()), Some(host.registry.clone()));
+    let uri = format!("/agents/{agent}/turn/start");
+    let body = json!({"channel_id":channel.to_string(),"prompt":"first question","origin_id":"first question"}).to_string();
+    let start = || post(&app, &uri, &body);
+    let held = async || {
+        let (status, body) = start().await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["error"], "provider runtime is not ready");
+        assert!(queue_texts(&host.shared, channel.get()).await.is_empty());
+    };
+    let restart = &host.shared.restart;
+    restart.reconcile_done.store(false, Release);
+    held().await;
+    let restore = BootRestore::begin(&host.shared);
+    crate::services::chat::connect::restore_queued_work(&host.shared, &ProviderKind::Claude).await;
+    held().await;
+    drop(restore);
+    for fence in [&restart.restart_pending, &restart.shutting_down] {
+        fence.store(true, Release);
+        held().await;
+        fence.store(false, Release);
+    }
+    let (status, body) = start().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        queue_texts(&host.shared, channel.get()).await,
+        ["first question"]
+    );
+    drop(app);
+    host.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turn_start_refusals_and_new_session_contract_pg() {
     use crate::domain::ids::ChannelId;
     use crate::services::chat::admin_host_guard::tests::api_child;
