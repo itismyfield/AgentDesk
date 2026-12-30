@@ -761,6 +761,7 @@ impl Engine {
                 || run.executor == Executor::Decision
             {
                 run.evidence["error"] = json!(why);
+                run.evidence["recheck_block"] = Value::Null;
                 if run.evidence["error_at"].is_null() {
                     run.evidence["error_at"] = json!(now);
                 }

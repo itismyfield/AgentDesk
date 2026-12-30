@@ -428,6 +428,125 @@ async fn deliver_final_reply(
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() {
+    use crate::domain::{channel::ChannelInfo, provider::ProviderKind};
+    use crate::services::chat::{
+        self, agy_delivery::projection::execution_of, queue::waiting_inputs,
+    };
+    use crate::services::cluster::intake_router_hook::owner_record::{custody, output};
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover};
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    use poise::serenity_prelude::Http;
+
+    let (mut world, config) = remote_stage("claude", 4242).await;
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let _boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    wake_worker(&world).await;
+    let turn = world.try_turn().unwrap();
+    let child = turn.channel;
+    cutover::record_thread_child(&ChannelInfo::thread_for_test(child, turn.parent));
+    let (node, generation) = execution_of(child).unwrap();
+    let pool = &world.site.pool;
+    let channel = child.to_string();
+    let ids = [940000007438101, 940000007438102, 940000007438103];
+    // Only the middle source has a routed delivery. Neither the primary nor the newest ID covers it.
+    let mut input = output::tests::payload(&channel, &ids[1].to_string(), "gateway");
+    input.agent_id = "lab-agent".into();
+    input.user_text = "b".into();
+    let request = custody::StageRequest {
+        payload: &input,
+        home_revision: 0,
+        wait_generation: Some(generation),
+        grace_seconds: 0,
+    };
+    let delivery = custody::stage(pool, request).await.unwrap();
+    let expected = Some((node.as_str(), generation));
+    assert!(
+        custody::promote(
+            pool,
+            delivery,
+            &node,
+            expected,
+            custody::SwitchReadiness::Wait
+        )
+        .await
+        .unwrap()
+    );
+    let shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Claude;
+    let mailbox = shared.mailbox(child.into());
+    mailbox
+        .v2_ensure_channel(&shared.queue_persistence_context(&provider), child.into())
+        .await
+        .unwrap();
+    let mut item = queue_item(child, ids[0], 100, 1, "a\nb\nc");
+    item.source_message_ids = ids.to_vec();
+    item.source_text_segments = serde_json::from_value(json!([
+        {"message_id":ids[0],"text":"a"}, {"message_id":ids[1],"text":"b"}, {"message_id":ids[2],"text":"c"}
+    ])).unwrap();
+    mailbox
+        .v2_admit_ticket(item, "merged".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        waiting_inputs::list_waiting_inputs(&mailbox)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let io = chat::outbound::channel::turn_io(&Arc::new(Http::new("")));
+    let report =
+        chat::actions::clear_channel_session_state(io, &shared, &provider, child.into(), "/clear")
+            .await
+            .unwrap();
+    assert!(report.failed.is_empty(), "{report:?}");
+    assert_eq!(
+        report.discarded.unwrap(),
+        ids.into_iter().map(Into::into).collect()
+    );
+    assert!(
+        waiting_inputs::list_waiting_inputs(&mailbox)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    world.write(&turn).await;
+    world.leave(&turn).await;
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM intake_session_owners WHERE raw_channel_id=$1 AND generation=$2",
+    )
+    .bind(&channel)
+    .bind(generation)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "released", "비운 글 때문에 스레드를 붙들면 안 된다");
+
+    let redo = json!({"action":"redo","stage":"make","key":"","reason":"추가 수정"});
+    world
+        .site
+        .done("POST", "/projects/remote/items/design/actions", redo)
+        .await;
+    let leader = Engine {
+        node: "here".into(),
+        ..tick_engine(&world, Some(world.bots()))
+    };
+    leader.tick(&config).await.unwrap();
+    leader.tick(&config).await.unwrap();
+    wake_worker(&world).await;
+    let next = world.try_turn().unwrap();
+    assert_ne!(next.run(), turn.run());
+    assert_eq!(next.channel, child);
+    let (worker, next_generation) = execution_of(child).unwrap();
+    assert_eq!(worker, node);
+    assert!(next_generation > generation);
+    assert!(world.quiet());
+    world.site.close().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
     use crate::domain::{channel::ChannelInfo, provider::ProviderKind};
     use crate::services::chat::agy_delivery::projection::execution_of;

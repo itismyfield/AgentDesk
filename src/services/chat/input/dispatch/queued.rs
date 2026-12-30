@@ -130,7 +130,12 @@ pub async fn start_owner_front(
                 let ids = std::iter::once(&intervention.message_id)
                     .chain(&intervention.source_message_ids)
                     .map(|id| id.get());
-                close_unstarted(deps.shared.pg_pool.as_ref(), channel_id.get(), ids).await?;
+                if let Err(error) =
+                    close_unstarted(deps.shared.pg_pool.as_ref(), channel_id.get(), ids).await
+                {
+                    owner.hold_before_submit("refusal_not_closed").await;
+                    return Err(error.into());
+                }
                 owner.fail_locally().await;
                 return Ok(super::super::IntakeExecution::Executed);
             }
