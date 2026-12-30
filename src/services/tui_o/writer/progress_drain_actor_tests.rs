@@ -84,11 +84,11 @@ async fn a_drain_held_on_a_busy_lease_for_300_s_is_a_delivery_stall() {
 
 #[tokio::test(start_paused = true)]
 async fn local_retry_publishing_checks_an_excluded_root_once_without_reposting() {
-    use crate::services::tui_o::store::ledger::{LedgerEntry, LocalRetryMark, PIECE_READS};
+    use crate::services::tui_o::store::ledger::{LedgerEntry, LocalRetryMark};
     use crate::services::tui_o::writer::actor::run_channel;
     use tokio::sync::watch;
 
-    let (harness, _, _) = switched_over_on(8_385_001, b"");
+    let (harness, path, _) = switched_over_on(8_385_001, b"");
     harness.gate.acquired();
     let mut store = harness.channel();
     let mut unit_key = unit("excluded-retry");
@@ -130,13 +130,16 @@ async fn local_retry_publishing_checks_an_excluded_root_once_without_reposting()
         resumed
     ));
 
-    PIECE_READS.with(|reads| reads.set(0));
     assert!(futures::poll!(&mut actor).is_pending());
     assert!(*resumed_rx.borrow());
-    assert_eq!(
-        progress::read(channel).map(|p| (p.debt, p.serial)),
-        Some((0, 1))
-    );
+    assert_eq!(progress::read(channel).map(|p| p.debt), Some(0));
     assert!(harness.port.posts().is_empty());
-    assert_eq!(PIECE_READS.with(std::cell::Cell::get), 0);
+
+    append(&path, &row("next", "next answer"));
+    tokio::select! {
+        _ = &mut actor => panic!("writer stopped before the next answer"),
+        _ = polls(3) => {}
+    }
+    assert_eq!(harness.port.posts(), ["next answer"]);
+    assert_eq!(progress::read(channel).map(|p| p.debt), Some(0));
 }

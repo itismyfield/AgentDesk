@@ -95,6 +95,7 @@ async fn replayed_three_minute_tool_posts_by_three_seconds_without_another_recor
     advance(Duration::from_secs(180) - elapsed).await;
     append(&path, &records[1]);
     halt(stop, task).await;
+    assert_eq!(harness.port.posts(), ["-# ▸ Bash  cargo check  ?"]);
 }
 
 fn live_card_fixture(channel: u64) -> (Harness, std::path::PathBuf, Arc<FakeBindings>) {

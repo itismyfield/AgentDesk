@@ -268,6 +268,7 @@ async fn a_clear_in_progress_holds_codex_takeover_until_it_ends() {
     polls(3).await;
     assert_eq!(adoption(CODEX), Adoption::Deferred);
     assert!(!harness.store.has_channel_dir(CODEX));
+    assert!(harness.port.posts().is_empty());
     drop(clear);
     for _ in 0..24 {
         tokio::task::yield_now().await;
@@ -275,6 +276,10 @@ async fn a_clear_in_progress_holds_codex_takeover_until_it_ends() {
     let halted = io.alarms.halted();
     assert_eq!(adoption(CODEX), Adoption::Committed, "{halted:?}");
     assert_eq!(init_sources(&harness, CODEX), [(source.clone(), 0)]);
+    assert!(harness.port.posts().is_empty());
+    append(&path, &answer("msg_1", "after clear"));
+    polls(3).await;
+    assert_eq!(harness.port.posts(), ["after clear"]);
     restart_posts_nothing(&harness, tasks, &source).await;
 }
 
