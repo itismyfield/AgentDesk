@@ -223,7 +223,7 @@ pub(crate) async fn initialize_postgres_for_bootstrap(
             .await
             .config;
         }
-        crate::services::settings::startup::startup_reseed_with_warmup_pool(pool, &config).await
+        crate::services::settings::join::prepare_server(pool, &mut config).await
     })
     .await;
     if let Err(error) = initialized {

@@ -69,7 +69,7 @@ async fn refresh_memory_health_for_startup() {
 }
 
 pub(crate) async fn run(
-    config: Config,
+    mut config: Config,
     health_registry: Option<Arc<HealthRegistry>>,
     pg_pool: Option<PgPool>,
     on_listening: impl FnOnce(std::net::SocketAddr),
@@ -86,10 +86,7 @@ pub(crate) async fn run(
             if let Some(pool_ref) = pool.as_ref() {
                 crate::db::postgres::with_startup_advisory_lock(pool_ref, || async {
                     crate::db::postgres::migrate(pool_ref).await?;
-                    crate::services::settings::startup::startup_reseed_with_warmup_pool(
-                        pool_ref, &config,
-                    )
-                    .await
+                    crate::services::settings::join::prepare_server(pool_ref, &mut config).await
                 })
                 .await
                 .map_err(anyhow::Error::msg)?;
@@ -114,6 +111,10 @@ pub(crate) async fn run(
             None
         };
 
+    let mut updates = crate::config_live_reload::subscribe();
+    if let Err(error) = crate::services::settings::join::publish(runtime_pool, &config).await {
+        tracing::warn!(%error, "could not publish runner settings");
+    }
     let cluster_runtime = node_registry::bootstrap(&config, pg_pool.clone()).await;
     if let Some(registry) = &health_registry {
         drop(crate::services::chat::connect::start_command_bot(
@@ -206,12 +207,26 @@ pub(crate) async fn run(
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .into_future();
-    crate::logging::pg_census::sampling_pool_while(
+    let serve = crate::logging::pg_census::sampling_pool_while(
         runtime_pool,
         crate::db::postgres::pressure_snapshot,
         server,
-    )
-    .await?;
+    );
+    let refresh = async {
+        while updates.changed().await.is_ok() {
+            let next = updates.borrow_and_update().clone();
+            if let Some(next) = next
+                && let Err(error) =
+                    crate::services::settings::join::publish(runtime_pool, &next).await
+            {
+                tracing::warn!(%error, "could not refresh runner settings");
+            }
+        }
+    };
+    tokio::select! {
+        result = serve => result?,
+        () = refresh => {}
+    }
     Ok(())
 }
 
