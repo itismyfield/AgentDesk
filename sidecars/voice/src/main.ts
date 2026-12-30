@@ -1,4 +1,5 @@
 import { hostname } from 'node:os'
+import timers from 'node:timers/promises'
 import { defaults, openVoiceDb, prune, VoiceBudget } from './budget.ts'
 import { roomChat } from './chat.ts'
 import { connectVoice } from './connect.ts'
@@ -6,19 +7,21 @@ import { goodbye, phraseClips, preparePhrases } from './fillers.ts'
 import { localModels, localTranscribe, prepareModels } from './listen.ts'
 import type { VoiceCall, VoiceEvent, VoiceFrame } from './events.ts'
 import { discord, startVoice } from './gateway.ts'
-import { modelConfig, price, ttsModels } from './model_config.ts'
-import { snowflake, type Api } from './results.ts'
+import { modelConfig, price } from './model_config.ts'
+import { leftover, snowflake, type Api, type Job } from './results.ts'
 import { voiceTransport } from './transport.ts'
+import { googleSpeech } from './tts.ts'
+
+const lingerMs = 2 * 3_600_000
 
 function approved(env: NodeJS.ProcessEnv) {
   if (env.VOICE_ENABLED !== '1' || env.VOICE_EXTERNAL !== '1') return
   const config = modelConfig(JSON.parse(env.VOICE_MODELS ?? '{}'))
-  for (const name of [config.model, config.tts, 'gemini-decision-2'] as const) price(name, Date.now())
+  for (const name of [config.model, 'gemini-decision-2'] as const) price(name)
   const experiment = env.VOICE_MODE === 'experiment'
   if (experiment ? env.VOICE_EXPERIMENT_APPROVED !== '1' || !env.VOICE_PREVIOUS_MICROS?.trim() : env.VOICE_MODE !== 'normal')
     throw new Error('voice mode and cost approval required')
   const budget = {
-    trial: env.VOICE_TRIAL === '1',
     monthlyMicros: Number(env.VOICE_MONTHLY_MICROS ?? defaults.monthlyMicros),
     callMs: env.VOICE_CALL_MINUTES === undefined ? defaults.callMs : Number(env.VOICE_CALL_MINUTES) * 60_000,
     experiment: experiment ? { approved: true as const, previousMicros: Number(env.VOICE_PREVIOUS_MICROS) } : undefined,
@@ -33,34 +36,29 @@ function gemini(http: Api, key: string) {
   }))
 }
 
-export async function prepareVoicePhrases(env: NodeJS.ProcessEnv, stateDir = discord.stateDir, http: Api = fetch, open = localTranscribe) {
+export async function prepareVoicePhrases(env: NodeJS.ProcessEnv, stateDir = discord.stateDir, speech = googleSpeech, open = localTranscribe) {
   const settings = approved(env)
-  if (!settings || env.VOICE_HOST !== hostname() || !env.GEMINI_API_KEY) throw new Error('voice preparation not approved')
+  if (!settings || env.VOICE_HOST !== hostname() || !env.GOOGLE_TTS_KEY) throw new Error('voice preparation not approved')
   using db = openVoiceDb(stateDir, true)
-  const budget = new VoiceBudget(db, { ...settings.budget, trial: false })
+  const budget = new VoiceBudget(db, settings.budget)
   let asr: ReturnType<typeof localTranscribe> | undefined
   try {
-    const totals = { made: 0, skipped: 0, mismatched: 0, remaining: 0 }
-    for (const tts of ttsModels) {
-      const report = await preparePhrases(budget, { ...settings.config, tts }, gemini(http, env.GEMINI_API_KEY), pcm => asr!.run(pcm), () => {
-        asr ??= open()
-        return asr.run(Buffer.alloc(32000))
-      })
-      for (const key of Object.keys(totals) as (keyof typeof totals)[]) totals[key] += report[key]
-    }
-    return totals
+    return await preparePhrases(budget, { speech: speech(env.GOOGLE_TTS_KEY) }, pcm => asr!.run(pcm), () => {
+      asr = open()
+      return asr.run(Buffer.alloc(32000))
+    })
   } finally { asr?.close() }
 }
 
-export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, http: Api = fetch, models = localModels) {
+export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, http: Api = fetch, models = localModels, speech = googleSpeech) {
   const settings = approved(env)
   if (!settings) return
   const { config } = settings
-  const lateMs = Number(env.VOICE_LATE_MS ?? 1500)
-  if (!/^\d+$/.test(env.VOICE_LATE_MS ?? '1500') || !Number.isSafeInteger(lateMs) || lateMs > 2_147_483_647) throw new Error('invalid voice delay')
+  const lateMs = Number(env.VOICE_LATE_MS ?? 4000)
+  if (!/^\d+$/.test(env.VOICE_LATE_MS ?? '4000') || !Number.isSafeInteger(lateMs) || lateMs > 2_147_483_647) throw new Error('invalid voice delay')
   const { VOICE_GUILD_ID: guildId, VOICE_OWNER_ID: ownerId, VOICE_TEXT_CHANNEL_ID: channelId,
-    VOICE_AGENT_ID: agentId, VOICE_API_ORIGIN: origin, VOICE_API_TOKEN: token, GEMINI_API_KEY: key } = env
-  if (env.VOICE_HOST !== hostname() || !env.DISCORD_BOT_TOKEN || !token || !key || !agentId ||
+    VOICE_AGENT_ID: agentId, VOICE_API_ORIGIN: origin, VOICE_API_TOKEN: token, GEMINI_API_KEY: key, GOOGLE_TTS_KEY: speechKey } = env
+  if (env.VOICE_HOST !== hostname() || !env.DISCORD_BOT_TOKEN || !token || !key || !speechKey || !agentId ||
       !snowflake(guildId) || !snowflake(ownerId) || !snowflake(channelId) || !snowflake(env.VOICE_CHANNEL_ID) ||
       !origin || new URL(origin).origin !== origin || !/^(https:\/\/|http:\/\/127\.0\.0\.1:)/.test(origin))
     throw new Error('invalid voice settings')
@@ -82,8 +80,11 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
   let record: ReturnType<typeof chat.open> | undefined, prepared: ReturnType<typeof prepareModels> | undefined
   let call: VoiceCall | undefined, session: ReturnType<typeof connectVoice> | undefined
   let timer: NodeJS.Timeout | undefined, hourly: NodeJS.Timeout | undefined, refresh: NodeJS.Timeout | undefined
-  let stopped = false, limitReached = false, failures = 0, outage: number | undefined, closing = Promise.resolve()
-  let checking = 0, denied = false, cleaning = Promise.resolve()
+  let stopped = false, ended = false, limitReached = false, failures = 0, outage: number | undefined, closing = Promise.resolve()
+  let checking = 0, denied = false, watching: Promise<number> | undefined
+  const jobs: Job[] = [], researcher = env.VOICE_RESEARCH_AGENT ?? 'personal-obiseo'
+  const hush = new AbortController()
+  let cleaning = Promise.resolve()
   let farewell: { generation: number; bytes: number; accepted: number; resolve(): void } | undefined
   const done = Promise.withResolvers<void>()
   const noticeDrops: Record<string, number> = {}
@@ -93,9 +94,21 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     session = undefined
     if (previous) closing = Promise.all([closing, previous.leave()]).then(() => {}, failed)
   }
+  const post = (to: typeof chat) => (ref: string, title: string, text: string) => to.card(room, ref, title, text)
+  async function linger() {
+    const { signal } = hush
+    for (const until = Date.now() + lingerMs; !denied && !signal.aborted && Date.now() < until;) {
+      {
+        using late = openVoiceDb(gateway.stateDir)
+        if (!await leftover(late, get, 'none', post(roomChat(late, http, env.DISCORD_BOT_TOKEN!, failed)))) return
+      }
+      await timers.setTimeout(15_000, undefined, { signal }).catch(() => {})
+    }
+  }
   async function stop(limit = false) {
     if (stopped) {
       if (!limit) farewell?.resolve()
+      if (!limit && ended) hush.abort()
       return done.promise
     }
     stopped = true
@@ -125,7 +138,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     }
     await closing
     prepared?.local.close()
-    await Promise.all([cleaning, record?.finish()]).catch(failed)
+    await Promise.all([cleaning, watching, record?.finish()]).catch(failed)
     done.resolve()
   }
   function fatal() { failed(); void stop() }
@@ -174,15 +187,11 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       }
       return api(path, init)
     }
-    const available = ttsModels.map(m => budget.available(m))
-    const tts = budget.ttsModel(config.tts) ?? config.tts
-    const missing = phraseClips(budget, { ...config, tts }).missing().length
-    const warning = available.some(n => n < 2) ? '음성 합성 잔량이 부족해.' : '합성 한도의 실제 잔량은 알 수 없어.'
-    console.error(warning + ' 장부 기준 최대 ' + available.join('/') + '회, ' + tts + ' 준비 안 된 문구 ' + missing + '개.')
+    console.error('준비 안 된 문구 ' + phraseClips(budget).missing().length + '개.')
     prepared = prepareModels(models())
     await prepared.ready
     await chat.prune()
-    const { interaction } = gemini(http, key)
+    const { interaction } = gemini(http, key), speak = speech(speechKey)
     const binding = { guildId, channelId, parentId, ownerId, agentId, ownerVerified: true, externalConsent: true, callId: budget.callId }
     function receive(event: VoiceEvent) {
       if (stopped) {
@@ -203,7 +212,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
           timer = setTimeout(() => void stop(true), budget.remaining())
         }
         session = connectVoice({ ...binding, generation: event.generation }, {
-          budget, call: call!, config, split: env.VOICE_SPLIT !== '0', lateMs, api: checked, interaction,
+          budget, call: call!, config, split: env.VOICE_SPLIT !== '0', lateMs, api: checked, interaction, speech: speak, jobs, researcher,
           prepared: prepared!, failed, authorized: () => !stopped, changed: record!.changed,
           noticeDropped(reason) { noticeDrops[reason] = (noticeDrops[reason] ?? 0) + 1 },
         })
@@ -221,14 +230,25 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     console.error('준비됨')
     timer = setTimeout(() => void stop(), 15 * 60_000)
     hourly = setInterval(() => { try { prune(db); cleaning = cleaning.then(chat.prune).catch(failed) } catch { fatal() } }, 3_600_000)
-    refresh = setInterval(() => { void confirm().catch(failed) }, 10_000)
+    refresh = setInterval(() => {
+      void confirm().catch(failed)
+      watching ??= leftover(db, get, `voice-${budget.callId}-`, post(chat)).catch(() => (failed(), 0)).finally(() => { watching = undefined })
+    }, 10_000)
+    let owed = false
     const finished = done.promise.then(() => {
       try {
         const timing = db.prepare(`SELECT end_ms,asr_ms,classified_ms,text_ms,sound_ms,reason FROM voice_answers
           JOIN voice_log USING(ref) WHERE call=? ORDER BY voice_log.rowid`).all(budget.callId)
+        owed = !denied && !!db.prepare("SELECT 1 FROM recent_voice_requests WHERE state='accepted'").get()
         return { failures, noticeDrops, limitReached, totals: budget.totals(), usage: budget.usage(), timing }
       } finally { db.close() }
     })
+    void finished.then(async () => {
+      ended = true
+      if (!owed) return
+      console.error('끝나지 않은 일의 결과를 최대 두 시간 기다려 음성방 채팅에 남깁니다. 지금 끝내려면 Ctrl+C를 누르세요.')
+      await linger()
+    }).catch(() => {})
     return { stop: () => stop(), finished }
   } catch (error) { prepared?.local.close(); db.close(); throw error }
 }
@@ -250,7 +270,7 @@ if (import.meta.main) {
       monthlyMicros: Number(process.env.VOICE_MONTHLY_MICROS ?? defaults.monthlyMicros),
       experimentMicros: defaults.experimentMicros,
       Discord: '통화 음성과 음성방 대화 기록 30일, 글 요청, 확인 링크와 안내', AgentDesk: '주인 전사와 최근 나눈 말, 글 요청, 승인 및 상태 조회',
-      Gemini: 'Decision 분류용 주인 전사와 최근 나눈 말, 답변용 통화 대화 전체, 합성할 글(준비 문구 포함)', local: '말끝 판정과 전사용 음성 및 준비 문구 재전사',
+      Gemini: 'Decision 분류용 주인 전사와 최근 나눈 말과 에이전트 이름, 답변용 통화 대화 전체와 맡긴 일의 결과', 'Google Cloud TTS': '합성할 글(준비 문구 포함)', local: '말끝 판정과 전사용 음성 및 준비 문구 재전사',
     }))
     else {
       const voice = await startAssistant(process.env)

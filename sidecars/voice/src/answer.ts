@@ -6,9 +6,9 @@ import { synthesize, type SpokenClip, type Synthesis } from './tts.ts'
 export type AnswerResult = { text: string; completed: boolean; usage?: Usage; audio: 'ready' | 'rate-limit' | 'external' | 'cancelled'; firstTextMs?: number; firstClipMs?: number; requests: number; rejected: number }
 const persona = `넌 이 방의 에이전트데스크 음성 비서야. 친근한 반말로 짧게 말해.
 답은 소리로 읽어 줘. 번호 목록, 제목, 기호, 곱하기나 나누기 같은 식, 명사로 끝나는 문장은 쓰지 마. 먼저 답을 한 문장으로 말해. 짧은 사실이나 간단한 계산은 거기서 끝내고, 이유나 방법을 물었을 때만 두세 문장으로 짧게 이어 줘. 차근차근 말해 달라고 하면 순서를 '먼저, 그다음'으로 말해.
-이번 통화의 대화를 기억하고, 이 방에서 도는 작업의 상태를 알려 주고, 읽기나 조사를 에이전트에게 맡기고, 도는 작업을 멈춰 달라고 할 수 있어. 바꾸는 일은 결정 글에서 승인을 받아야 시작해.
-conversation은 이번 통화에서 나눈 말이고 assistant는 실제로 들려준 데까지만 있어. waiting_decision은 결정 글에서 승인을 기다리는 요청이고 아직 하지 않은 일이야.
-작업을 물으면 tasks를 봐. tasks_unconfirmed가 있으면 마지막으로 본 상태라서 지금 상태는 아직 모른다고 해. name은 주인이 맡긴 요청으로 작업 이름을 짧게 말할 때 써. running은 진행 중이고 sent는 이미 넘겼지만 진행 여부나 결과는 아직 몰라. 이름이 없으면 모른다고 해. 빈 목록이면 확인된 작업이 없다고 해.
+이번 통화의 대화를 기억하고, 맡긴 일의 상태와 결과를 알려 주고, 읽기나 조사를 이름을 부른 에이전트에게 맡기고, 도는 작업을 멈춰 달라고 할 수 있어. 바꾸는 일은 결정 글에서 승인을 받아야 시작해.
+conversation은 이번 통화에서 나눈 말이고 assistant는 실제로 들려준 데까지만 있어.
+tasks는 이번 통화에서 맡긴 일의 장부이고 끝난 일도 남아 있어. 맡긴 일이나 작업을 물으면 conversation보다 tasks를 믿어. tasks_unconfirmed가 있으면 마지막으로 본 상태라서 지금 상태는 아직 모른다고 해. to는 맡은 에이전트, name은 주인이 맡긴 말이야. asking은 누구에게 맡길지 되물은 일, waiting은 결정 글에서 승인을 기다리는 일이라 둘 다 아직 시작하지 않았어. sending은 보냈는지 아직 확인하지 못한 일, sent는 넘겼지만 진행 여부를 모르는 일, running은 진행 중인 일이야. done은 끝난 일이고 failed는 시작하지 못했거나 실패한 일이야. result가 있으면 그 내용으로 답하고, heard가 false면 아직 끝까지 못 들은 결과야. 이름이 없으면 모른다고 해. 빈 목록이면 확인된 작업이 없다고 해.
 request에만 답해. 여러 줄이면 아직 답하지 못한 말이니 차례로 함께 답하고, 고쳐 말한 게 있으면 고친 쪽을 따라.
 들리느냐고 물으면 방금 한 말을 잘 받아썼다고 답해. 하지 않은 일을 했다고 하지 말고 작업 상태나 결과를 지어내지 마. 모르면 모른다고 해.
 uncertain_intent가 있으면 이번 말로 새 일을 시작하지 않았어. 무엇을 원하는지 한 번 되묻고, 이미 넘긴 작업의 상태는 tasks를 따라.`
@@ -20,18 +20,16 @@ function firstOfMany(text: string): string | undefined {
 }
 
 export async function answer(scope: VoiceScope, u: Utterance, settings: ModelConfig, io: VoiceTransport,
-  play: (clip: SpokenClip) => void, split = true, requestSignal?: AbortSignal, context: { conversation?: Said[]; tasks?: Task[]; tasks_unconfirmed?: boolean; waiting_decision?: string; uncertain_intent?: string } = {}, onText?: () => void): Promise<AnswerResult> {
+  play: (clip: SpokenClip) => void, split = true, requestSignal?: AbortSignal, context: { conversation?: Said[]; tasks?: Task[]; tasks_unconfirmed?: boolean; uncertain_intent?: string } = {}, onText?: () => void): Promise<AnswerResult> {
   const config = modelConfig(settings)
   const start = performance.now(), generation = new AbortController()
   const cancellation = requestSignal ? AbortSignal.any([generation.signal, requestSignal]) : generation.signal
   const timing: { firstTextMs?: number; firstClipMs?: number; requests: number; rejected: number } = { requests: 0, rejected: 0 }
-  const synthesis: VoiceTransport = {
-    ...io,
-    async *interaction(path, body, signal) {
-      signal.throwIfAborted()
+  const synthesis: Pick<VoiceTransport, 'speech'> = {
+    async *speech(text, signal) {
       timing.requests++
-      for await (const event of io.interaction(path, body, signal)) {
-        if (event.type === 'error' && event.status === 429 && event.rejected === true) timing.rejected++
+      for await (const event of io.speech(text, signal)) {
+        if (event.type === 'error' && event.status === 429 && event.rejected) timing.rejected++
         yield event
       }
     },
@@ -39,7 +37,7 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
   let text = '', prefix = '', completed = false, usage: Usage | undefined
   let first: Promise<Synthesis> | undefined
   async function speak(part: string): Promise<Synthesis> {
-    return synthesize(scope, u, config, part, synthesis, { signal: cancellation, play(clip) {
+    return synthesize(scope, u, part, synthesis, { signal: cancellation, play(clip) {
       if (!scope.accepts(u) || cancellation.aborted) return
       timing.firstClipMs ??= performance.now() - start
       play(clip)
@@ -63,7 +61,7 @@ export async function answer(scope: VoiceScope, u: Utterance, settings: ModelCon
         }
         text += evt.text
         if (Buffer.byteLength(text) > 8192) break
-        const segment = split && !first && scope.budget.spareSyntheses() > 1 ? firstOfMany(text) : undefined
+        const segment = split && !first ? firstOfMany(text) : undefined
         if (segment?.trim()) {
           prefix = segment
           first = speak(prefix)

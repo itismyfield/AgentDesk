@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import timers from 'node:timers/promises'
 import { history } from './record.ts'
@@ -28,7 +28,7 @@ export function roomChat(db: DatabaseSync, http: Api, token: string, failed: () 
   const next = { POST: 0, PATCH: 0, DELETE: 0 }
   let globalReset = 0
   const controller = new AbortController()
-  async function send(channel: string, message = '', content?: string, nonce?: string): Promise<Response> {
+  async function send(channel: string, message = '', content?: string | object, nonce?: string): Promise<Response> {
     const method = content === undefined ? 'DELETE' : message ? 'PATCH' : 'POST'
     const url = 'https://discord.com/api/v10/channels/' + channel + '/messages' + (message && '/' + message)
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(65_000)])
@@ -38,7 +38,7 @@ export function roomChat(db: DatabaseSync, http: Api, token: string, failed: () 
       if (delayMs > 0) { await timers.setTimeout(delayMs, undefined, { signal }); continue }
       const r = await http(url, { method, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
         headers: { authorization: 'Bot ' + token, 'content-type': 'application/json' },
-        body: content === undefined ? undefined : JSON.stringify({ content, flags: 4, allowed_mentions: { parse: [] },
+        body: content === undefined ? undefined : JSON.stringify({ ...typeof content === 'string' ? { content, flags: 4 } : { components: [content], flags: 1 << 15 }, allowed_mentions: { parse: [] },
           nonce, enforce_nonce: nonce ? true : undefined }) }).catch(error => {
         if (!retryCreate || signal.aborted) throw error
       })
@@ -53,6 +53,13 @@ export function roomChat(db: DatabaseSync, http: Api, token: string, failed: () 
       if (r.headers.get('x-ratelimit-global') === 'true' || r.headers.get('x-ratelimit-scope') === 'global')
         globalReset = next[method]
     }
+  }
+  async function card(room: string, ref: string, title: string, text: string) {
+    const body = { type: 17, components: [{ type: 10, content: `### ${title}\n${text}` }] }
+    const r = await send(room, '', body, createHash('sha256').update(ref).digest('base64url').slice(0, 22))
+    if (!r.ok) throw new Error('voice room unavailable')
+    const { id } = await r.json() as { id: string }
+    db.prepare('INSERT OR IGNORE INTO voice_posts(channel,message) VALUES(?,?)').run(room, id)
   }
   async function prune() {
     for (const row of db.prepare('SELECT channel,message FROM voice_posts WHERE created<=voice_now()-2592000').all()) {
@@ -117,5 +124,5 @@ export function roomChat(db: DatabaseSync, http: Api, token: string, failed: () 
       },
     }
   }
-  return { open, prune, abort: () => controller.abort() }
+  return { open, card, prune, abort: () => controller.abort() }
 }

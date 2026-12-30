@@ -42,6 +42,7 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
     }
     if (path.startsWith('/api/decisions')) return Response.json(decisions.at(-1))
     if (path.endsWith('/cancel')) { cancels.push(body); return Response.json({ ok: true }) }
+    if (path === '/api/agents') return Response.json({ agents: [{ id: 'agent', name: 'agent' }] })
     if (path.endsWith('/watcher-state'))
       return Response.json({ mailbox_active_user_msg_id: job, relay_health: { channel_id: channel, active_turn: 'foreground' } })
     return new Response(null, { status: 404 })
@@ -55,16 +56,15 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
       if (previous) void session.receive({ type: 'playbackStopped', generation: 1, userId: previous.frame.userId, reason: 'interrupted' })
     }, play(frame) { playing = { frame, sent: 0 }; return true } },
     async *interaction(_, request, signal) {
-      if (request.response_format.type === 'text') {
-        await later(wait.write)
-        const asked = find(JSON.parse(request.input).request)
-        yield { type: 'text', text: asked.map(line => line.reply?.(request.input) ?? `${line.id} 답이야. ${line.id} 끝이야.`).join(' ') }
-      } else {
-        requests.push(now)
-        await later(wait.speak)
-        yield { type: 'audio', pcm16: Buffer.from(new Int16Array(request.input.length * 2400).fill(texts.push(request.input)).buffer) }
-      }
+      await later(wait.write)
+      const asked = find(JSON.parse(request.input).request)
+      yield { type: 'text', text: asked.map(line => line.reply?.(request.input) ?? `${line.id} 답이야. ${line.id} 끝이야.`).join(' ') }
       if (!signal.aborted) yield { type: 'complete', usage }
+    },
+    async *speech(text) {
+      requests.push(now)
+      await later(wait.speak)
+      yield { type: 'audio', pcm16: Buffer.from(new Int16Array(text.length * 2400).fill(texts.push(text)).buffer) }
     },
     prepared: prepareModels({
       async detect(pcm: Buffer): Promise<[number, Buffer][]> { return pcm.length ? [[Number(pcm.some(Boolean)), pcm]] : [] },
