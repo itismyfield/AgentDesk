@@ -45,7 +45,7 @@ fn forwarded_discord_stop(headers: &HeaderMap, body: &Value, targeted: bool) -> 
         && crate::services::session_forwarding::is_forwarded_request(headers)
         && !targeted
         && body.get("expected_message_id").is_none())
-    .then(crate::services::queue::codex_stop_deadline)
+    .then(adk_engine::services::queue::codex_stop_deadline)
 }
 
 pub async fn cancel_turn(
