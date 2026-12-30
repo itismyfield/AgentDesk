@@ -316,6 +316,7 @@ mod tests {
         let auth_path = dir.path().join("auth.json");
         std::fs::write(&auth_path, r#"{"tokens":{"access_token":"overlay-token"}}"#).unwrap();
         let overlay = crate::services::provider_auth_profile::ProviderAuthOverlay {
+            cswap_account: None,
             profile_id: "work".into(),
             provider: crate::domain::provider::ProviderKind::Codex,
             env: Default::default(),

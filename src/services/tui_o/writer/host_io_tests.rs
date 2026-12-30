@@ -135,7 +135,7 @@ impl DiscordPort for Posts {
         >,
         reply_to: Option<u64>,
         _nonce: Option<String>,
-        _: (bool, Option<&'static str>),
+        _: (bool, Option<&'static str>, Option<u64>),
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         locked(&self.replies).push((channel, content.clone(), reply_to));
         self.post_origin(channel, content, origin)

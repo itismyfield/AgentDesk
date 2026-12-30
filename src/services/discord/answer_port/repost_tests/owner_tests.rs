@@ -208,6 +208,16 @@ async fn agy_post_checks_current_db_owner_pg() {
     );
     assert_eq!(mock.requests().len(), 1);
     piece.output_origin = None;
+    let id = 940_000_000_037_584_u64;
+    let mut source =
+        output::tests::payload(&DIRECT_CHANNEL.to_string(), &id.to_string(), "gateway");
+    source.provider = provider.into();
+    source.verified_human = Some(true);
+    crate::db::intake_outbox::insert_pending(&pool, &source, 1, None)
+        .await
+        .unwrap();
+    piece.title = Some("답변 확인");
+    piece.reply_to = Some(id);
     assert!(
         matches!(port.post(DIRECT_CHANNEL, &piece).await, Post::Created(id) if id.get() == 9002),
         "unmanaged direct agy output was withheld"
@@ -217,6 +227,14 @@ async fn agy_post_checks_current_db_owner_pg() {
         "direct agy output without PG was withheld"
     );
     assert_eq!(mock.requests().len(), 3);
+    for (request, verified) in mock.requests()[1..].iter().zip([true, false]) {
+        let sent: Value = serde_json::from_slice(&request.1).unwrap();
+        assert_eq!(sent["message_reference"]["message_id"], id.to_string());
+        assert_eq!(
+            sent["components"][0]["components"][0]["label"] == "다시 보내기",
+            verified
+        );
+    }
     pool.close().await;
 }
 

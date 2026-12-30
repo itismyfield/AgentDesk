@@ -38,6 +38,7 @@ pub struct GatewayPort {
     title: Option<&'static str>,
     preview_source: Option<ChannelId>,
     reply_to: Option<u64>,
+    resend_to: Option<u64>,
     nonce: Option<String>,
     client: Arc<OnceLock<reqwest::Client>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -57,6 +58,7 @@ impl GatewayPort {
             title: None,
             preview_source: None,
             reply_to: None,
+            resend_to: None,
             nonce: None,
             client: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
@@ -271,6 +273,7 @@ impl DiscordPort for GatewayPort {
         let (bot_id, reply_to) = (self.bot_id, self.reply_to);
         let source = self.preview_source;
         let title = self.title;
+        let resend_to = self.resend_to;
         let resume = title == Some("모델 확인")
             && self.owner.as_ref().is_none_or(|s| s.provider == "claude");
         let (client, base) = (self.wire_client(), self.wire_base());
@@ -288,7 +291,7 @@ impl DiscordPort for GatewayPort {
             } else {
                 message
             };
-            let body = match crate::services::chat::http::notice_bytes(message, title) {
+            let body = match crate::services::chat::http::notice_bytes(message, title, resend_to) {
                 Ok(body) => body,
                 Err(error) => return PostOutcome::Uncertain(error.to_string()),
             };
@@ -354,10 +357,11 @@ impl DiscordPort for GatewayPort {
         origin: Option<output::Artifact>,
         reply_to: Option<u64>,
         nonce: Option<String>,
-        (body, title): (bool, Option<&'static str>),
+        (body, title, resend_to): (bool, Option<&'static str>, Option<u64>),
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         let port = Self {
             reply_to,
+            resend_to,
             nonce,
             title,
             preview_source: body.then(|| ChannelId::new(channel)),
@@ -475,7 +479,14 @@ mod tests {
         let port = GatewayPort::new(Arc::new(http), 42);
         for (body, title) in [(true, None), (false, None), (false, Some("모델 확인"))] {
             let outcome = await_within(
-                port.post_origin_reply(channel, content.into(), None, None, None, (body, title)),
+                port.post_origin_reply(
+                    channel,
+                    content.into(),
+                    None,
+                    None,
+                    None,
+                    (body, title, None),
+                ),
                 WAIT_CAP,
             )
             .await;

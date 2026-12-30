@@ -16,7 +16,7 @@ use std::sync::{Arc, atomic::Ordering};
 use super::{
     Data, Error, SharedData,
     formatting::text_reply,
-    http::{dispatch_channel_card, dispatch_channel_edit, dispatch_channel_files},
+    http::{RESEND_ID, dispatch_channel_card, dispatch_channel_edit, dispatch_channel_files},
     session_runtime,
     status::HealthRegistry,
 };
@@ -114,6 +114,14 @@ async fn publish(
 }
 
 const RESEND: u64 = 1;
+const NOTICE: &str = "resend-notice";
+const MISSING_FILES: &str = "첨부 파일을 찾을 수 없어요. 원래 글에서 다시 보내 주세요.";
+
+fn resend_token(message: u64) -> String {
+    uuid::Uuid::from_u64_pair(RESEND, message)
+        .simple()
+        .to_string()
+}
 
 fn resend_message(token: &str) -> Option<u64> {
     let (kind, message) = uuid::Uuid::parse_str(token).ok()?.as_u64_pair();
@@ -165,9 +173,7 @@ impl SharedData {
         use crate::services::chat::{input::input_payload, queue::retained_notice};
         use crate::services::tui_input::input_key::is_real_discord_message_id_value;
         let pool = self.pg_pool.as_ref().ok_or("missing card storage")?;
-        let token = uuid::Uuid::from_u64_pair(RESEND, message)
-            .simple()
-            .to_string();
+        let token = resend_token(message);
         if sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM discord_chat_cards WHERE card_token=$1)",
         )
@@ -404,6 +410,13 @@ async fn load<'a>(
     let (Ok(revision), Ok(index)) = (rev.parse::<i64>(), index.parse()) else {
         return Ok(None);
     };
+    if resend_message(token).is_some() && prefix == "a2c" {
+        let at = (
+            i64::try_from(t.channel.get())?,
+            i64::try_from(t.message.get())?,
+        );
+        cards::renew_notice(pool, token, revision, at, provider, NOTICE).await?;
+    }
     let row = sqlx::query_as::<_, (String, i64, Value)>(
         "SELECT agent_id,COALESCE(parent_channel_id,channel_id),snapshot
         FROM discord_chat_cards WHERE card_token=$1 AND revision=$2 AND status='active'
@@ -435,10 +448,76 @@ fn continuation_token(message: u64) -> String {
     format!("{message:032x}")
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct Refusal(&'static str);
+
+async fn original_input(
+    http: &Http,
+    data: &Data,
+    channel: ChannelId,
+    message: u64,
+) -> Result<Value, Refusal> {
+    use super::input::dispatch::attachment::prepare_catch_up_uploads;
+    use super::input::input_payload::render_input_chunks;
+    let missing = || Refusal("원래 글이 삭제됐거나 읽을 수 없어요.");
+    let value = super::http::channel_message_value(http, channel, MessageId::new(message))
+        .await
+        .map_err(|_| missing())?;
+    let original: poise::serenity_prelude::Message =
+        serde_json::from_value(value).map_err(|_| missing())?;
+    if original.id.get() != message
+        || original.channel_id.get() != channel.get()
+        || !ids::prompt_origin(&original).verified_human()
+        || !data
+            .shared
+            .settings
+            .read()
+            .await
+            .allows_human_input(original.author.id.get())
+    {
+        return Err(Refusal("원래 글을 다시 보낼 권한이 없어요."));
+    }
+    use super::input::receive::{build_reply_context, forwarded_message};
+    let forwarded = forwarded_message(&original);
+    let original = forwarded.as_deref().unwrap_or(&original);
+    if original.attachments.is_empty() && original.content.trim().is_empty() {
+        return Err(missing());
+    }
+    let context = build_reply_context(http, channel, original).await;
+    let prompt = render_input_chunks(&[], context, original.content.clone());
+    if original.attachments.is_empty() {
+        return Ok(json!({"input":prompt}));
+    }
+    let uploads = prepare_catch_up_uploads(&data.shared, &data.provider, original)
+        .await
+        .map_err(|_| Refusal(MISSING_FILES))?;
+    let records: Vec<_> = uploads.iter().map(|file| file.history_record()).collect();
+    Ok(
+        json!({"input":render_input_chunks(&records, [], prompt.clone()),
+        "resend":ResendAttachments { uploads, prompt }}),
+    )
+}
+
+fn may_resend(i: &ComponentInteraction, thread: bool) -> bool {
+    use poise::serenity_prelude::Permissions;
+    let send = if thread {
+        Permissions::SEND_MESSAGES_IN_THREADS
+    } else {
+        Permissions::SEND_MESSAGES
+    };
+    matches!(i.data.kind, Kind::Button)
+        && i.member
+            .as_ref()
+            .and_then(|m| m.permissions)
+            .is_some_and(|p| p.contains(send))
+}
+
 async fn accept(
     pool: &PgPool,
     i: &ComponentInteraction,
     provider: &str,
+    source: Option<(&Arc<Http>, &Data)>,
     enabled: impl FnOnce(u64, &str) -> bool,
 ) -> Result<Option<String>, Error> {
     let values = match &i.data.kind {
@@ -448,19 +527,44 @@ async fn accept(
     };
     let custom;
     let mut t = Trigger::from(i);
-    if t.id == "a2c:continue" && provider == "claude" && matches!(i.data.kind, Kind::Button) {
-        let parent = crate::services::chat::outbound::channel::interaction_binding(
+    let resend =
+        t.id.strip_prefix(RESEND_ID)
+            .and_then(|id| id.parse::<u64>().ok())
+            .filter(|id| crate::domain::human_input::is_real_discord_message_id_value(*id));
+    if matches!(i.data.kind, Kind::Button)
+        && (resend.is_some() || t.id == "a2c:continue" && provider == "claude")
+    {
+        let logical = crate::services::chat::outbound::channel::interaction_binding(
             t.channel,
             i.channel.as_ref(),
-        )
-        .filter(|id| *id != t.channel);
-        let Some((agent, ProviderKind::Claude)) = binding(parent.unwrap_or(t.channel)) else {
+        );
+        let parent = match (logical, resend, source) {
+            (None, Some(_), Some((http, _))) => {
+                session_runtime::checked_thread_parent(&turn_io(http), t.channel)
+                    .await
+                    .map_err(|_| Refusal("이 채널의 권한을 확인할 수 없어요."))?
+            }
+            _ => logical.filter(|id| *id != t.channel),
+        };
+        let Some((agent, _)) =
+            binding(parent.unwrap_or(t.channel)).filter(|(_, p)| p.as_str() == provider)
+        else {
             return Ok(None);
         };
-        let token = continuation_token(t.message.get());
-        let card = json!({"version":"1.0","createSurface":{"surfaceId":"continue","catalogId":super::a2ui::CATALOG,"oneShot":true,
-            "components":[{"id":"root","component":"Button","child":"label","action":{"event":{"name":"continue"}}},
-                {"id":"label","component":"Text","text":"이어서 하기"}]}});
+        if resend.is_some() && !may_resend(i, parent.is_some()) {
+            return Err(Refusal("여기에 글을 보낼 권한이 없어요.").into());
+        }
+        let (token, surface, label) = match resend {
+            Some(id) => (resend_token(id), NOTICE, "다시 보내기"),
+            None => (
+                continuation_token(t.message.get()),
+                "continue",
+                "이어서 하기",
+            ),
+        };
+        let card = json!({"version":"1.0","createSurface":{"surfaceId":surface,"catalogId":super::a2ui::CATALOG,"oneShot":true,
+            "components":[{"id":"root","component":"Button","child":"label","action":{"event":{"name":surface}}},
+                {"id":"label","component":"Text","text":label}]}});
         let at = (t.channel.get(), parent.map(|p| p.get()), t.message.get());
         cards::publish(pool, &token, at, (&agent, provider), card).await?;
         custom = format!("a2c:{token}:0:0");
@@ -469,16 +573,19 @@ async fn accept(
     let Some(mut card) = load(pool, &t, "a2c", provider, enabled).await? else {
         return Ok(None);
     };
-    if resend_message(card.token).is_some() {
-        use poise::serenity_prelude::Permissions;
-        let send = if card.parent == t.channel.get() {
-            Permissions::SEND_MESSAGES
-        } else {
-            Permissions::SEND_MESSAGES_IN_THREADS
-        };
-        let permissions = i.member.as_ref().and_then(|m| m.permissions);
-        if !matches!(i.data.kind, Kind::Button) || !permissions.is_some_and(|p| p.contains(send)) {
+    if let Some(message) = resend_message(card.token) {
+        if !may_resend(i, card.parent != t.channel.get()) {
+            if card.surface.id() == NOTICE {
+                return Err(Refusal("여기에 글을 보낼 권한이 없어요.").into());
+            }
             return Ok(None);
+        }
+        if card.surface.id() == NOTICE {
+            let (http, data) = source.ok_or("missing Discord client")?;
+            let model = original_input(http, data, t.channel, message).await?;
+            card.surface
+                .apply(&json!({"version":"1.0","updateDataModel":{
+                "surfaceId":NOTICE,"value":model}}))?;
         }
     }
     let Ok(action) = card.surface.activate(card.index, values) else {
@@ -606,10 +713,7 @@ pub async fn settle(
     let (state, refused) = match result["delivery"].as_str().or(result["error"].as_str()) {
         Some("started" | "queued" | "injected") => ("confirmed", None),
         Some("unconfirmed" | "admission_unknown") => ("unknown", None),
-        Some("attachment_unavailable") => (
-            "idle",
-            Some("첨부 파일을 찾을 수 없어요. 원래 글에서 다시 보내 주세요."),
-        ),
+        Some("attachment_unavailable") => ("idle", Some(MISSING_FILES)),
         Some("author_not_allowed") => ("idle", Some("보내지 못함: 입력 권한이 없습니다")),
         _ if rejected => ("idle", Some("보내지 못함: 입력을 받지 않는 채널입니다")),
         _ => return Err("card delivery pending".into()),
@@ -632,10 +736,15 @@ async fn project(pool: &PgPool, http: &Http, token: &str, card: &Card) -> Result
         _ => Phase::Live,
     };
     let mut body = json!(surface.card(token, card.revision, phase)?.message);
-    if resend_message(token).is_some() && card.closed {
-        body["components"] = json!([{"type":10,"content":"다시 보냈어요."}]);
-    } else if token == continuation_token(card.card_message_id as u64) {
+    if token == continuation_token(card.card_message_id as u64)
+        || resend_message(token).is_some() && surface.id() == NOTICE
+    {
         body = json!({"components":[body["components"][0]["components"][0]]});
+        if let Some(reason) = &card.refused {
+            body["components"][0]["components"][0]["label"] = json!(reason);
+        }
+    } else if resend_message(token).is_some() && card.closed {
+        body["components"] = json!([{"type":10,"content":"다시 보냈어요."}]);
     }
     let id = ChannelId::new(card.channel_id as u64);
     let message = MessageId::new(card.card_message_id as u64);
@@ -868,7 +977,7 @@ pub(super) async fn modal_submit(
     Ok(())
 }
 
-async fn select(http: &Http, i: &ComponentInteraction, data: &Data) -> Result<bool, Error> {
+async fn select(http: &Arc<Http>, i: &ComponentInteraction, data: &Data) -> Result<bool, Error> {
     let user = i.user.id.get();
     let s = data.shared.settings.read().await;
     if i.user.bot || !s.allows_human_input(user) {
@@ -877,7 +986,8 @@ async fn select(http: &Http, i: &ComponentInteraction, data: &Data) -> Result<bo
     drop(s);
     let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
     let enabled = |id, agent: &str| bound(data, id, agent);
-    let Some(token) = accept(pool, i, data.provider.as_str(), enabled).await? else {
+    let Some(token) = accept(pool, i, data.provider.as_str(), Some((http, data)), enabled).await?
+    else {
         return Ok(false);
     };
     resume(pool, http, &token).await
@@ -906,10 +1016,17 @@ pub(super) async fn component(
     i.defer_ephemeral(ctx).await?;
     let answer = match select(&ctx.http, i, data).await {
         Ok(true) => "선택을 기록했습니다.",
+        Ok(false) if i.data.custom_id.starts_with(RESEND_ID) => {
+            "이미 처리했거나 다시 보낼 권한이 없어요."
+        }
         Ok(false) => "현재 이 선택을 받을 수 없습니다.",
         Err(error) => {
-            tracing::warn!(%error,"card action unconfirmed");
-            "전달 여부를 확인할 수 없습니다."
+            if let Some(reason) = error.downcast_ref::<Refusal>() {
+                reason.0
+            } else {
+                tracing::warn!(%error,"card action unconfirmed");
+                "전달 여부를 확인할 수 없습니다."
+            }
         }
     };
     i.edit_response(ctx, text_reply::edit().content(answer))

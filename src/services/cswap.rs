@@ -203,16 +203,21 @@ fn existing_absolute_path(path: impl AsRef<Path>) -> Option<String> {
     )
 }
 
-async fn resolve_cswap_path() -> Option<String> {
+static CSWAP_PATH: OnceLock<String> = OnceLock::new();
+
+fn cswap_path() -> Option<String> {
     if let Ok(raw_override) = std::env::var(CSWAP_PATH_OVERRIDE_ENV) {
         if let Some(path) = normalize_override_path(raw_override.trim()) {
             return existing_absolute_path(path);
         }
     }
 
-    static CSWAP_PATH: OnceLock<String> = OnceLock::new();
-    if let Some(cached) = CSWAP_PATH.get() {
-        return Some(cached.clone());
+    CSWAP_PATH.get().cloned()
+}
+
+async fn resolve_cswap_path() -> Option<String> {
+    if std::env::var_os(CSWAP_PATH_OVERRIDE_ENV).is_some() || CSWAP_PATH.get().is_some() {
+        return cswap_path();
     }
     let resolved = async_resolve_binary_with_login_shell("cswap").await;
     let absolute = resolved
@@ -222,6 +227,104 @@ async fn resolve_cswap_path() -> Option<String> {
         let _ = CSWAP_PATH.set(path.clone());
     }
     absolute
+}
+
+#[cfg(unix)]
+pub(crate) fn project_cli(alias: &str, cli: &str) -> Result<String, String> {
+    use crate::services::process::shell_escape;
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+    let bin = Path::new(cli)
+        .parent()
+        .and_then(Path::to_str)
+        .ok_or("Claude CLI path")?;
+    let cswap = cswap_path().ok_or("cswap unavailable")?;
+    let script = format!(
+        "#!/bin/bash\nunset CLAUDE_CONFIG_DIR\nexport PATH={}:\"$PATH\"\n[ \"$(command -v claude)\" = {} ] || exit 126\nexec {} run {} --require-session -- \"$@\"\n",
+        shell_escape(bin),
+        shell_escape(cli),
+        shell_escape(&cswap),
+        shell_escape(alias)
+    );
+    let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
+    let path = root.join(format!("cswap/{:x}", Sha256::digest(&script)));
+    crate::domain::atomic_write::prepare_with_permissions(
+        &path,
+        &script,
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .and_then(|file| file.publish())
+    .map_err(crate::services::disk_monitor::atomic_write_error)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+impl ClaudeAccountsResponse {
+    pub(crate) fn project_session(&self, alias: &str) -> Option<(PathBuf, &ClaudeAccount)> {
+        let mut rows = self
+            .accounts
+            .iter()
+            .filter(|a| a.extra.get("alias").and_then(Value::as_str) == Some(alias));
+        let row = rows.next()?;
+        let number = row.number?;
+        if !cfg!(unix)
+            || self.usage_data_stale
+            || rows.next().is_some()
+            || row.extra.get("disabled") == Some(&Value::Bool(true))
+            || row.active
+            || number == self.active_account_number?
+        {
+            return None;
+        }
+        let root = if cfg!(target_os = "linux") {
+            std::env::var("XDG_DATA_HOME")
+                .ok()
+                .and_then(|dir| expand_user_path(&dir))
+                .filter(|dir| dir.is_absolute())
+                .or_else(|| expand_user_path("~/.local/share"))?
+                .join("claude-swap")
+        } else {
+            expand_user_path("~/.claude-swap-backup")?
+        };
+        let email = row
+            .email
+            .as_deref()
+            .filter(|s| !s.is_empty() && s.is_ascii())?;
+        let slug = email.replace(
+            |c: char| !c.is_ascii_alphanumeric() && !"._-".contains(c),
+            "_",
+        );
+        Some((root.join("sessions").join(format!("{number}-{slug}")), row))
+    }
+
+    pub fn project_usage(&self, alias: &str) -> Option<(i64, Vec<Value>)> {
+        let (_, row) = self.project_session(alias)?;
+        if row.usage_status.as_deref() != Some("ok") {
+            return None;
+        }
+        let fetched = self
+            .served_at
+            .timestamp()
+            .checked_sub(row.usage_age_seconds?.ceil() as i64)?;
+        let usage = row.usage.as_ref()?;
+        let mut buckets = Vec::new();
+        for (name, window) in [("5h", &usage.five_hour), ("7d", &usage.seven_day)] {
+            let Some(window) = window else { continue };
+            let pct = window.pct.filter(|p| (0.0..=100.0).contains(p))?;
+            let reset = window
+                .resets_at
+                .as_deref()
+                .map(DateTime::parse_from_rfc3339)
+                .transpose()
+                .ok()?
+                .map(|at| at.timestamp());
+            let used = pct.floor() as i64;
+            buckets.push(
+                serde_json::json!({"name": name, "utilization":pct, "reset":reset,
+                "limit":100, "used":used, "remaining":100-used}),
+            );
+        }
+        (!buckets.is_empty()).then_some((fetched, buckets))
+    }
 }
 
 impl CswapAdapter for CswapCliAdapter {
@@ -243,6 +346,9 @@ async fn run_cswap_cli(
     let path = resolve_cswap_path().await.ok_or(CswapError::NotInstalled)?;
     let mut command = tokio::process::Command::new(&path);
     command.kill_on_drop(true);
+    if operation == "list" {
+        command.env_remove("CLAUDE_CONFIG_DIR");
+    }
     command.args(args);
     if let Some(path) = merged_runtime_path() {
         command.env("PATH", path);
@@ -346,10 +452,6 @@ impl CswapService {
         instance_id: Option<String>,
     ) -> Result<ClaudeAccountsResponse, CswapError> {
         let request_started_at = Instant::now();
-        if let Some(cached) = self.fresh_cached_list().await {
-            return Ok(cached);
-        }
-
         let _fetch_guard = self.list_fetch_lock.lock().await;
         if let Some(cached) = self.fresh_cached_list().await {
             return Ok(cached);
@@ -444,7 +546,7 @@ impl CswapService {
         let _guard = tokio::time::timeout(SWITCH_LOCK_TIMEOUT, self.switch_lock.lock())
             .await
             .map_err(|_| CswapError::SwitchInProgress)?;
-
+        let _fetch_guard = self.list_fetch_lock.lock().await;
         let stdout = self
             .adapter
             .run(
@@ -463,8 +565,9 @@ impl CswapService {
         Ok(result)
     }
 
-    async fn invalidate_list_cache(&self) {
+    pub(crate) async fn invalidate_list_cache(&self) {
         *self.list_cache.write().await = None;
+        *self.last_list_fetch.write().await = None;
     }
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::provider_usage::auth_profiles::configured;
 
 fn catalog(provider: &str) -> HashMap<String, ProviderAuthProfileDef> {
     ["a", "b", "c"]
