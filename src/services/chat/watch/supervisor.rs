@@ -57,6 +57,8 @@ static PROCESS_STARTED: LazyLock<DateTime<Utc>> = LazyLock::new(Utc::now);
 pub(in crate::services::chat) mod notice_store;
 #[path = "unknown_notice.rs"]
 mod notices;
+#[path = "owner_presence.rs"]
+mod owner_presence;
 
 pub struct UnknownSnapshot {
     pub channel_id: u64,
@@ -197,7 +199,10 @@ pub fn snapshot() -> serde_json::Value {
     channels.extend(lock(&PRESENCE).keys().copied());
     let signal =
         |p: &Presence| serde_json::json!([p.state(), p.activity_since.map(|at| at.timestamp())]);
-    let read = |id: u64| Some((id.to_string(), query(id, signal)?));
+    let read = |id: u64| {
+        let local = query(id, |p| (!p.remote).then(|| signal(p)))??;
+        Some((id.to_string(), local))
+    };
     channels.into_iter().filter_map(read).collect()
 }
 
@@ -248,6 +253,7 @@ pub fn status(channel: u64) -> Option<serde_json::Value> {
 #[derive(Debug, Default)]
 pub struct Presence {
     observed: Observed,
+    remote: bool,
     observed_at: Option<DateTime<Utc>>,
     session: Option<String>,
     source: Option<String>,
@@ -344,8 +350,10 @@ pub enum Action {
 #[async_trait]
 pub trait Effects: Send + Sync + 'static {
     fn channels(&self) -> Vec<u64>;
-    #[cfg(unix)]
     fn presence_pool(&self) -> Option<&sqlx::PgPool> {
+        None
+    }
+    fn remote_owner(&self, _channel: u64) -> Option<String> {
         None
     }
     fn supervises(&self, channel: u64) -> bool {
@@ -503,6 +511,10 @@ impl<E: Effects> Supervisor<E> {
         if !self.effects.supervises(channel) {
             return;
         }
+        if let Some(owner) = self.effects.remote_owner(channel) {
+            self.follow_owner(channel, presence, now, owner).await;
+            return;
+        }
         if self.effects.effect_read_pending(channel) {
             tracing::debug!(
                 channel,
@@ -529,7 +541,11 @@ impl<E: Effects> Supervisor<E> {
         let ends = reading.watch.as_ref().map(|w| lock(w).compact_ends());
         let published = reading
             .publish_if_current(|| {
+                if self.effects.remote_owner(channel).is_some() {
+                    return None;
+                }
                 let mut presence = lock(presence);
+                presence.remote = false;
                 let mut actions = Vec::new();
                 if presence.source.as_deref() != reading.source() {
                     presence.compact_through = 0;
@@ -559,10 +575,10 @@ impl<E: Effects> Supervisor<E> {
                             .is_ok_and(|boundary| boundary.aborted),
                     );
                 }
-                actions
+                Some(actions)
             })
             .await;
-        let Some(actions) = published else {
+        let Some(Some(actions)) = published else {
             tracing::debug!(channel, "[turn_presence] superseded reading not published");
             return;
         };
@@ -730,7 +746,8 @@ pub fn apply(
         presence.busy_woken = None;
         presence.held_noticed = false;
     }
-    actions.extend(presence.select_typing(reading.typing(presence.typing)));
+    let typing = reading.typing(presence.typing).filter(|_| !presence.remote);
+    actions.extend(presence.select_typing(typing));
     presence.observed = observed;
     let state = presence.state();
     if observed.reason == "closed" {
@@ -745,6 +762,9 @@ pub fn apply(
         if notice.observe(unknown, token || head.is_some(), agent, now) {
             actions.push(Action::UnknownDrive);
         }
+    }
+    if presence.remote {
+        return actions;
     }
     if observed.activity == Activity::Idle {
         let at = (now, moved || first);
@@ -902,9 +922,16 @@ impl Effects for LiveEffects {
         })
     }
 
-    #[cfg(unix)]
     fn presence_pool(&self) -> Option<&sqlx::PgPool> {
         self.shared.pg_pool.as_ref()
+    }
+
+    fn remote_owner(&self, channel: u64) -> Option<String> {
+        crate::services::tui_o::cutover::intake_route::remote_writer(
+            self.provider.as_str(),
+            channel,
+        )
+        .map(|writer| writer.owner)
     }
 
     fn channels(&self) -> Vec<u64> {

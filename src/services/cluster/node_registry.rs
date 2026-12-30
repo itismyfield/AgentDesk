@@ -254,6 +254,22 @@ pub async fn register_boot_for_tests(
         .await
 }
 
+fn attach_channel_presence(capabilities: &mut serde_json::Value) {
+    if let Some(snapshot) = CHANNEL_PRESENCE.get() {
+        capabilities["channel_presence"] = snapshot();
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub async fn publish_presence_for_tests(pool: &PgPool, config: &Config) -> Result<(), String> {
+    let id = resolve_instance_id(&config.cluster);
+    let mut registration = BootRegistration::from_config(config);
+    attach_channel_presence(&mut registration.base_capabilities);
+    registration
+        .publish(pool, &id, config.cluster.role, ClusterRole::Runner)
+        .await
+}
+
 pub(crate) async fn run_leader_intake_retry_maintenance_once(
     pool: &PgPool,
     instance_id: &str,
@@ -343,9 +359,7 @@ fn spawn_heartbeat_loop(
                 ClusterRole::Runner
             };
             let mut capabilities = NodeState::new(&base_capabilities).0;
-            if let Some(snapshot) = CHANNEL_PRESENCE.get() {
-                capabilities["channel_presence"] = snapshot();
-            }
+            attach_channel_presence(&mut capabilities);
             let registration = upsert_worker_node(
                 &pool,
                 WorkerNodeRegistration {
@@ -464,6 +478,24 @@ pub fn resolve_instance_id(config: &ClusterConfig) -> String {
         crate::services::platform::hostname_short(),
         std::process::id()
     )
+}
+
+pub async fn channel_presence(
+    pool: &PgPool,
+    owner: &str,
+    channel: u64,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT capabilities -> 'channel_presence' -> $2::text ->> 0
+         FROM worker_nodes WHERE instance_id = $1 AND status = 'online'
+           AND last_heartbeat_at >= NOW() - ($3::bigint * INTERVAL '1 second')",
+    )
+    .bind(owner)
+    .bind(channel.to_string())
+    .bind(super::intake_router_hook::worker_heartbeat_lease_secs() as i64)
+    .fetch_optional(pool)
+    .await
+    .map(Option::flatten)
 }
 
 pub async fn list_worker_nodes(

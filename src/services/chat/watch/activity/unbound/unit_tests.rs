@@ -46,6 +46,7 @@ fn scope(
         exact,
         canonical,
         ended_legacy: false,
+        released_thread: false,
         runtime: None,
         marker: &marker,
     })
