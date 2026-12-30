@@ -1785,12 +1785,7 @@ async fn codex_rollout_completes_and_marks_the_original_input_pg() {
         .turn_view_reconciler
         .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
     let (turn, _actor) = b2b_active(&f, &shared).await;
-    let report = json!({"endpoint":"GET /api/sessions","friction_type":"docs","summary":"gap"});
-    codex_rollout_at(
-        &f,
-        1_796_439_600_250,
-        &format!("done\nAPI_FRICTION: {report}"),
-    );
+    codex_rollout_at(&f, 1_796_439_600_250, "done");
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
     native_poll(&mut capture, &shared).await;
     reactions_drained(&owner).await;
@@ -1802,10 +1797,6 @@ async fn codex_rollout_completes_and_marks_the_original_input_pg() {
         .filter(|op| op.add && op.emoji == '✅')
         .map(|op| (op.target.channel_id.get(), op.target.message_id.get()))
         .collect::<Vec<_>>();
-    let reports: Vec<String> = sqlx::query_scalar(
-        "SELECT provider FROM api_friction_events WHERE channel_id=$1 AND endpoint='GET /api/sessions'"
-    ).bind(channel.to_string()).fetch_all(&pool).await.unwrap();
-    assert_eq!(reports, ["codex"]);
     pool.close().await;
     db.drop().await;
     assert_eq!(

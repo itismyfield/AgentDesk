@@ -77,6 +77,14 @@ fn request_json_at(
         req = req.set("X-Agent-Id", id);
     }
     let method_upper = method.to_ascii_uppercase();
+    if matches!(caller, Caller::Api(_))
+        && method_upper == "POST"
+        && path.trim_start_matches('/') == "api/friction"
+        && let Some(nonce) =
+            crate::services::tui_prompt_dedupe::binding_context::inherited_execution_nonce()
+    {
+        req = req.set(crate::services::api_friction::EXECUTION_HEADER, &nonce);
+    }
     let resp = if let Some(b) = body {
         req.set("Content-Type", "application/json").send_string(b)
     } else if matches!(method_upper.as_str(), "POST" | "PATCH" | "PUT") {

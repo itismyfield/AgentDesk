@@ -4785,8 +4785,77 @@
   },
   {
     "category": "ops",
+    "description": "Use agentdesk api during a live Discord conversation to report missing or misleading API documentation. The server identifies the agent, channel or thread, and turn. Omit private data. The same normalized endpoint and friction type in a turn return stored=false. Missing or blank required values and unknown fields return 400. Calls outside an active conversation return 403.",
+    "error_example": {
+      "request": {
+        "body": {
+          "endpoint": "GET /api/agents",
+          "friction_type": "missing-docs",
+          "summary": " "
+        }
+      },
+      "response": {
+        "error": "summary is required",
+        "code": "validation",
+        "context": {}
+      },
+      "scenario": "error",
+      "status": 400
+    },
+    "example": {
+      "request": {
+        "body": {
+          "endpoint": "GET /api/agents",
+          "friction_type": "missing-docs",
+          "summary": "Missing response fields"
+        }
+      },
+      "response": {
+        "stored": true
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "endpoint": {
+        "description": "HTTP method and API path",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "friction_type": {
+        "description": "Type of API documentation gap",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "summary": {
+        "description": "One-line description of the problem",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "workaround": {
+        "description": "How the caller worked around the problem",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "suggested_fix": {
+        "description": "Suggested improvement",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/friction",
+    "subcategory": "api-friction"
+  },
+  {
+    "category": "ops",
     "curl_example": "curl http://localhost:8791/api/docs",
-    "description": "List the seven top-level documentation groups and guide index, return the flat endpoint list with ?format=flat, or filter to a single category with ?category=",
+    "description": "List the seven top-level documentation groups, return the flat endpoint list with ?format=flat, or filter to a single category with ?category=",
     "example": {
       "request": {},
       "response": {
@@ -4798,14 +4867,6 @@
             ],
             "description": "Turns, sessions, and server lifecycle surfaces.",
             "name": "runtime"
-          }
-        ],
-        "guides": [
-          {
-            "name": "api-friction-markers",
-            "path": "/api/docs/api-friction-markers",
-            "summary": "Marker schema and collection path for API_FRICTION reports emitted when /api docs are missing or misleading.",
-            "title": "API Friction Marker Guide"
           }
         ]
       },
@@ -4855,7 +4916,7 @@
     "method": "GET",
     "params": {
       "segment": {
-        "description": "Group name, legacy category name, or api-friction-markers",
+        "description": "Group name or legacy category name",
         "location": "path",
         "required": true,
         "type": "string"

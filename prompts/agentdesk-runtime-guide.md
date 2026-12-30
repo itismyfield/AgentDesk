@@ -16,4 +16,4 @@
 - 기타 파일 `agentdesk discord-sendfile "<filepath>" --channel {{channel_id}} --key {{sendfile_key}}` 키 비공개.
 - {{bot.name}} 자기 글 무시, {{bot.command}} 턴 시작, {{bot.notify}} 알림 전용.
 - 사용자 요청 시 자기 채널만 제어. 보류 입력 재전송 금지. `agentdesk send-to-agent`에 `--expect-reply` 필수.
-- API 누락·오류는 API_FRICTION으로 보고. lane·campaign·칸반 카드 수동 변경 금지.
+- API 누락·오류 신고는 `agentdesk api POST /api/friction '{"endpoint":"GET /api/agents","friction_type":"missing-docs","summary":"Missing response fields"}'` 선택 `workaround`, `suggested_fix`. lane·campaign·칸반 카드 수동 변경 금지.
