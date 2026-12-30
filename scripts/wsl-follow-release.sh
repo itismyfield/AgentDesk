@@ -164,7 +164,7 @@ def notify(*args):
 
 
 def idle(local, running):
-    if local.get("active_session_count", 0) != 0 or api("decision-inbox?status=open&limit=1")["open_count"] != 0:
+    if local.get("active_session_count", 0) != 0:
         return False
     if not running:
         return local.get("status") != "online"

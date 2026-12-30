@@ -25,7 +25,7 @@ stateDiagram-v2
     CheckTarget --> Retarget : 목표 변경
     Verify --> Wait : 실행 보고와 아카이브, 바이너리 검증 성공
     Verify --> Retry : 커밋 또는 해시 불일치
-    Wait --> Wait : 활성 세션, 턴, 종료 처리 또는 열린 결정 카드
+    Wait --> Wait : 활성 세션, 진행 중인 턴 또는 종료 처리
     Wait --> Retarget : 대기 중 목표 변경
     Retarget --> Compare : 이전 후보 폐기 후 한 번만 재선택
     Retarget --> Stop : 두 번째 변경
