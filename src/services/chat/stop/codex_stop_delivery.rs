@@ -433,7 +433,11 @@ pub(super) async fn hosted_command_stop_on_row(
         return Some(HostedStop::Refused(refusal));
     }
     let settle = async |pending| {
-        if shared.native_effects().settle_idle(channel, token).await {
+        if shared
+            .native_effects()
+            .settle_idle_stop(channel, token)
+            .await
+        {
             HostedStop::Settled
         } else {
             pending
@@ -627,7 +631,7 @@ impl LateRun {
             if delivery == Some(HostedDelivery::NotSent(HostedNotSent::Idle)) {
                 let ports = shared.native_effects();
                 self.handle
-                    .block_on(ports.settle_idle(self.channel, &token));
+                    .block_on(ports.settle_idle_stop(self.channel, &token));
             }
             #[cfg(any(test, feature = "test-support"))]
             crate::services::provider::cancel_token_claude_interrupt::HOSTED_CANCEL_OVERRIDE
