@@ -15,8 +15,6 @@ export const CLI_PROVIDERS: CliProvider[] = [
 export const BLANK: FormData = {
   name: "",
   name_ko: "",
-  name_ja: "",
-  name_zh: "",
   cli_provider: "claude",
   avatar_emoji: "🤖",
   personality: "",
