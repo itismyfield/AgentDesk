@@ -167,8 +167,6 @@ fn completed_item_span(
     })
 }
 
-// Codex can return a tool error as plain output without an is_error flag.
-// A yielded script is not a completed patch.
 fn edit_outcome(name: &str, content: &str, confirmed: bool) -> Option<bool> {
     let parsed = serde_json::from_str::<serde_json::Value>(content).ok();
     let value = parsed.as_ref();

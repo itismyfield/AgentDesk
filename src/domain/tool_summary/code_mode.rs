@@ -346,8 +346,6 @@ fn object(tokens: &[Token], mut at: usize) -> Option<(Value, usize)> {
 pub(super) fn literal_patches(source: &str, mut add: impl FnMut(&str)) {
     use Token::{Mark, String as Literal, Word};
     let tokens = tokens(source);
-    // A successful script does not establish that a conditional patch ran
-    // or that a caught exception left any edits behind.
     if tokens.iter().any(|t| matches!(t, Word(w) if matches!(w.as_str(), "if" | "catch" | "function" | "switch" | "for" | "while")))
         || tokens.windows(2).any(|pair| matches!(pair, [Mark('='), Mark('>')] | [Mark('&'), Mark('&')] | [Mark('|'), Mark('|')] | [Mark('?'), _]))
     {

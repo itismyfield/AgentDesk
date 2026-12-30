@@ -4,8 +4,6 @@ use std::{
     path::{Component, Path},
 };
 
-// None means the previous AI worked in another directory. Never resolve its
-// relative patch paths against a different checkout of the same repository.
 pub fn edited_files(workspace: &str, calls: Vec<(String, String, String)>) -> Option<Vec<String>> {
     let base = Path::new(workspace);
     if calls.is_empty() || !base.is_absolute() {

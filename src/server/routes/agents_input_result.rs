@@ -103,8 +103,6 @@ pub async fn input_result(
         });
         owners.extend(owner.filter(|node| Some(node.as_str()) != local));
     }
-    // A switch can leave the origin on the previous provider's node.
-    // Only a complete set of negative replies proves the input is absent.
     for owner in owners {
         match lookup_owner(&ctx, pool, &owner, &id, origin, &channel_ids).await {
             Ok(Some(body)) => return Ok(Json(body)),

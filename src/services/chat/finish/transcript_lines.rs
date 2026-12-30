@@ -69,7 +69,6 @@ impl WatcherToolState {
     }
 }
 
-// Keep the result on the call itself. Tool output may contain private data.
 fn finish_tool(event: &mut SessionTranscriptEvent, failed: bool) {
     event.is_error |= failed;
     if event.is_error {
