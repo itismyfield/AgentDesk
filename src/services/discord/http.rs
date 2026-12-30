@@ -485,12 +485,12 @@ pub(super) async fn original_handoff(
     Ok(Handoff::Received(restored))
 }
 
-pub(super) async fn dispatch_channel_files(
+pub(super) async fn dispatch_channel_files<T: serde::de::DeserializeOwned>(
     http: &serenity::Http,
     id: ChannelId,
     mut body: serde_json::Value,
     uploads: Vec<(String, Vec<u8>, &str)>,
-) -> Result<Message, axum::http::StatusCode> {
+) -> Result<T, axum::http::StatusCode> {
     use axum::http::StatusCode as Code;
     use reqwest::multipart::{Form, Part};
     use serde_json::json;
@@ -514,11 +514,16 @@ pub(super) async fn dispatch_channel_files(
         channel_id: sdk_channel(id),
     }
     .path();
+    let failed = |error: reqwest::Error| {
+        let status = error.status().unwrap_or(Code::BAD_GATEWAY);
+        tracing::warn!(status = status.as_u16(), "Discord file upload failed");
+        Code::BAD_GATEWAY
+    };
     let post = reqwest::Client::builder()
         .timeout(adk_runtime::services::discord_http::REQUEST_LIMIT)
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|_| Code::BAD_GATEWAY)?
+        .map_err(failed)?
         .post(route.replacen("https://discord.com", base, 1))
         .header(reqwest::header::AUTHORIZATION, http.token())
         .header(reqwest::header::USER_AGENT, serenity::USER_AGENT)
@@ -526,10 +531,10 @@ pub(super) async fn dispatch_channel_files(
     admitted("post", post.send())
         .await
         .and_then(reqwest::Response::error_for_status)
-        .map_err(|_| Code::BAD_GATEWAY)?
+        .map_err(failed)?
         .json()
         .await
-        .map_err(|_| Code::BAD_GATEWAY)
+        .map_err(failed)
 }
 
 pub async fn dispatch_channel_card(
