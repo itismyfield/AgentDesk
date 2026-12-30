@@ -66,10 +66,11 @@ impl Tool {
                 && self.command.is_none()
                 && !self.input.contains_key("cmd")
         });
-        let status = match self.status.as_deref() {
-            Some("completed") if !script => '✓',
-            Some("failed") => '✗',
-            _ => '?',
+        let result = match self.status.as_deref() {
+            Some("completed") if !script => Some('✓'),
+            Some("failed") => Some('✗'),
+            Some("completed" | "cancelled" | "canceled") => Some('?'),
+            _ => None,
         };
         let listing = fallback_title.and_then(listing_summary);
         let input = listing.as_deref().map_or_else(
@@ -84,7 +85,7 @@ impl Tool {
             },
             &input,
             self.cwd.as_deref(),
-            status,
+            result,
             self.exit_code,
             fallback_title.filter(|_| listing.is_none()),
         );

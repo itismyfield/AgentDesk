@@ -671,12 +671,12 @@ fn card_meta(name: &str, input: &str, cwd: Option<&str>) -> ToolMeta {
 
 pub fn render_activity_tool(name: &str, input: &str, cwd: Option<&str>, status: char) -> String {
     let mut tools = ActivityTools::new(false, Level::Detail);
-    tools.push(name, input, cwd, status, None, None);
+    tools.push(name, input, cwd, Some(status), None, None);
     tools.render(false)
 }
 
 pub(crate) struct ActivityTools {
-    rows: Vec<(ToolMeta, char)>,
+    rows: Vec<(ToolMeta, Option<char>)>,
     claude: bool,
     level: Level,
 }
@@ -699,7 +699,7 @@ impl ActivityTools {
         name: &str,
         input: &str,
         cwd: Option<&str>,
-        status: char,
+        result: Option<char>,
         exit_code: Option<i64>,
         fallback_title: Option<&str>,
     ) {
@@ -714,13 +714,13 @@ impl ActivityTools {
             }
             description_text(title, true).map(|text| format!("{} · {text}", meta.label))
         });
-        self.rows.push((meta, status));
+        self.rows.push((meta, result));
     }
 
     pub(crate) fn render(&self, posted: bool) -> String {
-        let rows = self.rows.iter().map(|(meta, status)| Line {
+        let rows = self.rows.iter().map(|(meta, result)| Line {
             meta,
-            status: *status,
+            result: *result,
         });
         render_payload(rows, posted)
     }
@@ -784,21 +784,29 @@ fn units(text: &str) -> usize {
 #[derive(Clone, Copy)]
 struct Line<'a> {
     meta: &'a ToolMeta,
-    status: char,
+    result: Option<char>,
 }
 
 impl<'a> From<&'a Row> for Line<'a> {
     fn from(row: &'a Row) -> Self {
         Self {
             meta: &row.meta,
-            status: if row.status == '·' { '?' } else { row.status },
+            result: match row.status {
+                '?' => None,
+                '·' => Some('?'),
+                status => Some(status),
+            },
         }
     }
 }
 
 impl Line<'_> {
+    fn mark(&self) -> char {
+        self.result.unwrap_or('?')
+    }
+
     fn hidden_poll(&self) -> bool {
-        let quiet = self.status == '✓' || self.meta.minimal && self.status == '?';
+        let quiet = self.mark() == '✓' || self.meta.minimal && self.mark() == '?';
         self.meta.claude_poll && quiet && self.meta.summary.is_none()
     }
 
@@ -858,7 +866,7 @@ fn fold_repl_calls(rows: &mut Vec<Line<'_>>) -> Option<String> {
     let mut counts: Vec<(&str, usize)> = Vec::new();
     let folded = |row: &Line<'_>| {
         row.meta.label != "REPL"
-            && (row.status == '✓' || row.hidden_inner())
+            && (row.result == Some('✓') || row.hidden_inner())
             && row.meta.repl_parent.as_ref() == Some(&repl.id)
     };
     let early = rows
@@ -897,10 +905,10 @@ fn render<'a>(rows: impl Iterator<Item = Line<'a>>, layout: Layout) -> String {
         }
         let summary = layout.summary(row);
         let mut count = 1;
-        if !matches!(layout, Layout::Boundary) && matches!(row.status, '✓' | '?') {
+        if !matches!(layout, Layout::Boundary) && matches!(row.result, Some('✓' | '?')) {
             while rows.get(at + count).is_some_and(|next| {
                 layout.includes(next)
-                    && next.status == row.status
+                    && next.result == row.result
                     && layout.label(next) == layout.label(row)
                     && layout.summary(next) == summary
             }) {
@@ -918,7 +926,7 @@ fn render<'a>(rows: impl Iterator<Item = Line<'a>>, layout: Layout) -> String {
         let calls = match &folded {
             Some(calls) if row.is_repl() && summary.is_empty() => format!("  {calls}"),
             Some(calls) if row.is_repl() => format!(" {calls}"),
-            _ if row.status == '✗' && summary.is_empty() => {
+            _ if row.result == Some('✗') && summary.is_empty() => {
                 let parent = row.meta.repl_parent.as_ref();
                 let owner = rows.iter().find(|p| Some(&p.meta.id) == parent);
                 let name = owner.and_then(|p| p.meta.repl_summary.as_ref());
@@ -930,7 +938,7 @@ fn render<'a>(rows: impl Iterator<Item = Line<'a>>, layout: Layout) -> String {
             }
             _ => String::new(),
         };
-        lines.push(format!("-# ▸ {label}{summary}{calls}  {}", row.status));
+        lines.push(format!("-# ▸ {label}{summary}{calls}  {}", row.mark()));
         at += count;
     }
     lines.join("\n")
