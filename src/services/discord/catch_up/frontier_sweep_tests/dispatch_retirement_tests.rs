@@ -62,7 +62,6 @@ async fn check_shared_delivery_frontier(phase2: bool) {
 
     let visible_from = usize::from(phase2);
     if phase2 {
-        // Live intake won the race with the sweep for the older, unproven input.
         use crate::db::agents::{channel_snapshot, resolve_channel_ai};
         let ch = channel.get();
         resolve_channel_ai(&pool, ch, ch, &fx.provider, None, Some(merged.get()))

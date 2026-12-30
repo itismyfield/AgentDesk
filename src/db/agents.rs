@@ -392,8 +392,6 @@ pub fn channel_history_floor(state: &Value) -> Option<u64> {
 }
 
 pub fn record_initial_message(state: &mut Value, id: u64) -> bool {
-    // Only a floor derived from incoming messages can move. An unmarked
-    // persisted floor may be a clear boundary written by an older version.
     if let Some(floor) = channel_history_floor(state)
         && (state["floor_from_input"] != true || id > floor)
     {
