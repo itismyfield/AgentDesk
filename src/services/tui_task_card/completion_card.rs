@@ -93,17 +93,18 @@ fn named_title(icon: &'static str, summary: &str) -> Option<(&'static str, Strin
     if name.trim().is_empty() {
         return None;
     }
-    let (subject, done) = match kind {
-        BACKGROUND_COMMAND => ("", "끝남"),
-        "Agent" | "Background agent" => ("에이전트 ", "완료"),
-        "Dynamic workflow" => ("워크플로 ", "완료"),
+    let subject = match kind {
+        BACKGROUND_COMMAND => "",
+        "Agent" | "Background agent" => "에이전트 ",
+        "Dynamic workflow" => "워크플로 ",
         _ => return None,
     };
     let action = match (icon, ending) {
-        ("✅", "completed" | "finished") => done,
+        ("✅", "finished") if kind == BACKGROUND_COMMAND => "끝남",
+        ("✅", "completed" | "finished") => "완료",
         ("🛑", _) => "멈춤",
         ("❌", "failed") => "실패",
-        ("✅", "completed (exit code 0)") if kind == BACKGROUND_COMMAND => done,
+        ("✅", "completed (exit code 0)") if kind == BACKGROUND_COMMAND => "완료",
         _ if kind == BACKGROUND_COMMAND => {
             let code = match icon {
                 "✅" => ending
@@ -115,9 +116,9 @@ fn named_title(icon: &'static str, summary: &str) -> Option<(&'static str, Strin
             let (icon, action) = match (icon, code.parse::<i64>().ok()?) {
                 ("❌", 130 | 137 | 143 | 144) => ("🛑", "멈춤"),
                 ("❌", _) => (icon, "실패"),
-                _ => (icon, done),
+                _ => (icon, "끝남"),
             };
-            return Some((icon, format!("{action} · {name} (코드 {code})")));
+            return Some((icon, format!("{action} · {name} (종료 코드 {code})")));
         }
         _ => return None,
     };

@@ -15,7 +15,7 @@ mod resume_key_tests;
 use super::super::formatting::send_long_message_ctx;
 use super::super::{Error, check_auth, formatting::Context};
 
-const RESUME_SESSION_KEY_UNRESOLVED: &str = "이 채널의 session_key를 만들 수 없어요. agentdesk.yaml 채널 바인딩에 이 채널의 이름이나 별칭이 있는지 확인하거나, 일반 메시지를 한 번 보내 세션을 연 뒤 다시 시도해 주세요.";
+const RESUME_SESSION_KEY_UNRESOLVED: &str = "이 채널의 session_key를 만들 수 없어요. agentdesk.yaml 채널 바인딩에서 이름·별칭을 확인하거나 일반 글로 세션을 연 뒤 다시 시도해 주세요.";
 
 #[doc = "이 채널에서 이전 대화를 이어갑니다"]
 #[poise::command(slash_command, rename = "resume")]
@@ -59,11 +59,8 @@ pub(in crate::services::chat) async fn cmd_resume(
     };
 
     let Some(pool) = shared.pg_pool.clone() else {
-        text_reply::say(
-            ctx,
-            "데이터베이스에 연결할 수 없어 이전 세션을 열지 못했어요.",
-        )
-        .await?;
+        let reason = "데이터베이스에 연결할 수 없어 이전 세션을 열지 못했어요.";
+        text_reply::say(ctx, reason).await?;
         return Ok(());
     };
     let registry = shared.health_registry();
@@ -90,14 +87,14 @@ pub(in crate::services::chat) async fn cmd_resume(
         let target_session_id = body["target_session_id"].as_str().unwrap_or("?");
         let target_cwd = body["target_cwd"].as_str().unwrap_or("?");
         let mut lines = vec![
-            format!("↻ 세션 재바인딩 완료 ({mode})"),
-            format!("• session_id: `{target_session_id}`"),
-            format!("• cwd: `{target_cwd}`"),
+            format!("↻ 세션 이어 받기 완료 ({mode})"),
+            format!("• 대상 세션 번호(session_id): `{target_session_id}`"),
+            format!("• 작업 폴더(cwd): `{target_cwd}`"),
         ];
         if let Some(prev) = body["previous_session_id"].as_str() {
-            lines.push(format!("• 이전 session_id: `{prev}`"));
+            lines.push(format!("• 이전 세션 번호(session_id): `{prev}`"));
         }
-        lines.push("다음 메시지부터 이 세션의 맥락으로 이어집니다.".to_string());
+        lines.push("다음 글부터 이 세션의 맥락으로 이어져요.".to_string());
         send_long_message_ctx(ctx, &lines.join("\n")).await?;
         log_info_event!(
             "discord_session_rebound",
@@ -110,9 +107,9 @@ pub(in crate::services::chat) async fn cmd_resume(
             status = "completed",
         );
     } else {
-        let message = body["command_error"].as_str().unwrap_or(
-            "세션을 이어받지 못했어요. 실행 컴퓨터와의 연결을 확인하고 다시 시도해 주세요.",
-        );
+        let message = body["command_error"]
+            .as_str()
+            .unwrap_or("세션 이어 받기 실패 · 실행 컴퓨터 연결을 확인하고 다시 시도해 주세요.");
         text_reply::say(ctx, format!("⚠ /resume 실패: {message}")).await?;
     }
 

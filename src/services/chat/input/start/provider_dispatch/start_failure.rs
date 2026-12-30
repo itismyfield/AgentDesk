@@ -199,7 +199,8 @@ impl Failure {
         if let Some(detail) = notice.as_deref() {
             let shared = shared.ok_or("recovery refusal notice runtime unavailable")?;
             tracing::warn!(%detail,"recovery refused");
-            let message = "이전 대화를 이어가지 못해 글을 처리하지 못했어요. 다시 보내 주세요.";
+            let message =
+                "이전 대화를 이어 가지 못했어요. 글을 처리하지 못했어요. 다시 보내 주세요.";
             let correlation = recovery_refusal::CORRELATION.into();
             let event = format!("claim-{number}");
             let sent = shared

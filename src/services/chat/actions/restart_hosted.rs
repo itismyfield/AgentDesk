@@ -33,7 +33,7 @@ use crate::services::session_host::terminal_switch::Switch;
 use crate::services::session_host::thread_host::order;
 use crate::services::turn_orchestrator::restart_operation::Operation;
 
-const PROCESSED: &str = "이미 처리한 재시작 요청이에요.";
+const PROCESSED: &str = "이미 처리한 다시 시작 요청이에요.";
 const UNMOVED: &str = "이어 갈 대화를 확인하지 못해 현재 세션을 그대로 둬요.";
 const UNSAVED: &str = "전환 기록을 저장하지 못해 현재 세션을 그대로 둬요.";
 
@@ -152,12 +152,10 @@ where
 }
 
 fn busy(held: Option<(std::time::Duration, bool)>) -> String {
+    use super::super::channel_settings::notices::RESTART_BUSY;
     match held {
-        Some((held, _)) => format!(
-            "다른 재시작 요청을 처리하고 있어요({}초 경과).",
-            held.as_secs()
-        ),
-        None => "다른 재시작 요청을 처리하고 있어요.".into(),
+        Some((held, _)) => format!("{RESTART_BUSY} ({}초 경과)", held.as_secs()),
+        None => RESTART_BUSY.into(),
     }
 }
 
@@ -1084,7 +1082,10 @@ fn refused(switching: Option<&str>, response: String) -> String {
     };
     let mut said = response.trim_end_matches(NO_GREETING).trim_end().to_owned();
     if !said.starts_with(Applied::Ended.response()) {
-        said.insert_str(0, "지금 세션이 이어져요.\n");
+        said.insert_str(
+            0,
+            &format!("{}\n", super::super::channel_settings::notices::KEEP_CHAT),
+        );
     }
     format!("{subject} 바꾸지 않았어요.\n{said}")
 }

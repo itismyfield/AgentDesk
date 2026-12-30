@@ -189,7 +189,7 @@ pub(in crate::services::chat) async fn cmd_status(
         let (text, details) = status_all::report(ctx)
             .await
             .inspect_err(|error| tracing::warn!(%error, "status all could not read channels"))
-            .unwrap_or_else(|_| ("채널 상태를 읽지 못했습니다.".into(), None));
+            .unwrap_or_else(|_| ("채널 상태를 읽지 못했어요.".into(), None));
         reply(ctx, &text, details, vec![]).await?;
         return Ok(());
     }

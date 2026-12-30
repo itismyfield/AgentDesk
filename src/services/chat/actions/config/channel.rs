@@ -44,10 +44,11 @@ pub async fn channel_target(
 }
 
 pub fn session_toggle_reset_line(reset_pending: bool, next: &str) -> String {
+    use super::super::channel_settings::{RESET, notices::KEEP_CHAT};
     if reset_pending {
-        super::super::channel_settings::RESET.into()
+        RESET.into()
     } else {
-        format!("{next} 대화는 그대로 이어져요.")
+        format!("{next} {KEEP_CHAT}")
     }
 }
 

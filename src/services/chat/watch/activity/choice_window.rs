@@ -56,7 +56,7 @@ impl ChoiceWindow {
 }
 
 const TRUST_WAIT: &str = "폴더 신뢰 확인에서 멈췄어요.";
-pub const TRUST: &str = "이 폴더를 신뢰할지 확인해 주세요.";
+pub const TRUST: &str = "이 폴더를 신뢰할지 직접 결정해 주세요.";
 
 pub fn trust_window_text(owner: &HostedOwner, location: Option<&HostedLocation>) -> String {
     let safe = |value: &str| {
@@ -99,7 +99,8 @@ pub fn trust_window_text(owner: &HostedOwner, location: Option<&HostedLocation>)
 }
 
 pub(crate) fn is_trust_window_text(text: &str) -> bool {
-    text.starts_with(TRUST_WAIT) && text.ends_with(TRUST)
+    text.starts_with(TRUST_WAIT)
+        && (text.ends_with(TRUST) || text.ends_with("이 폴더를 신뢰할지 확인해 주세요."))
 }
 
 fn question(facts: &InputFacts, status: &Osc7501Record) -> Option<WindowQuestion> {

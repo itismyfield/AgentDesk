@@ -100,7 +100,8 @@ pub(crate) async fn open(
     );
     let report = data.shared.dispatch.command_report(key);
     let Some((owner, body)) = report else {
-        return ephemeral_reply(ctx, event, "기한이 지났어요. 명령을 다시 실행해 주세요.").await;
+        let expired = "상세 보기 선택 기한이 지났어요. 원래 명령을 다시 실행해 주세요.";
+        return ephemeral_reply(ctx, event, expired).await;
     };
     if owner != ids::user_id(user.id) {
         return ephemeral_reply(ctx, event, "명령을 실행한 사람만 자세히 볼 수 있어요.").await;

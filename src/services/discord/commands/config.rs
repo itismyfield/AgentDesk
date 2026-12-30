@@ -134,7 +134,7 @@ mod provider_settings_host {
             .await
             .unwrap_err();
             assert!(
-                error.to_string().contains("노드 `remote-owner` 소유"),
+                error.to_string().contains("컴퓨터 `remote-owner`가 맡은"),
                 "{error}"
             );
             assert!(!shared.overrides.model_overrides.contains_key(&channel));
@@ -268,7 +268,7 @@ pub(in crate::services::chat) fn build_model_picker_embed_from_snapshot(
         notice,
     );
     serenity::CreateEmbed::new()
-        .title("Model Picker")
+        .title("모델 선택")
         .description(lines.join("\n"))
         .color(provider_card_color(provider))
 }
@@ -389,7 +389,7 @@ pub(in crate::services::chat) async fn cmd_allowall(
             drop(settings);
             text_reply::say(
                 ctx,
-                "공개 접근 설정을 저장하지 못했어요. 이전 설정을 유지합니다.",
+                "공개 접근 설정을 저장하지 못했어요. 이전 설정을 유지해요.",
             )
             .await?;
             return Ok(());
@@ -421,7 +421,7 @@ pub(in crate::services::chat) async fn cmd_allowall(
 }
 
 fn build_allowall_policy_note() -> &'static str {
-    "**주의** 이 설정은 이 컴퓨터의 이 봇에만 적용됩니다. 에이전트는 권한을 다시 묻지 않으므로 대화할 수 있는 사람은 누구나 이 컴퓨터에서 명령을 실행시킬 수 있습니다. `/allowall`은 소유자만 사용할 수 있습니다."
+    "**주의** 이 설정은 이 컴퓨터의 이 봇에만 적용돼요. 에이전트가 권한을 다시 묻지 않아 대화할 수 있는 사람은 누구나 이 컴퓨터에서 명령을 실행시킬 수 있어요. `/allowall`은 소유자만 쓸 수 있어요."
 }
 
 #[cfg(all(test, unix))]

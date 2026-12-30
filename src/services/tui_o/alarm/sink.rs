@@ -65,32 +65,30 @@ impl AlarmRouter {
             let provider = self
                 .provider
                 .as_ref()
-                .map_or("공급자 미확인", |provider| provider.display_name());
-            let input = self
-                .verified_input
-                .filter(|&(source_channel, message)| {
-                    source_channel == channel
-                        && message == key.id.get()
-                        && crate::domain::human_input::is_real_discord_message_id_value(message)
-                })
-                .map_or_else(String::new, |(_, message)| {
-                    format!(" (사용자 글 번호 {message})")
-                });
+                .map_or("AI 확인 불가", |provider| provider.display_name());
+            let message = key.id.get();
+            let input = if self.verified_input == Some((channel, message))
+                && crate::domain::human_input::is_real_discord_message_id_value(message)
+            {
+                format!(" (사용자 글 번호 {message})")
+            } else {
+                String::new()
+            };
             let kind = if post.is_card {
-                "도구 카드·생각 표시"
+                "도구 카드 표시·생각 줄 표시"
             } else {
                 "답변 본문·마무리"
             };
             let retained = if self.retained_post_source {
-                " 게시하려던 원문은 서버에 남아 있습니다."
+                " 게시하려던 원문은 서버에 남아 있어요."
             } else {
-                " 서버 원문 보존 여부는 확인하지 못했습니다."
+                " 서버에 원문이 남아 있는지 확인하지 못했어요."
             };
             notifier.notify(alert_channel, AlarmNotification {
                 channel,
                 kind: AGY_POST,
                 incident: Some(incident.clone()),
-                text: format!("<#{channel}> {provider}{input} {kind}의 게시 여부를 확인하지 못했습니다. 확인되지 않은 동안 자동으로 다시 올리지 않습니다.{retained}"),
+                text: format!("<#{channel}> {provider}{input} {kind} 게시 여부를 확인하지 못했어요. 확인될 때까지 자동으로 다시 올리지 않아요.{retained}"),
             }, attempt);
         }
     }

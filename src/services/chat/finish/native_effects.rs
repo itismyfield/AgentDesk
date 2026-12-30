@@ -694,7 +694,7 @@ impl NativeEffectPorts<'_> {
             pool,
             OutboxMessage {
                 target: &target,
-                content: "입력이 실행 전에 철회되었습니다.",
+                content: "시작 전에 취소했어요.",
                 bot: self.shared.provider.as_str(),
                 source: "retained_input_notice",
                 reason_code: None,
