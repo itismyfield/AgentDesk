@@ -40,9 +40,9 @@ mod retry {
     const OLD_NOTICE_TEXT: &str =
         "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
     pub const STARTING_NOTICE_TEXT: &str =
-        "대화를 준비하고 있어요. 준비되면 바로 처리해요. 따로 하실 일은 없어요.";
+        "대화 준비 중이에요. 준비되면 자동으로 전달해요. 바로 처리해요. 따로 하실 일은 없어요.";
     pub const NOTICE_TEXT: &str =
-        "연결이 불안정해 글을 보관했어요. 연결되면 이어서 처리해요. 따로 하실 일은 없어요.";
+        "연결이 불안정해요. 연결되면 보관한 글을 전달해요. 따로 하실 일은 없어요.";
     pub const RECHECK: Duration = Duration::from_secs(2);
     const DISCORD_TIMEOUT: Duration = Duration::from_secs(5);
     type Source = (String, String, ChannelId, MessageId);
@@ -541,6 +541,8 @@ mod retry {
                 STARTING_NOTICE_TEXT,
                 OLD_NOTICE_TEXT,
                 OLD_STARTING_NOTICE_TEXT,
+                "대화를 준비하고 있어요. 준비되면 바로 처리해요. 따로 하실 일은 없어요.",
+                "연결이 불안정해 글을 보관했어요. 연결되면 이어서 처리해요. 따로 하실 일은 없어요.",
             ],
             footer: format!("hold-{input}"),
         };

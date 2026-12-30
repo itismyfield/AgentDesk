@@ -396,7 +396,7 @@ def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str,
     after = str(sent.get("message_id") or sent.get("id") or "")
     if not after.isdecimal() or int(after) <= 0:
         raise ValueError("!clear send identity unavailable")
-    prefixes = ("세션을 초기화했어요", *cell_driver.clear_fresh_session.CLEAR_REFUSAL_PREFIXES)
+    prefixes = ("대화 세션을 초기화했어요", "세션을 초기화했어요", *cell_driver.clear_fresh_session.CLEAR_REFUSAL_PREFIXES)
     reply, _ = client.wait_for_message(
         channel_id, after_id=after, timeout_s=30, poll_interval_s=1,
         predicate=lambda row: (not cell_driver.assertions.is_our_send(row)

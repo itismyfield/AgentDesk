@@ -134,5 +134,5 @@ fn stale_provisional_child_completion_does_not_outvote_a_parent_wait() {
     writeln!(parent, "{}", json!({"timestamp":launched + Duration::seconds(1),"type":"user",
         "uuid":"waiting","origin":{"kind":"task-notification"},
         "message":{"content":"<task-notification><task-id>child</task-id><tool-use-id>launch</tool-use-id><status>completed</status><summary>Agent is waiting on its own background work</summary></task-notification>"}})).unwrap();
-    assert_eq!(recovered(&source, "완료"), Some("알 수 없음"));
+    assert_eq!(recovered(&source, "완료"), Some("확인 불가"));
 }

@@ -28,8 +28,8 @@ use crate::services::turn_orchestrator::{
 
 const OWNER: u64 = 1;
 const PROVIDER: ProviderKind = ProviderKind::Antigravity;
-const FAILED: &str = "⚠️ 일부 저장을 한 번 재시도했지만 완료하지 못했어요. 재시작 후 버린 메시지나 이전 세션이 복원될 수 있어요.";
-const LANDED: &str = "⚠️ 일부 저장이 처음에 실패했지만 재시도로 완료했어요.";
+const FAILED: &str = "⚠️ 일부 저장은 한 번 더 시도해도 실패했어요. 재시작 후 버린 글이나 이전 세션이 복원될 수 있어요.";
+const LANDED: &str = "⚠️ 일부 저장은 첫 실패 후 재시도로 마쳤어요.";
 const STOP: &str = "⚠️ 실행 중이던 턴의 종료를 확인하지 못했어요.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -317,7 +317,7 @@ async fn run_matrix(entry: Entry) {
         assert_eq!(replies.len(), 1, "{case}: {replies:?}");
         if failed_queue {
             assert!(
-                !replies[0].contains("대기 메시지 2건을 비웠어요."),
+                !replies[0].contains("대기 중인 글 2개를 비웠어요."),
                 "{case}: no false clear count {replies:?}"
             );
             let live = rig.shared().mailbox(channel).snapshot().await;
@@ -344,7 +344,7 @@ async fn run_matrix(entry: Entry) {
                 assert_eq!(kept["terminal_identities"][0]["primary"], 5);
             }
         } else {
-            let notice = format!("{SESSION_CLEARED_RESPONSE}\n대기 메시지 2건을 비웠어요.");
+            let notice = format!("{SESSION_CLEARED_RESPONSE}\n대기 중인 글 2개를 비웠어요.");
             let expected = match fault.warning() {
                 Some(warning) => format!("{notice}\n{warning}"),
                 None => notice,
@@ -1786,7 +1786,7 @@ async fn run_v2_clear(entry: Entry) {
         let replies = rig.clear(entry, channel).await;
 
         let expected = format!(
-            "{SESSION_CLEARED_RESPONSE}\n대기 메시지 2건을 비웠어요.\n⚠️ 이전 세션 프로세스의 종료를 확인하지 못했어요."
+            "{SESSION_CLEARED_RESPONSE}\n대기 중인 글 2개를 비웠어요.\n⚠️ 이전 세션 프로세스 종료를 확인하지 못했어요."
         );
         assert_eq!(replies, [expected], "{entry:?}, live owner={adopted}");
         let after: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -1833,7 +1833,8 @@ async fn a_clear_without_a_pool_commits_and_warns_through_both_entries_pg() {
     for (n, entry) in [Entry::Slash, Entry::Text].into_iter().enumerate() {
         let (channel, _) = rig.channel(20 + n as u64, Fault::Clean).await;
         let replies = rig.clear(entry, channel).await;
-        let expected = format!("{SESSION_CLEARED_RESPONSE}\n대기 메시지 2건을 비웠어요.\n{FAILED}");
+        let expected =
+            format!("{SESSION_CLEARED_RESPONSE}\n대기 중인 글 2개를 비웠어요.\n{FAILED}");
         assert_eq!(replies, [expected], "{entry:?}");
         assert!(
             rig.shared()
@@ -2119,11 +2120,16 @@ async fn text_stop_without_local_turn_reaches_remote_owner_lookup_pg() {
         .bind(rig.data.provider.as_str()).bind(channel.to_string()).execute(&rig.pool).await.unwrap();
     invoke_text_stop(&rig, channel).await;
     let calls = rig.api.take();
-    assert!(
-        calls
-            .iter()
-            .any(|call| call.contains("owner에 전달하지 못했어요")),
-        "{calls:?}"
+    let path = format!("/channels/{channel}/messages ");
+    let replies: Vec<_> = calls
+        .iter()
+        .filter_map(|call| call.strip_prefix("POST ")?.split_once(&path))
+        .map(|(_, body)| serde_json::from_str::<serde_json::Value>(body).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 1, "{calls:?}");
+    assert_eq!(
+        replies[0]["content"],
+        "담당 컴퓨터가 꺼져 있거나 연결되지 않아 중지 요청을 전달하지 못했어요."
     );
     rig.finish().await;
 }

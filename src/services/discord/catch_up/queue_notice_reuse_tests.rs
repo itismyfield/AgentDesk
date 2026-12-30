@@ -83,10 +83,14 @@ async fn sweep(
 async fn phase_one_recovery_reuses_this_bots_notice_reply_to_the_message() {
     let channel_id = ChannelId::new(7_800_101);
     let (checkpoint, q, posted) = (id(1, 400), id(2, 120), id(3, 100));
-    for old in [false, true] {
+    for old in [
+        None,
+        Some("큐에 들어갔습니다"),
+        Some("글을 보관했어요. 작업 창에서 질문에 답하면 자동으로 전달해요."),
+    ] {
         let mut previous = notice(channel_id, posted, q);
-        if old {
-            previous.content = "큐에 들어갔습니다".into();
+        if let Some(text) = old {
+            previous.content = text.into();
         } else {
             previous.embeds = serde_json::from_value(serde_json::json!([
                 {"title":"전달 대기","color":0x3498DB,"description":previous.content}

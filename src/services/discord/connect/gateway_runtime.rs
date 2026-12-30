@@ -605,7 +605,7 @@ impl CommandBot {
                 .create_followup(
                     ctx,
                     text_reply::followup()
-                        .content("명령 처리에 실패했습니다.")
+                        .content("명령을 실행하지 못했어요.")
                         .ephemeral(true),
                 )
                 .await;

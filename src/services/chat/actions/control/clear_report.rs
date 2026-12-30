@@ -3,20 +3,22 @@ use std::future::Future;
 
 use crate::domain::ids::MessageId;
 
-pub const SESSION_CLEARED_RESPONSE: &str = "세션을 초기화했어요.";
+pub const SESSION_CLEARED_RESPONSE: &str = "대화 세션을 초기화했어요.";
 use crate::services::turn_orchestrator::ClearChannelResult;
 
-const RETRY_FAILED: &str = "일부 저장을 한 번 재시도했지만 완료하지 못했어요. 재시작 후 버린 메시지나 이전 세션이 복원될 수 있어요.";
-const RETRY_LANDED: &str = "일부 저장이 처음에 실패했지만 재시도로 완료했어요.";
+const RETRY_FAILED: &str =
+    "일부 저장은 한 번 더 시도해도 실패했어요. 재시작 후 버린 글이나 이전 세션이 복원될 수 있어요.";
+const RETRY_LANDED: &str = "일부 저장은 첫 실패 후 재시도로 마쳤어요.";
 const HOSTED_CLEANUP_UNCONFIRMED: &str =
-    "일부 정리를 완료하지 못했어요. 재시작 후 대기 메시지나 이전 세션이 복원될 수 있어요.";
+    "일부 정리를 완료하지 못했어요. 재시작 후 대기 중인 글이나 이전 세션이 복원될 수 있어요.";
 const STOP_UNCONFIRMED: &str = "실행 중이던 턴의 종료를 확인하지 못했어요.";
-const TRANSITION_BUSY: &str = "진행 중이던 세션 작업이 끝나기를 기다리지 않고 초기화했어요.";
+const TRANSITION_BUSY: &str = "세션 작업이 끝나길 기다리지 않고 초기화했어요.";
 const HOSTED_TRANSITION_BUSY: &str = "진행 중인 세션 작업의 완료를 확인하지 못했어요.";
-const END_UNCONFIRMED: &str = "이전 세션 프로세스의 종료를 확인하지 못했어요.";
-const TURN_CONTINUES: &str = "초기화를 완료하지 못했어요. 현재 턴이 계속 실행 중이에요. 턴이 끝날 때까지 기다리거나 잠시 후 /clear를 다시 실행해 주세요.";
-const COUNT_UNKNOWN: &str = "대기 메시지 수를 확인하지 못했어요.";
-const QUEUE_READ_ONLY: &str = "입력 보관 파일은 읽기 전용이라 비우지 않았어요. 원문을 보존했으며 호환되는 복구 도구로 확인해야 해요.";
+const END_UNCONFIRMED: &str = "이전 세션 프로세스 종료를 확인하지 못했어요.";
+const TURN_CONTINUES: &str = "대화 초기화 미완료 · 현재 턴이 계속 실행 중이에요. 종료를 기다리거나 잠시 후 /clear를 다시 실행해 주세요.";
+const COUNT_UNKNOWN: &str = "대기 중인 글 수를 확인하지 못했어요.";
+const QUEUE_READ_ONLY: &str =
+    "읽기 전용인 입력 보관 파일은 비우지 않았어요. 보존한 원문은 호환 복구 도구로 확인해 주세요.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ExecutionCleanup {
@@ -119,13 +121,11 @@ impl ClearReport {
             (true, false) => Some(RETRY_LANDED),
             (true, true) => None,
         };
-        let busy_message = match &self.execution {
-            Some(ExecutionCleanup::Held(_) | ExecutionCleanup::Pending(_)) => {
-                HOSTED_TRANSITION_BUSY
-            }
+        use ExecutionCleanup::*;
+        let busy = self.transition_busy.then_some(match &self.execution {
+            Some(Held(_) | Pending(_)) => HOSTED_TRANSITION_BUSY,
             _ => TRANSITION_BUSY,
-        };
-        let busy = self.transition_busy.then_some(busy_message);
+        });
         let stop = self.stop_unconfirmed.then_some(STOP_UNCONFIRMED);
         let end = (self.end_unconfirmed || self.selector_only).then_some(END_UNCONFIRMED);
         let previous = self
@@ -151,53 +151,40 @@ impl ClearReport {
         if self.failed.contains(&"queue_read_only") {
             return self.warning().unwrap_or_default();
         }
-        let mut lines: Vec<String> = match &self.discarded {
-            Some(ids) if ids.is_empty() => Vec::new(),
-            Some(ids) => vec![format!("대기 메시지 {}건을 비웠어요.", ids.len())],
+        use super::super::channel_settings::notices::SESSION_CHANGED;
+        use ExecutionCleanup::*;
+        let count = self.discarded.as_ref().map(|ids| ids.len());
+        let mut lines = match count {
+            Some(0) => Vec::new(),
+            Some(n) => vec![format!("대기 중인 글 {n}개를 비웠어요.")],
             None => vec![COUNT_UNKNOWN.into()],
         };
-        if self.turn_continues {
-            lines.push(TURN_CONTINUES.into());
-            return lines.join("\n");
-        }
-        if self.native_completion == Some(false) {
-            lines.push(
-                "세션 정리를 아직 확인하지 못했어요. 잠시 후 /clear를 다시 실행해 주세요.".into(),
-            );
-            return lines.join("\n");
-        }
+        let retry = "잠시 후 /clear를 다시 실행해 주세요.";
+        let pending = "세션 정리를 아직 확인하지 못했어요.";
         match &self.execution {
-            Some(ExecutionCleanup::Superseded) => {
-                lines.push("현재 세션은 이미 바뀌어 초기화하지 않았어요.".into());
+            _ if self.turn_continues => lines.push(TURN_CONTINUES.into()),
+            _ if self.native_completion == Some(false) => lines.push(format!("{pending} {retry}")),
+            Some(Superseded) => lines.push(format!("{SESSION_CHANGED} 초기화하지 않았어요.")),
+            Some(Held(_) | Pending(_)) => {
+                if self.conversation_reset && count.is_some() {
+                    lines.insert(0, "대화는 초기화했어요.".into());
+                }
+                let reason = match &self.execution {
+                    Some(Held(_)) => "이전 실행 정리를 마치지 못했어요.",
+                    _ => "이전 실행은 끝났지만 정리가 남아 있어요.",
+                };
+                lines.push(format!("{reason} {retry}"));
             }
-            Some(ExecutionCleanup::Held(_)) => lines
-                .push("이전 실행을 정리하지 못했어요. 잠시 후 /clear를 다시 실행해 주세요.".into()),
-            Some(ExecutionCleanup::Pending(_)) => lines.push(
-                "이전 실행은 끝났지만 정리가 남아 있어요. 잠시 후 /clear를 다시 실행해 주세요."
-                    .into(),
-            ),
-            Some(ExecutionCleanup::Retired)
-                if !self.failed.is_empty() || self.discarded.is_none() =>
-            {
+            Some(Retired) if !self.failed.is_empty() || count.is_none() => {
                 lines.push("이전 실행을 정리했어요.".into());
             }
-            None if self
-                .discarded
-                .as_ref()
-                .is_none_or(|ids| ids.is_empty() && self.end_unconfirmed) =>
-            {
-                lines.push("세션 정리를 아직 확인하지 못했어요.".into());
+            None if count.is_none_or(|n| n == 0 && self.end_unconfirmed) => {
+                lines.push(pending.into())
             }
             _ => lines.insert(0, SESSION_CLEARED_RESPONSE.into()),
         }
-        if self.conversation_reset
-            && self.discarded.is_some()
-            && matches!(
-                self.execution,
-                Some(ExecutionCleanup::Held(_) | ExecutionCleanup::Pending(_))
-            )
-        {
-            lines.insert(0, "대화는 초기화했어요.".into());
+        if self.turn_continues || self.native_completion == Some(false) {
+            return lines.join("\n");
         }
         if let Some(warning) = self.warning() {
             lines.push(warning);

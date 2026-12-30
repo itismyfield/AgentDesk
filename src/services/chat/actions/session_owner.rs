@@ -11,7 +11,7 @@ use crate::services::cluster::node_registry::{
     list_worker_nodes, resolve_self_instance_id_without_config,
 };
 
-const CLEAR_INSTRUCTION: &str = "세션을 초기화하세요";
+const CLEAR_INSTRUCTION: &str = "대화 세션을 초기화해 주세요";
 pub(super) const CLEAR_SESSIONS_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub async fn remote_clear_owner(
@@ -119,7 +119,7 @@ pub async fn check_settings_row_owner(
     local: &str,
     configured_node: Option<String>,
 ) -> io::Result<()> {
-    const INSTRUCTION: &str = "설정을 변경하세요";
+    const INSTRUCTION: &str = "설정을 바꿔 주세요";
     let configured = reject_foreign_owner(local, configured_node.as_slice(), INSTRUCTION);
     let Some(pool) = shared.pg_pool.as_ref() else {
         return configured;
@@ -139,7 +139,7 @@ pub async fn check_settings_row_owner(
     let owner = owner?;
     if let SessionOwnerResolution::StaleOwners { instance_ids } = &owner {
         return Err(io::Error::other(format!(
-            "정리되지 않은 소유 기록(노드 `{}`)이 남아 있어 설정 변경을 거절합니다.",
+            "컴퓨터 `{}`의 소유 기록이 남아 있어 설정을 바꾸지 않았어요.",
             instance_ids.join("`, `")
         )));
     }
@@ -194,7 +194,7 @@ fn live_foreign_owner(owner: SessionOwnerResolution, action: &str) -> io::Result
         }
         SessionOwnerResolution::ConflictingLiveOwners { instance_ids } => {
             Err(io::Error::other(format!(
-                "여러 노드(`{}`)의 활성 소유 기록이 충돌하여 {action} 거절합니다.",
+                "여러 컴퓨터(`{}`)의 활성 소유 기록이 충돌해 {action} 거절했어요.",
                 instance_ids.join("`, `")
             )))
         }
@@ -237,7 +237,7 @@ fn unread_owner(error: impl std::fmt::Display) -> io::Error {
 fn reject_foreign_owner(local: &str, owners: &[String], instruction: &str) -> io::Result<()> {
     if let Some(owner) = owners.iter().find(|owner| owner.trim() != local) {
         return Err(io::Error::other(format!(
-            "노드 `{owner}` 소유 채널입니다. 소유 노드에서 {instruction}."
+            "컴퓨터 `{owner}`가 맡은 채널이에요. 해당 컴퓨터에서 {instruction}."
         )));
     }
     Ok(())

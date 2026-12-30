@@ -60,7 +60,7 @@ pub(super) fn reduce(
     binding: &SourceBinding,
     (records, closer): (&[Fact], Option<&Fact>),
     registrations: &[Registration],
-    through: u64,
+    analysis_through: Option<u64>,
     mut membership: Option<MembershipRecorder<'_>>,
 ) -> Result<Analysis, String> {
     if binding.provider != ShadowProvider::Claude {
@@ -513,6 +513,9 @@ pub(super) fn reduce(
             }
         }
     }
+    let Some(through) = analysis_through else {
+        return Ok(Analysis::default());
+    };
     let mut fingerprint = String::new();
     for (i, proof) in barriers.iter_mut().enumerate() {
         let Some(proof) = proof else { continue };

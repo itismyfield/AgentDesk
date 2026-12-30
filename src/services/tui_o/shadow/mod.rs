@@ -27,7 +27,8 @@ pub(crate) const CODEX_BODYLESS_ABORT_VERSION: u32 = 16;
 pub(crate) const CODEX_ERROR_FOOTER_VERSION: u32 = 17;
 pub(crate) const CODEX_ASYNC_QUESTION_VERSION: u32 = 18;
 pub(crate) const BODY_NEWLINE_VERSION: u32 = 19;
-pub const IDENTITY_VERSION: u32 = BODY_NEWLINE_VERSION;
+pub(crate) const SAFETY_REQUEST_VERSION: u32 = 20;
+pub const IDENTITY_VERSION: u32 = SAFETY_REQUEST_VERSION;
 
 pub use crate::domain::unit_identity::{ShadowProvider, UnitKey, UnitKind};
 

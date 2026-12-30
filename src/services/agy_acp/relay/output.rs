@@ -73,6 +73,7 @@ pub(crate) struct ToolEnd {
     position: (usize, u64),
     observed_ms: Option<i64>,
     exit_code: Option<i64>,
+    after_stop: bool,
 }
 
 #[derive(Debug, Default)]
@@ -124,7 +125,12 @@ impl Tool {
         }
     }
 
-    fn record_status(&mut self, position: (usize, u64), observed_ms: Option<i64>) {
+    fn record_status(
+        &mut self,
+        position: (usize, u64),
+        observed_ms: Option<i64>,
+        after_stop: bool,
+    ) {
         let before = self.recorded_status;
         self.recorded_status = match (self.recorded_status, self.status.as_deref()) {
             (_, Some("failed")) => Some("failed"),
@@ -142,6 +148,7 @@ impl Tool {
             position,
             observed_ms,
             exit_code: None,
+            after_stop,
         });
         if before != self.recorded_status
             || (end.exit_code.is_none() && self.status.as_deref() == self.recorded_status)
@@ -365,7 +372,7 @@ impl TurnOutput {
         }
         self.activity
             .push((self.body.len(), Activity::Tool(id.clone())));
-        tool.record_status((self.activity.len(), self.progress), time);
+        tool.record_status((self.activity.len(), self.progress), time, false);
         self.tools.insert(id, tool);
     }
 
@@ -379,7 +386,7 @@ impl TurnOutput {
         if let Some(tool) = self.tools.get_mut(id) {
             tool.exit_code = exit;
             tool.status = Some(status.into());
-            tool.record_status((self.activity.len(), self.progress), time);
+            tool.record_status((self.activity.len(), self.progress), time, false);
         }
     }
 
@@ -494,7 +501,7 @@ impl TurnOutput {
         finished: bool,
         posted: &BTreeSet<usize>,
         display: impl Fn(usize) -> (Level, bool),
-        join: impl Fn(usize, usize) -> bool,
+        join: impl Fn(usize, usize, bool) -> bool,
         speech: impl Fn(usize, usize, &str) -> Vec<RenderedActivity>,
     ) -> Vec<RenderedActivity> {
         let say = |ordinal: usize, mut start: usize, end: usize| {
@@ -557,17 +564,22 @@ impl TurnOutput {
                     let mut cards = ActivityTools::new(self.dialect == Dialect::Claude, level);
                     let mut may_still_run = tool.may_still_run;
                     tool.card(&mut cards, self.dialect, id);
-                    while self.dialect == Dialect::Agy
-                        && !cards.full()
+                    while !cards.full()
                         && let Some(&(next, (offset, Activity::Tool(id)))) = activity.peek()
                         && offset == body_offset
                     {
-                        if let Some(tool) = self.tools.get(id).filter(|t| t.visible()) {
-                            if pending(tool) || !join(ordinal, next) {
+                        if let Some(other) = self.tools.get(id).filter(|t| t.visible()) {
+                            if pending(other) {
                                 break;
                             }
-                            tool.card(&mut cards, self.dialect, id);
-                            may_still_run |= tool.may_still_run;
+                            other.card(&mut cards, self.dialect, id);
+                            let fits = !self.dialect.streams()
+                                || cards.fits(tool.observed_ms, other.observed_ms);
+                            if !join(ordinal, next, fits) {
+                                cards.pop();
+                                break;
+                            }
+                            may_still_run |= other.may_still_run;
                             tool_end = Some(next);
                         }
                         activity.next();
@@ -577,7 +589,7 @@ impl TurnOutput {
                         continue;
                     }
                     if may_still_run {
-                        payload.push_str("\n-# 답은 멈췄고 이 명령은 뒤에서 계속 돌 수 있어요.");
+                        payload.push_str("\n-# 답변을 멈췄어요. 이 명령은 남아 있을 수 있어요.");
                     }
                     vec![payload]
                 }
@@ -665,7 +677,7 @@ impl TurnOutput {
     fn update(
         &mut self,
         update: SessionUpdate<'_>,
-        history: bool,
+        phase: Phase,
         observed_ms: Option<i64>,
         message_id: Option<&str>,
     ) {
@@ -701,6 +713,7 @@ impl TurnOutput {
                     .push((self.body.len(), Activity::Thought(text)));
             }
             SessionUpdate::Tool(data) => {
+                let history = phase == Phase::History;
                 let new_call = data["sessionUpdate"] == "tool_call";
                 if new_call && self.step == Step::Ready {
                     self.step = Step::Fresh;
@@ -784,9 +797,13 @@ impl TurnOutput {
                 } else {
                     tool.merge_agy(call.raw_input);
                     tool.merge(call, data);
-                    if !history {
-                        tool.record_status((self.activity.len(), self.progress), observed_ms);
-                    }
+                }
+                if !history {
+                    tool.record_status(
+                        (self.activity.len(), self.progress),
+                        observed_ms,
+                        self.dialect.streams() && phase == Phase::AfterStop,
+                    );
                 }
             }
             SessionUpdate::Plan(entries) => {
@@ -814,6 +831,13 @@ impl TurnOutput {
         }
         self.progress += 1;
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    History,
+    Live,
+    AfterStop,
 }
 
 #[derive(Default)]
@@ -869,10 +893,11 @@ impl<'a> SessionOutput<'a> {
     }
 
     pub fn observe(&mut self, entry: &Entry) {
-        self.observe_entry(entry, false);
+        self.observe_entry(entry, Phase::Live);
     }
 
-    fn observe_entry(&mut self, entry: &Entry, config_only: bool) {
+    fn observe_entry(&mut self, entry: &Entry, phase: Phase) {
+        let config_only = phase == Phase::History;
         let (sent, raw) = match &entry.record {
             Record::Accepted { action, .. } => (true, &action.raw),
             Record::Inbound { raw, .. } => (false, raw),
@@ -928,11 +953,11 @@ impl<'a> SessionOutput<'a> {
                 match wire::session_update(&params, &self.session) {
                     Some(SessionUpdate::Config(data)) => self.configure(data),
                     Some(tool @ SessionUpdate::Tool(_)) if config_only => {
-                        self.turn.update(tool, true, None, None)
+                        self.turn.update(tool, phase, None, None)
                     }
                     Some(update) if !config_only && (self.autonomous || self.prompting()) => {
                         let message = params["update"]["messageId"].as_str();
-                        self.turn.update(update, false, entry.observed_ms, message);
+                        self.turn.update(update, phase, entry.observed_ms, message);
                         if let Record::Inbound { tool_images, .. } = &entry.record
                             && !tool_images.is_null()
                         {

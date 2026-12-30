@@ -1004,7 +1004,7 @@ async fn card_unknown_does_not_mint_new_origin_pg() {
         assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
         let parts = f.parts();
         let line = &parts.last().unwrap()["content"];
-        assert_eq!(line, "전달을 확인하지 못함 · A");
+        assert_eq!(line, "전달 여부 미확인 · A");
         assert_eq!(parts[9]["components"][0]["disabled"], true);
         f.finish().await;
     }
@@ -1101,14 +1101,14 @@ async fn refused_card_is_revived_only_when_input_was_never_admitted_pg() {
             assert!(outcome.is_err());
             f.check("unknown", 1, "active").await;
             assert_eq!(button["disabled"], true);
-            assert_eq!(line, "전달을 확인하지 못함 · 보내기");
+            assert_eq!(line, "전달 여부 미확인 · 보내기");
             assert!(!f.press(1, 1).await);
         } else {
             assert!(!outcome.unwrap());
             f.check("idle", 1, "active").await;
             assert!(button.get("disabled").is_none());
             assert_eq!(button["label"], "보내기");
-            assert_eq!(line, "보내지 못함: 입력 권한이 없습니다");
+            assert_eq!(line, "보내지 못함: 여기에 글을 보낼 권한이 없어요.");
             assert!(f.press(1, 1).await);
             assert!(f.deliver().await.unwrap());
             f.check("confirmed", 2, "closed").await;
@@ -2259,8 +2259,12 @@ fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
             "answer: What about the token: don't rotate? (Basic plan · /Users/alice/project)",
         )
         .await;
-        let bare = desk.card(Method::POST, 1, "터미널에서 답해").await;
-        assert!(bare.to_string().contains("Claude 질문"), "{bare}");
+        let bare = desk.card(Method::POST, 1, "Claude 질문").await;
+        assert!(
+            bare.to_string()
+                .contains("터미널에서 질문을 확인하고 답해 주세요."),
+            "{bare}"
+        );
         assert!(buttons(&bare).is_empty());
         desk.answerable(1).await;
         desk.hook("PermissionRequest", tool, None, asked.clone())
@@ -2338,7 +2342,7 @@ fn background_subagent_choices_keep_names_and_exact_calls_after_root_stop_pg() {
         let card = desk.shown(2).await;
         assert!(
             card.to_string()
-                .contains("Claude의 서브에이전트 Review · 질문"),
+                .contains("Claude의 하위 에이전트 Review · 질문"),
             "{card}"
         );
         assert_eq!(

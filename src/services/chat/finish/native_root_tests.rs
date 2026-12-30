@@ -456,7 +456,7 @@ async fn restart_keyed_keeps_hourglass_and_notifies_once_without_resend_pg() {
         assert!(
             rows[0]
                 .1
-                .contains("전달 여부를 확인하지 못해 원문을 보관했어요")
+                .contains("보낸 글이 전달됐는지 확인하지 못했어요. 원문은 보관했어요")
                 && rows[0].1.contains("자동으로 다시 보내지 않아요"),
             "{rows:?}"
         );

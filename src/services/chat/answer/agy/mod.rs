@@ -141,7 +141,10 @@ pub(crate) mod recovery_tests {
             );
         }
         assert_eq!(
-            footer.content.matches("이전 대화를 잇지 못했어요.").count(),
+            footer
+                .content
+                .matches("이전 대화를 이어 가지 못했어요.")
+                .count(),
             usize::from(context_lost)
         );
     }

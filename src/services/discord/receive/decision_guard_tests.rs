@@ -345,7 +345,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             assert_eq!(replies.len(), 1, "a failed acceptance needs one ingress reply");
             assert_eq!(replies[0]["message_reference"]["message_id"], id.to_string());
             assert_eq!(replies[0]["embeds"][0]["title"], unconfirmed_title);
-            assert_eq!(replies[0]["embeds"][0]["description"], "접수를 확인하지 못했어요. 잠시 뒤 다시 보내 주세요.");
+            assert_eq!(replies[0]["embeds"][0]["description"], "접수 여부를 확인하지 못했어요. 잠시 뒤 다시 보내 주세요.");
         }
         assert!(!mailbox::historical_message(Some(&pool), id).await.unwrap());
         sqlx::query("ALTER TABLE remote_agent_requests DROP CONSTRAINT fixture_refuse")
@@ -367,7 +367,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             assert_eq!(replies.len(), 2, "channel lookup failure needs one more reply: {result:?}");
             assert_eq!(replies[1]["message_reference"]["message_id"], (id + 14).to_string());
             assert_eq!(replies[1]["embeds"][0]["title"], unconfirmed_title);
-            assert_eq!(replies[1]["embeds"][0]["description"], "접수를 확인하지 못했어요. 잠시 뒤 다시 보내 주세요.");
+            assert_eq!(replies[1]["embeds"][0]["description"], "접수 여부를 확인하지 못했어요. 잠시 뒤 다시 보내 주세요.");
         }
         assert!(!mailbox::historical_message(Some(&pool), id + 14).await.unwrap());
         assert!(mailbox::historical_message(Some(&pool), id).await.unwrap());

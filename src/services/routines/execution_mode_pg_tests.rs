@@ -1110,7 +1110,7 @@ async fn check_prompt_posts_pg(post_prompt: Option<bool>) {
                 assert_eq!(posts.len(), 1);
                 assert_eq!(
                     strip_operational_alert_origin(&posts[0]).0,
-                    "-# ⏰ 루틴 input 실행 시작"
+                    "-# ⏰ 예약 작업 input 실행 시작"
                 );
                 assert!(!posts[0].contains("SECRET_PROMPT_BODY"));
             }

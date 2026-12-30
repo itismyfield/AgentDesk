@@ -4,7 +4,7 @@ import { defaults, openVoiceDb, prune, VoiceBudget } from './budget.ts'
 import { roomChat } from './chat.ts'
 import { connectVoice } from './connect.ts'
 import { goodbye, phraseClips, preparePhrases } from './fillers.ts'
-import { localModels, localTranscribe, prepareModels } from './listen.ts'
+import { localModels, localTranscribe, ModelUnavailable, prepareModels } from './listen.ts'
 import type { VoiceCall, VoiceEvent, VoiceFrame } from './events.ts'
 import { discord, startVoice } from './gateway.ts'
 import { modelConfig, price } from './model_config.ts'
@@ -279,5 +279,8 @@ if (import.meta.main) {
         if (report.failures) process.exitCode = 1
       }
     }
-  } catch { console.error('음성 연결 또는 저장소를 확인해 주세요.'); process.exitCode = 1 }
+  } catch (error) {
+    console.error(error instanceof ModelUnavailable ? '음성 모델을 준비하지 못했습니다. ' + error.message : '음성 연결 또는 저장소를 확인해 주세요.')
+    process.exitCode = 1
+  }
 }

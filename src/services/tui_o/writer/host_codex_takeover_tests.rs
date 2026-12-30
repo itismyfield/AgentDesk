@@ -57,6 +57,7 @@ fn prompted(session: &str) -> Vec<u8> {
 struct Takeover {
     harness: Harness,
     io: Arc<TestIo>,
+    ready: Arc<Readiness>,
     tasks: Hosts,
     _reserved: test_override::ChannelsGuard,
 }
@@ -82,6 +83,7 @@ async fn hosted_over_old(channel: u64) -> Takeover {
     Takeover {
         harness,
         io,
+        ready,
         tasks,
         _reserved: reserved,
     }
@@ -104,6 +106,7 @@ async fn a_takeover_cut_off_before_its_era_seal_recovers_its_store_on_the_next_s
         io,
         tasks,
         _reserved,
+        ..
     } = hosted_over_old(CODEX).await;
     let era_file = harness._runtime.path().join("o_store").join("o_era");
     let cut = fault::plant(
@@ -191,6 +194,7 @@ async fn an_old_rollout_legacy_left_quiet_is_taken_at_its_end_after_the_stall() 
         io,
         tasks: _tasks,
         _reserved,
+        ..
     } = hosted_over_old(CODEX).await;
     let old = harness._runtime.path().join("rollout-old.jsonl");
     append(
@@ -227,6 +231,7 @@ async fn codex_takeover_reports_the_final_refusal_instead_of_the_wait() {
         io,
         tasks,
         _reserved,
+        ..
     } = hosted_over_old(CODEX).await;
     let candidate =
         cutover::with_boot_channels(|boot| boot?.output_candidate_for_test(CODEX)).unwrap();
@@ -255,10 +260,13 @@ async fn codex_takeover_reports_the_final_refusal_instead_of_the_wait() {
 
 #[tokio::test(start_paused = true)]
 async fn a_clear_in_progress_holds_codex_takeover_until_it_ends() {
+    use tokio::time::{Instant, timeout};
+
     const CODEX: u64 = 61_827;
     let Takeover {
         harness,
         io,
+        ready,
         tasks,
         _reserved,
     } = hosted_over_old(CODEX).await;
@@ -268,13 +276,23 @@ async fn a_clear_in_progress_holds_codex_takeover_until_it_ends() {
     polls(3).await;
     assert_eq!(adoption(CODEX), Adoption::Deferred);
     assert!(!harness.store.has_channel_dir(CODEX));
+    assert!(harness.port.posts().is_empty());
+    let (resumed, publish) = ready.pause_publication_for_test(CODEX);
+    let cleared = Instant::now();
     drop(clear);
-    for _ in 0..24 {
-        tokio::task::yield_now().await;
-    }
+    timeout(WATCHDOG, resumed)
+        .await
+        .expect("clear completion must wake takeover")
+        .unwrap();
+    assert_eq!(Instant::now(), cleared);
+    publish.send(()).unwrap();
     let halted = io.alarms.halted();
     assert_eq!(adoption(CODEX), Adoption::Committed, "{halted:?}");
     assert_eq!(init_sources(&harness, CODEX), [(source.clone(), 0)]);
+    assert!(harness.port.posts().is_empty());
+    append(&path, &answer("msg_1", "after clear"));
+    polls(3).await;
+    assert_eq!(harness.port.posts(), ["after clear"]);
     restart_posts_nothing(&harness, tasks, &source).await;
 }
 

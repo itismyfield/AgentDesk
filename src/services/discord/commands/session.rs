@@ -16,7 +16,7 @@ use super::super::{Error, check_auth, formatting::Context};
 use crate::domain::provider::ProviderKind;
 pub(super) use autocomplete::PROVIDERS;
 
-const RESUME_SESSION_KEY_UNRESOLVED: &str = "이 채널의 session_key를 만들 수 없어요. agentdesk.yaml 채널 바인딩에 이 채널의 이름이나 별칭이 있는지 확인하거나, 일반 메시지를 한 번 보내 세션을 연 뒤 다시 시도해 주세요.";
+const RESUME_SESSION_KEY_UNRESOLVED: &str = "이 채널의 session_key를 만들 수 없어요. agentdesk.yaml 채널 바인딩에서 이름·별칭을 확인하거나 일반 글로 세션을 연 뒤 다시 시도해 주세요.";
 
 #[doc = "이 채널에서 이전 대화를 이어갑니다"]
 #[poise::command(slash_command, rename = "resume")]
@@ -74,10 +74,11 @@ pub(in crate::services::chat) async fn cmd_resume(
         return Ok(());
     };
 
-    let pool = shared
-        .pg_pool
-        .as_ref()
-        .ok_or("세션 저장소를 확인하지 못했어요.")?;
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        let reason = "데이터베이스에 연결할 수 없어 이전 세션을 열지 못했어요.";
+        text_reply::say(ctx, reason).await?;
+        return Ok(());
+    };
     let registry = shared.health_registry();
     let trimmed = |v: String| Some(v.trim().to_owned()).filter(|v| !v.is_empty());
     let result = ctx
@@ -96,7 +97,7 @@ pub(in crate::services::chat) async fn cmd_resume(
                 .await;
             if body["ok"] != true {
                 let message = body["command_error"].as_str().unwrap_or(
-                    "세션을 이어받지 못했어요. 실행 컴퓨터와의 연결을 확인하고 다시 시도해 주세요.",
+                    "세션 이어 받기 실패 · 실행 컴퓨터 연결을 확인하고 다시 시도해 주세요.",
                 );
                 return Err(message.to_owned().into());
             }

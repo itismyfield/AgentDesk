@@ -1414,7 +1414,10 @@ fn official_resume_without_its_file_opens_a_new_conversation_pg() {
             }
             let sent = rig.produce_with(&request, placement, rig.channel + 11, &projection);
             let plan = sent.await.unwrap();
-            let told = plan.footer.payload.contains("이전 대화를 잇지 못했어요");
+            let told = plan
+                .footer
+                .payload
+                .contains("이전 대화를 이어 가지 못했어요");
             assert_eq!(told, !opens, "{}", plan.footer.payload);
             assert!(rig.finish(&plan).await);
             let opened = rig.selector().await;
@@ -1457,7 +1460,10 @@ fn official_resume_keeps_selector_until_absence_pg() {
         std::fs::write(&refuse, gone.to_string()).unwrap();
         let (relay, reopened) = rig.send("three", rig.channel + 12).await;
         let footer = &reopened.unwrap().footer.payload;
-        assert!(footer.contains("이전 대화를 잇지 못했어요"), "{footer}");
+        assert!(
+            footer.contains("이전 대화를 이어 가지 못했어요"),
+            "{footer}"
+        );
         std::fs::remove_file(&refuse).unwrap();
         let second = rig.selector().await;
         assert!(second.is_some() && second != known);
@@ -2205,7 +2211,7 @@ fn typed_screen(case: TypedCase) {
                             .iter()
                             .filter(|r| {
                                 r.contains("작업 창에서 권한을 확인하거나 질문에 답해 주세요.")
-                                    && r.contains("응답 대기")
+                                    && r.contains("답변 대기")
                             })
                             .count();
                         (asked == want)
@@ -2903,12 +2909,13 @@ async fn stopping_background_commands_releases_the_next_screen_input_without_the
                 false,
                 &Default::default(),
                 |_| (Level::Detail, false),
-                |_, _| true,
+                |_, _, fits| fits,
                 |_, _, _| vec![],
             );
-            let notices = cards
-                .iter()
-                .flat_map(|c| c.payload.matches("계속 돌 수 있어요"));
+            let notices = cards.iter().flat_map(|c| {
+                c.payload
+                    .matches("답변을 멈췄어요. 이 명령은 남아 있을 수 있어요.")
+            });
             assert_eq!(notices.count(), 1, "{case}");
         });
         let first = initial.concat();

@@ -112,7 +112,7 @@ pub struct DiscordBotLaunchConfig {
 pub(super) fn lock_bot_settings() -> std::io::Result<(PathBuf, ConfigLock)> {
     const SETTINGS_LOCK_WAIT: Duration = Duration::from_secs(15);
     let json_path = bot_settings_path()
-        .ok_or_else(|| std::io::Error::other("settings runtime 경로를 찾을 수 없습니다"))?;
+        .ok_or_else(|| std::io::Error::other("runtime 설정 저장 위치를 확인하지 못했어요."))?;
     if let Some(parent) = json_path.parent() {
         fs::create_dir_all(parent)?;
     }

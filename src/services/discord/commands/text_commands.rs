@@ -122,7 +122,7 @@ pub async fn handle_text_command(
             );
             match replacement {
                 Some(slash) => {
-                    format!("`{name}` 텍스트 명령은 없어졌어요. `{slash}` 커맨드를 쓰세요.")
+                    format!("`{name}` 텍스트 명령은 없어졌어요. `{slash}` 명령을 써 주세요.")
                 }
                 None => format!("`{name}` 텍스트 명령은 없어졌어요."),
             }

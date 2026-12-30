@@ -45,8 +45,8 @@ async fn node_pg_commit_readback_reset_and_late_seed_without_owner_pg() {
         .await
         .unwrap();
     assert!(matches!(uncertain, WriteOutcome::Conflict(_)));
-    assert!(home_write_note(&uncertain).contains("미확정"));
-    assert!(!home_write_note(&uncertain).contains("저장했습니다"));
+    assert!(home_write_note(&uncertain).contains("확인하지 못했어요"));
+    assert!(!home_write_note(&uncertain).contains("저장했어요"));
     assert!(matches!(
         homes::write(&pool, &id, 0, Uuid::new_v4(), Some("stale-local"))
             .await
@@ -2137,7 +2137,7 @@ mod movement_tests {
         assert!(slash.confirmed(), "{slash:?}");
         assert_eq!(
             slash.reply(),
-            format!("{SESSION_CLEARED_RESPONSE}\n대기 메시지 1건을 비웠어요.")
+            format!("{SESSION_CLEARED_RESPONSE}\n대기 중인 글 1개를 비웠어요.")
         );
         assert_eq!(worker.mailbox(channel).snapshot().await.queue_depth(), 0);
         assert_eq!(clear(ClearCommand::Slash(101)).await.reply(), slash.reply());

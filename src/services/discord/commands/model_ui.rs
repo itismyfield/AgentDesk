@@ -29,6 +29,13 @@ pub(super) struct ModelPickerOptionSpec {
     pub selected: bool,
 }
 
+fn display_model_value(raw: &str) -> &str {
+    match raw {
+        "default" | "(default)" | "system default" => "기본값",
+        other => other,
+    }
+}
+
 pub(super) fn build_model_picker_summary_lines(
     provider: &ProviderKind,
     model: &str,
@@ -36,11 +43,11 @@ pub(super) fn build_model_picker_summary_lines(
     notice: Option<&str>,
 ) -> [String; 3] {
     let pending = pending
-        .filter(|s| s.contains('|'))
-        .map(|s| s.replace('|', " · "));
+        .and_then(|s| s.split_once('|'))
+        .map(|(ai, value)| format!("{ai} · {}", display_model_value(value)));
     [
         format!("현재 AI · {}", provider.display_name()),
-        format!("현재 모델 · `{model}`"),
+        format!("현재 모델 · `{}`", display_model_value(model)),
         notice
             .or(pending.as_deref())
             .unwrap_or("AI와 모델을 선택한 뒤 저장하세요.")
@@ -70,7 +77,10 @@ pub(super) fn build_model_picker_option_specs(
         options.push(ModelPickerOptionSpec {
             value: DEFAULT_PICKER_VALUE.into(),
             label: "기본값".into(),
-            description: truncate_picker_text(&format!("{default_source} · {default_model}")),
+            description: truncate_picker_text(&format!(
+                "{default_source} · {}",
+                display_model_value(default_model)
+            )),
             selected: selected.is_some_and(is_default_picker_value),
         });
     }

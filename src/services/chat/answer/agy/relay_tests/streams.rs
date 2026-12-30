@@ -1219,8 +1219,7 @@ async fn stop_during_an_autonomous_turn_ends_the_execution_and_resumes() {
         until(|| stream.sealed().is_some()).await;
         let (body, footer, _) = stream.sealed().unwrap();
         assert_eq!(body, "partial answer");
-        assert!(footer.starts_with(STOPPED), "{footer}");
-        assert!(footer.contains("뒤에서 진행하던 작업도"), "{footer}");
+        assert_eq!(footer, format!("{STOPPED}\n-# 백그라운드 작업도 끝났어요."));
         assert_eq!(contents(&wire), [body, footer]);
         until(|| !autonomous::watched(CHANNEL, stream.execution())).await;
 
@@ -2085,6 +2084,90 @@ async fn agy_does_not_complete_empty_or_refused_tool_turns() {
         assert_eq!(outcome, TerminalOutcome::Failed);
         assert_eq!(shown(&journal), (None, footer));
         assert!(to_post.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn direct_stop_marks_only_tools_that_fail_after_cancel() {
+    use crate::services::chat::agy_delivery::LiveReplay;
+
+    for (dialect, source, expected) in [
+        (Dialect::Claude, "explicit_stop", "✗?✓"),
+        (Dialect::Codex, "explicit_stop", "✗?✓"),
+        (Dialect::Claude, "other", "✗✗✓"),
+    ] {
+        within(async {
+            let mut stream = Stream::start(dialect).await;
+            let (root, gate, epoch) = (stream.root.path(), stream.gate.as_ref(), stream.epoch);
+            let execution = stream.execution();
+            let (relay, agent) = (&stream.relay, &mut stream.agent);
+            let key = relay.key;
+            let lease = TurnLease {
+                key,
+                revision: NonZeroU64::MIN,
+            };
+            let mut live = LiveReplay::reserve_recorded(
+                root,
+                gate,
+                epoch,
+                lease,
+                (execution, &[], None),
+                None,
+            )
+            .unwrap();
+            let wire = Wire::default();
+            let cancel = CancelToken::from_persisted_turn_nonce(Some(key.nonce.to_string()));
+            let request = relay.request(Some(&cancel));
+            let mut seen = Observation::default();
+            let run = prompt_recorded(&relay.launch, request, (gate, epoch), &mut seen);
+            let (done, ()) = tokio::join!(run, async {
+                let id = agent.open().await;
+                for (call, status) in [
+                    ("first", "failed"),
+                    ("second", "in_progress"),
+                    ("last-tool", "in_progress"),
+                ] {
+                    agent
+                        .update(json!({"sessionUpdate":"tool_call","toolCallId":call,
+                        "kind":"execute","rawInput":{"command":"pwd"},"status":status}))
+                        .await;
+                }
+                Stream::wait_for_record(relay, "last-tool").await;
+                live.capture(root, &snapshot(relay, key).output, None)
+                    .unwrap();
+                live.drain_all(&wire, &Delivery).await.unwrap();
+                cancel.publish_cancel(source);
+                assert_eq!(agent.frame().await["method"], "session/cancel");
+                for (call, status) in [
+                    ("first", "failed"),
+                    ("second", "failed"),
+                    ("last-tool", "completed"),
+                ] {
+                    agent
+                        .update(json!({"sessionUpdate":"tool_call_update","toolCallId":call,
+                        "status":status}))
+                        .await;
+                }
+                agent.reply(id, json!({"stopReason":"cancelled"})).await;
+            });
+            done.unwrap();
+            drop(live);
+            let prompt = snapshot(relay, key);
+            let mut resumed =
+                LiveReplay::open_recorded(root, gate, epoch, lease, execution, None).unwrap();
+            resumed
+                .capture(root, &prompt.output, prompt.terminal.as_ref())
+                .unwrap();
+            resumed.drain_all(&wire, &Delivery).await.unwrap();
+            let marks: String = contents(&wire)
+                .iter()
+                .flat_map(|card| card.lines())
+                .filter_map(|line| line.chars().last())
+                .collect();
+            assert_eq!(marks, expected, "{dialect:?} {source}");
+            assert_eq!(wire.posts(), 1);
+        })
+        .await;
     }
 }
 

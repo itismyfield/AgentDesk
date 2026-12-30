@@ -2008,7 +2008,7 @@ async fn capped_unsettled_setup_parks_input_with_one_preservation_notice() {
     check_capped_setup(Some("timer_woken")).await;
     check_capped_setup(Some("agy recorded custody held: private relay detail")).await;
     check_capped_setup(Some(
-        "agy 대화가 다른 곳에서 사용 중입니다. 그쪽을 닫은 뒤 다시 보내 주세요.",
+        "agy 대화가 다른 곳에서 열려 있어요. 그쪽을 닫은 뒤 다시 보내 주세요.",
     ))
     .await;
 }
@@ -2508,7 +2508,7 @@ async fn check_owned_waiting_inputs() {
         attempt(waiting[0], error).await;
     }
     let login_required =
-        "agy 인증이 필요합니다. 이 컴퓨터에서 agy에 직접 로그인한 뒤 다시 보내 주세요.";
+        "agy 계정 인증이 필요해요. 이 컴퓨터에서 agy에 직접 로그인한 뒤 다시 보내 주세요.";
     for _ in 0..6 {
         let login = recorded_failure(ProduceFailure::Unsent(login_required.into()));
         attempt(waiting[0], login).await;
@@ -3482,7 +3482,7 @@ async fn clear_after_footer(overlap: FooterOverlap) {
             }
             projection.permit.add_permits(1);
             assert!(finish.await.unwrap());
-            assert_eq!(clear.await.unwrap().reply(), "세션을 초기화했어요.");
+            assert_eq!(clear.await.unwrap().reply(), "대화 세션을 초기화했어요.");
             if let Some(token) = &token {
                 assert!(!token.cancelled.load(Ordering::Acquire));
                 assert!(unfinished(root.path(), channel.get()).unwrap().is_empty());
@@ -3872,7 +3872,7 @@ async fn clear_active_prompt(
         .await;
         cleared
     };
-    assert_eq!(cleared.reply(), "세션을 초기화했어요.");
+    assert_eq!(cleared.reply(), "대화 세션을 초기화했어요.");
     await_within(running, WAIT_CAP).await.unwrap().unwrap();
     if complete_joined {
         steering_tests::assert_steered(&dir, &header, turn, joined.get());
@@ -4084,7 +4084,7 @@ async fn clear_during_reaction(
         )
         .await
         .unwrap();
-        assert_eq!(result.reply(), "세션을 초기화했어요.");
+        assert_eq!(result.reply(), "대화 세션을 초기화했어요.");
     };
     await_within(
         Box::pin(async {

@@ -892,7 +892,7 @@ fn setting_notices_across_providers_pg() {
                     1,
                     ProviderKind::Codex,
                     ASTRA,
-                    "실행 중인 TUI가 없어 다음에 TUI를 시작할 때 적용돼요.",
+                    "실행 중인 TUI가 없어요. 다음에 Codex TUI를 시작할 때 적용돼요.",
                 ),
                 (2, ProviderKind::Antigravity, "gemini-pro", next),
             ] {

@@ -31,11 +31,12 @@ pub(in crate::services::chat) enum ThinkingAction {
     Status,
 }
 
-fn level_label(level: Level) -> &'static str {
+fn level_label(label: &str, level: Level) -> &'static str {
     match level {
+        Level::Off => "꺼짐",
+        _ if label == "생각 줄 표시" => "켜짐",
         Level::Detail => "detail",
         Level::Minimal => "minimal",
-        Level::Off => "off",
     }
 }
 
@@ -46,22 +47,15 @@ fn status_text(
     kind: ProviderKind,
 ) -> String {
     let level = tool_card_switch::effective(global, value);
-    let status = match (label, level) {
-        ("생각 줄", Level::Off) => "끔",
-        ("생각 줄", _) => "켬",
-        _ => level_label(level),
-    };
-    let basis = if !global {
-        "설정 전체 차단"
-    } else {
-        match value {
-            Ok(Some(_)) => "채널 설정",
-            Ok(None) => "기본값",
-            Err(_) => "설정 파일 오류",
-        }
+    let status = level_label(label, level);
+    let basis = match value {
+        _ if !global => "설정 전체 차단",
+        Ok(Some(_)) => "채널 설정",
+        Ok(None) => "기본값",
+        Err(_) => "설정 파일 오류",
     };
     let provider = kind.display_name();
-    let mut text = format!("{label}: {} · 근거: {basis} · 채널: {provider}", status);
+    let mut text = format!("{label}: {status} · 근거: {basis} · 채널: {provider}");
     if let Ok(Some(value)) = value {
         text.push_str(&format!(
             "\n마지막 변경: <@{}> · {}",
@@ -122,8 +116,8 @@ async fn run(ctx: Context<'_>, display: Display, enabled: Option<Level>) -> Resu
 
 fn response(ctx: Context<'_>, display: Display, enabled: Option<Level>) -> String {
     let label = match display {
-        Display::Tool => "도구 카드",
-        Display::Thinking => "생각 줄",
+        Display::Tool => "도구 카드 표시",
+        Display::Thinking => "생각 줄 표시",
     };
     let Some(kind) = provider(ctx).filter(ProviderKind::is_supported) else {
         return match display {
@@ -138,16 +132,12 @@ fn response(ctx: Context<'_>, display: Display, enabled: Option<Level>) -> Strin
         return reason.to_string();
     }
     let Some(root) = crate::config::runtime_root() else {
-        return format!("{label} 설정 저장 위치를 확인하지 못했어요");
+        return format!("{label} 설정 저장 위치를 확인하지 못했어요.");
     };
     let channel = ctx.channel_id().get();
     let Some(enabled) = enabled else {
-        return status_text(
-            label,
-            display.global_enabled(),
-            &display.status(&root, channel),
-            kind,
-        );
+        let value = display.status(&root, channel);
+        return status_text(label, display.global_enabled(), &value, kind);
     };
     let published = match display.set(&root, channel, enabled, ctx.author().id.get()) {
         Ok(published) => published,
@@ -156,16 +146,15 @@ fn response(ctx: Context<'_>, display: Display, enabled: Option<Level>) -> Strin
             return format!("{label} 설정을 저장하지 못했어요. 설정은 바뀌지 않았어요");
         }
     };
-    let mut text = match (display, enabled) {
-        (Display::Tool, level) => format!(
-            "도구 카드: {}. 지금 진행 중인 묶음은 그대로 마무리하고 다음 묶음부터 적용돼요",
-            level_label(level)
-        ),
-        (Display::Thinking, Level::Off) => "생각 줄: 끔. 새 생각 줄은 표시하지 않아요".into(),
-        (Display::Thinking, _) => "생각 줄: 켬. 완성된 생각 줄만 표시해요".into(),
+    let status = level_label(label, enabled);
+    let next = match (display, enabled) {
+        (Display::Tool, _) => "진행 중인 묶음은 그대로 마치고 다음 묶음부터 적용돼요.",
+        (Display::Thinking, Level::Off) => "새 생각 줄은 표시하지 않아요.",
+        (Display::Thinking, _) => "완성된 생각 줄만 표시해요.",
     };
+    let mut text = format!("{label}: {status}. {next}");
     if !display.global_enabled() {
-        text.push_str("\n설정 전체 차단이 켜져 있어 현재 실효값은 끔이에요");
+        text.push_str("\n설정 전체 차단이 켜져 있어 현재 실효값은 꺼짐이에요.");
     }
     if let Published::PublishedUnsynced(error) = published {
         tracing::warn!(channel_id = channel, %error, "tool card preference published without directory sync");

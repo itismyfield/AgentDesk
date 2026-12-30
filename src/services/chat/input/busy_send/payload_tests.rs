@@ -190,7 +190,11 @@ pub async fn steer_bot(
     assert_eq!(queue().await.unwrap(), before);
     assert!(mock.written_texts().is_empty());
     settle((&data, &data), &input, BusyOffer::Held).await;
-    assert!(mock.written_texts().iter().any(|text| text == "❓ 보낸 글이 전달됐는지 확인하지 못했습니다. 중복이면 무시하세요."));
+    assert!(
+        mock.written_texts()
+            .iter()
+            .any(|text| text == "❓ 보낸 글이 전달됐는지 확인하지 못했어요. 중복이면 무시하세요.")
+    );
     server.abort();
     bot
 }

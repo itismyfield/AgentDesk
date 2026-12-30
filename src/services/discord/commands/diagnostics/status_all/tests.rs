@@ -21,7 +21,7 @@ fn status_all_keeps_waiting_first_in_one_discord_message() {
         text.lines()
             .nth(1)
             .unwrap()
-            .starts_with(&format!("<#{}> 답 기다림", ids[149]))
+            .starts_with(&format!("<#{}> 답변 대기", ids[149]))
     );
     assert!(text.encode_utf16().count() <= 2000);
     assert!(text.contains(&format!("외 {}개", 150 - text.matches("<#").count())));
@@ -212,7 +212,7 @@ async fn crash_without_a_recoverable_turn_leaves_the_session_and_peer_idle_pg() 
     drop(turn);
     drop(original);
     let report = async || build_status_report(&peer, &provider, channel).await.0.state;
-    assert!(report().await.contains("작업 중"));
+    assert!(report().await.contains("작업 진행 중"));
     node(&pool, "runner", json!({}), []).await;
     {
         let _hosts = crate::config::session_hosts::force_for_test(Some("runner"), &[]);
@@ -259,8 +259,8 @@ async fn status_all_lists_remote_work_before_the_first_presence_sample_pg() {
     for caller in [a, b] {
         let text = report_from(&pool, &caller, &thread).await;
         let mut lines = text.lines().filter(|line| line.starts_with("<#"));
-        assert_eq!(lines.next(), Some("<#10> 답 기다림 <t:40:R>"));
-        assert_eq!(lines.next(), Some("<#20> 작업 중"));
+        assert_eq!(lines.next(), Some("<#10> 답변 대기 <t:40:R>"));
+        assert_eq!(lines.next(), Some("<#20> 작업 진행 중"));
         assert_eq!(
             lines.next(),
             Some(format!("<#{thread}> 끝남 <t:10:R>").as_str())
@@ -284,8 +284,11 @@ async fn status_all_on_an_empty_node_lists_remote_parent_and_thread_pg() {
     ]).await;
     let text = report_from(&pool, &caller, &thread).await;
     let mut lines = text.lines().filter(|line| line.starts_with("<#"));
-    assert_eq!(lines.next(), Some("<#10> 답 기다림"));
-    assert_eq!(lines.next(), Some(format!("<#{thread}> 작업 중").as_str()));
+    assert_eq!(lines.next(), Some("<#10> 답변 대기"));
+    assert_eq!(
+        lines.next(),
+        Some(format!("<#{thread}> 작업 진행 중").as_str())
+    );
     assert_eq!(lines.next(), Some("<#20> 끝남 <t:10:R>"));
     assert!(lines.next().is_none());
     assert!(text.contains("쉬는 채널 0개") && text.contains("확인 안 된 채널 0개"));

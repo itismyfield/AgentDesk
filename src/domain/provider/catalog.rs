@@ -94,7 +94,7 @@ impl ProviderDescriptor {
                 .capabilities
                 .supports_attachments
                 .then_some(())
-                .ok_or("이 AI는 첨부파일을 받을 수 없어요. 파일 없이 글만 보내 주세요."),
+                .ok_or("이 AI는 첨부 파일을 받을 수 없어요. 파일 없이 글만 보내 주세요."),
         }
     }
 
@@ -138,7 +138,7 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         default_behavior: ProviderDefaultBehavior {
             resume_without_reset: true,
             runtime_model: None,
-            source_label: "Claude provider default",
+            source_label: "Claude 기본값",
         },
         default_context_window: 1_000_000,
         context_window_known: true,
@@ -166,7 +166,7 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         default_behavior: ProviderDefaultBehavior {
             resume_without_reset: true,
             runtime_model: None,
-            source_label: "provider default",
+            source_label: "Codex 기본값",
         },
         default_context_window: CODEX_FALLBACK_CONTEXT_WINDOW,
         context_window_known: true,
@@ -195,7 +195,7 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         default_behavior: ProviderDefaultBehavior {
             resume_without_reset: true,
             runtime_model: None,
-            source_label: "provider default",
+            source_label: "Antigravity 기본값",
         },
         default_context_window: 0,
         context_window_known: false,

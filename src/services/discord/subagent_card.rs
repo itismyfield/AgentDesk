@@ -589,7 +589,7 @@ impl Tail {
                 });
                 child.refresh(path, &agent).await?;
                 if resumed && child.running.is_some() {
-                    self.closing.extend(child.finish("알 수 없음", None).await);
+                    self.closing.extend(child.finish("확인 불가", None).await);
                 }
                 if child.running.is_none() {
                     self.closing.extend(child.early.take());
@@ -859,7 +859,7 @@ pub(super) async fn connect(
         || message.author.id != ctx.cache.current_user().id
         || !allowed
     {
-        return "글타래를 연결할 권한이 없어요. 관리자에게 알려 주세요.".into();
+        return "스레드를 연결할 권한이 없어요. 관리자에게 알려 주세요.".into();
     }
     match connect_card(
         &ctx.http,
@@ -872,7 +872,7 @@ pub(super) async fn connect(
         Ok(thread) => format!("<#{thread}>"),
         Err(error) => {
             tracing::warn!(%channel, %error, "background subagent thread creation failed");
-            "글타래를 연결하지 못했어요. 다시 시도해 주세요.".into()
+            "스레드를 연결하지 못했어요. 다시 시도해 주세요.".into()
         }
     }
 }

@@ -3,6 +3,17 @@ use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::DiscordSession;
 
+const SESSION_ID: &str = "세션 번호(session_id)";
+const CWD: &str = "작업 폴더(cwd)";
+
+fn detail<'a>(report: &'a str, field: &str) -> &'a str {
+    let label = format!("- {field}: ");
+    report
+        .lines()
+        .find_map(|line| line.strip_prefix(&label))
+        .unwrap_or_else(|| panic!("missing {field} in {report}"))
+}
+
 #[tokio::test]
 async fn status_shows_complete_session_cwd_and_missing_transcript() {
     let shared = crate::services::chat::make_shared_data_for_tests();
@@ -33,9 +44,9 @@ async fn status_shows_complete_session_cwd_and_missing_transcript() {
         },
     );
     let (_, text) = build_status_report(&shared, &ProviderKind::Claude, channel).await;
-    assert!(text.contains(&format!("session_id: `{sid}`")), "{text}");
+    assert_eq!(detail(&text, SESSION_ID), format!("`{sid}`"));
     assert!(!text.contains("inflight"));
-    assert!(text.contains(&format!("cwd: `{cwd}`")), "{text}");
+    assert_eq!(detail(&text, CWD), format!("`{cwd}`"));
     assert!(text.contains("transcript: `없음`"), "{text}");
     assert!(text.contains("- pane: `unknown`"), "{text}");
 }
@@ -76,9 +87,9 @@ async fn status_uses_the_bound_runtime_session_and_transcript() {
         },
     );
     let (_, text) = build_status_report(&shared, &ProviderKind::Claude, channel).await;
-    assert!(
-        text.contains("session_id: `live-bound-session-with-a-complete-identifier`"),
-        "{text}"
+    assert_eq!(
+        detail(&text, SESSION_ID),
+        "`live-bound-session-with-a-complete-identifier`"
     );
     assert!(text.contains("transcript: `있음`"), "{text}");
     assert!(text.contains(&transcript.display().to_string()));
@@ -112,6 +123,7 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     for hidden in [
         "namespace",
         "session_id",
+        "cwd",
         "Channel Status",
         "pane:",
         "session_key",
@@ -120,11 +132,11 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     }
     let (_, details) = build_status_report(&data.shared, &data.provider, channel).await;
     assert!(
-        details.contains("- 실행 노드: `실행 중인 세션 없음`"),
+        details.contains("- 실행 노드: `실행 중인 세션이 없어요.`"),
         "{details}"
     );
     assert!(!details.contains("unsupported-host"), "{details}");
-    assert!(details.contains("- cwd: `없음`"), "{details}");
+    assert_eq!(detail(&details, CWD), "`없음`");
     let health = build_health_report(&data.shared, &data.provider).await;
     assert!(!health.contains("- pane:"), "{health}");
     db.drop().await;
@@ -222,15 +234,18 @@ async fn deferred_report(
             assert_ne!(private["flags"].as_u64().unwrap() & 64, 0);
             let text = private["content"].as_str().unwrap();
             if user != 1 || id != 900001 {
-                assert!(!text.contains("namespace") && !text.contains("session_id"));
+                for private in ["namespace", "session_id", "cwd"] {
+                    assert!(!text.contains(private), "{text}");
+                }
             } else {
+                for field in [CWD, SESSION_ID] {
+                    assert!(!detail(text, field).is_empty(), "{text}");
+                }
                 for field in [
                     "provider:",
                     "실행 노드:",
                     "namespace:",
                     "state:",
-                    "cwd:",
-                    "session_id:",
                     "transcript:",
                     "raw_provider_session_id:",
                     "session_key:",
@@ -365,17 +380,16 @@ async fn reports_after_a_restart_show_the_stored_session_of_the_thread_pg() {
         let health = build_health_report(&shared, &provider).await;
         let (front, parent_status) =
             build_status_report(&shared, &provider, ChannelId::new(parent)).await;
-        assert!(front.state.contains("작업 중") && front.state.contains("대기 중인 글 확인 불가"));
+        assert!(
+            front.state.contains("작업 진행 중") && front.state.contains("대기 중인 글 확인 불가")
+        );
         assert!(
             parent_status.contains("- 실행 노드: `node-a`"),
             "{parent_status}"
         );
-        for field in ["owner", "queue", "history", "session_id"] {
-            let line = parent_status
-                .lines()
-                .find(|line| line.starts_with(&format!("- {field}:")))
-                .unwrap();
-            assert!(line.contains("확인 불가"), "{line}");
+        for field in ["owner", "queue", "history", SESSION_ID] {
+            let value = detail(&parent_status, field);
+            assert!(value.contains("확인 불가"), "{field}: {value}");
         }
         assert!(
             thread_front.state.contains("대기 중인 글 확인 불가"),
@@ -383,7 +397,7 @@ async fn reports_after_a_restart_show_the_stored_session_of_the_thread_pg() {
             thread_front.state
         );
         assert!(status.contains("- 실행 노드: `node-b`"), "{status}");
-        assert!(status.contains("- cwd: `/stored/thread`"), "{status}");
+        assert_eq!(detail(&status, CWD), "`/stored/thread`");
         assert!(!health.contains("session_key") && !health.contains("/stored/"));
         {
             let report = status;

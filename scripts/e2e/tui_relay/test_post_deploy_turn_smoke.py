@@ -45,7 +45,7 @@ CHANNELS = {"claude-hc": "1000000000000047611", "codex-hc": "1000000000000084751
             "antigravity-acp": "1000000000000099001"}
 AGY_BOT = "1480000000000000077"
 NOTIFY_BOT = "1480000000000000009"
-CLEARED = "세션을 초기화했어요."
+CLEARED = "대화 세션을 초기화했어요."
 
 
 def load_tests(loader, tests, pattern):

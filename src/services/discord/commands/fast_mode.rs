@@ -155,13 +155,11 @@ pub(in crate::services::chat) async fn fast_save_notice(
     let provider = effective_provider.display_name();
     let shared_scope = runtime_channel_id != channel_id;
     if endpoint.is_some() {
-        let scope = if shared_scope {
-            "\n부모 채널과 설정을 함께 써요. 각 세션에서 새 답을 시작할 때 반영해요."
-        } else {
-            ""
-        };
+        let scope = shared_scope
+            .then_some("\n부모 채널과 공유하며 각 세션의 다음 답부터 반영해요.")
+            .unwrap_or_default();
         return Ok(format!(
-            "{saved} {provider} TUI에 실제로 적용됐는지는 아직 확인하지 못했어요.\n다음 답을 시작할 때 변경을 시도해요. 실행 중에 바꿀 수 없으면 맥락을 유지한 채 설정한 속도로 TUI를 다시 시작해요(몇 초 소요). 지금 답에 합친 글은 기존 설정으로 처리해요.\n`/fast`의 실제 활성 여부와 추가 사용량은 계정과 모델에 따라 달라요.{scope}"
+            "{saved} {provider} TUI의 빠른 모드 적용 여부를 아직 확인하지 못했어요.\n다음 답부터 시도해요. 실행 중 변경이 안 되면 맥락을 유지하고 설정한 속도로 TUI를 다시 시작해요(몇 초). 지금 답에 합친 글엔 기존 설정을 써요.\n`/fast` 활성 여부와 추가 사용량·비용은 계정·모델에 따라 달라요.{scope}"
         ));
     }
     let reset_pending = shared
@@ -179,7 +177,7 @@ pub(in crate::services::chat) async fn fast_save_notice(
         "초기화 후 기본 속도로 답해요."
     };
     let scope = if shared_scope {
-        "\n부모 채널과 설정을 함께 써요. 부모 채널과 이 설정을 쓰는 스레드 중 먼저 답을 시작하는 세션이 초기화돼요."
+        "\n부모 채널과 설정을 공유해요. 부모 채널과 공유하는 스레드 중 먼저 답을 시작하는 세션이 초기화돼요."
     } else {
         ""
     };

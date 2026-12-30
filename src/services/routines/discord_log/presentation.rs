@@ -65,7 +65,9 @@ impl RoutineDiscordLogger {
             && (thread || routine.pause_reason.as_deref() == Some(PAUSE_REASON_FAILURE));
         let summary = match status.as_str() {
             "failed" if retry == Some(true) => return Ok(false),
-            "failed" if failure_paused => "실행에 실패해 멈췄어요. 확인 후 다시 시작해 주세요.",
+            "failed" if failure_paused => {
+                "실행에 실패해 예약 작업이 멈췄어요. 확인한 뒤 작업을 다시 시작해 주세요."
+            }
             "failed" if thread => "실행에 실패했어요.",
             "paused" => "예약 작업이 멈췄어요.",
             _ => return Ok(false),

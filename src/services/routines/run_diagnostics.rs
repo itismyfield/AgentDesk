@@ -59,7 +59,7 @@ pub async fn started(
         .unwrap_or("unknown");
     let script = script_ref_for_message(&claimed.script_ref, 120);
     let mut section = run_section(
-        "루틴 실행 시작",
+        "예약 작업 실행 시작",
         &claimed.name,
         &claimed.run_id,
         &format!("script: {script}"),
@@ -83,7 +83,7 @@ pub async fn inputs(
         .map(checkpoint_state_summary)
         .unwrap_or_else(|| "없음".to_owned());
     let mut inputs = run_section(
-        "루틴 JS 처리 준비",
+        "예약 작업 JS 처리 준비",
         &claimed.name,
         &claimed.run_id,
         &format!("observations: {observations}\ninventory: {inventory}\ncheckpoint: {checkpoint}"),
@@ -123,7 +123,7 @@ pub async fn action(
         ));
     }
     let section = run_section(
-        "루틴 JS 처리 결과",
+        "예약 작업 JS 처리 결과",
         &claimed.name,
         &claimed.run_id,
         &details,

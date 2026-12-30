@@ -116,7 +116,7 @@ fn guidance(ctx: Context<'_>, target: Option<ProviderKind>) -> String {
             provider.as_str()
         ),
         None => format!(
-            "이 봇은 이 채널의 명령을 처리할 수 없어요. 이 채널 담당 봇의 `/{command}` 명령을 선택해 주세요."
+            "이 봇은 처리할 수 없어요. 이 채널 담당 봇의 `/{command}` 명령을 선택해 주세요."
         ),
     }
 }
@@ -406,7 +406,7 @@ pub(super) async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
         }
         poise::FrameworkError::CommandPanic { ctx, .. } => (
             ctx,
-            "내부 오류로 명령이 중단됐어요. 잠시 뒤 다시 실행해 주세요.".to_owned(),
+            "내부 오류로 명령이 중단됐어요. 잠시 뒤 다시 시도해 주세요.".to_owned(),
         ),
         other => {
             let Some(ctx) = other.ctx() else {
