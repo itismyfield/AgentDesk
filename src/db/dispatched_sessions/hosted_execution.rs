@@ -28,8 +28,8 @@ pub(super) const UNOCCUPIED: &str = "s.status IN ('idle', 'disconnected', 'abort
     AND COALESCE(s.active_children, 0) = 0
     AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.parent_session_id = s.id AND child.closed_at IS NULL)";
 
-pub async fn thread_unoccupied(
-    pool: &PgPool,
+pub async fn thread_unoccupied<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     thread: u64,
     provider: &str,
     agent: Option<&str>,

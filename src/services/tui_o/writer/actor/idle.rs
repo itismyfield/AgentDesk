@@ -233,7 +233,7 @@ impl Tick {
         }
     }
 
-    fn native_changed(&mut self) {
+    pub(super) fn native_changed(&mut self) {
         #[cfg(unix)]
         {
             self.native.signal = self.native.signal.wrapping_add(1);

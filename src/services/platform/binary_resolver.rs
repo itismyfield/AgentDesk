@@ -1272,5 +1272,10 @@ pub fn desktop_driver_supported() -> bool {
 }
 
 pub fn desktop_driver_path() -> Option<PathBuf> {
+    if cfg!(windows) {
+        return which::which("cua-driver.exe")
+            .ok()
+            .or_else(|| dirs::home_dir().map(|home| home.join(".local/bin/cua-driver.exe")));
+    }
     dirs::home_dir().map(|home| home.join(".local/bin/cua-driver"))
 }

@@ -1421,6 +1421,17 @@ test('voice_named_agent_gets_the_request_and_its_progress_and_result_come_back_t
   assert.match(f.played.at(-1)!, /오비서한테 맡긴 일은 실패했어/)
 })
 
+test('voice_named_requests_skip_auto_selection_with_joined_verbs', async t => {
+  const f = await room(t)
+  const requests = ['시켜줘', '시켜서 회의록 찾아줘', '시켜 줘', '한테 시켜줘', '물어봐줘', '맡겨줘', '해달라고해']
+  for (const request of requests) {
+    await f.say('오비서 ' + request)
+    await f.drain()
+  }
+  assert.deepEqual(f.state.routed, [])
+  assert.deepEqual(f.state.handoffs.map(job => job.to), requests.map(() => 'helper'))
+})
+
 test('voice_unclear_agent_name_is_asked_once_and_nothing_is_sent_until_it_is_resolved', async t => {
   const f = await room(t)
   f.state.agents.push({ id: 'helper-two', name: '오비서' })

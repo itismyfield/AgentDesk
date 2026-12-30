@@ -827,8 +827,8 @@ impl ThreadSession {
     }
 }
 
-pub async fn thread_session(
-    pool: &PgPool,
+pub async fn thread_session<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     (thread, parent): (u64, u64),
     (agent, provider): (&str, &str),
 ) -> anyhow::Result<Option<ThreadSession>> {

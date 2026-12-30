@@ -566,6 +566,12 @@ if marker.exists():
     print(json.dumps({"code": marker_code, "effect": "refused"}))
     sys.exit(1)
 context = Path(__file__).with_name(args["session"])
+if tool == "bring_to_front":
+    print(json.dumps({"activated": args["pid"] == 41 and args["window_id"] == 93}))
+    sys.exit()
+if tool == "list_windows":
+    print(json.dumps({"windows":[{"pid":41,"window_id":93,"bounds":{"x":1300,"y":10,"width":500,"height":300}}]}))
+    sys.exit()
 if tool == "get_window_state":
     assert args["max_image_dimension"] == 0 and args["include_accessibility_tree"] is False
     Path(sys.argv[sys.argv.index("--screenshot-out-file") + 1]).write_bytes(b"discard")
@@ -893,6 +899,259 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         (app, pool, db, capture, (runtime, bot))
     }
 
+    fn mac_tool(root: &std::path::Path) {
+        let tool = root.join("tailremote");
+        std::fs::write(
+            &tool,
+            r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+case "$1 $2" in
+"status ") echo 'Status: Ready';;
+"url ") echo 'https://node-a.tail1234.ts.net:7443';;
+"display add") touch virtual;;
+"display remove")
+    test ! -f fail-remove || exit 1
+    rm virtual;;
+*) exit 1;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mac_handoff_falls_back_and_reclaims_failed_display_pg() {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let _listener = crate::services::chat::pg_wakeup::listening_for_tests(&pool).await;
+        crate::db::agents::insert_agent_channels_for_tests(
+            &pool,
+            "handoff-agent",
+            Some("7896451"),
+            None,
+        )
+        .await;
+        for case in ["empty", "hidden", "other"] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path();
+            let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+            let bot = card_bot(&registry).await;
+            let app = handoff_app(
+                dir,
+                Some(pool.clone()),
+                Some(registry),
+                SERVING,
+                Fake::mac(dir),
+            );
+            mac_tool(dir);
+            std::fs::write(dir.join(case), []).unwrap();
+            if case == "other" {
+                std::fs::write(dir.join("fail-remove"), []).unwrap();
+                let rejected = create_link(&app).await;
+                assert_eq!(rejected.status(), StatusCode::SERVICE_UNAVAILABLE);
+                assert!(
+                    json_body(rejected).await["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("선택한 창만")
+                );
+                assert!(bot.every_write().is_empty());
+                assert!(dir.join("virtual").exists());
+                std::fs::write(dir.join("hidden"), []).unwrap();
+                std::fs::remove_file(dir.join("fail-remove")).unwrap();
+            }
+            let created = create_link(&app).await;
+            assert_eq!(created.status(), StatusCode::CREATED, "{case}");
+            let reply = json_body(created).await;
+            assert!(reply["url"].as_str().unwrap().contains("/handoff/"));
+            assert!(!dir.join("virtual").exists());
+            assert!(!dir.join("handoff-display").exists());
+            assert!(bot.every_write().iter().any(|w| w.contains("/handoff/")));
+        }
+        drop(_listener);
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn tailremote_card_and_completion_once_across_restart_pg() {
+        use crate::services::chat::{
+            Data,
+            button_cards::fixtures::{click, press_button},
+            make_shared_data_for_tests,
+            outbound::registry::new_registry,
+            pg_wakeup::listening_for_tests,
+            status::{hold_busy_channel, queue_texts},
+            test_fixtures::rest_for_test,
+        };
+        for case in ["local", "restart", "remote", "late", "mac"] {
+            let root = crate::config::TestRuntimeRootGuard::new();
+            let db = TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            let channel = 7_896_451;
+            crate::db::agents::insert_agent_channels_for_tests(
+                &pool,
+                "handoff-agent",
+                Some("7896451"),
+                None,
+            )
+            .await;
+            let tool = root.path().join("tailremote");
+            let install = |status: &str, url: &str| {
+                let script = format!(
+                    "#!/bin/sh\ncase $1 in\nstatus) echo 'Status: {status}';;\nurl) echo '{url}';;\n*) exit 1;;\nesac\n"
+                );
+                std::fs::write(&tool, script).unwrap();
+                std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+            };
+            let _listener = listening_for_tests(&pool).await;
+            let registry = Arc::new(new_registry());
+            let sent = Arc::new(std::sync::OnceLock::<Value>::new());
+            let saved = sent.clone();
+            let bot = MockDiscord::start_with_request(move |method, _, body| {
+                if method.as_str() == "PATCH" && saved.get().is_none() {
+                    let start = body.iter().position(|b| *b == b'{').unwrap();
+                    let mut docs = serde_json::Deserializer::from_slice(&body[start..]).into_iter();
+                    saved.set(docs.next().unwrap().unwrap()).unwrap();
+                }
+                std::future::ready(
+                    (method.as_str() == "GET").then(|| (200, saved.get().unwrap().clone())),
+                )
+            })
+            .await;
+            let _rest = rest_for_test(bot.http.clone());
+            let runtime = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
+            assert!(queue_texts(&runtime, channel).await.is_empty(), "{case}");
+            let busy = hold_busy_channel(&runtime, channel).await;
+            let serve = |path: &std::path::Path, owner: &Arc<HealthRegistry>| {
+                handoff_app(
+                    path,
+                    Some(pool.clone()),
+                    Some(owner.clone()),
+                    SERVING,
+                    if case == "mac" && path == root.path() {
+                        Fake::mac(path)
+                    } else {
+                        Fake::windows()
+                    },
+                )
+            };
+            let remote = matches!(case, "remote" | "late" | "mac");
+            let creator = if remote {
+                let owner = Arc::new(new_registry());
+                let shared = make_shared_data_for_tests();
+                shared.settings.write().await.allowed_channel_ids = vec![channel];
+                owner.register_worker("claude".into(), shared).await;
+                owner
+            } else {
+                registry.clone()
+            };
+            let app = serve(root.path(), &creator);
+            if case == "local" {
+                for case in ["missing", "off", "url", "activation"] {
+                    match case {
+                        "missing" => {}
+                        "off" => install("Action required", "https://node-a.tail1234.ts.net"),
+                        "url" => install("Ready", "http://node-a.tail1234.ts.net"),
+                        _ => {
+                            install("Ready", "https://node-a.tail1234.ts.net");
+                            std::fs::write(root.path().join("bring_to_front.fail"), []).unwrap();
+                        }
+                    }
+                    let response = create_link(&app).await;
+                    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{case}");
+                    let error = json_body(response).await;
+                    let why = match case {
+                        "url" => "HTTPS",
+                        "activation" => "맨 앞",
+                        "off" => "Ready",
+                        _ => "설치",
+                    };
+                    assert!(error["message"].as_str().unwrap().contains(why), "{case}");
+                    assert!(bot.every_write().is_empty(), "{case}");
+                }
+            }
+            let display = if case == "mac" {
+                mac_tool(root.path());
+                "00000000-0000-4000-8000-000000000001"
+            } else {
+                install("Ready", "https://node-a.tail1234.ts.net:7443");
+                "DISPLAY1"
+            };
+            let created = create_link(&app).await;
+            assert_eq!(created.status(), StatusCode::CREATED);
+            let result = json_body(created).await;
+            assert!(result["expires_at"].is_null() && result["close_id"].is_string());
+            let writes = bot.requests_for(channel);
+            let edit = writes.iter().find(|w| w.contains("화면 열기")).unwrap();
+            assert!(
+                !edit.contains("까지")
+                    && !edit.contains("window.jpg")
+                    && !edit.contains("/handoff/")
+            );
+            let card = sent.get().unwrap();
+            let buttons = &card["components"][0]["components"];
+            assert_eq!(
+                buttons[0]["url"],
+                format!("https://node-a.tail1234.ts.net:7443/display/{display}")
+            );
+            assert_eq!(root.path().join("virtual").exists(), case == "mac");
+            assert_eq!(buttons[1]["label"], "다 했어요");
+            let custom = buttons[1]["custom_id"].as_str().unwrap();
+            let other = tempfile::tempdir().unwrap();
+            let gateway = remote.then(|| serve(other.path(), &registry));
+            let app = match case {
+                "restart" => {
+                    drop(app);
+                    Some(serve(root.path(), &creator))
+                }
+                "late" => {
+                    drop(app);
+                    None
+                }
+                _ => Some(app),
+            };
+            let mut shared = make_shared_data_for_tests();
+            Arc::get_mut(&mut shared).unwrap().health_registry = Arc::downgrade(&registry);
+            shared.settings.write().await.owner_user_id = Some(200);
+            let data = Data {
+                shared,
+                token: String::new(),
+                provider: crate::domain::provider::ProviderKind::Claude,
+            };
+            let press = async |user: u64, message: u64| {
+                let mut i = click("", 0, 0);
+                i.data.custom_id = custom.into();
+                i.user.id = user.into();
+                i.channel_id = channel.into();
+                i.message.id = message.into();
+                i.message.channel_id = channel.into();
+                press_button(&bot.http, &i, &data).await
+            };
+            assert!(!press(201, 900001).await);
+            assert!(!press(200, 900002).await);
+            assert!(queue_texts(&runtime, channel).await.is_empty());
+            let (a, b) = tokio::join!(press(200, 900001), press(200, 900001));
+            assert_ne!(a, b);
+            let late = Arc::new(new_registry());
+            let restarted = (case == "late").then(|| serve(root.path(), &late));
+            if restarted.is_some() {
+                tokio::task::yield_now().await;
+                register_inject_runtime(&late, &[channel], Some(pool.clone())).await;
+            }
+            wait_for_closed_card(&bot, "끝났").await;
+            assert!(!root.path().join("virtual").exists());
+            assert!(!root.path().join("handoff-display").exists());
+            let messages = queue_texts(&runtime, channel).await;
+            assert_eq!(messages.len(), 1);
+            assert!(messages[0].ends_with("Continue after checking the window."));
+            drop((busy, app, runtime, gateway, restarted, _listener));
+            pool.close().await;
+            db.drop().await;
+        }
+    }
+
     #[tokio::test]
     async fn desktop_handoff_card_visibility_and_restart_pg() {
         use crate::services::chat::turn_admission::is_allowed_turn_sender;
@@ -1042,11 +1301,18 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
     #[tokio::test]
     async fn desktop_handoff_removes_exposure_after_edit_failure_pg() {
         use std::sync::atomic::{AtomicBool, Ordering};
+        let channel = 7_896_451;
         for persistent in [false, true] {
             let root = tempfile::tempdir().unwrap();
-            let (app, pool, db, _, guards) = pg_app(root.path()).await;
-            issue(&app).await;
-            drop((app, guards));
+            let (app, pool, db, _, (runtime, bot)) = pg_app(root.path()).await;
+            let path = issue(&app).await;
+            let link = path.strip_prefix("/api").unwrap();
+            assert!(
+                bot.requests_for(channel).iter().any(|card| {
+                    card.contains(link) && card.contains("filename=\"window.jpg\"")
+                })
+            );
+            drop((app, runtime, bot));
             let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
             let first = AtomicBool::new(true);
             let mock = MockDiscord::start_with(Arc::new(move |method, _| {
@@ -1061,12 +1327,12 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             let _next = handoff_app(root.path(), None, Some(registry), SERVING, Fake::default());
             let result = crate::test_support::wait::poll_within(
                 async || {
-                    mock.successful_requests_for(7_896_451)
+                    mock.successful_requests_for(channel)
                         .pop()
                         .ok_or_else(|| "card still exposed".into())
                 },
                 WAIT_CAP,
-                "recover after card edit failure",
+                "recover without PostgreSQL after card edit failure",
             )
             .await
             .unwrap();

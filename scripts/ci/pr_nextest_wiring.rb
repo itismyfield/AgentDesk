@@ -27,12 +27,12 @@ module PrNextestWiring
   SCOPE_GATE = cache_gate("${{ #{TEST_READY} && needs.rust_build.outputs.scope_workers != '[]' }}", CACHE_MISS)
   SWEEP_GATE = cache_gate("${{ #{TEST_READY} }}", CACHE_MISS)
   EVIDENCE_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped' }}", CACHE_MISS)
-  MAIN_SWEEP_GATE = "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
+  MAIN_SWEEP_GATE = "${{ inputs.red_tests == '' && !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
-  PR_NEXTEST_SETUP_SHA = "3cdd9f32854db0b1db43fd454dc00475a8e7f766d82c5661a7d288f02d621910"
+  PR_NEXTEST_SETUP_SHA = "a9923dba64fb2aaf8cd1be79ce9fb4f45e867ff7c90c4f2a05a256b63a802270"
   SCRIPT_CHECKS_SETUP_SHA = "3ff228f6f4934a8eadaf71391e7b59ed6f4a9e961a67e89e35958a9ff05d8c6f"
   CACHE_LOOKUP_SHA = "e38c7fa4901b8da274f161e974f1853a397e2f313d516d4d7bc506f493c9e656"
-  MAIN_REUSE_JOB_SHA = "8ab8d1cf54ef87fbaebdcc3d741b39ab400c1f23d12c6cbec7614641ab2fc148"
+  MAIN_REUSE_JOB_SHA = "a56db868b9bbbfbb0e0eab30b32db48b2600d2c682f03a0ec16217a36f8168ca"
 
   EXTERNAL_ACTION = /\A([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^@\s]+)*)@[0-9a-fA-F]{40}\z/
   LOCAL_ACTION = /\A(?:\.\/|docker:\/\/).+\z/
@@ -183,6 +183,7 @@ module PrNextestWiring
   end
 
   MAIN_JOB_SHA = {
+    "red_tests" => "9f0935d75330d31c29daf73e92ab448039cf7d4ce4717967596f1a076b3cec5f",
     "rust_build" => "279f60548e2a66316e85119859272682e97a9648762261004c5cd4e369dabd6b",
     "rust_tests" => "e1a031b3eb88acf2981166049ac4b8bb96fbe34bc9cd498555e7de259e6af611",
     "test_inventory" => "f9e4375cb1e5adda209d56a30cbfd7e982bc9b06eb99c6d2c0a2872cbccf220d",
