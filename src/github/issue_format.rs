@@ -43,7 +43,7 @@ static TASK: LazyLock<Regex> =
 pub(crate) fn report_line(line: Option<String>, title: bool) -> Option<String> {
     line.filter(|text| {
         (!title || !PREFIX.is_match(text.trim_start()))
-            && !text.contains(char::is_control)
+            && !text.chars().any(|c| c.is_control())
             && validate_public(text, ReadMode::Report).is_ok()
     })
 }
@@ -64,7 +64,7 @@ fn validate_public(text: &str, mode: ReadMode) -> Result<()> {
         "제목이나 체크 기호를 빼고 문장만 적으세요."
     );
     let prose = match mode {
-        ReadMode::Report => API.replace_all(text, |m: &regex::Captures<'_>| m[0].replace('/', "·")),
+        ReadMode::Report => API.replace_all(text, |m: &regex::Captures<'_>| m[0].replace('/', "-")),
         _ => text.into(),
     };
     ensure!(
@@ -555,6 +555,13 @@ mod tests {
         let route = "GET /api/docs/kanban 응답을 확인한다";
         assert!(draft(route).prepare().is_err());
         assert!(draft(route).prepare_report().is_ok());
+        for path in [
+            "/api/docs/../internal/config",
+            "/api/docs/main.rs",
+            "/api/agents/abcdeff",
+        ] {
+            assert!(draft(path).prepare_report().is_err(), "{path}");
+        }
         for private in [
             "src/main.rs",
             "abcdeff",

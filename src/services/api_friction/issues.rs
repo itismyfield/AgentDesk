@@ -713,6 +713,11 @@ mod tests {
         let fix = "PATCH /api/agents/{id}에 provider 필드를 추가한다.";
         report.suggested_fix = Some(fix.into());
         for (summary, keep_title, keep_first) in [
+            (
+                "provider 전환 API가 없어 agentdesk.yaml을 직접 고쳐야 한다",
+                true,
+                true,
+            ),
             ("GET /api/docs/kanban 응답에 필드 설명이 없다", true, true),
             (
                 "provider 전환 시 agentdesk.yaml 파일을 직접 고쳐야 한다",
