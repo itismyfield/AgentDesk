@@ -1301,11 +1301,18 @@ esac
     #[tokio::test]
     async fn desktop_handoff_removes_exposure_after_edit_failure_pg() {
         use std::sync::atomic::{AtomicBool, Ordering};
+        let channel = 7_896_451;
         for persistent in [false, true] {
             let root = tempfile::tempdir().unwrap();
-            let (app, pool, db, _, guards) = pg_app(root.path()).await;
-            issue(&app).await;
-            drop((app, guards));
+            let (app, pool, db, _, (runtime, bot)) = pg_app(root.path()).await;
+            let path = issue(&app).await;
+            let link = path.strip_prefix("/api").unwrap();
+            assert!(
+                bot.requests_for(channel).iter().any(|card| {
+                    card.contains(link) && card.contains("filename=\"window.jpg\"")
+                })
+            );
+            drop((app, runtime, bot));
             let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
             let first = AtomicBool::new(true);
             let mock = MockDiscord::start_with(Arc::new(move |method, _| {
@@ -1320,12 +1327,12 @@ esac
             let _next = handoff_app(root.path(), None, Some(registry), SERVING, Fake::default());
             let result = crate::test_support::wait::poll_within(
                 async || {
-                    mock.successful_requests_for(7_896_451)
+                    mock.successful_requests_for(channel)
                         .pop()
                         .ok_or_else(|| "card still exposed".into())
                 },
                 WAIT_CAP,
-                "recover after card edit failure",
+                "recover without PostgreSQL after card edit failure",
             )
             .await
             .unwrap();
