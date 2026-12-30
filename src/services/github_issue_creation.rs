@@ -152,7 +152,7 @@ pub async fn create_github_issue_with_side_effects(
     pool: Option<&PgPool>,
     request: GitHubIssueCreateRequest,
 ) -> Result<GitHubIssueCreationResult, IssueCreationError> {
-    if !github::gh_available() {
+    if !github::gh_available().await {
         return Err(IssueCreationError::GhUnavailable);
     }
     let issue = github::create_issue(&request.repo, &request.issue)
@@ -223,7 +223,9 @@ async fn sync_issue_announcement(
         Ok(Some(announcement)) => {
             if options.complete_if_closed
                 && matches!(
-                    github::issue_state(&request.repo, issue.number).as_deref(),
+                    github::issue_state(&request.repo, issue.number)
+                        .await
+                        .as_deref(),
                     Ok("CLOSED")
                 )
             {

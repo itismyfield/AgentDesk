@@ -248,14 +248,6 @@ struct GitHub {
 }
 
 impl GitHubAdapter for GitHub {
-    fn is_available(&self) -> bool {
-        true
-    }
-
-    fn run(&self, _: &[&str]) -> Result<String, String> {
-        Err("sub-issues are read through GraphQL".to_owned())
-    }
-
     fn run_async<'a>(
         &'a self,
         args: Vec<String>,

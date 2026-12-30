@@ -46,6 +46,7 @@ impl<B: BindingEvents> Sources<B> {
         source: &SourceId,
         record: &CapturedRecord,
         observed: &Observation,
+        current: impl FnOnce(&[u64]) -> bool,
     ) -> Option<(Observation, RawWitness)> {
         let tail = self.capture_raw_tail(source)?;
         let reader = self.readers.iter().find(|r| &r.source == source)?;
@@ -81,13 +82,16 @@ impl<B: BindingEvents> Sources<B> {
                 }
             };
             let snapshot = port.inner.snapshot(origin.clone()).await.ok()?;
-            let closed = native.observe(
-                (self.channel, &observed.devices),
-                source,
-                &origin,
-                &snapshot,
-                Some(&raw),
-            );
+            let closed = native
+                .observe(
+                    (self.channel, &observed.devices),
+                    source,
+                    &origin,
+                    &snapshot,
+                    Some(&raw),
+                    current,
+                )
+                .await;
             return closed.ok().map(|(closed, _)| (closed, raw));
         }
         None

@@ -2,7 +2,7 @@ use super::super::super::input_facts::native::{
     Barrier, Evidence, MembershipReceipt, Projection, Registration, Running,
     registrations_fingerprint, terminal::RawWitness,
 };
-use crate::services::tui_o::shadow::CapturedRecord;
+use crate::services::tui_o::shadow::{CapturedRecord, SourceId, capture::Fingerprint};
 use std::sync::{Arc, Mutex};
 
 pub(super) type Analyzed = Result<
@@ -51,7 +51,7 @@ struct Memo {
 }
 
 pub(super) struct Seed {
-    projection: Result<Projection, String>,
+    projection: Result<Arc<Projection>, String>,
     memo: Mutex<Memo>,
     pub(super) origins: Mutex<Option<super::OriginMemo>>,
     pub(super) quiet: Option<super::QuietOffer>,
@@ -61,7 +61,7 @@ pub(super) struct Seed {
 impl Seed {
     pub(super) fn new(projection: Result<Projection, String>) -> Self {
         Self {
-            projection,
+            projection: projection.map(Arc::new),
             memo: Mutex::default(),
             origins: Mutex::default(),
             quiet: None,
@@ -75,7 +75,7 @@ impl Seed {
     }
 
     pub(super) fn projection(&self) -> Result<&Projection, String> {
-        self.projection.as_ref().map_err(Clone::clone)
+        self.projection.as_deref().map_err(Clone::clone)
     }
 
     pub(super) fn closed_through(&self) -> u64 {
@@ -84,7 +84,9 @@ impl Seed {
 
     pub(super) fn append(&mut self, record: &CapturedRecord) {
         if let Ok(projection) = &mut self.projection
-            && let Err(error) = projection.append(record)
+            && let Err(error) = Arc::get_mut(projection)
+                .expect("exclusive writer")
+                .append(record)
         {
             self.invalidate_offer();
             self.projection = Err(error);
@@ -92,7 +94,11 @@ impl Seed {
     }
 
     pub(super) fn install_failures(&mut self, openers: Vec<u64>) -> bool {
-        let closed = (self.projection.as_mut()).is_ok_and(|p| p.install_failures(openers));
+        let closed = (self.projection.as_mut()).is_ok_and(|p| {
+            Arc::get_mut(p)
+                .expect("exclusive writer")
+                .install_failures(openers)
+        });
         if closed {
             self.invalidate_offer();
             self.memo = Mutex::default();
@@ -137,17 +143,34 @@ impl Seed {
         Ok(stamp)
     }
 
-    pub(super) fn analyzed<'a>(
+    pub(super) async fn analyzed(
         &self,
-        registrations: impl FnOnce() -> &'a [Registration],
+        source: &SourceId,
+        registrations: Arc<[Registration]>,
         spelled: Option<Arc<[u8]>>,
         raw: Option<&RawWitness>,
+        current: impl FnOnce() -> bool,
     ) -> Analyzed {
-        let projection = self.projection()?;
-        let reduce = || -> Analyzed {
-            let registrations = registrations();
-            let mut analysis = projection.analyze_for_settlement(registrations, raw)?;
-            let receipts = projection.receipts(registrations);
+        let projection = self.projection.as_ref().map_err(Clone::clone)?;
+        let key = spelled.map(|registrations| Key {
+            through: projection.through(),
+            registrations,
+            raw: raw.cloned(),
+        });
+        if let Some(key) = &key {
+            let memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((kept, analyzed)) = &memo.kept
+                && kept == key
+            {
+                return analyzed.clone();
+            }
+        }
+        let before = Fingerprint::path(source).ok();
+        let projection = Arc::clone(projection);
+        let raw = raw.cloned();
+        let analyzed = tokio::task::spawn_blocking(move || -> Analyzed {
+            let mut analysis = projection.analyze_for_settlement(&registrations, raw.as_ref())?;
+            let receipts = projection.receipts(&registrations);
             let ready =
                 |ns: &str, ticket: &_| receipts.iter().all(|r| r.identity() != (ns, ticket));
             analysis.evidence.retain(|e| ready(&e.namespace, &e.ticket));
@@ -158,27 +181,20 @@ impl Seed {
                 analysis.barriers,
                 receipts,
             ))
-        };
-        let Some(registrations) = spelled else {
-            return reduce();
-        };
-        let key = Key {
-            through: projection.through(),
-            registrations,
-            raw: raw.cloned(),
-        };
-        let mut memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((kept, analyzed)) = &memo.kept
-            && *kept == key
-        {
-            return analyzed.clone();
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+        if !current() || before != Fingerprint::path(source).ok() {
+            return Err("native observation superseded".into());
         }
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            memo.reduced += 1;
+        if let Some(key) = key {
+            let mut memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                memo.reduced += 1;
+            }
+            memo.kept = Some((key, analyzed.clone()));
         }
-        let analyzed = reduce();
-        memo.kept = Some((key, analyzed.clone()));
         analyzed
     }
 

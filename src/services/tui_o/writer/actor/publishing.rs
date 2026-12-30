@@ -164,14 +164,21 @@ where
             let phase = actor.writer.boot.phase("resume");
             let (writer, deriver) = (&mut actor.writer, &mut actor.deriver);
             deriver.boot_backlog = boot_backlog.take();
-            let restored = actor.sources.resume(writer, deriver, &mut actor.owed);
+            let restored = tokio::select! {
+                biased;
+                _ = stop.wait_for(|stopped| *stopped) => break,
+                result = actor.sources.resume_with_clock(writer, deriver, &mut actor.owed, std::time::SystemTime::now(), &std::time::SystemTime::now) => result,
+            };
             boot_backlog = deriver.boot_backlog.take();
             if let Err(alarm @ WriterAlarm::BindingLogUnavailable { .. }) = restored {
                 actor.writer.alarm(alarm);
                 phase.finish_resume("waiting", actor.writer.store().ledger(), &actor.deriver);
                 continue;
             }
-            let restored = restored.and_then(|()| actor.sources.follow(&mut actor.writer));
+            let restored = match restored {
+                Ok(()) => actor.sources.follow_async(&mut actor.writer).await,
+                error => error,
+            };
             if let Err(alarm) = restored {
                 actor.writer.stop(alarm);
             }
@@ -225,7 +232,7 @@ where
             resumed.send_replace(true);
         }
         if sources_resumed {
-            actor.exclude_released_backlog();
+            actor.exclude_released_backlog().await;
         }
         actor.refilter_after_open();
         let observe_drain = sources_resumed && !actor.owed.is_empty() && !observed_first_drain;
@@ -279,7 +286,11 @@ where
             {
                 actor.sources.observe_pending_producer(observe).await;
             }
-            actor.read_sources();
+            tokio::select! {
+                biased;
+                _ = stop.wait_for(|stopped| *stopped) => break,
+                _ = actor.read_sources() => {}
+            }
         }
         let card_staged = restart_ready && actor.stage_tool_cards(true);
         if card_staged {
@@ -293,7 +304,11 @@ where
                 && let Some(port) = &native
             {
                 let retry = tick.retry_input(_offer, source_revision, actor.writer.store());
-                actor.sources.offer_native_since(port, retry).await;
+                tokio::select! {
+                    biased;
+                    _ = stop.wait_for(|stopped| *stopped) => break,
+                    _ = actor.sources.offer_native_since(port, retry) => {}
+                }
                 tick.native_observed(source_revision);
                 true
             } else {
@@ -376,11 +391,11 @@ where
 }
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
-    pub(super) fn exclude_released_backlog(&mut self) {
+    pub(super) async fn exclude_released_backlog(&mut self) {
         if !std::mem::take(&mut self.writer.confirmation_released) || self.writer.is_stopped() {
             return;
         }
-        if let Err(alarm) = self.sources.follow(&mut self.writer) {
+        if let Err(alarm) = self.sources.follow_async(&mut self.writer).await {
             self.writer.stop(alarm);
             return;
         }
@@ -432,7 +447,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             self.writer.repost_turn().await;
         }
         if resumed {
-            self.exclude_released_backlog();
+            self.exclude_released_backlog().await;
         }
     }
 }

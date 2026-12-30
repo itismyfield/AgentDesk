@@ -156,14 +156,6 @@ impl ScriptedGitHub {
 }
 
 impl crate::github::GitHubAdapter for ScriptedGitHub {
-    fn is_available(&self) -> bool {
-        true
-    }
-
-    fn run(&self, _args: &[&str]) -> Result<String, String> {
-        Err("campaign node sync reads issues through GraphQL only".into())
-    }
-
     fn run_async<'a>(
         &'a self,
         args: Vec<String>,

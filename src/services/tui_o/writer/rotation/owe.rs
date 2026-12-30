@@ -640,13 +640,14 @@ impl NativeSources {
         }
     }
 
-    fn observe(
+    async fn observe(
         &self,
         (channel, devices): (u64, &[u64]),
         source: &SourceId,
         origin: &NoticeOrigin,
-        snapshot: impl std::borrow::Borrow<super::super::actor::native_input::Snapshot>,
+        snapshot: &super::super::actor::native_input::Snapshot,
         raw: Option<&super::super::input_facts::native::terminal::RawWitness>,
+        current: impl FnOnce(&[u64]) -> bool,
     ) -> Result<
         (
             super::super::input_facts::native::Observation,
@@ -662,7 +663,6 @@ impl NativeSources {
             provider: projection.provider(),
             source: source.clone(),
         };
-        let snapshot = snapshot.borrow();
         let generation = (snapshot.registry_revisions.as_slice(), channel, devices);
         let stamp = seed.stamp_prepared(observe_memo::Use::Observed, generation, || {
             unbound(&binding, &snapshot.registrations, devices);
@@ -675,8 +675,11 @@ impl NativeSources {
                 .filter(|r| r.ticket.source.is_none() || r.matches(&binding))
                 .collect()
         })?;
-        let (evidence, running, barriers, receipts) =
-            seed.analyzed(|| &stamp.registrations, stamp.spelled, raw)?;
+        let (evidence, running, barriers, receipts) = seed
+            .analyzed(source, stamp.registrations, stamp.spelled, raw, || {
+                current(&snapshot.registry_revisions)
+            })
+            .await?;
         Ok((
             Observation {
                 binding,
@@ -849,6 +852,8 @@ impl<B: BindingEvents> Sources<B> {
         let mut skipped = false;
         let mut complete = true;
         let source_revision = native.source_revision;
+        let notice = self.notice.clone();
+        let restart = crate::services::tui_o::store::restart_end::subscribe(channel);
         'sources: loop {
             if let Some(((work, binding), revisions, remaining)) = &mut subset
                 && remaining.peek().copied() != Some(position)
@@ -990,8 +995,18 @@ impl<B: BindingEvents> Sources<B> {
             let Some(native) = self.native.as_ref() else {
                 continue;
             };
+            let still_current = |revisions: &[u64]| {
+                !restart.has_changed().unwrap_or(true)
+                    && notice.has_changed().map_or(u64::MAX, |_| *notice.borrow()) == binding_tail
+                    && match port.inner.work_stamp() {
+                        std::task::Poll::Ready(Some(revision)) => revisions == [revision],
+                        std::task::Poll::Ready(None) => true,
+                        std::task::Poll::Pending => false,
+                    }
+            };
             let Ok((mut observed, mut barriers)) = native
-                .observe(scope, &source, &origin, &kept, None)
+                .observe(scope, &source, &origin, &kept, None, still_current)
+                .await
                 .inspect_err(|e| held_pending(channel, &kept.registrations, "observe", e))
             else {
                 unsettled.insert(source.clone());
@@ -1073,15 +1088,14 @@ impl<B: BindingEvents> Sources<B> {
                 let seq = origin.binding_seq;
                 observed.binding_seq = seq;
                 unsettled.insert(source.clone());
-                let Ok((mut current, _)) = port
-                    .inner
-                    .snapshot(origin.clone())
+                let snapshot = port.inner.snapshot(origin.clone()).await;
+                let Ok(snapshot) = snapshot.inspect_err(note(seq, "receipt_snapshot")) else {
+                    continue 'sources;
+                };
+                let Ok((mut current, _)) = native
+                    .observe(scope, &source, &origin, &snapshot, None, still_current)
                     .await
-                    .inspect_err(note(seq, "receipt_snapshot"))
-                    .and_then(|snapshot| {
-                        (native.observe(scope, &source, &origin, &snapshot, None))
-                            .inspect_err(note(seq, "receipt_observe"))
-                    })
+                    .inspect_err(note(seq, "receipt_observe"))
                 else {
                     continue 'sources;
                 };
@@ -1109,7 +1123,9 @@ impl<B: BindingEvents> Sources<B> {
                     continue 'sources;
                 };
                 kept = snapshot;
-                let fresh = native.observe(scope, &source, &origin, &kept, None);
+                let fresh = native
+                    .observe(scope, &source, &origin, &kept, None, still_current)
+                    .await;
                 let Ok(fresh) = fresh.inspect_err(note(seq, "recheck_observe")) else {
                     continue 'sources;
                 };
@@ -1145,8 +1161,9 @@ impl<B: BindingEvents> Sources<B> {
                 let Ok(snapshot) = port.inner.snapshot(origin.clone()).await else {
                     continue;
                 };
-                let Ok((mut current, mut current_barriers)) =
-                    native.observe(scope, &source, &origin, &snapshot, None)
+                let Ok((mut current, mut current_barriers)) = native
+                    .observe(scope, &source, &origin, &snapshot, None, still_current)
+                    .await
                 else {
                     continue;
                 };
@@ -1171,7 +1188,7 @@ impl<B: BindingEvents> Sources<B> {
                 }
             }
             let raw = self
-                .raw_closer(&mut log, port, &source, &record, &observed)
+                .raw_closer(&mut log, port, &source, &record, &observed, still_current)
                 .await;
             if let Some((closed, _)) = &raw {
                 observed = closed.clone();
@@ -1204,7 +1221,9 @@ impl<B: BindingEvents> Sources<B> {
                 let raw = raw
                     .as_ref()
                     .and_then(|(_, raw)| self.reuse_raw_witness(&source, raw));
-                let Ok((current, _)) = native.observe(scope, &source, &origin, &snapshot, raw)
+                let Ok((current, _)) = native
+                    .observe(scope, &source, &origin, &snapshot, raw, still_current)
+                    .await
                 else {
                     offer_held = true;
                     break;
@@ -1236,7 +1255,9 @@ impl<B: BindingEvents> Sources<B> {
                 let Some(native) = &self.native else {
                     continue;
                 };
-                let Ok((mut current, _)) = native.observe(scope, &source, &origin, &snapshot, None)
+                let Ok((mut current, _)) = native
+                    .observe(scope, &source, &origin, &snapshot, None, still_current)
+                    .await
                 else {
                     continue;
                 };
