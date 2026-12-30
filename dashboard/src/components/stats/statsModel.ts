@@ -105,7 +105,8 @@ function skillDescription(
   return firstLine
     .replace(/^#+\s*/, "")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/(\*\*|__|\*|_|`)/g, "")
+    .replace(/[*`]/g, "")
+    .replace(/(?<!\w)(__?)(\S|\S.*?\S)\1(?!\w)/g, "$2")
     .trim();
 }
 

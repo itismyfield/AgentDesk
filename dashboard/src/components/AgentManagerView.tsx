@@ -13,7 +13,6 @@ import { lazyAgentOverlay } from "./agent-manager/AgentOverlay";
 import { AGENTS_NAV_PANEL_ID, AgentsNavTabs, type AgentsNavTab } from "./agent-manager/AgentsNavTabs";
 import { isStandIn } from "./agent-manager/agent-list-controls";
 import {
-  type AgentManagerTab,
   useAgentManagerController,
 } from "./agent-manager/useAgentManagerController";
 
@@ -26,7 +25,6 @@ interface AgentManagerViewProps {
   language: UiLanguage;
   onAgentsChange: () => void;
   sessions?: DispatchedSession[];
-  onTabChange?: (tab: AgentManagerTab) => void;
   autoOpenCreate?: boolean;
   onAutoOpenConsumed?: () => void;
 }
@@ -36,7 +34,6 @@ export default function AgentManagerView({
   language,
   onAgentsChange,
   sessions,
-  onTabChange,
   autoOpenCreate = false,
   onAutoOpenConsumed,
 }: AgentManagerViewProps) {
@@ -47,7 +44,6 @@ export default function AgentManagerView({
     agentModal,
     handleDeleteAgent,
     handleSaveAgent,
-    handleTabChange,
     isKo,
     locale,
     openCreateAgent,
@@ -71,7 +67,6 @@ export default function AgentManagerView({
     onAgentsChange,
     sessions: workspaceSessions,
     sessionsFailed,
-    onTabChange,
   });
   const isMobile = useIsMobile();
   const navigate = useNavigate();
@@ -87,7 +82,6 @@ export default function AgentManagerView({
 
   const changeTab = (next: AgentsNavTab) => {
     if (next === "prompts") return false;
-    handleTabChange(next);
     const params = new URLSearchParams(searchParams);
     if (next === "agents") params.delete("tab");
     else params.set("tab", next);
