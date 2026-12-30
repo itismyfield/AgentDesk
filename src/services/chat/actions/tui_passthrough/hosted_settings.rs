@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::domain::ids::ChannelId;
 
-use super::super::channel_settings::{EFFORT_REFUSED, SettingOutcome::*, SettingResult};
+use super::super::channel_settings::{EFFORT_REFUSED, SettingOutcome::*, SettingResult, unchanged};
 use super::super::config::provider_settings::{inherited_launch_role, resume_channel_labels};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedRecord, HostedState,
@@ -271,6 +271,11 @@ impl Command {
         .await
         .unwrap_or_else(|e| Err(SettingError::Unconfirmed(e.to_string())));
         let (applied, _transition) = result.map_err(|e| with_next_step(setting, e))?;
+        if !applied.changed
+            && let LiveSetting::Effort(level) = setting
+        {
+            return Err((Unchanged, unchanged(level)));
+        }
         if applied.relaunch.is_some() {
             return Ok(applied);
         }

@@ -25,9 +25,12 @@ pub use judged_stop::{ChannelJudgement, ChannelStop, CommandStop, begin_user_sto
 
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 
+pub(in crate::services::chat) const STOPPING_RESPONSE: &str =
+    "작업을 멈춰 달라고 요청했어요. 멈추면 알려 드릴게요.";
+
 pub fn observed_stop_text(sent: bool) -> &'static str {
     if sent {
-        "중단 요청을 전달했어요. 같은 작업의 종료 기록을 기다려요."
+        STOPPING_RESPONSE
     } else {
         "중단 미확인: 중단 키 전달을 확인하지 못했습니다. 현재 턴과 실행 상태를 유지합니다."
     }

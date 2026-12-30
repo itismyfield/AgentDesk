@@ -1,4 +1,4 @@
-pub(in crate::services::chat) const STOPPING_RESPONSE: &str = "중지하고 있어요...";
+pub(in crate::services::chat) use super::super::stop::STOPPING_RESPONSE;
 pub(in crate::services::chat) const ALREADY_STOPPING_RESPONSE: &str = "이미 중지 중이에요.";
 pub(in crate::services::chat) const HOST_REFUSED_STOP_RESPONSE: &str =
     "지금 멈출 턴을 찾지 못했어요. 방금 끝났거나 곧 시작할 수 있으니, 계속 돌면 다시 눌러 주세요.";
@@ -296,7 +296,7 @@ fn holder_reply(answer: &serde_json::Value) -> String {
             .unwrap_or("")
     };
     let fixed = match (field("outcome"), field("delivery")) {
-        ("herdr", "sent") => "holder 노드가 중지 키를 보냈어요. 작업 종료 기록을 기다려요.",
+        ("herdr", "sent") => STOPPING_RESPONSE,
         ("herdr", "indeterminate") => {
             "holder 노드가 중지 키 전달을 확인하지 못했어요. 재전송하지 않고 종료 기록을 기다려요."
         }

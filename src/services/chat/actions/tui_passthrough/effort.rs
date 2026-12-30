@@ -8,6 +8,7 @@ use super::hosted_settings;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::domain::provider::{SettingMethod::*, TuiSetting::*};
+use crate::services::chat::mailbox_probe::channel_runs_turn;
 use crate::services::session_host::surface_policy::uses_relay;
 
 pub async fn effort_save_notice(
@@ -84,15 +85,16 @@ pub(super) async fn save_effort(
             Err(result) => result,
         };
     }
-    let applies = match method {
-        AcpOption => AFTER_REPLY,
-        Hosted(_) if level == DEFAULT_EFFORT => "다음 세션부터 적용돼요.",
-        Hosted(_) => "다음에 Claude TUI를 시작할 때 적용돼요.",
-    };
     let result = super::super::config::effort::update_channel_effort(
         shared, token, channel_id, provider, level,
     )
     .await;
+    let applies = match method {
+        AcpOption if channel_runs_turn(shared, channel_id).await => AFTER_REPLY,
+        AcpOption => NEXT,
+        Hosted(_) if level == DEFAULT_EFFORT => "다음 세션부터 적용돼요.",
+        Hosted(_) => "다음에 Claude TUI를 시작할 때 적용돼요.",
+    };
     effort_saved(result, level, applies)
 }
 

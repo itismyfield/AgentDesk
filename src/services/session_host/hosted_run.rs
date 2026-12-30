@@ -216,9 +216,15 @@ fn apply_locked<G>(
             let was = before["model"]["id"].as_str().unwrap_or("").to_owned();
             let mut relaunch = None;
             let (setting, command) = match request.setting {
-                LiveSetting::Effort(level) => (request.setting, Some(format!("/effort {level}"))),
+                LiveSetting::Effort(level) => {
+                    let command = (before["effort"]["level"].as_str() != Some(level))
+                        .then(|| format!("/effort {level}"));
+                    (request.setting, command)
+                }
                 LiveSetting::Fast(desired) => {
-                    let fast = before["fast_mode"].as_bool().ok_or("fast_mode 없는 기록")?;
+                    let fast = before["fast_mode"]
+                        .as_bool()
+                        .ok_or("현재 빠른 모드 설정을 확인하지 못했어요")?;
                     let next = desired.unwrap_or(!fast);
                     let own = request.channel_model.filter(|own| !own.starts_with(&was));
                     relaunch = own.filter(|_| fast && !next).map(str::to_owned);
@@ -273,7 +279,7 @@ fn apply_locked<G>(
             let report = record(request.provider_session, sent_at)?;
             match report.pointer(at) {
                 Some(seen) if *seen == written => Ok(report),
-                seen => Err(format!("{at} 불일치: `{seen:?}`")),
+                _ => Err("현재 설정이 요청한 값과 달라요".into()),
             }
         })
         .map_err(SettingError::Unconfirmed)
@@ -286,7 +292,7 @@ fn apply_locked<G>(
         .unwrap_or(&was);
     if let Err(error) = restore(shared, file, model, written) {
         tracing::warn!(%error, logical, "shared Claude settings not restored");
-        applied.note = " 이 컴퓨터의 Claude 기본값은 되돌리지 못했습니다.".into();
+        applied.note = " 이 컴퓨터의 Claude 기본값은 되돌리지 못했어요.".into();
     }
     if let Err(error) = &report {
         return Err(SettingError::Unconfirmed(format!(
@@ -295,7 +301,7 @@ fn apply_locked<G>(
         )));
     }
     if was != model && !was.is_empty() && !model.is_empty() {
-        applied.note += &format!(" 모델이 바뀌었습니다: `{model}`.");
+        applied.note += &format!(" 모델이 `{model}`로 바뀌었어요.");
     }
     Ok(applied)
 }
@@ -320,7 +326,7 @@ fn restore(old: Value, file: &Path, model: &str, written: Value) -> Result<(), S
                 return Ok(());
             };
             if changed.next().is_some() {
-                return Err("변경된 Claude 모델을 구분하지 못했습니다.".into());
+                return Err("어떤 Claude 모델의 설정이 바뀌었는지 확인하지 못했어요.".into());
             }
             id.as_str()
         } else {
@@ -367,7 +373,7 @@ fn read_json(file: &Path) -> Result<Value, String> {
     value
         .is_object()
         .then_some(value)
-        .ok_or_else(|| "Claude 설정이 객체가 아닙니다.".into())
+        .ok_or_else(|| "Claude 설정 형식이 올바르지 않아요.".into())
 }
 
 fn seconds(at: SystemTime) -> Result<f64, String> {
@@ -391,7 +397,7 @@ fn wait<T>(timeout: Duration, mut observe: impl FnMut() -> Result<T, String>) ->
     }
 }
 
-const BUSY: &str = "앞 작업이 아직 끝나지 않아 입력 준비를 확인하지 못했습니다";
+const BUSY: &str = "앞 작업이 아직 끝나지 않아 입력 준비를 확인하지 못했어요";
 
 pub(super) fn ready_pane(pane: &dyn HostedRun, logical: &str) -> Result<(), String> {
     (pane.rests() && readiness::control_ready(logical, Some(pane.nonce())))
@@ -401,13 +407,14 @@ pub(super) fn ready_pane(pane: &dyn HostedRun, logical: &str) -> Result<(), Stri
 
 fn record(session: &str, after: f64) -> Result<Value, String> {
     let path = statusline::record_path(&statusline::record_dir(), session);
-    let bytes = std::fs::read(path).map_err(|_| "기록 없음")?;
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| "기록 형식 미확인")?;
+    let bytes = std::fs::read(path).map_err(|_| "세션 기록을 읽지 못했어요")?;
+    let value: Value =
+        serde_json::from_slice(&bytes).map_err(|_| "세션 기록 형식을 확인하지 못했어요")?;
     if value["session_id"].as_str() != Some(session) {
-        return Err("다른 session_id 기록".into());
+        return Err("다른 세션의 기록이에요".into());
     }
     if !value["written_at"].as_f64().is_some_and(|at| at > after) {
-        return Err("오래된 written_at 기록".into());
+        return Err("아직 새 세션 기록이 없어요".into());
     }
     Ok(value)
 }

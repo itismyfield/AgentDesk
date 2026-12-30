@@ -256,9 +256,7 @@ impl HostedStop {
     pub fn reply(self) -> &'static str {
         use HostedNotSent::*;
         let reason = match self {
-            Self::Requested(HostedDelivery::Sent) => {
-                return "작업을 멈춰 달라고 요청했어요. 멈추면 알려 드릴게요.";
-            }
+            Self::Requested(HostedDelivery::Sent) => return super::STOPPING_RESPONSE,
             Self::Requested(HostedDelivery::Indeterminate) => {
                 return "중지 요청이 전달됐는지 확인하지 못했어요. 작업이 끝나면 알려 드릴게요. 다시 요청하실 필요는 없어요.";
             }
