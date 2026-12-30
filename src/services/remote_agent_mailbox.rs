@@ -50,6 +50,7 @@ pub struct NewRequest<'a> {
     pub origin_channel_id: u64,
     pub reply_bot_identity: u64,
     pub service: &'a str,
+    pub grok_agent: Option<&'a str>,
     pub mailbox: &'a Mailbox,
     pub text: &'a str,
     pub timeout_secs: i32,
@@ -86,6 +87,8 @@ struct Wake {
     service: String,
     text: String,
     #[serde(skip)]
+    direct: bool,
+    #[serde(skip)]
     deadline_at: DateTime<Utc>,
 }
 
@@ -104,6 +107,7 @@ enum WakeResult {
 struct Reply {
     request_id: Uuid,
     kind: Kind,
+    service: Option<String>,
     text: String,
 }
 

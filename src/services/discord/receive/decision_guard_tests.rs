@@ -221,18 +221,18 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let replies = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let reply_address = replies.local_addr().unwrap();
         crate::runtime_layout::ensure_credential_layout(root.path()).unwrap();
-        for (name, credential) in [("answer_a", "fixture-a"), ("answer_b", "fixture-b"), ("provider_bot", "fixture-b"), ("legacy_slot","fixture-b")] {
+        for (name, credential) in [("answer_a", "fixture-a"), ("grokbot", "fixture-b"), ("provider_bot", "fixture-b"), ("legacy_slot","fixture-b")] {
             std::fs::write(crate::runtime_layout::credential_token_path(root.path(), name), credential).unwrap();
         }
         let config: crate::config::Config = serde_json::from_value(json!({
             "server": {},
             "agents":[{"id":"local","name":"Local","provider":"claude","channels":{"claude":"123"}}],
-            "discord":{"bots":{"answer_a":{}, "answer_b":{}, "no_file":{"token":"ignored-inline"}, "provider_bot":{"provider":"claude"}, "legacy_slot":{"agent":"local"}}},
+            "discord":{"bots":{"answer_a":{}, "grokbot":{}, "no_file":{"token":"ignored-inline"}, "provider_bot":{"provider":"claude"}, "legacy_slot":{"agent":"local"}}},
             "remote_agents": {
                 "publication":{"channel_id":channel.get(),"guild_id":GUILD,"reply_bot_user_id":reply_a},
                 "bindings": [
                     {"channel_id":channel.get(),"ingress_bot_user_id":bot,"service":"dot","reply_bot":"answer_a"},
-                    {"channel_id":second.get(),"ingress_bot_user_id":bot,"service":"grokbot","reply_bot":"answer_b"},
+                    {"channel_id":second.get(),"ingress_bot_user_id":bot,"service":"grokbot","grok_agent":"sample","reply_bot":"grokbot"},
                     {"channel_id":channel.get()+3,"ingress_bot_user_id":bot,"service":"pilot"},
                     {"channel_id":channel.get()+4,"ingress_bot_user_id":bot,"service":"pilot","reply_bot":"absent"},
                     {"channel_id":channel.get()+5,"ingress_bot_user_id":bot,"service":"pilot","reply_bot":"no_file"},
@@ -369,6 +369,18 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             assert_eq!(replies[1]["embeds"][0]["title"], unconfirmed_title);
             assert_eq!(replies[1]["embeds"][0]["description"], "접수 여부를 확인하지 못했어요. 잠시 뒤 다시 보내 주세요.");
         }
+        let mut secret = discord_mock::user_message(id + 41, "PASSWORD=fixture-hidden");
+        secret.channel_id = channel;
+        secret.guild_id = Some(serenity::GuildId::new(guild));
+        input::handle_event(&ctx, &serenity::FullEvent::Message { new_message: secret }, &data).await.unwrap();
+        assert!(!mailbox::historical_message(Some(&pool), id + 41).await.unwrap());
+        {
+            let sent = notices.lock().unwrap();
+            let notice = sent.last().unwrap();
+            assert_eq!(notice["embeds"][0]["description"],"비밀값이 있어 보내지 않았어요.");
+            assert!(!notice.to_string().contains("fixture-hidden"));
+            assert!(notice["message_reference"].is_null());
+        }
         assert!(!mailbox::historical_message(Some(&pool), id + 14).await.unwrap());
         assert!(mailbox::historical_message(Some(&pool), id).await.unwrap());
         assert!(!mailbox::historical_message(Some(&pool), other_id).await.unwrap());
@@ -460,7 +472,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         },WAIT_CAP).await;
         drop(events);
         let mut rebound = config.clone();
-        rebound.remote_agents.bindings[0].reply_bot = Some("answer_b".into());
+        rebound.remote_agents.bindings[0].reply_bot = Some("grokbot".into());
         let delivery = Arc::new(crate::services::chat::outbound::registry::new_registry());
         delivery.init_bot_tokens().await;
         crate::config_live_reload::install(rebound.clone());
@@ -600,9 +612,15 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         worker.abort();
         let mut next = discord_mock::user_message(id + 12, "second channel");
         next.channel_id = second;
-        next.author.id = serenity::UserId::new(reply_a);
-        next.author.bot = true;
         next.guild_id = Some(serenity::GuildId::new(guild));
+        for (offset, author, flagged) in [(42, reply_a, true), (43, unknown, false), (44, allowed, false)] {
+            let mut denied = next.clone();
+            denied.id = serenity::MessageId::new(id + offset);
+            denied.author.id = serenity::UserId::new(author);
+            denied.author.bot = flagged;
+            input::handle_event(&ctx,&serenity::FullEvent::Message{new_message:denied},&data).await.unwrap();
+            assert!(!mailbox::historical_message(Some(&pool),id+offset).await.unwrap());
+        }
         input::handle_event(&ctx, &serenity::FullEvent::Message { new_message: next }, &data).await.unwrap();
         let services: Vec<(String, String)> = sqlx::query_as(
             "SELECT service,reply_bot_identity FROM remote_agent_requests WHERE discord_message_id IN ($1, $2) ORDER BY origin_channel_id",
