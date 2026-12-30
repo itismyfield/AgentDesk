@@ -34,7 +34,7 @@ pub(super) fn notice_title(row: &PendingMessageOutboxRow) -> Option<&'static str
             }
         }
         ("system", "project_done") => "프로젝트 완료",
-        ("routine-runtime", "routine_paused" | "routine_paused_stale") => "예약 작업 정지",
+        ("routine-runtime", "routine_paused" | "routine_paused_stale") => "예약 작업 멈춤",
         ("routine-runtime", "routine_run_attention" | "routine_consecutive_failures") => {
             "예약 작업 확인"
         }

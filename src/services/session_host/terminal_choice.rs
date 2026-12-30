@@ -121,7 +121,7 @@ pub fn switch_resume(channel: u64) -> Option<EffortResume> {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("전환 중이에요. 전환이 끝난 뒤 다시 시도해 주세요.")]
+#[error("세션 전환 중이에요. 전환이 끝난 뒤 다시 시도해 주세요.")]
 pub struct SwitchInProgress;
 
 impl SwitchInProgress {

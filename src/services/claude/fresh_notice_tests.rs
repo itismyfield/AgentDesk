@@ -44,12 +44,15 @@ async fn hosted_resume_notice_respects_the_supplied_pool_pg() {
 
     let mut expected = Vec::new();
     for (lost, explanation) in [
-        (Lost::OtherAccount, "이 계정에서 이전 대화를 잇지 못해"),
+        (
+            Lost::OtherAccount,
+            "이 계정에서 이전 대화를 이어 가지 못했어요.",
+        ),
         (
             Lost::Missing(std::path::Path::new("absent")),
             "이전 대화 기록을 찾지 못해",
         ),
-        (Lost::Unresumable, "이전 대화를 잇지 못해"),
+        (Lost::Unresumable, "이전 대화를 이어 가지 못했어요."),
     ] {
         let requested = uuid::Uuid::new_v4().to_string();
         let key = format!("claude_resume_lost:{requested}");

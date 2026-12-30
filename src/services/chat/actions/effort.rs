@@ -143,9 +143,9 @@ pub async fn update_channel_effort(
         }
     } else {
         if !EFFORT_LEVELS.contains(&level) {
-            return Err(io::Error::other(format!(
-                "지원하지 않는 추론 강도예요(`{level}`)."
-            )));
+            return Err(io::Error::other(
+                super::super::channel_settings::notices::unsupported_effort(level),
+            ));
         }
         let explicit = shared
             .overrides

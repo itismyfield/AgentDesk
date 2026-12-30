@@ -586,45 +586,36 @@ fn goal_question(actor: &str, owner: &str, row: &Value) -> Result<Check, Project
     let target = final_answer["value"]
         .as_f64()
         .filter(|v| Some(*v) != goal["value"].as_f64());
-    let number = row["measured"].as_f64().map_or_else(
-        || "아직 잰 값이 없어요".into(),
-        |v| format!("잰 값은 {v}입니다"),
-    );
+    let copula = |v: f64| match v.to_string().as_bytes().last() {
+        Some(b'0' | b'1' | b'3' | b'6' | b'7' | b'8') => "이에요",
+        _ => "예요",
+    };
+    let state = match row["measured"].as_f64() {
+        _ if row["error"].is_string() => "도구가 값을 재지 못했어요.".to_owned(),
+        Some(v) => format!("잰 값은 {v}{}.", copula(v)),
+        None => "아직 잰 값이 없어요.".to_owned(),
+    };
+    let goal_field = |key: &str| goal[key].as_str().unwrap_or_default();
     let what = format!(
-        "{} ({} {})",
-        goal["text"]
-            .as_str()
-            .unwrap_or_default()
-            .chars()
-            .take(180)
-            .collect::<String>(),
-        goal["op"].as_str().unwrap_or_default(),
+        "{:.180} ({} {})",
+        goal_field("text"),
+        goal_field("op"),
         goal["value"]
     );
-    let state = if row["error"].is_string() {
-        "도구가 값을 재지 못했어요.".to_owned()
-    } else {
-        format!("{number}.")
-    };
     let check = if row["other"]["choice"] == "agree" {
         "다른 회사도 동의했어요. "
     } else {
-        "다른 회사의 반대 의견입니다. "
+        "다른 회사의 반대 의견이에요. "
     };
     let reasons = [
-        ("담당자의 판단입니다. ", &first["reason"]),
+        ("담당자의 판단이에요. ", &first["reason"]),
         (check, &row["other"]["reason"]),
         ("담당자가 다시 검토했어요. ", &row["again"]["reason"]),
         ("", &row["note"]),
     ];
     let why = reasons
         .into_iter()
-        .filter_map(|(label, v)| {
-            Some(format!(
-                "{label}{}",
-                v.as_str()?.trim().chars().take(140).collect::<String>()
-            ))
-        })
+        .filter_map(|(label, v)| Some(format!("{label}{:.140}", v.as_str()?.trim())))
         .collect::<Vec<_>>()
         .join(" / ");
     let mut choices = Vec::new();
@@ -634,7 +625,10 @@ fn goal_question(actor: &str, owner: &str, row: &Value) -> Result<Check, Project
     choices.push(json!({"key":"remove","label":"이 목표 빼기","effect":"이 목표를 빼고 나머지 조건을 만족하면 끝내요."}));
     choices.push(json!({"key":"keep","label":"목표를 그대로 두고 더 하기","effect":"담당자에게 새 일감을 넣어 달라고 해요."}));
     let recommend = match target {
-        Some(v) => format!("담당자가 제안한 목표는 {v}입니다. 이 숫자로 바꿀지 골라 주세요."),
+        Some(v) => format!(
+            "담당자가 제안한 목표는 {v}{}. 이 숫자로 바꿀지 골라 주세요.",
+            copula(v)
+        ),
         None => "목표를 유지하려면 더 하기를 골라 주세요.".to_owned(),
     };
     let keys = choices

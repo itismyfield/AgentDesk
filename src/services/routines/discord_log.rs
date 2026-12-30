@@ -529,13 +529,13 @@ fn routine_lifecycle_message(routine: &RoutineRecord, event: RoutineLifecycleEve
     if matches!(event, RoutineLifecycleEvent::Paused) {
         let name = compact(&routine.name, 80);
         return if routine.pause_reason.as_deref() == Some(super::store::PAUSE_REASON_MANUAL) {
-            format!("‘{name}’ 작업을 직접 멈췄어요. 따로 하실 일은 없어요.")
+            format!("‘{name}’ 예약 작업을 직접 멈췄어요. 따로 하실 일은 없어요.")
         } else {
             presentation::attention_message(routine, "예약 작업이 멈췄어요.")
         };
     }
     routine_log_block_message(
-        &format!("루틴 {}", event.label()),
+        &format!("예약 작업 {}", event.label()),
         vec![(
             "기본",
             vec![
@@ -555,7 +555,7 @@ fn stale_paused_message(routine: &RoutineRecord, paused_for_secs: i64) -> String
     presentation::attention_message(
         routine,
         &format!(
-            "{} 동안 멈춰 있어요. 확인 후 작업을 다시 시작해 주세요.",
+            "{} 동안 멈춰 있어요. 확인한 뒤 작업을 다시 시작해 주세요.",
             humanize_secs(paused_for_secs)
         ),
     )

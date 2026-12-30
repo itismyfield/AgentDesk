@@ -42,7 +42,7 @@ steps:
     relay_author: provider
     timeout_s: 75
   - send_discord_prompt: "!clear"
-  - wait_for_raw_discord_text: "세션을 초기화했어요."
+  - wait_for_raw_discord_text: "대화 세션을 초기화했어요."
     timeout_s: 20
   - send_discord_prompt: "응답에 정확히 한 줄로 [E2E:E51:{run_id}:AFTER_CLEAR] 만 출력해줘."
   - wait_for_discord_text: "[E2E:E51:{run_id}:AFTER_CLEAR]"

@@ -196,5 +196,4 @@ pub async fn settle_owner_setup(
     release.arm(hold);
 }
 
-const CLEARED_INPUT: &str =
-    "이미 실행됐을 수 있어 자동으로 다시 보내지 않아요. 작업 결과를 먼저 확인해 주세요.";
+const CLEARED_INPUT: &str = "이미 시작한 일이 두 번 실행될 수 있어 자동으로 다시 보내지 않아요. 작업 결과를 먼저 확인해 주세요.";

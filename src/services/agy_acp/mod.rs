@@ -194,7 +194,7 @@ pub fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Laun
                 crate::config::runtime_root().ok_or("ACP adapter runtime root unavailable")?;
             let entry = windows_adapter_entry(&root, dialect)
                 .map_err(|_| "고정 버전 통신 프로그램을 설치하고 초기화를 확인하세요.")?;
-            let node = windows_node().ok_or("Node.js 22 이상이 필요합니다.")?;
+            let node = windows_node().ok_or("Node.js 22 이상이 필요해요.")?;
             (node, vec![entry.to_string_lossy().into_owned()])
         }
         #[cfg(not(windows))]

@@ -201,7 +201,9 @@ impl ChoiceRequest {
         let title = title.as_str().or_else(|| q["description"].as_str());
         let message = message.map(
             |s| match s.trim().strip_prefix("The agent has a question.") {
-                Some(rest) if rest.trim().is_empty() && title.is_none() => "질문에 답해 주세요.",
+                Some(rest) if rest.trim().is_empty() && title.is_none() => {
+                    "질문을 확인하고 답해 주세요."
+                }
                 Some(rest) => rest.trim(),
                 None => s.trim(),
             },

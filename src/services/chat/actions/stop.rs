@@ -22,13 +22,12 @@ use std::sync::Arc;
 use stop::{ChannelStop, CommandStop};
 
 pub const FORWARD_FAILED: &str =
-    "중지 요청을 owner에 전달하지 못했어요. 잠시 후 다시 시도해 주세요.";
+    "중지 요청을 담당 컴퓨터에 전달하지 못했어요. 잠시 후 다시 시도해 주세요.";
 pub const NO_ACTIVE_TURN_RESPONSE: &str = "중지할 활성 턴이 없어요.";
-const SUBAGENT_CARDS_CLOSED: &str = "하위 작업의 응답 카드를 닫았어요. 중단 키는 보내지 않았어요. 대기가 계속되면 터미널을 확인해 주세요.";
+const SUBAGENT_CARDS_CLOSED: &str = "하위 작업 응답 카드를 닫았어요. 중지 키는 보내지 않았어요. 계속 기다리면 터미널을 확인해 주세요.";
 pub const TEXT_STOP: &str = "!stop";
 
-const OFFLINE: &str =
-    "중지 요청을 owner에 전달하지 못했어요. 담당 컴퓨터가 꺼져 있거나 연결되지 않았어요.";
+const OFFLINE: &str = "담당 컴퓨터가 꺼져 있거나 연결되지 않아 중지 요청을 전달하지 못했어요.";
 const UPGRADE: &str = "담당 컴퓨터에서 AgentDesk를 업데이트한 뒤 다시 시도해 주세요.";
 
 pub(super) async fn discord_stop(
@@ -91,7 +90,7 @@ pub(super) async fn discord_stop(
     } else {
         if let Err(error) = revalidate_local_cancel_owner(&forward, &id, None).await {
             tracing::error!(%channel, %error, "stop owner moved before local mutation");
-            return notice("중지 요청 중 owner가 변경됐어요. 잠시 후 다시 시도해 주세요.");
+            return notice("중지 요청 중 담당 컴퓨터가 바뀌었어요. 잠시 후 다시 시도해 주세요.");
         }
         run_slash_stop(shared, provider, channel).await
     };
@@ -288,38 +287,33 @@ pub(in crate::services::chat) fn remote_cancel_reply(answer: &serde_json::Value)
 
 fn holder_reply(answer: &serde_json::Value) -> String {
     if answer["outcome"] == "unconfirmed" && answer["notice"] == false {
-        return "같은 중단 요청의 결과를 이미 안내했어요.".into();
+        return "같은 중지 요청의 결과를 이미 안내했어요.".into();
     }
-    let field = |key: &str| {
-        answer
-            .get(key)
-            .and_then(|value| value.as_str())
-            .unwrap_or("")
-    };
+    use stop::{HostedDelivery, HostedStop};
+    let field = |key: &str| answer[key].as_str().unwrap_or_default();
     let fixed = match (field("outcome"), field("delivery")) {
-        ("herdr", "sent") => STOPPING_RESPONSE,
-        ("herdr", "not_sent") if field("settlement") == "settled" => {
-            "이미 끝난 작업을 확인하고 대기열을 열었어요."
-        }
-        ("herdr", "not_sent") if field("reason") == "duplicate" => ALREADY_STOPPING_RESPONSE,
-        ("herdr", "not_sent") if field("reason") == "unobserved" => {
-            "작업 상태를 읽지 못해 중지 키를 보내지 않았어요. 터미널 창에서 상태를 확인해 주세요."
-        }
+        ("herdr", "sent") | ("native_pending" | "stopping", _) => STOPPING_RESPONSE,
         ("herdr", "not_sent") => {
-            return format!(
-                "holder 노드가 중지 키를 보내지 않았어요 ({}).",
-                field("reason")
-            );
+            let verdict = if field("settlement") == "settled" {
+                HostedStop::Settled
+            } else if let Ok(reason) = serde::Deserialize::deserialize(&answer["reason"]) {
+                match field("intent") {
+                    "recorded" => HostedStop::Requested(HostedDelivery::NotSent(reason)),
+                    "already_recorded" => HostedStop::AlreadyRequested,
+                    _ => HostedStop::Refused(reason),
+                }
+            } else {
+                return format!("중지 키를 보내지 않았어요 ({}).", field("reason"));
+            };
+            verdict.reply()
         }
         ("herdr" | "unconfirmed", _) => stop::observed_stop_text(false),
-        ("native_pending", _) => stop::observed_stop_text(true),
         ("subagent_cards_closed", _) => SUBAGENT_CARDS_CLOSED,
-        ("completed", _) => "중단 대상 작업이 이미 끝났거나 바뀌었어요.",
-        ("stopping", _) => STOPPING_RESPONSE,
+        ("completed", _) => "중지 대상 작업이 이미 끝났거나 바뀌었어요.",
         ("already_stopping", _) => ALREADY_STOPPING_RESPONSE,
         ("host_refused", _) => HOST_REFUSED_STOP_RESPONSE,
         ("no_active_turn", _) => NO_ACTIVE_TURN_RESPONSE,
-        _ => return format!("holder 노드가 중지를 거절했어요 ({}).", field("reason")),
+        _ => return format!("담당 컴퓨터가 중지를 거절했어요 ({}).", field("reason")),
     };
     fixed.to_owned()
 }
@@ -401,20 +395,45 @@ mod tests {
         let duplicate = command_text(&CommandStop::AlreadyStopping);
         assert_ne!(uncertain, STOPPING_RESPONSE);
         assert_ne!(uncertain, duplicate);
-        for (verdict, expected) in [
-            (
-                HostedStop::Requested(HostedDelivery::Indeterminate),
-                uncertain,
-            ),
-            (HostedStop::AlreadyRequested, duplicate),
-            (HostedStop::Refused(HostedNotSent::Duplicate), duplicate),
-        ] {
+        let check = |verdict| {
             let reply = StopReply {
                 stop: CommandStop::Hosted(verdict),
                 cancelled_hosted: None,
             };
-            assert_eq!(reply.text(), expected);
-            assert_eq!(remote_cancel_reply(&reply.wire()), expected);
+            assert_eq!(
+                remote_cancel_reply(&reply.wire()),
+                reply.text(),
+                "{verdict:?}"
+            );
+            reply.text()
+        };
+        assert_eq!(
+            check(HostedStop::Requested(HostedDelivery::Indeterminate)),
+            uncertain
+        );
+        assert_eq!(check(HostedStop::AlreadyRequested), duplicate);
+        assert_eq!(
+            check(HostedStop::Refused(HostedNotSent::Duplicate)),
+            duplicate
+        );
+        check(HostedStop::Settled);
+        use HostedNotSent::*;
+        for reason in [
+            Idle,
+            Unobserved,
+            Pending,
+            Generation,
+            Identity,
+            Holder,
+            Gate,
+            SwitchOff,
+            Duplicate,
+            NotAdmitted,
+            AuthorityUnavailable,
+            SettlementUnavailable,
+        ] {
+            check(HostedStop::Requested(HostedDelivery::NotSent(reason)));
+            check(HostedStop::Refused(reason));
         }
     }
 

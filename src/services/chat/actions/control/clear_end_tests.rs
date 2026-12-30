@@ -20,7 +20,7 @@ use crate::services::provider::cancel_token_cleanup::executor::{
 };
 
 const OLD_SESSION: &str = "provider-session-before-clear";
-const END_UNCONFIRMED: &str = "이전 세션 프로세스의 종료를 확인하지 못했어요.";
+const END_UNCONFIRMED: &str = "이전 세션 프로세스 종료를 확인하지 못했어요.";
 
 async fn clear(shared: &Arc<SharedData>, provider: &ProviderKind, channel: ChannelId) -> String {
     let http = Arc::new(serenity::Http::new(""));

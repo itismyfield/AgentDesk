@@ -401,7 +401,7 @@ fn status(request: &RequestRow) -> String {
             _ if request.record_only => "기록됨",
             Some("delivered") => "세션에 전달됨",
             Some("failed" | "closing") => "세션에 전달하지 못함",
-            Some("unknown_closed") => "전달 여부 확인 불가",
+            Some("unknown_closed") => "전달 여부 미확인",
             _ => "세션 전달 대기 중",
         };
         format!("선택: {names} · <t:{}:f> · {delivery}", at.timestamp())
@@ -536,7 +536,7 @@ fn controls(request: &RequestRow, ids: &[String]) -> Result<[Value; 2], Error> {
     );
     let draft = request.draft.iter().map(i16::to_string);
     let picker = json!({"id":"root", "component":"ChoicePicker", "variant":"multipleSelection",
-        "label":"여러 개를 고를 수 있습니다", "options":options.collect::<Vec<_>>(),
+        "label":"여러 개를 고를 수 있어요.", "options":options.collect::<Vec<_>>(),
         "value":{"@path":"/draft"}});
     let surface = Surface::new(&json!({"version":"1.0", "createSurface":{
         "surfaceId":"decision", "catalogId":CATALOG, "components":[picker],

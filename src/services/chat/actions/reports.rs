@@ -91,7 +91,7 @@ pub async fn diagnostic_keys(
             result.node = id.to_owned();
         }
     } else if active != Some(true) {
-        result.node = "실행 중인 세션 없음".into();
+        result.node = super::super::channel_settings::notices::NO_SESSION.into();
     }
     result
 }
@@ -105,19 +105,13 @@ pub async fn build_health_report(shared: &Arc<SharedData>, provider: &ProviderKi
         true => running.channels.len().to_string(),
         false => "확인 불가".to_string(),
     };
-    let queued_channel_count = mailbox_snapshots
-        .values()
-        .filter(|snapshot| snapshot.queue_depth() > 0)
-        .count();
-    let queued_total: usize = mailbox_snapshots
-        .values()
-        .map(|snapshot| snapshot.queue_depth())
-        .sum();
-
+    let snapshots = mailbox_snapshots.values();
+    let depths = snapshots.clone().map(|s| s.queue_depth());
+    let queued_channel_count = depths.clone().filter(|n| *n > 0).count();
+    let queued_total: usize = depths.sum();
     let session_count = shared.core.lock().await.sessions.len();
-    let recovering_count = mailbox_snapshots
-        .values()
-        .filter(|snapshot| snapshot.recovery_started_at.is_some())
+    let recovering_count = snapshots
+        .filter(|s| s.recovery_started_at.is_some())
         .count();
     format!(
         "## 서버 상태\n**{}** · 세션 {session_count}개\n작업 중인 채널 {active_request_count}\n대기 중인 글 {queued_total}개 · 채널 {queued_channel_count}개\n복구 중인 채널 {recovering_count}개",
@@ -205,9 +199,9 @@ pub async fn build_status_report(
     let recovery = channel_snapshot.recovery_started_at.filter(|_| local);
     let (channel_state, state) = match (recovery, active_request) {
         (Some(_), _) => ("recovering", "복구 중"),
-        (_, Some(true)) => ("working", "작업 중"),
+        (_, Some(true)) => ("working", "작업 진행 중"),
         (_, Some(false)) => ("idle", "쉬는 중"),
-        _ => ("unknown", "상태 확인 불가"),
+        _ => ("unknown", "확인 불가"),
     };
     let cwd = live_cwd.or(session_path.filter(|_| local)).or(stored_cwd);
     let folder = cwd
@@ -231,10 +225,8 @@ pub async fn build_status_report(
         .find(|m| m.value.as_ref() == model.as_str())
         .map(|m| m.label.into_owned());
     let display = label.as_deref().unwrap_or(&model);
-    let display = display
-        .strip_prefix(provider.display_name())
-        .and_then(|s| s.strip_prefix(' '))
-        .unwrap_or(display);
+    let prefix = format!("{} ", provider.display_name());
+    let display = display.strip_prefix(&prefix).unwrap_or(display);
     let effort = effort.map_or_else(String::new, |v| format!(" · {v}"));
     let elapsed = match (recovery, active_request) {
         (Some(start), _) => Some(start.elapsed().as_secs()),
@@ -270,9 +262,12 @@ pub async fn build_status_report(
         .active_request_owner
         .filter(|_| local)
         .map_or_else(|| missing.to_owned(), |id| format!("<@{}>", id.get()));
-    let count = |n: usize| match local {
-        true => n.to_string(),
-        false => missing.to_owned(),
+    let count = |n: usize| {
+        if local {
+            n.to_string()
+        } else {
+            missing.to_owned()
+        }
     };
     let cleared = match (local, cleared) {
         (false, _) => missing,
@@ -280,11 +275,9 @@ pub async fn build_status_report(
         _ => "no",
     };
     let provider_id = provider.as_str();
-    let pane = if terminal {
-        format!("\n- pane: `{pane}`")
-    } else {
-        String::new()
-    };
+    let pane = terminal
+        .then(|| format!("\n- pane: `{pane}`"))
+        .unwrap_or_default();
     let full = format!(
         "**채널 상태 상세**\n- AI: {model}{effort}\n- 실행 컴퓨터: {computer}{duration}
 - provider: `{provider_id}`
@@ -384,15 +377,12 @@ pub(super) fn queue_report(
         }
         let message = item.message_id;
         let link = if super::super::super::is_synthetic_headless_message_id_raw(message.get()) {
-            format!(
-                "\n{author} · {}분 전\n",
-                item.created_at.elapsed().as_secs() / 60
-            )
+            let minutes = item.created_at.elapsed().as_secs() / 60;
+            format!("\n{author} · {minutes}분 전\n")
         } else {
             let time = message.created_at().timestamp();
-            format!(
-                "\n{author} · <t:{time}:R> · [원문](https://discord.com/channels/{guild}/{id}/{message})\n"
-            )
+            let url = format!("https://discord.com/channels/{guild}/{id}/{message}");
+            format!("\n{author} · <t:{time}:R> · [원문]({url})\n")
         };
         let text = crate::services::chat::session_notice::public_input(&item.text);
         let preview = truncate_chars(&text.replace(['\n', '\r'], " "), 80);
