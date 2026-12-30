@@ -10,6 +10,7 @@ use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCo
 mod catalog;
 use catalog::CONFIG_KEYS;
 pub use catalog::{RuntimeConfigResponse, SettingsConfigEntriesResponse, SettingsConfigEntry};
+pub mod join;
 mod resolve;
 mod runtime_config_put;
 pub mod startup;
