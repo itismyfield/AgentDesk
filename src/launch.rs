@@ -29,7 +29,7 @@ async fn launch_server(state: crate::bootstrap::BootstrapState) -> Result<()> {
                     .await
                     .config;
             }
-            crate::services::settings::startup::startup_reseed_with_warmup_pool(pool, &config).await
+            crate::services::settings::join::prepare_server(pool, &mut config).await
         })
         .await
         .map_err(anyhow::Error::msg)
