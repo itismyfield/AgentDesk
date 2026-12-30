@@ -149,15 +149,13 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let (reply_a, reply_b) = (206, 207);
         let channel = serenity::ChannelId::new(940_632_609_000_000);
         let second = serenity::ChannelId::new(channel.get() + 2);
-        let second_read = Arc::new(AtomicBool::new(false));
-        let fail_next_channel_read = Arc::new(AtomicBool::new(false));
-        let failing = fail_next_channel_read.clone();
+        let channel_unavailable = Arc::new(AtomicBool::new(false));
+        let unavailable = channel_unavailable.clone();
         let app = axum::Router::new()
             .route("/api/v10/channels/{id}", axum::routing::get(move |axum::extract::Path(id): axum::extract::Path<u64>, request: Request<Body>| {
-                let unavailable = (id == second.get() && second_read.swap(true, SeqCst))
-                    || (id == channel.get() && failing.swap(false, SeqCst));
+                let forbidden = id == channel.get() && unavailable.load(SeqCst);
                 async move {
-                    if unavailable {
+                    if forbidden {
                         return (StatusCode::FORBIDDEN, axum::Json(json!({"message":"unavailable","code":0}))).into_response();
                     }
                     discord_http(request).await
@@ -365,8 +363,9 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let mut unreadable = discord_mock::user_message(id + 14, "channel unavailable");
         unreadable.channel_id = channel;
         unreadable.guild_id = Some(serenity::GuildId::new(guild));
-        fail_next_channel_read.store(true, SeqCst);
+        channel_unavailable.store(true, SeqCst);
         let result = input::handle_event(&ctx, &serenity::FullEvent::Message { new_message: unreadable }, &data).await;
+        channel_unavailable.store(false, SeqCst);
         {
             let replies = notices.lock().unwrap();
             assert_eq!(replies.len(), 2, "channel lookup failure needs one more reply: {result:?}");
