@@ -14,7 +14,7 @@ use tokio::sync::{Mutex, Notify, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::{WHY_LIMIT, end, submit, work};
+use super::{WHY_LIMIT, end, mark, submit, work};
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
@@ -24,6 +24,7 @@ use crate::utils::format::safe_suffix;
 
 const CALL_LIMIT: Duration = Duration::from_secs(10 * 60);
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
+const TOOL_MISSING: &str = "tool_missing";
 
 pub struct Runner {
     pub pool: PgPool,
@@ -100,21 +101,23 @@ impl Runner {
             }
             let ours = run.node_id.is_some();
             let space = config.workspaces.get(&workspace);
-            let here = || {
-                space
-                    .filter(|by| by.nodes.is_empty() || by.nodes.contains(&self.node))
-                    .and_then(|by| by.executable(runs::registered(by, &run)?))
-                    .is_some_and(|path| which::which_in(path, None::<&str>, ".").is_ok())
-            };
+            let file = space
+                .filter(|by| by.nodes.is_empty() || by.nodes.contains(&self.node))
+                .and_then(|by| by.executable(runs::registered(by, &run)?));
+            let here = file
+                .as_ref()
+                .is_some_and(|path| which::which_in(path, None::<&str>, ".").is_ok());
             let deferred = run.check_after.is_some() && run.started_at.is_none();
             let begins = !ours || deferred && run.evidence["cancel"] != true;
             let lock = run.batch_id.unwrap_or(run.id);
-            if stopped
-                || !(ours || here())
-                || halted(&run)
-                || begins && self.rests(config, &workspace, &run)
-                || !called.insert(lock)
-            {
+            let rests = begins && self.rests(config, &workspace, &run);
+            if !ours && !stopped {
+                let missing = file.filter(|_| !here && !rests);
+                if let Err(error) = self.note_missing(config, &run, missing).await {
+                    tracing::warn!(run = %run.id, %error, "missing project tool not noted");
+                }
+            }
+            if stopped || !(ours || here) || halted(&run) || rests || !called.insert(lock) {
                 continue;
             }
             let taken = match ours && run.check_after.is_none() {
@@ -137,6 +140,23 @@ impl Runner {
             "SELECT MIN(check_after) FROM stage_runs WHERE node_id = $1 AND state <> 'settled'",
         );
         Ok((next.bind(&self.node).fetch_one(&self.pool).await?, calls))
+    }
+
+    async fn note_missing(&self, config: &Config, run: &Run, file: Option<PathBuf>) -> Result<()> {
+        let why = file.zip(run.executor.tool()).map(|(file, tool)| {
+            let file = file.file_name().unwrap_or_default().display();
+            format!("실행할 {tool} 도구 파일({file})이 {}에 없어요", self.node)
+        });
+        let why = json!(why);
+        if run.evidence[TOOL_MISSING][&self.node] == why {
+            return Ok(());
+        }
+        mark(&self.pool, config, run, |run, _| {
+            if run.node_id.is_none() {
+                run.evidence[TOOL_MISSING][&self.node] = why;
+            }
+        })
+        .await
     }
 
     fn rests(&self, config: &Config, workspace: &str, run: &Run) -> bool {
