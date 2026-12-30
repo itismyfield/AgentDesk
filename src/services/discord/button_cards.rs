@@ -411,13 +411,11 @@ async fn load<'a>(
         return Ok(None);
     };
     if resend_message(token).is_some() && prefix == "a2c" {
-        sqlx::query("UPDATE discord_chat_cards SET expires_at=now()+interval '24 hours'
-            WHERE card_token=$1 AND revision=$2 AND channel_id=$3 AND card_message_id=$4
-              AND provider=$5 AND status='active' AND delivery_state='idle' AND displayed_revision=revision
-              AND snapshot#>>'{createSurface,surfaceId}'=$6 AND expires_at<=now()")
-            .bind(token).bind(revision).bind(i64::try_from(t.channel.get())?)
-            .bind(i64::try_from(t.message.get())?).bind(provider).bind(NOTICE)
-            .execute(pool).await?;
+        let at = (
+            i64::try_from(t.channel.get())?,
+            i64::try_from(t.message.get())?,
+        );
+        cards::renew_notice(pool, token, revision, at, provider, NOTICE).await?;
     }
     let row = sqlx::query_as::<_, (String, i64, Value)>(
         "SELECT agent_id,COALESCE(parent_channel_id,channel_id),snapshot
