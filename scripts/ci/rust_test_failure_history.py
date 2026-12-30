@@ -14,6 +14,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -267,6 +268,58 @@ def rust_log(raw):
         cases[key] = outcome, seconds if n == 1 else total
     named_failed = sum(outcome == "failed" for outcome, _ in cases.values())
     return cases, sha, observed > 0 and failed == named_failed
+
+
+def run_red(selection, report):
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("-p", "--package")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--test")
+    target.add_argument("--bin")
+    target.add_argument("--lib", action="store_true")
+    parser.add_argument("--exact", action="store_true")
+    parser.add_argument("names", nargs="+")
+    args = parser.parse_args(selection.replace(",", " ").split())
+    if not all(re.fullmatch(r"\w+(?:::\w+)*", name) for name in args.names):
+        parser.error("expected Rust test names")
+    cmd = ["cargo", "nextest", "run", "--color", "never", "--status-level", "pass",
+           "--test-threads", "1", "--no-fail-fast", "--no-tests=pass", "--retries", "0"]
+    for flag, value in [("-p", args.package), ("--test", args.test), ("--bin", args.bin)]:
+        if value is not None:
+            if not re.fullmatch(r"\w[\w-]*", value):
+                parser.error("invalid package or target")
+            cmd.extend([flag, value])
+    if args.lib:
+        cmd.append("--lib")
+    terms = [f"test(={name})" if args.exact else f"test(/(^|::){name}$/)" for name in args.names]
+    run = subprocess.run([*cmd, "-E", " | ".join(terms)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    cases, _, complete = rust_log(run.stdout)
+    missing = [n for n in args.names if not any(name == n or (not args.exact and name.endswith("::" + n))
+                                                for _, name in cases)]
+    lines = list(log_lines(run.stdout))
+    failures = sum(status == "failed" for status, _ in cases.values())
+    build = run.returncode not in (0, 4, 100)
+    verdict = "빌드 실패" if build else "시험 실패" if failures or missing or not complete else "모두 통과"
+    details = [f"{verdict} · 실행 {len(cases)}개"]
+    if build:
+        details.append(next((line[:240] for line in lines if line.startswith("error")), f"nextest rc={run.returncode}"))
+    else:
+        details.extend(f"이름 불일치 {n}" for n in missing)
+        for (_, name), (status, _) in cases.items():
+            if status == "failed":
+                reason = next((lines[i + 1] for i, line in enumerate(lines[:-1])
+                               if f"'{name}'" in line and "panicked at" in line), "단언 출력 없음")
+                details.append(f"시험 실패 {name} {reason[:240]}")
+            else:
+                details.append(f"수정 전인데 통과 {name}")
+    expected = run.returncode == 100 and complete and not missing and failures == len(cases) > 0
+    rc = 0 if expected else 4 if not build and not cases else 1
+    details.append(f"STEP_RC_RED{'' if expected else '_FAIL'}={run.returncode}")
+    log = "\n".join(details)
+    print(log)
+    report.write_text(json.dumps(dict(rc=rc, ran=len(cases), log=log, selection=selection, test_rc=run.returncode if build else 0,
+                                      sha=os.getenv("GITHUB_SHA"), run=os.getenv("GITHUB_RUN_ID")), ensure_ascii=False))
+    return rc
 
 
 def read_junit(raw, job, worker):
@@ -532,4 +585,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["red"]:
+        raise SystemExit(run_red(os.environ["RED_TESTS"], Path(os.environ["RUNNER_TEMP"]) / "red-result.json"))
     raise SystemExit(main())

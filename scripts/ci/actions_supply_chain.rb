@@ -10,7 +10,7 @@ module ActionsSupplyChain
   SWEEP = ACTIONS.merge(PR_FILES).freeze
   TRIAGE = ACTIONS.merge("issues" => "write").freeze
   PERMISSIONS = {
-    "ci-main.yml" => {"reuse_pr_sweep" => SWEEP, "rust_build" => ACTIONS},
+    "ci-main.yml" => {"red_tests" => CONTENTS, "reuse_pr_sweep" => SWEEP, "rust_build" => ACTIONS},
     "ci-main-build.yml" => {"rust_build" => ACTIONS},
     "ci-nightly.yml" => {"rust_build" => ACTIONS},
     "ci-pr.yml" => {"changes" => SWEEP, "rust_build" => ACTIONS, "base_compare" => ACTIONS,
