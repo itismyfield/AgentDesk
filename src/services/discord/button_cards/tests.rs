@@ -594,7 +594,7 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
 }
 
 #[cfg(unix)]
-async fn failed_codex_input(f: &Fixture, message: u64) -> (u64, Value) {
+async fn failed_codex_input(f: &Fixture, message: u64, codex_target: Value) -> (u64, Value) {
     use crate::services::chat::finish::test_support::native_turn::*;
     use crate::services::chat::outbound::answer_port::GatewayPort;
     use crate::services::tui_o::{
@@ -610,9 +610,8 @@ async fn failed_codex_input(f: &Fixture, message: u64) -> (u64, Value) {
         &root,
     );
     let shared = receipt_boot(&f.pool, &root, ProviderKind::Codex, 1, 42).await;
-    let target = receipt_target(&shared, &root, 42).await;
     let path = root.join("runtime/input.json");
-    let (input, ..) = effect_fixture_at(&shared, &path, 42, message, true, target).await;
+    let (input, ..) = effect_fixture_at(&shared, &path, 42, message, true, codex_target).await;
     b2b_active(&input, &shared).await;
     let capture = SupplyCapture::new(&input, &root.join("writer"), true);
     drop(capture.writer);
@@ -644,6 +643,7 @@ async fn failed_codex_input(f: &Fixture, message: u64) -> (u64, Value) {
 #[cfg(unix)]
 #[tokio::test]
 async fn expired_and_failed_notices_resend_each_surviving_input_once_after_restart_pg() {
+    use crate::services::chat::finish::test_support::native_turn::receipt_target;
     use crate::services::chat::{
         http, make_shared_data_for_tests_with_storage, outbound::answer_port::GatewayPort,
     };
@@ -659,6 +659,11 @@ async fn expired_and_failed_notices_resend_each_surviving_input_once_after_resta
     .unwrap();
     crate::config_live_reload::install(config);
     let mut f = fixture().await;
+    let codex_target = {
+        let mut codex = make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
+        Arc::get_mut(&mut codex).unwrap().provider = ProviderKind::Codex;
+        receipt_target(&codex, std::path::Path::new("/adk/hosted.sock"), 42).await
+    };
     let mut notices = Vec::new();
     for (index, text) in ["expired", "failed", "deleted", "bot"]
         .into_iter()
@@ -700,7 +705,7 @@ async fn expired_and_failed_notices_resend_each_surviving_input_once_after_resta
             .get();
             (id, f.mock.lock().unwrap().sent.last().unwrap().clone())
         } else {
-            failed_codex_input(&f, id).await
+            failed_codex_input(&f, id, codex_target.clone()).await
         };
         assert_eq!(sent["message_reference"]["message_id"], id.to_string());
         if text == "bot" {
