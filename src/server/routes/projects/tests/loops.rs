@@ -2279,6 +2279,11 @@ async fn a_run_on_a_lost_node_waits_for_it_while_others_go_on_pg() {
     world.close(back).await;
 }
 
+const LATE: &str =
+    "UPDATE stage_runs SET reserved_at = NOW() - INTERVAL '11 minutes' WHERE id = $1";
+const NO_NODE: &str =
+    "실행을 확인할 수 없어요. 작업 컴퓨터의 연결과 허용 목록, 자원과 봇 채널 연결을 확인해 주세요";
+
 #[tokio::test]
 async fn a_node_without_the_tool_file_leaves_the_run_unclaimed_pg() {
     let world = World::open().await;
@@ -2307,6 +2312,16 @@ async fn a_node_without_the_tool_file_leaves_the_run_unclaimed_pg() {
         assert!(runs[0]["node_id"].is_null());
         std::fs::write(&worker, b"").unwrap();
     }
+    world.sql(LATE, &world.runs(&item).await[0]).await;
+    engine.tick(&config).await.unwrap();
+    let item = world.waits("code", "first", "no_node").await;
+    let missing = "실행할 write 도구 파일(worker.py)이 here에 없어요";
+    assert_eq!(item["pending"]["text"], format!("{missing} · {NO_NODE}"));
+    let mut elsewhere = (*config).clone();
+    elsewhere.workspaces.get_mut("lab").unwrap().nodes = vec!["elsewhere".to_owned()];
+    runner.round(&Arc::new(elsewhere)).await.unwrap();
+    let item = world.waits("code", "first", "no_node").await;
+    assert_eq!(item["pending"]["text"], NO_NODE);
     std::fs::rename(&saved, &worker).unwrap();
     let server = world.serve(SOON);
     assert_eq!(world.steps("code", "first").await, PASSED);
@@ -2316,8 +2331,6 @@ async fn a_node_without_the_tool_file_leaves_the_run_unclaimed_pg() {
 
 #[tokio::test]
 async fn only_a_listed_node_runs_the_tools_of_a_workspace_pg() {
-    const LATE: &str =
-        "UPDATE stage_runs SET reserved_at = NOW() - INTERVAL '11 minutes' WHERE id = $1";
     let split = |source: &mut Value| {
         source["projects"]["resources"] = json!({"write": 1, "far": 1, "land": 1});
         let mut far = source["workspaces"]["lab"].clone();
@@ -2344,7 +2357,8 @@ async fn only_a_listed_node_runs_the_tools_of_a_workspace_pg() {
     let item = world.status("far", "waits", "running").await;
     let run = world.runs(&item).await.pop().unwrap();
     world.sql(LATE, &run).await;
-    world.waits("far", "waits", "no_node").await;
+    let item = world.waits("far", "waits", "no_node").await;
+    assert_eq!(item["pending"]["text"], NO_NODE);
     let item = world.status("code", "queued", "running").await;
     let why = item["status_reason"].to_string();
     assert!(!why.contains("no_node"), "{why}");
