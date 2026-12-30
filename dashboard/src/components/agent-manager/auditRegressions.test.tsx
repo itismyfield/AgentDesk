@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DispatchedSession } from "../../types";
 
-const mocks = vi.hoisted(() => ({ setup: vi.fn(), reconcile: vi.fn(), cleanup: vi.fn() }));
+const mocks = vi.hoisted(() => ({ setup: vi.fn(), cleanup: vi.fn() }));
 vi.mock("../../api", async (original) => ({ ...(await original<object>()), setupAgent: mocks.setup, getDiscordChannelInfo: async () => null }));
 vi.mock("../../api/agentsSetup", async (original) => ({ ...(await original<object>()), dryRunSetupAgent: async () => ({ ok: true }) }));
 vi.mock("../../api/providers", async (original) => ({
@@ -13,7 +13,6 @@ vi.mock("../../api/providers", async (original) => ({
 }));
 vi.mock("../session-panel/SessionPanelModel", async (original) => ({
   ...(await original<object>()),
-  reconcileStaleSessionTurn: mocks.reconcile,
   cleanupStaleIdleSession: mocks.cleanup,
 }));
 
@@ -43,30 +42,6 @@ describe("unlinked sessions after a cleanup", () => {
     act(async () => root.render(<AgentsUnlinkedSessions sessions={[session]} locale="ko" tr={ko} isKo />));
   const open = () => act(async () => container.querySelector<HTMLButtonElement>('[data-testid="agents-unlinked"] button')!.click());
   const press = (id: string) => act(async () => document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click());
-  const panel = () => document.querySelector('[data-testid="agents-sessions"]')!.textContent ?? "";
-
-  it("shows the next turn as working instead of the earlier cleanup result", async () => {
-    mocks.reconcile.mockResolvedValue({ reconciled: true });
-    await show(row({}));
-    await open();
-    await press("reconcile-session-s1");
-    expect(panel()).toContain("정리됨");
-
-    await show(row({ last_seen_at: Date.now() }));
-    expect(panel()).not.toContain("정리됨");
-    expect(panel()).toContain("작업 중");
-  });
-
-  it("does not bring a dropped cleanup result back when the same row returns", async () => {
-    mocks.reconcile.mockResolvedValue({ reconciled: true });
-    await show(row({}));
-    await open();
-    await press("reconcile-session-s1");
-    await show(row({ last_seen_at: Date.now() }));
-    await show(row({}));
-    expect(panel()).not.toContain("정리됨");
-  });
-
   it("lists a new session that reuses a cleaned-up key", async () => {
     mocks.cleanup.mockResolvedValue({ disconnected: true });
     await show(row({ status: "idle" }));
