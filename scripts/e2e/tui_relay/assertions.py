@@ -459,6 +459,19 @@ def author_relay_body(message: dict[str, Any], author_id: str | None) -> str | N
     return relay_body(message)
 
 
+def chunked_reply_complete(messages: Sequence[dict[str, Any]], *, author_id: str, expected: str) -> bool:
+    parts = [row.get("content", "") for row in messages if row.get("author", {}).get("id") == author_id]
+    for i, first in enumerate(parts):
+        if not first.startswith("a."):
+            continue
+        for j in range(i + 1, len(parts)):
+            if parts[j].endswith("END12880"):
+                if "".join(parts[i:j + 1]) != expected:
+                    raise AssertionError("body mismatch")
+                return True
+    return False
+
+
 def provider_text_present(window: Window, *, needle: str, author_id: str) -> None:
     for message in window.messages:
         body = author_relay_body(message, author_id)

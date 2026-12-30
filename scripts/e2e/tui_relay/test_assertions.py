@@ -100,6 +100,19 @@ def _wait_predicate(window: assertions.Window, needle: str) -> bool:
 
 
 class OrderedTextPresent(unittest.TestCase):
+    def test_long_reply_rejects_short_or_incomplete_delivery_when_tail_arrives(self):
+        expected = "a." + "1234567890abcdef" * 144 + "\nEND12880"
+        check = partial(assertions.chunked_reply_complete, author_id="999", expected=expected)
+        short = _reply_msg(1, "a." + "1234567890abcdef" * 100 + "\nEND12880")
+        with self.assertRaises(assertions.AssertionError):
+            check([short])
+        head, middle, tail = _reply_msg(1, "a."), _relay_msg(2, expected[2:1992]), _relay_msg(3, expected[1992:])
+        self.assertFalse(check([head, middle]))
+        self.assertTrue(check([head, middle, tail]))
+        for rows in ([head, tail], [head, middle, middle, tail]):
+            with self.assertRaises(assertions.AssertionError):
+                check(rows)
+
     def test_passes_in_order_same_message(self):
         window = _window(_relay_msg(1, "alpha then beta"))
         assertions.ordered_text_present(window, needles=["alpha", "beta"])
