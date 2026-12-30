@@ -514,7 +514,10 @@ mod send_source_tests {
     async fn expired_mailbox_retry_recovers_the_posted_notice_card() {
         use crate::services::chat::terminal::relay_e2e::discord_mock as discord;
         let mock = discord::DiscordMockState::new();
-        let text = crate::domain::outbound::alert_origin::mailbox_content("접수 확인", "n1");
+        let text = crate::domain::outbound::alert_origin::mailbox_content(
+            "접수 여부를 몰라 자동으로 다시 보내지 않아요.",
+            "n1",
+        );
         let mut message = discord::history_message_json(42, "", true);
         message["embeds"] = serde_json::json!([{
             "type":"rich", "title":"접수 확인", "color":0x3498DB, "description":text
@@ -528,7 +531,7 @@ mod send_source_tests {
             &text,
             "n1",
             Some(chrono::DateTime::UNIX_EPOCH),
-            Some("접수 확인"),
+            Some(crate::services::turn_summary_line::UNCONFIRMED_TITLE),
         )
         .await;
         server.abort();

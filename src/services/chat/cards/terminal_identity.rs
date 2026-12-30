@@ -28,7 +28,7 @@ impl TaskCardEvent {
             .and_then(|(store, call)| store.command_name(self.scope.channel_id, call));
         let name = stored
             .or_else(|| crate::domain::tool_summary::program_name(command))
-            .unwrap_or_else(|| "백그라운드 명령".into());
+            .unwrap_or_else(|| card::BACKGROUND_COMMAND_LABEL.into());
         note.summary = Some(format!("{kind}\"{name}\"{ending}").replace('&', "&amp;"));
         event
     }

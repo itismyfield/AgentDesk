@@ -63,10 +63,12 @@ pub(crate) fn recorded(result: &Value) -> Vec<ToolImage> {
     )
 }
 
+pub(crate) const DEFAULT_IMAGE_LABEL: &str = "도구 이미지";
+
 pub fn image_label(mime: &str, hash: &str, text: Option<&str>) -> Option<(String, String)> {
     let ext = mime.strip_prefix("image/")?;
     let filename = format!("{}.{ext}", &hash[..12]);
-    let payload = format!("-# 🖼️ {}", text.unwrap_or("도구 이미지"));
+    let payload = format!("-# 🖼️ {}", text.unwrap_or(DEFAULT_IMAGE_LABEL));
     Some((filename, payload))
 }
 

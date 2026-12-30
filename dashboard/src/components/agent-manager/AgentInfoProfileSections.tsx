@@ -17,7 +17,7 @@ import type { AttentionReason } from "./agentsAttention";
 import { describeDispatchedSession } from "./discord-routing";
 import type { Translator } from "./types";
 import { AgentDetailSection, DiscordDeepLinkChip, DiscordSummaryLabel, DETAIL_LIST_CLASS, DETAIL_ROW_CLASS, type DetailFold } from "./AgentInfoCardSections";
-import { isTurnSession } from "./AgentInfoCardModel";
+import { isTurnSession, sessionChannelId } from "./AgentInfoCardModel";
 import { AgentStatusBadge } from "./AgentRow";
 
 const WARNING_TONE = { error: "err", warning: "warn", info: "info" } as const;
@@ -30,6 +30,7 @@ function sessionStatus(session: DispatchedSession, tr: Translator, open: boolean
   }
   if (isTurnSession(session)) return { label: tr("작업 중", "Working"), tone: "info" };
   if (session.status === "awaiting_bg") return { label: tr("기다림", "Background wait"), tone: "warn" };
+  if (session.status === "awaiting_user") return { label: tr("답 기다리는 중", "Waiting for a reply"), tone: "warn" };
   return { label: tr("쉬는 중", "Idle"), tone: "neutral" };
 }
 
@@ -113,9 +114,7 @@ export function AgentNowSection({
           </Cap>
           <ul className={DETAIL_LIST_CLASS}>
             {nowSessions.map((session) => {
-              const targetChannelId =
-                session.thread_channel_id ?? session.resolved_thread_channel_id ?? session.thread_id ?? session.channel_id ?? null;
-              const channelInfo = resolveChannel ? resolveChannel(targetChannelId) : null;
+              const channelInfo = resolveChannel ? resolveChannel(sessionChannelId(session)) : null;
               const target = describeDispatchedSession(
                 { ...session, thread_channel_id: session.thread_channel_id ?? session.resolved_thread_channel_id ?? null },
                 channelInfo,

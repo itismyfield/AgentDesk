@@ -553,6 +553,7 @@ async fn edit_projection(
     };
     match edit {
         Ok(_) => Some(projection.closed),
+        Err(e) if super::http::is_archived_thread(&e) => Some(projection.closed),
         Err(e) => super::http::is_unknown_message(&e).then_some(true),
     }
 }

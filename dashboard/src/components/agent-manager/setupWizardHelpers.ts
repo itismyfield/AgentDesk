@@ -6,7 +6,6 @@ export const WIZARD_INPUT_STEPS = [
   "discord",
   "prompt",
   "workspace",
-  "cron",
 ] as const;
 
 type WizardStepId = (typeof WIZARD_INPUT_STEPS)[number];
@@ -20,8 +19,6 @@ export interface WizardDraft {
   promptTemplatePath: string;
   promptContent: string;
   skillsText: string;
-  cronEnabled: boolean;
-  cronSpec: string;
 }
 
 export interface ValidationResult {
@@ -100,15 +97,6 @@ export function validateWizardStep(
     case "prompt": {
       if (mode !== "duplicate" && draft.promptTemplatePath.trim().length === 0) {
         errors.push("prompt template path is required");
-      }
-      break;
-    }
-    case "cron": {
-      if (draft.cronEnabled) {
-        const fields = draft.cronSpec.trim().split(/\s+/);
-        if (fields.length < 5) {
-          errors.push("cron expression needs at least 5 fields");
-        }
       }
       break;
     }

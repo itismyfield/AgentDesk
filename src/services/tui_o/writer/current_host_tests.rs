@@ -105,7 +105,7 @@ fn actor(view: &View, absent: bool) -> (watch::Sender<bool>, watch::Receiver<boo
         writer,
         ShadowProvider::Claude,
         view.log.clone(),
-        (stopped, resumed, watch::channel(None).0, Owing::default()),
+        (stopped, resumed, Owing::default()),
     )
     .unwrap();
     (stop, ready, task, alarms)

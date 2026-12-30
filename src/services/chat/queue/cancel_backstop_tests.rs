@@ -133,69 +133,68 @@ mod waiting_input_cancel {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn http_cancel_matches_the_slash_command_on_both_hosts() {
+    async fn http_cancel_matches_the_slash_command_while_a_turn_runs() {
         let [(_, user, _), (_, bot, _), (_, synthetic, _)] = ITEMS;
-        for (hosted, base) in [(false, 7_849_710), (true, 7_849_720)] {
-            let (api, slash) = (busy_rig(base, None).await, busy_rig(base + 1, None).await);
+        let base = 7_849_710;
+        let (api, slash) = (busy_rig(base, None).await, busy_rig(base + 1, None).await);
 
-            let (provider, listed) = api
-                .registry
-                .waiting_inputs(api.channel, None)
-                .await
-                .ok()
-                .unwrap();
-            assert_eq!(provider.as_deref(), Some("claude"));
-            let listed: Vec<_> = (listed.iter())
-                .map(|input| (input.message_id, input.source))
-                .collect();
-            let expected = [synthetic, bot, user];
-            assert_eq!(listed, expected.map(|id| (id, "queued")), "hosted={hosted}");
+        let (provider, listed) = api
+            .registry
+            .waiting_inputs(api.channel, None)
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(provider.as_deref(), Some("claude"));
+        let listed: Vec<_> = (listed.iter())
+            .map(|input| (input.message_id, input.source))
+            .collect();
+        let expected = [synthetic, bot, user];
+        assert_eq!(listed, expected.map(|id| (id, "queued")));
 
-            let one = api.cancel(Some(bot)).await;
-            assert_eq!(
-                (one.outcome, one.removed_count, one.remaining),
-                ("cancelled", 1, Some(2))
-            );
-            assert_eq!(one.removed[0].message_id, bot);
-            let shared = &slash.shared;
-            let removed = mailbox_cancel_queued_primary_message(
-                shared,
-                &ProviderKind::Claude,
-                slash.channel,
-                MessageId::new(bot),
-            );
-            assert!(removed.await.removed.is_some());
-            assert_eq!(api.ids().await, [synthetic, user]);
-            assert_eq!(slash.ids().await, api.ids().await);
-            assert_eq!((api.banned(), slash.banned()), (vec![bot], vec![bot]));
+        let one = api.cancel(Some(bot)).await;
+        assert_eq!(
+            (one.outcome, one.removed_count, one.remaining),
+            ("cancelled", 1, Some(2))
+        );
+        assert_eq!(one.removed[0].message_id, bot);
+        let shared = &slash.shared;
+        let removed = mailbox_cancel_queued_primary_message(
+            shared,
+            &ProviderKind::Claude,
+            slash.channel,
+            MessageId::new(bot),
+        );
+        assert!(removed.await.removed.is_some());
+        assert_eq!(api.ids().await, [synthetic, user]);
+        assert_eq!(slash.ids().await, api.ids().await);
+        assert_eq!((api.banned(), slash.banned()), (vec![bot], vec![bot]));
 
-            for gone in [bot, 1_000_000_000_000_849_799, ACTIVE] {
-                let none = api.cancel(Some(gone)).await;
-                assert_eq!(
-                    (none.outcome, none.removed_count, none.remaining),
-                    ("not_waiting", 0, Some(2))
-                );
-            }
-
-            let all = api.cancel(None).await;
-            let cleared =
-                mailbox_cancel_all_waiting(shared, &ProviderKind::Claude, slash.channel).await;
+        for gone in [bot, 1_000_000_000_000_849_799, ACTIVE] {
+            let none = api.cancel(Some(gone)).await;
             assert_eq!(
-                (all.outcome, all.removed_count, all.remaining),
-                ("cancelled", 2, Some(0))
+                (none.outcome, none.removed_count, none.remaining),
+                ("not_waiting", 0, Some(2))
             );
-            assert_eq!(
-                all.removed_count,
-                cleared.queued.len() + cleared.retained.len()
-            );
-            assert!(api.ids().await.is_empty() && slash.ids().await.is_empty());
-            assert_eq!(
-                (api.banned(), slash.banned()),
-                (vec![bot, user], vec![bot, user])
-            );
-            api.assert_turn_runs().await;
-            slash.assert_turn_runs().await;
         }
+
+        let all = api.cancel(None).await;
+        let cleared =
+            mailbox_cancel_all_waiting(shared, &ProviderKind::Claude, slash.channel).await;
+        assert_eq!(
+            (all.outcome, all.removed_count, all.remaining),
+            ("cancelled", 2, Some(0))
+        );
+        assert_eq!(
+            all.removed_count,
+            cleared.queued.len() + cleared.retained.len()
+        );
+        assert!(api.ids().await.is_empty() && slash.ids().await.is_empty());
+        assert_eq!(
+            (api.banned(), slash.banned()),
+            (vec![bot, user], vec![bot, user])
+        );
+        api.assert_turn_runs().await;
+        slash.assert_turn_runs().await;
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -8,7 +8,7 @@ use crate::services::tui_o::repost::probe::evidence::{FIRST_PASS_AFTER, SECOND_P
 use crate::services::tui_o::repost::runner::ChannelTurn;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::ledger::confirmed_post;
-use crate::services::tui_o::writer::actor::{Actor, POLL_INTERVAL, run_projecting};
+use crate::services::tui_o::writer::actor::{Actor, POLL_INTERVAL, run_channel};
 use crate::services::tui_o::writer::binding::{BindingCause, BindingEvent, BindingTarget};
 use crate::services::tui_o::writer::pieces::UnitDeriver;
 use crate::services::tui_o::writer::rotation::Sources;
@@ -473,13 +473,12 @@ async fn inflight_cleanup(
 
     let (stop, stopped) = watch::channel(false);
     let (resumed, mut running) = watch::channel(false);
-    let actor = tokio::spawn(run_projecting(
+    let actor = tokio::spawn(run_channel(
         writer,
         ShadowProvider::Claude,
         bindings.clone(),
         stopped,
         resumed,
-        watch::channel(None).0,
     ));
     wall_wait("second confirmation entered transport", async {
         let _ = running.wait_for(|ready| *ready).await.unwrap();
@@ -679,16 +678,14 @@ async fn idle_repost_shares_30s_refresh_discovers_remote_admission_and_wakes_on_
     let bindings = Arc::new(ChannelBindingLog::new(ch_wake, ShadowProvider::Codex));
     let (stop_tx, stop_rx) = watch::channel(false);
     let (resumed_tx, _resumed_rx) = watch::channel(false);
-    let (unsettled_tx, _unsettled_rx) = watch::channel(None);
     let boot_before = acquires("tui_o.repost");
     let handle = tokio::spawn(
-        run_projecting(
+        run_channel(
             writer_wake,
             ShadowProvider::Codex,
             bindings,
             stop_rx,
             resumed_tx,
-            unsettled_tx,
         )
         .with_subscriber(dispatch),
     );
@@ -762,13 +759,12 @@ async fn end_process_as_the_second_confirmation_falls_due(
 ) {
     let (stop, stopped) = watch::channel(false);
     let (resumed, mut resumption) = watch::channel(false);
-    let actor = tokio::spawn(run_projecting(
+    let actor = tokio::spawn(run_channel(
         writer,
         ShadowProvider::Claude,
         bindings.clone(),
         stopped,
         resumed,
-        watch::channel(None).0,
     ));
     resumption.wait_for(|resumed| *resumed).await.unwrap();
     append_restart_end(harness, path, binding, None);

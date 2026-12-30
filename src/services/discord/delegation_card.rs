@@ -208,7 +208,9 @@ pub async fn edit(
     .await
     {
         Ok(_) => Ok(()),
-        Err(error) if http::is_unknown_message(&error) => Ok(()),
+        Err(error) if http::is_unknown_message(&error) || http::is_archived_thread(&error) => {
+            Ok(())
+        }
         Err(error) => Err(error.to_string()),
     }
 }

@@ -14,6 +14,9 @@ use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
 
+use super::super::hook_output_guard::{
+    HookOutputGuardError, HookOutputInspection, inspect_claude_hook_output,
+};
 use super::HookEventKind;
 mod resume_start;
 use super::adoption_retry::{self, AdoptionHttp, DurableKind, NotDurableReason};
@@ -223,6 +226,52 @@ pub fn observe_binding_hook(
 pub(super) fn current_context(provider: &str, context: &BindingContext) -> bool {
     execution_context(provider, &context.execution_nonce)
         .is_ok_and(|canonical| canonical == *context)
+}
+
+pub(super) fn inspect_claude_output(
+    payload: &Value,
+    projects_root: Option<&std::path::Path>,
+    context: Option<&BindingContext>,
+    routed: &str,
+    native: &str,
+) -> Result<HookOutputInspection, HookOutputGuardError> {
+    if let Some(claim) = context
+        && let Ok(saved) = execution_context("claude", &claim.execution_nonce)
+        && let Some(root) = saved.provider_root.as_deref()
+    {
+        if &saved != claim
+            || saved.owner_runtime_root != current_tmux_owner_marker()
+            || !matches_session(&saved, routed, native)
+        {
+            return Err(HookOutputGuardError::ExecutionMismatch);
+        }
+        return inspect_claude_hook_output(payload, Some(root), Some(native));
+    }
+    inspect_claude_hook_output(payload, projects_root, None)
+}
+
+fn matches_session(saved: &BindingContext, routed: &str, native: &str) -> bool {
+    let expected = saved.expected_native_session_id.as_deref();
+    if routed != native && expected != Some(routed) {
+        return false;
+    }
+    if expected == Some(native) {
+        return true;
+    }
+    saved.channel_id.is_some_and(|channel| {
+        crate::services::tui_prompt_dedupe::binding_events::claude_history(
+            channel,
+            &saved.tmux_session,
+            Some(&saved.execution_nonce),
+        )
+        .is_ok_and(|(pin, history)| {
+            history.complete
+                && history.awaiting.is_none()
+                && history.current.is_some_and(|visit| {
+                    visit.session == native && pin.is_some() && visit.pin == pin
+                })
+        })
+    })
 }
 
 pub(super) fn wake_writer(accepted: bool, event: &super::HookEvent) {

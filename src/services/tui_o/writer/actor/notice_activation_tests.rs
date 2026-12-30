@@ -704,12 +704,7 @@ async fn announced(
         writer,
         ShadowProvider::Claude,
         Arc::new(ChannelBindingLog::new(CHANNEL, ShadowProvider::Claude)),
-        (
-            stopped,
-            watch::channel(false).0,
-            watch::channel(None).0,
-            Owing::default(),
-        ),
+        (stopped, watch::channel(false).0, Owing::default()),
         Some(NativePort {
             inner: Arc::new(sent),
         }),

@@ -413,6 +413,7 @@ impl View {
                 CARDS.remove(&id.1);
                 Ok(false)
             }
+            Err(error) if super::http::is_archived_thread(&error) => Ok(true),
             edit => edit.map(|_| true),
         }
     }
