@@ -342,6 +342,7 @@ async fn remote_stage(provider: &str, parent: u64) -> (World, Config) {
     })).unwrap();
     config.cluster = binding.cluster;
     config.agents = binding.agents;
+    config.agy_acp.enabled = provider == "antigravity";
     config.tui_o = binding.tui_o;
     install(config.clone());
 

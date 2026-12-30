@@ -1382,20 +1382,35 @@ fn agy_model_and_effort_choices_come_from_the_recorded_opening() {
 
         let picker = rig.invoke(&data, "model", None).await;
         let card = &picker["replies"][0]["data"];
-        let options = card["components"][0]["components"][0]["options"].as_array();
-        let mut current = Vec::new();
-        let mut targets = std::collections::BTreeSet::new();
-        for option in options.unwrap() {
-            let value = option["value"].as_str().unwrap();
-            if let Some((provider, model)) = value.split_once('|') {
-                assert!(!model.is_empty());
-                targets.insert(provider);
-            } else {
-                current.push(value);
+        let rows = card["components"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        for provider in ["claude", "codex", "antigravity"] {
+            let id = format!(
+                "agentdesk:model-picker:{}:{provider}",
+                discord_mock::CHANNEL_ID
+            );
+            let row = rows
+                .iter()
+                .find(|row| row["components"][0]["custom_id"] == id)
+                .unwrap_or_else(|| panic!("missing {id}"));
+            let menus = row["components"].as_array().unwrap();
+            assert_eq!(menus.len(), 1);
+            let options: Vec<_> = menus[0]["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|option| option["value"].as_str().unwrap())
+                .collect();
+            assert!(!options.is_empty());
+            assert!(
+                options
+                    .iter()
+                    .all(|model| !model.is_empty() && !model.contains('|'))
+            );
+            if provider == "antigravity" {
+                assert_eq!(options, ids);
             }
         }
-        assert_eq!(current, ids);
-        assert_eq!(targets, ["claude", "codex"].into());
 
         let neon = with_default(&["low", "high", "xhigh"]);
         assert_eq!(rig.effort_choices(&data, "").await, neon, "opening model");

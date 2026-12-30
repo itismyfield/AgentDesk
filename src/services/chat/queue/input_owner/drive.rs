@@ -106,6 +106,7 @@ struct Lane {
     request: Mutex<Option<Request>>,
     changed: Notify,
     passing: AtomicBool,
+    steering: tokio::sync::Mutex<()>,
 }
 
 struct Request {
@@ -629,7 +630,8 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
     let mut stalled = false;
     let mut settle = pass != Pass::Recheck;
     let mut held_front = None;
-    while let Some((front, timed)) = grant(&drive, stalled, pass).await {
+    let lane = lane(drive.channel, &drive.mailbox);
+    while let Some((front, timed, _order)) = next_grant(&lane, &drive, stalled, pass).await {
         let message = front.1.message_id;
         let judged = front.clone();
         if timed {
@@ -847,7 +849,19 @@ pub(crate) async fn prefer_idle_imessage(mailbox: &ChannelMailboxHandle, front: 
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-support"))]
 async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)> {
+    next_grant(&lane(drive.channel, &drive.mailbox), drive, stalled, pass)
+        .await
+        .map(|(front, timed, _)| (front, timed))
+}
+
+async fn next_grant<'a>(
+    lane: &'a Lane,
+    drive: &Drive,
+    stalled: bool,
+    pass: Pass,
+) -> Option<(Front, bool, Option<tokio::sync::MutexGuard<'a, ()>>)> {
     use crate::services::session_host::surface_policy::uses_relay;
     use ProviderKind::{Antigravity, Claude, Codex};
 
@@ -856,20 +870,25 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
     }
     let episode = staged(drive).then(|| wall_ms(drive.channel));
     let recheck = matches!(pass, Pass::Recheck | Pass::Steer);
-    let running = drive.mailbox.has_active_turn().await.unwrap_or(true);
     let shutdown = drive.shutdown.clone();
     let channel = drive.channel;
+    let mut order = None;
     let steering = if let Some(super::delay_notice::DelayNotice::Discord(shared)) = &drive.notice
         && shared.provider == Antigravity
         && let Some(pool) = &shared.pg_pool
         && let Some(seat) =
             crate::services::agy_acp::recorded_steering::active_for(channel, Antigravity.as_str())
-        && crate::db::agents::can_join_turn(pool, channel, Antigravity.as_str()).await
     {
-        Some(seat)
+        // A wake can already be delivering the older input when a live offer
+        // drains the queue. Wait for that handoff before checking the front.
+        order = Some(lane.steering.lock().await);
+        crate::db::agents::can_join_turn(pool, channel, Antigravity.as_str())
+            .await
+            .then_some(seat)
     } else {
         None
     };
+    let running = drive.mailbox.has_active_turn().await.unwrap_or(true);
     let granted = drive
         .mailbox
         .v2_request(move |slot| {
@@ -933,12 +952,12 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
                     owner.open_episode(&front, now);
                 }
                 let number = owner.grant_number_of(&front);
-                Ok(Ok((front, number)))
+                Ok(Ok((front, number, eligible.is_some())))
             })
             .unwrap_or(Ok(Err(None)))
         })
         .await;
-    let (front, number) = match granted {
+    let (front, number, joining) = match granted {
         Ok(Ok(granted)) => granted,
         Ok(Err(refused)) => {
             if let Some(FrontState {
@@ -958,7 +977,7 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
     if withdraw_on_shutdown(&drive.mailbox, drive.shutdown.as_ref(), &front, number).await {
         return None;
     }
-    Some((front, episode.is_some()))
+    Some((front, episode.is_some(), order.filter(|_| joining)))
 }
 
 pub async fn withdraw_on_shutdown(

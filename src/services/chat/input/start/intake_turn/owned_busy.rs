@@ -66,10 +66,14 @@ pub async fn handoff(
                 .map_err(|_| veto(Cause::SessionSwitch, "session_transition_busy"))?;
             if origin == InputOrigin::Discord
                 && let Some(shared) = runtime
-                && !shared.ready_for_input(id, false).await
+                && let Some(pool) = &shared.pg_pool
+                && !crate::db::agents::can_join_turn(pool, channel, provider.as_str()).await
             {
                 hold_start(mailbox, id, &front).await;
                 drop(guard);
+                if let Some(token) = &row.token {
+                    shared.native_effects().settle_idle(id, token).await;
+                }
                 let _ = shared.transfer_waiting(id).await;
                 return Err(veto(Cause::SessionSwitch, "channel_ai_transition"));
             }

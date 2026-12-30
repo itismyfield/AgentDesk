@@ -915,14 +915,20 @@ impl SharedData {
         }
         let mailbox = source.mailbox(channel);
         loop {
-            let claimed = mailbox
+            let (claimed, cancelled) = mailbox
                 .v2_request(move |slot| {
                     if !managed {
-                        return Ok(None);
+                        return Ok((None, false));
                     }
-                    slot.as_mut().ok_or("queue not adopted")?.claim_transfer()
+                    let q = slot.as_mut().ok_or("queue not adopted")?;
+                    let pending = q.effort_blocks(None);
+                    Ok((q.claim_transfer()?, pending && !q.effort_blocks(None)))
                 })
                 .await?;
+            if cancelled {
+                let notice = "AI를 바꿔서 추론 강도 변경 때 멈춘 답변을 자동으로 이어 쓰지 않아요.";
+                let _ = source.say(channel, notice, false).await;
+            }
             let Some((front, number)) = claimed else {
                 break;
             };
