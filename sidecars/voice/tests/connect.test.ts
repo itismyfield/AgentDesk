@@ -438,6 +438,7 @@ test('voice_cancel_reaches_a_request_that_still_waits_for_its_verdict', async t 
 
 test('voice_request_waiting_for_its_verdict_when_the_call_ends_is_settled_exactly_once', async t => {
   for (const [name, pending, setup, expected] of [['harmless', 'effectWait', { effect: 'none' }, [1, 0, 0]], ['one of the four', 'effectWait', { effect: 'delete' }, [0, 1, 0]],
+    ['worker without a channel', 'effectWait', { effect: 'delete', bindings: [] }, [0, 0, 1]],
     ['nobody to hand it to', 'effectWait', { effect: 'none', agentsDown: true }, [0, 0, 1]], ['decision post still being written', 'posting', { effect: 'delete' }, [0, 1, 0]]] as const) await t.test(name, async child => {
     const f = await room(child), verdict = Promise.withResolvers<void>()
     Object.assign(f.state, { answer: 'work', route: 'helper', [pending]: verdict.promise }, setup)
@@ -553,15 +554,6 @@ test('voice_approval_during_the_call_announces_the_worker_once_without_a_second_
   assert.deepEqual(f.played.filter(text => text.includes('시작했어')), ['오비서가 시작했어.'])
   assert.match(f.played.at(-1)!, /정리했어/)
   assert.deepEqual([f.state.approvals, f.state.handoffs], [1, []])
-})
-
-test('voice_decision_without_a_bound_worker_channel_is_not_redirected', async t => {
-  const f = await room(t)
-  Object.assign(f.state, { answer: 'work', bindings: [] })
-  await f.say('오비서한테 초안을 지우라고 해 줘')
-  await f.drain()
-  assert.deepEqual([f.state.approvals, f.state.handoffs], [0, []])
-  assert.match(f.played.at(-1)!, /글방/)
 })
 
 test('voice_request_delivery and voice_departure_keeps_text', async t => {

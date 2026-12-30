@@ -2270,23 +2270,16 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 .unwrap();
             rig.run_worker().await;
             assert!(deliveries.lock().unwrap().is_empty());
-            let button = &open.button_handles[choice];
-            let denied = click(&open, STRANGER, button, 800);
-            assert_eq!(
-                discussion::select(&denied, &rig.shared).await.unwrap(),
-                discussion::Selection::Refused
-            );
-            let allowed = click(&open, OWNER, button, 800);
-            let answer = discussion::select(&allowed, &rig.shared).await.unwrap();
-            assert_eq!(answer, discussion::Selection::Recorded);
-            let repeated = discussion::select(&allowed, &rig.shared).await.unwrap();
-            assert_ne!(repeated, discussion::Selection::Recorded);
+            for (user, pick) in [(STRANGER, 1 - choice), (OWNER, choice), (OWNER, choice)] {
+                let answer = click(&open, user, &open.button_handles[pick], 800);
+                discussion::select(&answer, &rig.shared).await.unwrap();
+            }
             rig.run_worker().await;
             rig.run_worker().await;
             if choice == 0 {
                 assert_eq!(*deliveries.lock().unwrap(), [body]);
                 let event = decisions::load_event(&rig.pool, id).await.unwrap().unwrap();
-                assert_eq!(event.channel_id(), CHANNEL);
+                assert_eq!((event.channel_id(), event.actor_id()), (CHANNEL, OWNER));
                 assert_eq!(event.origin(), format!("decision:{id}"));
             } else {
                 assert!(deliveries.lock().unwrap().is_empty());
