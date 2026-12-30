@@ -1,4 +1,5 @@
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::{
@@ -61,14 +62,26 @@ pub async fn is_thread_worker(pool: &PgPool, channel: u64) -> Result<bool, sqlx:
     .await
 }
 
-pub async fn worker_channels(pool: &PgPool, agent: &str) -> Result<Vec<u64>, Refusal> {
+pub fn key_hash(key: &str) -> String {
+    hex::encode(Sha256::digest(key))
+}
+
+pub async fn worker_channels(
+    pool: &PgPool,
+    agent: &str,
+    requester_key: Option<&str>,
+) -> Result<Vec<u64>, Refusal> {
     let targets: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT action FROM audit_logs
           WHERE entity_type = $1 AND detail ? 'thread_parent'
-            AND detail->>'requester_agent' = $2",
+            AND detail->>'requester_agent' = $2
+            AND NOT EXISTS (SELECT 1 FROM audit_logs known
+              WHERE known.entity_type = $1 AND known.detail->>'requester_agent' = $2
+                AND known.detail->>'requester_key' = $3)",
     )
     .bind(TARGET_AUDIT_TYPE)
     .bind(agent.trim())
+    .bind(requester_key)
     .fetch_all(pool)
     .await
     .map_err(|_| (503, "delegation_state_unavailable"))?;

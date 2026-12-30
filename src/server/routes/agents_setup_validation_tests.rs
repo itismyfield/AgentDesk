@@ -153,6 +153,97 @@ impl Definitions {
 }
 
 #[tokio::test]
+async fn codex_only_registration_and_execution_lookup_agree_pg() {
+    use crate::domain::agent_handoff::AgentHandoffChannelKind;
+    use crate::services::{chat::handoff::handoff_channel, cluster::agent_execution_node};
+    let fixture = Definitions::open("codex registration").await;
+    let request = json!({"id":"solo", "name":"Solo", "discord_channel_cdx": CHANNEL});
+    let (_, Json(created)) = agents_crud::create_agent(
+        State(fixture.state.clone()),
+        Json(serde_json::from_value(request).unwrap()),
+    )
+    .await
+    .unwrap();
+    let registered = serde_json::to_value(created).unwrap();
+    let bindings = agents::load_agent_channel_bindings_pg(&fixture.pool, "solo")
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, provider, channel) =
+        handoff_channel(&bindings, "solo", AgentHandoffChannelKind::Cc).unwrap();
+    assert_eq!(provider, ProviderKind::Codex);
+    assert_eq!(channel.to_string(), CHANNEL);
+    assert!(
+        agent_execution_node::set(
+            &fixture.pool,
+            "solo",
+            &agent_execution_node::AgentExecutionNode {
+                default_node_id: Some("worker".into())
+            }
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        agent_execution_node::for_channel(&fixture.pool, CHANNEL)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("worker")
+    );
+    assert_eq!(registered["agent"]["provider"], "codex");
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn setup_restores_files_when_commit_is_rejected_pg() {
+    let agents = Definitions::open("setup commit").await;
+    agents
+        .create(json!({"id": "existing", "name": "Existing"}))
+        .await
+        .unwrap();
+    let original = std::fs::read(agents.path()).unwrap();
+    let root = agents.root.path();
+    std::fs::write(root.join("template.md"), "prompt").unwrap();
+    std::fs::create_dir_all(crate::runtime_layout::managed_skills_root(root).join("review"))
+        .unwrap();
+    let manifest = crate::runtime_layout::managed_skills_manifest_path(root);
+    let skills = std::fs::read(&manifest).ok();
+    sqlx::raw_sql(
+        "CREATE FUNCTION reject_setup() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'setup commit refused'; END $$;
+        CREATE CONSTRAINT TRIGGER refuse_setup AFTER INSERT ON agents
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_setup()",
+    )
+    .execute(&agents.pool)
+    .await
+    .unwrap();
+    let request = AgentSetupBody {
+        skills: vec!["review".into()],
+        dry_run: false,
+        ..body(Path::new("template.md"), "rejected")
+    };
+    let (status, Json(report)) = setup_agent(State(agents.state.clone()), Json(request)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|e| e.message.contains("setup commit refused"))
+    );
+    assert_eq!(std::fs::read(agents.path()).unwrap(), original);
+    assert_eq!(std::fs::read(manifest).ok(), skills);
+    assert!(!root.join("workspaces/rejected").exists());
+    assert!(
+        !crate::runtime_layout::managed_agents_root(root)
+            .join("rejected/IDENTITY.md")
+            .exists()
+    );
+    assert!(report.rolled_back.iter().any(|r| r.step == CONFIG));
+    agents.close().await;
+}
+
+#[tokio::test]
 async fn an_edited_agent_survives_restarts_and_a_failed_config_write_changes_nothing_pg() {
     let agents = Definitions::open("agent edit").await;
     let create = json!({"id": AGENT, "name": "Wizard", "discord_channel_id": CHANNEL});

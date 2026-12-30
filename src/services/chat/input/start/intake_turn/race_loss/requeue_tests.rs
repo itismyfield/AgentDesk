@@ -14,6 +14,70 @@ fn user_intervention(id: u64, text: &str) -> Intervention {
 }
 
 #[tokio::test]
+async fn clear_after_attachment_take_wins_over_a_deferred_start() {
+    use crate::services::chat::{actions::clear_channel_session_state, outbound::channel::turn_io};
+    let root = tempfile::tempdir().unwrap();
+    let _env = crate::config::set_agentdesk_root_for_test(root.path());
+    let shared = crate::services::chat::make_shared_data_for_tests();
+    let channel = ChannelId::new(930_700_000_000_203);
+    let append = async |file: &'static str| {
+        let mut core = shared.core.lock().await;
+        core.session_entry(channel)
+            .pending_uploads
+            .push(file.into());
+    };
+    append("old").await;
+    let mut input = ChannelInput::new(&shared, channel, Vec::new(), false);
+    assert!(!input.take().await);
+    let http = Arc::new(poise::serenity_prelude::Http::new(""));
+    let io = turn_io(&http);
+    clear_channel_session_state(io, &shared, &ProviderKind::Claude, channel, "/clear")
+        .await
+        .unwrap();
+    append("new").await;
+    input.deferred(&CancelToken::new(), None).await;
+    let core = shared.core.lock().await;
+    let session = &core.sessions[&channel];
+    assert!(session.cleared);
+    let expected: PendingUploads = vec!["new".into()];
+    assert_eq!(session.pending_uploads, expected);
+}
+
+#[tokio::test]
+async fn temporary_attachment_failure_restores_only_session_files() {
+    use crate::services::cluster::attachment_transfer::uploads::{
+        AttachmentMessageIdentity, BundleRef, Upload,
+    };
+    let shared = crate::services::chat::make_shared_data_for_tests();
+    let channel = ChannelId::new(930_700_000_000_204);
+    let attachment = Upload::Bundle(BundleRef {
+        bundle_id: uuid::Uuid::new_v4(),
+        identity: AttachmentMessageIdentity {
+            provider: "claude".into(),
+            channel_id: channel.to_string(),
+            user_msg_id: "9307502".into(),
+        },
+        source_count: 1,
+    });
+    {
+        let mut core = shared.core.lock().await;
+        let session = core.session_entry(channel);
+        session.pending_uploads.push(attachment.clone());
+        session.cleared = true;
+    }
+    let mut input = ChannelInput::new(&shared, channel, vec!["queued".into()], true);
+    input.take().await;
+    assert!(matches!(
+        input.prepare_uploads(None, &CancelToken::new()).await,
+        Err(ReadError::Temporary(_))
+    ));
+    let core = shared.core.lock().await;
+    let session = &core.sessions[&channel];
+    assert_eq!(session.pending_uploads, [attachment]);
+    assert!(session.cleared);
+}
+
+#[tokio::test]
 async fn owner_return_preserves_marker_rejects_wrong_lease_and_runs_once() {
     let root = tempfile::tempdir().unwrap();
     let _env = crate::config::set_agentdesk_root_for_test(root.path());

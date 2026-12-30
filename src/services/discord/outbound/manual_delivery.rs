@@ -18,7 +18,7 @@ use crate::services::chat::http::{
     classify_discord_post_error, dispatch_channel_message_with_policy as post_text,
 };
 use crate::services::chat::outbound::delivery::{
-    deliver_outbound as deliver_v3_outbound, delivery_raw_message_id, first_raw_message_id,
+    delivery_raw_message_id, first_raw_message_id, try_deliver_outbound,
 };
 use crate::services::chat::outbound::message::DiscordOutboundMessage;
 use crate::services::chat::outbound::policy::DiscordOutboundPolicy;
@@ -109,24 +109,38 @@ pub(super) enum ManualDeliveryOutcome {
         detail: String,
     },
     Refused {
+        status: &'static str,
         detail: String,
     },
 }
 
+pub(super) fn post_status(
+    error: &DispatchMessagePostError,
+    transient: &'static str,
+) -> &'static str {
+    match error.http_status().map(|status| status.as_u16()) {
+        Some(403) => "403 Forbidden",
+        Some(404) => "404 Not Found",
+        Some(409) => "409 Conflict",
+        Some(429) => "429 Too Many Requests",
+        Some(502) => "502 Bad Gateway",
+        _ if error.is_transient() => transient,
+        _ => "422 Unprocessable Entity",
+    }
+}
+
 impl ManualDeliveryOutcome {
     fn from_post_error(error: DispatchMessagePostError) -> Self {
-        let detail = error.to_string();
-        if error.is_transient() {
-            Self::Failed { detail }
-        } else {
-            Self::Refused { detail }
+        Self::Refused {
+            status: post_status(&error, "500 Internal Server Error"),
+            detail: error.to_string(),
         }
     }
 
     pub(super) fn failure_status(&self) -> &'static str {
         match self {
             Self::Conflict { .. } => "409 Conflict",
-            Self::Refused { .. } => "422 Unprocessable Entity",
+            Self::Refused { status, .. } => status,
             _ => "500 Internal Server Error",
         }
     }
@@ -144,6 +158,7 @@ impl TextStyle {
 }
 #[derive(Clone)]
 pub(super) struct SerenityManualOutboundClient {
+    pub(super) slots: Option<Arc<crate::services::chat::discord_io::ApiSlots>>,
     pub(super) http: Arc<serenity::Http>,
     pub(super) style: TextStyle,
     pub(super) preview_parent: Option<ChannelId>,
@@ -334,7 +349,17 @@ pub(super) async fn post_with_stored_nonce<C: DiscordOutboundClient>(
     )
     .with_create_nonce(nonce);
     let dedup = crate::services::chat::outbound::shared_outbound_deduper();
-    let result = deliver_v3_outbound(client, dedup, message).await;
+    let result = try_deliver_outbound(client, dedup, message)
+        .await
+        .map_err(|error| {
+            (
+                post_status(&error, "503 Service Unavailable"),
+                error.to_string(),
+            )
+        })?;
+    if let DeliveryResult::ConfirmedMissing { reason } = result {
+        return Err(("404 Not Found", reason));
+    }
     if let DeliveryResult::PermanentFailure { reason, .. } = result {
         return Err(("422 Unprocessable Entity", reason));
     }
@@ -361,7 +386,11 @@ async fn deliver_manual_v3_text<C: DiscordOutboundClient>(
         outbound_msg = outbound_msg.with_summary(summary.to_string());
     }
 
-    match deliver_v3_outbound(client, dedup, outbound_msg).await {
+    let result = match try_deliver_outbound(client, dedup, outbound_msg).await {
+        Ok(result) => result,
+        Err(error) => return ManualDeliveryOutcome::from_post_error(error),
+    };
+    match result {
         DeliveryResult::Sent { messages, .. } => ManualDeliveryOutcome::Sent {
             message_id: first_raw_message_id(&messages).unwrap_or_default(),
             delivery: None,
@@ -386,10 +415,14 @@ async fn deliver_manual_v3_text<C: DiscordOutboundClient>(
         DeliveryResult::Skip { reason } | DeliveryResult::TransientFailure { reason, .. } => {
             ManualDeliveryOutcome::Failed { detail: reason }
         }
-        DeliveryResult::PermanentFailure { reason, .. }
-        | DeliveryResult::ConfirmedMissing { reason } => {
-            ManualDeliveryOutcome::Refused { detail: reason }
-        }
+        DeliveryResult::PermanentFailure { reason, .. } => ManualDeliveryOutcome::Refused {
+            status: "422 Unprocessable Entity",
+            detail: reason,
+        },
+        DeliveryResult::ConfirmedMissing { reason } => ManualDeliveryOutcome::Refused {
+            status: "404 Not Found",
+            detail: reason,
+        },
     }
 }
 
@@ -569,6 +602,9 @@ impl SerenityManualOutboundClient {
         use crate::services::chat::session_runtime::known_thread_parent;
         use crate::services::session_host::surface_policy::{Relation, relation};
         let channel = parse_channel_id(target_channel)?;
+        if let Some(slots) = &self.slots {
+            crate::services::chat::discord_io::rate_limit_wait(slots, channel).await;
+        }
         let hint = self.preview_parent.filter(|_| {
             known_thread_parent(channel).is_none() && relation(channel.get()) == Relation::NotChild
         });

@@ -513,17 +513,7 @@ pub async fn send_handler(
 #[cfg(test)]
 mod tests;
 
-fn parse_status_code(s: &str) -> StatusCode {
-    match s {
-        "200 OK" => StatusCode::OK,
-        "400 Bad Request" => StatusCode::BAD_REQUEST,
-        "403 Forbidden" => StatusCode::FORBIDDEN,
-        "404 Not Found" => StatusCode::NOT_FOUND,
-        "500 Internal Server Error" => StatusCode::INTERNAL_SERVER_ERROR,
-        "503 Service Unavailable" => StatusCode::SERVICE_UNAVAILABLE,
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
-    }
-}
+use crate::utils::http_status::parse_health_status_code as parse_status_code;
 
 pub async fn card_handler(
     State(state): State<AppState>,

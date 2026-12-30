@@ -42,6 +42,7 @@ pub const STORE_DIR_NAME: &str = "o_store";
 pub const ERA_FILE: &str = "o_era";
 pub const INIT_FILE: &str = "init";
 pub const LEDGER_FILE: &str = "ledger.jsonl";
+const ANCHOR_BINDINGS_FILE: &str = "anchor_bindings.jsonl";
 pub const SPOOL_DIR: &str = "spool";
 pub const CURSOR_DIR: &str = "cursor";
 

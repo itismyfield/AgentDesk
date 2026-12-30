@@ -175,10 +175,11 @@ pub trait DiscordPort: Send + Sync + 'static {
         channel: u64,
         caption: String,
         origin: Option<output::Artifact>,
+        reply_to: Option<u64>,
         bytes: Vec<u8>,
         filename: String,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
-        let _ = (channel, caption, origin, bytes, filename);
+        let _ = (channel, caption, origin, reply_to, bytes, filename);
         std::future::ready(PostOutcome::Withheld(
             "writer port has no attachment upload".into(),
         ))
