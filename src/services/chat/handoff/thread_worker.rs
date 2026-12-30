@@ -5,7 +5,7 @@ use super::{
     AgentHandoffError, AgentHandoffTurnResponse, HandoffInput, ReplyRoute, ThreadWorkerHandoff,
     build_agent_handoff_content,
 };
-use crate::services::agents::delegation::{record_target, request_title};
+use crate::services::agents::delegation::record_target;
 use crate::services::chat::input::HeadlessTurnStartError;
 use crate::services::chat::status::{HealthRegistry, HttpStart, ThreadTurnRuntime};
 use crate::services::routines::discord_port::RoutineBotHttpPort;
@@ -54,9 +54,8 @@ impl ThreadWorkerHandoff<'_> {
                     .input_target(provider.as_str(), parent, true)
                     .await
                     .map_err(unavailable)?;
-                let title = request_title(self.prompt);
                 let id = target
-                    .open_scoped_thread(parent, &title, self.private)
+                    .open_scoped_thread(parent, &terms.title, self.private)
                     .await
                     .map_err(unavailable)?;
                 record_target(pool, input.metadata.as_ref(), id, &terms, route.as_mut())
