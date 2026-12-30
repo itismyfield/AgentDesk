@@ -29,6 +29,12 @@ pub(crate) struct Args {
     title: Option<String>,
     #[arg(long, help = "Exact window number")]
     window_id: Option<u64>,
+    #[arg(
+        long,
+        requires = "channel",
+        help = "Only post if this text appears in the active view. Use a unique phrase from the page. In ego lite, first bring the workspace forward with task.handOff()"
+    )]
+    expect_text: Option<String>,
     #[arg(long, requires = "command", help = "Start macOS Terminal here")]
     dir: Option<PathBuf>,
     #[arg(
@@ -235,8 +241,11 @@ pub(super) fn run(args: Args) -> Result<(), String> {
     )
     .map_err(|why| format!("--tried, --blocked / --human-only: {why}"))?;
     let (pid, window) = select(&args)?;
-    let body = json!({"agent_id":args.agent,"channel_id":args.channel,"task":args.task,
+    let mut body = json!({"agent_id":args.agent,"channel_id":args.channel,"task":args.task,
         "tried":args.tried,"blocked":args.blocked,"human_only":args.human_only,
         "pid":pid,"window_id":window,"no_thumbnail":args.no_thumbnail,"resume_prompt":args.resume_prompt});
+    if let Some(text) = args.expect_text {
+        body["expect_text"] = Value::String(text);
+    }
     post("/api/handoffs", &body)
 }

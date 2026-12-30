@@ -1179,7 +1179,10 @@ esac
         let ambiguous = cli_error(invoke(&base, &format!("{command} --title Editor")));
         assert!(ambiguous.contains("--window-id"));
         assert!(requests.try_recv().is_err());
-        for (selector, pid, window) in [("--title A", 41, 93), ("--window-id 94", 42, 94)] {
+        for (selector, pid, window) in [
+            ("--title A", 41, 93),
+            ("--window-id 94 --expect-text 본인인증", 42, 94),
+        ] {
             assert_cli_success(invoke(&base, &format!("{command} {selector}")));
             let request = requests.try_recv().unwrap();
             assert_eq!(request["path"], "/api/handoffs");
@@ -1190,6 +1193,10 @@ esac
             assert_eq!(body["task"], "check");
             assert_eq!(body["human_only"], "verification");
             assert_eq!(body["no_thumbnail"], true);
+            assert_eq!(
+                body["expect_text"].as_str(),
+                (window == 94).then_some("본인인증")
+            );
             assert!(body.get("title").is_none());
         }
         let close = "agentdesk screen-handoff --agent writer --close http://127.0.0.1/handoff/link";
