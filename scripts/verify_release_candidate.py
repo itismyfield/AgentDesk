@@ -138,6 +138,32 @@ def provision(package, home):
     shutil.copytree(package / "dashboard/dist", home / "dashboard/dist", dirs_exist_ok=True)
 
 
+async def stop_native_server(child, home, env):
+    async def stopped():
+        if child.poll() is None:
+            return False
+        if os.name == "posix":
+            with suppress(ProcessLookupError):
+                os.killpg(child.pid, 0)
+                return False
+        return True
+
+    child.terminate()
+    try:
+        await until(stopped, 15)
+    except TimeoutError:
+        if os.name == "posix":
+            try:
+                names = run("pgrep", "-l", "-g", str(child.pid), cwd=home, env=env, timeout=3)
+            finally:
+                with suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGKILL)
+        else:
+            names = "agentdesk"
+            child.kill()
+        raise VerificationError(f"dcserver stop timeout: {' '.join(names.split())}")
+
+
 async def native_start(binary, home, env):
     print("native: install assets", flush=True)
     provision(binary.parent, home)
@@ -159,7 +185,8 @@ async def native_start(binary, home, env):
         child_env = dict(env, AGENTDESK_CONFIG=str(config),
                          DATABASE_URL=f"postgres://candidate@127.0.0.1:{port}/postgres")
         print("native: dcserver start", flush=True)
-        with subprocess.Popen([binary, "dcserver"], cwd=home, env=child_env, stdin=subprocess.DEVNULL,
+        with subprocess.Popen([binary, "dcserver"], cwd=home, env=child_env,
+                              start_new_session=os.name == "posix", stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as child:
             try:
                 async def health():
@@ -177,12 +204,7 @@ async def native_start(binary, home, env):
                 return await until(health, 60)
             finally:
                 print("native: dcserver stop", flush=True)
-                child.terminate()
-                try:
-                    child.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    raise
+                await stop_native_server(child, home, env)
     finally:
         if (data / "postmaster.pid").exists():
             print("native: pg_ctl stop", flush=True)
