@@ -24,9 +24,29 @@ remote_agents:
 
 Each binding names a dedicated provider-less reply slot in `discord.bots`, separate from any agent gateway. Supply its token in `credential/<slot>_bot_token`; it needs no gateway connection or agent session. If the name is blank, the slot is absent or already used by a provider or agent gateway, or the credential file is unavailable, startup logs the reason. Only that binding stops accepting requests, and its channel still cannot feed a local agent.
 
-Only the selected ingress bot accepts plain text. The owner and allowed users may write as humans. As in ordinary channels, command-bot and explicitly allowed bot messages must pass the turn-message filters. The ingress bot itself, this binding's reply bot, the notify bot (even if listed), and other unapproved bots cannot start remote work. Webhooks, threads, attachments and referenced messages never start remote work. The request is committed before local deduplication. After rebinding, the shared database still owns each original Discord message ID, including IDs first seen on another node after boot.
+Only the selected ingress bot accepts plain text. For Dot and ordinary drivers the owner and allowed users may write as humans. As in ordinary channels, command-bot and explicitly allowed bot messages must pass the turn-message filters. The ingress bot itself, this binding's reply bot, the notify bot (even if listed), and other unapproved bots cannot start remote work. Webhooks, threads, attachments and referenced messages never start remote work. The request is committed before local deduplication. After rebinding, the shared database still owns each original Discord message ID, including IDs first seen on another node after boot.
 
-A remote binding is not a local agent ID. `agentdesk send-to-agent --to <id>` and the role-based Discord send endpoint resolve local agents; neither can start remote work. A service name is an unknown agent (404). An agent whose channel is a remote channel without a local role is refused (403, `channel not in role-map`). Adding a local role lets the post through, but the remote gate then ignores every message in that channel. Multiple channels can use the same service.
+A remote binding is not a local agent ID. `agentdesk send-to-agent --to <id>` and the role-based Discord send endpoint resolve local agents; neither can start remote work. A service name is an unknown agent (404). An agent whose channel is a remote channel without a local role is refused (403, `channel not in role-map`). Adding a local role lets the post through, but the remote gate then ignores every message in that channel. Multiple Grok channels can share the same service when their agents differ.
+
+## Personal channels
+
+Upgrade all server nodes and the [sidecar](../sidecars/remote-agent-mailbox/README.md#pickup-accounts) before adding personal bindings. Keep existing Dot settings and the original sidecar state. Use these sample bindings under the existing mailbox configuration.
+
+```yaml
+bindings:
+  - {channel_id: 101, ingress_bot_user_id: 501, service: grokbot, grok_agent: sample, reply_bot: grokbot}
+  - {channel_id: 102, ingress_bot_user_id: 501, service: pickle, reply_bot: pickle, publication: {guild_id: 701, reply_bot_user_id: 502}}
+  - {channel_id: 103, ingress_bot_user_id: 501, service: pickle-b, writer_user_id: 601, reply_bot: pickle}
+  - {channel_id: 104, ingress_bot_user_id: 501, service: muse, reply_bot: muse}
+```
+
+Use one binding per Grok agent or pickup account. The ingress bot accepts human text from the owner only. The secondary Pickle binding requires a single registered writer who replaces the owner. Restrict Discord channel visibility separately. A rejected secret gets a short notice with no quoted input. When a question is still open after ten minutes, the channel gets one waiting notice. At forty minutes the server closes the question. Late replies cannot reopen channel requests.
+
+Grok send and read use the same stored agent and request ID. Each agent has its own queue. Agent calls share the default agent's queue. A claimed send resumes with reads after restart. Only matching final answers reach the channel. Grok does not publish independent notices.
+
+Private pickup registrations include the original deadline. Only channel questions include `X-Mailbox-Direct: 1`. This preserves the original text. Agent calls keep the search and read instruction. The existing `pickle_progress` and `pickle_final` callbacks use an additional `service` for secondary Pickle and Muse. Omission identifies the primary Pickle account. A pickup updates internal progress silently.
+
+Each pickup binding can opt into independent notices with a nested `publication` containing only the guild and actual reply bot ID. The channel is inherited. The sidecar supplies its service and separate internal authorization for capabilities and publication. The receiving node checks both. Each account has its own publication IDs and hourly quota. A changed destination or bot identity prevents delivery. Only explicitly submitted routine notices enter this path. Do not enable it until app conversations are isolated from scheduled reporting.
 
 ## Private HTTP boundary
 
@@ -79,13 +99,13 @@ $ agentdesk ask-external --from project-agentdesk --request-id <uuid> --wait 90
 
 **Call.** The CLI makes the request ID, prints it to stderr before sending, and posts to `POST /api/agents/{id}/remote-requests` on loopback only. With `service` and `text` the route asks; with `request_id` alone it reads. Both are idempotent. The receiving server stores each question in the shared mailbox. Dot and Grok Bot keep their 600-second deadline. Dot uses the local sidecar.
 
-**Pickle.** Use the [phone setup](../sidecars/remote-agent-mailbox/README.md#pickle). Start by having the phone check every 10 minutes. The answer is due 40 minutes after the server accepts the question. The server passes the original deadline as Unix milliseconds in `X-Mailbox-Deadline-Ms` on private registration. An unconfirmed registration can be retried after 30 seconds with the same ID and deadline. The sidecar saves the question without a wake. The caller sees `waiting_for_pickup` until a pull reports `pickle_progress` through `/replies`, then `progress`. If disconnected, the phone can fetch the open question again. A `pickle_final` both acknowledges pickup and closes the question. These two reply kinds apply only to Pickle agent calls. Late first answers are refused. Use `--request-id` to read the result with the external-data notice.
+**Pickle.** Use the [phone setup](../sidecars/remote-agent-mailbox/README.md#pickle). Start by having the phone check every 10 minutes. The answer is due 40 minutes after the server accepts the question. The server passes the original deadline as Unix milliseconds in `X-Mailbox-Deadline-Ms` on private registration. An unconfirmed registration can be retried after 30 seconds with the same ID and deadline. The sidecar saves the question without a wake. The caller sees `waiting_for_pickup` until a pull reports `pickle_progress` through `/replies`, then `progress`. If disconnected, the phone can fetch the open question again. A `pickle_final` both acknowledges pickup and closes the question. Late first answers are refused. Use `--request-id` to read the result with the external-data notice.
 
 **Grok Bot.** Set `remote_agents.mailbox.grokbot_node` to the cluster instance ID of the computer with the signed-in app. Use the same setting and mailbox addresses on all servers and restart them. A missing or blank value selects `home_node`. Dot, Pickle and the reply socket stay on `home_node`. In a cluster, a new call to a missing or offline worker immediately returns `registration_failed` with the configured node in `reason`. If the worker goes offline after acceptance, the original deadline still applies.
 
 Install the `grok` version with JSON `busy` and marker-based reads on the selected worker’s PATH before enabling calls. Sign in to the desktop app with a dedicated individual bot named `뉴스견`. Keep personal chats separate. Grant only read access on its connections. The server asks for search and reading only, forbids orders, sending mail or messages, posting and settings changes, and requests at most 8,000 UTF-16 units of answer text followed by a final line containing the request ID. The prompt cannot enforce permissions. Never send progress updates to Grok Bot.
 
-The selected worker sends one question at a time via `grok send --agent 뉴스견 --json`. A `busy` response confirms that the tool did not transmit anything. The request waits its turn again within its original deadline. An uncertain send is never repeated. Dot has a separate send loop. After an uncertain send or restart the worker only runs `grok read --agent 뉴스견 --after <uuid> --json` for the claimed request. The Dot reply socket cannot answer a Grok Bot call.
+For agent calls the selected worker sends one question at a time via `grok send --agent 뉴스견 --json`. A `busy` response confirms that the tool did not transmit anything. The request waits its turn again within its original deadline. An uncertain send is never repeated. Dot has a separate send loop. After an uncertain send or restart the worker only runs `grok read --agent 뉴스견 --after <uuid> --json` for the claimed request. The Dot reply socket cannot answer a Grok Bot call.
 
 A send has up to 20 seconds and a read has 15 seconds. If either command hangs, the worker stops its process group and closes the request as `registration_failed` with reason `그록봇 앱이 답하지 않았다. 맥의 허용 창이 떠 있을 수 있다`. This also ends late checks for that request. A successful progress response keeps the request open.
 
@@ -150,9 +170,9 @@ Only Dot has completed a live mailbox exchange. Local protocol tests use fake re
 | Service label | Wake | Read and answer | Driver code | Evidence for the external side | Live exchange |
 | --- | --- | --- | --- | --- | --- |
 | `dot` (default) | Signed MCP Events webhook, at most two retries | MCP tools | Present, off by default | Test-channel event, read and final | First live round trip 2026-12-24, 16:15:44 to 16:18:42 KST (2 min 58 s) |
-| `grokbot` | Selected worker runs `grok send` for agent calls only | `grok read` with request and final markers | Desktop gateway, no sidecar registration | Offline mock only | Not verified |
-| `pickle` | No wake | Phone polls and submits a final | Optional sidecar routes | Local simulation only | Not verified |
-| `muse` | None | None | Absent, registration gets 403 | No approved path. Remote connector support is unconfirmed | Not verified |
+| `grokbot` | Selected worker runs `grok send` per bot | `grok read` with request and final markers | Desktop gateway, no sidecar registration | Offline mock only | Not verified |
+| `pickle` and `pickle-b` | No wake | Phone polls and submits a final or a routine notice | Optional sidecar routes | Local simulation only | Not verified |
+| `muse` | No wake | Poll, reply and routine notices | Optional sidecar routes | Local simulation only | Not verified |
 
 Raise a level only after a real read and final in a test channel, and record the date and measured latency.
 

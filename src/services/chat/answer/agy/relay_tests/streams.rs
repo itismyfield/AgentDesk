@@ -1782,6 +1782,76 @@ async fn autonomous_end_uses_the_provider_signal_not_silence() {
     .await;
 }
 
+fn child_state(id: &str, state: Value) -> Value {
+    json!({"sessionUpdate":"subagent_update","sessionId":id,"state":state})
+}
+
+#[tokio::test]
+async fn codex_subagents_share_the_parent_card_without_repeating_their_output() {
+    within(async {
+        let mut stream = Stream::start(Dialect::Codex).await;
+        let request = stream.relay.request(None);
+        let (done, seen) = stream
+            .turn(request, async |agent: &mut Agent| {
+                let id = agent.open().await;
+                agent.update(tool()).await;
+                let first = format!("{THREAD}:subagent:a");
+                let second = format!("{THREAD}:subagent:b");
+                for child in [&first, &second] {
+                    let announced = json!({
+                        "sessionUpdate":"subagent_update", "sessionId":child,
+                        "capabilities":{}, "description":"private task"
+                    });
+                    agent.update(announced).await;
+                    agent
+                        .update(child_state(child, json!({"state":"running"})))
+                        .await;
+                }
+                let chunk = json!({"jsonrpc":"2.0","method":"session/update",
+                    "params":{"sessionId":first,"update":text("private answer")}});
+                agent.peer.send(chunk).await;
+                let failure = json!({"state":"idle", "stopReason":"error",
+                    "error":{"code":-32603,"message":"private error"}});
+                let success = json!({"state":"idle","stopReason":"end_turn"});
+                for update in [
+                    json!({"sessionUpdate":"session_message","messageId":"child-message",
+                        "senderSessionId":first,"recipientSessionId":THREAD,
+                        "content":[{"type":"text","text":"private answer"}]}),
+                    child_state(&second, failure),
+                    child_state(&first, success.clone()),
+                    child_state(&second, json!({"state":"unknown"})),
+                    child_state(&second, success),
+                    child_state("other", json!({"state":"future"})),
+                    json!({"sessionUpdate":"tool_call","toolCallId":"spawn-failed",
+                        "kind":"other","title":"spawnAgent","status":"failed",
+                        "rawInput":{"prompt":"private task","receiverThreadIds":[]}}),
+                ] {
+                    agent.update(update).await;
+                }
+                agent.say("parent answer").await;
+                agent.end(id).await;
+            })
+            .await;
+        done.unwrap();
+        assert_eq!(seen.terminal.as_deref(), Some("parent answer"));
+        let prompt = snapshot(&stream.relay, stream.relay.key);
+        let (_, journal, posts) = seal(stream.root.path(), &prompt, None);
+        assert_eq!(posts, ["parent answer"]);
+        let cards = journal["live"]["cards"].as_array().unwrap();
+        assert_eq!(cards.len(), 1);
+        let payload = cards[0]["pending"]["payload"].as_str().unwrap();
+        assert_eq!(payload.lines().count(), 4, "{payload}");
+        assert!(!payload.contains("private"), "{payload}");
+        let marks: String = payload
+            .lines()
+            .filter(|line| line.contains("Task"))
+            .filter_map(|line| line.chars().last())
+            .collect();
+        assert_eq!(marks, "✓✗✗", "{payload}");
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn official_permissions_wait_for_one_decision_on_the_current_call() {
     for (dialect, reject) in Dialect::ALL
@@ -1794,12 +1864,18 @@ async fn official_permissions_wait_for_one_decision_on_the_current_call() {
             let request = stream.relay.request(None);
             let (done, seen) = stream.turn(request, async |agent: &mut Agent| {
                 let id = agent.open().await;
+                let child = format!("{THREAD}:subagent:worker");
                 for (index, kind, pick, expected) in [
                     (1, "execute", "deny", reject),
                     (2, "switch_mode", "allow", "allow-once"),
                     (3, "edit", "allow", "allow-once"),
                 ] {
-                    let sid = agent.session();
+                    let sid = if dialect == Dialect::Codex && index == 3 {
+                        agent.update(child_state(&child, json!({"state":"requires_action"}))).await;
+                        child.as_str()
+                    } else {
+                        agent.session()
+                    };
                     let mut options = vec![json!({"optionId":"allow-once","kind":"allow_once"}),
                         json!({"optionId":reject,"kind":"reject_once"})];
                     if index == 1 {
@@ -1827,6 +1903,15 @@ async fn official_permissions_wait_for_one_decision_on_the_current_call() {
                         return;
                     }
                 }
+                if dialect == Dialect::Codex {
+                    agent.update(child_state(&child, json!({"state":"idle","stopReason":"end_turn"}))).await;
+                    agent.peer.send(json!({"jsonrpc":"2.0","method":"session/request_permission","id":"closed",
+                        "params":{"sessionId":child,"toolCall":{"kind":"switch_mode","toolCallId":"closed"},
+                            "options":[{"kind":"allow_once","optionId":"implement_plan"}]}})).await;
+                    let refused = agent.frame().await;
+                    assert_eq!(refused["id"], "closed");
+                    assert_eq!(refused["result"]["outcome"]["outcome"], "cancelled");
+                }
                 let sid = agent.session();
                 agent.peer.send(json!({"jsonrpc":"2.0","method":"session/request_permission","id":"empty",
                     "params":{"sessionId":sid,"options":[]}})).await;
@@ -1837,14 +1922,17 @@ async fn official_permissions_wait_for_one_decision_on_the_current_call() {
                 agent.end(id).await;
             }).await;
             done.unwrap();
+            let init = &stream.relay.params("initialize")[0]["clientCapabilities"];
+            assert_eq!(init["subagents"].is_object(), dialect == Dialect::Codex);
             if reject == "cancel" {
                 let prompt = snapshot(&stream.relay, stream.relay.key);
                 assert_eq!(seal(stream.root.path(), &prompt, None).0, TerminalOutcome::Cancelled);
                 return;
             }
-            assert_eq!(stream.replies(), 4);
+            let refusals = if dialect == Dialect::Codex { 2 } else { 1 };
+            assert_eq!(stream.replies(), 3 + refusals);
             let body = seen.terminal.unwrap();
-            assert!(body.contains("finished") && body.matches("요청을 거절했어요").count() == 1, "{body}");
+            assert!(body.contains("finished") && body.matches("요청을 거절했어요").count() == refusals, "{body}");
         }).await;
     }
 }
@@ -2083,7 +2171,7 @@ async fn direct_stop_marks_only_tools_that_fail_after_cancel() {
 
     for (dialect, source, expected) in [
         (Dialect::Claude, "explicit_stop", "✗?✓"),
-        (Dialect::Codex, "explicit_stop", "✗?✓"),
+        (Dialect::Codex, "explicit_stop", "?✗?✓"),
         (Dialect::Claude, "other", "✗✗✓"),
     ] {
         within(async {
@@ -2112,6 +2200,12 @@ async fn direct_stop_marks_only_tools_that_fail_after_cancel() {
             let run = prompt_recorded(&relay.launch, request, (gate, epoch), &mut seen);
             let (done, ()) = tokio::join!(run, async {
                 let id = agent.open().await;
+                let child = format!("{THREAD}:subagent:worker");
+                if dialect == Dialect::Codex {
+                    agent
+                        .update(child_state(&child, json!({"state":"running"})))
+                        .await;
+                }
                 for (call, status) in [
                     ("first", "failed"),
                     ("second", "in_progress"),
@@ -2126,6 +2220,12 @@ async fn direct_stop_marks_only_tools_that_fail_after_cancel() {
                 live.capture(root, &snapshot(relay, key).output, None)
                     .unwrap();
                 live.drain_all(&wire, &Delivery).await.unwrap();
+                if dialect == Dialect::Codex {
+                    let sent = wire.messages.lock().unwrap();
+                    assert_eq!(sent.len(), 1);
+                    assert_eq!(sent[0].channel, key.destination.get());
+                    assert_eq!(sent[0].content.matches("Task").count(), 1);
+                }
                 cancel.publish_cancel(source);
                 assert_eq!(agent.frame().await["method"], "session/cancel");
                 for (call, status) in [
@@ -2136,6 +2236,14 @@ async fn direct_stop_marks_only_tools_that_fail_after_cancel() {
                     agent
                         .update(json!({"sessionUpdate":"tool_call_update","toolCallId":call,
                         "status":status}))
+                        .await;
+                }
+                if dialect == Dialect::Codex {
+                    agent
+                        .update(child_state(
+                            &child,
+                            json!({"state":"idle","stopReason":"end_turn"}),
+                        ))
                         .await;
                 }
                 agent.reply(id, json!({"stopReason":"cancelled"})).await;

@@ -5303,6 +5303,12 @@
         "required": false,
         "type": "string"
       },
+      "expect_text": {
+        "description": "With channel_id, require this nonblank phrase in the selected window's accessibility text before posting. In ego lite, first bring the workspace forward with task.handOff().",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "no_thumbnail": {
         "description": "Post the card without a window preview. Set only while one-time codes or card numbers are visible.",
         "location": "body",
