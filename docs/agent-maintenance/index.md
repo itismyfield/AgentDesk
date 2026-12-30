@@ -14,9 +14,6 @@
 
 ## Pages
 
-- [`api-friction-extraction-plan.md`](api-friction-extraction-plan.md) —
-  subdomain map and ordered extraction plan for `src/services/api_friction/`
-  (#1789).
 - [`change-surfaces.md`](change-surfaces.md) — change-allowed surfaces, with
   canonical modules, giant-file flags, and `do_not_edit_without_migration_plan`
   list. Use this before adding logic to any new file.
@@ -31,12 +28,10 @@
 - [`idle-kill-owner-recovery.md`](idle-kill-owner-recovery.md) — how idle-kill
   skips and later recovers remote session owners whose origin or heartbeat is
   missing.
-- [`input-owner-entry-notes.md`](input-owner-entry-notes.md) — input owner readiness,
-  launch outcomes and adjacent entries (#7539).
-- [`discord-outbound-migration.md`](discord-outbound-migration.md) —
-  production callsite coverage map for Discord outbound (#1006). Each row marks
-  `migrated_v3 | direct | mixed`. New sends MUST use the v3 outbound; legacy
-  bugfixes are permitted only on rows still flagged direct or mixed.
+- [iMessage input admission](input-owner-entry-notes.md) covers ticket identity
+  and handoff to the input owner (#12528).
+- [Discord outbound coverage](discord-outbound-migration.md) maps notification
+  sends, interaction replies, uploads and answer delivery to their owners.
 - [`known-legacy.md`](known-legacy.md) — code paths that intentionally remain
   legacy, with the cleanup-owner issue number. Touch them only inside the
   scope of the listed issue or for narrow bugfix.
@@ -45,10 +40,8 @@
   committed generated inventory docs by regenerating from the merged tree
   (#4724). Includes the one-time `scripts/setup-merge-drivers.sh` step every
   developer must run.
-- [`multinode-transition.md`](multinode-transition.md) — transition map for
-  moving AgentDesk from one dcserver node to leader/worker execution, including
-  single-node assumptions, side-effect ownership, invariants, and #876-#884
-  test gates.
+- [Multinode transition](multinode-transition.md) covers gateway and worker
+  ownership, request routing, schema upgrades and two-node verification.
 - [`multinode-two-node-smoke.md`](multinode-two-node-smoke.md) — two-node
   smoke that separates CI-reproducible multinode invariants from the physical
   two-machine runtime check.
@@ -107,6 +100,12 @@ Break it in code: keep shared items in a leaf module, or put a trait in the lowe
 Reproduce one CI script check with `./scripts/ci-script-checks.sh --check "<title>"` (titles are in `scripts/ci/checks.d/`)
 and `TEST_LANE_BASELINE_REF` set to the merge-base SHA, because `origin/main` can move during the run.
 
+When moving or removing a file, run the `Repository source shell contracts`
+check against that base. It reports Markdown documents that still point to
+the old file or a directory that disappeared with it. Update links and
+repository paths in the same PR. Remove completed plans that no longer
+describe working code.
+
 Draw a state chart while designing code whose states interact, and keep it out of the repository.
 Record only the counterexamples confirmed in code and the conclusion in the issue, and pin each defect with a regression test.
 
@@ -120,10 +119,9 @@ Use the [audit harness](../../scripts/audit_maintainability.py) to identify the 
 
 ## Schema (Common to All Pages)
 
-Each row in `change-surfaces.md` and `known-legacy.md`, and each entry in
-`discord-outbound-migration.md`, follows the schema below (per static-analysis
-report §8). Any field that is not yet known is written as `unknown` rather
-than omitted.
+Each row in `change-surfaces.md` and `known-legacy.md` follows the schema
+below (static-analysis report §8). Write `unknown` for any field whose value
+is still unknown.
 
 - `feature` — short slug (e.g. `discord_outbound`, `policy_engine`).
 - `canonical_modules` — Rust module path(s) where new logic for this feature
@@ -146,11 +144,10 @@ When this directory’s contract or layout changes, update [Code-Side Companion]
 
 ## Out-of-Scope (Follow-up Issues)
 
-Per #1279, four additional pages are deferred to follow-up issues to keep this
+Per #1279, three additional pages are deferred to follow-up issues to keep this
 landing reviewable:
 
 - `pg-only-cleanup.md` — once #1237/#1238/#1239 land.
-- `tmux-watcher-lifecycle.md` — depends on #1138 / #964 / #1222.
 - `dashboard-read-models.md` — once dashboard read-model split is scoped.
 - `policy-engine-guardrails.md` — once policy engine refactor is scoped.
 

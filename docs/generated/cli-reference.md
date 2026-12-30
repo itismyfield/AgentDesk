@@ -40,8 +40,8 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk discord-sendcard`](#agentdesk-discord-sendcard) | Post a card in an opted-in channel |  |
 | [`agentdesk send`](#agentdesk-send) | Send a routed Discord message through the loopback Full server |  |
 | [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send an agent message or start a turn through the loopback Full server |  |
-| [`agentdesk ask-external`](#agentdesk-ask-external) | Ask an allowed external agent a question and wait for its answer on stdout |  |
-| [`agentdesk screen-handoff`](#agentdesk-screen-handoff) | Share one Mac window with a person by phone and resume when done |  |
+| [`agentdesk ask-external`](#agentdesk-ask-external) | Ask Dot or use --service grokbot or --service pickle for search and reading only. Wait for the answer on stdout |  |
+| [`agentdesk screen-handoff`](#agentdesk-screen-handoff) | Hand off a task by phone using TailRemote (full desktop) or one Mac window |  |
 | [`agentdesk guide`](#agentdesk-guide) | Read the offline AgentDesk operations and API guide |  |
 | [`agentdesk discord`](#agentdesk-discord) | Run standalone Discord utilities |  |
 | [`agentdesk discord read`](#agentdesk-discord-read) | Read channel messages |  |
@@ -273,14 +273,14 @@ Reserve --start-turn for an explicit new-turn work handoff (/api/agents/{id}/han
 
 ## `agentdesk ask-external`
 
-Ask an allowed external agent a question and wait for its answer on stdout
+Ask Dot or use --service grokbot or --service pickle for search and reading only. Wait for the answer on stdout
 
 Usage: `agentdesk ask-external [OPTIONS]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
 | `--from <FROM>` (required) | `String` |  | Calling agent id, listed in remote_agents.callers |
-| `--service <SERVICE>` | `String` | `dot` | External service to ask |
+| `--service <SERVICE>` | `String` | `dot` | dot, grokbot or pickle (Grok Bot and Pickle only search and read) |
 | `--message <MESSAGE>` | `String` |  | Question text, or - to read it from stdin and keep it out of the process list |
 | `--request-id <REQUEST_ID>` | `Uuid` |  | Request to keep waiting for. Add the same --message if the server never stored it |
 | `--wait <WAIT>` | `u64` | `90` | Seconds to wait for the final answer |
@@ -289,7 +289,7 @@ Usage: `agentdesk ask-external [OPTIONS]`
 
 ## `agentdesk screen-handoff`
 
-Share one Mac window with a person by phone and resume when done
+Hand off a task by phone using TailRemote (full desktop) or one Mac window
 
 Usage: `agentdesk screen-handoff [OPTIONS]`
 
@@ -303,10 +303,10 @@ Usage: `agentdesk screen-handoff [OPTIONS]`
 | `--human-only <HUMAN_ONLY>` | `String` |  | Instead of --tried and --blocked: payment, verification (a code sent to the phone or an approval on the phone), captcha or trust. Try the autofill-login skill first for logins and terms |
 | `--title <TITLE>` | `String` |  | Unique part of the window title |
 | `--window-id <WINDOW_ID>` | `u64` |  | Exact window number |
-| `--dir <DIR>` | `PathBuf` |  | Start Terminal in this directory |
+| `--dir <DIR>` | `PathBuf` |  | Start macOS Terminal here |
 | `--command <COMMAND>` | `String` |  | Shell command for the new Terminal window |
 | `--no-thumbnail` | flag |  | Hide the preview only while one-time codes or card numbers are visible |
-| `--close <LINK>` | `String` |  | Close the handoff this agent opened when it is no longer needed. Does not resume the agent |
+| `--close <LINK_OR_CLOSE_ID>` | `String` |  | Close the handoff this agent opened when it is no longer needed. Does not resume the agent |
 | `--resume-prompt <RESUME_PROMPT>` | `String` | `요청한 작업을 이어서 진행해 주세요.` |  |
 
 ## `agentdesk guide`
