@@ -10,6 +10,7 @@ use super::super::thread_host::end_switch;
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::db::dispatched_sessions::hosted_execution::http_force::clear_after_retirement_pg;
+use crate::db::postgres::shared_config::Setting;
 use crate::domain::provider::naming::build_hosted_session_name;
 use crate::services::codex::hosted_turn::restart_intent::moved_conversation;
 use crate::services::runtime_store::channel_prefs::{
@@ -649,6 +650,63 @@ async fn mode_switch_restarts_at_each_durable_boundary() {
         assert_eq!(saved_mode(channel), Some(Mode::Tui), "{provider:?}");
         let opened = [vec![(false, 2), (false, 0), (true, 1)], vec![]];
         assert_eq!(sessions(&rig), opened, "{provider:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_restored_past_its_wait_is_told_once() {
+    let restart = async |rig: &Rig, age_seconds: Option<i64>| {
+        let id = rig.channel.to_string();
+        let saved = Setting("channel_pref:terminal_move", &id);
+        let row = saved.read(&rig.pool).await.unwrap().unwrap();
+        let mut row: serde_json::Value = serde_json::from_str(&row).unwrap();
+        if let Some(seconds) = age_seconds {
+            row["asked"]["at"] = json!(Utc::now() - chrono::Duration::seconds(seconds));
+            saved.put(&rig.pool, &row.to_string(), false).await.unwrap();
+        }
+        end_switch(rig.channel, false);
+        note_live(rig.channel, None);
+        restore_choices(&rig.pool).await.unwrap();
+        assert!(switch_mode(rig.channel).is_some());
+        row
+    };
+    let told = async |rig: &Rig| {
+        sleep(Duration::from_secs(3)).await;
+        let count = "SELECT COUNT(*) FROM message_outbox WHERE target=$1 AND bot=$2 AND content=$3";
+        sqlx::query_scalar::<_, i64>(count)
+            .bind(format!("channel:{}", rig.channel))
+            .bind(rig.provider.as_str())
+            .bind("아직 열리지 않았어요. 다음 글이 전환을 이어 가요.")
+            .fetch_one(&rig.pool)
+            .await
+            .unwrap()
+    };
+    for (provider, channel) in PROVIDERS.into_iter().zip(7_583_451..) {
+        let rig = Rig::start(HostKind::HerdrCore, provider.clone(), channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{provider:?}");
+        let moving = changing(&rig, Mode::Stream, None, unopened()).await;
+        rig.end(HostKind::HerdrCore);
+        drop(moving);
+        for age_seconds in [Some(121), None] {
+            restart(&rig, age_seconds).await;
+            assert_eq!(told(&rig).await, 1, "{provider:?}");
+        }
+        let resume = switch_resume(channel);
+        let arrive = async || settle_move(&rig.pool, channel, Some("herdr_core")).await;
+        arrive().await.unwrap();
+
+        let answered = changing(&rig, Mode::Tui, resume.clone(), unopened()).await;
+        answered.settle(true).await;
+        let row = restart(&rig, None).await;
+        assert_eq!(row.get("asked"), Some(&serde_json::Value::Null));
+        assert_eq!(told(&rig).await, 1, "already answered {provider:?}");
+        arrive().await.unwrap();
+
+        drop(changing(&rig, Mode::Stream, resume, unopened()).await);
+        restart(&rig, Some(118)).await;
+        arrive().await.unwrap();
+        assert_eq!(told(&rig).await, 1, "finished in time {provider:?}");
     }
 }
 
