@@ -10,7 +10,11 @@ use crate::domain::provider::ProviderKind;
 
 pub type ApiSlots = dashmap::DashMap<ChannelId, tokio::time::Instant>;
 
+pub type Handoff =
+    dyn Fn(String, String) -> futures::future::BoxFuture<'static, bool> + Send + Sync;
+
 pub struct BotHandles {
+    pub handoff: tokio::sync::watch::Sender<Option<std::sync::Weak<Handoff>>>,
     pub(in crate::services::chat) api_timestamps: Arc<ApiSlots>,
     discord_http: tokio::sync::Mutex<Vec<(String, Arc<Http>)>>,
     pub utility_bots: [UtilityBotRuntime; UtilityBotRole::ALL.len()],
@@ -21,6 +25,7 @@ impl Default for BotHandles {
     fn default() -> Self {
         Self {
             api_timestamps: Default::default(),
+            handoff: tokio::sync::watch::Sender::new(None),
             discord_http: Default::default(),
             utility_bots: UtilityBotRole::ALL.map(UtilityBotRuntime::new),
             reply_bots: Default::default(),
@@ -104,6 +109,10 @@ impl BotHandles {
     pub async fn set_utility_bot_user_id_for_tests(&self, role: UtilityBotRole, id: u64) {
         let client = self.utility_bot(role).client().clone();
         assert!(client.user_id.set(id).is_ok());
+    }
+
+    pub(in crate::services::chat) fn handoff_handler(&self) -> Option<Arc<Handoff>> {
+        self.handoff.borrow().as_ref()?.upgrade()
     }
 
     pub async fn register_http(&self, provider: String, http: Arc<Http>) {

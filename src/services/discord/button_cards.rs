@@ -464,13 +464,7 @@ async fn original_input(
     let original = super::http::human_original(http, channel, message)
         .await
         .map_err(Refusal)?;
-    if !data
-        .shared
-        .settings
-        .read()
-        .await
-        .allows_human_input(original.author.id.get())
-    {
+    if !allowed(data, &original.author).await {
         return Err(Refusal(super::http::UNAUTHORIZED_ORIGINAL));
     }
     use super::input::receive::{build_reply_context, forwarded_message};
@@ -829,6 +823,11 @@ pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) 
     });
 }
 
+async fn allowed(data: &Data, user: &User) -> bool {
+    let id = user.id.get();
+    !user.bot && data.shared.settings.read().await.allows_human_input(id)
+}
+
 fn bound(data: &Data, id: u64, agent: &str) -> bool {
     binding(id.into()).is_some_and(|(a, p)| a == agent && p == data.provider)
 }
@@ -862,15 +861,7 @@ fn form(card: &Active<'_>, id: &str) -> Result<Option<Form>, Error> {
 }
 
 async fn open_form(i: &ComponentInteraction, data: &Data) -> Result<Option<Value>, Error> {
-    if i.user.bot
-        || !matches!(i.data.kind, Kind::Button)
-        || !data
-            .shared
-            .settings
-            .read()
-            .await
-            .allows_human_input(i.user.id.get())
-    {
+    if !matches!(i.data.kind, Kind::Button) || !allowed(data, &i.user).await {
         return Ok(None);
     }
     let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
@@ -910,8 +901,7 @@ fn modal_number(value: &str) -> Option<Value> {
 }
 
 async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, Error> {
-    let user = m.user.id.get();
-    if m.user.bot || !data.shared.settings.read().await.allows_human_input(user) {
+    if !allowed(data, &m.user).await {
         return Ok(false);
     }
     let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
@@ -1008,12 +998,19 @@ pub(super) async fn modal_submit(
 }
 
 async fn select(http: &Arc<Http>, i: &ComponentInteraction, data: &Data) -> Result<bool, Error> {
-    let user = i.user.id.get();
-    let s = data.shared.settings.read().await;
-    if i.user.bot || !s.allows_human_input(user) {
+    if !allowed(data, &i.user).await {
         return Ok(false);
     }
-    drop(s);
+    if let Some(id) = i.data.custom_id.strip_prefix("a2c:handoff:") {
+        if !matches!(i.data.kind, Kind::Button) {
+            return Ok(false);
+        }
+        let registry = data.shared.health_registry().ok_or("missing registry")?;
+        let press = bot_http::clients(&registry)
+            .handoff_handler()
+            .ok_or("missing handoff")?;
+        return Ok(press(id.to_owned(), format!("{}-{}", i.channel_id, i.message.id)).await);
+    }
     let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
     let enabled = |id, agent: &str| bound(data, id, agent);
     let Some(token) = accept(pool, i, data.provider.as_str(), Some((http, data)), enabled).await?

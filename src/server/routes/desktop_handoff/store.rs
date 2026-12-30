@@ -1,5 +1,5 @@
-use super::capture::{Capture, CaptureBackend};
-use super::error::HandoffError;
+use super::capture::Capture;
+use super::driver::Desktop;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -18,15 +18,15 @@ pub(super) struct Session {
     pub pid: i32,
     pub window_id: u64,
     pub device: Option<std::net::IpAddr>,
-    pub expires: chrono::DateTime<chrono::Utc>,
-    pub capture: Capture,
+    pub expires: Option<chrono::DateTime<chrono::Utc>>,
+    pub capture: Option<Capture>,
     pub active_stream: Option<oneshot::Sender<()>>,
     pub resume: Option<ResumeTarget>,
 }
 
 impl Session {
     pub async fn finish(&mut self, bin: &std::path::Path, reason: &'static str) {
-        self.capture.stop(HandoffError::Closed);
+        self.capture.take();
         if let Some(card) = self.card.take() {
             tokio::spawn(card.close(reason));
         }
@@ -38,10 +38,8 @@ type Entries = HashMap<String, (Instant, Arc<SessionLock<Session>>)>;
 
 #[derive(Clone)]
 pub(super) struct Sessions {
-    pub driver_bin: Arc<PathBuf>,
-    pub creation_root: Option<PathBuf>,
+    pub desktop: Arc<Desktop>,
     pub deploy_lock: Option<PathBuf>,
-    pub backend: Arc<dyn CaptureBackend>,
     pub entries: Arc<Mutex<Entries>>,
 }
 
@@ -50,7 +48,7 @@ impl Sessions {
         self.live()
             .insert(hash, (deadline, Arc::new(SessionLock::new(session))));
         let entries = Arc::downgrade(&self.entries);
-        let bin = self.driver_bin.clone();
+        let bin = self.desktop.driver_bin.clone();
         tokio::spawn(async move {
             tokio::time::sleep_until(deadline).await;
             if let Some(entries) = entries.upgrade() {
@@ -71,7 +69,7 @@ impl Sessions {
     }
 
     pub fn live(&self) -> MutexGuard<'_, Entries> {
-        Self::purge(&self.entries, &self.driver_bin)
+        Self::purge(&self.entries, &self.desktop.driver_bin)
     }
 
     fn purge<'a>(entries: &'a Mutex<Entries>, bin: &Arc<PathBuf>) -> MutexGuard<'a, Entries> {

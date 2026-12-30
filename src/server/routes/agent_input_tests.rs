@@ -566,6 +566,12 @@ if marker.exists():
     print(json.dumps({"code": marker_code, "effect": "refused"}))
     sys.exit(1)
 context = Path(__file__).with_name(args["session"])
+if tool == "bring_to_front":
+    print(json.dumps({"activated": args["pid"] == 41 and args["window_id"] == 93}))
+    sys.exit()
+if tool == "list_windows":
+    print(json.dumps({"windows":[{"pid":41,"window_id":93,"bounds":{"x":1300,"y":10,"width":500,"height":300}}]}))
+    sys.exit()
 if tool == "get_window_state":
     assert args["max_image_dimension"] == 0 and args["include_accessibility_tree"] is False
     Path(sys.argv[sys.argv.index("--screenshot-out-file") + 1]).write_bytes(b"discard")
@@ -891,6 +897,143 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             capture.clone(),
         );
         (app, pool, db, capture, (runtime, bot))
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn tailremote_card_and_completion_once_across_restart_pg() {
+        use crate::services::chat::{
+            Data,
+            button_cards::fixtures::{click, press_button},
+            make_shared_data_for_tests,
+            outbound::bot_http,
+            status::{hold_busy_channel, queue_texts},
+        };
+        for restart in [false, true] {
+            let db = TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            let channel = 7_896_451;
+            crate::db::agents::insert_agent_channels_for_tests(
+                &pool,
+                "handoff-agent",
+                Some("7896451"),
+                None,
+            )
+            .await;
+            let root = tempfile::tempdir().unwrap();
+            let tool = root.path().join("tailremote");
+            let install = |status: &str, url: &str| {
+                let script = format!(
+                    "#!/bin/sh\ncase $1 in\nstatus) echo 'Status: {status}';;\nurl) echo '{url}';;\n*) exit 1;;\nesac\n"
+                );
+                std::fs::write(&tool, script).unwrap();
+                std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+            };
+            let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
+            let sent = Arc::new(std::sync::OnceLock::<Value>::new());
+            let saved = sent.clone();
+            let bot = MockDiscord::start_with(Arc::new(move |method, _| {
+                (method.as_str() == "GET").then(|| (200, saved.get().unwrap().clone()))
+            }))
+            .await;
+            bot_http::clients(&registry)
+                .register_http("claude".into(), bot.http.clone())
+                .await;
+            let runtime = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
+            let busy = hold_busy_channel(&runtime, channel).await;
+            let serve = || {
+                handoff_app(
+                    root.path(),
+                    Some(pool.clone()),
+                    Some(registry.clone()),
+                    SERVING,
+                    Fake::windows(),
+                )
+            };
+            let mut app = serve();
+            if !restart {
+                for case in ["missing", "off", "url", "activation"] {
+                    match case {
+                        "missing" => {}
+                        "off" => install("Action required", "https://example.ts.net"),
+                        "url" => install("Ready", "http://example.ts.net"),
+                        _ => {
+                            install("Ready", "https://example.ts.net");
+                            std::fs::write(root.path().join("bring_to_front.fail"), []).unwrap();
+                        }
+                    }
+                    let response = create_link(&app).await;
+                    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{case}");
+                    let error = json_body(response).await;
+                    let why = match case {
+                        "url" => "HTTPS",
+                        "activation" => "맨 앞",
+                        "off" => "Ready",
+                        _ => "설치",
+                    };
+                    assert!(error["message"].as_str().unwrap().contains(why), "{case}");
+                    assert!(bot.every_write().is_empty(), "{case}");
+                }
+            }
+            install("Ready", "https://example.ts.net:7443");
+            let created = create_link(&app).await;
+            assert_eq!(created.status(), StatusCode::CREATED);
+            let result = json_body(created).await;
+            assert!(result["expires_at"].is_null() && result["close_id"].is_string());
+            let writes = bot.requests_for(channel);
+            let edit = writes.iter().find(|w| w.contains("화면 열기")).unwrap();
+            assert!(
+                !edit.contains("까지")
+                    && !edit.contains("window.jpg")
+                    && !edit.contains("/handoff/")
+            );
+            let card: Value =
+                serde_json::Deserializer::from_str(&edit[edit.find("{\"").unwrap()..])
+                    .into_iter()
+                    .next()
+                    .unwrap()
+                    .unwrap();
+            sent.set(card.clone()).unwrap();
+            let buttons = &card["components"][0]["components"];
+            assert_eq!(
+                buttons[0]["url"],
+                "https://example.ts.net:7443/display/DISPLAY1"
+            );
+            assert_eq!(buttons[1]["label"], "다 했어요");
+            let custom = buttons[1]["custom_id"].as_str().unwrap();
+            if restart {
+                drop(app);
+                app = serve();
+            }
+            let mut shared = make_shared_data_for_tests();
+            Arc::get_mut(&mut shared).unwrap().health_registry = Arc::downgrade(&registry);
+            shared.settings.write().await.owner_user_id = Some(200);
+            let data = Data {
+                shared,
+                token: String::new(),
+                provider: crate::domain::provider::ProviderKind::Claude,
+            };
+            let press = async |user: u64, message: u64| {
+                let mut i = click("", 0, 0);
+                i.data.custom_id = custom.into();
+                i.user.id = user.into();
+                i.channel_id = channel.into();
+                i.message.id = message.into();
+                i.message.channel_id = channel.into();
+                press_button(&bot.http, &i, &data).await
+            };
+            assert!(!press(201, 900001).await);
+            assert!(!press(200, 900002).await);
+            assert!(queue_texts(&runtime, channel).await.is_empty());
+            let (a, b) = tokio::join!(press(200, 900001), press(200, 900001));
+            assert_ne!(a, b);
+            wait_for_closed_card(&bot, "끝났").await;
+            let messages = queue_texts(&runtime, channel).await;
+            assert_eq!(messages.len(), 1);
+            assert!(messages[0].ends_with("Continue after checking the window."));
+            drop((busy, app, runtime));
+            pool.close().await;
+            db.drop().await;
+        }
     }
 
     #[tokio::test]

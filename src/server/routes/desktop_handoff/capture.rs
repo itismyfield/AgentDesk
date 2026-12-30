@@ -1,6 +1,7 @@
 use super::error::HandoffError;
 use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use serde_json::Value;
 use std::time::Duration;
 use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
@@ -46,11 +47,6 @@ impl Capture {
         }
     }
 
-    pub fn preview(&self, backend: &dyn CaptureBackend) -> Result<Vec<u8>, &'static str> {
-        let frame = self.frames.borrow().clone().map_err(|_| "frame")?;
-        backend.thumbnail(frame).ok_or("encoding")
-    }
-
     pub fn stop(&mut self, reason: HandoffError) {
         let _ = self.frames.send_replace(Err(reason));
         #[cfg(target_os = "macos")]
@@ -67,6 +63,22 @@ impl Drop for Capture {
 #[async_trait::async_trait]
 pub(super) trait CaptureBackend: Send + Sync {
     async fn check_window(&self, pid: i32, window: u64) -> Result<Capture, HandoffError>;
+    fn macos(&self) -> bool {
+        cfg!(target_os = "macos")
+    }
+    async fn displays(&self, url: &str) -> reqwest::Result<Vec<Value>> {
+        #[derive(serde::Deserialize)]
+        struct Status {
+            displays: Vec<Value>,
+        }
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(3))
+            .build()?;
+        let status = http.get(format!("{url}/api/status")).send().await?;
+        Ok(status.error_for_status()?.json::<Status>().await?.displays)
+    }
     async fn app_name(&self, _pid: i32) -> Result<String, HandoffError> {
         Err(HandoffError::Unavailable)
     }

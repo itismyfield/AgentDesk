@@ -126,10 +126,18 @@ pub(in crate::server::routes) mod fixture {
     pub struct Fake {
         publisher: Arc<Mutex<Option<Publisher>>>,
         no_picture: bool,
+        windows: bool,
         name: Option<&'static str>,
     }
 
     impl Fake {
+        pub fn windows() -> Self {
+            Self {
+                windows: true,
+                ..Self::default()
+            }
+        }
+
         pub fn picture(available: bool) -> Self {
             Self {
                 no_picture: !available,
@@ -140,7 +148,8 @@ pub(in crate::server::routes) mod fixture {
 
         pub fn router(&self, state: AppState, driver: PathBuf) -> ApiRouter {
             let root = driver.parent().map(FsPath::to_path_buf);
-            router_with_capture(state, driver, Arc::new(self.clone()), root, None)
+            let tool = driver.with_file_name("tailremote");
+            router_with_capture(state, driver, tool, Arc::new(self.clone()), root, None)
         }
 
         pub fn resize(&self, width: u32) {
@@ -156,6 +165,15 @@ pub(in crate::server::routes) mod fixture {
 
     #[async_trait::async_trait]
     impl CaptureBackend for Fake {
+        fn macos(&self) -> bool {
+            !self.windows
+        }
+        async fn displays(&self, _: &str) -> reqwest::Result<Vec<Value>> {
+            Ok(vec![
+                json!({"id":"DISPLAY5","primary":true,"pixelWidth":1200,"pixelHeight":800}),
+                json!({"id":"DISPLAY1","primary":false}),
+            ])
+        }
         async fn app_name(&self, _: i32) -> Result<String, HandoffError> {
             Ok("ExampleApp".into())
         }
