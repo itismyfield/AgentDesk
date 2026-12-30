@@ -4,8 +4,6 @@ mod control;
 mod effects_and_delivery;
 #[path = "native_settlement/state.rs"]
 mod phase;
-#[cfg(unix)]
-pub(crate) use phase::NoKeyQueueDebt;
 #[cfg(test)]
 mod settlement_tests;
 mod store;

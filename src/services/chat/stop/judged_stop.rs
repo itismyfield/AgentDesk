@@ -360,7 +360,14 @@ async fn command_target(
         }
         if !events.is_empty() {
             let mut error = None;
-            let settle = record_cancelled(shared, &mailbox, provider, channel, &events, &mut error);
+            let settle = record_cancelled(
+                shared.pg_pool.as_ref(),
+                &mailbox,
+                provider,
+                channel,
+                &events,
+                &mut error,
+            );
             let missing = Box::pin(settle).await;
             if error.is_some() || !missing.is_empty() {
                 tracing::warn!(%channel, ?error, missing = missing.len(), "stopped input settlement incomplete");

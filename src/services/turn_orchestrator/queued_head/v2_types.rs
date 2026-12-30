@@ -35,6 +35,14 @@ pub struct FrontState {
     pub blocked: Option<DriveBlock>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum NoKeyQueueDebt {
+    Refused(String),
+    Interrupted,
+    Restart,
+    Cancelled,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(remote = "SnapshotV2")]
 pub struct SnapshotV2 {

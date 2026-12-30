@@ -84,13 +84,21 @@ async fn settle_cancelled(
     events: &[QueueExitEvent],
     error: &mut Option<String>,
 ) -> Vec<u64> {
-    let missing = record_cancelled(shared, mailbox, provider, channel, events, error).await;
+    let missing = record_cancelled(
+        shared.pg_pool.as_ref(),
+        mailbox,
+        provider,
+        channel,
+        events,
+        error,
+    )
+    .await;
     apply_queue_exit_feedback(shared, channel, events).await;
     missing
 }
 
 pub(super) async fn record_cancelled(
-    shared: &SharedData,
+    pool: Option<&sqlx::PgPool>,
     mailbox: &ChannelMailboxHandle,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -112,14 +120,8 @@ pub(super) async fn record_cancelled(
             error.get_or_insert(reason);
         }
     }
-    super::receipt_settle::settle_v2_drops(
-        shared.pg_pool.as_ref(),
-        mailbox,
-        provider.as_str(),
-        channel,
-    )
-    .await;
-    waiting_inputs::record_cancelled(shared, channel, events).await
+    super::receipt_settle::settle_v2_drops(pool, mailbox, provider.as_str(), channel).await;
+    waiting_inputs::record_cancelled(pool, channel, events).await
 }
 
 pub async fn mailbox_cancel_queued_primary_message(

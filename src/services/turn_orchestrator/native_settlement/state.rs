@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 pub use super::super::queued_head::OriginalGroup;
+pub(super) use super::super::queued_head::v2_types::NoKeyQueueDebt;
 use super::super::queued_head::{
     QueueIdentity,
     v2::NativeReservation,
@@ -273,14 +274,6 @@ impl From<Attribution> for StoredAttribution {
             live,
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum NoKeyQueueDebt {
-    Refused(String),
-    Interrupted,
-    Restart,
-    Cancelled,
 }
 
 impl Attribution {

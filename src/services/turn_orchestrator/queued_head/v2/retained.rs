@@ -508,9 +508,8 @@ impl Owner {
         key: &AttemptRef,
         expected: &[QueueIdentity],
         ticket: &crate::services::tui_input::human_frame::history::v2::native::Ticket,
-        debt: crate::services::turn_orchestrator::native_settlement::NoKeyQueueDebt,
+        debt: NoKeyQueueDebt,
     ) -> Result<(), String> {
-        use crate::services::turn_orchestrator::native_settlement::NoKeyQueueDebt;
         self.recover()?;
         if expected.first() != Some(&key.identity)
             || ticket.key != serde_json::to_value(key).map_err(|e| e.to_string())?
