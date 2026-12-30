@@ -804,10 +804,18 @@ enum Answer {
     CloseLogin,
 }
 
+async fn reconnect_claude(shared: Arc<crate::services::chat::SharedData>) {
+    use crate::services::chat::recovery::session_reader::reconnect_restarted_sessions_with_shared;
+    tokio::task::spawn_blocking(move || {
+        reconnect_restarted_sessions_with_shared(&shared, &ProviderKind::Claude)
+    })
+    .await
+    .unwrap();
+}
+
 fn first_screen(id: u64, project: bool, answer: Answer) {
     use crate::services::chat::input::dispatch::boot_custody::test_support::clear_notice;
     use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
-    use crate::services::chat::recovery::session_reader::reconnect_restarted_sessions_with_shared;
     use crate::services::chat::watch::supervisor::tests::LiveSupervisor;
     use crate::services::chat::{
         button_cards::fixtures::with_desk,
@@ -923,12 +931,7 @@ fn first_screen(id: u64, project: bool, answer: Answer) {
                 .await
                 .unwrap();
                 assert!(grant_stalled_for_tests(mailbox.clone(), id).await.is_none());
-                let runtime = shared.clone();
-                tokio::task::spawn_blocking(move || {
-                    reconnect_restarted_sessions_with_shared(&runtime, &ProviderKind::Claude)
-                })
-                .await
-                .unwrap();
+                reconnect_claude(shared.clone()).await;
                 desk.restart(|_| {}).await;
                 desk.card(Method::PATCH, 1, hint).await;
                 mailbox
@@ -1182,7 +1185,10 @@ fn silent_start(id: u64, event: StartEvent) {
         time::resume();
     }
 
-    let kind = if matches!(event, StartEvent::Recheck | StartEvent::Late) {
+    let kind = if matches!(
+        event,
+        StartEvent::Recheck | StartEvent::Late | StartEvent::Unreadable
+    ) {
         HostKind::Rex
     } else {
         HostKind::HerdrCore
@@ -1193,6 +1199,7 @@ fn silent_start(id: u64, event: StartEvent) {
         let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
         let supervisor = LiveSupervisor::new(shared.clone(), shared.provider.clone(), id);
         let _delays = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(id);
+        reconnect_claude(shared.clone()).await;
         if !matches!(event, StartEvent::Chat) {
             project_stage(&pool, id).await;
         }
