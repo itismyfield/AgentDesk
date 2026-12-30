@@ -434,7 +434,7 @@ impl ChannelMailboxHandle {
             reply,
         })
         .await
-        .unwrap_or_else(|| CancelQueuedMessageResult {
+        .unwrap_or(CancelQueuedMessageResult {
             persistence_error: Some("mailbox unreachable".into()),
             ..Default::default()
         })
