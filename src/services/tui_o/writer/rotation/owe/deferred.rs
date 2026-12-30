@@ -26,7 +26,7 @@ impl NativeSources {
 }
 
 impl<B: BindingEvents> Sources<B> {
-    pub(super) fn restore_deferred(
+    pub(super) async fn restore_deferred(
         &mut self,
         source: &SourceId,
         devices: &[u64],
@@ -67,6 +67,7 @@ impl<B: BindingEvents> Sources<B> {
         }
         let cursor = cursor.clone();
         self.reopen_native(&cursor)
+            .await
             .map_err(|failed| format!("{:?}", failed.halt_at(source)))?;
         Ok(true)
     }

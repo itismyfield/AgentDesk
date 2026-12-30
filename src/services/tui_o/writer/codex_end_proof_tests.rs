@@ -956,3 +956,44 @@ async fn validated(sources: &Sources<FakeBindings>) {
     }
     panic!("prefix validation did not finish");
 }
+
+#[tokio::test(start_paused = true)]
+async fn pending_seal_reuses_verified_source_until_successor_returns() {
+    let _contexts = contexts();
+    let f = Fixture::new();
+    f.bind();
+    let (mut sources, mut writer, ..) = f.engine(false, SystemTime::now());
+    use crate::services::tui_o::store::fault::{self, Step};
+    let mut foreign = f.end();
+    let mut seal = f.seal(2);
+    foreign.host = "another-host".into();
+    foreign.context.host = Some(foreign.host.clone());
+    seal.context.host = Some(foreign.host.clone());
+    f.publish(&foreign, Some(&seal));
+    let watch = crate::services::codex::source_io::Watch::start(&f.old_path);
+    for _ in 0..2 {
+        sources.follow(&mut writer).unwrap();
+        assert_eq!(successor(&f.harness, &f.old).proof, None);
+        assert_eq!(watch.stats().read_bytes, 0);
+    }
+    f.publish(&f.end(), Some(&f.seal(2)));
+    let dir = f.harness._runtime.path().join(codex_end::DIR_NAME);
+    let fail = || fault::plant(&dir, Step::ReplaceDirSync, std::io::ErrorKind::Other, None);
+    let sync = fail();
+    sources.follow(&mut writer).unwrap();
+    assert_eq!(successor(&f.harness, &f.old).proof, None);
+    assert_eq!(watch.stats().read_bytes, 0);
+    drop(sync);
+    let saved = f.new_path.with_extension("saved");
+    std::fs::rename(&f.new_path, &saved).unwrap();
+    sources.follow(&mut writer).unwrap();
+    let bytes = watch.stats().read_bytes;
+    assert!(bytes >= std::fs::metadata(&f.old_path).unwrap().len());
+    let _sync = fail();
+    sources.follow(&mut writer).unwrap();
+    assert_eq!(successor(&f.harness, &f.old).proof, None);
+    assert_eq!(watch.stats().read_bytes, bytes);
+    std::fs::rename(saved, &f.new_path).unwrap();
+    sources.follow(&mut writer).unwrap();
+    assert_eq!(successor(&f.harness, &f.old).proof, Some(2));
+}

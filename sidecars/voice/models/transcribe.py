@@ -5,11 +5,12 @@ from contextlib import redirect_stderr, redirect_stdout
 os.environ["HF_HUB_OFFLINE"] = "1"
 
 import numpy as np
-import torch
-from transformers import AutoConfig, AutoModelForSpeechSeq2Seq, AutoProcessor
 
 
 def load_transcriber():
+    import torch
+    from transformers import AutoConfig, AutoModelForSpeechSeq2Seq, AutoProcessor
+
     name = os.environ.get("VOICE_TRANSCRIBE_MODEL", "")
     options = dict(local_files_only=True, trust_remote_code=False)
     device = "mps" if torch.backends.mps.is_available() else "cpu"
@@ -41,4 +42,8 @@ def load_transcriber():
     return recognize
 
 
-transcribe = load_transcriber()
+if os.environ.get("VOICE_TRANSCRIBE_MODEL") == "TinyASR":
+    from .tinyasr import load_tinyasr
+    transcribe = load_tinyasr()
+else:
+    transcribe = load_transcriber()

@@ -603,7 +603,13 @@ mod projection {
             let raw = self.raw_closer(raw);
             let closer = raw.map(|raw| Fact::closing(raw.range(), self.closed_as(raw.aborted)));
             let facts = (self.facts.as_slice(), closer.as_ref());
-            let mut analysis = reduce(&self.binding, facts, registrations, self.through, None)?;
+            let mut analysis = reduce(
+                &self.binding,
+                facts,
+                registrations,
+                Some(self.through),
+                None,
+            )?;
             if let Some(raw) = raw {
                 terminal::attach(&mut analysis.evidence, raw);
             }
@@ -613,7 +619,7 @@ mod projection {
             if self.binding.provider == ShadowProvider::Codex {
                 return self.rollout.receipts(&self.binding, registrations);
             }
-            let mut receipts: Vec<_> = receipt::candidates(
+            let mut receipts = receipt::candidates(
                 &self.binding,
                 &self
                     .facts
@@ -621,43 +627,8 @@ mod projection {
                     .filter_map(|f| f.receipt.as_deref())
                     .collect::<Vec<_>>(),
                 registrations,
-            )
-            .into_iter()
-            .filter(|receipt| {
-                let (namespace, ticket) = receipt.identity();
-                let (kind, row, range, _) = receipt.record();
-                let mut scoped = registrations.to_vec();
-                for registration in &mut scoped {
-                    let registration = std::sync::Arc::make_mut(registration);
-                    registration.candidate =
-                        registration.namespace == namespace && registration.ticket == *ticket;
-                    registration.barrier = None;
-                    if registration.candidate {
-                        registration.receipts.clear();
-                    }
-                }
-                let mut matched = false;
-                let confirmed = reduce(
-                    &self.binding,
-                    (&self.facts, None),
-                    &scoped,
-                    self.through,
-                    Some(&mut |registration, admitted_range, admitted_row| {
-                        matched |= registration.namespace == namespace
-                            && registration.ticket == *ticket
-                            && admitted_range == range
-                            && admitted_row == Some(row);
-                    }),
-                )
-                .is_ok()
-                    && matched;
-                if !confirmed {
-                    let note = format!("{kind} row {row} at {}", range.0);
-                    receipt_note::held(ticket.channel_id, (Some(ticket), 0), "unconfirmed", &note);
-                }
-                confirmed
-            })
-            .collect();
+            );
+            self.confirm_receipts(registrations, &mut receipts);
             if receipts.is_empty() {
                 return receipts;
             }

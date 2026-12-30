@@ -10,7 +10,7 @@ const draft = (text: string) => ({ text, confidence: 0.95 })
 
 async function room(t: TestContext, overrides: {
   detect?: (pcm: Buffer) => Promise<[number, Buffer][]>
-  end?: () => Promise<boolean>
+  end?: (pcm: Buffer) => Promise<boolean>
   transcribe?: (pcm: Buffer) => Promise<Transcript>
   classify?: (text: string) => Promise<string>
   playing?: () => string
@@ -48,10 +48,10 @@ async function room(t: TestContext, overrides: {
 test('voice_only_initial_model_preparation_accepts_a_25_second_response', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   t.mock.method(childProcess, 'spawn', (_: string, args: string[]) => {
-    const stdin = new PassThrough(), stdout = new PassThrough()
+    const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough()
     const reply = args.at(-1) === 'vad' ? [] : args.at(-1) === 'end' ? true : draft('')
     stdin.on('data', () => setTimeout(() => stdout.write(JSON.stringify(reply) + '\n'), 25_000))
-    return Object.assign(new EventEmitter(), { stdin, stdout, exitCode: null, kill() { stdout.destroy() } })
+    return Object.assign(new EventEmitter(), { stdin, stdout, stderr, exitCode: null, kill() { stdout.destroy() } })
   })
   const { local, ready } = prepareModels(localModels())
   t.after(local.close)
@@ -62,11 +62,53 @@ test('voice_only_initial_model_preparation_accepts_a_25_second_response', async 
   await assert.rejects(turn, /voice model unavailable/)
 })
 
+test('voice_model_that_cannot_load_stops_preparation_with_its_reason', async t => {
+  const spawn = childProcess.spawn
+  t.mock.method(childProcess, 'spawn', (_: string, args: string[], options: childProcess.SpawnOptions) => spawn('python3', ['-c', args.at(-1) === 'transcribe'
+    ? 'raise RuntimeError("TinyASR 파일이 없습니다: /models/ko.tzf")' : 'import sys\nfor line in sys.stdin: pass'], options))
+  const { local, ready } = prepareModels(localModels())
+  t.after(local.close)
+  await assert.rejects(ready, { message: 'voice model unavailable: TinyASR 파일이 없습니다: /models/ko.tzf' })
+})
+
+test('voice_keeps_the_last_200ms_before_speech_without_repeating_the_previous_turn', async t => {
+  const heard: number[][] = [], judged: number[][] = []
+  const f = await room(t, {
+    detect: async pcm => pcm.length ? [[Number(pcm[0] >= 100), pcm]] : [],
+    async end(pcm) { judged.push([...new Set(pcm)]); return true },
+    async transcribe(pcm) {
+      heard.push([...new Set(pcm)].map(value => value * 10_000 + pcm.filter(byte => byte === value).length))
+      return draft('작업 42 확인')
+    },
+  })
+  heard.length = judged.length = 0
+  const hear = async (...values: number[]) => {
+    for (const value of values) await f.receive({ type: 'frame', generation: 1, userId: 'owner', pcm16: Buffer.alloc(1024, value) })
+  }
+  const finish = async () => { t.mock.timers.tick(1000); await setImmediate() }
+  const start = Date.now()
+  await hear(1, 2, 3, 4, 5, 6, 7, 8, 9, 100, 20, 21)
+  await finish()
+  await hear(10, 11, 101)
+  await finish()
+  await hear(12, 13)
+  await f.receive({ type: 'speechEnd', generation: 1, userId: 'owner' })
+  await hear(14, 102)
+  await finish()
+  assert.deepEqual(heard, [
+    [30_256, 41_024, 51_024, 61_024, 71_024, 81_024, 91_024, 1_001_024],
+    [201_024, 211_024, 101_024, 111_024, 1_011_024],
+    [141_024, 1_021_024],
+  ])
+  assert.deepEqual(judged, [[100], [101], [102]])
+  assert.deepEqual(f.acceptedAt.map(at => at - start), [1000, 2000, 3000])
+})
+
 test('voice_superseded_transcription_is_dropped_before_it_starts', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
   const started: number[] = [], recorded: number[] = []
   t.mock.method(childProcess, 'spawn', (_: string, args: string[]) => {
-    const stdin = new PassThrough(), stdout = new PassThrough(), kind = args.at(-1)
+    const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough(), kind = args.at(-1)
     let busy = Promise.resolve()
     const answer = async (line: string) => {
       const input = Buffer.from(line, 'base64')
@@ -83,7 +125,7 @@ test('voice_superseded_transcription_is_dropped_before_it_starts', async t => {
       for (const line of String(data).trim().split('\n'))
         busy = busy.then(async () => { stdout.write(JSON.stringify(await answer(line)) + '\n') })
     })
-    return Object.assign(new EventEmitter(), { stdin, stdout, exitCode: null, kill() { stdout.destroy() } })
+    return Object.assign(new EventEmitter(), { stdin, stdout, stderr, exitCode: null, kill() { stdout.destroy() } })
   })
   const step = async (ms: number) => {
     for (; ms > 0; ms -= 20) { t.mock.timers.tick(20); for (let i = 0; i < 6; i++) await setImmediate() }
