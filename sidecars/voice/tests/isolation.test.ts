@@ -180,15 +180,12 @@ test('voice_kill_keeps_text and voice_gateway_failure_isolated', { timeout: 1000
   const accepted = Promise.withResolvers<string>(), complete = Promise.withResolvers<void>()
   const answers: string[] = []
   const text = createServer(async (req, res) => {
-    if (req.url === '/api/discord/send') {
+    if (req.url === '/api/agents/agent/handoff') {
       let data = ''
       for await (const chunk of req) data += chunk
-      const body = JSON.parse(data)
-      if (body.bot === 'command') {
-        accepted.resolve(body.content)
-        await complete.promise
-        answers.push('조사 완료')
-      }
+      accepted.resolve(JSON.parse(data).prompt)
+      await complete.promise
+      answers.push('조사 완료')
     }
     res.end(JSON.stringify(answers))
   })
@@ -462,16 +459,16 @@ test('voice_expired_post_delete_limit_does_not_delay_the_next_call', async t => 
 test('voice_result_after_the_call_becomes_one_card_in_the_voice_room', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
   const said = t.mock.method(console, 'error', () => {}), waits = () => said.mock.calls.filter(call => /최대 두 시간/.test(String(call.arguments[0]))).length
-  for (const ending of ['left', 'left and restarted', 'stopped']) {
+  for (const ending of ['left', 'left and restarted', 'stopped', 'disconnected']) {
     using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
     const cards: string[] = []
     let origin = '', finished = false
     const run = async () => {
       const f = lab(dir.path)
-      const voice = await startAssistant({ ...settings, VOICE_ROUTE_EXCLUDE: '' }, f.gateway, async (url, init) => {
+      const voice = await startAssistant(settings, f.gateway, async (url, init) => {
         const { pathname, searchParams } = new URL(url), body = init.body ? JSON.parse(String(init.body)) : {}
         if (body.options?.some(([key]: string[]) => key === 'none')) return Response.json({ answer: 'helper', confidence: 0.95, probabilities: { helper: 0.95, none: 0.05 } })
-        if (pathname === '/api/agents') return Response.json({ agents: [{ id: 'helper', name: '오비서' }] })
+        if (pathname === '/api/agents') return Response.json({ agents: [{ id: 'helper', name: '오비서', peer_keywords: [] }] })
         if (pathname.endsWith('/handoff')) return Response.json({ ok: true, origin_id: origin = body.origin_id })
         if (pathname.endsWith('/input-result')) {
           if (!finished || searchParams.get('origin_id') !== origin) return new Response(null, { status: 404 })
@@ -494,10 +491,11 @@ test('voice_result_after_the_call_becomes_one_card_in_the_voice_room', async t =
     assert.ok(origin)
     const before = waits()
     if (ending === 'stopped') await voice.stop()
+    else if (ending === 'disconnected') f.disconnect()
     else f.depart()
     await voice.finished
     await setImmediate()
-    assert.equal(waits() - before, ending === 'stopped' ? 0 : 1)
+    assert.equal(waits() - before, ending.startsWith('left') ? 1 : 0)
     if (ending === 'left and restarted') await voice.stop()
     await pass()
     finished = true

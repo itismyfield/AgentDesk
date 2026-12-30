@@ -20,7 +20,7 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
   mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
   using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-talk-'))
   using db = openVoiceDb(dir.path)
-  const sounds: Sound[] = [], posts: { bot: string; content: string }[] = [], cancels: object[] = [], requests: number[] = []
+  const sounds: Sound[] = [], posts: { bot: string; content: string }[] = [], cancels: object[] = [], handoffs: object[] = [], requests: number[] = []
   const texts: string[] = [], decisions: Record<string, unknown>[] = []
   let now = 0, playing: { frame: VoiceFrame; sent: number } | undefined
   const later = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms) })
@@ -33,6 +33,7 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
       await later(decideMs)
       return Response.json({ answer: body.options.some(([key]: string[]) => key === intent) ? intent : 'chat', confidence: 1 })
     }
+    if (path.endsWith('/handoff')) { handoffs.push(body); return Response.json({ ok: true, origin_id: body.origin_id }) }
     if (path === '/api/discord/send') { posts.push(body); return Response.json({ ok: true, ...body, message_id: job }) }
     if (path === '/api/decisions') {
       const at = now
@@ -100,7 +101,7 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
       await setImmediate()
     }
     const timing = db.prepare("SELECT name FROM sqlite_master WHERE name='voice_answers'").get() ? db.prepare('SELECT * FROM voice_answers').all() : []
-    return { sounds, posts, cancels, decisions, requests, timing }
+    return { sounds, posts, cancels, handoffs, decisions, requests, timing }
   } finally {
     await session.leave()
     mock.timers.reset()
@@ -129,6 +130,6 @@ if (import.meta.main) {
     resumedAfterMs: Object.fromEntries(resumed), tasks: Object.fromEntries(tasks),
     slow: Object.fromEntries(asked.flatMap((line, i) => replies[i]! / 1000 - line.at - line.length > 5 ? [[line.id, Math.round(replies[i]! / 10 - (line.at + line.length) * 100) / 100]] : [])),
     seconds: { median: late[late.length >> 1], p95: late[Math.ceil(late.length * 0.95) - 1], max: late.at(-1) },
-    cancels: result.cancels.length, decisions: result.decisions.length, commands: result.posts.filter(p => p.bot === 'command').length,
+    cancels: result.cancels.length, decisions: result.decisions.length, commands: result.handoffs.length,
     speechRequests: result.requests.length, busiestMinute: Math.max(...result.requests.map(t => result.requests.filter(x => x > t - 60_000 && x <= t).length)) }, null, 1))
 }

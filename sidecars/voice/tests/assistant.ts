@@ -107,7 +107,7 @@ export function lab(stateDir: string) {
 if (import.meta.main) {
   const f = lab(process.argv[2])
   await startAssistant({ ...settings, VOICE_API_ORIGIN: process.argv[3] }, f.gateway, (url, init) =>
-    url.endsWith('/api/discord/send') ? fetch(url, init) : f.http(url, init), f.models, f.speech)
+    url.endsWith('/handoff') ? fetch(url, init) : f.http(url, init), f.models, f.speech)
   await f.join()
   f.speak()
 }
