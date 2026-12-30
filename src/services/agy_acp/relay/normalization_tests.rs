@@ -870,6 +870,39 @@ fn codex_quoted_shell_cards_mask_assignments_and_withhold_ambiguous_input() {
 }
 
 #[test]
+fn official_codex_cards_summarize_the_command_inside_every_shell_quoting() {
+    for (launched, summary) in [
+        (
+            r#"/bin/bash -lc "grep '"'$FIX'"' \"a b\" ; true""#,
+            r#"Bash · grep '$FIX' "a b" ; true"#,
+        ),
+        (r#"/bin/bash -lc "ls | awk '{print "'$1}'"'""#, "Bash · ls"),
+        (
+            r#"/bin/bash -lc "grep 'a\\.b' \"two words\"""#,
+            "Bash · grep",
+        ),
+        (
+            r#"/bin/bash -lc "TOKEN='Fixture Value' grep \""'$X"'"#,
+            "Bash",
+        ),
+    ] {
+        let turn_cards = payloads(agent("codex-acp").append(&[
+            prompt(1),
+            update(
+                json!({"sessionUpdate":"tool_call","toolCallId":"exec-a","name":"exec_command",
+                "kind":"execute","status":"completed","rawInput":{"command":launched}}),
+            ),
+            done(1),
+        ]));
+        assert_eq!(
+            turn_cards,
+            [format!("-# ▸ Bash  {summary}  ?")],
+            "{launched}"
+        );
+    }
+}
+
+#[test]
 fn official_and_screen_cards_group_repeats_until_the_same_boundary() {
     use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider};
     use crate::services::tui_o::writer::pieces::{Derived, ToolCardInputs, UnitDeriver};
