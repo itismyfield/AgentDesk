@@ -4,6 +4,7 @@ use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::a2ui::{Control, Phase, Surface, SurfaceError};
 use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::channel::turn_io;
+use crate::services::chat::queue::retained_notice::ResendInput;
 use axum::http::StatusCode as Code;
 use poise::serenity_prelude::{
     ActionRowComponent, ComponentInteraction, ComponentInteractionDataKind as Kind, Context, Http,
@@ -160,12 +161,6 @@ impl ResendAttachments {
             .ok()?;
         Some(render_input_chunks(&files, [], self.prompt))
     }
-}
-
-pub(crate) enum ResendInput {
-    #[cfg(unix)]
-    Queued(Box<crate::services::turn_orchestrator::PendingQueueItem>),
-    Text(String),
 }
 
 impl SharedData {

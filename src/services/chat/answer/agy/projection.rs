@@ -392,8 +392,7 @@ impl Projection for AgyProjection {
         }
         if !steered.is_empty() && (stopped || outcome == crate::db::turns::TerminalOutcome::Failed)
         {
-            use crate::services::chat::button_cards::ResendInput;
-            use crate::services::chat::queue::retained_notice::excerpt;
+            use crate::services::chat::queue::retained_notice::{ResendInput, excerpt};
             use crate::services::tui_input::human_frame::author_and_body;
             let originals = steering::screen_inputs(pool, lease.key, execution)
                 .await

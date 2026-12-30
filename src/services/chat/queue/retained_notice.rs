@@ -38,6 +38,12 @@ async fn enqueue_notice(
 
 type Lookup<'a> = Option<(&'a SharedData, Instant)>;
 
+pub(crate) enum ResendInput {
+    #[cfg(unix)]
+    Queued(Box<PendingQueueItem>),
+    Text(String),
+}
+
 #[cfg(unix)]
 pub(crate) fn original(
     mut item: PendingQueueItem,
