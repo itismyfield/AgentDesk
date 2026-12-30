@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::anchor_bindings::FILE as ANCHOR_BINDINGS_FILE;
+use super::ANCHOR_BINDINGS_FILE;
 use super::rotation::{BOUNDARY_FILE, BindingPublication, Rotation};
 use super::spool::{self, source_key};
 use super::{

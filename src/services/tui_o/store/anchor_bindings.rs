@@ -3,11 +3,9 @@ use std::io::{self, Read, Seek, SeekFrom};
 
 use serde::{Deserialize, Serialize};
 
-use super::{ChannelStore, durable};
+use super::{ANCHOR_BINDINGS_FILE, ChannelStore, durable};
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::SourceId;
-
-pub(super) const FILE: &str = "anchor_bindings.jsonl";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AnchorBinding {
@@ -20,7 +18,7 @@ pub(crate) struct AnchorBinding {
 
 impl ChannelStore {
     pub(crate) fn anchor_bindings(&self) -> io::Result<Vec<AnchorBinding>> {
-        let bytes = match std::fs::read(self.dir.join(FILE)) {
+        let bytes = match std::fs::read(self.dir.join(ANCHOR_BINDINGS_FILE)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             other => other?,
         };
@@ -37,7 +35,7 @@ impl ChannelStore {
                 super::StoreError::Io(error) => error,
                 other => io::Error::other(format!("{other:?}")),
             })?;
-        let path = self.dir.join(FILE);
+        let path = self.dir.join(ANCHOR_BINDINGS_FILE);
         let created = !path.try_exists()?;
         let mut line = serde_json::to_vec(binding).map_err(io::Error::other)?;
         line.push(b'\n');

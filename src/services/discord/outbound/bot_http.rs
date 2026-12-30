@@ -7,8 +7,10 @@ use poise::serenity_prelude::{self as serenity, Http};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::provider::ProviderKind;
 
+pub type ApiSlots = dashmap::DashMap<serenity::ChannelId, tokio::time::Instant>;
+
 pub struct BotHandles {
-    pub(in crate::services::chat) api_timestamps: Arc<crate::services::chat::discord_io::ApiSlots>,
+    pub(in crate::services::chat) api_timestamps: Arc<ApiSlots>,
     discord_http: tokio::sync::Mutex<Vec<(String, Arc<Http>)>>,
     pub utility_bots: [UtilityBotRuntime; UtilityBotRole::ALL.len()],
     pub reply_bots: OnceLock<BTreeMap<String, Arc<UtilityBotClient>>>,
