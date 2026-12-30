@@ -71,6 +71,8 @@ export function openVoiceDb(dir: string, exclusive = false) {
     }
     if (!db.prepare("SELECT 1 FROM pragma_table_info('voice_log') WHERE name='title'").get())
       db.exec('ALTER TABLE voice_log ADD COLUMN title TEXT')
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('voice_requests') WHERE name='decision'").get())
+      db.exec('ALTER TABLE voice_requests ADD COLUMN decision TEXT')
     if (!db.prepare("SELECT 1 FROM pragma_table_info('voice_requests') WHERE name='room'").get()) {
       db.exec(`BEGIN IMMEDIATE;
         ALTER TABLE voice_requests ADD COLUMN room TEXT;
