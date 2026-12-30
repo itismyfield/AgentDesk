@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 const UNKNOWN: &str =
-    "현재 Claude TUI에서 ultra 사용 가능 여부를 확인하지 못했습니다. 모델은 그대로 유지됩니다.";
+    "현재 Claude TUI에서 ultra를 쓸 수 있는지 확인하지 못했어요. 모델은 그대로 둬요.";
 const FRAMES: &[u8] =
     br#"{"type":"control_request","request_id":"initialize","request":{"subtype":"initialize"}}
 {"type":"control_request","request_id":"get_settings","request":{"subtype":"get_settings"}}
