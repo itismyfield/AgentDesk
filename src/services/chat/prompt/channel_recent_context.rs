@@ -505,12 +505,34 @@ fn quoted(rows: &History, channel: u64, guild: &str, fresh: bool) -> String {
 }
 
 impl ChannelRecentContextManifestInput {
+    #[cfg(test)]
     pub(crate) async fn unread(
         pool: Option<&PgPool>,
         p: &str,
         http: Option<&poise::serenity_prelude::Http>,
         channel: ChannelId,
         session: Option<&str>,
+        (id, sources): (u64, &[u64]),
+        is_command: fn(&str) -> bool,
+    ) -> anyhow::Result<(bool, Option<Self>)> {
+        Self::unread_in(
+            pool,
+            p,
+            http,
+            channel,
+            (session, ""),
+            (id, sources),
+            is_command,
+        )
+        .await
+    }
+
+    pub(crate) async fn unread_in(
+        pool: Option<&PgPool>,
+        p: &str,
+        http: Option<&poise::serenity_prelude::Http>,
+        channel: ChannelId,
+        (session, _workspace): (Option<&str>, &str),
         (id, sources): (u64, &[u64]),
         is_command: fn(&str) -> bool,
     ) -> anyhow::Result<(bool, Option<Self>)> {
@@ -1195,3 +1217,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(all(test, unix))]
+mod edit_tests;

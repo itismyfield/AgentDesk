@@ -989,12 +989,12 @@ impl TurnStart<'_> {
         let resume = agy_resume.as_deref().or(session.session_id.as_deref());
         let skip_history = self.compact || self.opening;
         let history = if !skip_history {
-            crate::services::chat::prompt::ChannelRecentContextManifestInput::unread(
+            crate::services::chat::prompt::ChannelRecentContextManifestInput::unread_in(
                 pool,
                 provider.as_str(),
                 crate::services::chat::outbound::bot_http::bot(&shared.http).as_deref(),
                 channel,
-                if reset { None } else { resume },
+                (if reset { None } else { resume }, &session.path),
                 (message.get(), &turn.source_message_ids),
                 crate::services::chat::actions::text_command_match::is_text_command,
             )
