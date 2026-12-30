@@ -11,11 +11,15 @@ fn launch_code_mode(
     resume: bool,
     (session_id, transcript): (&str, Option<&std::path::Path>),
     expected_identity: Option<(u64, u64)>,
+    account: Option<&str>,
 ) -> Result<Option<bool>, String> {
     use crate::domain::ids::ChannelId;
     use crate::services::channel_roles::config_projection::find_channel_binding;
     use crate::services::claude_tui::transcript_tail::recorded_code_mode;
 
+    if account.is_some() {
+        return Ok(Some(false));
+    }
     if resume {
         return transcript
             .map(|path| recorded_code_mode(path, session_id, expected_identity))
@@ -56,13 +60,14 @@ pub fn official_code_mode(
     channel: u64,
     (cwd, home): (&std::path::Path, Option<&std::path::Path>),
     resume: Option<&str>,
+    account: Option<&str>,
 ) -> Result<Option<bool>, String> {
     use crate::services::claude_tui::transcript_tail::claude_transcript_path;
     let transcript = resume
         .map(|session| claude_transcript_path(cwd, session, home))
         .transpose()?;
     let conversation = (resume.unwrap_or_default(), transcript.as_deref());
-    launch_code_mode(Some(channel), resume.is_some(), conversation, None)
+    launch_code_mode(Some(channel), resume.is_some(), conversation, None, account)
 }
 
 #[cfg(unix)]
@@ -150,6 +155,7 @@ pub(crate) fn prepare_claude_hosted_launch(
                 transcript.map(|source| source.path.as_path()),
             ),
             transcript.map(|source| (source.dev, source.ino)),
+            account,
         )?,
         effort,
         fast_mode,
