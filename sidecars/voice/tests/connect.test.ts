@@ -493,13 +493,19 @@ test('voice_note_request_is_claimed_only_when_an_agent_took_it', async t => {
 })
 
 test('voice_result_is_read_without_marks_and_says_whose_guess_it_is', async t => {
-  const f = await room(t)
-  await f.say('오비서한테 느린 까닭 찾아달라고 해 줘')
-  await f.drain()
-  f.settle(f.state.handoffs[0], '## **제 추정**은 `캐시` 탓이야. 제가 본 기록은 [세 건](https://example.com)이야.\n\n- 나머지 설명')
-  await f.poll()
-  await f.drain()
-  assert.equal(f.played.at(-1), '오비서한테 맡긴 일이 끝났어. 오비서의 추정은 캐시 탓이야. 오비서가 본 기록은 세 건이야.')
+  for (const [answer, spoken] of [
+    ['## **제 추정**은 `캐시` 탓이야. 제가 본 기록은 [세 건](https://example.com)이야.\n\n- 나머지 설명', '오비서의 추정은 캐시 탓이야. 오비서가 본 기록은 세 건이야.'],
+    ['**2~3**건에 15~20초 걸려. ~~예전~~ 기록은 5 ~ 6초야.', '2에서 3건에 15에서 20초 걸려. 예전 기록은 5에서 6초야.'],
+    ['2026-12-31에 02-000-0000으로 전화해.', '2026-12-31에 02-000-0000으로 전화해.']
+  ] as const) await t.test(answer, async child => {
+    const f = await room(child)
+    await f.say('오비서한테 느린 까닭 찾아달라고 해 줘')
+    await f.drain()
+    f.settle(f.state.handoffs[0], answer)
+    await f.poll()
+    await f.drain()
+    assert.equal(f.played.at(-1), '오비서한테 맡긴 일이 끝났어. ' + spoken)
+  })
 })
 
 test('voice_approval_once', async t => {

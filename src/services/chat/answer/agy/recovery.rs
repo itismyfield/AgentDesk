@@ -591,8 +591,7 @@ impl RecordedObserver for ResumedTurn<'_> {
     fn screen_permission(&self) -> Option<String> {
         use crate::services::chat::watch::activity::choice_window::trust_window_text;
         let (screen, _) = self.screen?;
-        let record = screen.record;
-        Some(trust_window_text(&record.owner, record.location.as_ref()))
+        trust_window_text(screen.record)
     }
 
     async fn heartbeat(&mut self) -> Result<(), String> {
