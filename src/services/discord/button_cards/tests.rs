@@ -2043,7 +2043,11 @@ fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
             assert!(!second.is_finished());
             second.abort();
             let _ = second.await;
-            desk.closed_with(2, "카드 대기가 끝났어요").await;
+            desk.closed_with(
+                2,
+                "창을 더 확인할 수 없어 닫았어요. 터미널에서 답해 주세요.",
+            )
+            .await;
             let third = desk.permission("Bash", input);
             let last = desk.shown(3).await;
             assert!(!desk.press(2, &next, 0).await);
