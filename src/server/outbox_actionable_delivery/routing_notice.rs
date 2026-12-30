@@ -3,7 +3,7 @@ use sqlx::PgPool;
 use super::PendingMessageOutboxRow;
 use crate::services::chat::status::HealthRegistry;
 use crate::services::cluster::intake_router_hook::owner_record::event::{self, Step};
-use crate::services::turn_summary_line::{INTERRUPTED_TITLE, NEW_CHAT_TITLE};
+use crate::services::turn_summary_line::{INTERRUPTED_TITLE, NEW_CHAT_TITLE, UNCONFIRMED_TITLE};
 
 pub(super) const UNRESOLVED: &str = "409 Conflict";
 
@@ -20,11 +20,11 @@ pub(super) fn notice_title(row: &PendingMessageOutboxRow) -> Option<&'static str
         ("retained_input_notice", "pending.unproven") => "입력 보관",
         ("retained_input_notice", "provider.exit") => INTERRUPTED_TITLE,
         ("lifecycle_notifier", "external.unavailable" | "external.waiting") => "연결 대기",
-        ("lifecycle_notifier", "external.unbound") => "스레드 연결 해제",
+        ("lifecycle_notifier", "external.unbound") => "연결 해제",
         ("routing_transition", "routing.to_peer" | "routing.to_home") => "처리 컴퓨터 변경",
         ("system", "remote_agent.registration_failed") => "접수 실패",
         ("system", "remote_agent.timeout") => "답변 기한 만료",
-        ("system", "remote_agent.delivery_unknown") => "접수 여부 미확인",
+        ("system", "remote_agent.delivery_unknown") => UNCONFIRMED_TITLE,
         ("lifecycle_notifier", "lifecycle.session_resume_failed") => NEW_CHAT_TITLE,
         ("tui_o_alarm", code) if origin? == row.target.strip_prefix("channel:")? => {
             match code.strip_prefix("tui_o.writer_alarm.")? {
