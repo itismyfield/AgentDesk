@@ -597,10 +597,9 @@ async fn expired_and_failed_notices_resend_each_surviving_input_once_after_resta
         crate::config::test_env_lock::acquire_shared_test_env_lock(),
     );
     let mut config = crate::config::Config::default();
-    config.agents = serde_yaml::from_str(
-        "[{id: relay, name: Relay, provider: claude, channels: {claude: '41'}}]",
-    )
-    .unwrap();
+    config.agents =
+        serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channel: {id: '41'}}]")
+            .unwrap();
     crate::config_live_reload::install(config);
     let mut f = fixture().await;
     let mut notices = Vec::new();
@@ -1544,7 +1543,7 @@ async fn check_permission_clicks() {
         let provider = ProviderKind::from_str(name).unwrap();
         let mut config = crate::config::Config::default();
         let agent = json!({"id":"relay","name":"Relay","provider":name,
-            "channels":{name:{"id":channel.to_string()}}});
+            "channel":{"id":channel.to_string()}});
         config.agents = vec![serde_json::from_value(agent).unwrap()];
         crate::config_live_reload::install(config);
         let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));

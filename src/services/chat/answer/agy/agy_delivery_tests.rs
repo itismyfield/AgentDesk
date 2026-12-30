@@ -114,8 +114,12 @@ impl Fixture {
         .unwrap()
     }
 
-    fn dir(&self) -> PathBuf {
-        self.root.path().join("o_store/7/agy-delivery/antigravity")
+    fn pane_dir(&self) -> PathBuf {
+        self.root.path().join("o_store/7/agy-delivery")
+    }
+
+    fn recorded_dir(&self) -> PathBuf {
+        self.pane_dir().join("antigravity")
     }
 }
 
@@ -473,7 +477,7 @@ async fn reject_first_receipt(
             tokio::join!(replay.advance(wire, &Delivery, effects), async {
                 made.await.unwrap();
                 let fault = fault::plant(
-                    &fixture.dir(),
+                    &fixture.pane_dir(),
                     fault::Step::Write,
                     io::ErrorKind::StorageFull,
                     Some(1),
@@ -528,7 +532,7 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
         Some(&origin),
     )
     .unwrap();
-    let path = fixture.dir().join("100.json");
+    let path = fixture.pane_dir().join("100.json");
     let read = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
     let restore =
         || Plan::restore(&serde_json::from_slice::<State>(&fs::read(&path).unwrap()).unwrap());
@@ -699,7 +703,7 @@ fn grouped_tool_journal_names_a_version_older_readers_refuse() {
     live.capture(root, &output, None).unwrap();
     drop(live);
     let version = || {
-        let saved = std::fs::read(fixture.dir().join("100.json")).unwrap();
+        let saved = std::fs::read(fixture.recorded_dir().join("100.json")).unwrap();
         let saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
         assert_eq!(saved["live"]["cards"][0]["tool_end"], 2);
         saved["version"].as_u64().unwrap()
@@ -3907,7 +3911,7 @@ async fn replay_footer(footer: &str, title: Option<&str>) {
         Progress::More,
     );
     drop(replay);
-    let path = fixture.dir().join("100.json");
+    let path = fixture.pane_dir().join("100.json");
     let first: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(first["version"], 5);
     assert_eq!(first["recorded"]["footer"], footer);
@@ -4149,9 +4153,9 @@ fn posted_v1_no_reply_journal_does_not_block_the_next_turn() {
         "ended": "Complete",
         "live": { "execution_nonce": execution, "origin": null, "cards": [] }
     });
-    std::fs::create_dir_all(fixture.dir()).unwrap();
+    std::fs::create_dir_all(fixture.recorded_dir()).unwrap();
     std::fs::write(
-        fixture.dir().join("100.json"),
+        fixture.recorded_dir().join("100.json"),
         serde_json::to_vec(&saved).unwrap(),
     )
     .unwrap();
@@ -4455,7 +4459,7 @@ async fn lost_body_piece_is_posted_again_once_unless_history_is_ambiguous() {
         look(&mut replay).await;
     }
     let full = io::ErrorKind::StorageFull;
-    let fault = fault::plant(&fixture.dir(), fault::Step::Write, full, Some(1));
+    let fault = fault::plant(&fixture.pane_dir(), fault::Step::Write, full, Some(1));
     tokio::time::advance(SECOND_PASS_AFTER).await;
     let failed = replay.advance(&wire, &Delivery, &effects).await;
     assert!(matches!(failed, Err(Error::Store(_))));
@@ -4738,7 +4742,7 @@ async fn posted_offset_is_sealed_with_the_body_and_left_out_of_its_pieces() {
     let step = replay.advance(&wire, &Delivery, &effects).await;
     assert_eq!(step.unwrap(), Progress::More);
     drop(replay);
-    let saved = std::fs::read(fixture.dir().join("100.json")).unwrap();
+    let saved = std::fs::read(fixture.pane_dir().join("100.json")).unwrap();
     let mut journal: serde_json::Value = serde_json::from_slice(&saved).unwrap();
     let restore = |journal: &serde_json::Value| {
         Plan::restore(&serde_json::from_value::<State>(journal.clone()).unwrap())

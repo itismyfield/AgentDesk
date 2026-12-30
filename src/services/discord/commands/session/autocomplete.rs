@@ -48,19 +48,26 @@ pub(super) async fn autocomplete_session(
                 .await
                 .ok()?;
             let items = session_choices(&target.shared, &p, channel, partial, deadline).await?;
-            Some(items.into_iter().take(8).map(move |(label, id)| {
-                (
-                    format!("{} · {label}", p.display_name()),
-                    format!("{}|{id}", p.as_str()),
-                )
-            }))
+            Some(
+                items
+                    .into_iter()
+                    .map(move |(label, id)| {
+                        (
+                            format!("{} · {label}", p.display_name()),
+                            format!("{}|{id}", p.as_str()),
+                        )
+                    })
+                    .enumerate(),
+            )
         };
-        futures::future::join_all(PROVIDERS.map(query))
+        let mut choices: Vec<_> = futures::future::join_all(PROVIDERS.map(query))
             .await
             .into_iter()
             .flatten()
             .flatten()
-            .collect()
+            .collect();
+        choices.sort_by_key(|(rank, _)| *rank);
+        choices.into_iter().map(|(_, choice)| choice).collect()
     })
     .await
 }

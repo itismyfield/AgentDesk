@@ -177,7 +177,9 @@ impl SharedData {
             Projection, recovery,
         };
         use crate::services::chat::shared_state::channel::ReadMode;
-        use crate::services::tui_o::cutover::with_boot_channels;
+        use crate::services::tui_o::cutover::{
+            intake_route::deleted_relay_fence, with_boot_channels,
+        };
         let root = crate::config::runtime_root().ok_or("runtime root is missing")?;
         let id = channel.get();
         let problem = |error| format!("{error:?}");
@@ -188,7 +190,7 @@ impl SharedData {
             && error.missing
         {
             let (gate, epoch) =
-                with_boot_channels(|boot| boot_recovery::fence(boot?, &self.provider, id))
+                with_boot_channels(|boot| deleted_relay_fence(boot?, self.provider.as_str(), id))
                     .ok_or("agy release authority unavailable")?;
             for turn in
                 super::pending_for(&root, id, self.provider.as_str(), true).map_err(problem)?

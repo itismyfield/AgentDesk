@@ -329,17 +329,18 @@ async fn a_refused_edit_leaves_the_prompt_file_alone_pg() {
     await_within(row.execute(&agents.pool), WAIT_CAP)
         .await
         .unwrap();
-    let prompt =
-        |id: &str| crate::services::agent_prompt::resolve_agent_prompt_path(id, None).unwrap();
-    for id in [AGENT, "retired"] {
-        std::fs::create_dir_all(prompt(id).parent().unwrap()).unwrap();
-        std::fs::write(prompt(id), "before").unwrap();
-    }
+    let prompts = [AGENT, "retired"].map(|id| {
+        let path = crate::services::agent_prompt::resolve_agent_prompt_path(id, None).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "before").unwrap();
+        (id, path)
+    });
+    let prompts = std::collections::HashMap::from(prompts);
     let refused = async |id: &str, mut edit: Value| {
         edit["prompt_content"] = json!("after");
         let error = agents.patch(id, edit).await.unwrap_err();
         assert_eq!(
-            std::fs::read_to_string(prompt(id)).unwrap(),
+            std::fs::read_to_string(&prompts[id]).unwrap(),
             "before",
             "{error}"
         );

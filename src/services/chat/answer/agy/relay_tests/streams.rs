@@ -2272,16 +2272,16 @@ async fn recovery_leaves_a_watched_autonomous_journal_alone_pg() {
     use crate::config::session_hosts::force_for_test;
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
     use crate::domain::provider::ProviderKind;
+    use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
     use crate::services::chat::agy_delivery::boot_recovery::{RecoveryScope, recover_pending};
     use crate::services::chat::agy_delivery::record_custody_scan;
-    use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override};
+    use crate::services::tui_o::cutover::test_override;
     use std::future::ready;
 
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let _hosts = force_for_test(Some("test-node"), &[]);
-    let config = serde_json::from_value(json!({"server": {}})).unwrap();
-    let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
+    let _boot = test_override::force_channels(&[(CHANNEL, CodexTui)]);
     within(async {
         let mut stream = Stream::settled(Dialect::Claude).await;
         let root = stream.root.path().to_owned();

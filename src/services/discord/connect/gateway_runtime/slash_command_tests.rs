@@ -1388,8 +1388,19 @@ fn agy_model_and_effort_choices_come_from_the_recorded_opening() {
         let picker = rig.invoke(&data, "model", None).await;
         let card = &picker["replies"][0]["data"];
         let options = card["components"][0]["components"][0]["options"].as_array();
-        let values = options.unwrap().iter().map(|option| &option["value"]);
-        assert_eq!(values.collect::<Vec<_>>(), ids);
+        let mut current = Vec::new();
+        let mut targets = std::collections::BTreeSet::new();
+        for option in options.unwrap() {
+            let value = option["value"].as_str().unwrap();
+            if let Some((provider, model)) = value.split_once('|') {
+                assert!(!model.is_empty());
+                targets.insert(provider);
+            } else {
+                current.push(value);
+            }
+        }
+        assert_eq!(current, ids);
+        assert_eq!(targets, ["claude", "codex"].into());
 
         let neon = with_default(&["low", "high", "xhigh"]);
         assert_eq!(rig.effort_choices(&data, "").await, neon, "opening model");

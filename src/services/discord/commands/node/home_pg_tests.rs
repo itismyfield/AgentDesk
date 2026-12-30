@@ -1788,6 +1788,8 @@ mod movement_tests {
         placement(pool, &pick, empty, "mac-b").await;
         assert_only_parent_cleared(pool, parent).await;
         let _id = local("mac-b");
+        config.cluster.instance_id = Some("mac-b".into());
+        let host_b = force_config_for_test(&config);
         let fresh = execution::tests::thread_admission(&fixture, parent + 19, "mac-b").await;
         answer(&shared, "mac-b", fresh, || {}).await;
         let waiting = execution::tests::thread_admission(&fixture, parent + 20, "mac-b").await;
@@ -1804,6 +1806,7 @@ mod movement_tests {
         let request = crate::services::cluster::intake_worker::test_executor::request(&late);
         let replay = chat::input::start::worker_replay_admission(&shared, &request, true);
         assert!(replay.await.is_some());
+        drop(host_b);
         drop(_id);
         cleanup::advance_pending(pool, "claude").await.unwrap();
         for id in [waiting, pending] {

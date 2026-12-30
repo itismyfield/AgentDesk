@@ -662,7 +662,7 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
         report_on(&world, &turn, report, "mac-book-release", "observed-writer").await;
         let mut review = world.turn().await;
         let judge = review.session.as_ref().unwrap();
-        assert_eq!((&*review.provider, review.parent), ("claude", 4242));
+        assert_eq!((&*review.provider, review.parent), ("claude", first.parent));
         assert_eq!(judge.model.as_deref(), Some("claude-opus-5-6"));
         assert_eq!(judge.effort.as_deref(), Some("max"));
         assert_ne!(review.channel, first.channel);

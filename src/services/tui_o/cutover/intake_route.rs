@@ -493,6 +493,25 @@ pub fn relay_gate(
     provider: &str,
     channel: u64,
 ) -> Option<std::sync::Arc<ownership::OwnershipGate>> {
+    relay_owner(boot, provider, channel, true)
+}
+
+pub fn deleted_relay_fence(
+    boot: &super::BootChannels,
+    provider: &str,
+    channel: u64,
+) -> Option<(std::sync::Arc<ownership::OwnershipGate>, u64)> {
+    let gate = relay_owner(boot, provider, channel, false)?;
+    let epoch = gate.current().epoch()?;
+    Some((gate, epoch))
+}
+
+fn relay_owner(
+    boot: &super::BootChannels,
+    provider: &str,
+    channel: u64,
+    require_target: bool,
+) -> Option<std::sync::Arc<ownership::OwnershipGate>> {
     match boot.execution_for(channel, provider) {
         Some(view) => view
             .permit
@@ -500,7 +519,9 @@ pub fn relay_gate(
             .filter(|permit| permit.identity == OwnerIdentity::new(provider, &channel.to_string()))
             .map(|permit| permit.gate()),
         None => {
-            boot.relay_target(channel)?;
+            if require_target {
+                boot.relay_target(channel)?;
+            }
             (*boot.site(channel) == super::Site::Home).then(|| ownership::gate(provider))
         }
     }
