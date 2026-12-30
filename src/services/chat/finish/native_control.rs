@@ -154,7 +154,7 @@ pub(super) async fn ended_hosted(
     .ok()?
 }
 
-pub enum Cancellation {
+pub(super) enum Cancellation {
     Discard,
     Recovered,
     Ended,

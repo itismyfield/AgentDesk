@@ -561,7 +561,20 @@ pub async fn recover_ended(
     }
 }
 
-pub async fn settle_ended(
+pub async fn settle_clear_follower(
+    shared: &Arc<SharedData>,
+    owner: &ChannelOwner,
+    id: &AttemptId,
+    cancel: bool,
+) -> Result<bool, String> {
+    let cause = cancel.then_some(Cancellation::Discard);
+    Ok(matches!(
+        settle_ended(shared, owner, id, cause).await?,
+        EffectProgress::Settled
+    ))
+}
+
+async fn settle_ended(
     shared: &Arc<SharedData>,
     owner: &ChannelOwner,
     id: &AttemptId,
@@ -642,7 +655,7 @@ impl NativeEffectPorts<'_> {
         id: &AttemptId,
         cancellation: impl FnOnce(&ChannelStore) -> Option<Cancellation>,
     ) -> Result<(), String> {
-        self.settle_terminal(owner, id, Run::Ended).await;
+        self.settle_final_answer(owner, id).await;
         let mut store = owner.lock().await;
         let input = store
             .settlement()
@@ -658,6 +671,10 @@ impl NativeEffectPorts<'_> {
             return Err("native control ticket missing".into());
         }
         settle_unreceived(&mut store, id, Some(reason)).await
+    }
+
+    async fn settle_final_answer(&self, owner: &ChannelOwner, id: &AttemptId) {
+        self.settle_terminal(owner, id, Run::Ended).await;
     }
 
     pub async fn settle_if_answered(&self, owner: &ChannelOwner, id: &AttemptId) {

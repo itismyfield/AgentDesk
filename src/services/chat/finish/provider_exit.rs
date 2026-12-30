@@ -1,5 +1,5 @@
+use super::super::native_control::{Cancellation, settle_unreceived};
 use super::super::{Arc, SharedData};
-use super::{Cancellation, Run, settle_unreceived};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedState,
 };
@@ -118,7 +118,7 @@ impl Exited<'_> {
         drop(state);
         let ports = shared.native_effects();
         for (id, _) in &ended {
-            ports.settle_terminal(owner, id, Run::Ended).await;
+            ports.settle_final_answer(owner, id).await;
         }
         let mut state = owner.lock().await;
         let settlement = state.settlement();

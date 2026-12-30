@@ -264,7 +264,7 @@ fn terminal_outcome(disposition: Disposition) -> TerminalOutcome {
     }
 }
 
-pub enum EffectProgress {
+pub(super) enum EffectProgress {
     Settled,
     Pending,
     NoticePending(EffectStep, String),
