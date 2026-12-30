@@ -87,7 +87,7 @@ A run without a prompt leaves button display unverified.
 | Claude · official | **Code** · Claude starts with `bypassPermissions`. The relay offers buttons for permission requests except explicit plan exits. | **Channel** · The question arrived as text and the turn reached `done` without buttons. Replying in the next message continued the conversation. **Code** · The [adapter](design/i8834-official-protocol-relay.design.md#85-화면-모드가-실행-때-주는-값과의-대응) disables `AskUserQuestion`. |
 | Codex · official | **Code** · Codex starts with `agent-full-access`. The relay offers buttons for permission requests except explicit plan exits. | **Channel** · The question arrived as text and the turn reached `done` without buttons. Replying in the next message continued the conversation. **Code** · A structured Codex `elicitation/create` form can offer choices. **Channel, 2026-12-29** · In a thread, three of three asynchronous forms showed one card with active buttons. One click after the question turn ended disabled the buttons, kept the selected label on the card and produced one reply. Answering another form with a text message closed its card and produced one reply. The synchronous `request_user_input` tool was unavailable in the session tested. |
 | agy · official | **Earlier** · No prompt with permission checks skipped. **Code** · The relay offers buttons for permission requests except explicit plan exits. | **Earlier** · agy asked in ordinary text and ended the turn at `done`. **Code** · A structured `elicitation/create` question can offer buttons or a multiple-selection menu. |
-| Thread | A thread can inherit the parent mode and binding. **Live** · The two command trials in separate test threads ended at `done` without a permission card. | **Live** · Each provider tested (Claude and Codex) showed the same choices in the thread and parent channel. A human answer in a thread remains unverified. |
+| Thread | A thread can inherit the parent mode and binding. **Live** · The two command trials in separate test threads ended at `done` without a permission card. | **Live** · Claude and Codex showed the same choices in the thread and parent channel. **Channel, 2026-12-30** · A user chose one answer in a Claude thread and one in a Codex thread. Each choice produced one reply ([#12631](https://github.com/itismyfield/AgentDesk/issues/12631)). |
 
 ### Prompt cards
 
@@ -96,6 +96,55 @@ A Claude, Codex or agy session with a database pool can show a card for an open 
 button click or menu selection from the owner or an explicitly allowed user. It checks the application, author,
 guild, channel, message and card revision. It rejects bots, system users and webhooks. Before
 dispatch it checks the user, bot, guild, channel binding and execution owner again.
+Threads use the same handler. It can check the parent for access and binding, but the
+card and answer stay in the thread.
+
+#### Where to answer
+
+AgentDesk identifies prompts from [host status](../src/services/session_host/model.rs),
+[Claude hooks](../src/services/claude_tui/hook_server/hook_event.rs), [Codex records](../src/services/tui_o/writer/input_facts.rs)
+and [ACP requests](../src/services/agy_acp/relay/recorded_turn.rs). **Terminal** means you
+need to open the session on the computer running it if that prompt appears. A provider
+can display a menu without reporting its options or even a `blocked` state.
+
+Tool permissions cover commands (including dangerous deletions), file access, web and
+network access, and other tools. A batch or subagent can make its own request.
+
+| Prompt | Claude | Codex | agy |
+| --- | --- | --- | --- |
+| Folder trust at startup | Trust or refuse for an identified folder | Trust or refuse for `startup/trust` | Terminal |
+| Tool permission in screen mode | Allow once or refuse with a live permission hook, otherwise terminal | Terminal | Terminal |
+| Tool permission in official mode | Allow once or refuse | Allow once or refuse | Allow once or refuse |
+| Plan review or mode change | Permission buttons for a live hook or ACP request, otherwise terminal | Permission buttons for an ACP request, otherwise terminal | Permission buttons for an ACP request, otherwise terminal |
+| Single choice in screen mode | Button for a matching `AskUserQuestion` | Button for a recorded synchronous or asynchronous question | Terminal |
+| Multiple choices for one question in screen mode | Selection menu with a live hook, otherwise terminal | Terminal | Terminal |
+| One enumerated question in official mode | No form support. Reply to ordinary text in chat | Button or selection menu for a supported form | Button or selection menu for a supported form |
+| Free response, several questions together or unsupported field types | Terminal for an open prompt | Terminal in screen mode. Unsupported ACP forms return an error | Terminal in screen mode. The relay cancels unsupported ACP forms and posts a notice |
+| Initial setup, resume from summary, update or unidentified confirmation | Terminal | Terminal | Terminal |
+| Safeguard pause without a structured request | Terminal | Terminal if shown | Terminal if shown |
+| Model switch without a structured request | Terminal if shown | Terminal if shown | Terminal if shown |
+| Usage limit with a choice of how to continue | Terminal to switch models or wait for the reset | Terminal if shown | Terminal if shown |
+| Sign-in, password or payment | Use the provider directly | Use the provider directly | Use the provider directly |
+
+Permission cards can offer refusal alone if AgentDesk cannot identify a unique one-time
+approval or show the full command. Some plan exits proceed automatically, as described
+under **Official permissions** below.
+
+Claude has shown a [safeguard pause](https://github.com/itismyfield/AgentDesk/issues/8888)
+and a [choice between a fallback model and waiting for a quota reset](https://github.com/itismyfield/AgentDesk/blob/1c65687fb88fe23a7b07b4327dbd4d86f5c5eed7/src/services/claude_tui/startup_dialog.rs#L297-L308).
+The screen text alone gives the card handler no way to address either menu. A provider
+error can also end a turn immediately. A quota notice, the Discord `/model` command and the
+[session controls after two Claude refusals](../src/services/discord/safety_refusal_card.rs)
+do not answer a pending terminal prompt.
+
+The [question reader](../src/services/agent_protocol/choice.rs) accepts one non-secret
+question with 1–9 single-choice options or 1–25 multiple-choice options. Check the
+numbered text on the card for long labels. Discord controls may abbreviate them.
+If the question and options cannot be shown in full, check the terminal. A status
+with no matching request may yield only a notice or no card at all.
+For a plain chat question, send a message in the same conversation.
+
+#### How cards deliver an answer
 
 When the server saves a button selection, it logs one `choice_answered` event at INFO.
 The event includes the channel and message IDs, provider, prompt kind, choice and
