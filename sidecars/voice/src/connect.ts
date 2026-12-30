@@ -156,10 +156,11 @@ export function connectVoice(input: Binding, ports: Ports) {
     try {
       job.origin = job.ref
       const issued = db.prepare('SELECT key FROM voice_requester WHERE agent=?').get(agentId)?.key
-      const r = await read<{ ok: boolean; origin_id: string; requester_key?: string }>(`/api/agents/${encodeURIComponent(job.agent)}/handoff`, {
+      const r = await read<{ ok: boolean; origin_id: string; turn_id: string; requester_key?: string }>(`/api/agents/${encodeURIComponent(job.agent)}/handoff`, {
         from_agent_id: agentId, requester_channel_id: channelId, prompt: job.content, origin_id: job.ref, delegation: true, expect_reply: false, requester_key: issued })
       if (r.requester_key) db.prepare('INSERT OR REPLACE INTO voice_requester VALUES(?,?)').run(agentId, r.requester_key)
       if (!r.ok || r.origin_id !== job.ref) throw new Error('no receipt')
+      job.turn = r.turn_id
       work.sent(job)
       const asked = brief(job.name, label(agents, job.agent))
       void respond(job, job.to === self ? `${asked}, 하는 건 내가 직접 ${job.direct ? '찾아볼게' : '할게'}.` : `${job.to}한테 ${asked}, 하고 맡겼어.`)
