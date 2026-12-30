@@ -56,8 +56,8 @@ cluster:
   intake_routing:
     enabled: false
     mode: "observe"
-    # Raw top-level Discord channel IDs. PR-1 uses this allowlist only to tag
-    # planner telemetry; owner-authority enforcement remains unchanged.
+    # Raw top-level Discord channel IDs for owner-authority telemetry.
+    # Listed channels also skip local recovery of stale pending routes.
     owner_authority_channel_ids: []
     forward_pre_claim_timeout_secs: 12
     stale_claim_recovery_secs: 60
@@ -254,10 +254,10 @@ memory:
 data:
   dir: "~/.adk"
 
-# PostgreSQL control-plane 연결 설정입니다. 기본값은 enabled=false, 127.0.0.1:5432/agentdesk, user=agentdesk입니다.
-# routines/cluster/dispatch 저장소를 실제 PG로 사용할 때 활성화하고, foreground_reserve 기본 6은 전경 turn용 여유 풀입니다.
+# 서버를 시작하려면 PostgreSQL이 필요합니다. DATABASE_URL을 사용해도 enabled를 true로 설정하세요.
+# foreground_reserve는 전경 턴에 남겨 두는 연결 수입니다.
 database:
-  enabled: false
+  enabled: true
   host: "127.0.0.1"
   port: 5432
   dbname: "agentdesk"

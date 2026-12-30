@@ -341,12 +341,20 @@ fn e08_force_kill_duplicate_abort_restart_pg() {
         .await;
 
         let node = Node::again_e08(node, &rig).await;
-        node.start(51, "turn-a").await;
+        let mut execution = rig.record(&node.shared.token_hash, &node.key);
+        let _hosts = rig.core.take_over_stored(&node.pool, &mut execution, &[]).await;
+        node.start_with_waiting_input().await;
+        let before = node.killed(&rig).await;
+        assert_eq!(before.queued, [test_queue::ORIGINAL]);
         let (first, second) = tokio::join!(node.kill(), node.kill());
         let mut statuses = [first.0, second.0];
         statuses.sort();
         assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT], "{first:?} {second:?}");
         let after = node.killed(&rig).await;
+        assert_eq!(after.closes(), before.closes() + 1);
+        assert_eq!(after.session, kept("disconnected", None));
+        assert_eq!(after.queued, before.queued);
+        assert_eq!((after.row, after.held), (retired(), false));
         node.finish().await;
     });
 }

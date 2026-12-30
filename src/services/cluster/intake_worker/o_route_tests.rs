@@ -57,23 +57,6 @@ fn pending() -> (String, Option<String>, Option<String>) {
     ("pending".into(), None, None)
 }
 
-async fn refuse_accepts(pool: &PgPool) {
-    sqlx::query(
-        "CREATE FUNCTION refuse_accept() RETURNS trigger AS $$
-         BEGIN RAISE EXCEPTION 'accept attempted'; END $$ LANGUAGE plpgsql",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "CREATE TRIGGER refuse_accept BEFORE UPDATE ON intake_outbox FOR EACH ROW
-         WHEN (NEW.status = 'accepted') EXECUTE FUNCTION refuse_accept()",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-}
-
 fn in_own_process(name: &str) -> bool {
     const CHILD: &str = "ADK_TEST_O_TOPOLOGY_CHILD";
     if std::env::var_os(CHILD).is_some() {
@@ -137,10 +120,6 @@ async fn routed_locally(pool: &PgPool, channel: u64) -> bool {
     }
 }
 
-fn reached_accept_attempt(outcome: Result<TickOutcome, sqlx::Error>) -> bool {
-    matches!(outcome, Err(error) if error.to_string().contains("accept attempted"))
-}
-
 async fn transitions(pool: &PgPool, id: i64) -> (String, bool, bool) {
     sqlx::query_as(
         "SELECT status::TEXT, accepted_at IS NOT NULL, spawned_at IS NOT NULL
@@ -152,7 +131,7 @@ async fn transitions(pool: &PgPool, id: i64) -> (String, bool, bool) {
     .unwrap()
 }
 
-async fn canary_topology(commit: bool) {
+async fn canary_topology() {
     use crate::services::tui_o::ownership::OwnershipGate;
     use crate::services::tui_o::shadow::{ShadowProvider, binding_reader::source_id_for};
     use crate::services::tui_o::writer::host::{self, HostParts, test_io::TestHost};
@@ -162,9 +141,6 @@ async fn canary_topology(commit: bool) {
         .execute(&pool)
         .await
         .unwrap();
-    if !commit {
-        refuse_accepts(&pool).await;
-    }
     let turns = crate::services::cluster::intake_worker::test_executor::record();
     let owner = crate::services::chat::status::owner_runtime_for_tests::registered("claude");
     let (_registry, shared) = owner.await;
@@ -180,20 +156,13 @@ async fn canary_topology(commit: bool) {
             crate::krx_services_tests::intake_worker_executor_tests::PORT,
         )
     };
-    let ran = |outcome: Result<TickOutcome, sqlx::Error>| match commit {
-        true => matches!(outcome, Ok(TickOutcome::Processed)),
-        false => reached_accept_attempt(outcome),
-    };
-    let settled = match commit {
-        true => ("done".to_string(), true, true),
-        false => ("claimed".to_string(), false, false),
-    };
+    let settled = ("done".to_string(), true, true);
     let _selected = test_override::force_channels(&[(O, ClaudeTui)]);
 
     let canary = seed(&pool, O, 1).await;
     let legacy = seed(&pool, LEGACY, 2).await;
     assert!(!routed_locally(&pool, O).await && routed_locally(&pool, LEGACY).await);
-    assert!(ran(tick().await), "the Legacy row reaches its accept");
+    assert_eq!(tick().await.unwrap(), TickOutcome::Processed);
     assert_eq!(tick().await.unwrap(), TickOutcome::QueueEmpty);
     assert_eq!(
         transitions(&pool, legacy).await,
@@ -231,13 +200,13 @@ async fn canary_topology(commit: bool) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(routed_locally(&pool, O).await, "the ready gateway runs it");
-    assert!(ran(tick().await), "the canary row reaches its accept");
+    assert_eq!(tick().await.unwrap(), TickOutcome::Processed);
     assert_eq!(
         transitions(&pool, canary).await,
         settled,
         "the canary row's transitions"
     );
-    let expected_turns = if commit { vec![LEGACY, O] } else { Vec::new() };
+    let expected_turns = vec![LEGACY, O];
     assert_eq!(
         turns.channels(),
         expected_turns,
@@ -268,6 +237,6 @@ async fn canary_topology(commit: bool) {
 #[tokio::test(flavor = "current_thread")]
 async fn a_canary_row_commits_accept_and_spawn_only_on_its_ready_gateway_pg() {
     if in_own_process("a_canary_row_commits_accept_and_spawn_only_on_its_ready_gateway_pg") {
-        canary_topology(true).await;
+        canary_topology().await;
     }
 }

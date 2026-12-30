@@ -38,7 +38,7 @@ if [[ ! -f "$DEST_TMP/index.html" ]]; then
 fi
 
 # Swap: old → dist.old, new → dist (near-atomic on same filesystem)
-# Keep dist.old so in-flight clients can still load previous chunks
+# dist.old is a rollback backup. Open pages cannot fetch old chunks from it.
 rm -rf "$DEST_OLD"
 if [[ -d "$DEST" ]]; then
     mv "$DEST" "$DEST_OLD"

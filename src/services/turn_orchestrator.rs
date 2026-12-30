@@ -102,8 +102,7 @@ pub type ResetStart<'a> = (
 pub use recovery_kickoff::RecoveryKickoffResult;
 use recovery_kickoff::kickoff_refusal;
 pub use reply_results::{
-    HasPendingSoftQueueResult, QueuePersistenceFailure, RestartDrainAllResult, RestartDrainResult,
-    TryStartTurnResult,
+    QueuePersistenceFailure, RestartDrainAllResult, RestartDrainResult, TryStartTurnResult,
 };
 pub use source_generation::{QueuedRoute, SourceMessageQueuedGeneration};
 pub(crate) use turn_finished_signal::TurnFinishedSignal;
@@ -423,19 +422,6 @@ impl ChannelMailboxHandle {
         let _ = self.clear_recovery_marker_or_refused().await;
     }
 
-    pub async fn has_pending_soft_queue(
-        &self,
-        persistence: QueuePersistenceContext,
-    ) -> HasPendingSoftQueueResult {
-        self.request(|reply| ChannelMailboxMsg::HasPendingSoftQueue { persistence, reply })
-            .await
-            .unwrap_or(HasPendingSoftQueueResult {
-                has_pending: false,
-                queue_exit_events: Vec::new(),
-                persistence_error: None,
-            })
-    }
-
     pub async fn cancel_queued_primary_message(
         &self,
         target: impl Into<QueuedCancelTarget>,
@@ -611,10 +597,6 @@ enum ChannelMailboxMsg {
     },
     ClearRecoveryMarker {
         reply: closed_verdict::VerdictReply<()>,
-    },
-    HasPendingSoftQueue {
-        persistence: QueuePersistenceContext,
-        reply: oneshot::Sender<HasPendingSoftQueueResult>,
     },
     CancelQueuedPrimaryMessage {
         target: QueuedCancelTarget,
@@ -1085,14 +1067,6 @@ fn input_mailbox_step(
         ChannelMailboxMsg::ClearRecoveryMarker { reply } => {
             state.recovery_started_at = None;
             let _ = reply.send(());
-        }
-        ChannelMailboxMsg::HasPendingSoftQueue { persistence, reply } => {
-            let persistence_error = queue_owner_error(&persistence);
-            let _ = reply.send(HasPendingSoftQueueResult {
-                has_pending: persistence_error.is_some(),
-                persistence_error,
-                queue_exit_events: Vec::new(),
-            });
         }
         ChannelMailboxMsg::CancelQueuedPrimaryMessage {
             persistence, reply, ..
