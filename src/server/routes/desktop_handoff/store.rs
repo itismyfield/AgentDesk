@@ -17,7 +17,7 @@ pub(super) struct Session {
     pub driver: String,
     pub pid: i32,
     pub window_id: u64,
-    pub viewer: Option<String>,
+    pub device: Option<std::net::IpAddr>,
     pub expires: chrono::DateTime<chrono::Utc>,
     pub capture: Capture,
     pub active_stream: Option<oneshot::Sender<()>>,

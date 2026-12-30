@@ -1,4 +1,4 @@
-use super::{driver::Inspection, error::HandoffError};
+use super::error::HandoffError;
 use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use std::time::Duration;
@@ -46,22 +46,9 @@ impl Capture {
         }
     }
 
-    pub async fn preview(
-        &self,
-        backend: &dyn CaptureBackend,
-        before: Inspection,
-        after: impl Future<Output = Inspection>,
-    ) -> Result<Vec<u8>, &'static str> {
-        let count = before?;
-        let mut frames = self.frames.subscribe();
-        let frame = frames.borrow_and_update().clone().map_err(|_| "frame")?;
-        let bytes = backend.thumbnail(frame).ok_or("encoding")?;
-        match (after.await? != count, frames.has_changed().unwrap_or(true)) {
-            (false, false) => Ok(bytes),
-            (true, false) => Err("elements_changed"),
-            (false, true) => Err("frame_changed"),
-            (true, true) => Err("elements_and_frame_changed"),
-        }
+    pub fn preview(&self, backend: &dyn CaptureBackend) -> Result<Vec<u8>, &'static str> {
+        let frame = self.frames.borrow().clone().map_err(|_| "frame")?;
+        backend.thumbnail(frame).ok_or("encoding")
     }
 
     pub fn stop(&mut self, reason: HandoffError) {
@@ -80,8 +67,11 @@ impl Drop for Capture {
 #[async_trait::async_trait]
 pub(super) trait CaptureBackend: Send + Sync {
     async fn check_window(&self, pid: i32, window: u64) -> Result<Capture, HandoffError>;
-    async fn window_info(&self, _pid: i32) -> Result<(String, bool), HandoffError> {
+    async fn app_name(&self, _pid: i32) -> Result<String, HandoffError> {
         Err(HandoffError::Unavailable)
+    }
+    async fn tailnet_name(&self) -> Option<String> {
+        None
     }
     fn thumbnail(&self, frame: Frame) -> Option<Vec<u8>> {
         Some(frame.jpeg.to_vec())
@@ -177,6 +167,7 @@ pub(super) extern "C" fn adk_capture_pixels(points: f64, factor: f64, scale: f64
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
+    use crate::server::web_surface::host_allowlist::parse_tailscale_self;
     use std::ffi::c_void;
 
     type Sender = watch::Sender<Latest>;
@@ -184,7 +175,7 @@ mod mac {
         fn adk_capture_start(pid: i32, window: u32, sender: *mut c_void) -> *mut c_void;
         fn adk_capture_tap(handle: *mut c_void);
         fn adk_capture_stop(handle: *mut c_void);
-        fn adk_window_info(pid: i32, name: *mut u8, cap: usize) -> bool;
+        fn adk_app_name(pid: i32, name: *mut u8, cap: usize);
         fn adk_thumbnail(src: *const u8, len: usize, dst: *mut u8, cap: usize) -> usize;
     }
 
@@ -233,19 +224,25 @@ mod mac {
 
     #[async_trait::async_trait]
     impl CaptureBackend for ScreenCaptureKit {
-        async fn window_info(&self, pid: i32) -> Result<(String, bool), HandoffError> {
-            let info = tokio::task::spawn_blocking(move || {
+        async fn app_name(&self, pid: i32) -> Result<String, HandoffError> {
+            let name = tokio::task::spawn_blocking(move || {
                 let mut name = [0u8; 256];
-                let browser = unsafe { adk_window_info(pid, name.as_mut_ptr(), name.len()) };
-                let app = std::ffi::CStr::from_bytes_until_nul(&name)
+                unsafe { adk_app_name(pid, name.as_mut_ptr(), name.len()) };
+                std::ffi::CStr::from_bytes_until_nul(&name)
                     .ok()
                     .and_then(|n| n.to_str().ok())
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("앱");
-                (app.to_owned(), browser)
+                    .map(str::to_owned)
             })
             .await;
-            Ok(info.unwrap_or_else(|_| ("앱".into(), true)))
+            Ok(name.ok().flatten().unwrap_or_else(|| "앱".into()))
+        }
+
+        async fn tailnet_name(&self) -> Option<String> {
+            let status = crate::services::platform::binary_resolver::tailscale_status().await?;
+            (status["CurrentTailnet"]["MagicDNSEnabled"] == true)
+                .then(|| parse_tailscale_self(&status).0.pop())
+                .flatten()
         }
 
         fn thumbnail(&self, frame: Frame) -> Option<Vec<u8>> {

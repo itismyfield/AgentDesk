@@ -5155,7 +5155,7 @@
         "type": "string"
       },
       "no_thumbnail": {
-        "description": "Show only the app name for the window. Set for login, codes, payments and private data. The server also hides the image unless accessibility checks rule out password fields.",
+        "description": "Post the card without a window preview. Set only while one-time codes or card numbers are visible.",
         "location": "body",
         "required": false,
         "type": "boolean"
@@ -5209,7 +5209,28 @@
   },
   {
     "category": "dispatches",
-    "description": "Fetch the latest JPEG and native dimensions (x-px-w, x-px-h) over a direct loopback or tailnet connection. The first successful fetch claims the link and sets the handoff_viewer cookie. Subsequent requests for this handoff require that cookie.",
+    "description": "Close a prompt handoff that is no longer needed, from a direct, non-browser loopback client on the node that opened it. Ends the capture, removes the card link and preview, and never resumes the agent. Returns 403 when another agent opened it. Closing an already closed handoff succeeds.",
+    "method": "POST",
+    "params": {
+      "agent_id": {
+        "description": "Agent that opened the handoff.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "id": {
+        "description": "Private handoff ID from the link returned by POST /api/handoffs.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/handoffs/close",
+    "subcategory": "sessions"
+  },
+  {
+    "category": "dispatches",
+    "description": "Fetch the latest JPEG and native dimensions (x-px-w, x-px-h) over a direct tailnet connection from another device. The first successful fetch ties the link to that device's tailnet address. Any browser on the device can continue. Other devices get 410. Proxied requests and requests from this node get 403.",
     "method": "GET",
     "params": {
       "id": {
@@ -5224,7 +5245,7 @@
   },
   {
     "category": "dispatches",
-    "description": "Upgrade to a WebSocket for binary JPEG frames using the handoff_viewer cookie from screen. Connect directly over loopback or the tailnet. Browser requests must be same-origin. A new stream replaces the previous stream for this handoff.",
+    "description": "Upgrade to a WebSocket for binary JPEG frames. Connect directly over the tailnet from the device that first fetched the screen. Browser requests must be same-origin. A new stream replaces the previous stream for this handoff.",
     "method": "GET",
     "params": {
       "id": {
@@ -5239,7 +5260,7 @@
   },
   {
     "category": "dispatches",
-    "description": "Use the handoff_viewer cookie over direct loopback or the tailnet to send one JSON action to the window. Supply u and v for a click, start_x, start_y, end_x, end_y and duration_ms for a drag, text for typing (1–4096 bytes), or key for a keystroke (Return, Delete, Tab, Escape, Up, Down, Left, Right). Coordinates range from 0 to 1. Returns 204 on success.",
+    "description": "Send one JSON action to the window directly over the tailnet from the device that first fetched the screen. Supply u and v for a click, start_x, start_y, end_x, end_y and duration_ms for a drag, text for typing (1–4096 bytes), or key for a keystroke (Return, Delete, Tab, Escape, Up, Down, Left, Right). Coordinates range from 0 to 1. Returns 204 on success.",
     "method": "POST",
     "params": {
       "id": {
@@ -5254,7 +5275,7 @@
   },
   {
     "category": "dispatches",
-    "description": "Finish the handoff using the handoff_viewer cookie over direct loopback or the tailnet. Close the capture and driver session and complete the routine wait or send the resume prompt to the agent. Check resume_status (delivered, unconfirmed, or failed) and resume_error even when ok is true.",
+    "description": "Finish the handoff directly over the tailnet from the device that first fetched the screen. Close the capture and driver session and complete the routine wait or send the resume prompt to the agent. Check resume_status (delivered, unconfirmed, or failed) and resume_error even when ok is true.",
     "method": "POST",
     "params": {
       "id": {
