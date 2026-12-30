@@ -121,9 +121,10 @@ async fn prepare(
             .or_else(|| previous["default_fallback"].as_str());
         let site_change =
             managed && selected.is_none() && previous_site.is_some_and(|previous| previous != home);
-        if let Some(owner) = active.filter(|_| {
+        if let Some(owner) = active.filter(|owner| {
+            let remote_thread = channel != policy && owner.owner_instance_id != gateway;
             !site_change
-                && (managed || *routed || selected.is_some() || channel != policy)
+                && (managed || *routed || selected.is_some() || remote_thread)
                 && surface.is_ok()
         }) {
             fixed = Some(owner.owner_instance_id.clone());
