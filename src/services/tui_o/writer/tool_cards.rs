@@ -29,6 +29,16 @@ const MAX_CALLS: usize = 8;
 const MAX_ROWS: usize = 14;
 const MAX_UNITS: usize = 1800;
 
+fn window_expired(first: Option<DateTime<Utc>>, now: Option<DateTime<Utc>>) -> bool {
+    first
+        .zip(now)
+        .is_some_and(|(first, now)| (now - first).to_std().is_ok_and(|age| age >= WINDOW))
+}
+
+fn exceeds_limit<'a>(rows: impl Iterator<Item = Line<'a>>) -> bool {
+    units(&render(rows, Layout::Boundary)) > MAX_UNITS
+}
+
 pub struct ToolCardInputs {
     pub known: BTreeSet<UnitKey>,
     pub recorded_cards: BTreeSet<UnitKey>,
@@ -220,11 +230,7 @@ impl ToolCardRun {
             self.edits.fail_settled(&id, code);
         }
         self.settle_repls(value);
-        if self
-            .first_at
-            .zip(self.observed_at)
-            .is_some_and(|(first, now)| (now - first).to_std().is_ok_and(|age| age >= WINDOW))
-        {
+        if window_expired(self.first_at, self.observed_at) {
             self.close()
         } else {
             Vec::new()
@@ -396,10 +402,7 @@ impl ToolCardRun {
             }];
         }
         if self.rows.len() == MAX_ROWS
-            || units(&render(
-                self.rows.iter().chain([&row]).map(Line::from),
-                Layout::Boundary,
-            )) > MAX_UNITS
+            || exceeds_limit(self.rows.iter().chain([&row]).map(Line::from))
         {
             out.extend(self.close());
         }
@@ -717,12 +720,26 @@ impl ActivityTools {
         self.rows.push((meta, result));
     }
 
-    pub(crate) fn render(&self, posted: bool) -> String {
-        let rows = self.rows.iter().map(|(meta, result)| Line {
+    fn lines(&self) -> impl Iterator<Item = Line<'_>> + Clone {
+        self.rows.iter().map(|(meta, result)| Line {
             meta,
             result: *result,
-        });
-        render_payload(rows, posted)
+        })
+    }
+
+    pub(crate) fn fits(&self, first_ms: Option<i64>, next_ms: Option<i64>) -> bool {
+        !window_expired(
+            first_ms.and_then(DateTime::from_timestamp_millis),
+            next_ms.and_then(DateTime::from_timestamp_millis),
+        ) && !exceeds_limit(self.lines())
+    }
+
+    pub(crate) fn pop(&mut self) {
+        self.rows.pop();
+    }
+
+    pub(crate) fn render(&self, posted: bool) -> String {
+        render_payload(self.lines(), posted)
     }
 }
 

@@ -2903,7 +2903,7 @@ async fn stopping_background_commands_releases_the_next_screen_input_without_the
                 false,
                 &Default::default(),
                 |_| (Level::Detail, false),
-                |_, _| true,
+                |_, _, fits| fits,
                 |_, _, _| vec![],
             );
             let notices = cards
