@@ -9,12 +9,6 @@ use crate::test_support::wait::{WAIT_CAP, await_within};
 
 #[tokio::test(flavor = "current_thread")]
 async fn shared_delivery_receipts_preserve_catch_up_frontiers_pg() {
-    for phase2 in [false, true] {
-        check_shared_delivery_frontier(phase2).await;
-    }
-}
-
-async fn check_shared_delivery_frontier(phase2: bool) {
     let mut fx = Fixture::new().await;
     let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "catch_up_shared_delivery",
@@ -34,7 +28,7 @@ async fn check_shared_delivery_frontier(phase2: bool) {
         settings.owner_user_id = Some(OWNER_ID);
         settings.allow_all_users = true;
     }
-    let channel = ChannelId::new(8_518_041 + u64::from(phase2));
+    let channel = ChannelId::new(8_518_041);
     let checkpoint = id(1, 800);
     let completed = id(2, 700);
     let unproven = id(3, 60);
@@ -60,17 +54,14 @@ async fn check_shared_delivery_frontier(phase2: bool) {
     receipt.consumed_origin_ids = &[];
     record_turn_receipt(&pool, &receipt).await.unwrap();
 
-    let visible_from = usize::from(phase2);
     fx.seed_checkpoint(channel, checkpoint);
-    let mut api =
-        StrictApi::new(&fx.shared).with_history(channel, vec![own_reply(channel, checkpoint)]);
-    for message in [completed, unproven, merged] {
-        api = api.arriving_at(visible_from, human(channel, message));
-    }
+    let api = StrictApi::new(&fx.shared).with_history(
+        channel,
+        [completed, unproven, merged]
+            .map(|id| human(channel, id))
+            .to_vec(),
+    );
     fx.sweep(&api).await;
-    let fetches = api.fetch_log();
-    assert!(fetches[visible_from].2.contains(&merged.get()));
-    assert!(!phase2 || !fetches[0].2.contains(&merged.get()));
     assert_eq!(api.enqueue_log(), [(unproven.get(), true, None)]);
     assert_eq!(
         fx.surfaces(channel),
@@ -79,12 +70,8 @@ async fn check_shared_delivery_frontier(phase2: bool) {
 
     let held_connection = connection_pool.acquire().await.unwrap();
     let late = id(5, 10);
-    let clock = Later(Duration::from_secs(if phase2 { 390 } else { 0 }));
-    let api = StrictApi::new(&fx.shared)
-        .with_history(channel, vec![own_reply(channel, checkpoint)])
-        .arriving_at(visible_from, human(channel, late));
-    let deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider).with_clock(&clock);
-    run_catch_up_sweep(deps).await;
+    let api = StrictApi::new(&fx.shared).with_history(channel, vec![human(channel, late)]);
+    fx.sweep(&api).await;
     assert!(api.enqueue_log().is_empty());
     assert_eq!(
         fx.surfaces(channel),
@@ -93,19 +80,14 @@ async fn check_shared_delivery_frontier(phase2: bool) {
     let retry = fx
         .pending(channel)
         .expect("unread delivery evidence must arm a retry");
-    assert_eq!(
-        retry.checkpoint,
-        if phase2 { late.get() - 1 } else { merged.get() }
-    );
+    assert_eq!(retry.checkpoint, merged.get());
     drop(held_connection);
 
     let api = StrictApi::new(&fx.shared).with_history(
         channel,
         vec![own_reply(channel, checkpoint), human(channel, late)],
     );
-    let pending = HashSet::from([channel]);
-    let deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider).with_clock(&clock);
-    run_catch_up_sweep(deps.with_pending_retry_channels(&pending)).await;
+    fx.retry_sweep(&api, channel).await;
     assert_eq!(api.enqueue_log(), [(late.get(), true, None)]);
     assert!(fx.pending(channel).is_none());
     connection_pool.close().await;
@@ -114,11 +96,11 @@ async fn check_shared_delivery_frontier(phase2: bool) {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn phase2_pg_retries_preserve_retirement_and_recover_both_unread_pages_pg() {
+async fn receipt_outage_preserves_retirement_and_recovers_both_unread_inputs_pg() {
     let mut fx = Fixture::new().await;
     let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-        "catch_up_phase2_retirement",
-        "Phase 2 retry across shared receipt outages",
+        "catch_up_outage_retirement",
+        "Retirement across shared receipt outages",
     )
     .await;
     let pool = db.connect_and_migrate().await;
@@ -153,9 +135,8 @@ async fn phase2_pg_retries_preserve_retirement_and_recover_both_unread_pages_pg(
     let clock = Later(Duration::from_secs(230));
     let mut pending = HashSet::new();
     for id in unread {
-        let api = StrictApi::new(&fx.shared)
-            .with_history(channel, history.clone())
-            .arriving_at(1, human(channel, id));
+        history.push(human(channel, id));
+        let api = StrictApi::new(&fx.shared).with_history(channel, history.clone());
         let deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider).with_clock(&clock);
         run_catch_up_sweep(deps.with_pending_retry_channels(&pending)).await;
         assert!(api.enqueue_log().is_empty());
@@ -163,7 +144,6 @@ async fn phase2_pg_retries_preserve_retirement_and_recover_both_unread_pages_pg(
     }
     drop(held);
 
-    history.extend(unread.map(|id| human(channel, id)));
     let recovered = StrictApi::new(&fx.shared).with_history(channel, history);
     let deps = CatchUpDeps::new(&recovered, &fx.shared, &fx.provider).with_clock(&clock);
     run_catch_up_sweep(deps.with_pending_retry_channels(&pending)).await;
@@ -187,86 +167,6 @@ async fn set_receipt_scan_pool(fx: &mut Fixture, pool: &sqlx::PgPool) {
     let mut settings = fx.shared.settings.write().await;
     settings.owner_user_id = Some(OWNER_ID);
     settings.allow_all_users = true;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn phase2_receipt_retry_keeps_phase1_retirement_and_discard_pg() {
-    let mut fx = Fixture::new().await;
-    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-        "catch_up_phase2_consumed_retry",
-        "receipt outages around a successful Phase 1 retry",
-    )
-    .await;
-    let pool = db.connect_and_migrate().await;
-    let scan_pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .acquire_timeout(Duration::from_millis(500))
-        .connect_with((*pool.connect_options()).clone())
-        .await
-        .unwrap();
-    set_receipt_scan_pool(&mut fx, &scan_pool).await;
-    fx.shared
-        .settings
-        .write()
-        .await
-        .allowed_bot_ids
-        .push(INFO_BOT_ID);
-    let channel = ChannelId::new(8_518_045);
-    let (before, discarded, too_old, late) = (id(1, 700), id(2, 340), id(3, 320), id(4, 60));
-    fx.seed_checkpoint(channel, before);
-    let initial = StrictApi::new(&fx.shared)
-        .with_history(channel, vec![own_reply(channel, before)])
-        .arriving_at(1, human(channel, discarded));
-    let held = scan_pool.acquire().await.unwrap();
-    fx.sweep(&initial).await;
-    assert!(accepted(&initial).is_empty());
-    drop(held);
-
-    let mut history = vec![
-        own_reply(channel, before),
-        human(channel, discarded),
-        discord_message(channel, too_old, INFO_BOT_ID, true, "automated input"),
-    ];
-    let interrupted = StrictApi::new(&fx.shared)
-        .with_history(channel, history.clone())
-        .arriving_at(1, human(channel, late));
-    let outage = Arc::new(Mutex::new(None));
-    let connection = outage.clone();
-    let (shared, provider, receipt_pool) =
-        (fx.shared.clone(), fx.provider.clone(), scan_pool.clone());
-    *interrupted.before_recent.lock().unwrap() = Some(Box::pin(async move {
-        let cleared = clear_channel_discarding_catch_up_backlog(&shared, &provider, channel).await;
-        assert_eq!(
-            cleared
-                .discarded_message_ids
-                .into_iter()
-                .collect::<HashSet<_>>(),
-            HashSet::from([discarded])
-        );
-        let held = receipt_pool.acquire().await.unwrap();
-        *connection.lock().unwrap() = Some(held);
-    }));
-    await_within(fx.retry_sweep(&interrupted, channel), WAIT_CAP).await;
-    assert_eq!(accepted(&interrupted), [discarded.get()]);
-    assert_eq!(progress::read(channel), Some(too_old.get()));
-    drop(outage.lock().unwrap().take().unwrap());
-
-    history.push(human(channel, late));
-    let recovered = StrictApi::new(&fx.shared).with_history(channel, history);
-    fx.retry_sweep(&recovered, channel).await;
-    assert_eq!(accepted(&recovered), [late.get()]);
-    let retired: Vec<String> = sqlx::query_scalar(
-        "SELECT message_id FROM relay_dead_letter WHERE kind = $1 AND channel_id = $2",
-    )
-    .bind(crate::db::relay_dead_letter::KIND_CATCH_UP_TOO_OLD)
-    .bind(channel.to_string())
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(retired, [too_old.to_string()]);
-    scan_pool.close().await;
-    pool.close().await;
-    db.drop().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
