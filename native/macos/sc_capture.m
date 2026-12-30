@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <ColorSync/ColorSync.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <CoreImage/CoreImage.h>
 #import <ImageIO/ImageIO.h>
@@ -170,20 +171,47 @@ void adk_capture_stop(void *handle) {
     }
 }
 
-char *adk_window_list(bool terminal, bool titles) {
+char *adk_window_list(bool terminal, bool titles, const char *display, uint64_t target) {
     @autoreleasepool {
         if (titles && !CGPreflightScreenCaptureAccess()) return NULL;
-        NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+        CGRect area = CGRectZero;
+        NSMutableDictionary *frames = [NSMutableDictionary dictionary];
+        if (display) {
+            CFUUIDRef uuid = CFUUIDCreateFromString(NULL, (__bridge CFStringRef)[NSString stringWithUTF8String:display]);
+            if (!uuid) return NULL;
+            CGDirectDisplayID screen = CGDisplayGetDisplayIDFromUUID(uuid);
+            CFRelease(uuid);
+            if (!screen || CGDisplayIsMain(screen) || !CGDisplayIsActive(screen)) return NULL;
+            area = CGDisplayBounds(screen);
+            frames[@"display"] = @{@"x":@(area.origin.x), @"y":@(area.origin.y),
+                                   @"width":@(area.size.width), @"height":@(area.size.height)};
+        }
+        CGWindowListOption options = kCGWindowListExcludeDesktopElements;
+        if (target) options |= kCGWindowListOptionOnScreenOnly;
+        NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(options, kCGNullWindowID));
+        if (!windows) return NULL;
         NSMutableArray *rows = [NSMutableArray array];
         for (NSDictionary *window in windows) {
-            if ([window[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
+            int layer = [window[(__bridge NSString *)kCGWindowLayer] intValue];
+            if (layer && (!target || layer < 0 || layer >= NSMainMenuWindowLevel)) continue;
+            NSNumber *wid = window[(__bridge NSString *)kCGWindowNumber];
             NSNumber *pid = window[(__bridge NSString *)kCGWindowOwnerPID];
-            if (terminal && ![[NSRunningApplication runningApplicationWithProcessIdentifier:pid.intValue].bundleIdentifier
-                              isEqual:@"com.apple.Terminal"]) continue;
-            [rows addObject:@{@"pid":pid, @"window_id":window[(__bridge NSString *)kCGWindowNumber],
-                              @"title":titles ? (window[(__bridge NSString *)kCGWindowName] ?: @"") : @""}];
+            if (!target) {
+                if (terminal && ![[NSRunningApplication runningApplicationWithProcessIdentifier:pid.intValue].bundleIdentifier
+                                  isEqual:@"com.apple.Terminal"]) continue;
+                [rows addObject:@{@"pid":pid, @"window_id":wid,
+                                  @"title":titles ? (window[(__bridge NSString *)kCGWindowName] ?: @"") : @""}];
+                continue;
+            }
+            CGRect r;
+            if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(__bridge NSString *)kCGWindowBounds], &r)) return NULL;
+            frames[wid.stringValue] = @{@"pid":pid, @"window_id":wid, @"x":@(r.origin.x), @"y":@(r.origin.y),
+                                        @"width":@(r.size.width), @"height":@(r.size.height)};
+            if (display && CGRectIntersectsRect(area, r))
+                frames[wid.unsignedLongLongValue == target ? @"present" : @"other"] = @YES;
         }
-        NSData *data = [NSJSONSerialization dataWithJSONObject:rows options:0 error:NULL];
+        id result = target ? (id)frames : rows;
+        NSData *data = [NSJSONSerialization dataWithJSONObject:result options:0 error:NULL];
         return data ? strndup(data.bytes, data.length) : NULL;
     }
 }

@@ -29,7 +29,7 @@ pub(crate) struct Args {
     title: Option<String>,
     #[arg(long, help = "Exact window number")]
     window_id: Option<u64>,
-    #[arg(long, requires = "command", help = "Start Terminal in this directory")]
+    #[arg(long, requires = "command", help = "Start macOS Terminal here")]
     dir: Option<PathBuf>,
     #[arg(
         long,
@@ -44,7 +44,7 @@ pub(crate) struct Args {
     no_thumbnail: bool,
     #[arg(
         long,
-        value_name = "LINK",
+        value_name = "LINK_OR_CLOSE_ID",
         help = "Close the handoff this agent opened when it is no longer needed. Does not resume the agent"
     )]
     close: Option<String>,
@@ -145,19 +145,16 @@ fn select(args: &Args) -> Result<(i32, u64), String> {
         });
         #[cfg(target_os = "macos")]
         let reply = reply.or_else(|error| {
-            unsafe extern "C" {
-                fn adk_window_list(terminal: bool, titles: bool) -> *mut libc::c_char;
-            }
             if args.channel.is_none() {
                 return Err(error);
             }
-            let raw = unsafe { adk_window_list(launched.is_some(), title.is_some()) };
-            if raw.is_null() {
-                return Err(error);
-            }
-            let rows = serde_json::from_slice(unsafe { std::ffi::CStr::from_ptr(raw) }.to_bytes());
-            unsafe { libc::free(raw.cast()) };
-            rows.map_err(|_| error)
+            crate::server::routes::desktop_handoff::window_list(
+                launched.is_some(),
+                title.is_some(),
+                None,
+                0,
+            )
+            .ok_or(error)
         });
         let reply = reply?;
         let rows = reply
