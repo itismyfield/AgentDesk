@@ -116,8 +116,8 @@ class Switch:
         self.after = self.after or msg
         return msg
 
-    def question(self, name, provider, instruction, result):
-        marker = "S" + word()
+    def question(self, name, provider, instruction, result, *, marker=None):
+        marker = marker or "S" + word()
         prompt = f"Reply with the joined prefix 'S' + '{marker[1:]}' followed by {instruction}"
         msg = self.send(prompt)
         self.sent[name] = msg
@@ -249,41 +249,54 @@ class Switch:
         self.wait_answer(name)
         if not self.active(active):
             raise Unobserved("not-busy")
-        def queued(item, owner, mid):
+        def queued(item, owner, match):
             def waiting():
                 q = self.get(f"channels/{self.channel}/queued-inputs?provider={owner}")
                 require(q["channel_id"] == self.channel, "wrong-queue")
                 if q["provider"] is None and q.get("count") == 0 and q["inputs"] == []:
                     return False
                 require(q["provider"] == owner, "wrong-queue")
-                count = sum(r["message_id"] == mid for r in q["inputs"])
-                require(count <= 1, "pending-duplicate")
-                return count == 1
-            until(waiting, "pending-missing", 8, 0.01 if owner == C else 0.04)
+                ids = [r["message_id"] for r in q["inputs"] if match(r)]
+                if not ids:
+                    return None
+                require(len(ids) == 1 and sum(r["message_id"] == ids[0] for r in q["inputs"]) == 1,
+                        "pending-duplicate")
+                return ids[0]
+            mid = until(waiting, "pending-missing", 8, 0.01 if owner == C else 0.04)
             print(f"queued {item} {mid} {owner} at={time.time():.3f}", flush=True)
-            return item
+            return mid
         pending = []
         if restart:
             ack = self.choose(C, X)
         else:
             item = name + "-a"
-            first = self.question(item, X, "nothing. No tools.", exact(item, ""))
+            marker = "S" + word()
+
+            def switch_when_queued():
+                def original(row):
+                    return row["author_id"] == self.bots["driver"] and marker[1:] in row["text"]
+                observed = queued(item, C, original)
+                return observed, self.client.send_prompt(self.channel, "!model " + X)
+
             with ThreadPoolExecutor(max_workers=1) as observer:
-                previous = observer.submit(queued, item, C, first)
-                command = self.send("!model " + X)
-                require(int(first) < int(command), "selection-order")
+                previous = observer.submit(switch_when_queued)
+                first = self.question(item, X, "nothing. No tools.", exact(item, ""), marker=marker)
                 try:
-                    pending.append(previous.result())
+                    observed, command = previous.result()
                 except Failure as error:
                     if str(error) == "pending-missing":
                         self.unsampled = (item, first)
                         raise Unobserved("no-pre-switch-queue-sample") from error
                     raise
+            last_message = command
+            require(observed == first, "pending-identity")
+            require(int(first) < int(command), "selection-order")
+            pending.append(item)
             ack = self.choose(C, X, command)
             require(int(command) < int(ack), "selection-order")
             last_message = first
             try:
-                queued(item, X, first)
+                queued(item, X, lambda r: r["message_id"] == first)
             except Failure as error:
                 if str(error) == "pending-missing" and self.joined_before_transfer(first):
                     raise Unobserved("joined-active-turn") from error
@@ -291,7 +304,8 @@ class Switch:
         item = name + "-b"
         second = self.question(item, X, "nothing. No tools.", exact(item, ""))
         require(int(ack) < int(second), "selection-order")
-        pending.append(queued(item, X, second))
+        queued(item, X, lambda r: r["message_id"] == second)
+        pending.append(item)
         self.scan()
         require(self.active(active) and name + "-end" not in self.answers and
                 not any(item in self.answers for item in pending), "busy-window")
