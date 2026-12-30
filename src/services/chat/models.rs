@@ -205,7 +205,7 @@ fn model_aliases(provider: &ProviderKind) -> &'static [(&'static str, &'static s
     }
 }
 
-fn canonical_known_model(provider: &ProviderKind, raw: &str) -> Option<String> {
+pub(super) fn canonical_known_model(provider: &ProviderKind, raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     for entry in known_models(provider) {
         if entry.value.eq_ignore_ascii_case(trimmed) {
