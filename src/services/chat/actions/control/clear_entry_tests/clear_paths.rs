@@ -63,19 +63,21 @@ async fn native(pool: &sqlx::PgPool, id: u64, present: bool) -> anyhow::Result<(
     let request = uuid::Uuid::new_v4();
     let channel = id.to_string();
     if !present {
-        assert!(clear_absent_selector_pg(pool, "claude", "matrix", id, request).await?);
+        let clear = clear_absent_selector_pg(pool, "claude", "matrix", id, request);
+        assert!(clear.await.map_err(anyhow::Error::msg)?);
         return Ok(());
     }
     let row = sqlx::query_scalar("INSERT INTO sessions(session_key,provider,discord_token_hash,channel_id,identity_kind,status,claude_session_id)
         VALUES ($1,'claude','matrix',$1,'discord_channel','idle','first') RETURNING id")
         .bind(&channel).fetch_one(pool).await?;
     let snapshot = capture_selector_pg(pool, row, "claude", "matrix", &channel, None)
-        .await?
-        .unwrap();
-    assert!(matches!(
-        clear_selector_pg(pool, &snapshot, request).await?,
-        SelectorClear::Cleared
-    ));
+        .await
+        .map_err(anyhow::Error::msg)?
+        .expect("seeded session must have a selector");
+    let clear = clear_selector_pg(pool, &snapshot, request)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert!(matches!(clear, SelectorClear::Cleared));
     Ok(())
 }
 
@@ -296,7 +298,13 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
             || boundary.is_none()
         {
             failures.push(format!(
-                "{path:?} stale={stale:?} missing={missing:?} floor={floor}"
+                "{path:?} stale={stale:?} missing={missing:?} floor={floor} command={command} \
+                 first={first} after={} pending={} seen={} pairs={} boundary={}",
+                snapshot["floor"],
+                snapshot["read"][provider]["pending"]["id"],
+                read["read"][provider]["seen"],
+                pairs.len(),
+                boundary.is_some(),
             ));
         }
     }
