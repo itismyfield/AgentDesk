@@ -4,7 +4,7 @@ use sqlx::PgPool;
 use super::DispatchProfile;
 use crate::db::session_transcripts::{
     ChannelTranscriptPair, PreviousProviderSession, RecentContextBoundaryKind,
-    fetch_channel_prompt_since_clear,
+    fetch_channel_prompt_since_clear, fetch_recent_channel_prompt_context,
 };
 use crate::services::chat::restore_context::RESTORE_END;
 
@@ -95,7 +95,6 @@ impl ChannelRecentContextManifestInput {
 pub async fn load_channel_recent_context(
     pg_pool: Option<&PgPool>,
     channel_id: ChannelId,
-    provider: &str,
     session_id: Option<&str>,
     force_fresh_provider_session: bool,
     session_was_cleared: bool,
@@ -106,9 +105,6 @@ pub async fn load_channel_recent_context(
     let recent_pairs = configured_recent_pairs();
     let blocked = injection_disabled_reason(scheduled_snapshot, recent_pairs, dispatch_profile);
     let disabled = |reason| Some(ChannelRecentContextManifestInput::disabled(reason));
-    if session_was_cleared {
-        return disabled("cleared");
-    }
     if let Some(reason) = blocked {
         return disabled(if session_id.is_some() {
             "resumed_session"
@@ -138,17 +134,22 @@ pub async fn load_channel_recent_context(
         };
     };
     let id = channel_id.to_string();
-    let limit = if session_id.is_some() && !defer_restart {
-        0
-    } else {
-        recent_pairs
+    let Ok(state) = channel_snapshot(pool, channel_id.get()).await else {
+        return disabled("fetch_failed");
     };
-    let fetched = fetch_channel_prompt_since_clear(pool, &id, limit).await;
+    let restoring = session_was_cleared || state["floor_from_input"] == false;
+    let fetched = if restoring {
+        fetch_recent_channel_prompt_context(pool, &id, recent_pairs).await
+    } else {
+        fetch_channel_prompt_since_clear(pool, &id, recent_pairs).await
+    };
     let Ok((pairs, boundary)) = fetched else {
         return disabled("fetch_failed");
     };
     let reason = match boundary.as_ref().map(|b| b.kind) {
-        Some(RecentContextBoundaryKind::Cleared) => return disabled("cleared"),
+        Some(RecentContextBoundaryKind::Cleared) if !restoring => return disabled("cleared"),
+        Some(RecentContextBoundaryKind::Cleared) => "cleared",
+        None if session_was_cleared => return disabled("cleared"),
         Some(RecentContextBoundaryKind::ContextSevered) => "context_severed",
         Some(RecentContextBoundaryKind::ResumeFailed) => "resume_failed",
         None if force_fresh_provider_session => "context_severed",
@@ -160,7 +161,7 @@ pub async fn load_channel_recent_context(
     let previous = boundary
         .as_ref()
         .and_then(|b| b.previous_session.as_ref())
-        .filter(|s| s.provider == provider);
+        .filter(|s| restoring || state["provider"].as_str().is_none_or(|p| s.provider == p));
     if defer_restart && (session_id.is_some() || (reason == "fresh_session" && previous.is_none()))
     {
         return deferred(&pairs);
@@ -400,23 +401,25 @@ impl HistoryFloor {
         }
     }
 
-    fn prepare(state: &mut Value, high: u64) {
-        if state["floor_from_input"] == false {
+    fn prepare(state: &mut Value, high: u64) -> bool {
+        let first = state["floor_from_input"] == false;
+        if first {
             state["floor_from_input"] = high.into();
         }
+        first
     }
 
-    pub async fn prepare_without_message(pg: Option<&PgPool>, ch: u64) -> anyhow::Result<()> {
+    pub async fn prepare_without_message(pg: Option<&PgPool>, ch: u64) -> anyhow::Result<bool> {
         if let Some(pool) = pg
             && channel_snapshot(pool, ch).await?["floor_from_input"] == false
         {
-            update_channel(pool, ch, |s| {
+            return update_channel(pool, ch, |s| {
                 let high = s["last"].as_u64().unwrap_or_default();
-                Self::prepare(s, high);
+                Self::prepare(s, high)
             })
-            .await?;
+            .await;
         }
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -501,14 +504,17 @@ impl ChannelRecentContextManifestInput {
         session: Option<&str>,
         (id, sources): (u64, &[u64]),
         is_command: fn(&str) -> bool,
-    ) -> anyhow::Result<Option<Self>> {
+    ) -> anyhow::Result<(bool, Option<Self>)> {
         let Some(pool) = pool else {
-            return Ok(None);
+            return Ok((false, None));
         };
         let ch = channel.get();
         let state = channel_snapshot(pool, ch).await?;
         if state["provider"].is_null() {
-            return Ok(None);
+            return Ok((
+                HistoryFloor::prepare_without_message(Some(pool), ch).await?,
+                None,
+            ));
         }
         let r = &state["read"][p];
         let previous = r["session"].as_str();
@@ -571,37 +577,34 @@ impl ChannelRecentContextManifestInput {
         }
         let through = high.max(id).max(seen);
         let pending = serde_json::json!({"id":id, "session":session, "revision":r["revision"], "high":through});
-        anyhow::ensure!(
-            update_channel(pool, ch, |s| {
-                if s["floor"] != state["floor"]
-                    || s["floor_from_input"] != state["floor_from_input"]
-                    || s["provider"] != p
-                    || !s["previous"].is_null()
-                {
-                    return false;
-                }
-                if channel_history_floor(s).is_none() {
-                    crate::db::agents::record_initial_message(s, id);
-                }
-                if s["last"] != state["last"] && s["read"][p]["from"].is_null() {
-                    s["read"][p]["from"] = high.into();
-                    s["read"][p]["revision"] =
-                        (s["read"][p]["revision"].as_u64().unwrap_or_default() + 1).into();
-                }
-                HistoryFloor::prepare(s, through);
-                s["read"][p]["pending"] = pending;
-                true
-            })
-            .await?,
-            "채널 담당 또는 대화가 변경됐습니다."
-        );
-        if session.is_none() && rows.is_empty() {
-            return Ok(None);
+        let first = update_channel(pool, ch, |s| {
+            if s["floor"] != state["floor"]
+                || s["floor_from_input"] != state["floor_from_input"]
+                || s["provider"] != p
+                || !s["previous"].is_null()
+            {
+                return None;
+            }
+            if channel_history_floor(s).is_none() {
+                crate::db::agents::record_initial_message(s, id);
+            }
+            if s["last"] != state["last"] && s["read"][p]["from"].is_null() {
+                s["read"][p]["from"] = high.into();
+                s["read"][p]["revision"] =
+                    (s["read"][p]["revision"].as_u64().unwrap_or_default() + 1).into();
+            }
+            s["read"][p]["pending"] = pending;
+            Some(HistoryFloor::prepare(s, through))
+        })
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("채널 담당 또는 대화가 변경됐습니다."))?;
+        if first || session.is_none() && rows.is_empty() {
+            return Ok((first, None));
         }
         let mut result = Self::disabled("channel_history");
         result.rendered_context = quoted(&rows, ch, &guild, reset);
         result.pair_count = rows.len();
-        Ok(Some(result))
+        Ok((false, Some(result)))
     }
 }
 
@@ -815,7 +818,6 @@ mod tests {
             let planned = load_channel_recent_context(
                 None,
                 ChannelId::new(8452),
-                "claude",
                 Some("native-id"),
                 false,
                 false,
@@ -917,93 +919,69 @@ mod tests {
 
     #[tokio::test]
     async fn a_clear_stays_cleared_for_the_next_ai_pg() -> anyhow::Result<()> {
-        use crate::db::agents::{channel_ai, finish_switch, resolve_channel_ai};
+        use crate::db::agents::{channel_ai, finish_switch};
         use crate::db::session_transcripts::{
             RecentContextBoundary, capture_channel_clear_fence_for_test,
             clear_fence_pg_tests::entry, persist_turn_db,
             persist_turn_db_with_clear_fence_for_test, record_recent_context_boundary,
         };
         use crate::domain::provider::ProviderKind::{Claude, Codex};
-
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let pg = Some(&pool);
         let channel = ChannelId::new(8452);
+        let profile = DispatchProfile::Full;
+        let load = |first| {
+            load_channel_recent_context(pg, channel, None, false, first, false, profile, false)
+        };
         let mut pair = entry("old", "8452", 0);
         pair.user_message = "cleared-walnut";
         assert!(persist_turn_db(pg, pair).await?);
+        assert!(
+            load(false)
+                .await
+                .unwrap()
+                .rendered_context
+                .contains("cleared-walnut")
+        );
         let mut boundary = RecentContextBoundary {
             kind: RecentContextBoundaryKind::Cleared,
-            previous_session: None,
+            previous_session: Some(PreviousProviderSession {
+                provider: "claude".into(),
+                session_id: "cleared-claude".into(),
+                path: None,
+            }),
         };
-        let profile = DispatchProfile::Full;
-        let load = |p| {
-            load_channel_recent_context(pg, channel, p, None, false, false, false, profile, false)
-        };
-        let unread = |p, id| {
-            ChannelRecentContextManifestInput::unread(pg, p, None, channel, None, (id, &[]), |_| {
-                false
-            })
-        };
-        resolve_channel_ai(&pool, 8452, 8452, &Claude, None, Some(9001)).await?;
-        assert!(unread("claude", 9001).await?.is_none());
-        let prior = load("claude").await.unwrap();
-        assert!(prior.rendered_context.contains("cleared-walnut"));
-        let empty = ChannelRecentContextManifestInput::disabled("cleared");
+        channel_ai(&pool, 8452, 8452, &Claude, None).await?;
         record_recent_context_boundary(pg, "8452", &boundary).await?;
-        assert_eq!(load("codex").await.unwrap(), empty);
-
-        boundary.previous_session = Some(PreviousProviderSession {
-            provider: "claude".into(),
-            session_id: "cleared-claude".into(),
-            path: None,
-        });
-        record_recent_context_boundary(pg, "8452", &boundary).await?;
-        assert_eq!(load("claude").await.unwrap(), empty);
-
         channel_ai(&pool, 8452, 8452, &Claude, Some(&Codex)).await?;
         finish_switch(&pool, 8452, &Claude, &Codex).await?;
-        let selected = resolve_channel_ai(&pool, 8452, 8452, &Claude, None, Some(9002)).await?;
-        assert_eq!(selected, Codex);
-        assert!(unread(selected.as_str(), 9002).await?.is_none());
-        assert_eq!(load(selected.as_str()).await.unwrap(), empty);
+        let first = HistoryFloor::prepare_without_message(pg, 8452).await?;
+        assert!(first);
+        let once = load(first).await.unwrap();
+        for marker in ["cleared-walnut", "cleared-claude", END] {
+            assert_eq!(once.rendered_context.matches(marker).count(), 1);
+        }
+        let empty = ChannelRecentContextManifestInput::disabled("cleared");
+        assert!(!HistoryFloor::prepare_without_message(pg, 8452).await?);
+        assert_eq!(load(false).await.unwrap(), empty);
         channel_ai(&pool, 8452, 8452, &Codex, Some(&Claude)).await?;
         finish_switch(&pool, 8452, &Codex, &Claude).await?;
-        assert_eq!(load("claude").await.unwrap(), empty);
         for kind in [
             RecentContextBoundaryKind::ResumeFailed,
             RecentContextBoundaryKind::ContextSevered,
         ] {
             boundary.kind = kind;
             record_recent_context_boundary(pg, "8452", &boundary).await?;
-            for provider in ["claude", "codex", "antigravity"] {
-                assert_eq!(load(provider).await.unwrap(), empty);
-                for defer in [false, true] {
-                    let planned = load_channel_recent_context(
-                        pg,
-                        channel,
-                        provider,
-                        Some("cleared-claude"),
-                        true,
-                        false,
-                        false,
-                        DispatchProfile::Full,
-                        defer,
-                    )
-                    .await
-                    .unwrap();
-                    assert_eq!(planned, empty);
-                }
-            }
+            assert_eq!(load(false).await.unwrap(), empty);
         }
         let fence = capture_channel_clear_fence_for_test(pg, "8452").await;
         let mut after = entry("new", "8452", 0);
         after.user_message = "fresh-apricot";
         after.assistant_message = "new answer";
         assert!(persist_turn_db_with_clear_fence_for_test(pg, after, Some(fence)).await?);
-        assert!(unread("claude", 9003).await?.is_none());
-        let fresh = load("antigravity").await.unwrap();
+        let fresh = load(false).await.unwrap();
         assert_eq!(fresh.pair_count, 1);
         assert!(fresh.rendered_context.contains("fresh-apricot"));
         assert!(!fresh.rendered_context.contains("cleared-"));
@@ -1023,9 +1001,8 @@ mod tests {
             let pg = Some(pool);
             let id = ChannelId::new(8452);
             let profile = DispatchProfile::Full;
-            let input = load_channel_recent_context(
-                pg, id, "codex", None, false, false, false, profile, false,
-            );
+            let input =
+                load_channel_recent_context(pg, id, None, false, false, false, profile, false);
             input.await.unwrap()
         }
 
@@ -1050,7 +1027,6 @@ mod tests {
             let planned = load_channel_recent_context(
                 Some(&pool),
                 ChannelId::new(8452),
-                "antigravity",
                 Some("01234567-1234-4123-8123-0123456789ab"),
                 false,
                 false,
@@ -1094,14 +1070,16 @@ mod tests {
                 );
             }
         }
-        let boundary = RecentContextBoundary {
-            kind: RecentContextBoundaryKind::ResumeFailed,
+        let mut boundary = RecentContextBoundary {
+            kind: RecentContextBoundaryKind::Cleared,
             previous_session: Some(PreviousProviderSession {
                 provider: "codex".into(),
                 session_id: "failed-native".into(),
                 path: Some(path.clone()),
             }),
         };
+        record_recent_context_boundary(Some(&pool), "8452", &boundary).await?;
+        boundary.kind = RecentContextBoundaryKind::ResumeFailed;
         record_recent_context_boundary(Some(&pool), "8452", &boundary).await?;
         let named = load(&pool).await;
         let text = &named.rendered_context;
@@ -1125,15 +1103,6 @@ mod tests {
         assert_eq!(fresh.pair_count, 1);
         assert!(fresh.rendered_context.starts_with(id_only));
         assert!(fresh.rendered_context.contains("prior question"));
-        let clear = RecentContextBoundary {
-            kind: RecentContextBoundaryKind::Cleared,
-            previous_session: None,
-        };
-        record_recent_context_boundary(Some(&pool), "8452", &clear).await?;
-        assert_eq!(
-            load(&pool).await,
-            ChannelRecentContextManifestInput::disabled("cleared")
-        );
         sqlx::query(insert).bind("after").execute(&pool).await?;
         let after = load(&pool).await;
         assert!(!after.rendered_context.contains("failed-native"));

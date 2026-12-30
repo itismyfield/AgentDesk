@@ -216,6 +216,7 @@ pub async fn unread_context(
     )
     .await
     .unwrap()
+    .1
     .unwrap()
     .rendered_context
 }

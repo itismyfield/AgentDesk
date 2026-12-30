@@ -795,16 +795,6 @@ impl Selection {
 
 use crate::services::chat::shared_state::HistoryFloor;
 
-async fn thread_starter_floor(
-    pool: Option<&sqlx::PgPool>,
-    parent: ChannelId,
-    thread: ChannelId,
-) -> Option<HistoryFloor> {
-    let own = HistoryFloor::load(pool, thread.get()).await.ok()?;
-    let parent = HistoryFloor::load(pool, parent.get()).await.ok()?;
-    (thread.get() > own.human.max(parent.human)).then_some(parent)
-}
-
 pub(super) async fn session_channel_name(
     shared: &SharedData,
     channel: ChannelId,
@@ -973,17 +963,16 @@ impl TurnStart<'_> {
                 .refuse_preparation(Unprepared::Rejected("agy has no conversation to compact"))
                 .await;
         }
-        let starter = if let Some((parent, _)) = self.parent
-            && context.thread_starter
-            && !session.cleared
-            && session.session_id.is_none()
-            && agy_resume.is_none()
-            && let Some(floor) = thread_starter_floor(pool, *parent, channel).await
-        {
-            (shared.runtime_ports.thread_starter)(&shared.http, (*parent, channel, message, floor))
-                .await
-        } else {
-            None
+        let starter = match self.parent {
+            Some((parent, _))
+                if context.thread_starter
+                    && session.session_id.is_none()
+                    && agy_resume.is_none() =>
+            {
+                (shared.runtime_ports.thread_starter)(&shared.http, (*parent, channel, message))
+                    .await
+            }
+            _ => None,
         };
         let reply = match (context.reply, starter) {
             (Some(reply), Some(starter)) => Some(format!("{reply}\n\n{starter}")),
@@ -1015,7 +1004,7 @@ impl TurnStart<'_> {
         } else {
             HistoryFloor::prepare_without_message(pool, channel.get())
                 .await
-                .map(|()| None)
+                .map(|first| (first, None))
         };
         let recent = match history {
             Err(e) => {
@@ -1023,21 +1012,20 @@ impl TurnStart<'_> {
                     Unprepared::Retry(format!("이전 글 조회 실패로 입력을 보류했습니다. {e}"));
                 return self.refuse_preparation(reason).await;
             }
-            Ok(None) if !skip_history => {
+            Ok((first, None)) if !skip_history => {
                 load_channel_recent_context(
                     pool,
                     channel,
-                    provider.as_str(),
-                    resume,
+                    if first { None } else { resume },
                     session.expired,
-                    session.cleared,
+                    first,
                     false,
                     session.dispatch,
-                    codex_fallback || agy_resume.is_some(),
+                    !first && (codex_fallback || agy_resume.is_some()),
                 )
                 .await
             }
-            Ok(history) => history,
+            Ok((_, history)) => history,
         };
         let recent_from_channel = recent.as_ref().is_some_and(|r| {
             r.audit_reason.starts_with("channel_history") && !r.rendered_context.is_empty()

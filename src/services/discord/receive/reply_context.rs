@@ -51,12 +51,12 @@ pub(in crate::services::chat) async fn build_reply_context(
 
 pub(in crate::services::chat) fn thread_starter(
     cache: &RuntimeHttpCache,
-    (parent, thread, message, floor): (ChannelId, ChannelId, MessageId, HistoryFloor),
+    (parent, thread, message): (ChannelId, ChannelId, MessageId),
 ) -> PortFuture<'_, Option<String>> {
     Box::pin(async move {
         let http = bot_http::bot(cache)?;
         let messages = bot_http::context(cache).map(|ctx| &ctx.cache);
-        thread_starter_context(&http, messages, parent, thread, message, floor).await
+        thread_starter_context(&http, messages, parent, thread, message).await
     })
 }
 
@@ -66,14 +66,13 @@ async fn thread_starter_context(
     parent: ChannelId,
     thread: ChannelId,
     user_message: MessageId,
-    floor: HistoryFloor,
 ) -> Option<String> {
     let starter = MessageId::new(thread.get());
     if user_message == starter {
         return None;
     }
     let quote = |message: &serenity::Message| {
-        if message.kind == serenity::MessageType::ThreadCreated || !floor.selected(message) {
+        if message.kind == serenity::MessageType::ThreadCreated {
             return None;
         }
         message_context(message, &[])
@@ -375,12 +374,7 @@ mod tests {
         let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
         ctx.cache.set_max_messages(8);
-        let floor = HistoryFloor {
-            human: parent.get(),
-            bot: u64::MAX,
-        };
-        let context =
-            |id| thread_starter_context(&ctx.http, Some(&ctx.cache), parent, id, input, floor);
+        let context = |id| thread_starter_context(&ctx.http, Some(&ctx.cache), parent, id, input);
         assert_eq!(context(thread).await, None);
         let unanswered = mock.unhandled.lock().unwrap().clone();
         assert!(unanswered.is_empty(), "{unanswered:?}");

@@ -198,28 +198,6 @@ async fn a_clear_takes_precedence_over_a_cached_selector() {
     );
 }
 
-#[tokio::test]
-async fn a_thread_starter_must_follow_both_clear_boundaries_pg() -> anyhow::Result<()> {
-    use crate::db::session_transcripts::{
-        clear_fence_pg_tests::CLEARED, record_recent_context_boundary,
-    };
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let pg = Some(&pool);
-    let parent = ChannelId::new(8452);
-    let thread = ChannelId::new(8453);
-    let sibling = ChannelId::new(8454);
-    assert!(thread_starter_floor(pg, parent, thread).await.is_some());
-    record_recent_context_boundary(pg, "8453", &CLEARED).await?;
-    assert!(thread_starter_floor(pg, parent, thread).await.is_none());
-    assert!(thread_starter_floor(pg, parent, sibling).await.is_some());
-    record_recent_context_boundary(pg, "8452", &CLEARED).await?;
-    assert!(thread_starter_floor(pg, parent, sibling).await.is_none());
-    pool.close().await;
-    db.drop().await;
-    Ok(())
-}
-
 #[cfg(unix)]
 async fn unread_after_switch(config_change: bool) -> anyhow::Result<()> {
     use crate::db::agents::{
@@ -271,7 +249,7 @@ async fn unread_after_switch(config_change: bool) -> anyhow::Result<()> {
     let p = claude.as_str();
     let msg = (first_id, &[][..]);
     let first = History::unread(pg, p, None, channel, None, msg, is_text_command);
-    assert!(first.await?.is_none());
+    assert_eq!(first.await?, (config_change, None));
     if config_change {
         assert_eq!(snapshot().await?["floor_from_input"], first_id);
     }

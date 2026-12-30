@@ -2549,12 +2549,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let reference =
                 format!("[직전 세션 provider={provider} session_id={id} path={path:?}]");
             let prompt = fresh["prompt"].as_str().unwrap();
-            assert!(prompt.contains("after9054"), "{fresh}");
-            assert!(
-                !prompt.contains("before9054") && !prompt.contains("prior9054"),
-                "{fresh}"
-            );
-            assert!(!prompt.contains(&reference), "{fresh}");
+            let end = "[이전 대화 복원 끝 — 여기까지는 참고용이며, 아래가 지금 처리할 사용자 요청입니다.]";
+            let (history, _) = prompt.split_once(end).expect("restore boundary");
+            assert!(history.contains(&reference), "{fresh}");
+            assert!(history.contains("before9054"), "{fresh}");
             test.assert_inputs(&["before9054", "after9054"]);
             assert_eq!(test.count("prior9054"), 1);
         }

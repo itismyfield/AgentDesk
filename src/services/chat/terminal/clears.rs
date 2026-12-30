@@ -9,7 +9,7 @@ pub(in crate::services::chat) async fn sync(pool: &PgPool, channel: u64) -> anyh
     Ok(())
 }
 
-pub(in crate::services::chat) async fn prepare(pool: &PgPool, id: u64) -> anyhow::Result<()> {
+pub(in crate::services::chat) async fn prepare(pool: &PgPool, id: u64) -> anyhow::Result<bool> {
     sync(pool, id).await?;
     super::super::shared_state::HistoryFloor::prepare_without_message(Some(pool), id).await
 }

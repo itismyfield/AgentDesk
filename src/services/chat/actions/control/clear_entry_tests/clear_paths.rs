@@ -10,9 +10,15 @@ use crate::db::{
     turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt},
 };
 use crate::services::chat::{
-    actions::ClearCommand, input::receive::build_reply_context, mailbox_finish_turn,
-    mailbox_try_start_turn_kinded, prompt::ChannelRecentContextManifestInput as History,
-    ready_gateway_for_test, shared_state::HistoryFloor, terminal::clears,
+    actions::ClearCommand,
+    input::receive::build_reply_context,
+    mailbox_finish_turn, mailbox_try_start_turn_kinded,
+    prompt::{
+        ChannelRecentContextManifestInput as History, DispatchProfile, load_channel_recent_context,
+    },
+    ready_gateway_for_test,
+    shared_state::HistoryFloor,
+    terminal::clears,
 };
 use crate::services::tui_prompt_dedupe::binding_events as events;
 use crate::services::turn_orchestrator::ActiveTurnKind;
@@ -92,14 +98,20 @@ async fn record_previous_turn(pool: &sqlx::PgPool, channel: ChannelId) -> anyhow
     };
     let id = channel.get();
     let key = id.to_string();
-    let turn = format!("old-{key}");
     let pg = Some(pool);
     let fence = capture_channel_clear_fence_for_test(pg, &key).await;
-    let mut pair = entry(&turn, &key, 0);
-    pair.user_message = "cleared-walnut";
-    assert!(persist_turn_db_with_clear_fence_for_test(pg, pair, Some(fence)).await?);
-    let (pairs, _) = fetch_channel_prompt_since_clear(pool, &key, 3).await?;
-    assert_eq!(pairs[0].user_message, "cleared-walnut");
+    for word in [
+        "outside-window",
+        "one-walnut",
+        "two-walnut",
+        "cleared-walnut",
+    ] {
+        let turn = format!("old-{key}-{word}");
+        let mut pair = entry(&turn, &key, 0);
+        pair.user_message = word;
+        let saved = persist_turn_db_with_clear_fence_for_test(pg, pair, Some(fence.clone()));
+        assert!(saved.await?);
+    }
     let session = Some("first");
     History::unread(pg, "claude", None, channel, session, (id, &[]), |_| false).await?;
     visible(pool, id, "claude", &[id], None).await?;
@@ -260,7 +272,7 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
         let http = Some(ctx.http.as_ref());
         let read = |p, n| History::unread(pg, p, http, channel, None, (n, &[]), |_| false);
         post(first - 2).await?;
-        match path {
+        let prepared = match path {
             Notice => {
                 let mut msg = message(first, "reply");
                 msg["message_reference"] = reference(first - 2);
@@ -270,17 +282,38 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
                     .await
                     .unwrap();
                 assert!(quote.contains("notice-card"), "{quote}");
+                false
             }
             Scheduled => HistoryFloor::prepare_without_message(pg, id).await?,
             Terminal("codex") => clears::prepare(pool, id).await?,
-            _ => {}
-        }
+            _ => false,
+        };
+        assert_eq!(prepared, direct);
+        let profile = DispatchProfile::Full;
+        let check = async |first| {
+            let load =
+                load_channel_recent_context(pg, channel, None, false, first, false, profile, false);
+            let window = load.await.unwrap();
+            if first && path != NewSession {
+                assert_eq!(window.pair_count, 3, "{path:?}");
+                let text = &window.rendered_context;
+                assert!(!text.contains("outside-window"));
+                for word in ["one-walnut", "two-walnut", "cleared-walnut"] {
+                    assert_eq!(text.matches(word).count(), 1, "{path:?}");
+                }
+            } else {
+                assert!(window.rendered_context.is_empty(), "{path:?}");
+            }
+        };
         if direct {
+            check(prepared).await;
             visible(pool, id, provider, &[fresh], Some(BOT_ID)).await?;
         } else {
             post(first + 1).await?;
         }
-        let initial = read(provider, first).await?;
+        let (restore, initial) = read(provider, first).await?;
+        assert_eq!(restore, !direct);
+        check(restore).await;
         if direct {
             assert!(initial.unwrap().rendered_context.contains("fresh-apricot"));
         } else {
@@ -311,7 +344,10 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
         }
         post(first + 3).await?;
         let next = first + 4;
-        let input = read(provider, next).await?.unwrap();
+        let (again, input) = read(provider, next).await?;
+        assert!(!again);
+        check(again).await;
+        let input = input.unwrap();
         server.abort();
         if let Terminal(p) = path
             && p != "antigravity"

@@ -225,7 +225,7 @@ pub struct RuntimePorts {
     pub channel: fn(&RuntimeHttpCache, bool) -> Option<TurnIo>,
     pub message: BotPort<(ChannelId, MessageId), Result<ChannelMessage, String>>,
     pub marked_message: BotPort<MarkedMessage, Result<Option<MessageId>, (String, bool)>>,
-    pub thread_starter: BotPort<(ChannelId, ChannelId, MessageId, HistoryFloor), Option<String>>,
+    pub thread_starter: BotPort<(ChannelId, ChannelId, MessageId), Option<String>>,
     pub user_name: BotPort<UserId, Option<String>>,
     pub auto_continue: BotPort<(ChannelId, u64, u64), Option<()>>,
     pub safety_refused: fn(&RuntimeHttpCache, u64, &str),
