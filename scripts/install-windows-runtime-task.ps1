@@ -35,7 +35,10 @@ foreach ($scope in @('User', 'Machine')) {
 }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $principal = New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User $identity
+$trigger = @(
+    New-ScheduledTaskTrigger -AtLogOn -User $identity
+    New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)
+)
 # Cap consecutive failures at roughly sixteen hours of one-minute retries.
 $restartAttemptLimit = 999
 $restartInterval = New-TimeSpan -Minutes 1
@@ -44,16 +47,22 @@ $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount $rest
     -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 
 function Install-OwnedTask {
-    param([string]$Name, $Action, [string]$Description)
+    param([string]$Name, $Action, [string]$Description, $LegacyAction)
     $existing = Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue
     if ($existing) {
-        $actualOwner = [Security.Principal.NTAccount]::new($identity).Translate([Security.Principal.SecurityIdentifier]).Value
         $storedOwner = $existing.Principal.UserId
-        if ($storedOwner -ne $identity -and $storedOwner -ne $actualOwner) {
+        if ($storedOwner -ne $identity -and
+            $storedOwner -ne [Security.Principal.NTAccount]::new($identity).Translate([Security.Principal.SecurityIdentifier]).Value) {
             throw "Task $Name belongs to another principal."
         }
-        if ($existing.Actions.Count -ne 1 -or $existing.Actions[0].Execute -ne $Action.Execute) {
-            throw "Task $Name already runs a different executable."
+        $current = $existing.Actions[0]
+        $matchesAction = $current.Execute -eq $Action.Execute
+        if ($LegacyAction) {
+            $matchesAction = ($matchesAction -and $current.Arguments -ceq $Action.Arguments) -or
+                ($current.Execute -eq $LegacyAction.Execute -and $current.Arguments -ceq $LegacyAction.Arguments)
+        }
+        if ($existing.Actions.Count -ne 1 -or !$matchesAction) {
+            throw "Task $Name already runs a different command."
         }
     }
     if ($PSCmdlet.ShouldProcess($Name, 'Register current-user runtime task')) {
@@ -63,17 +72,35 @@ function Install-OwnedTask {
 }
 
 if ($DatabaseSshAlias) {
-    $ssh = (Get-Command ssh.exe -ErrorAction Stop).Source
+    $ssh = (Get-Command ssh.exe -CommandType Application -ErrorAction Stop).Source
+    $tailscale = (Get-Command tailscale.exe -CommandType Application -ErrorAction Stop).Source
+    $powershell = (Get-Command powershell.exe -CommandType Application -ErrorAction Stop).Source
     $tunnelName = "$TaskName-DatabaseTunnel"
     # Three unanswered probes detect a dead tunnel within about 45 seconds.
     $keepAliveIntervalSeconds = 15
     $keepAliveMissLimit = 3
     $arguments = "-N -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=$keepAliveIntervalSeconds -o ServerAliveCountMax=$keepAliveMissLimit -L 127.0.0.1:${DatabaseLocalPort}:${DatabaseRemoteHost}:${DatabaseRemotePort} $DatabaseSshAlias"
-    $action = New-ScheduledTaskAction -Execute $ssh -Argument $arguments -WorkingDirectory $env:USERPROFILE
-    Install-OwnedTask $tunnelName $action 'AgentDesk PostgreSQL tunnel; uses the current user SSH config and pinned known host.'
+    $legacy = New-ScheduledTaskAction -Execute $ssh -Argument $arguments -WorkingDirectory $env:USERPROFILE
+    $tunnel = {
+        param($tailscale, $ssh, $options)
+        $sshArgs = $options.Split(' ')
+        while ($true) {
+            try {
+                $state = & $tailscale status --json 2>$null | ConvertFrom-Json -ErrorAction Stop
+                if ($LASTEXITCODE -eq 0 -and $state.BackendState -eq 'Running' -and [object]::Equals($state.Self.Online, $true)) {
+                    & $ssh -o ConnectTimeout=15 @sshArgs
+                }
+            } catch { Write-Warning 'Database tunnel unavailable. Retrying.' }
+            Start-Sleep -Seconds 5
+        }
+    }
+    $command = "& { $tunnel } '$($tailscale.Replace("'", "''"))' '$($ssh.Replace("'", "''"))' '$arguments'"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $action = New-ScheduledTaskAction -Execute $powershell -WorkingDirectory $env:USERPROFILE `
+        -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $encoded"
+    Install-OwnedTask $tunnelName $action 'AgentDesk PostgreSQL tunnel; waits for Tailscale and reconnects using the pinned SSH host.' $legacy
     if ($Start -and $PSCmdlet.ShouldProcess($tunnelName, 'Start database tunnel')) { Start-ScheduledTask -TaskName $tunnelName }
 }
-$trigger = @($trigger, (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)))
 $action = New-ScheduledTaskAction -Execute $binary -Argument 'dcserver' -WorkingDirectory $runtimeRoot
 Install-OwnedTask $TaskName $action 'AgentDesk runtime under the signed-in user. Requires an interactive logon; credentials remain in the user profile.'
 if ($Start -and $PSCmdlet.ShouldProcess($TaskName, 'Start AgentDesk runtime')) { Start-ScheduledTask -TaskName $TaskName }

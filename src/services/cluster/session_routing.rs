@@ -25,6 +25,7 @@ pub fn resolve_worker_api_base_url(config: &ClusterConfig) -> Option<String> {
 
 pub(crate) fn cluster_capabilities_with_worker_api(config: &ClusterConfig) -> Value {
     let mut capabilities = config.capabilities.clone();
+    capabilities.remove("startup_failure");
     if let Some(api_base_url) = resolve_worker_api_base_url(config) {
         let mut metadata = capabilities
             .remove("agentdesk_api")

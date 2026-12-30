@@ -36,6 +36,10 @@ export function machineConnection(
     detail: tr("마지막으로 받은 정보예요. 지금 연결됐는지는 다시 확인해야 해요.", "This is the last snapshot. Current connectivity needs a fresh check."),
   };
   if (!machineOnline(node, now, leaseTtlSeconds)) {
+    if (node.status === "offline" && node.capabilities.startup_failure === "schema_ahead") return {
+      tone: "err", label: tr("옛 판이라 붙지 못함", "Outdated server version"),
+      detail: tr("데이터베이스가 이 컴퓨터의 서버보다 먼저 업데이트됐어요. 서버를 최신 판으로 업데이트해 주세요.", "The database was upgraded beyond this server version. Update the server on this machine."),
+    };
     const known = node.status === "online" || node.status === "offline";
     return {
       tone: known ? "err" : "neutral",

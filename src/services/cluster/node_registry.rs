@@ -13,6 +13,7 @@ pub mod force_kill;
 mod leader_lease;
 mod registration;
 use leader_lease::{LeaderAuthority, LeaderLease};
+pub use registration::report_schema_ahead;
 use registration::{BootRegistration, WorkerNodeRegistration, upsert_worker_node};
 
 pub static CHANNEL_PRESENCE: std::sync::OnceLock<fn() -> serde_json::Value> =
