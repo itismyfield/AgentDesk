@@ -15,6 +15,14 @@ struct Stamp {
     codex_ends: Option<Fingerprint>,
 }
 
+fn path_stamp(path: &std::path::Path) -> Option<Option<Fingerprint>> {
+    match crate::services::tui_o::shadow::capture::stat::path(path) {
+        Ok(meta) => Some(Some(Fingerprint::of(&meta).ok()?)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
+        Err(_) => None,
+    }
+}
+
 #[derive(Default)]
 struct Transcripts {
     spool: Option<u64>,
@@ -30,14 +38,14 @@ impl Transcripts {
                 .cursors()
                 .map(|cursor| {
                     let path = &cursor.source.path;
-                    Some((path.clone(), Fingerprint::path_stamp(path)?))
+                    Some((path.clone(), path_stamp(path)?))
                 })
                 .collect::<Option<_>>()?;
             self.spool = Some(generation);
             self.revision = self.revision.wrapping_add(1);
         } else {
             for (path, before) in &mut self.paths {
-                let seen = Fingerprint::path_stamp(path)?;
+                let seen = path_stamp(path)?;
                 if seen != *before {
                     *before = seen;
                     self.revision = self.revision.wrapping_add(1);
@@ -61,7 +69,7 @@ impl Stamp {
         let codex_ends = if provider == ShadowProvider::Codex
             && let Some(path) = store.codex_end_path()
         {
-            Fingerprint::path_stamp(&path)?
+            path_stamp(&path)?
         } else {
             None
         };

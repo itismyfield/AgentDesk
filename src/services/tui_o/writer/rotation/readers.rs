@@ -170,18 +170,16 @@ impl<B: BindingEvents> Sources<B> {
                 self.refined.push(cursor.source.clone());
             }
             let missing_now = || renumbered::source_missing(&cursor.source);
-            let reopened = if cursor.retired {
-                None
-            } else {
+            let reopened = (!cursor.retired).then(|| {
                 replay.costs.source_opens += 1;
-                let started = std::time::Instant::now();
-                let reopened = self.reopen_native(&cursor).await;
-                replay.costs.source_open_verify += started.elapsed();
+                let reopened = add_elapsed(&mut replay.costs.source_open_verify, || {
+                    self.reopen_native(&cursor)
+                });
                 if reopened.is_ok() {
                     replay.costs.source_prefix_bytes += cursor.captured_through;
                 }
-                Some(reopened)
-            };
+                reopened
+            });
             let capture = match reopened.transpose() {
                 Ok(capture) => capture,
                 Err(Reopen::Unread(error))

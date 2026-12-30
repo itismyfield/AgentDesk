@@ -82,14 +82,6 @@ pub struct Fingerprint {
 }
 
 impl Fingerprint {
-    pub(crate) fn path_stamp(path: &std::path::Path) -> Option<Option<Fingerprint>> {
-        match stat::path(path) {
-            Ok(meta) => Some(Some(Fingerprint::of(&meta).ok()?)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
-            Err(_) => None,
-        }
-    }
-
     pub fn of(meta: &Metadata) -> io::Result<Self> {
         let (dev, ino) = file_identity(meta);
         #[cfg(unix)]
@@ -178,7 +170,6 @@ pub struct SourceCapture {
     opened: (u64, u64),
     captured_through: u64,
     verified_open: Option<Fingerprint>,
-    last_poll: Option<Fingerprint>,
     prefix: Sha256,
     partial: Vec<u8>,
     guard: Vec<u8>,
@@ -209,18 +200,8 @@ fn hash_prefix(file: &File, len: u64) -> io::Result<(Sha256, Vec<u8>)> {
 }
 
 pub(crate) fn hash_prefix_into(
-    file: &File,
-    len: u64,
-    consumer: &mut dyn PrefixConsumer,
-) -> io::Result<(Sha256, Vec<u8>)> {
-    hash_range_into(file, 0, len, Sha256::new(), consumer)
-}
-
-fn hash_range_into(
     mut file: &File,
-    start: u64,
-    end: u64,
-    mut hasher: Sha256,
+    len: u64,
     consumer: &mut dyn PrefixConsumer,
 ) -> io::Result<(Sha256, Vec<u8>)> {
     struct HashPass<'f, 'c> {
@@ -234,8 +215,8 @@ fn hash_range_into(
             Ok(count)
         }
     }
-    file.seek(SeekFrom::Start(start))?;
-    let len = end - start;
+    file.seek(SeekFrom::Start(0))?;
+    let mut hasher = Sha256::new();
     let copied = io::copy(
         &mut HashPass {
             reader: file.take(len),
@@ -246,94 +227,12 @@ fn hash_range_into(
     #[cfg(all(any(test, feature = "test-support"), unix))]
     self::io_trace::record_source(file, "source_prefix", copied);
     #[cfg(any(test, feature = "test-support"))]
-    self::io_trace::record(start, copied, true);
+    self::io_trace::record(0, copied, true);
     if copied < len {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
-    let guard_len = end.min(TAIL_GUARD_BYTES);
-    Ok((hasher, read_at(file, end - guard_len, guard_len)?))
-}
-
-pub(crate) struct VerifiedPrefix {
-    stamp: Fingerprint,
-    through: u64,
-    digest: Sha256,
-    guard: Vec<u8>,
-}
-
-impl VerifiedPrefix {
-    pub(crate) fn stamp(&self) -> &Fingerprint {
-        &self.stamp
-    }
-
-    pub(crate) fn matches(&self, stamp: &Fingerprint, through: u64, hash: &str) -> bool {
-        self.through == through
-            && &self.stamp == stamp
-            && hex::encode(self.digest.clone().finalize()) == hash
-    }
-
-    pub(crate) fn read<T: PrefixConsumer>(
-        source: &SourceId,
-        through: u64,
-        hash: &str,
-        cached: Option<(Self, T)>,
-        fresh: impl FnOnce() -> T,
-    ) -> Option<(Self, T)> {
-        let stamp = Fingerprint::path(source).ok()?;
-        if stamp.len < through {
-            return None;
-        }
-        if let Some((held, mut consumer)) = cached
-            && held.through <= through
-            && (held.stamp == stamp
-                || (held.stamp.dev == stamp.dev
-                    && held.stamp.ino == stamp.ino
-                    && held.stamp.len < stamp.len))
-        {
-            if held.matches(&stamp, through, hash) {
-                return Some((held, consumer));
-            }
-            let file = File::open(&source.path).ok()?;
-            let guard_len = held.guard.len() as u64;
-            if Fingerprint::of(&stat::file(&file).ok()?).ok()? == stamp
-                && (held.stamp == stamp
-                    || read_at(&file, held.through - guard_len, guard_len).ok()? == held.guard)
-            {
-                let (digest, guard) =
-                    hash_range_into(&file, held.through, through, held.digest, &mut consumer)
-                        .ok()?;
-                if hex::encode(digest.clone().finalize()) == hash
-                    && Fingerprint::path(source).ok()? == stamp
-                {
-                    return Some((
-                        Self {
-                            stamp,
-                            through,
-                            digest,
-                            guard,
-                        },
-                        consumer,
-                    ));
-                }
-            }
-        }
-        let (capture, consumer) =
-            SourceCapture::reopen_with_prefix(source.clone(), through, hash, fresh()).ok()?;
-        if capture.verified_open.as_ref() != Some(&stamp)
-            || Fingerprint::path(source).ok()? != stamp
-        {
-            return None;
-        }
-        Some((
-            Self {
-                stamp,
-                through,
-                digest: capture.prefix,
-                guard: capture.guard,
-            },
-            consumer,
-        ))
-    }
+    let guard_len = len.min(TAIL_GUARD_BYTES);
+    Ok((hasher, read_at(file, len - guard_len, guard_len)?))
 }
 
 pub(crate) fn update_guard(guard: &mut Vec<u8>, chunk: &[u8]) {
@@ -486,7 +385,6 @@ impl SourceCapture {
             opened: file_identity(meta),
             captured_through: start,
             verified_open: None,
-            last_poll: None,
             prefix,
             partial: Vec::new(),
             guard,
@@ -625,59 +523,6 @@ impl SourceCapture {
         Ok(before)
     }
 
-    pub(crate) async fn poll_checked(&mut self, max_bytes: u64) -> CaptureOutcome {
-        let Ok(stamp) = Fingerprint::path(&self.source) else {
-            return self.poll(max_bytes);
-        };
-        if self.halted.is_none()
-            && (stamp.dev, stamp.ino) == self.opened
-            && let Some(before) = self.last_poll.as_ref().or(self.verified_open.as_ref())
-        {
-            if before == &stamp && self.read_through() == stamp.len {
-                return CaptureOutcome::Batch(CaptureBatch {
-                    source: self.source.clone(),
-                    captured_through: self.captured_through,
-                    records: Vec::new(),
-                });
-            }
-            if before != &stamp && self.read_through() <= stamp.len && stamp.len <= before.len {
-                let mut digest = self.prefix.clone();
-                let tail = self.partial.clone();
-                let through = self.read_through();
-                let source = self.source.clone();
-                let verified = tokio::task::spawn_blocking(move || {
-                    digest.update(tail);
-                    Self::reopen(source, through, &hex::encode(digest.finalize()))
-                })
-                .await;
-                match verified {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(error)) if error.kind() == io::ErrorKind::InvalidData => {
-                        return self.halt(Kind::PrefixMismatch, error.to_string());
-                    }
-                    Ok(Err(error)) => return self.halt(Kind::Unreadable, error.to_string()),
-                    Err(error) => return self.halt(Kind::Unreadable, error.to_string()),
-                }
-            }
-        }
-        let result = self.poll(max_bytes);
-        if matches!(result, CaptureOutcome::Batch(_)) {
-            self.last_poll = Some(stamp);
-        }
-        result
-    }
-
-    fn halt(&mut self, kind: Kind, detail: String) -> CaptureOutcome {
-        let anomaly = SourceAnomaly {
-            source: self.source.clone(),
-            kind,
-            captured_through: self.captured_through,
-            detail,
-        };
-        self.halted = Some(anomaly.clone());
-        CaptureOutcome::Anomaly(anomaly)
-    }
-
     fn poll_inner(&mut self, max_bytes: u64) -> Result<CaptureBatch, (Kind, String)> {
         let io_err = |error: io::Error| (Kind::Unreadable, error.to_string());
         let len = self.file.metadata().map_err(io_err)?.len();
@@ -758,7 +603,15 @@ impl CaptureSource for SourceCapture {
             Ok(batch) => return CaptureOutcome::Batch(batch),
             Err(failure) => failure,
         };
-        self.halt(kind, detail)
+        let (source, captured_through) = (self.source.clone(), self.captured_through);
+        let anomaly = SourceAnomaly {
+            source,
+            kind,
+            captured_through,
+            detail,
+        };
+        self.halted = Some(anomaly.clone());
+        CaptureOutcome::Anomaly(anomaly)
     }
 }
 

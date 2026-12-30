@@ -90,6 +90,7 @@ mod recorded_relay {
         Action, Controller, Direction, Entry, Header, LOG, Prefix, Record, Relay, SOCKET,
     };
     use crate::services::tui_o::store::fault::{self, Keep, Step};
+    use crate::services::tui_prompt_dedupe::binding_context::{CONTEXT_ENV, PreparedIncarnation};
 
     fn header() -> Header {
         Header::new(41, Uuid::new_v4(), "config-A".into())
@@ -189,16 +190,32 @@ mod recorded_relay {
         crate::config::test_instance::test_support::assert_single_test_passed(&output, name);
     }
 
+    fn binding(provider: &str, channel: u64) -> PreparedIncarnation {
+        let session = format!("AgentDesk-{provider}-{channel}");
+        PreparedIncarnation::prepare_at(provider, &session, Some(channel), None, false, None)
+            .unwrap()
+    }
+
+    fn assert_thread(env: &str, expected: &PreparedIncarnation) {
+        let key = format!("{CONTEXT_ENV}=");
+        let paths = env.lines().filter_map(|line| line.strip_prefix(&key));
+        assert!(paths.map(Path::new).eq([expected.path.as_path()]));
+        let context = crate::config::test_instance::read_json_for_test(&expected.path).unwrap();
+        assert_eq!(context["channel_id"], 41);
+        assert_eq!(context["tmux_session"], expected.context.tmux_session);
+    }
+
     fn relay_launch(
         root: &Path,
         provider: &str,
         launch: &super::Launch,
+        thread: Option<&PreparedIncarnation>,
     ) -> crate::services::agy_acp::relay::launch::RelayLaunch {
         use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
         use crate::db::dispatched_sessions::hosted_execution::{HostedOwner, test_support::owner};
         use crate::services::hosted_launch::HostedLaunchEndpoint;
 
-        let plan = crate::services::agy_acp::plan::RecordedStdio {
+        let mut plan = crate::services::agy_acp::plan::RecordedStdio {
             logical_channel: 41,
             core: Some(crate::services::agy_acp::plan::RelayCore {
                 endpoint: HostedLaunchEndpoint {
@@ -218,6 +235,13 @@ mod recorded_relay {
             identity: SessionIdentityKind::DiscordChannel,
             execution_nonce: Uuid::new_v4(),
         };
+        if let Some(thread) = thread {
+            plan.logical_channel = 40;
+            plan.owner
+                .logical_key
+                .clone_from(&thread.context.tmux_session);
+            plan.execution_nonce = Uuid::parse_str(&thread.context.execution_nonce).unwrap();
+        }
         crate::services::agy_acp::relay::launch::RelayLaunch::prepare(
             &root.join("ar"),
             plan,
@@ -262,6 +286,9 @@ mod recorded_relay {
 
         let root = std::path::PathBuf::from(std::env::var_os("AGENTDESK_ROOT_DIR").unwrap());
         let destination = 41;
+        let _parent =
+            crate::config::TestEnvVarGuard::set_path(CONTEXT_ENV, &binding("antigravity", 40).path);
+        let thread = binding("antigravity", destination);
         let mut overlay = ProviderAuthOverlay::default_for(ProviderKind::Antigravity);
         overlay.unset.insert("NVIDIA_API_KEY".into());
         let provider = installed(&acp_request(&root, overlay), destination).unwrap();
@@ -275,7 +302,7 @@ mod recorded_relay {
             if missing {
                 launch.program = root.join("missing-agy");
             }
-            let relay = relay_launch(&root, "antigravity", &launch);
+            let relay = relay_launch(&root, "antigravity", &launch, (!missing).then_some(&thread));
             let spec = relay.dir().parent().unwrap().join("spec.json");
             let document = read_json_for_test(&spec).unwrap();
             let unset_env = document["unset_env"].as_array().unwrap();
@@ -325,6 +352,7 @@ mod recorded_relay {
         let captured = std::fs::read_to_string(root.join("agy-env")).unwrap();
         let launches: Vec<_> = captured.split("ADK_CHILD acp\n").collect();
         assert_eq!(launches.len(), 2);
+        assert_thread(launches[1], &thread);
         let values: BTreeMap<_, _> = launches[1]
             .lines()
             .filter_map(|line| line.split_once('='))
@@ -347,12 +375,11 @@ mod recorded_relay {
         use crate::test_support::wait::await_within;
 
         const CHILD: &str = "ADK_OFFICIAL_ADAPTER_ENV_CHILD";
-        const AMBIENT: [&str; 6] = [
+        const AMBIENT: [&str; 5] = [
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_AUTH_TOKEN",
             "OPENAI_API_KEY",
             "CLAUDECODE",
-            "AGENTDESK_BINDING_CONTEXT",
             "HC_SOCKET",
         ];
         let name = concat!(
@@ -391,13 +418,20 @@ mod recorded_relay {
                 false,
             ),
         ] {
+            let _parent = crate::config::TestEnvVarGuard::set_path(
+                CONTEXT_ENV,
+                &binding(dialect.id(), 40).path,
+            );
             let mut overlay = ProviderAuthOverlay::default_for(dialect.provider());
             let mut request = acp_request(&root, overlay.clone());
             request.provider = dialect.provider();
             let missing = installed(&request, 41).err().unwrap();
             assert_eq!(missing, "공식 통신 프로그램이 설치되어 있지 않아요.");
             let seen = root.join(entry);
-            let script = format!("#!/bin/sh\n/usr/bin/env > '{}'\n", seen.display());
+            let mut script = format!("#!/bin/sh\n/usr/bin/env > '{}'\n", seen.display());
+            if dialect == Dialect::Codex {
+                script.push_str("exec \"$CODEX_PATH\" app-server\n");
+            }
             std::fs::write(bin.join(entry), script).unwrap();
             std::fs::set_permissions(bin.join(entry), std::fs::Permissions::from_mode(0o700))
                 .unwrap();
@@ -408,7 +442,8 @@ mod recorded_relay {
                 request.auth_overlay = overlay.clone();
                 let launch = installed(&request, 41).unwrap();
                 assert_eq!(launch.supported(dialect).is_err(), too_old);
-                let relay = relay_launch(&root, dialect.id(), &launch);
+                let thread = binding(dialect.id(), 41);
+                let relay = relay_launch(&root, dialect.id(), &launch, Some(&thread));
                 let spec = relay.dir().parent().unwrap().join("spec.json");
                 runtime
                     .block_on(await_within(serve(&spec, |_, _| {}), WAIT_CAP))
@@ -419,6 +454,12 @@ mod recorded_relay {
                         .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
                 };
                 assert_eq!(value(cli), root.join("agy").to_str());
+                assert_thread(&seen, &thread);
+                if dialect == Dialect::Codex {
+                    let log = std::fs::read_to_string(root.join("agy-env")).unwrap();
+                    let (_, server) = log.rsplit_once("ADK_CHILD app-server\n").unwrap();
+                    assert_thread(server, &thread);
+                }
                 for name in AMBIENT {
                     let selected = account.filter(|_| name == key);
                     assert_eq!(value(name), selected, "{entry} received {name}");
@@ -758,7 +799,7 @@ os._exit(0)"#;
             env: Vec::new(),
             unset_env: Vec::new(),
         };
-        let launch = relay_launch(root, name, &provider);
+        let launch = relay_launch(root, name, &provider, None);
         let (plan, dir) = (launch.plan(), launch.dir().to_owned());
         let nonce = plan.execution_nonce.to_string();
         let mut record = test_support::record(&plan.owner, &nonce, HostedState::Bound);

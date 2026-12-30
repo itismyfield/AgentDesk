@@ -847,6 +847,9 @@ fi
 
 _finish_windows_leg
 _finish_cluster_stage || exit 1
+if [ "${SCHEMA_PEERS_FIRST_STATE:-}" = completed ] && [ -f "$ADK_REL/config/deploy-wsl-node.txt" ]; then
+    _start_wsl_leg
+fi
 if [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ]; then
     campaign_ledger_finish 2>/dev/null || echo "△ Campaign deploy-check evidence was not accepted; the rollout is unchanged."
 fi
