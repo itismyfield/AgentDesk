@@ -19,7 +19,7 @@ import type { Notification } from "../components/NotificationCenter";
 import { useFocusTrap } from "../components/common/overlay";
 import { AlertDialog } from "../kit/free/dialog-clean";
 import { agentName, buildRunningNowTasks, classifyAgents } from "../components/home/homeModel";
-import { AgentTurnsProvider, reconcileStaleSessionTurn, stopAgentTurn, useAgentTurns } from "../components/home/useHomeData";
+import { AgentTurnsProvider, stopAgentTurn, useAgentTurns } from "../components/home/useHomeData";
 import { useProjectLive } from "../components/projects/projectLive";
 import { ProjectScopeProvider } from "../components/projects/workspaces";
 import { useOfflineRecheck } from "../lib/liveChanges";
@@ -50,9 +50,7 @@ import { MOBILE_PRIMARY_ROUTE_IDS, SIDEBAR_SECTION_ORDER } from "./shellNavigati
 import { iconForRoute } from "./shellRouteIcons";
 import type { AgentManagerTab } from "../components/agent-manager/useAgentManagerController";
 
-type StopTaskPrompt =
-  | { kind: "agent"; agentId: string; label: string }
-  | { kind: "session"; sessionKey: string };
+type StopTaskPrompt = { agentId: string; label: string };
 
 interface AppShellProps {
   wsConnected: boolean;
@@ -372,58 +370,29 @@ export default function AppShell({
       const agentId = taskId.slice("agent:".length);
       const target = agents.find((agent) => agent.id === agentId);
       const label = target ? agentName(target, isKo) : agentId;
-      setStopTaskPrompt({ kind: "agent", agentId, label });
-      return;
-    }
-    if (taskId.startsWith("session:")) {
-      const sessionKey = taskId.slice("session:".length);
-      setStopTaskPrompt({ kind: "session", sessionKey });
+      setStopTaskPrompt({ agentId, label });
     }
   }, [agents, isKo]);
 
   const confirmStopRunningTask = useCallback(async () => {
     if (!stopTaskPrompt) return;
-    if (stopTaskPrompt.kind === "agent") {
-      const { agentId, label } = stopTaskPrompt;
-      try {
-        const res = await stopAgentTurn(agentId);
-        if (res.session_key) {
-          setSessions((prev) =>
-            prev.map((s) => (s.session_key === res.session_key ? { ...s, status: "disconnected" } : s)),
-          );
-        }
-        refreshAgents();
-        pushNotification(tr(`${label}의 응답을 중단했어요.`, `Stopped ${label}'s turn.`), "success");
-      } catch (error) {
-        pushNotification(
-          error instanceof Error ? error.message : tr("응답을 중단하지 못했어요.", "Failed to stop turn."),
-          "error",
-        );
-      }
-      return;
-    }
-    const { sessionKey } = stopTaskPrompt;
+    const { agentId, label } = stopTaskPrompt;
     try {
-      const res = await reconcileStaleSessionTurn(sessionKey);
-      if (res.reconciled) {
+      const res = await stopAgentTurn(agentId);
+      if (res.session_key) {
         setSessions((prev) =>
-          prev.map((s) => (s.session_key === sessionKey ? { ...s, status: "idle", last_seen_at: Date.now() } : s)),
+          prev.map((s) => (s.session_key === res.session_key ? { ...s, status: "disconnected" } : s)),
         );
-        pushNotification(tr("멈춘 응답을 정리했어요.", "Reconciled session turn."), "success");
-      } else {
-        pushNotification(
-          tr("현재 살아 있는 미연결 세션이에요. 에이전트 화면에서 확인해요.", "This unlinked lane is actively running; opening Agents."),
-          "info",
-        );
-        navigateToRoute("/agents");
       }
+      refreshAgents();
+      pushNotification(tr(`${label}의 응답을 중단했어요.`, `Stopped ${label}'s turn.`), "success");
     } catch (error) {
       pushNotification(
-        error instanceof Error ? error.message : tr("세션 정리에 실패했어요.", "Failed to reconcile session."),
+        error instanceof Error ? error.message : tr("응답을 중단하지 못했어요.", "Failed to stop turn."),
         "error",
       );
     }
-  }, [navigateToRoute, pushNotification, refreshAgents, setSessions, stopTaskPrompt, tr]);
+  }, [pushNotification, refreshAgents, setSessions, stopTaskPrompt, tr]);
 
   const applyShellThemePreference = useCallback<Dispatch<SetStateAction<ThemePreference>>>(
     (action) => {
@@ -684,34 +653,16 @@ export default function AppShell({
         onOpenChange={(open) => {
           if (!open) setStopTaskPrompt(null);
         }}
-        danger={activeStopTaskPrompt?.kind === "agent"}
-        title={
-          activeStopTaskPrompt?.kind === "agent"
-            ? tr(
-                `${activeStopTaskPrompt.label}의 응답을 중단할까요?`,
-                `Stop ${activeStopTaskPrompt.label}'s running turn?`,
-              )
-            : tr(
-                "이 세션의 멈춘 응답을 정리할까요?",
-                "Try reconciling this unlinked session's turn?",
-              )
-        }
-        description={
-          activeStopTaskPrompt?.kind === "agent"
-            ? tr(
-                "기다리는 메시지는 그대로 남아요.",
-                "Queued messages stay.",
-              )
-            : tr(
-                "정말 멈춘 세션이면 쉬는 중으로 되돌리고, 아직 일하고 있으면 에이전트 화면을 열어요.",
-                "Marks the session idle if its turn is stale, or opens Agents if it is still actively running.",
-              )
-        }
-        confirmLabel={
-          activeStopTaskPrompt?.kind === "agent"
-            ? tr("응답 중단", "Stop turn")
-            : tr("세션 정리", "Reconcile")
-        }
+        danger
+        title={tr(
+          `${activeStopTaskPrompt?.label}의 응답을 중단할까요?`,
+          `Stop ${activeStopTaskPrompt?.label}'s running turn?`,
+        )}
+        description={tr(
+          "기다리는 메시지는 그대로 남아요.",
+          "Queued messages stay.",
+        )}
+        confirmLabel={tr("응답 중단", "Stop turn")}
         cancelLabel={tr("취소", "Cancel")}
         onConfirm={confirmStopRunningTask}
         onCancel={() => setStopTaskPrompt(null)}

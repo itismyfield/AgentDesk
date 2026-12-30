@@ -395,6 +395,7 @@ export function buildRunningNowTasks({
       title: unlinkedSessionTitle(session),
       step: isRunning ? tr("연결 안 된 작업이 도는 중", "Unlinked work running") : tr("기다림", "Waiting"),
       status: isRunning ? "running" : "waiting",
+      canPause: false,
     });
   }
 
@@ -422,7 +423,6 @@ export interface TriageAlert {
   title: string;
   detail: string;
   to: string;
-  sessionKey?: string;
   reasons?: string[];
 }
 
@@ -646,7 +646,6 @@ export function buildTriageAlerts({
         last !== null ? tr(`마지막 신호 ${formatRelativeTime(last, isKo)}`, `Last signal ${formatRelativeTime(last, isKo)}`) : null,
       ),
       to: "/agents",
-      sessionKey: session.session_key,
     });
   }
 

@@ -2315,7 +2315,6 @@ mod dashboard_response_types {
         bindings.response::<crate::services::cluster::agent_execution_node::AgentExecutionNode>();
         bindings.response::<campaigns::CampaignWriteResponse>();
         bindings.response::<campaigns::CampaignDeleteResponse>();
-        bindings.response::<super::super::dispatched_sessions::SessionReconcileResponse>();
         bindings.visit::<crate::db::projects::runs::ItemView>();
         bindings.response::<super::super::projects::ProjectWorkspacesResponse>();
         bindings.response::<super::super::projects::ProjectListResponse>();
