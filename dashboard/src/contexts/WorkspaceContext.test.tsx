@@ -89,6 +89,35 @@ describe("workspace session bootstrap", () => {
     expect(shown).toEqual(["ada 일을 시작했어요", "bo 일을 시작했어요"]);
   });
 
+  it("reads agents and sessions again when the server asks for a resync", async () => {
+    vi.mocked(getAgents).mockReset().mockResolvedValue([{ id: "ada", name: "Ada", status: "idle" } as Agent]);
+    vi.mocked(getDispatchedSessions).mockReset().mockResolvedValue([]);
+    let workspace!: ReturnType<typeof useWorkspace>;
+    const Probe = () => {
+      workspace = useWorkspace();
+      return null;
+    };
+    container = document.createElement("div");
+    root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <WorkspaceProvider
+          initialAgents={[{ id: "ada", name: "Ada", status: "working" } as Agent]}
+          initialSessions={[{ ...session, status: "turn_active" }]}
+          pushNotification={() => {}}
+        >
+          <Probe />
+        </WorkspaceProvider>,
+      );
+    });
+    expect(workspace.sessions).toHaveLength(1);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("pcd-ws-event", { detail: { type: "dashboard_resync", payload: { reason: "history_gap" } } }));
+    });
+    expect(workspace.sessions).toEqual([]);
+    expect(workspace.agents[0].status).toBe("idle");
+  });
+
   it("retries a missing session list without a toast and then clears the failure", async () => {
     vi.mocked(getDispatchedSessions).mockReset().mockResolvedValue([session]);
     let failed = true;

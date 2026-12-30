@@ -43,7 +43,7 @@ vi.mock("../../api/agentExecutionNode", () => ({
 vi.mock("../../api/clusterNodes", () => ({ getClusterNodes: vi.fn(async () => ({ cluster: { enabled: false }, nodes: [] })) }));
 
 const base = {
-  name_ja: null, name_zh: null, avatar_emoji: "🤖", personality: null,
+  avatar_emoji: "🤖", personality: null,
   stats_tasks_done: 0, stats_tokens: 0, created_at: 0,
 } as const;
 const AGENTS: Agent[] = [

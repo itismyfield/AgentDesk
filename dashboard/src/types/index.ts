@@ -15,8 +15,6 @@ export interface Agent {
   id: string;
   name: string;
   name_ko: string;
-  name_ja?: string | null;
-  name_zh?: string | null;
   acts_as_planning_leader?: number | null;
   cli_provider?: CliProvider;
   role_id?: string | null;

@@ -427,7 +427,7 @@ export default function AgentSetupWizard({
                       <div className="text-xs">
                         <div className="font-semibold">{tr("미리 보기 경고", "Preview warnings")}</div>
                         <ul className="mt-1 list-disc pl-5">
-                          {(preview?.errors ?? liveValidation?.errors ?? []).map((e, i) => (
+                          {(preview?.errors?.length ? preview.errors : liveValidation?.errors ?? []).map((e, i) => (
                             <li key={i}>{e.message}</li>
                           ))}
                         </ul>
@@ -451,9 +451,9 @@ export default function AgentSetupWizard({
               {error && (
                 <WizardNotice tone="err" role="alert">
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                    <span className="text-sm">{error}</span>
+                    <span className="text-sm">{error.message}</span>
                     {currentStep === "preview" && (
-                      <Button variant="primary" size="sm" onClick={runConfirm} disabled={busy || !currentValid}>
+                      <Button variant="primary" size="sm" onClick={error.retry === "preview" ? runPreview : runConfirm} disabled={busy || !currentValid}>
                         {tr("다시 하기", "Retry")}
                       </Button>
                     )}
