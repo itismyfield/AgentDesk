@@ -124,6 +124,7 @@ pub mod test_support {
     pub use super::headless_turn::{
         owner_start_pane, start_owner_headless, start_reserved_headless_turn_admitted,
     };
+    pub use super::intake_turn::race_loss::ChannelInput;
     pub use super::intake_turn::{Selection, replay_start, session_preparation};
     pub use super::provider_dispatch::owner_input::owned_busy::handoff as handoff_for_test;
     pub use super::provider_dispatch::{owner_input, start_failure};
