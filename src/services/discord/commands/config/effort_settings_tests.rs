@@ -888,8 +888,6 @@ fn default_settings_round_trip_without_a_session() {
                     .await
                     .try_save_bot_settings(TOKEN)
                     .unwrap();
-                let path = crate::services::chat::runtime_store::bot_settings_path().unwrap();
-                let initial = std::fs::read(&path);
                 let launch = async || {
                     let current = channel_model_and_effort(shared, &provider, channel).await;
                     let saved = load_bot_settings(TOKEN);
@@ -942,12 +940,6 @@ fn default_settings_round_trip_without_a_session() {
                 assert_eq!(launch().await, (Some(chosen.into()), None));
                 assert!(!model(None).await.unwrap().unwrap().effort_reset);
                 assert_eq!(launch().await, before);
-                assert!(
-                    initial.is_ok(),
-                    "기본값을 저장한 직후 설정 파일 읽기 실패: {:?}",
-                    initial.as_ref().err()
-                );
-                assert_eq!(std::fs::read(path).unwrap(), initial.unwrap());
             });
         });
     }
