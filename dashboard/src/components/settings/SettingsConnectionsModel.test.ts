@@ -57,9 +57,18 @@ describe("connection status rows", () => {
       status: "unhealthy",
       deferred_hooks: 50,
       providers: [{ name: "claude", connected: false }],
-      degraded_reasons: ["provider:claude:disconnected", "provider:claude:deferred_hooks_backlog:50", "provider:codex:native_boot_refused"],
+      queue_depth: 2,
+      degraded_reasons: [
+        "provider:claude:disconnected", "provider:claude:deferred_hooks_backlog:50", "provider:codex:native_boot_refused",
+        "provider:claude:pending_queue_depth:2", "provider:claude:restart_pending", "provider:claude:reconcile_failed",
+        "provider:claude:recovering_channels:1", "provider:claude:disconnected:unknown", "gateway_standby",
+      ],
     } as HealthResponse, true);
-    expect(rows.map((row) => row.rawKey).sort()).toEqual(["deferred_hooks", "provider:codex:native_boot_refused", "provider_disconnects"]);
+    expect(rows.map((row) => row.rawKey).sort()).toEqual([
+      "deferred_hooks", "provider:codex:native_boot_refused", "provider_disconnects", "pending_queue",
+      "provider:claude:restart_pending", "provider:claude:reconcile_failed", "provider:claude:recovering_channels:1",
+      "provider:claude:disconnected:unknown", "gateway_standby",
+    ].sort());
   });
 
   it("aggregates identical degraded labels into a single signal row with joined rawKey tooltip", () => {

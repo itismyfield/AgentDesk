@@ -32,6 +32,16 @@ afterEach(async () => {
   container.remove();
 });
 
+it("only offers names that can be saved in Japanese and Chinese edits", async () => {
+  for (const locale of ["ja", "zh"]) {
+    await act(async () => root.render(
+      <MemoryRouter><AgentFormModal isKo={false} locale={locale} tr={(_, en) => en} form={{ ...BLANK, name: "Ada" }} isEdit saving={false} onSave={vi.fn()} onClose={onClose} /></MemoryRouter>,
+    ));
+    expect(document.querySelector("#agent-name")).not.toBeNull();
+    expect(document.querySelector("#agent-name-ja, #agent-name-zh")).toBeNull();
+  }
+});
+
 it("closes at once when nothing changed and asks first when something did", async () => {
   await act(async () => button("취소").click());
   expect(onClose).toHaveBeenCalledTimes(1);

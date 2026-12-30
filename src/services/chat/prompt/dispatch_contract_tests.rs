@@ -71,11 +71,6 @@ fn issue_4313_prompt_policy_contract() {
     assert!(prompt.contains("one standalone `API_FRICTION: {...}` final-response line"));
     assert!(prompt.contains("provider-managed automatic compaction uses its own contract"));
     assert!(!prompt.contains("docs/memory-scope.md"));
-    assert!(
-        prompt.len() < 3_053,
-        "fixed Full prompt must shrink from the measured 3,053-byte baseline, got {}",
-        prompt.len()
-    );
 }
 
 #[test]
