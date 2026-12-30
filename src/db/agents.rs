@@ -533,10 +533,18 @@ pub async fn insert_agent_channels_for_tests(
 }
 
 pub async fn resolve_existing_agent_id_with_pg(pool: &PgPool, agent_id: &str) -> Option<String> {
+    try_resolve_existing_agent_id_with_pg(pool, agent_id)
+        .await
+        .ok()
+        .flatten()
+}
+
+pub(super) async fn try_resolve_existing_agent_id_with_pg(
+    pool: &PgPool,
+    agent_id: &str,
+) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar("SELECT id FROM agents WHERE id = $1 LIMIT 1")
         .bind(agent_id)
         .fetch_optional(pool)
         .await
-        .ok()
-        .flatten()
 }

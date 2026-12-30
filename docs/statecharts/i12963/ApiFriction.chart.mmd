@@ -1,11 +1,11 @@
 stateDiagram-v2
-  [*] --> Received: T1 답변 확정
-  [*] --> Received: T2 늦게 끝난 실행
-  [*] --> Replay: T3 재시작
-  Replay --> Received: T4 출처와 범위 확인
-  Replay --> Omitted: T5 원본 불일치
-  Received --> Invalid: T6 잘못된 신고 줄
-  Received --> Valid: T7 필수 값 확인
+  [*] --> Received: T1 명령 접수
+  Received --> Invalid: T2 본문 오류
+  Received --> Checked: T3 필수 값 확인
+  Checked --> Rejected: T4 실행 또는 턴 불일치
+  Checked --> Active: T5 현재 대화 확인
+  Active --> Rejected: T6 에이전트 미확인
+  Active --> Valid: T7 에이전트와 채널 확정
   Valid --> Stored: T8 처음 저장
   Valid --> Unchanged: T9 같은 턴의 재전달
   Stored --> Linked: T10 기존 이슈 또는 과거 신고
@@ -14,4 +14,4 @@ stateDiagram-v2
   Pending --> Linked: T13 다른 작업자가 먼저 발행
   Claimed --> Pending: T14 발행 실패
   Claimed --> Linked: T15 이슈 주소 저장
-  Replay --> Pending: T16 미발행 신고 재조회
+  [*] --> Pending: T16 미발행 신고 재조회
