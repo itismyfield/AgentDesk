@@ -2,9 +2,24 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use chrono::{DateTime, Utc};
 use tokio::time::Instant;
 
+use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::store::ledger::LedgerState;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TurnInfo {
+    pub source: Option<SourceId>,
+    pub offset: u64,
+    pub started: Option<DateTime<Utc>>,
+    pub(super) claude_channel: Option<u64>,
+    pub(super) session_id: Option<String>,
+    pub(super) used: Option<u128>,
+    pub(super) context_window: Option<u64>,
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChannelProgress {

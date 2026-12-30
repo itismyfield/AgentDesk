@@ -65,6 +65,22 @@ pub struct Footer<'a> {
     pub quota: Option<quota::Quota>,
 }
 
+impl Footer<'_> {
+    pub(crate) fn render_with_usage(
+        mut self,
+        outcome: Outcome,
+        usage: Option<(u128, u64)>,
+    ) -> String {
+        self.context_pct = usage.and_then(|(used, window)| {
+            let window: u128 = window.into();
+            (used.min(window) * 100)
+                .checked_div(window)
+                .map(|pct| pct as u8)
+        });
+        render(outcome, self)
+    }
+}
+
 pub(crate) fn model_name(raw: &str) -> Option<&str> {
     let name = raw.trim();
     (name.len() <= 64

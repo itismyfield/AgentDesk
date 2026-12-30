@@ -273,7 +273,7 @@ impl UnitDeriver {
             self.source = Some(source.clone());
         }
         if let Some(summary) = &mut self.summary {
-            summary.enter(&source.path);
+            summary.enter(source);
         }
     }
 
@@ -431,7 +431,7 @@ impl UnitDeriver {
         else {
             return Vec::new();
         };
-        summary.enter(&ended.source.path);
+        summary.enter(&ended.source);
         let mut derived = summary.close(
             closer,
             None,
@@ -597,11 +597,11 @@ impl UnitDeriver {
                     if let Some(summary) = &mut self.summary {
                         match boundary {
                             RecordFact::Prompt(true, _) => {
-                                out.extend(summary.prompt(&value, || (origins.2)(&value)))
+                                out.extend(
+                                    summary.prompt(&value, record.start, || (origins.2)(&value)),
+                                )
                             }
-                            RecordFact::TurnStart(id) => {
-                                summary.start(&value, id, self.source.as_ref())
-                            }
+                            RecordFact::TurnStart(id) => summary.start(&value, id, record.start),
                             RecordFact::Idle(id) => out.extend(summary.close(
                                 &value,
                                 id.as_deref(),
@@ -614,7 +614,7 @@ impl UnitDeriver {
                 }
                 RecordFact::Assistant => {
                     if let Some(summary) = &mut self.summary {
-                        summary.assistant(&value);
+                        summary.assistant(&value, record.start);
                     }
                 }
             }
