@@ -312,7 +312,7 @@ pub(super) fn prompt(open: &Open, run: &Run, agent: &str) -> String {
         .unwrap_or("프로젝트 엔진이 맡긴 일입니다.");
     format!(
         "{head}\n\n{} ({round}회차)\n\n\
-         1. `agentdesk project run show {id}`로 할 일, 완료 기준, 입력, 떨어진 이유, 제출 형식을 읽으세요.\n\
+         1. `agentdesk project run show {id}`로 할 일, 완료 기준, 입력, 떨어진 이유, 제출 형식을 읽고, 새 기능을 설계하거나 구현하기 전에 한국어와 영어로 기존 기능을 찾아 ‘있는 기능: 찾은 말=한국어|영어 → 파일: 그대로 쓴다/넓힌다/못 쓴다(이유)’를 일감에 적으세요.\n\
          2. 파일 산출물은 `agentdesk project artifact put --agent {agent} <파일>`로 올리고 받은 해시를 적으세요.\n\
          3. 끝나면 결과 JSON을 `agentdesk project run submit {id} --agent {agent} --token {token} <JSON 파일>`로 내세요.\n\n\
          제출해야 끝난 것으로 봅니다. 거절되면 이유를 읽고 고쳐서 다시 내세요.",
