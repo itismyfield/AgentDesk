@@ -166,6 +166,7 @@ def stage(directory, sha, rid):
     if not record or record["source_sha"] != sha or record["target"] != verify.LINUX:
         raise ValueError("unverified Linux binary")
     candidate.chmod(0o755)
+    run("sync", "-f", bundle)
     return bundle, record["sha256"]
 
 
@@ -239,15 +240,14 @@ def restore():
     start_server(restart=server_running())
 
 
-def activate(directory, bundle, sha, digest):
+def activate(directory, bundle, sha, digest, running, old_boot):
     staged = directory / "assets"
     installer = runpy.run_path(str(bundle / "scripts/install_runtime_assets.py"))
     manifest = json.loads((bundle / "release-manifest.json").read_bytes())
     installed = installer["install"](bundle, root, history=manifest["asset_history"], stage=staged)
     changes = {root / p.relative_to(staged): p for p in staged.rglob("*") if p.is_file()}
     changes.update({root / p: None for p, value in installed.items() if value is None})
-    for dest in files:
-        changes[dest] = bundle / str(dest.relative_to(root)).removeprefix("bin/")
+    changes.update({dest: bundle / str(dest.relative_to(root)).removeprefix("bin/") for dest in files})
     backup = directory / "backup"
     for dest in changes:
         saved = backup / ("saved" if dest.exists() else "missing") / dest.relative_to(root)
@@ -257,15 +257,11 @@ def activate(directory, bundle, sha, digest):
         else:
             saved.touch()
     backup.rename(previous)
-    before = None
     try:
         run("sync", "-f", previous)
-        if not (before := wait_idle(sha)):
-            return
-    finally:
-        if not before:
-            previous.rename(backup)
-    running, old_boot = before
+    except BaseException:
+        previous.rename(backup)
+        raise
     try:
         for dest in sorted(changes, key=lambda path: path != follower):
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -308,10 +304,11 @@ def follow(sha, current):
         return
     with tempfile.TemporaryDirectory(dir=binary.parent) as tmp:
         bundle, digest = stage(Path(tmp), sha, rid)
-        return activate(Path(tmp), bundle, sha, digest)
+        if before := wait_idle(sha):
+            return activate(Path(tmp), bundle, sha, digest, *before)
 
 
-def main(refresh):
+def main(lock, refresh):
     if previous.exists():
         if server_running():
             wait_idle()
@@ -325,15 +322,18 @@ def main(refresh):
     failed_sha = None
     while sha != current or refresh:
         try:
-            current = follow(sha, current) or current
-            refresh = False
-            failed_sha = None
+            installed = follow(sha, current)
         except Exception as error:
             record = json.loads(state.read_text()) if state.exists() else {}
             source.write(state, dict(record, sha=sha, reason=str(error), attempts=2 if failed_sha == sha else 1))
             if failed_sha == sha or previous.exists() or record.get("branch") or isinstance(error, PermissionError):
                 raise
             failed_sha = sha
+        else:
+            if installed:
+                current = installed
+                os.utime(lock.fileno())
+            refresh, failed_sha = False, None
         sha = cluster(wait=True)[0]
     state.unlink(missing_ok=True)
 
@@ -341,13 +341,15 @@ def main(refresh):
 refresh_assets = sys.argv[2:] == ["--refresh-assets"]
 state.parent.mkdir(exist_ok=True)
 with state.with_suffix(".lock").open("a") as lock:
+    # Only a completed installation satisfies refresh requests queued behind it.
+    generation = os.fstat(lock.fileno()).st_mtime_ns
     try:
         fcntl.flock(lock, fcntl.LOCK_EX if refresh_assets else fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         notify("--ready")
         sys.exit(0)
     try:
-        main(refresh_assets)
+        main(lock, refresh_assets and generation == os.fstat(lock.fileno()).st_mtime_ns)
         notify("--ready")
     except Exception as error:
         status = json.loads(state.read_text()) if state.exists() else {}

@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -321,6 +322,58 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertLess(self.events.index("idle", waited), self.events.index("restart"))
         self.assertEqual(self.restarts, [self.head])
 
+    def edit_during_wsl_wait(self, *, interrupt=False):
+        self.wsl_fixture()
+        guide = "prompts/agentdesk-runtime-guide.md"
+        rules = "prompts/review-rules.md"
+        (self.site / "prompts").mkdir()
+        shutil.copyfile(self.root / guide, self.site / guide)
+        (self.root / guide).write_text("new guide")
+        packaging.git(self.root, "add", guide)
+        self.requested = self.target = self.head = self.wsl_package("guide update")
+
+        def after_busy_turn():
+            self.assertEqual(self.events[-1], "wait")
+            saved = self.site / "prompts/draft"
+            saved.write_text("operator edit")
+            saved.replace(self.site / guide)
+            (self.site / rules).write_text("operator new file")
+            if interrupt:
+                os.kill(os.getpid(), signal.SIGTERM)
+            yield self.head, self.head
+
+        self.rollout = after_busy_turn()
+        return guide, rules
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_preserves_edits_during_wait(self):
+        guide, rules = self.edit_during_wsl_wait()
+        self.run_wsl("late-turn")
+        self.assertEqual(self.restarts, [self.head])
+        self.assertEqual((self.site / guide).read_text(), "operator edit")
+        self.assertEqual((self.site / rules).read_text(), "operator new file")
+        ledger = json.loads((self.site / "runtime/install-assets.json").read_text())
+        for path in (guide, rules):
+            self.assertIn("Preserved operator asset: " + path, self.log.getvalue())
+            self.assertNotIn(path, ledger)
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_interrupted_wait_keeps_edits_on_boot(self):
+        guide, rules = self.edit_during_wsl_wait(interrupt=True)
+        child = os.fork()
+        if not child:
+            try:
+                self.run_wsl("late-turn")
+            finally:
+                os._exit(1)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), -signal.SIGTERM)
+        self.rollout = iter(())
+        self.target = self.old
+        self.run_wsl("boot")
+        self.assertEqual((self.site / guide).read_text(), "operator edit")
+        self.assertEqual((self.site / rules).read_text(), "operator new file")
+        self.assertFalse(self.restarts)
+
     @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_slow_sync_after_registration_keeps_new_boot(self):
         self.wsl_fixture()
@@ -351,6 +404,22 @@ class ReleasePackagingTests(unittest.TestCase):
                 self.run_wsl("reuse", refresh=True)
         self.assertEqual(self.restarts, [self.head])
         self.assertTrue((self.site / "scripts/wsl-follow-release.sh").is_file())
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_queued_refresh_skips_completed_install(self):
+        import fcntl
+        self.wsl_fixture()
+        flock, run = fcntl.flock, subprocess.run
+
+        def finish_first_request(lock, flags):
+            with mock.patch.object(fcntl, "flock", flock), mock.patch.object(subprocess, "run", run):
+                self.run_wsl("reuse", refresh=True)
+            flock(lock, flags)
+
+        with mock.patch.object(fcntl, "flock", finish_first_request):
+            self.run_wsl("reuse", refresh=True)
+        self.assertEqual(self.restarts, [self.head])
+        self.assertEqual(self.events.count("download"), 1)
 
     @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_upgrades_first_dashboard_and_retires_only_owned_files(self):
