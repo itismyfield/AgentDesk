@@ -78,7 +78,10 @@ pub fn run_bot_build_shared_data(
             });
             let mailboxes = ChannelMailboxRegistry::default();
             let settings = tokio::sync::RwLock::new(bot_settings);
-            let api_timestamps = Arc::default();
+            let api_timestamps =
+                crate::services::chat::outbound::bot_http::clients(&health_registry)
+                    .api_timestamps
+                    .clone();
             prepared_bot_state = Some((settings, api_timestamps));
             (core, mailboxes)
         });
