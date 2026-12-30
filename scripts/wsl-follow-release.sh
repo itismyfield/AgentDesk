@@ -239,19 +239,16 @@ def restore():
     start_server(restart=server_running())
 
 
-def activate(directory, bundle, sha, digest, running, old_boot):
+def activate(directory, bundle, sha, digest):
     staged = directory / "assets"
-    staged.mkdir()
     installer = runpy.run_path(str(bundle / "scripts/install_runtime_assets.py"))
     manifest = json.loads((bundle / "release-manifest.json").read_bytes())
-    contract = bundle.parent / "runtime-assets.txt"
-    contract.write_text((bundle / "scripts/runtime-assets.txt").read_text() + "\ndashboard/dist\n")
-    installer["install"](bundle, root, contract, history=manifest["asset_history"], stage=staged)
+    installed = installer["install"](bundle, root, history=manifest["asset_history"], stage=staged)
     changes = {root / p.relative_to(staged): p for p in staged.rglob("*") if p.is_file()}
+    changes.update({root / p: None for p, value in installed.items() if value is None})
     for dest in files:
         changes[dest] = bundle / str(dest.relative_to(root)).removeprefix("bin/")
     backup = directory / "backup"
-    backup.mkdir()
     for dest in changes:
         saved = backup / ("saved" if dest.exists() else "missing") / dest.relative_to(root)
         saved.parent.mkdir(parents=True, exist_ok=True)
@@ -260,11 +257,22 @@ def activate(directory, bundle, sha, digest, running, old_boot):
         else:
             saved.touch()
     backup.rename(previous)
+    before = None
     try:
         run("sync", "-f", previous)
+        if not (before := wait_idle(sha)):
+            return
+    finally:
+        if not before:
+            previous.rename(backup)
+    running, old_boot = before
+    try:
         for dest in sorted(changes, key=lambda path: path != follower):
             dest.parent.mkdir(parents=True, exist_ok=True)
-            changes[dest].replace(dest)
+            if changes[dest] is None:
+                dest.unlink(missing_ok=True)
+            else:
+                changes[dest].replace(dest)
         start_server(restart=running)
         for _ in range(30):
             target, local = cluster(registering=True)
@@ -279,11 +287,15 @@ def activate(directory, bundle, sha, digest, running, old_boot):
             time.sleep(2)
         else:
             raise RuntimeError("new WSL boot did not register")
-        run("sync", "-f", root)
-        previous.rename(backup)
     except BaseException:
         restore()
         raise
+    try:
+        run("sync", "-f", root)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"WSL registered but sync failed: {error}")
+    previous.rename(backup)
+    return sha
 
 
 def follow(sha, current):
@@ -296,12 +308,10 @@ def follow(sha, current):
         return
     with tempfile.TemporaryDirectory(dir=binary.parent) as tmp:
         bundle, digest = stage(Path(tmp), sha, rid)
-        if before := wait_idle(sha):
-            activate(Path(tmp), bundle, sha, digest, *before)
-            return sha
+        return activate(Path(tmp), bundle, sha, digest)
 
 
-def main():
+def main(refresh):
     if previous.exists():
         if server_running():
             wait_idle()
@@ -313,7 +323,6 @@ def main():
     if not current and local.get("status") == "online" and source.SOURCE.fullmatch(running or ""):
         current = running
     failed_sha = None
-    refresh = sys.argv[2:] == ["--refresh-assets"]
     while sha != current or refresh:
         try:
             current = follow(sha, current) or current
@@ -329,15 +338,16 @@ def main():
     state.unlink(missing_ok=True)
 
 
+refresh_assets = sys.argv[2:] == ["--refresh-assets"]
 state.parent.mkdir(exist_ok=True)
 with state.with_suffix(".lock").open("a") as lock:
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(lock, fcntl.LOCK_EX if refresh_assets else fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         notify("--ready")
         sys.exit(0)
     try:
-        main()
+        main(refresh_assets)
         notify("--ready")
     except Exception as error:
         status = json.loads(state.read_text()) if state.exists() else {}

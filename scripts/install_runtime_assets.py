@@ -60,8 +60,8 @@ def linked_path(root: Path, relative: Path) -> bool:
                                     for parent in (relative, *relative.parents))
 
 
-def asset_files(root: Path, contract: Path | None = None) -> list[str]:
-    assets = runtime_assets(root, contract)
+def asset_files(root: Path, contract: Path | None = None, extra=()) -> list[str]:
+    assets = runtime_assets(root, contract) + extra
     if (root / ".git").exists():
         tracked = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z", "--", *assets])
         files = [name for name in tracked.decode("utf-8").split("\0") if name]
@@ -79,14 +79,17 @@ def asset_files(root: Path, contract: Path | None = None) -> list[str]:
     return sorted(set(files))
 
 
-def atomic_copy(source: Path, destination: Path) -> None:
+def atomic_write(destination: Path, source: Path | dict) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     descriptor, name = tempfile.mkstemp(prefix=".asset-", dir=destination.parent)
     os.close(descriptor)
     temporary = Path(name)
     try:
-        shutil.copyfile(source, temporary)
-        temporary.chmod(0o755 if source.suffix == ".sh" or os.access(source, os.X_OK) else 0o644)
+        if isinstance(source, Path):
+            shutil.copyfile(source, temporary)
+            temporary.chmod(0o755 if source.suffix == ".sh" or os.access(source, os.X_OK) else 0o644)
+        else:
+            temporary.write_text(json.dumps(source, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         os.replace(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
@@ -104,8 +107,17 @@ def install(source: Path, destination: Path, contract: Path | None = None, *, hi
                                          for k, v in prior.items()):
         raise ValueError("invalid runtime asset ledger")
     output = stage or destination
-    ledger = output / ledger_relative
-    files = asset_files(source, contract)
+    files = asset_files(source, contract, ("dashboard/dist",) if stage else ())
+    if stage:
+        def dashboard_asset(name):
+            return name.startswith("dashboard/dist/") and ".." not in Path(name).parts and str(Path(name)) == name
+
+        first = destination / "release-manifest.json"
+        if "dashboard/dist/index.html" not in prior and not first.is_symlink() and first.is_file():
+            for name, digest in json.loads(first.read_bytes())["files"].items():
+                if dashboard_asset(name) and isinstance(digest, str):
+                    prior.setdefault(name, digest)
+        retired = {p for p in prior.keys() - set(files) if dashboard_asset(p)}
     if history is None:
         history = asset_history(source, "HEAD", files) if (source / ".git").exists() else {}
     installed = {}
@@ -120,24 +132,14 @@ def install(source: Path, destination: Path, contract: Path | None = None, *, hi
             print(f"Preserved operator asset: {relative}")
             continue
         if digest is None:
-            target.unlink(missing_ok=True)
-            prior.pop(relative, None)
-            continue
-        if current != digest:
-            atomic_copy(source / relative, output / relative)
+            if not stage:
+                target.unlink(missing_ok=True)
+        elif current != digest:
+            atomic_write(output / relative, source / relative)
             if sha256(output / relative) != digest:
                 raise ValueError(f"installed runtime asset checksum mismatch: {relative}")
         installed[relative] = digest
-    ledger.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, name = tempfile.mkstemp(prefix=".install-assets-", dir=ledger.parent)
-    temporary = Path(name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump({**prior, **installed}, stream, indent=2, sort_keys=True)
-            stream.write("\n")
-        os.replace(temporary, ledger)
-    finally:
-        temporary.unlink(missing_ok=True)
+    atomic_write(output / ledger_relative, {k: v for k, v in {**prior, **installed}.items() if v is not None})
     return installed
 
 
@@ -153,15 +155,14 @@ def install_revision(root, destination, revision, guides_only):
         raise ValueError("unexpected release asset layout")
     data = subprocess.check_output([*git, "archive", revision, "--", *files])
     with tempfile.TemporaryDirectory() as tmp, tarfile.open(fileobj=io.BytesIO(data)) as archive:
-        if {m.name for m in archive if m.isfile()} != set(files):
+        regular = [m for m in archive if m.isfile()]
+        if {m.name for m in regular} != set(files):
             raise ValueError("missing or linked release asset")
-        archive.extractall(tmp, filter="data")
+        archive.extractall(tmp, members=regular)
         with redirect_stdout(sys.stderr):
-            installed = install(Path(tmp), destination, contract, history=asset_history(root, revision, paths),
-                                retired=retired)
-    if guides_only and set(installed) != set(files):
-        raise ValueError("guide sync incomplete because operator guidance was preserved")
-    return hashlib.sha256(json.dumps(installed, sort_keys=True).encode()).hexdigest()
+            install(Path(tmp), destination, contract, history=asset_history(root, revision, paths), retired=retired)
+        expected = {name: sha256(Path(tmp) / name) for name in files}
+    return hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest()
 
 
 if __name__ == "__main__":

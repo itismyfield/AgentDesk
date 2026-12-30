@@ -152,6 +152,9 @@ class ReleasePackagingTests(unittest.TestCase):
     def wsl_call(self, args, **kwargs):
         cmd = Path(args[0]).name
         if cmd == "sync":
+            self.events.append("sync")
+            if self.fault == "slow-sync" and self.restarts:
+                raise subprocess.TimeoutExpired(args, kwargs["timeout"])
             return ""
         stopped = self.fault.startswith("boot") and not self.restarts
         if cmd == "systemd-notify":
@@ -163,6 +166,8 @@ class ReleasePackagingTests(unittest.TestCase):
             if path == "/api/health/detail":
                 self.assertNotIn("AGENTDESK_API_URL", kwargs["env"])
                 busy = self.fault in ("boot-build", "advance", "rollout") and "turn" not in self.events
+                if self.fault == "late-turn" and "sync" in self.events and "turn" not in self.events:
+                    busy = True
                 self.events.append("turn" if busy else "idle")
                 return dict(boot_incarnation=self.build["boot_id"], running_binary=dict(binary_digest=self.build.get("sha256")),
                             global_active=0, global_finalizing=0,
@@ -286,6 +291,113 @@ class ReleasePackagingTests(unittest.TestCase):
               mock.patch.object(subprocess, "run", command),
               self.assertRaisesRegex(SystemExit, failure) if failure else nullcontext()):
             exec(compile(program, str(script), "exec"), {})
+
+    def test_install_revision_supports_python39_tarfile(self):
+        extractall = tarfile.TarFile.extractall
+
+        def extract39(archive, path=".", members=None, *, numeric_owner=False):
+            return extractall(archive, path, members, numeric_owner=numeric_owner)
+
+        with mock.patch.object(tarfile.TarFile, "extractall", extract39):
+            for guides_only in (True, False):
+                with self.subTest(guides_only=guides_only):
+                    site = Path(self.temp.name) / str(guides_only)
+                    runtime_assets.install_revision(self.root, site, "HEAD", guides_only)
+                    ledger = json.loads((site / "runtime/install-assets.json").read_text())
+                    for name in runtime_assets.runtime_assets(ROOT):
+                        if name.startswith(("prompts/", "scripts/")):
+                            if guides_only and name.startswith("scripts/"):
+                                self.assertFalse((site / name).exists())
+                            else:
+                                self.assertEqual((site / name).read_bytes(), (self.root / name).read_bytes())
+                                self.assertEqual(ledger[name], packaging.sha256(self.root / name))
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_waits_for_turn_started_during_sync(self):
+        self.wsl_fixture()
+        self.run_wsl("late-turn")
+        self.assertLess(self.events.index("sync"), self.events.index("turn"))
+        waited = self.events.index("wait", self.events.index("turn"))
+        self.assertLess(self.events.index("idle", waited), self.events.index("restart"))
+        self.assertEqual(self.restarts, [self.head])
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_slow_sync_after_registration_keeps_new_boot(self):
+        self.wsl_fixture()
+        self.run_wsl("slow-sync")
+        self.assertIn("timed out", self.log.getvalue())
+        self.assertFalse((self.site / "bin/.wsl-previous").exists())
+        self.run_wsl()
+        self.assertEqual(self.restarts, [self.head])
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_refresh_waits_for_running_follower(self):
+        import fcntl
+        self.wsl_fixture()
+        self.status.parent.mkdir(exist_ok=True)
+        flock = fcntl.flock
+        with self.status.with_suffix(".lock").open("a") as owner:
+            flock(owner, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(SystemExit, "^0$"):
+                self.run_wsl("boot")
+            self.assertEqual(self.events, ["--ready"])
+
+            def release_when_waiting(lock, flags):
+                if flags == fcntl.LOCK_EX:
+                    flock(owner, fcntl.LOCK_UN)
+                flock(lock, flags)
+
+            with mock.patch.object(fcntl, "flock", release_when_waiting):
+                self.run_wsl("reuse", refresh=True)
+        self.assertEqual(self.restarts, [self.head])
+        self.assertTrue((self.site / "scripts/wsl-follow-release.sh").is_file())
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_upgrades_first_dashboard_and_retires_only_owned_files(self):
+        dashboard = Path("dashboard/dist")
+        assets = self.root / dashboard / "assets"
+        assets.mkdir()
+        (assets / "old.js").write_text("original")
+        (assets / "edited.js").write_text("original")
+        self.wsl_fixture()
+        for name, data in self.read_archive(self.archive).items():
+            relative = Path(*Path(name).parts[1:])
+            if relative.is_relative_to(dashboard) or relative.name == "release-manifest.json":
+                (self.site / relative).parent.mkdir(parents=True, exist_ok=True)
+                (self.site / relative).write_bytes(data)
+        live = self.site / dashboard
+        (live / "assets/edited.js").write_text("operator")
+        (live / "assets/local.js").write_text("local")
+        outside = self.site / "operator.txt"
+        outside.write_text("private")
+        (live / "assets/link.js").symlink_to(outside)
+        manifest = self.site / "release-manifest.json"
+        initial = json.loads(manifest.read_bytes())
+        for path in ("dashboard/dist/../../operator.txt", "dashboard/dist/assets/link.js"):
+            initial["files"][path] = packaging.sha256(outside)
+        manifest.write_text(json.dumps(initial))
+        (assets / "edited.js").unlink()
+        for old, new in (("old", "second"), ("second", "third")):
+            (assets / f"{old}.js").unlink()
+            (assets / f"{new}.js").write_text(new)
+            (self.root / dashboard / "index.html").write_text(new)
+            self.requested = self.target = self.wsl_package(new)
+            if old == "old":
+                self.run_wsl("registration", "did not register")
+                self.assertEqual((live / "assets/old.js").read_text(), "original")
+                self.assertEqual((live / "index.html").read_text(), "<html>test</html>")
+                self.assertFalse((live / "assets/second.js").exists())
+            self.run_wsl("reuse")
+            self.assertEqual((live / "index.html").read_text(), new)
+            self.assertFalse((live / f"assets/{old}.js").exists())
+            self.assertEqual((live / f"assets/{new}.js").read_text(), new)
+            self.assertEqual((live / "assets/edited.js").read_text(), "operator")
+            self.assertEqual((live / "assets/local.js").read_text(), "local")
+            self.assertEqual(outside.read_text(), "private")
+            self.assertTrue((live / "assets/link.js").is_symlink())
+            ledger = json.loads((self.site / "runtime/install-assets.json").read_text())
+            self.assertNotIn(f"dashboard/dist/assets/{old}.js", ledger)
+            self.assertEqual(ledger["dashboard/dist/index.html"], packaging.sha256(live / "index.html"))
 
     @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_busy_then_idempotent(self):

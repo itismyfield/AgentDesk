@@ -755,6 +755,21 @@ check_runtime_guide_deploy() (
         || fail_test "$label: expected release CLI success; rc=$rc: $out"
     [ ! -s "$GH_CALLS_FILE" ] && [ ! -s "$GUIDE_RESTART_CALLS" ] && [ ! -s "$GUIDE_BUILD_CALLS" ] \
         || fail_test "$label: CI query, restart or build invoked"
+    label=operator-guide-on-peer
+    printf 'custom guide\n' >"$peer_root/$guide"
+    printf 'old tool guidance\n' >"$leader_root/$tool"
+    rc=0
+    out="$(AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY=1 AGENTDESK_DEPLOY_TARGET_SHA="" "$DEPLOY_SH" 2>&1)" || rc=$?
+    [ "$rc" -eq 0 ] && grep -qF "Preserved operator asset: $guide" <<<"$out" \
+        && grep -qxF 'custom guide' "$peer_root/$guide" && grep -qxF 'new tool guidance' "$leader_root/$tool" \
+        && [[ "$out" != *'Retry with'* ]] || fail_test "$label: $out"
+
+    label=broken-ledger-after-health
+    printf 'broken' >"$peer_root/runtime/install-assets.json"
+    rc=0
+    out="$(activate_release_fixture "$peer_root" 2>&1)" || rc=$?
+    [ "$rc" -eq 0 ] && grep -qF 'Could not install release assets' <<<"$out" \
+        && grep -qxF 'broken' "$peer_root/runtime/install-assets.json" || fail_test "$label: $out"
     for root in "$LEADER" "$PEER"; do
         [ "$(git -C "$root" rev-parse "$TRACKING_REF")" = "$SHA_C" ] || fail_test "guide moved tracking ref in $root"
         rm -f "$root/.git/$TRACKING_REF.lock"

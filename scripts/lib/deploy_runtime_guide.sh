@@ -6,20 +6,6 @@ while IFS= read -r path; do
     [[ "$path" != prompts/* ]] || RUNTIME_GUIDE_PATHS+=("$path")
 done <"$SCRIPT_DIR/runtime-assets.txt"
 
-_runtime_guide_changes_only() {
-    local change path matched
-    while IFS= read -r change; do
-        matched=0
-        for path in "${RUNTIME_GUIDE_PATHS[@]}"; do
-            if [[ "$change" == [AM]$'\t'"$path" ]]; then
-                matched=1
-                break
-            fi
-        done
-        [ "$matched" = 1 ] || return 1
-    done <<<"$1"
-}
-
 _runtime_guide_git() {
     GIT_NO_REPLACE_OBJECTS=1 git -C "$REPO" "$@"
 }
@@ -35,7 +21,7 @@ _install_release_revision() {
 }
 
 _runtime_guide_only_since_running_binary() {
-    local target="$1" binary="$ADK_REL/bin/agentdesk" source changed
+    local target="$1" binary="$ADK_REL/bin/agentdesk" source changed change path
     [ -f "$binary.source.json" ] || return 1
     source="$(python3 "$SCRIPT_DIR/release_source.py" inspect "$binary.source.json" "$binary")" || return 1
     source="${source%% *}"
@@ -44,7 +30,10 @@ _runtime_guide_only_since_running_binary() {
     # A guide-only push may follow code that neither node has deployed yet.
     changed="$(_runtime_guide_git diff-tree --no-commit-id -r --name-status --no-renames \
         --ignore-submodules=none "$source" "$target")" || return 1
-    _runtime_guide_changes_only "$changed"
+    while IFS=$'\t' read -r change path; do
+        [[ "$change" == [AM] ]] || return 1
+        printf '%s\n' "${RUNTIME_GUIDE_PATHS[@]}" | grep -Fxq -- "$path" || return 1
+    done <<<"$changed"
 }
 
 _update_runtime_guide_on_peer() {
@@ -131,7 +120,7 @@ _sync_runtime_guide_on_both_nodes() {
         echo "✗ [peer:$peer] Runtime guide hash differs from the local commit. Retry with AGENTDESK_DEPLOY_TARGET_SHA=$target" >&2
         return 1
     fi
-    echo "✓ Runtime guide updated from $target on both release nodes (SHA-256 $local_hash) without restarting"
+    echo "✓ Managed guides updated on both nodes without restarting (source $target, SHA-256 $local_hash)"
 }
 
 _prepare_release_runtime_guide() {
@@ -141,7 +130,8 @@ _prepare_release_runtime_guide() {
 }
 
 _publish_release_runtime_guide() {
-    _install_release_revision "$RELEASE_GUIDE_TARGET" >/dev/null
+    _install_release_revision "$RELEASE_GUIDE_TARGET" >/dev/null ||
+        echo "⚠ [local] Could not install release assets from $RELEASE_GUIDE_TARGET" >&2
 }
 
 _dispatch_runtime_guide_deploy() {
