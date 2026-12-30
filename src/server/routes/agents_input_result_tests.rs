@@ -232,7 +232,6 @@ async fn input_result_follows_the_live_owner_until_terminal_pg() {
             trusted_forward_origin: Some(url),
             allow_private_forwarding: true,
             allow_insecure_http_forwarding: true,
-            ..Default::default()
         },
     );
     node_registry::register_boot_for_tests(&pool, &config, config.cluster.role)
@@ -302,6 +301,7 @@ async fn input_result_follows_the_live_owner_until_terminal_pg() {
     assert_eq!(status, StatusCode::OK, "{running}");
     assert_eq!(running["agent_id"], "work");
     assert_eq!(running["origin_id"], origin);
+    assert_eq!(running["channel_id"].as_str(), Some(raw.as_str()));
     assert_eq!(running["consumption"], "consumed");
     let turn = format!("discord:{channel}:77");
     assert_eq!(running["execution_id"], turn);

@@ -85,12 +85,12 @@ pub async fn input_result(
         (status, Json(body))
     };
     let mut owners = std::collections::BTreeSet::new();
-    for c in &channels {
+    let channel_ids: Vec<_> = channels.iter().map(|c| c.channel_id.to_string()).collect();
+    for (c, raw) in channels.iter().zip(&channel_ids) {
         if delegated.is_some_and(|target| target.id != c.channel_id) {
             continue;
         }
-        let raw = c.channel_id.to_string();
-        let owner = handoff_owner(&ctx, pool, &id, &c.provider, &raw)
+        let owner = handoff_owner(&ctx, pool, &id, &c.provider, raw)
             .await
             .map_err(|_| unknown("owner_unavailable"))?
             .or_else(|| {
@@ -122,9 +122,9 @@ pub async fn input_result(
         && body["contract"] == CONTRACT
         && body["agent_id"] == id
         && body["origin_id"] == origin
-        && channels
+        && channel_ids
             .iter()
-            .any(|c| body["channel_id"] == c.channel_id.to_string())
+            .any(|raw| body["channel_id"] == raw.as_str())
     {
         Ok(Json(body))
     } else if status == StatusCode::NOT_FOUND && body["error"] == "origin_not_found" {
