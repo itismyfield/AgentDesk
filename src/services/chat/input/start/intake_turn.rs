@@ -435,8 +435,8 @@ pub(super) async fn handle_text_message(
         let recorded_selected = recorded_candidate.is_some();
         if retry_prompt_context.raw.is_some()
             && (_queued_drain || durable_reply_context)
-            && !crate::db::agents::quote_floor(shared.pg_pool.as_ref(), channel_id.get()).await
-                .is_ok_and(|floor| user_msg_id.get() > floor)
+            && !HistoryFloor::load(shared.pg_pool.as_ref(), channel_id.get()).await
+                .is_ok_and(|floor| user_msg_id.get() > floor.human)
         {
             retry_prompt_context.raw = None;
         }
@@ -793,20 +793,16 @@ impl Selection {
     }
 }
 
-async fn thread_starter_visible(
+use crate::services::chat::shared_state::HistoryFloor;
+
+async fn thread_starter_floor(
     pool: Option<&sqlx::PgPool>,
     parent: ChannelId,
     thread: ChannelId,
-) -> bool {
-    for channel in [thread, parent] {
-        if !crate::db::agents::quote_floor(pool, channel.get())
-            .await
-            .is_ok_and(|floor| thread.get() > floor)
-        {
-            return false;
-        }
-    }
-    true
+) -> Option<HistoryFloor> {
+    let own = HistoryFloor::load(pool, thread.get()).await.ok()?;
+    let parent = HistoryFloor::load(pool, parent.get()).await.ok()?;
+    (thread.get() > own.human.max(parent.human)).then_some(parent)
 }
 
 pub(super) async fn session_channel_name(
@@ -977,18 +973,17 @@ impl TurnStart<'_> {
                 .refuse_preparation(Unprepared::Rejected("agy has no conversation to compact"))
                 .await;
         }
-        let starter = match self.parent {
-            Some((parent, _))
-                if context.thread_starter
-                    && !session.cleared
-                    && session.session_id.is_none()
-                    && agy_resume.is_none()
-                    && thread_starter_visible(pool, *parent, channel).await =>
-            {
-                (shared.runtime_ports.thread_starter)(&shared.http, (*parent, channel, message))
-                    .await
-            }
-            _ => None,
+        let starter = if let Some((parent, _)) = self.parent
+            && context.thread_starter
+            && !session.cleared
+            && session.session_id.is_none()
+            && agy_resume.is_none()
+            && let Some(floor) = thread_starter_floor(pool, *parent, channel).await
+        {
+            (shared.runtime_ports.thread_starter)(&shared.http, (*parent, channel, message, floor))
+                .await
+        } else {
+            None
         };
         let reply = match (context.reply, starter) {
             (Some(reply), Some(starter)) => Some(format!("{reply}\n\n{starter}")),

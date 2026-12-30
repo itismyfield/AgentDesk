@@ -97,11 +97,8 @@ impl HealthRegistry {
         if bot.is_some_and(|token| token != shared.token_hash) {
             return Err(ChannelClearError::Runtime("owner".into()));
         }
-        Ok(at_clear_request(
-            floor,
-            Self::clear_resolved_target(&io, &shared, channel_id, actor, reason, forwarded),
-        )
-        .await)
+        let clear = Self::clear_resolved_target(&io, &shared, channel_id, actor, reason, forwarded);
+        Ok(at_clear_request(floor, clear).await)
     }
 
     pub async fn channel_runtime(

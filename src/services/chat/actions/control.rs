@@ -111,18 +111,8 @@ pub async fn clear_channel_session_state(
     channel_id: ChannelId,
     clear_source: &str,
 ) -> anyhow::Result<ClearReport> {
-    at_clear_request(
-        clear_request_floor(),
-        Box::pin(clear_with_audit(
-            &io,
-            shared,
-            provider,
-            channel_id,
-            Some(clear_source),
-            None,
-        )),
-    )
-    .await
+    let clear = clear_with_audit(&io, shared, provider, channel_id, Some(clear_source), None);
+    at_clear_request(clear_request_floor(), Box::pin(clear)).await
 }
 
 async fn clear_with_audit(
@@ -700,15 +690,11 @@ pub async fn clear_idle_direct(
             if !matches!(cleared, Ok(SelectorClear::Cleared)) {
                 return Err(refused(id, "selector", true));
             }
-        } else if !matches!(
-            at_clear_request(
-                floor,
-                clear_absent_selector_pg(pool, provider, hash, id, request)
-            )
-            .await,
-            Ok(true)
-        ) {
-            return Err(refused(id, "absent_selector", partial));
+        } else {
+            let clear = clear_absent_selector_pg(pool, provider, hash, id, request);
+            if !matches!(at_clear_request(floor, clear).await, Ok(true)) {
+                return Err(refused(id, "absent_selector", partial));
+            }
         }
         native::clear_session_memory(shared, channel)
             .await

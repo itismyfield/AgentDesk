@@ -82,12 +82,14 @@ pub struct BindingEvent {
 
 impl BindingEvent {
     fn terminal_clear_at(&self) -> Option<DateTime<Utc>> {
-        (self.cause == BindingCause::Clear
-            && matches!(
-                self.new,
-                BindingTarget::Source(_) | BindingTarget::Resolved { .. }
-            ))
-        .then_some(self.evidence.received_at)
+        let clear = match self.new {
+            BindingTarget::Pending { .. } => {
+                self.evidence.hook_event.as_deref() == Some("session_start")
+            }
+            BindingTarget::Rejected { .. } => false,
+            _ => true,
+        };
+        (clear && self.cause == BindingCause::Clear).then_some(self.evidence.received_at)
     }
 }
 

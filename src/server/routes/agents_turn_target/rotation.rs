@@ -30,8 +30,6 @@ pub(in crate::server::routes) struct Rotation {
     pub(in crate::server::routes) prompt: String,
     pub(in crate::server::routes) source: Option<String>,
     pub(in crate::server::routes) metadata: Option<serde_json::Value>,
-    #[serde(default = "crate::db::session_transcripts::clear_request_floor")]
-    pub(in crate::server::routes) request_floor: u64,
     pub(in crate::server::routes) cleared: bool,
     pub(in crate::server::routes) attempts: u8,
     pub(in crate::server::routes) round: uuid::Uuid,

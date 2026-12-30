@@ -70,7 +70,7 @@ impl Rotation {
             }
         }
         if !self.cleared {
-            if let Err(error) = Box::pin(start.clear(&self.actor, self.request_floor)).await {
+            if let Err(error) = Box::pin(start.clear(&self.actor)).await {
                 return Ok(failed(error, MAX_ATTEMPTS));
             }
             self.cleared = true;

@@ -194,17 +194,14 @@ mod tests {
 
     #[test]
     fn only_a_first_input_floor_can_move_back_to_a_clear_request() {
-        for (state, expected) in [
-            (serde_json::json!({"floor": 200}), 200),
-            (
-                serde_json::json!({"floor": 200, "floor_from_input": false}),
-                200,
-            ),
-            (
-                serde_json::json!({"floor": 200, "floor_from_input": true}),
-                100,
-            ),
+        let mut state = serde_json::json!({"floor": 200});
+        assert_eq!(preserve_stored_floor(&state, 100), 200);
+        for (input, expected) in [
+            (false.into(), 200),
+            (true.into(), 100),
+            (250_u64.into(), 200),
         ] {
+            state["floor_from_input"] = input;
             assert_eq!(preserve_stored_floor(&state, 100), expected);
         }
     }
@@ -418,7 +415,7 @@ pub async fn channel_clear_floor(
     channel: u64,
     state: &Value,
 ) -> Result<u64> {
-    if state["floor_from_input"] == false
+    if (state["floor_from_input"] == false || state["floor_from_input"].is_u64())
         && let Some(floor) = channel_history_floor(state)
     {
         return Ok(floor);
@@ -430,18 +427,13 @@ pub async fn channel_clear_floor(
     .bind(channel.to_string())
     .fetch_optional(db)
     .await?;
-    let Some(at) = cleared else { return Ok(0) };
-    Ok(discord_floor_at(at))
+    Ok(preserve_stored_floor(
+        state,
+        cleared.map_or(0, discord_floor_at),
+    ))
 }
 
-pub async fn quote_floor(pool: Option<&PgPool>, channel: u64) -> Result<u64> {
-    let Some(pool) = pool else { return Ok(0) };
-    let state = channel_snapshot(pool, channel).await?;
-    let cleared = channel_clear_floor(pool, channel, &state).await?;
-    Ok(preserve_stored_floor(&state, cleared))
-}
-
-pub(crate) fn preserve_stored_floor(state: &Value, requested: u64) -> u64 {
+fn preserve_stored_floor(state: &Value, requested: u64) -> u64 {
     if state["floor_from_input"] == true {
         requested
     } else {
@@ -590,6 +582,10 @@ pub async fn visible(pool: &PgPool, id: u64, p: &str, ids: &[u64], bot: Option<u
             if let Some(bot) = bot {
                 s["bots"][p] = bot.into();
             } else {
+                // true marks an initial history floor. A clear resets the first receipt to false.
+                if s["floor_from_input"] == false {
+                    s["floor_from_input"] = m.into();
+                }
                 s["consumed"] = m.max(s["consumed"].as_u64().unwrap_or_default()).into();
                 let r = &mut s["read"][p];
                 if r["pending"]["id"] == m {

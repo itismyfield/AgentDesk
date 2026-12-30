@@ -1,16 +1,17 @@
 use super::*;
 use crate::db::{
-    agents::{channel_ai, channel_snapshot, quote_floor, visible},
+    agents::{channel_ai, channel_snapshot, finish_switch, visible},
     dispatched_sessions::rotation_selector::{
         SelectorClear, capture_selector_pg, clear_absent_selector_pg, clear_selector_pg,
     },
     session_transcripts::{
         at_clear_request, fetch_channel_prompt_since_clear, without_context_restore,
     },
+    turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt},
 };
 use crate::services::chat::{
     actions::ClearCommand, mailbox_finish_turn, mailbox_try_start_turn_kinded,
-    prompt::ChannelRecentContextManifestInput, ready_gateway_for_test,
+    prompt::ChannelRecentContextManifestInput as History, ready_gateway_for_test,
 };
 use crate::services::tui_prompt_dedupe::binding_events as events;
 use crate::services::turn_orchestrator::ActiveTurnKind;
@@ -27,7 +28,7 @@ enum Path {
     Forwarded,
 }
 
-fn terminal(channel_id: u64, provider: &str) {
+fn terminal(channel_id: u64, provider: &str, pending: bool) {
     let hook = events::HookSignal::from_payload_for_test(
         "session_start",
         &serde_json::json!({"source":"clear"}),
@@ -42,44 +43,43 @@ fn terminal(channel_id: u64, provider: &str) {
         cause: events::CauseSource::Hook(hook.cause_for_test()),
         hook: Some(&hook),
     };
-    let source = events::SourceId {
-        session_id: "second".into(),
-        path: "second".into(),
-        dev: 1,
-        ino: channel_id,
-    };
-    assert_eq!(
-        events::record_verified(&proposal, &source).unwrap(),
-        events::Committed::Appended
-    );
+    if pending {
+        let result = events::record_pending(&proposal).unwrap();
+        assert_eq!(result, events::PendingRecord::Recorded);
+    } else {
+        let source = events::SourceId {
+            session_id: "second".into(),
+            path: "second".into(),
+            dev: 1,
+            ino: channel_id,
+        };
+        let result = events::record_verified(&proposal, &source).unwrap();
+        assert_eq!(result, events::Committed::Appended);
+    }
     events::forget_channel_for_tests(channel_id);
 }
 
-async fn native(pool: &sqlx::PgPool, id: u64, present: bool) {
+async fn native(pool: &sqlx::PgPool, id: u64, present: bool) -> anyhow::Result<()> {
     let request = uuid::Uuid::new_v4();
     let channel = id.to_string();
     if !present {
-        assert!(
-            clear_absent_selector_pg(pool, "claude", "matrix", id, request)
-                .await
-                .unwrap()
-        );
-        return;
+        assert!(clear_absent_selector_pg(pool, "claude", "matrix", id, request).await?);
+        return Ok(());
     }
     let row = sqlx::query_scalar("INSERT INTO sessions(session_key,provider,discord_token_hash,channel_id,identity_kind,status,claude_session_id)
         VALUES ($1,'claude','matrix',$1,'discord_channel','idle','first') RETURNING id")
-        .bind(&channel).fetch_one(pool).await.unwrap();
+        .bind(&channel).fetch_one(pool).await?;
     let snapshot = capture_selector_pg(pool, row, "claude", "matrix", &channel, None)
-        .await
-        .unwrap()
+        .await?
         .unwrap();
     assert!(matches!(
-        clear_selector_pg(pool, &snapshot, request).await,
-        Ok(SelectorClear::Cleared)
+        clear_selector_pg(pool, &snapshot, request).await?,
+        SelectorClear::Cleared
     ));
+    Ok(())
 }
 
-async fn record_previous_turn(pool: &sqlx::PgPool, channel: ChannelId) {
+async fn record_previous_turn(pool: &sqlx::PgPool, channel: ChannelId) -> anyhow::Result<()> {
     use crate::db::session_transcripts::{
         capture_channel_clear_fence_for_test, clear_fence_pg_tests::entry,
         persist_turn_db_with_clear_fence_for_test,
@@ -91,16 +91,10 @@ async fn record_previous_turn(pool: &sqlx::PgPool, channel: ChannelId) {
     let fence = capture_channel_clear_fence_for_test(pg, &key).await;
     let mut pair = entry(&turn, &key, 0);
     pair.user_message = "cleared-walnut";
-    assert!(
-        persist_turn_db_with_clear_fence_for_test(pg, pair, Some(fence))
-            .await
-            .unwrap()
-    );
-    let (pairs, _) = fetch_channel_prompt_since_clear(pool, &key, 3)
-        .await
-        .unwrap();
+    assert!(persist_turn_db_with_clear_fence_for_test(pg, pair, Some(fence)).await?);
+    let (pairs, _) = fetch_channel_prompt_since_clear(pool, &key, 3).await?;
     assert_eq!(pairs[0].user_message, "cleared-walnut");
-    ChannelRecentContextManifestInput::unread(
+    History::unread(
         pg,
         "claude",
         None,
@@ -109,16 +103,16 @@ async fn record_previous_turn(pool: &sqlx::PgPool, channel: ChannelId) {
         (id, &[]),
         |_| false,
     )
-    .await
-    .unwrap();
-    visible(pool, id, "claude", &[id], None).await.unwrap();
+    .await?;
+    visible(pool, id, "claude", &[id], None).await?;
     assert_eq!(
-        channel_snapshot(pool, id).await.unwrap()["read"]["claude"]["session"],
+        channel_snapshot(pool, id).await?["read"]["claude"]["session"],
         "first"
     );
+    Ok(())
 }
 
-async fn exercise(rig: &Rig, path: Path, id: u64, command: u64, fresh: u64) {
+async fn exercise(rig: &Rig, path: Path, id: u64, command: u64) -> anyhow::Result<()> {
     let shared = rig.shared();
     let channel = ChannelId::new(id);
     let io = shared.turn_io().unwrap();
@@ -130,16 +124,13 @@ async fn exercise(rig: &Rig, path: Path, id: u64, command: u64, fresh: u64) {
     match path {
         Path::Slash | Path::Text | Path::Background => {
             if path == Path::Background {
+                let token = Arc::new(CancelToken::new());
+                let user = UserId::new(OWNER);
+                let message = MessageId::new(command - 1);
+                let kind = ActiveTurnKind::Background;
                 assert!(
-                    mailbox_try_start_turn_kinded(
-                        shared,
-                        channel,
-                        Arc::new(CancelToken::new()),
-                        UserId::new(OWNER),
-                        MessageId::new(command - 1),
-                        ActiveTurnKind::Background
-                    )
-                    .await
+                    mailbox_try_start_turn_kinded(shared, channel, token, user, message, kind)
+                        .await
                 );
             }
             let cmd = if path == Path::Slash {
@@ -147,50 +138,39 @@ async fn exercise(rig: &Rig, path: Path, id: u64, command: u64, fresh: u64) {
             } else {
                 ClearCommand::Text(command)
             };
-            assert!(clear(cmd).await.unwrap().selector_cleared());
+            assert!(clear(cmd).await?.selector_cleared());
         }
         Path::Http | Path::NewSession => {
             let clear = run(ClearCommand::Http {
                 reason: "matrix".into(),
             });
             let report = if path == Path::NewSession {
-                at_clear_request(command, without_context_restore(id.to_string(), clear)).await
+                without_context_restore(id.to_string(), clear).await
             } else {
                 clear.await
             };
-            assert!(report.unwrap().selector_cleared());
+            assert!(report?.selector_cleared());
         }
-        Path::Terminal(provider) => terminal(id, provider),
-        Path::Native(present) => native(&rig.pool, id, present).await,
+        Path::Terminal(provider) => terminal(id, provider, provider != "antigravity"),
+        Path::Native(present) => native(&rig.pool, id, present).await?,
         Path::Forwarded => assert!(
             at_clear_request(command, run(ClearCommand::Forwarded("/clear")))
-                .await
-                .unwrap()
+                .await?
                 .selector_cleared()
         ),
     }
-    visible(
-        &rig.pool,
-        id,
-        "claude",
-        &[fresh],
-        Some(discord_mock::BOT_ID),
-    )
-    .await
-    .unwrap();
     if path == Path::Background {
         mailbox_finish_turn(shared, &ProviderKind::Claude, channel).await;
         assert!(shared.ready_for_input(channel, true).await);
     }
-    rig.data
-        .selected(channel, channel, false, Some(fresh + 1))
-        .await
-        .unwrap();
+    Ok(())
 }
 
 #[tokio::test]
-async fn clear_paths_keep_only_later_input_pg() {
+async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
     use Path::*;
+    use ProviderKind::{Claude, Codex};
+    use discord_mock::{BOT_ID, DiscordMockState, history_message_json};
     let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
     ready_gateway_for_test(rig.shared(), rig.ctx.clone());
     let pool = &rig.pool;
@@ -211,83 +191,116 @@ async fn clear_paths_keep_only_later_input_pg() {
     for (i, path) in paths.into_iter().enumerate() {
         let id = 900_000_000_125_513_001 + i as u64;
         let channel = ChannelId::new(id);
+        let key = id.to_string();
         map_channel(rig.shared(), channel, &format!("clear-path-{i}")).await;
-        channel_ai(pool, id, id, &ProviderKind::Claude, None)
-            .await
-            .unwrap();
+        channel_ai(pool, id, id, &Claude, None).await?;
         rig.clear(Entry::Slash, channel).await;
-        assert_eq!(quote_floor(Some(pool), id).await.unwrap(), 60_163_003);
-        record_previous_turn(pool, channel).await;
-        let old = id + 1;
-        let command = old + 1;
-        let fresh = ((chrono::Utc::now().timestamp_millis() as u64 + 60_000 - 1_420_070_400_000)
+        assert_eq!(channel_snapshot(pool, id).await?["floor"], 60_163_003);
+        record_previous_turn(pool, channel).await?;
+        let command = id + 2;
+        let first = ((chrono::Utc::now().timestamp_millis() as u64 + 60_000 - 1_420_070_400_000)
             << 22)
             + i as u64;
-        visible(pool, id, "claude", &[old], Some(discord_mock::BOT_ID))
+        let post = |n| async move { visible(pool, id, "claude", &[n], Some(BOT_ID)).await };
+        post(id + 1).await?;
+        if path == Slash {
+            post(first - 1).await?;
+        }
+        if path == NewSession {
+            post(command + 1).await?;
+        }
+        exercise(&rig, path, id, command).await?;
+        rig.data
+            .selected(channel, channel, false, None)
             .await
             .unwrap();
-        if path == Slash {
-            visible(pool, id, "claude", &[fresh], Some(discord_mock::BOT_ID))
-                .await
-                .unwrap();
-        }
-        exercise(&rig, path, id, command, fresh).await;
-        let state = discord_mock::DiscordMockState::new();
+        let floor = channel_snapshot(pool, id).await?["floor"].as_u64().unwrap();
+        let provider = if path == Terminal("claude") {
+            channel_ai(pool, id, id, &Claude, Some(&Codex)).await?;
+            finish_switch(pool, id, &Claude, &Codex).await?;
+            "codex"
+        } else {
+            "claude"
+        };
+
+        post(first - 1).await?;
+        let receipt = TurnReceipt {
+            turn_id: &discord_turn_id(id, first),
+            channel_id: &key,
+            provider,
+            agent_id: None,
+            session_key: None,
+            started_at: None,
+            consumed_origin_ids: &[],
+            outcome: TerminalOutcome::Completed,
+            confirmed_at: chrono::Utc::now(),
+        };
+        record_turn_receipt(pool, &receipt).await?;
+        visible(pool, id, provider, &[first], None).await?;
+        post(first + 1).await?;
+        post(first + 2).await?;
+        let state = DiscordMockState::new();
         state.allow_channel(id);
-        for (n, word) in [(old, "cleared-walnut"), (fresh, "fresh-apricot")] {
-            let mut msg = discord_mock::history_message_json(n, word, true);
-            msg["channel_id"] = id.to_string().into();
+        for (n, word, reply) in [
+            (id + 1, "cleared-walnut", None),
+            (first - 1, "late-before", None),
+            (first, "new-human", None),
+            (first + 1, "late-after", Some(id)),
+            (first + 2, "fresh-apricot", Some(first)),
+        ] {
+            let mut msg = history_message_json(n, word, n != first);
+            msg["channel_id"] = key.clone().into();
+            if let Some(target) = reply {
+                msg["message_reference"] = serde_json::json!({"type":0, "channel_id":key, "message_id":target.to_string()});
+            }
             state.seed_history_message(msg);
         }
         let (proxy, gateway, server) = discord_mock::start(state).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
-        let input = ChannelRecentContextManifestInput::unread(
+        let next = first + 3;
+        let http = Some(ctx.http.as_ref());
+        let input = History::unread(
             Some(pool),
-            "claude",
-            Some(&ctx.http),
+            provider,
+            http,
             channel,
-            matches!(path, Terminal(_)).then_some("second"),
-            (fresh + 1, &[]),
+            None,
+            (next, &[]),
             |_| false,
         )
-        .await
-        .unwrap()
+        .await?
         .unwrap();
-        let floor = quote_floor(Some(pool), id).await.unwrap();
-        if matches!(path, Terminal(_)) {
-            rig.data
-                .selected(channel, channel, false, Some(fresh + 1))
-                .await
-                .unwrap();
+        server.abort();
+        if let Terminal(p) = path
+            && p != "antigravity"
+        {
+            terminal(id, p, false);
+            crate::services::chat::terminal::clears::sync(pool, id).await?;
         }
-        let snapshot = channel_snapshot(pool, id).await.unwrap();
-        let (pairs, boundary) = fetch_channel_prompt_since_clear(pool, &id.to_string(), 3)
-            .await
-            .unwrap();
-        let old_present = input.rendered_context.contains("cleared-walnut");
-        let fresh_present = input.rendered_context.contains("fresh-apricot");
-        if old_present
-            || !fresh_present
-            || floor < old
-            || floor >= fresh
+        let snapshot = channel_snapshot(pool, id).await?;
+        visible(pool, id, provider, &[next], None).await?;
+        let read = channel_snapshot(pool, id).await?;
+        let (pairs, boundary) = fetch_channel_prompt_since_clear(pool, &key, 3).await?;
+        let text = &input.rendered_context;
+        let missing = ["new-human", "fresh-apricot"].map(|s| !text.contains(s));
+        let stale = ["cleared-walnut", "late-before", "late-after"].map(|s| text.contains(s));
+        if stale.contains(&true)
+            || missing.contains(&true)
+            || !(command..first).contains(&floor)
             || snapshot["floor"] != floor
-            || snapshot["read"]["claude"]["pending"]["id"] != fresh + 1
-            || (matches!(path, Slash | Text | Background | NewSession | Forwarded)
-                && floor != command)
+            || snapshot["read"][provider]["pending"]["id"] != next
+            || read["read"][provider]["seen"] != next
+            || (matches!(path, Slash | Text | Background | Forwarded) && floor != command)
+            || (path == NewSession && floor <= command + 1)
             || !pairs.is_empty()
             || boundary.is_none()
         {
             failures.push(format!(
-                "{path:?} old_present={old_present} fresh_present={fresh_present} floor={floor} \
-                 old={old} command={command} fresh={fresh} snapshot_floor={} pending={} pairs={} boundary={}",
-                snapshot["floor"],
-                snapshot["read"]["claude"]["pending"]["id"],
-                pairs.len(),
-                boundary.is_some(),
+                "{path:?} stale={stale:?} missing={missing:?} floor={floor}"
             ));
         }
-        server.abort();
     }
     rig.finish().await;
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
 }

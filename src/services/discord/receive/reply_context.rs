@@ -2,7 +2,7 @@ use super::*;
 use crate::services::chat::http::message_text;
 use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::bot_http::RuntimeHttpCache;
-use crate::services::chat::shared_state::PortFuture;
+use crate::services::chat::shared_state::{HistoryFloor, PortFuture};
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::http::{LightMethod, Request, Route};
 
@@ -17,20 +17,21 @@ pub(in crate::services::chat) async fn build_reply_context(
         .as_ref()?
         .message_id
         .or_else(|| new_message.referenced_message.as_ref().map(|m| m.id))?;
-    let floor = match crate::db::agents::quote_floor(pool, channel_id.get()).await {
+    let floor = match HistoryFloor::load(pool, channel_id.get()).await {
         Ok(floor) => floor,
         Err(error) => {
             tracing::warn!(%channel_id, %error, "reply clear boundary unavailable");
             return Some("[대화 초기화 여부를 확인할 수 없어 답글의 원문을 싣지 않았다.]".into());
         }
     };
-    if target.get() <= floor {
+    let original = new_message
+        .referenced_message
+        .as_deref()
+        .filter(|m| m.id == target);
+    if target.get() <= floor.human || original.is_some_and(|m| !floor.allows(m)) {
         return Some("[지운 대화의 글에 단 답글이라 내용을 싣지 않았다.]".into());
     }
-    let ref_msg = new_message
-        .referenced_message
-        .as_ref()
-        .filter(|m| m.id == target)?;
+    let ref_msg = original?;
     let history = Span::start(new_message.id.get(), "reply_history_http");
     let page = serenity::builder::GetMessages::new()
         .before(ref_msg.id)
@@ -44,7 +45,7 @@ pub(in crate::services::chat) async fn build_reply_context(
     let preceding = preceding.unwrap_or_default();
     let preceding = preceding
         .iter()
-        .filter(|m| m.id.get() > floor)
+        .filter(|m| floor.allows(m))
         .map(|m| (m.author.name.as_str(), message_text(m)))
         .collect::<Vec<_>>();
     message_context(ref_msg, &preceding)
@@ -52,12 +53,12 @@ pub(in crate::services::chat) async fn build_reply_context(
 
 pub(in crate::services::chat) fn thread_starter(
     cache: &RuntimeHttpCache,
-    (parent, thread, message): (ChannelId, ChannelId, MessageId),
+    (parent, thread, message, floor): (ChannelId, ChannelId, MessageId, HistoryFloor),
 ) -> PortFuture<'_, Option<String>> {
     Box::pin(async move {
         let http = bot_http::bot(cache)?;
         let messages = bot_http::context(cache).map(|ctx| &ctx.cache);
-        thread_starter_context(&http, messages, parent, thread, message).await
+        thread_starter_context(&http, messages, parent, thread, message, floor).await
     })
 }
 
@@ -67,13 +68,14 @@ async fn thread_starter_context(
     parent: ChannelId,
     thread: ChannelId,
     user_message: MessageId,
+    floor: HistoryFloor,
 ) -> Option<String> {
     let starter = MessageId::new(thread.get());
     if user_message == starter {
         return None;
     }
     let quote = |message: &serenity::Message| {
-        if message.kind == serenity::MessageType::ThreadCreated {
+        if message.kind == serenity::MessageType::ThreadCreated || !floor.allows(message) {
             return None;
         }
         message_context(message, &[])
@@ -332,6 +334,7 @@ mod tests {
         let new = (chrono::Utc::now().timestamp_millis() as u64 + 60_000 - 1_420_070_400_000) << 22;
         let state = mock::DiscordMockState::new();
         state.seed_history_message(mock::history_message_json(old, "cleared-walnut", false));
+        state.seed_history_message(mock::history_message_json(new - 1, "late-before", true));
         state.seed_history_message(mock::history_message_json(new, "fresh-apricot", false));
         let (proxy, gateway, server) = mock::start(state).await;
         let ctx = mock::serenity_context(proxy, gateway).await;
@@ -352,7 +355,13 @@ mod tests {
             .await
             .unwrap();
         assert!(text.contains("target") && text.contains("fresh-apricot"));
-        assert!(!text.contains("cleared-walnut"));
+        assert!(!text.contains("cleared-walnut") && !text.contains("late-before"));
+        let mut bot = reply(new - 1)?;
+        bot.referenced_message.as_mut().unwrap().author.bot = true;
+        let omitted = build_reply_context(&ctx.http, pg, channel, &bot)
+            .await
+            .unwrap();
+        assert!(omitted.contains("지운 대화") && !omitted.contains("target"));
         server.abort();
         pool.close().await;
         db.drop().await;
@@ -371,7 +380,9 @@ mod tests {
         let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
         ctx.cache.set_max_messages(8);
-        let context = |id| thread_starter_context(&ctx.http, Some(&ctx.cache), parent, id, input);
+        let floor = HistoryFloor::default();
+        let context =
+            |id| thread_starter_context(&ctx.http, Some(&ctx.cache), parent, id, input, floor);
         assert_eq!(context(thread).await, None);
         let unanswered = mock.unhandled.lock().unwrap().clone();
         assert!(unanswered.is_empty(), "{unanswered:?}");

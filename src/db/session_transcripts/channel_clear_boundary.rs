@@ -80,19 +80,13 @@ pub async fn record_recent_context_boundary(
 ) -> Result<()> {
     let pool = pool
         .ok_or_else(|| anyhow!("postgres pool is required to persist a channel clear boundary"))?;
-    let channel_id = channel_id.trim();
-    if channel_id.is_empty() {
-        return Err(anyhow!(
-            "channel clear boundary requires non-empty channel_id"
-        ));
-    }
-    record_boundary(
-        pool,
-        channel_id,
-        serde_json::to_value(context)?,
-        Origin::Request,
-    )
-    .await
+    let id = channel_id.trim();
+    anyhow::ensure!(
+        !id.is_empty(),
+        "channel clear boundary requires non-empty channel_id"
+    );
+    let context = serde_json::to_value(context)?;
+    record_boundary(pool, id, context, Origin::Request).await
 }
 
 enum Origin<'a> {
@@ -102,13 +96,8 @@ enum Origin<'a> {
 }
 
 pub async fn defer_channel_clear(pool: &PgPool, channel: u64, provider: &str) -> Result<()> {
-    record_boundary(
-        pool,
-        &channel.to_string(),
-        cleared(),
-        Origin::Deferred(provider),
-    )
-    .await
+    let id = channel.to_string();
+    record_boundary(pool, &id, cleared(), Origin::Deferred(provider)).await
 }
 
 pub async fn record_terminal_clear(
@@ -151,14 +140,8 @@ pub(crate) async fn record_native_context_boundary_tx(
         previous_session,
     })?;
     context["native_clear_request"] = serde_json::to_value(request)?;
-    persist_context_boundary_tx(
-        tx,
-        channel_id,
-        context,
-        clear_request_floor(),
-        Origin::Request,
-    )
-    .await
+    let floor = clear_request_floor();
+    persist_context_boundary_tx(tx, channel_id, context, floor, Origin::Request).await
 }
 
 async fn persist_context_boundary_tx(
@@ -192,8 +175,7 @@ async fn persist_context_boundary_tx(
             }
             Origin::Request => floor,
         };
-        state["floor"] =
-            crate::db::agents::preserve_stored_floor(&state, prior.max(requested)).into();
+        state["floor"] = prior.max(requested).into();
         state["floor_from_input"] = false.into();
         state["read"] = serde_json::Value::Null;
         address.put(&mut **tx, &state.to_string(), true).await?;
@@ -202,7 +184,7 @@ async fn persist_context_boundary_tx(
         .try_with(|id| id == channel_id)
         .unwrap_or(false)
     {
-        context["skip_restore"] = serde_json::Value::Bool(true);
+        context["skip_restore"] = true.into();
     } else if context["kind"] == "cleared" {
         crate::db::postgres::shared_config::delete_waiting_rotations(
             &mut **tx,

@@ -304,9 +304,13 @@ fn render_block(pairs: &[(String, String)]) -> String {
 }
 
 use super::super::ids;
-use crate::db::agents::{channel_history_floor, update_channel};
+use crate::db::agents::{
+    channel_clear_floor, channel_history_floor, channel_snapshot, update_channel,
+};
+use crate::services::chat::shared_state::HistoryFloor;
 use adk_runtime::services::discord_http::admitted;
-use poise::serenity_prelude::{GetMessages, MessageId};
+use poise::serenity_prelude::{GetMessages, Message, MessageId};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 fn channel_bot_post(body: &str, reply_to: Option<&str>, is_command: fn(&str) -> bool) -> bool {
@@ -364,6 +368,37 @@ fn history_body(
     }
     parts.retain(|part| !part.is_empty());
     (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+impl HistoryFloor {
+    pub async fn load(pool: Option<&PgPool>, channel: u64) -> anyhow::Result<Self> {
+        let Some(pool) = pool else {
+            return Ok(Self::default());
+        };
+        let state = channel_snapshot(pool, channel).await?;
+        Self::from_state(pool, channel, &state).await
+    }
+
+    async fn from_state(pool: &PgPool, channel: u64, state: &Value) -> anyhow::Result<Self> {
+        let human = channel_clear_floor(pool, channel, state).await?;
+        let first = &state["floor_from_input"];
+        let bot = match first {
+            Value::Bool(false) => u64::MAX,
+            _ => first.as_u64().unwrap_or(0),
+        };
+        Ok(Self { human, bot })
+    }
+
+    pub fn allows(self, m: &Message) -> bool {
+        m.id.get() > self.human
+            && (!m.author.bot
+                || m.id.get() > self.bot
+                    && m.message_reference
+                        .as_ref()
+                        .and_then(|r| r.message_id)
+                        .or_else(|| m.referenced_message.as_ref().map(|r| r.id))
+                        .is_none_or(|id| id.get() > self.human))
+    }
 }
 
 type History = BTreeMap<u64, (bool, String)>;
@@ -452,35 +487,25 @@ impl ChannelRecentContextManifestInput {
             return Ok(None);
         };
         let ch = channel.get();
-        let state = crate::db::agents::channel_snapshot(pool, ch).await?;
+        let state = channel_snapshot(pool, ch).await?;
         if state["provider"].is_null() {
             return Ok(None);
         }
         let r = &state["read"][p];
-        let reset = session.is_none()
-            || r["session"]
-                .as_str()
-                .is_some_and(|old| Some(old) != session);
+        let previous = r["session"].as_str();
+        let reset = session.is_none() || previous.is_some_and(|old| Some(old) != session);
         let floor = channel_history_floor(&state).unwrap_or_else(|| id.saturating_sub(1));
-        let seen = if reset {
-            floor
-        } else {
-            r["seen"].as_u64().unwrap_or(floor)
-        };
+        let seen = r["seen"].as_u64().filter(|_| !reset).unwrap_or(floor);
         let high = state["last"].as_u64().unwrap_or_default();
         let mut after = r["from"].as_u64().unwrap_or(seen).min(seen).max(floor);
         let mut rows = History::new();
         let mut guild = "@me".to_string();
         let wanted = reset || r["seen"].is_null() || !r["from"].is_null();
-        let cleared = if wanted && (after < high || session.is_none()) {
-            crate::db::agents::channel_clear_floor(pool, ch, &state).await?
-        } else {
-            0
-        };
-        after = after.max(cleared);
         if wanted && after < high {
-            let http = http.ok_or_else(|| anyhow::anyhow!("채널 읽기 연결이 없습니다."))?;
+            let boundary = HistoryFloor::from_state(pool, ch, &state).await?;
+            after = after.max(boundary.human);
             while after < high {
+                let http = http.ok_or_else(|| anyhow::anyhow!("채널 읽기 연결이 없습니다."))?;
                 let page = GetMessages::new()
                     .after(MessageId::new(after.max(1)))
                     .limit(100);
@@ -496,6 +521,7 @@ impl ChannelRecentContextManifestInput {
                         || n == id
                         || sources.contains(&n)
                         || m.webhook_id.is_some()
+                        || !boundary.allows(&m)
                     {
                         continue;
                     }
@@ -514,19 +540,11 @@ impl ChannelRecentContextManifestInput {
                         guild = server.to_string();
                     }
                     if let Some(body) = history_body(&m, is_command) {
-                        rows.insert(
-                            n,
-                            (
-                                bot,
-                                format!(
-                                    "> {} {} {} #{n}\n> {}\n",
-                                    if bot { "봇" } else { "사용자" },
-                                    m.author.id,
-                                    m.timestamp,
-                                    quote_channel_body(&body)
-                                ),
-                            ),
-                        );
+                        let role = if bot { "봇" } else { "사용자" };
+                        let body = quote_channel_body(&body);
+                        let row =
+                            format!("> {role} {} {} #{n}\n> {body}\n", m.author.id, m.timestamp);
+                        rows.insert(n, (bot, row));
                     }
                 }
                 after = next;
@@ -556,7 +574,7 @@ impl ChannelRecentContextManifestInput {
             .await?,
             "채널 담당 또는 대화가 변경됐습니다."
         );
-        if session.is_none() && rows.is_empty() && cleared == 0 {
+        if session.is_none() && rows.is_empty() {
             return Ok(None);
         }
         let mut result = Self::disabled("channel_history");
@@ -898,40 +916,19 @@ mod tests {
             kind: RecentContextBoundaryKind::Cleared,
             previous_session: None,
         };
-        let load = |provider| {
-            load_channel_recent_context(
-                pg,
-                channel,
-                provider,
-                None,
-                false,
-                false,
-                false,
-                DispatchProfile::Full,
-                false,
-            )
+        let profile = DispatchProfile::Full;
+        let load = |p| {
+            load_channel_recent_context(pg, channel, p, None, false, false, false, profile, false)
+        };
+        let unread = |p, id| {
+            ChannelRecentContextManifestInput::unread(pg, p, None, channel, None, (id, &[]), |_| {
+                false
+            })
         };
         resolve_channel_ai(&pool, 8452, 8452, &Claude, None, Some(9001)).await?;
-        assert!(
-            ChannelRecentContextManifestInput::unread(
-                pg,
-                Claude.as_str(),
-                None,
-                channel,
-                None,
-                (9001, &[]),
-                |_| false
-            )
-            .await?
-            .is_none()
-        );
-        assert!(
-            load("claude")
-                .await
-                .unwrap()
-                .rendered_context
-                .contains("cleared-walnut")
-        );
+        assert!(unread("claude", 9001).await?.is_none());
+        let prior = load("claude").await.unwrap();
+        assert!(prior.rendered_context.contains("cleared-walnut"));
         let empty = ChannelRecentContextManifestInput::disabled("cleared");
         record_recent_context_boundary(pg, "8452", &boundary).await?;
         assert_eq!(load("codex").await.unwrap(), empty);
@@ -948,20 +945,7 @@ mod tests {
         finish_switch(&pool, 8452, &Claude, &Codex).await?;
         let selected = resolve_channel_ai(&pool, 8452, 8452, &Claude, None, Some(9002)).await?;
         assert_eq!(selected, Codex);
-        let unread = ChannelRecentContextManifestInput::unread(
-            pg,
-            selected.as_str(),
-            None,
-            channel,
-            None,
-            (9002, &[]),
-            |_| false,
-        )
-        .await?;
-        assert_eq!(
-            unread.unwrap(),
-            ChannelRecentContextManifestInput::disabled("channel_history")
-        );
+        assert!(unread(selected.as_str(), 9002).await?.is_none());
         assert_eq!(load(selected.as_str()).await.unwrap(), empty);
         channel_ai(&pool, 8452, 8452, &Codex, Some(&Claude)).await?;
         finish_switch(&pool, 8452, &Codex, &Claude).await?;
@@ -997,6 +981,7 @@ mod tests {
         after.user_message = "fresh-apricot";
         after.assistant_message = "new answer";
         assert!(persist_turn_db_with_clear_fence_for_test(pg, after, Some(fence)).await?);
+        assert!(unread("claude", 9003).await?.is_none());
         let fresh = load("antigravity").await.unwrap();
         assert_eq!(fresh.pair_count, 1);
         assert!(fresh.rendered_context.contains("fresh-apricot"));

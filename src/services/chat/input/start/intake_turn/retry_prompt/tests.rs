@@ -209,12 +209,12 @@ async fn a_thread_starter_must_follow_both_clear_boundaries_pg() -> anyhow::Resu
     let parent = ChannelId::new(8452);
     let thread = ChannelId::new(8453);
     let sibling = ChannelId::new(8454);
-    assert!(thread_starter_visible(pg, parent, thread).await);
+    assert!(thread_starter_floor(pg, parent, thread).await.is_some());
     record_recent_context_boundary(pg, "8453", &CLEARED).await?;
-    assert!(!thread_starter_visible(pg, parent, thread).await);
-    assert!(thread_starter_visible(pg, parent, sibling).await);
+    assert!(thread_starter_floor(pg, parent, thread).await.is_none());
+    assert!(thread_starter_floor(pg, parent, sibling).await.is_some());
     record_recent_context_boundary(pg, "8452", &CLEARED).await?;
-    assert!(!thread_starter_visible(pg, parent, sibling).await);
+    assert!(thread_starter_floor(pg, parent, sibling).await.is_none());
     pool.close().await;
     db.drop().await;
     Ok(())
@@ -287,11 +287,7 @@ async fn unread_after_switch(config_change: bool) {
     )
     .await
     .unwrap();
-    if config_change {
-        assert!(first.unwrap().rendered_context.is_empty());
-    } else {
-        assert!(first.is_none());
-    }
+    assert!(first.is_none());
     visible(&pool, id, Claude.as_str(), &[first_id], None)
         .await
         .unwrap();
@@ -419,7 +415,7 @@ async fn unread_after_switch(config_change: bool) {
     if config_change {
         let floor = snapshot["floor"].as_u64().unwrap();
         assert!(floor > id && floor < first_id);
-        assert_eq!(snapshot["floor_from_input"], false);
+        assert_eq!(snapshot["floor_from_input"], first_id);
     } else {
         assert_eq!(snapshot["floor"], first_id - 1);
     }

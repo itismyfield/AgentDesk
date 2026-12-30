@@ -273,31 +273,30 @@ mod command {
                 );
                 targets.push((target, port));
             }
-            let report = Box::pin(
-                self.clone()
-                    .run(io, shared, provider, channel, &actor, offline),
-            )
-            .await?;
+            let clear = self
+                .clone()
+                .run(io, shared, provider, channel, actor, offline);
+            let report = Box::pin(clear).await?;
             if !report.selector_cleared() {
                 return Ok(report);
             }
             for (target, io) in targets {
-                let result = Box::pin(self.clone().run(
+                let cmd = self.clone();
+                let clear = cmd.run(
                     &io,
                     &target.shared,
                     &target.provider,
                     channel,
-                    &actor,
+                    actor,
                     Vec::new(),
-                ))
-                .await?;
+                );
+                let result = Box::pin(clear).await?;
                 if !result.selector_cleared() {
                     return Ok(result);
                 }
             }
-            if !crate::db::agents::channel_snapshot(pool, channel.get()).await?["previous"]
-                .is_null()
-            {
+            let state = crate::db::agents::channel_snapshot(pool, channel.get()).await?;
+            if !state["previous"].is_null() {
                 shared
                     .transfer_waiting(channel)
                     .await

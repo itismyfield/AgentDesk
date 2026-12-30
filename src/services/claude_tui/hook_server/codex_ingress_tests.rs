@@ -267,6 +267,8 @@ fn tmux_clear_binds_a_late_rollout_without_another_hook() {
     assert_eq!(h.hook().0, 202);
     let pending = h.events().pop().unwrap();
     assert!(matches!(pending.new, BindingTarget::Pending { .. }));
+    let clear_at = || binding_events::latest_clear(pending.channel_id).unwrap();
+    assert_eq!(clear_at(), Some(pending.evidence.received_at));
     write(&h.path, &h.header);
     dedupe::resolve_pending_codex_sources();
     assert_eq!(
@@ -276,10 +278,7 @@ fn tmux_clear_binds_a_late_rollout_without_another_hook() {
     assert!(matches!(h.events().pop().unwrap().new,
         BindingTarget::Resolved { pending_seq, source }
         if pending_seq == pending.seq && source.path == h.path));
-    assert_eq!(
-        binding_events::latest_clear(pending.channel_id).unwrap(),
-        Some(pending.evidence.received_at)
-    );
+    assert_eq!(clear_at(), Some(pending.evidence.received_at));
 }
 
 #[test]
