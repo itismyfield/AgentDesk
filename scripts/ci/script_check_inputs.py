@@ -119,39 +119,24 @@ def skipped_checks(env: Mapping[str, str]) -> dict[str, tuple[str, ...]]:
 
     if any(map(matches, COMMON_INPUTS)):
         return {}
-    return {
-        title: COMMON_INPUTS + inputs
-        for title, inputs in (SELF_TEST_INPUTS | SOURCE_SCAN_INPUTS).items()
-        if not any(map(matches, inputs))
-    }
-
-
-GATE_EXCLUSIONS: dict[str, str] = {}
-
-
-def gate_skips(env: Mapping[str, str]) -> set[str]:
     import yaml
 
-    skipped = set(skipped_checks(env))
-    paths = changed_files(env)
-    if paths:
-        jobs = yaml.safe_load(Path(".github/workflows/ci-pr.yml").read_text())["jobs"]
-        step = next(step for step in jobs["changes"]["steps"] if step.get("id") == "filter")
-        patterns = yaml.safe_load(step["with"]["filters"])["dashboard"]
-        if not any(fnmatchcase(path, pattern) for path in paths for pattern in patterns):
-            skipped.add("dashboard build/test")
-    return skipped
+    workflow = CHECKS_DIR.parents[2] / ".github/workflows/ci-pr.yml"
+    jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+    step = next(step for step in jobs["changes"]["steps"] if step.get("id") == "filter")
+    checks = SELF_TEST_INPUTS | SOURCE_SCAN_INPUTS
+    checks["dashboard build/test"] = tuple(yaml.safe_load(step["with"]["filters"])["dashboard"])
+    return {
+        title: COMMON_INPUTS + inputs
+        for title, inputs in checks.items()
+        if not any(map(matches, inputs))
+    }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list-self-tests", action="store_true")
-    parser.add_argument("--gate-selection", action="store_true")
     args = parser.parse_args()
-    if args.gate_selection:
-        skipped = [] if os.environ.get("SCRIPT_CHECK_LIST") else sorted(gate_skips(os.environ))
-        print(json.dumps({"excluded": list(GATE_EXCLUSIONS), "skipped": skipped}))
-        return
     if args.list_self_tests:
         print("\n".join(SELF_TEST_INPUTS))
         return
