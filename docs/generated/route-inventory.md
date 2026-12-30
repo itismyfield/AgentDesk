@@ -24,7 +24,7 @@
 | `GET` | `/api/agents/{id}/input-result` | `agents_input_result::input_result` | `src/server/routes/agents_input_result.rs:30` | `src/server/routes/domains/runtime.rs:139` |
 | `POST` | `/api/agents/{id}/message` | `agents::agent_message` | `src/server/routes/agents.rs:462` | `src/server/routes/domains/agents.rs:35` |
 | `GET` | `/api/agents/{id}/prompt-audit` | `prompt_audit::prompt` | `src/server/routes/prompt_audit.rs:87` | `src/server/routes/domains/runtime.rs:149` |
-| `POST` | `/api/agents/{id}/remote-requests` | `agents_input_result::remote_request` | `src/server/routes/agents_input_result.rs:136` | `src/server/routes/domains/runtime.rs:143` |
+| `POST` | `/api/agents/{id}/remote-requests` | `agents_input_result::remote_request` | `src/server/routes/agents_input_result.rs:156` | `src/server/routes/domains/runtime.rs:143` |
 | `GET` | `/api/agents/{id}/session-evidence` | `super::super::session_evidence::get` | `src/server/routes/session_evidence.rs:10` | `src/server/routes/domains/agents.rs:26` |
 | `GET` | `/api/agents/{id}/skills` | `agents::agent_skills` | `src/server/routes/agents.rs:138` | `src/server/routes/domains/agents.rs:37` |
 | `GET` | `/api/agents/{id}/time-split` | `telemetry_latency::time_split` | `src/server/routes/telemetry_latency.rs:187` | `src/server/routes/domains/analytics.rs:31` |
@@ -38,8 +38,8 @@
 | `POST` | `/api/agents/{id}/turn/start` | `agents::start_agent_turn` | `src/server/routes/agents.rs:193` | `src/server/routes/domains/runtime.rs:124` |
 | `POST` | `/api/agents/{id}/turn/stop` | `agents::stop_agent_turn` | `src/server/routes/agents_stop.rs:16` | `src/server/routes/domains/runtime.rs:129` |
 | `GET` | `/api/audit-logs` | `analytics::audit_logs` | `src/server/routes/analytics.rs:125` | `src/server/routes/domains/analytics.rs:19` |
-| `GET` | `/api/auth/session` | `auth::get_session` | `src/server/routes/auth.rs:26` | `src/server/routes/domains/access.rs:14` |
-| `POST` | `/api/auth/ws-ticket` | `auth::issue_ws_ticket` | `src/server/routes/auth.rs:53` | `src/server/routes/domains/access.rs:17` |
+| `GET` | `/api/auth/session` | `auth::get_session` | `src/server/routes/auth.rs:32` | `src/server/routes/domains/access.rs:14` |
+| `POST` | `/api/auth/ws-ticket` | `auth::issue_ws_ticket` | `src/server/routes/auth.rs:54` | `src/server/routes/domains/access.rs:17` |
 | `GET` | `/api/automations` | `queued_inputs_api::list_automations` | `src/server/routes/queued_inputs_api.rs:218` | `src/server/routes/domains/runtime.rs:96` |
 | `POST` | `/api/automations/control` | `queued_inputs_api::control_automations` | `src/server/routes/queued_inputs_api.rs:275` | `src/server/routes/domains/runtime.rs:98` |
 | `GET` | `/api/automations/inputs` | `queued_inputs_api::node_inputs` | `src/server/routes/queued_inputs_api.rs:252` | `src/server/routes/domains/runtime.rs:97` |
