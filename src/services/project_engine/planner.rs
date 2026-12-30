@@ -23,10 +23,7 @@ use crate::domain::pipeline::{
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
 use crate::services::org_schema::project_accounts_enabled;
-use crate::services::provider_usage::policy;
-use crate::services::provider_usage::snapshots::{
-    project_reset, refresh_provider_pressure_from_db,
-};
+use crate::services::provider_usage::{policy, snapshots::refresh_provider_pressure_from_db};
 
 const TEND_LIMIT: Duration = Duration::from_secs(60);
 pub(super) const FINISHED: &str = "SELECT e.seq, i.title FROM project_events e
@@ -191,7 +188,15 @@ impl Room {
             return Ok(());
         }
         let now = Utc::now().timestamp();
-        if project_reset(name, routed, makes, self.danger, now).is_some() {
+        if crate::services::provider_usage::snapshots::project_reset(
+            name,
+            routed,
+            makes,
+            self.danger,
+            now,
+        )
+        .is_some()
+        {
             return Err(W::ProviderLimited);
         }
         Ok(())
