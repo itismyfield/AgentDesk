@@ -422,7 +422,7 @@ where
             Some(turn) if turn.cancel.is_some() => continue,
             _ => (None, false),
         };
-        let follow = streams && only.is_some() && cancel.is_some();
+        let follow = only.is_some() && cancel.is_some();
         let access = if independent {
             RelayAccess::Journal
         } else {

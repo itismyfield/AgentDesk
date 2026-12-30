@@ -374,6 +374,33 @@ def enqueue(path: str) -> Iterator[_Ticket | None]:
                 os.close(fd)
 
 
+class TokenWait:
+    def __init__(self, path: str, timeout: float) -> None:
+        self.path = path
+        self.timeout = timeout
+        self.started = self.notice_at = time.monotonic()
+        self.deadline = self.started + timeout
+        self.since = time.strftime("%H:%M:%S")
+
+    def blocked(self, position: str = "") -> None:
+        now = time.monotonic()
+        if now >= self.notice_at:
+            note = (f"build token: waiting for {self.path} since {self.since}: another release"
+                    f" build holds it ({position}{now - self.started:.0f}s of {self.timeout:g}s; raise"
+                    f" {WAIT_TIMEOUT_ENV} to wait longer)\n")
+            try:
+                os.write(int(os.environ[DIAG_FD_ENV]), note.encode())
+            except (KeyError, ValueError, OSError):
+                sys.stderr.write(note)
+                sys.stderr.flush()
+            self.notice_at = now + WAIT_NOTICE_SECS
+        if now >= self.deadline:
+            raise BuildTokenTimeout(
+                f"build token {self.path} still held after {self.timeout:g}s: raise"
+                f" {WAIT_TIMEOUT_ENV} to wait longer, or clear the holder -- an"
+                " ancestor holding the token outside this wrapper deadlocks here")
+
+
 def acquire(fd: int, path: str, timeout: float) -> None:
     """Block until this fd owns the token, or raise past the deadline.
 
@@ -388,9 +415,7 @@ def acquire(fd: int, path: str, timeout: float) -> None:
     """
     import fcntl
 
-    started = time.monotonic()
-    deadline = started + timeout
-    notice_at, since = started, time.strftime("%H:%M:%S")
+    wait = TokenWait(path, timeout)
     with enqueue(path) as ticket:
         while True:
             ahead, queued = ticket.survey() if ticket is not None else (0, 1)
@@ -401,27 +426,7 @@ def acquire(fd: int, path: str, timeout: float) -> None:
                 except OSError as exc:
                     if exc.errno not in _WOULD_BLOCK:
                         raise BuildTokenError(f"build token {path} is unusable: {exc}") from exc
-            now = time.monotonic()
-            if now >= notice_at:
-                # A stall that prints nothing is indistinguishable from a hung
-                # build, and the default deadline here is four hours. The place
-                # in line separates the two stalls that used to read alike: a
-                # long build ahead holds the position, being overtaken raises it.
-                note = (f"build token: waiting for {path} since {since}: another release"
-                        f" build holds it (queue position {ahead + 1} of {queued};"
-                        f" {now - started:.0f}s of {timeout:g}s; raise"
-                        f" {WAIT_TIMEOUT_ENV} to wait longer)\n")
-                try:
-                    os.write(int(os.environ[DIAG_FD_ENV]), note.encode())
-                except (KeyError, ValueError, OSError):
-                    sys.stderr.write(note)
-                    sys.stderr.flush()
-                notice_at = now + WAIT_NOTICE_SECS
-            if now >= deadline:
-                raise BuildTokenTimeout(
-                    f"build token {path} still held after {timeout:g}s: raise"
-                    f" {WAIT_TIMEOUT_ENV} to wait longer, or clear the holder -- an"
-                    " ancestor holding the token outside this wrapper deadlocks here")
+            wait.blocked(f"queue position {ahead + 1} of {queued}; ")
             time.sleep(WAIT_POLL_SECS)
 
 
