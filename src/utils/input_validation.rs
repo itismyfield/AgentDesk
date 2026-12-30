@@ -1,6 +1,9 @@
 use std::path::{Component, Path, PathBuf};
 
 pub fn validate_agent_id(value: &str) -> Result<(), &'static str> {
+    if value == "auto" {
+        return Err("agent id auto is reserved for delegation");
+    }
     if !value.is_empty()
         && value
             .chars()

@@ -503,138 +503,176 @@ pub use handoff::AgentHandoffRequest;
 
 pub async fn agent_handoff(
     State(state): State<super::AppState>,
-    axum::extract::Path(to_agent_id): axum::extract::Path<String>,
+    Path(to_agent_id): Path<String>,
     headers: axum::http::HeaderMap,
     axum::Json(request): axum::Json<AgentHandoffRequest>,
-) -> (StatusCode, Json<serde_json::Value>) {
+) -> Reply {
+    let mut admission = None;
+    let reply = submit_handoff(&state, to_agent_id, headers, request, &mut admission).await;
+    if let Some(lock) = admission
+        && let Err(error) = lock.unlock().await
+    {
+        tracing::warn!(%error, "delegation admission unlock failed");
+    }
+    reply.unwrap_or_else(std::convert::identity)
+}
+
+async fn submit_handoff(
+    state: &AppState,
+    mut to_agent_id: String,
+    headers: axum::http::HeaderMap,
+    request: AgentHandoffRequest,
+    admission: &mut Option<crate::db::postgres::PooledAdvisoryLock>,
+) -> Result<Reply, Reply> {
     use crate::services::session_forwarding as forward;
     use handoff::Requester;
     let (mut body, approved) = match request {
         AgentHandoffRequest::Direct(body) => (*body, None),
         AgentHandoffRequest::Forwarded(work) => {
-            let Some(pool) = state.pg_pool_ref() else {
-                return super::respond::pool_unavailable();
-            };
-            match work.receive(pool, &headers, &to_agent_id).await {
-                Ok((body, requester)) => (body, Some(requester)),
-                Err(error) => return error,
-            }
+            let pool = state.pg_pool_ref().ok_or_else(respond::pool_unavailable)?;
+            let (body, requester) = work.receive(pool, &headers, &to_agent_id).await?;
+            (body, Some(requester))
         }
     };
+    let routing_prompt = body.routing_prompt.take();
+    if body.select_only {
+        if to_agent_id.trim() != "auto"
+            || approved.is_some()
+            || body.origin_id.is_some()
+            || !body.prompt.is_empty()
+            || respond::trimmed_nonempty(routing_prompt.as_deref()).is_none()
+        {
+            return Err(bad_request("invalid_selection"));
+        }
+    } else if body.prompt.is_empty() {
+        return Err(fail(StatusCode::UNPROCESSABLE_ENTITY, "prompt_required"));
+    }
     if let Some(refused) = refuse_decision_source(body.source.as_deref(), body.metadata.as_ref()) {
-        return refused;
+        return Err(refused);
     }
     let notice = super::imessage_input_notice::notice_line(body.source.as_deref(), &body.prompt);
     let not_echoed = |reason: &str| {
         super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "handoff", reason)
     };
     let kind = body.channel_kind.as_deref();
-    let (pool, registry, channel_kind) = match handoff_context(&state, kind, not_echoed) {
-        Ok(context) => context,
-        Err(reply) => return reply,
-    };
-
+    let (pool, registry, channel_kind) = handoff_context(state, kind, not_echoed)?;
     use crate::services::agents::delegation::{
-        DelegationTerms, HandoffOrigin, forget_refused, handoff_origin, require_superseded_stopped,
+        DelegationTerms, HandoffOrigin, bound_worker, forget_refused, handoff_origin,
+        require_superseded_stopped,
         thread_worker::{key_hash, runs_in_own_thread},
     };
     use crate::services::chat::handoff::{ThreadWorkerHandoff, start_agent_handoff_turn};
     let delegates =
         body.delegation == Some(true) || body.source.as_deref().map(str::trim) != Some("imessage");
-    let own_thread = runs_in_own_thread(delegates, &body.from_agent_id, &to_agent_id);
     let refuse = |(status, error): (u16, &str)| {
         not_echoed(error);
         let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
         fail(status, error)
     };
-    let mut admission = None;
     let key = body.requester_key.take_if(|key| !key.trim().is_empty());
     let key = key.map(|key| key_hash(&key));
     let unavailable = || refuse((503, "delegation_state_unavailable"));
     let forwarded = approved.is_some();
     let (prepared, requester) = if let Some(work) = approved {
-        match work.resume(pool, &mut body, &to_agent_id).await {
-            Ok(origin) => (origin, work),
-            Err(reason) => return refuse(reason),
-        }
+        let origin = work
+            .resume(pool, &mut body, &to_agent_id)
+            .await
+            .map_err(refuse)?;
+        (origin, work)
     } else {
+        let from = body.from_agent_id.trim();
         let supersedes = body.supersedes_origin_id.as_deref();
-        let terms = match DelegationTerms::from_request(
+        let terms = DelegationTerms::from_request(
             delegates,
-            &body.from_agent_id,
+            from,
             body.expect_reply,
             body.next_check_at.as_deref(),
             supersedes,
-        ) {
-            Ok(terms) => terms,
-            Err(error) => return refuse((400, error)),
+        )
+        .map_err(|error| refuse((400, error)))?;
+        require_superseded_stopped(pool, from, supersedes)
+            .await
+            .map_err(refuse)?;
+        use super::agents_turn_target::{
+            authorize_delegation, delegation_requester, delegation_worker,
+            resolve_agent_turn_target,
         };
-        if let Err(refusal) =
-            require_superseded_stopped(pool, &body.from_agent_id, supersedes).await
-        {
-            return refuse(refusal);
-        }
-        use super::agents_turn_target::{delegation_requester, delegation_worker};
         if delegates && body.requester_channel_id.is_none() {
             body.requester_channel_id = body.from_channel_id.map(|id| id.to_string());
         }
         let requested = body.requester_channel_id.as_deref();
-        let requester =
-            match delegation_requester(pool, registry, &body.from_agent_id, delegates, requested)
-                .await
-            {
-                Ok(requester) => requester,
-                Err(refused) => return refused,
-            };
+        let mut requester =
+            delegation_requester(pool, registry, from, delegates, requested).await?;
         let metadata = match body.interrupt_policy {
-            Some(policy) => match policy.place(body.metadata.clone()) {
-                Ok(metadata) => Some(metadata),
-                Err(error) => return fail(StatusCode::BAD_REQUEST, error),
-            },
+            Some(policy) => Some(
+                policy
+                    .place(body.metadata.clone())
+                    .map_err(|e| refuse((400, e)))?,
+            ),
             None => body.metadata.clone(),
         };
-        let caller = body.origin_id.as_deref().map(str::trim);
-        if delegates && let Some(id) = caller.filter(|id| !id.is_empty() && !id.contains('\0')) {
+        let caller = respond::trimmed_nonempty(body.origin_id.as_deref());
+        if delegates && let Some(id) = caller {
             use crate::db::postgres::PooledAdvisoryLock;
-            admission = match PooledAdvisoryLock::acquire(pool, "delegation_accept", id).await {
-                Ok(lock) => Some(lock),
-                Err(_) => return refuse((503, "delegation_state_unavailable")),
-            };
+            if id.contains('\0') {
+                return Err(refuse((400, "origin_id_invalid")));
+            }
+            *admission = Some(
+                PooledAdvisoryLock::acquire(pool, "delegation_accept", id)
+                    .await
+                    .map_err(|_| unavailable())?,
+            );
+            if to_agent_id.trim() == "auto"
+                && let Some(worker) = bound_worker(pool, id).await.map_err(|_| unavailable())?
+            {
+                to_agent_id = worker;
+            }
         }
-        let mut prepared = match handoff_origin(
+        let auto = to_agent_id.trim() == "auto";
+        let mut known_key = None;
+        if auto {
+            if !delegates {
+                return Err(refuse((400, "delegation_required")));
+            }
+            let target = match requester {
+                Some(target) => target,
+                None => resolve_agent_turn_target(pool, Some(registry), from, None, None).await?,
+            };
+            known_key = authorize_delegation(pool, from, target.channel_id, key.as_deref())
+                .await
+                .map_err(refuse)?;
+            requester = Some(target);
+            let text = routing_prompt.unwrap_or_else(|| body.prompt.clone());
+            to_agent_id = handoff::pick_agent(pool, from, text).await?;
+            if body.select_only {
+                return Ok(ok(json!({"ok":true,"to_agent_id":to_agent_id})));
+            }
+        }
+        let mut prepared = handoff_origin(
             pool,
-            &body.from_agent_id,
+            from,
             &to_agent_id,
             delegates,
-            body.origin_id.as_deref(),
+            caller,
             metadata,
             requester
                 .as_ref()
                 .map(|target| (target.channel_id, target.provider.clone())),
         )
         .await
-        {
-            Ok(prepared) => prepared,
-            Err(refusal) => return refuse(refusal),
-        };
-
-        let (reused, known_key) = match delegation_worker(
-            pool,
-            &body.from_agent_id,
-            &mut prepared,
-            own_thread,
-            key.as_deref(),
-        )
-        .await
-        {
-            Ok(found) => found,
-            Err(reason) => return refuse(reason),
-        };
+        .map_err(refuse)?;
+        let mut reused = None;
+        if !auto {
+            let own = runs_in_own_thread(delegates, from, &to_agent_id);
+            (reused, known_key) = delegation_worker(pool, from, &mut prepared, own, key.as_deref())
+                .await
+                .map_err(refuse)?;
+        }
         let requested_parent = body.parent_turn_id.as_deref();
         let parent_turn_id = match &requester {
             Some(target) => {
                 target
-                    .handoff_parent_turn_id(pool, registry, &body.from_agent_id, requested_parent)
+                    .handoff_parent_turn_id(pool, registry, from, requested_parent)
                     .await
             }
             None => {
@@ -654,7 +692,7 @@ pub async fn agent_handoff(
         if let Some(d) = &prepared.delegation {
             terms.requester_channel = d.origin.requester_channel;
             terms.requester_provider = d.requester_provider.as_str().to_owned();
-            if let Ok(automations) = Automations::new(&state) {
+            if let Ok(automations) = Automations::new(state) {
                 terms.requester_user = automations.channel_user(terms.requester_channel).await;
             }
         }
@@ -669,6 +707,7 @@ pub async fn agent_handoff(
             },
         )
     };
+    let own_thread = runs_in_own_thread(delegates, &body.from_agent_id, &to_agent_id);
     let HandoffOrigin {
         metadata,
         delegation,
@@ -691,30 +730,23 @@ pub async fn agent_handoff(
                 reused.map_or(parent, |w| w.thread),
             )
         } else {
-            let bindings =
-                match crate::db::agents::load_agent_channel_bindings_pg(pool, agent).await {
-                    Ok(Some(bindings)) => bindings,
-                    Ok(None) => return refuse((404, "agent not found")),
-                    Err(_) => return unavailable(),
-                };
-            let (_, provider, channel) = match handoff_channel(&bindings, agent, channel_kind) {
-                Ok(target) => target,
-                Err(error) => return (error.status(), Json(error.body())),
-            };
+            let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, agent)
+                .await
+                .map_err(|_| unavailable())?
+                .ok_or_else(|| refuse((404, "agent not found")))?;
+            let (_, provider, channel) = handoff_channel(&bindings, agent, channel_kind)
+                .map_err(|e| (e.status(), Json(e.body())))?;
             target_bindings = Some(bindings);
             (provider, channel)
         };
-        let mut context = forward::ForwardCallerContext::from(&state);
+        let mut context = forward::ForwardCallerContext::from(state);
         if context.cluster_instance_id.is_none() {
             context.cluster_instance_id = crate::config::session_hosts::local_node();
         }
         let local = context.cluster_instance_id.as_deref();
         use super::agents_turn_deliver::card::handoff_owner;
         let raw = channel.to_string();
-        let owner = match handoff_owner(&context, pool, agent, provider.as_str(), &raw).await {
-            Ok(node) => node,
-            Err(error) => return error,
-        };
+        let owner = handoff_owner(&context, pool, agent, provider.as_str(), &raw).await?;
         let owner = owner.or_else(|| {
             let logical = reused.map_or(channel, |w| w.parent);
             thread_host::execution_for(logical, &provider)
@@ -722,11 +754,9 @@ pub async fn agent_handoff(
                 .map(|e| e.execution_node)
         });
         if owner.is_some() && local.is_none_or(|id| id.trim().is_empty()) {
-            return unavailable();
+            return Err(unavailable());
         }
-        if let Err(error) = forward::enforce_receiver_fence(&headers, owner.as_deref(), local) {
-            return error;
-        }
+        forward::enforce_receiver_fence(&headers, owner.as_deref(), local)?;
         if let Some(owner) = owner
             && Some(owner.trim()) != local.map(str::trim)
         {
@@ -833,32 +863,21 @@ pub async fn agent_handoff(
         }
     }
     .await;
-    let reply = match result {
-        Ok((worker, mut value)) => {
-            if let Some(d) = delegation {
-                value["origin_id"] = json!(d.origin.id());
-                if forwarded {
-                    value["channel_id"] = json!(worker.to_string());
-                } else {
-                    use crate::services::chat::delegation_card::accept_card;
-                    let card =
-                        accept_card(pool, registry, &d, worker, card_id, thread_parent).await;
-                    value["accept_card"] = match card {
-                        Ok(message_id) => json!({"message_id": message_id}),
-                        Err(error) => json!({"error": error}),
-                    };
-                }
-            }
-            (StatusCode::OK, Json(value))
+    let (worker, mut value) = result?;
+    if let Some(d) = delegation {
+        value["origin_id"] = json!(d.origin.id());
+        if forwarded {
+            value["channel_id"] = json!(worker.to_string());
+        } else {
+            use crate::services::chat::delegation_card::accept_card;
+            let card = accept_card(pool, registry, &d, worker, card_id, thread_parent).await;
+            value["accept_card"] = match card {
+                Ok(message_id) => json!({"message_id": message_id}),
+                Err(error) => json!({"error": error}),
+            };
         }
-        Err(error) => error,
-    };
-    if let Some(lock) = admission
-        && let Err(error) = lock.unlock().await
-    {
-        tracing::warn!(%error, "delegation admission unlock failed");
     }
-    reply
+    Ok(ok(value))
 }
 
 #[cfg(all(test, unix))]

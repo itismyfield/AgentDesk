@@ -60,7 +60,7 @@ async fn create_rejects_invalid_ids_before_database_access() {
     let root = tempfile::tempdir().unwrap();
     let state = state(root.path());
     for id in [
-        "", ".", "..", "../bad", "a/b", "a\\b", "a.b", "a b", "한글", "a\0b",
+        "auto", "", ".", "..", "../bad", "a/b", "a\\b", "a.b", "a b", "한글", "a\0b",
     ] {
         let body = serde_json::from_value(serde_json::json!({"id": id, "name": "test"})).unwrap();
         let response = agents_crud::create_agent(State(state.clone()), Json(body))
