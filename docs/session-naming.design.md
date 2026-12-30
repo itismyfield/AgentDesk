@@ -28,7 +28,7 @@
 | 살아 있는 세션 유지 | live old 이름·primary·inflight·path·nonce는 불변. 자연 재생성의 guarded 등록 transaction에서만 새 primary로 승격하고 old key를 alias로 보존. 부록 B의 26 경계 전수. |
 | 한글·충돌·경로 실물 | 부록 D의 d1 격리 실측과 r2 pane-target 정정. 운영 조건의 장문·옵션 read-back은 **미확인**이며 S8c 활성화 시험으로 남김. |
 | 외부 세션 무조작 | S1 platform 마지막 관문, 명시 관리 표식, 원자적 새 이름 예약·생성, foreign 후보는 자동 대체. |
-| 외부 의존 이행 | 부록 C의 16파일 preflight와 imessage-send 3파일 계약. 외부 스킬 수정은 코디네이터의 별도 승인 작업이며 이 레인은 수정하지 않음. |
+| 외부 의존 이행 | 부록 C의 16파일 preflight와 imessage-send 발신 등록 계약. 외부 스킬 수정은 코디네이터의 별도 승인 작업이며 이 레인은 수정하지 않음. |
 | 독립 리뷰·결정 | 채널명은 확정. 표시·충돌 기본값 3건은 아래 확인 요청에 명시. r2 정식 리뷰 이후 추가 설계 라운드를 만들지 않음. |
 
 main에 이미 있는 canonical identity/alias·channel ID 기반 inflight 파일명·immutable binding context·명시 host locator·owner/channel sidecar를 재사용한다. #7583의 전체 host 추상화, 새 운영자 스위치, 새 registry DB, 일괄 live rename은 범위 밖이다.
@@ -186,7 +186,7 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | 항목 | r2 반영 위치 |
 |---|---|
 | P1-1 | §권고안 A·부록 B 26파일·S2/S3/S9: primary/outcome 승격·old alias·late nonce PG, effective descriptor 기계 폐기 |
-| P1-2 | §BindingContext·§#8118 경계(위 같은 절)·부록 C: parent/thread optional·imsg 3파일·외부 skill RED 선행 |
+| P1-2 | §BindingContext·§#8118 경계(위 같은 절)·부록 C: parent/thread optional·imsg 발신 등록·외부 skill RED 선행 |
 | 새 방향 | §대안·§파일 경로·부록 E·S7a/b: pure prefix class, manifest allocation-only, 긴 legacy 보존 |
 | P2-1 | §관리 표식 S1 platform send/paste/kill 마지막 관문·거부/guard mutant |
 | P2-2 | §생성 실패 S1 new-session -e 원자적 표식; 별도 marker 실패 정리·관문 우회 없음 |
@@ -887,8 +887,6 @@ API·UI는 코드 조사만 수행했다. 실제 빌드/운영 API 접근을 했
 | 파일:줄 | 현재 효과 | 이름 변경 영향·수정 계약 |
 |---|---|---|
 | `imessage-send/scripts/imsg_send.py:227-241` | caller_target이 context의 channel_id/provider 우선, 이름의 AgentDesk-와 -t 폴백으로 부모 binding을 보충 | **영향 있음**. S6 parent_channel_id/thread_id optional을 먼저 게시하고 스킬이 parent.or(channel)을 우선. 새 이름+thread context→부모 binding, parent 읽기 제거 mutant RED. S8c 선행 |
-| `imessage-send/scripts/imsg_inbound.py:404-406` | imsg_fork.tmux_alive(target)를 호출해 원래 세션 생존/포크 분기 | 저장된 정확한 이름을 전달하며 이름 의미를 파싱하지 않음. 새 이름 영향 없음. current primary 승격 뒤 새 target이 저장되는 계약은 송신기 쪽 |
-| `imessage-send/scripts/imsg_fork.py:62-69` | 저장 tmux_session을 shell quote하고 `has-session -t '=name'` | session-target exact 조회라 새 이름에도 동작. pane-target의 콜론 이슈와 구분. Herdr 수신기 정책 확장은 이번 범위 밖 |
 
 필드는 #8119 S6이 정본, #8118이 같은 parent_channel_id를 host·출력 경로 상속에 소비한다. 스킬 수정·시험 실행은 코디네이터의 별도 승인 작업이며 이 레인은 계약만 고정한다.
 
@@ -915,7 +913,7 @@ API·UI는 코드 조사만 수행했다. 실제 빌드/운영 API 접근을 했
 | `watch-agent-turn/SKILL.md` | 26,30,31,32,52,75,76,94,113,127 | 보호 문구/조회 예제를 보호식 기준으로 갱신; legacy 사례와 인프라 session 이름은 구별 |
 | `imessage-send/scripts/imsg_send.py` | 231,237 | parent/thread context reader 및 위 부모 binding 시험. legacy 이름 폴백은 보존 |
 
-위 16파일은 d1 현행15파일+imsg_send 1파일이다. imsg_inbound/fork는 prefix 판독이 없어 16에는 세지 않고 영향 표에 별도 포함했다. backup11파일은 계속 변경 대상에서 제외한다.
+위 16파일은 d1 현행15파일+imsg_send 1파일이다. backup11파일은 계속 변경 대상에서 제외한다.
 
 
 # 부록 D. 실물 점검(Discord 식별값 가명 처리)
@@ -1442,7 +1440,7 @@ Skill pipeline으로 차트도 추출했다. fixed 각각 52 states/76 steps, �
 - 문서만의 guard: fixed 불변식과 guard 제거 모델 5종을 연결했다. 실제 runtime guard가 연결됐다고 주장하지 않는다.
 - 잘못된 0/PASS: cfg 12개 고유 실행 결과를 표로 고정했고 cargo/PG 0을 PASS로 세지 않는다. 기존 full lifecycle의 알려진 위반·기존 cfg는 손대지 않았다.
 
-<!-- doc-path-refs: external imessage-send/ imsg_send.py imsg_inbound.py imsg_fork.py adk-release/ agentdesk-issue-pipeline/ agentdesk-relay-audit/ agentdesk-relay-e2e/ agentdesk-restart/ agentdesk-runtime-ops/ watch-agent-turn/ -->
+<!-- doc-path-refs: external imessage-send/ imsg_send.py adk-release/ agentdesk-issue-pipeline/ agentdesk-relay-audit/ agentdesk-relay-e2e/ agentdesk-restart/ agentdesk-runtime-ops/ watch-agent-turn/ -->
 <!-- doc-path-refs: proposed src/services/tmux_common/artifact_paths.rs services/session_name_reservations.rs -->
 
 <!-- doc-path-refs: removed policies/timeouts/idle-kill.js src/services/chat/watch/activity/unbound/completed_scheduled.rs -->

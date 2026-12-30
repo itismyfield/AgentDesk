@@ -272,7 +272,7 @@ pub async fn start_agent_turn(
     let channel_id_num = target.channel_id;
     if let Some(response) = super::agents_turn_target::check_http_start(
         &mut target,
-        (body.source.as_deref(), metadata.as_ref()),
+        metadata.as_ref(),
         &id,
         channel_override,
     )

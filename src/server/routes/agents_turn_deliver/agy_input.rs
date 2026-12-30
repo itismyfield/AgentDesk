@@ -36,7 +36,6 @@ pub(super) async fn deliver(
     gate: WriterGate,
     mut request: HumanInputRequest,
     (agent, ValidOrigin(origin, source), notice): (&str, ValidOrigin<'_>, Option<&str>),
-    obligations_enabled: bool,
     approval: Option<&mut super::card::Approval<'_>>,
     resend: Option<crate::services::chat::button_cards::ResendAttachments>,
 ) -> RouteResponse {
@@ -58,13 +57,8 @@ pub(super) async fn deliver(
         source: &request_source,
         text: &text,
     };
-    let storage_source = if obligations_enabled {
-        "imessage"
-    } else {
-        "external"
-    };
     let mut hash = agy_input::request_hash(&input, logical_channel);
-    if let Some(response) = admission::replay_with_hash(pool, &input, storage_source, &hash).await {
+    if let Some(response) = admission::replay_with_hash(pool, &input, &hash).await {
         return response;
     }
     let Some(selection) = gate.ready else {
@@ -79,27 +73,22 @@ pub(super) async fn deliver(
     if request.text != text {
         agy_input::bind_queued_text(&mut hash, &input, &request.text);
     }
-    let binding = imsg_reply::ReplyObligation::new(pool.clone(), origin);
+    let binding = imsg_reply::AdmissionBinding::new(pool.clone(), origin);
     let author = request.author_id;
     let prepared = match registry
-        .prepare_recorded_imessage_on(
-            request,
-            obligations_enabled.then(|| binding.clone()),
-            thread,
-            &selection,
-        )
+        .prepare_recorded_imessage_on(request, thread, &selection)
         .await
     {
         Ok(prepared) => prepared,
         Err(error) => {
-            return admission::replay_with_hash(pool, &input, storage_source, &hash)
+            return admission::replay_with_hash(pool, &input, &hash)
                 .await
                 .unwrap_or_else(|| delivery_response(destination, Err(error)));
         }
     };
     admission::deliver_with_hash(
         pool,
-        (&input, storage_source, &hash),
+        (&input, &hash),
         || super::card::claim(pool, approval),
         || async {
             let admitted = Admitted::new(selection, source, origin.to_owned(), author, binding);
