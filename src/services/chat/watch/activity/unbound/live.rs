@@ -482,6 +482,12 @@ impl Snapshot {
         }
     }
 
+    pub fn pending_start(&self, nonce: &str) -> bool {
+        matches!(&self.canonical, HostedLookup::Found(row)
+            if matches!(&row.record, HostedRecord::Known(record)
+                if record.state == HostedState::Pending && record.execution_nonce == nonce))
+    }
+
     pub fn first_screen_signal(&self) -> Option<(&str, Screen)> {
         let HostedLookup::Found(row) = &self.canonical else {
             return None;

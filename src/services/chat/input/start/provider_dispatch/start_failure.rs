@@ -8,7 +8,7 @@ use crate::services::chat::queue::input_owner::origin::InputOrigin;
 use crate::services::chat::queue::input_owner::refusal::{
     Attempt, Cause, Failure as EffectFailure, NoKey, Refusal,
 };
-use crate::services::claude::hosted_turn::retry_probe::{CauseRead, RetryObservation};
+use crate::services::claude::hosted_turn::retry_probe::{CauseRead, Probe, RetryObservation};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::message_outbox::recovery_refusal;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
@@ -426,28 +426,50 @@ impl Failure {
         mut read: CauseRead,
     ) {
         let (front, number) = (self.front.clone(), self.number);
-        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let now = crate::services::chat::queue::input_owner::drive::wall_ms(channel);
         use crate::services::session_host::hosted_run;
-        let mut read: held_watch::ScreenProbe = Box::new(move || {
+        let mut probe = move || {
             read(|record| {
-                hosted_run::of(record)
-                    .is_some_and(|run| run.alive() && run.asks_approval() == Ok(true))
+                let run = hosted_run::of(record)?;
+                if run.alive() {
+                    run.asks_approval().ok()
+                } else {
+                    None
+                }
             })
-        });
-        let blocked = read() == Screen::Blocked;
+        };
+        let first = probe();
+        let blocked = first.screen() == Screen::Blocked;
         let claude = *provider == ProviderKind::Claude;
-        let supervised = claude
-            && blocked
-            && crate::services::chat::watch::supervisor::observes(provider, channel);
+        let supervised =
+            claude && crate::services::chat::watch::supervisor::observes(provider, channel);
+        let project_start = match first {
+            Probe::Unstarted(pool) if supervised => {
+                use crate::services::chat::session_choice::active_project_thread;
+                use crate::services::tui_prompt_dedupe::binding_context::execution_context;
+                let active = tokio::runtime::Handle::current()
+                    .block_on(active_project_thread(&pool, channel));
+                cause
+                    .nonce()
+                    .filter(|_| matches!(active, Ok(true)))
+                    .and_then(|nonce| execution_context("claude", nonce).ok())
+                    .filter(|ctx| ctx.channel_id == Some(channel))
+                    .map(|ctx| ctx.created_at.timestamp_millis().max(0) as u64)
+            }
+            _ => None,
+        };
+        let read: held_watch::ScreenProbe = Box::new(move || probe().screen());
         let mailbox = self.mailbox.clone();
         let entered = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
             if !owner.owns_claim(&front, number) {
                 return Ok(());
             }
-            if claude
+            if let Some(started) = project_start {
+                owner.wait_for_project_start(&front, cause, now, started)?;
+            } else if claude
                 && let Some(nonce) = cause.nonce()
-                && (supervised || owner.first_screen() == Some(nonce))
+                && (supervised && blocked || owner.first_screen() == Some(nonce))
             {
                 owner.observe_first_screen(nonce, Screen::Blocked)?;
                 owner.hold_front(&front)?;

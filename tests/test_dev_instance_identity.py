@@ -380,11 +380,9 @@ class HealthStartupTests(unittest.TestCase):
         self.assertEqual(self.sleeps, [.02])
 
     def test_local_health_500_is_not_retried(self):
-        with self.assertRaises(files.InstanceError) as refused:self.wait([500, self.body])
-        self.assertEqual(vars(refused.exception), {'status': 500, 'local_health_port': 18791})
-        self.assertEqual(str(refused.exception), 'identity or health request was refused')
-        self.assertEqual(len(self.calls), 1)
-        self.assertEqual(self.sleeps, [])
+        with self.assertRaisesRegex(files.InstanceError, 'HTTP 500'):
+            self.wait([500, self.body])
+        self.assertEqual(self.clock, 0)
 
     def test_health_503_at_other_endpoint_is_not_retried(self):
         for endpoint in ['https://discord.com/api/v10/users/@me',

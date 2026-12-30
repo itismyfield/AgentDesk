@@ -116,6 +116,22 @@ fn question(facts: &InputFacts, status: &Osc7501Record) -> Option<WindowQuestion
     }
 }
 
+pub(super) fn clear(channel: u64) {
+    CHOICE_WINDOWS.send_if_modified(|windows| windows.insert(channel, None) != Some(None));
+}
+
+pub(super) fn starting(channel: u64, run: &HostReading) {
+    show(
+        channel,
+        &run.owner,
+        &run.location,
+        &run.nonce,
+        true,
+        None,
+        None,
+    );
+}
+
 pub(super) fn note(channel: u64, run: &HostReading, facts: Option<&InputFacts>) {
     if run.liveness == SessionLiveness::ProbeFailed {
         return;
@@ -142,11 +158,32 @@ pub(in crate::services::chat) fn observe(
     status: Option<&Osc7501Record>,
     question: Option<WindowQuestion>,
 ) {
+    let active = |r: &&Osc7501Record| r.state == Osc7501State::Blocked || question.is_some();
+    let Some(record) = status.filter(active) else {
+        clear(channel);
+        return;
+    };
+    show(
+        channel,
+        owner,
+        location,
+        nonce,
+        first_screen,
+        Some(record),
+        question,
+    );
+}
+
+fn show(
+    channel: u64,
+    owner: &HostedOwner,
+    location: &Option<HostedLocation>,
+    nonce: &str,
+    first_screen: bool,
+    record: Option<&Osc7501Record>,
+    question: Option<WindowQuestion>,
+) {
     CHOICE_WINDOWS.send_if_modified(|windows| {
-        let active = |r: &&Osc7501Record| r.state == Osc7501State::Blocked || question.is_some();
-        let Some(record) = status.filter(active) else {
-            return windows.insert(channel, None) != Some(None);
-        };
         if let Some(Some(last)) = windows.get_mut(&channel)
             && last.first_screen == first_screen
             && last.nonce == nonce
@@ -154,10 +191,13 @@ pub(in crate::services::chat) fn observe(
             && last.location == *location
             && last.question == question
             && (question.is_some()
-                || last.record.as_ref().and_then(|r| r.window_stamp()) == record.window_stamp())
-            && (question.is_some() || last.record.as_ref() == Some(record))
+                || (last.record.as_ref() == record
+                    && last.record.as_ref().and_then(|r| r.window_stamp())
+                        == record.and_then(|r| r.window_stamp())))
         {
-            return last.record.replace(record.clone()).as_ref() != Some(record);
+            let changed = last.record.as_ref() != record;
+            last.record = record.cloned();
+            return changed;
         }
         let window = ChoiceWindow {
             first_screen,
@@ -165,7 +205,7 @@ pub(in crate::services::chat) fn observe(
             nonce: nonce.to_owned(),
             owner: owner.clone(),
             location: location.clone(),
-            record: Some(record.clone()),
+            record: record.cloned(),
             question,
         };
         windows.insert(channel, Some(window));
