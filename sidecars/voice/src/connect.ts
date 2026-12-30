@@ -110,6 +110,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     play.close()
   }
   async function say(text: string, kind: Speech = 'notice', play = player.stream(generation, ownerId, { kind })) {
+    if (!valid()) return
     play.texted()
     if (kind === 'intro' || kind === 'arrival') {
       try { await call.waitForSend?.(AbortSignal.any([play.signal, AbortSignal.timeout(5000)])) }
@@ -120,10 +121,9 @@ export function connectVoice(input: Binding, ports: Ports) {
       if (play.signal.aborted || !valid()) return
     }
     const saved = kind !== 'result' && savedClip(text)
-    if (saved && valid()) {
+    if (saved) {
       play(saved)
-      play.close()
-      return
+      return play.close()
     }
     speech = speech.then(async () => {
       if (!valid() || play.signal.aborted) return
@@ -148,7 +148,9 @@ export function connectVoice(input: Binding, ports: Ports) {
     plays.delete(job)
     return say(text, 'reply', play ?? player.stream(generation, ownerId, { kind: 'reply', refs: [job.ref] }))
   }
-  async function deliver(job: Job) {
+  const finish = (work: Promise<void>) => (sends = Promise.allSettled([sends, work]), work)
+  const deliver = (job: Job) => finish(handOver(job))
+  async function handOver(job: Job) {
     if (!valid()) return
     const claim = db.prepare(`UPDATE voice_requests SET state='sending' WHERE ref=? AND content=? AND
       decision IS ? AND state IN ('waiting','held') AND owner=? AND channel=? AND agent=?`)
@@ -156,10 +158,8 @@ export function connectVoice(input: Binding, ports: Ports) {
     const again = job.state === 'held'
     Object.assign(job, { state: 'sending', halted: false })
     try {
-      const reply = read<{ ok: boolean; origin_id: string; turn_id: string }>(`/api/agents/${encodeURIComponent(job.agent)}/handoff`, {
+      const r = await read<{ ok: boolean; origin_id: string; turn_id: string }>(`/api/agents/${encodeURIComponent(job.agent)}/handoff`, {
         from_agent_id: agentId, requester_channel_id: channelId, prompt: job.content, origin_id: job.ref, delegation: true, expect_reply: false, requester_key: db.prepare('SELECT key FROM voice_key').get()!.key }, () => { if (job.halted) throw stopped })
-      sends = Promise.allSettled([sends, reply])
-      const r = await reply
       if (!r.ok || r.origin_id !== job.ref) throw new Error('no receipt')
       job.turn = r.turn_id
       work.sent(job)
@@ -322,7 +322,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (asking && !resolved) work.fail(asking, '누구한테 맡길지 정하지 못해서 보내지 않았어.', 'refused')
     if (intent === 'stop_speaking') return
     if (intent === 'stop') stops++
-    if (intent === 'stop') return work.cancel(result.foreground, job => close(job).catch(failed))
+    if (intent === 'stop') return finish(work.cancel(result.foreground, job => close(job).catch(failed)))
     if (!resolved && intent === 'status') return converse(u, result, open, 'check')
     if (!resolved && intent === 'think') return converse(u, result, open, 'think')
     if (!resolved && result.route === 'conversation') return converse(u, result, open, uncertain && halted ? undefined : 'neutral')
@@ -417,8 +417,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     await listening
     work.leave()
     const waiting = work.find('waiting')
-    if (waiting) await close(waiting).catch(failed)
-    await sends
+    await Promise.all([waiting && close(waiting).catch(failed), Promise.race([sends, new Promise(done => setTimeout(done, 30_000).unref())])])
   }
   async function receive(event: VoiceEvent) {
     if (event.generation !== generation || left || (!joined && event.type !== 'joined')) return

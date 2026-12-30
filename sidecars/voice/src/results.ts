@@ -195,9 +195,10 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
       if (job.state === 'waiting') void close(job)
       if (job.state !== 'sending') fail(job, dropped, 'declined')
     }
-    const id = await foreground
     const others = jobs.filter(job => live(job) && !going.includes(job))
-    const target = others.findLast(job => job.to === self && job.turn) ?? (id ? { to: self, turn: `:${channelId}:${id}` } : others.findLast(job => job.name))
+    const own = others.findLast(job => job.to === self && job.turn), other = others.findLast(job => job.name)
+    const id = await foreground
+    const target = own ?? (id ? { to: self, turn: `:${channelId}:${id}` } : other)
     const text = [target ? await stop(target) : '', kept.length ? dropped : ''].join(' ').trim()
     if (text || !going.length) say(text || absent, 'reply')
   }
