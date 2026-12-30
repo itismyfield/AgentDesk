@@ -188,7 +188,10 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use adk_chat::services::chat::{
         make_shared_data_for_tests_with_storage,
-        stop::{CommandStop, begin_user_stop, judged_stop::begin_slash_stop},
+        stop::{
+            CommandStop, begin_user_stop,
+            judged_stop::{ChannelStop, begin_slash_stop},
+        },
     };
     use serde_json::json;
     use std::{num::NonZeroU64, path::Path, process::Stdio};
@@ -594,6 +597,10 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
         "live":{"execution_nonce":id.execution_nonce, "origin":null, "cards":[]},
     });
     std::fs::write(&journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
+    let (slash, prior_token) = begin_slash_stop(&restarted, &provider, channel).await;
+    assert!(matches!(slash, CommandStop::HostRefused));
+    assert!(prior_token.is_none());
+    assert!(restarted.mailbox_peek(channel).is_none());
     let recovered = restarted.mailbox(channel);
     let queue = adk_chat::services::chat::queue_dispatch::persistence_context(
         &restarted, &provider, channel,
@@ -613,9 +620,10 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
     let front = recovered.try_snapshot().await.unwrap();
     assert!(front.cancel_token.is_none());
     let source = front.v2_front.as_ref().unwrap().source;
-    let (slash, prior_token) = begin_slash_stop(&restarted, &provider, channel).await;
-    assert!(matches!(slash, CommandStop::HostRefused));
-    assert!(prior_token.is_none());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let forwarded =
+        ChannelStop::hosted_user_stop(&restarted, &provider, channel, Some(until)).await;
+    assert!(matches!(forwarded, Some(CommandStop::HostRefused)));
     assert_eq!(recovered.snapshot().await.v2_front.unwrap().source, source);
     sqlx::query("UPDATE sessions SET active_turn_nonce=$2 WHERE session_key=$1")
         .bind(key)
