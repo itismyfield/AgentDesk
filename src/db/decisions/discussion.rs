@@ -302,8 +302,8 @@ pub async fn admit(
         && request.work_digest.is_none()
         && request.request_ref.starts_with("voice-")
         && matches!(&request.options[..], [yes, no]
-            if yes.key.as_deref() == Some("voice_approve") && yes.label == "승인"
-            && no.key.as_deref() == Some("voice_decline") && no.label == "거절");
+            if yes.key.as_deref() == Some("voice_approve")
+            && no.key.as_deref() == Some("voice_decline"));
     let (event, text) = match (voice, picks) {
         (true, Some([1])) => (id, request.context.as_str()),
         (true, None) => return Ok(Admission::Closed),

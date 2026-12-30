@@ -13,7 +13,7 @@ interface Outcome { state: State; turn?: string; result?: string }
 export type Receipts = Map<Job, Outcome>
 export interface Job extends Partial<Input>, Outcome {
   ref: string; origin: string; agent: string; to: string; request?: string; name?: string; content: string; direct?: boolean; choices?: Agent[]
-  message?: string; decision?: string; halted?: boolean; quiet?: boolean; told: 'no' | 'queued' | 'part' | 'full'
+  message?: string; close?: () => Promise<{ ok: boolean }>; halted?: boolean; quiet?: boolean; told: 'no' | 'queued' | 'part' | 'full'
 }
 export type Task = Partial<Pick<Job, 'to' | 'name' | 'result'>> & { state: State; heard?: boolean }
 export interface Answering { asked: string[]; uncertain?: string; play?: { signal: AbortSignal; cut(): void } }
@@ -93,24 +93,24 @@ export async function outcome(read: Read, { agent, origin, channels }: Input, re
 }
 
 export function pendingRequests(db: DatabaseSync, live = 'none') {
-  return db.prepare(`SELECT ref,room,agent,content,state FROM recent_voice_requests
-    WHERE room IS NOT NULL AND state IN ('accepted','held','judging') AND created>voice_now()-86400
-    AND substr(ref,1,length(?))<>?`).all(live, live) as { ref: string; room: string; agent: string; content: string; state: string }[]
+  return db.prepare(`SELECT ref,room,agent,content,CASE state WHEN 'posted' THEN 'decision:'||decision WHEN 'accepted' THEN ref END AS origin
+    FROM recent_voice_requests WHERE room IS NOT NULL AND state IN ('posted','accepted','held','judging') AND created>voice_now()-86400
+    AND substr(ref,1,length(?))<>?`).all(live, live) as { ref: string; room: string; agent: string; content: string; origin: string | null }[]
 }
 
 export async function leftover(db: DatabaseSync, read: Read, live: string, bound: string, card: (room: string, ref: string, title: string, text: string) => Promise<void>) {
-  let open = 0
-  for (const { ref, room, agent, content, state } of pendingRequests(db, live)) {
-    const end: Outcome | undefined = state !== 'accepted' ? { state: 'failed', result: '통화가 끝나서 보내지 않았어.' } : await outcome(read, { agent, origin: ref }).catch(() => undefined)
-    const finished = end?.state === 'done' || end?.state === 'failed'
-    const posted = finished && await (async () => {
+  const pending = pendingRequests(db, live)
+  let open = pending.length
+  for (const { ref, room, agent, content, origin } of pending) {
+    try {
+      const end = origin ? await outcome(read, { agent, origin }) : { state: 'failed', result: '통화가 끝나서 보내지 않았어.' }
+      if (end?.state !== 'done' && end?.state !== 'failed') continue
       const list = await read<{ agents: Agent[] } | null>('/api/agents')
       const to = agent === 'auto' ? '' : label(list?.agents ?? [], agent), title = `${held(agent === bound ? self : to)}이 ${end.state === 'done' ? '끝났어' : '실패했어'}`
       await card(room, ref, title, brief(content.split('\n').at(-1), to) + '\n\n' + (end.result || '남긴 답은 없어.'))
-      return true
-    })().catch(() => false)
-    if (posted) db.prepare("UPDATE voice_requests SET state='carded' WHERE ref=?").run(ref)
-    else open++
+    } catch { continue }
+    db.prepare("UPDATE voice_requests SET state='carded' WHERE ref=?").run(ref)
+    open--
   }
   return open
 }
@@ -155,7 +155,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
   const busy = () => !!answering && !answering.play?.signal.aborted
   const find = (state: State) => jobs.find(job => job.state === state)
   const waiting = () => jobs.filter(job => job.state === 'waiting')
-  const live = (job: Job) => !job.quiet && (['sending', 'sent', 'running'].includes(job.state) || job.state === 'waiting' && !!job.decision)
+  const live = (job: Job) => !job.quiet && (['sending', 'sent', 'running'].includes(job.state) || job.state === 'waiting' && !!job.close)
 
   function speechDecision(decision: SpeechDecision) {
     if (decision === 'stop') progressPaused = true
@@ -230,8 +230,21 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     }
   }
 
-  async function stop({ to, turn, ref, decision }: Pick<Job, 'to' | 'turn' | 'decision'> & { ref?: string }) {
-    const [, channel, id] = (to === self || decision) && turn?.split(':') || []
+  async function stop(job: Job | { to: string; turn: string; ref?: never; close?: never }) {
+    if (job.close && !job.turn) {
+      const closed = await job.close().catch(() => undefined)
+      const end = await outcome(read, job).catch(() => null)
+      if (end?.state === 'done' || end?.state === 'failed') return '이미 끝난 일이야.'
+      if (end?.turn) Object.assign(job, end)
+      if (!job.turn && closed?.ok && end !== null) {
+        const text = '결정 글을 닫았어. 이미 시작한 일은 멈췄는지 확인 못 했어.'
+        fail(job, text, 'declined')
+        return text
+      }
+    }
+    const { to, turn, ref, close } = job
+    const [, channel, id] = (to === self || close) && turn?.split(':') || []
+    if (close && !id) return '중단을 확인 못 했어. 결정 글을 확인해 줘.'
     const request = id ? read<{ ok: boolean }>(`/api/turns/${channel}/cancel`, { expected_message_id: id })
       : read<{ ok: boolean }>('/api/automations/control', { action: 'stop', scope: 'item', id: 'delegation:' + ref })
     const { ok } = await request.catch(() => ({ ok: false }))
@@ -239,19 +252,18 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     return ok ? `${name}을 멈춰 달라고 했어.` : `${name}이 멈췄는지 확인 못 했어.`
   }
 
-  async function cancel(foreground: Promise<string | undefined>, close: (job: Job) => unknown) {
-    const going = jobs.filter(job => job.state === 'sending' && job.halted !== undefined)
-    const kept = jobs.filter(job => ['judging', 'held', 'waiting'].includes(job.state))
-    for (const job of [...going, ...kept]) {
-      job.halted = true
-      if (job.state === 'waiting') void close(job)
-      if (job.state !== 'sending') fail(job, dropped, 'declined')
-    }
-    const others = jobs.filter(job => live(job) && !going.includes(job))
-    const entrusted = others.findLast(job => job.request)
-    const id = await foreground
-    const target = entrusted ?? (id ? { to: self, turn: `:${channelId}:${id}` } : undefined)
-    const text = [target ? await stop(target) : '', kept.length ? dropped : ''].join(' ').trim()
+  async function cancel(foreground: Promise<string | undefined>) {
+    const going = jobs.filter(job => !job.close && job.halted !== undefined && ['sending', 'waiting'].includes(job.state))
+    const kept = jobs.filter(job => !job.close && !going.includes(job) && ['judging', 'held', 'waiting'].includes(job.state))
+    for (const job of [...going, ...kept]) job.halted = true
+    for (const job of kept) fail(job, dropped, 'declined')
+    const active = jobs.filter(job => live(job) && job.request && !going.includes(job))
+    const queued = active.filter(job => job.close && !job.turn)
+    const id = !queued.length && !going.some(job => job.state === 'waiting') && await foreground
+    const target = active.at(-1) ?? (id ? { to: self, turn: `:${channelId}:${id}` } : undefined)
+    const replies = queued.length ? await Promise.all(queued.map(stop)) : target ? [await stop(target)] : []
+    if (kept.length) replies.push(dropped)
+    const text = [...new Set(replies)].join(' ')
     if (text || !going.length) say(text || absent, 'reply')
   }
 
@@ -269,7 +281,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
   function update(job: Job, end?: Outcome) {
     if (!end || !live(job)) return
     if (job.state === 'sending') sent(job)
-    if (job.decision && !job.turn && end.state === 'running')
+    if (job.close && !job.turn && end.state === 'running')
       say(job.to === self ? '시작했어.' : `${job.to}${batchim(job.to) ? '이' : '가'} 시작했어.`, 'progress', [job.ref])
     if (!job.message || end.state === 'done' || end.state === 'failed') Object.assign(job, end)
   }

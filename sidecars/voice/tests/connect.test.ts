@@ -83,10 +83,14 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
       assert.match(key, /^[a-f0-9]{64}$/)
       state.approvals++
       await state.posting
-      const receipt = { ok: true, created: true, request_id: randomUUID(), publication: state.pending ? 'posting' : 'disabled',
+      const receipt = { ok: true, created: true, request_id: randomUUID(), publication: state.pending ? 'posting' : 'disabled', forum_id: snow(9),
         forum_thread_id: state.pending ? null : snow(5) }
       state.decision = { ...body, ...receipt }
       return Response.json(receipt)
+    }
+    if (path === '/api/decisions/' + state.decision.request_id) {
+      assert.equal(new Headers(init.headers).get('x-agentdesk-decision-owner'), key)
+      return Response.json({ ok: true, publication: state.pending ? 'posting' : 'disabled', forum_thread_id: state.pending ? null : snow(5) })
     }
     if (path.startsWith('/api/decisions/') && path.endsWith('/close')) {
       assert.equal(new Headers(init.headers).get('x-agentdesk-decision-owner'), key)
@@ -530,6 +534,86 @@ test('voice_approval_after_hangup_leaves_one_request_for_the_selected_worker', a
   await f.restart()
   await f.poll()
   assert.deepEqual([f.state.approvals, f.closed, f.state.handoffs], [1, [], []])
+})
+
+test('voice_approved_work_leaves_one_result_card_whether_started_before_or_after_hangup', async t => {
+  for (const started of [true, false]) await t.test(started ? 'running' : 'waiting', async t => {
+    const f = await room(t)
+    f.state.answer = 'work'
+    await f.say('오비서한테 초안을 지우라고 해 줘')
+    const d = f.state.decision, job = { origin_id: 'decision:' + d.request_id, to: d.agent_id }
+    if (started) {
+      f.settle(job, undefined, 'completed', d.target.channel_id)
+      await f.poll()
+      await f.drain()
+    }
+    await f.leave()
+    const read = async <T>(path: string) => (path === '/api/agents' ? { agents: f.state.agents }
+      : f.state.results.get(new URL(path, 'http://x').searchParams.get('origin_id')!) ?? null) as T
+    const cards: string[] = []
+    const check = () => leftover(f.db, read, 'none', 'agent', async (_room, _ref, title, text) => { cards.push(title + text) })
+    assert.equal(await check(), 1)
+    f.settle(job, '정리했어.', 'completed', d.target.channel_id)
+    assert.deepEqual([await check(), await check(), cards.length], [0, 0, 1])
+    assert.match(cards[0], /오비서[^]*정리했어/)
+  })
+})
+
+test('voice_stop_closes_a_queued_decision_and_targets_only_its_turn_if_already_running', async t => {
+  for (const queued of [true, false]) await t.test(queued ? 'queued' : 'before first poll', async t => {
+    const f = await room(t)
+    f.state.answer = 'work'
+    await f.say('오비서한테 초안을 지우라고 해 줘')
+    await f.drain()
+    const d = f.state.decision, origin_id = 'decision:' + d.request_id
+    let id
+    if (queued) {
+      f.state.results.set(origin_id, { ok: true, contract: 'input-result-v1', origin_id, agent_id: d.agent_id,
+        channel_id: d.target.channel_id, consumption: 'accepted' })
+      await f.poll()
+    } else id = f.settle({ origin_id, to: d.agent_id }, undefined, 'completed', helperChannel).split(':')[2]
+    Object.assign(f.state, { answer: 'stop', active: message })
+    await f.say('멈춰')
+    await f.drain()
+    assert.deepEqual(f.closed, [`/api/decisions/${d.request_id}/close`])
+    assert.deepEqual(f.state.stops, [])
+    assert.deepEqual(f.cancels, queued ? [] : [{ thread: helperChannel, expected_message_id: id }])
+    assert.doesNotMatch(f.played.at(-1)!, /보내지 않고/)
+  })
+})
+
+test('voice_deferred_publication_announces_the_delay_and_links_the_post_once', async t => {
+  const f = await room(t)
+  Object.assign(f.state, { answer: 'work', pending: true })
+  await f.say('초안을 삭제해 줘')
+  await f.drain()
+  assert.match(f.played.at(-1)!, /결정 글.*중/)
+  f.state.pending = false
+  await f.poll()
+  await f.poll()
+  await f.drain()
+  assert.equal(f.played.filter(text => text.includes('결정 글에 올려 뒀어')).length, 1)
+  assert.equal(f.posts.filter(p => p.content.endsWith('/' + snow(5))).length, 1)
+  assert.deepEqual([f.state.approvals, f.state.handoffs], [1, []])
+})
+
+test('voice_self_approval_in_a_thread_announces_and_stops_only_the_thread_turn', async t => {
+  const f = await room(t)
+  f.state.answer = 'work'
+  await f.say('초안을 삭제해 줘')
+  await f.drain()
+  const d = f.state.decision, job = { origin_id: 'decision:' + d.request_id, to: d.agent_id }
+  assert.deepEqual([d.agent_id, d.target.channel_id], ['agent', channel])
+  f.settle(job, undefined, 'completed', parent)
+  await f.poll()
+  const id = f.settle(job, undefined, 'completed', channel).split(':')[2]
+  await f.poll()
+  await f.drain()
+  assert.deepEqual(f.played.filter(text => text.includes('시작했어')), ['시작했어.'])
+  f.state.answer = 'stop'
+  await f.say('멈춰')
+  assert.deepEqual(f.cancels, [{ expected_message_id: id }])
+  assert.deepEqual([f.closed, f.state.stops], [[], []])
 })
 
 test('voice_approval_during_the_call_announces_the_worker_once_without_a_second_send', async t => {
@@ -1865,8 +1949,10 @@ test('voice_stop_reaches_work_that_is_on_its_way', async t => {
     await f.say('멈춰')
     gate.resolve()
     await asking
+    await setImmediate()
     await f.drain()
     assert.equal(f.closed.length, 1)
+    assert.ok(!f.played.some(text => text.includes('보내지 않고')))
     Object.assign(f.state, { answer: 'research', handoffStatus: 503, unstoppable: true })
     await f.say('날씨 찾아줘')
     f.state.answer = 'stop'
