@@ -11,7 +11,7 @@ export interface Agent { id: string; name?: string; name_ko?: string | null }
 interface Input { agent: string; origin: string; channels?: string[] }
 interface Outcome { state: State; turn?: string; result?: string }
 export interface Job extends Partial<Input>, Outcome {
-  ref: string; origin: string; agent: string; to: string; name?: string; content: string; direct?: boolean; choices?: Agent[]
+  ref: string; origin: string; agent: string; to: string; request?: string; name?: string; content: string; direct?: boolean; choices?: Agent[]
   message?: string; decision?: string; announced?: boolean; halted?: boolean; quiet?: boolean; told: 'no' | 'queued' | 'part' | 'full'
 }
 export type Task = Partial<Pick<Job, 'to' | 'name' | 'result'>> & { state: State; heard?: boolean }
@@ -35,7 +35,7 @@ export const brief = (request = '', to = '') => {
 export const self = '나'
 export const later = '앞 일이 끝나면 이어서 맡길게.'
 export const dropped = '기다리던 일은 보내지 않고 닫았어.'
-const held = (to: string) => to === self ? '내가 맡은 일' : to ? `${to}한테 맡긴 일` : '맡기려던 일'
+const held = (to: string, name = '일') => (to === self ? '내가 맡은 ' : to ? `${to}한테 맡긴 ` : '맡기려던 ') + name
 
 function aloud(text: string, to: string) {
   const own = !to || to === self
@@ -49,15 +49,16 @@ const batchim = (name: string) => {
   return code >= 0 && code < 11172 && code % 28 > 0
 }
 
-const lead = /^(?:내가 맡은|.+?한테 맡긴) 일(?:이 끝났어|은 실패했어)\. (?:.+, 하고 부탁한 일이야\.$)?/
+const lead = /^(?:내가 맡은|.+?한테 맡긴) (?:일이 끝났어|일은 실패했어|[가-힣 ]+ (?:끝났어|실패했어))\.(?: |$)(?:.+, 하고 부탁한 일이야\.$)?/
 export const unled = (text: string) => text.replace(lead, '')
 
 export function report({ state, to, name, result }: Pick<Job, 'state' | 'to' | 'name' | 'result'>) {
   const sentences = new Intl.Segmenter('ko', { granularity: 'sentence' }).segment(aloud(result ?? '', to).slice(0, 400))
   const text = Array.from(sentences, s => s.segment).slice(0, 2).join('').trim()
-  if (!name) return state === 'done' ? text : ''
-  if (state === 'failed') return `${held(to)}은 실패했어. ${text || brief(name, to) + ', 하고 부탁한 일이야.'}`
-  return `${held(to)}이 끝났어. ${text || '남긴 답은 없어.'}`
+  if (!to && name === undefined) return state === 'done' ? text : ''
+  const failed = state === 'failed'
+  const subject = held(to, name || (failed ? '일은' : '일이'))
+  return failed ? `${subject} 실패했어. ${text}`.trimEnd() : `${subject} 끝났어. ${text || '남긴 답은 없어.'}`
 }
 
 export function statusText(tasks: Task[]) {
@@ -185,10 +186,10 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
 
   function tasks(active?: string): Task[] {
     for (const job of jobs) if (job.message && live(job)) job.state = job.message === active ? 'running' : 'sent'
-    const list: Task[] = jobs.filter(job => job.name).slice(-20).map(({ to, name, state, result, told }) =>
+    const list: Task[] = jobs.filter(job => job.request).slice(-20).map(({ to, name = '', state, result, told }) =>
       ({ to, name, state, ...(result ? { result, heard: told === 'full' } : {}) }))
     const current = jobs.find(job => job.message === active)
-    if (active && (!current || !current.name && live(current))) list.push({ state: 'running' })
+    if (active && (!current || !current.request && live(current))) list.push({ state: 'running' })
     return list
   }
 
@@ -220,7 +221,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
       if (job.state !== 'sending') fail(job, dropped, 'declined')
     }
     const others = jobs.filter(job => live(job) && !going.includes(job))
-    const entrusted = others.findLast(job => job.name)
+    const entrusted = others.findLast(job => job.request)
     const id = await foreground
     const target = entrusted ?? (id ? { to: self, turn: `:${channelId}:${id}` } : undefined)
     const text = [target ? await stop(target) : '', kept.length ? dropped : ''].join(' ').trim()
@@ -246,9 +247,8 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
   }
 
   function headline(job: Job) {
-    const open = jobs.filter(other => other.name && other.to === job.to && other.told !== 'full' && (live(other) || other.state === 'done' || other.state === 'failed'))
     const from = !job.to || job.to === self ? '비서' : job.to
-    return `${from} ${job.state === 'done' ? '결과' : '실패'}${open.length > 1 && job.name ? ' · ' + brief(job.name, job.to) : ''}`
+    return `${from} ${job.state === 'done' ? '결과' : '실패'}${job.name ? ' · ' + job.name : ''}`
   }
 
   function tell() {
