@@ -1,0 +1,231 @@
+use super::*;
+use crate::db::test_postgres_db::TestPostgresDb;
+
+fn mailbox() -> Mailbox {
+    Mailbox {
+        home_node: "single-node".into(),
+        grokbot_node: String::new(),
+        register: "127.0.0.1:1".parse().unwrap(),
+        replies: "127.0.0.1:2".parse().unwrap(),
+    }
+}
+
+fn question<'a>(mailbox: &'a Mailbox, id: u64, channel: u64, agent: &'a str) -> NewRequest<'a> {
+    NewRequest {
+        discord_message_id: id,
+        origin_guild_id: 10,
+        origin_channel_id: channel,
+        reply_bot_identity: 30,
+        service: "grokbot",
+        grok_agent: Some(agent),
+        mailbox,
+        text: agent,
+        timeout_secs: 2400,
+    }
+}
+
+fn final_reply(request_id: Uuid, text: &str) -> Reply {
+    Reply {
+        request_id,
+        kind: Kind::GrokFinal,
+        service: None,
+        text: text.to_owned(),
+    }
+}
+
+async fn posted(pool: &PgPool) -> Vec<(String, String)> {
+    sqlx::query_as("SELECT target,content FROM message_outbox WHERE reason_code LIKE 'remote_agent.%' ORDER BY id")
+        .fetch_all(pool).await.unwrap()
+}
+
+#[tokio::test]
+async fn grok_channels_do_not_block_each_other_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let m = mailbox();
+    let a = accept(&pool, question(&m, 101, 21, "first"))
+        .await
+        .unwrap()
+        .request_id;
+    let b = accept(&pool, question(&m, 102, 22, "second"))
+        .await
+        .unwrap()
+        .request_id;
+    let c = accept(&pool, question(&m, 103, 21, "first"))
+        .await
+        .unwrap()
+        .request_id;
+    assert!(begin_wake(&pool, &m, None).await.unwrap().is_empty());
+    let (first, second) = tokio::join!(
+        begin_wake(&pool, &m, Some("first")),
+        begin_wake(&pool, &m, Some("second"))
+    );
+    let first = first.unwrap().pop().unwrap();
+    let second = second.unwrap().pop().unwrap();
+    assert_eq!((first.request_id, second.request_id), (a, b));
+    assert!(first.direct && second.direct);
+    finish_wake(&pool, &m, a, WakeResult::Unknown)
+        .await
+        .unwrap();
+    pool.close().await;
+    let pool = PgPool::connect(&db.database_url).await.unwrap();
+    assert!(
+        accept(&pool, question(&m, 101, 21, "first"))
+            .await
+            .unwrap()
+            .duplicate
+    );
+    assert!(
+        begin_wake(&pool, &m, Some("first"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for _ in 0..2 {
+        receive(&pool, &m, final_reply(b, "B")).await.unwrap();
+    }
+    receive(&pool, &m, final_reply(a, "A")).await.unwrap();
+    assert_eq!(
+        begin_wake(&pool, &m, Some("first"))
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .request_id,
+        c
+    );
+    finish_wake(&pool, &m, c, WakeResult::Failed("grok_timeout"))
+        .await
+        .unwrap();
+    let messages = posted(&pool).await;
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0], ("channel:22".into(), "B".into()));
+    assert_eq!(messages[1], ("channel:21".into(), "A".into()));
+    let id: i64 =
+        sqlx::query_scalar("SELECT outbox_id FROM remote_agent_requests WHERE request_id=$1")
+            .bind(c)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        destination(&pool, id, &messages[2].1)
+            .await
+            .unwrap()
+            .unwrap()
+            .channel,
+        21
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn channel_wait_and_expiry_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let m = mailbox();
+    let request = NewRequest {
+        service: "pickle-b",
+        grok_agent: None,
+        ..question(&m, 201, 23, "question")
+    };
+    let id = accept(&pool, request).await.unwrap().request_id;
+    let wake = begin_wake(&pool, &m, None).await.unwrap().pop().unwrap();
+    assert!(wake.direct);
+    assert_eq!(wake.request_id, id);
+    let mut reply = final_reply(id, "picked up");
+    reply.kind = Kind::PickleProgress;
+    assert_eq!(receive(&pool, &m, reply).await, Err(Error::Denied));
+    let reply = || Reply {
+        request_id: id,
+        kind: Kind::PickleFinal,
+        service: Some("pickle-b".into()),
+        text: "late".into(),
+    };
+    receive(
+        &pool,
+        &m,
+        Reply {
+            kind: Kind::PickleProgress,
+            ..reply()
+        },
+    )
+    .await
+    .unwrap();
+    let start = wake.deadline_at - chrono::Duration::minutes(40);
+    for minute in [2, 9, 10, 11, 39, 40, 41] {
+        expire_at(&pool, start + chrono::Duration::minutes(minute))
+            .await
+            .unwrap();
+        let notices = posted(&pool).await;
+        assert_eq!(
+            notices.len(),
+            usize::from(minute >= 10) + usize::from(minute >= 40)
+        );
+        if minute >= 10 {
+            assert_eq!(notices[0], ("channel:23".into(), WAIT_NOTICE.into()));
+        }
+        if minute >= 40 {
+            assert!(notices[1].1.contains("시간이 지났어요"));
+        }
+    }
+    assert_eq!(receive(&pool, &m, reply()).await, Err(Error::Expired));
+    assert_eq!(posted(&pool).await.len(), 2);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn scoped_publication_once_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let id = Uuid::new_v4();
+    let target = |channel_id| remote_agents::Publication {
+        channel_id,
+        guild_id: 10,
+        reply_bot_user_id: 30,
+    };
+    for (scope, channel) in [("dot", 20), ("pickle", 21), ("pickle-b", 22), ("muse", 23)] {
+        for _ in 0..2 {
+            publish(&pool, scope, &target(channel), id, scope)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            publish(&pool, scope, &target(channel), id, "changed").await,
+            Err(Error::Conflict)
+        );
+    }
+    assert_eq!(posted(&pool).await.len(), 4);
+    for _ in 0..10 {
+        publish(
+            &pool,
+            "pickle",
+            &target(21),
+            Uuid::new_v4(),
+            &"x".repeat(7400),
+        )
+        .await
+        .unwrap();
+    }
+    let long = "x".repeat(8000);
+    assert_eq!(
+        publish(&pool, "pickle", &target(21), Uuid::new_v4(), &long).await,
+        Ok(())
+    );
+    assert_eq!(
+        publish(&pool, "pickle", &target(21), Uuid::new_v4(), &long).await,
+        Err(Error::Busy)
+    );
+    publish(&pool, "pickle-b", &target(22), Uuid::new_v4(), &long)
+        .await
+        .unwrap();
+    let rows:Vec<(i64,String)>=sqlx::query_as("SELECT id,content FROM message_outbox WHERE reason_code='remote_agent.publish' ORDER BY id LIMIT 4").fetch_all(&pool).await.unwrap();
+    for (i, (outbox, body)) in rows.into_iter().enumerate() {
+        let dest = destination(&pool, outbox, &body).await.unwrap().unwrap();
+        assert_eq!(dest.channel, 20 + i as u64);
+        assert_eq!(dest.publication.as_deref(), Some(body.as_str()));
+    }
+    pool.close().await;
+    db.drop().await;
+}

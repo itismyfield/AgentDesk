@@ -51,7 +51,9 @@ async function fixture(t, { work = false, version = '2025-11-25', verificationMs
   const replies = await listen(async (req, res) => {
     const chunks = []
     for await (const c of req) chunks.push(c)
-    const authenticated = !!cfg.publishToken && req.headers.authorization === 'Bearer ' + cfg.publishToken
+    const { service } = JSON.parse(Buffer.concat(chunks))
+    const publishToken = service ? env['ADK_MAILBOX_' + service.toUpperCase().replace('-', '_') + '_PUBLISH_TOKEN'] : cfg.publishToken
+    const authenticated = !!publishToken && req.headers.authorization === 'Bearer ' + publishToken
     if (req.url === '/work') {
       assert.ok(work && req.headers.authorization === 'Bearer ' + env.ADK_MAILBOX_WORK_TOKEN)
       const { principal, action } = JSON.parse(Buffer.concat(chunks))
@@ -1410,6 +1412,8 @@ test('Pickle redelivers after restart until one final, respecting the original d
   assert.equal((await post('reply', pending)).status, 202)
   await f.restart(cfg)
   assert.equal((await post('pull')).status, 204)
+  await f.restart()
+  assert.equal((await post('pull')).status, 404)
   f.setReply(204)
   f.advance(5000)
   await f.flush()
@@ -1450,4 +1454,88 @@ test('Pickle key is revocable, isolated from OAuth and limited to its own work',
   assert.equal((await post('pull')).status, 404)
   assert.equal((await post('reply', answer)).status, 404)
   assert.equal(f.committed.size, 0)
+})
+
+async function pickupAccounts(t) {
+  const { f, post, key } = await pickleClient(t)
+  const accounts = [
+    ['pickle', key, post],
+    ['pickle-b', 'pickle_' + 'b'.repeat(64)],
+    ['muse', 'muse_' + 'c'.repeat(64)],
+  ]
+  for (const account of accounts) {
+    const [service, token] = account
+    const prefix = 'ADK_MAILBOX_' + service.toUpperCase().replace('-', '_')
+    f.env[prefix + '_PULL'] = '1'
+    f.env[prefix + '_PUBLISH_TOKEN'] = ('fixture-' + service).padEnd(40, '.')
+    if (!account[2]) {
+      const muse = service === 'muse'
+      account.push((path, body = {}) => f.post(f.cfg.mcp.host, (muse ? '/muse/' : '/pickle/') + path,
+        body, { authorization: (muse ? 'Muse ' : 'Pickle ') + token }))
+      await writeFile(join(f.dir, service + '.sha256'), createHash('sha256').update(token).digest('hex'), { mode: 0o600 })
+    }
+  }
+  const cfg = config(f.env)
+  await f.restart(cfg)
+  return { f, cfg, accounts }
+}
+
+test('direct questions stay with their pickup account across restart and concurrent replies', async t => {
+  const { f, cfg, accounts } = await pickupAccounts(t)
+  const tasks = accounts.map(([service]) => ({ service, request_id: randomUUID(), text: 'ask ' + service }))
+  for (const task of tasks) {
+    const headers = { 'x-mailbox-deadline-ms': String(f.now() + 2400000) }
+    const register = h => f.post(cfg.register.host, '/requests', task, h)
+    assert.equal((await register({ ...headers, 'x-mailbox-direct': '1' })).status, 202)
+    assert.equal((await register(headers)).status, 409)
+  }
+  await f.restart(cfg)
+  const answers = []
+  for (const [service, , post] of accounts) {
+    const { request_id, text } = tasks.find(x => x.service === service)
+    assert.deepEqual(await (await post('pull')).json(), { request_id, text })
+    for (const [, , other] of accounts)
+      if (other !== post) assert.equal((await other('reply', { request_id, text })).status, 404)
+    answers.push(() => post('reply', { request_id, text: 'reply ' + service }))
+  }
+  await f.flush()
+  for (const r of await Promise.all(answers.reverse().map(answer => answer()))) assert.equal(r.status, 204)
+  await f.restart(cfg)
+  for (const answer of answers) assert.equal((await answer()).status, 204)
+  for (const { service, request_id } of tasks) {
+    const wire = f.wire.filter(x => x.request_id === request_id)
+    assert.deepEqual(wire.map(x => x.kind), ['pickle_progress', 'pickle_final'])
+    assert.equal(wire[1].text, 'reply ' + service)
+    assert.ok(wire.every(x => (x.service ?? 'pickle') === service))
+  }
+  await writeFile(join(f.dir, 'pickle-b.sha256'), createHash('sha256').update(accounts[0][1]).digest('hex'))
+  assert.equal((await accounts[0][2]('pull')).status, 401)
+  assert.equal((await accounts[1][2]('pull')).status, 401)
+})
+
+test('explicit publication is scoped by account, durable and rejects destination overrides', async t => {
+  const { f, cfg, accounts } = await pickupAccounts(t)
+  const publication_id = randomUUID()
+  for (const [service, , post] of accounts) {
+    const body = { publication_id, text: 'news ' + service }
+    assert.equal((await post('publish', { ...body, channel: 'other' })).status, 400)
+    assert.equal((await post('publish', { ...body, service: 'dot' })).status, 400)
+    assert.equal((await post('reply', body)).status, 400)
+    assert.equal((await post('pull')).status, 204)
+  }
+  assert.deepEqual(f.wire, [])
+  f.setReply(503)
+  for (const [service, , post] of accounts)
+    assert.equal((await post('publish', { publication_id, text: 'news ' + service })).status, 202)
+  await f.restart(cfg)
+  f.setReply(204)
+  f.advance(5000)
+  await f.flush()
+  for (const [service, , post] of accounts) {
+    const body = { publication_id, text: 'news ' + service }
+    assert.equal((await post('publish', body)).status, 204)
+    assert.equal((await post('publish', { ...body, text: 'changed' })).status, 409)
+    assert.deepEqual(f.delivered.filter(x => x.service === service), [{ ...body, service }])
+  }
+  assert.throws(() => config({ ...f.env, ADK_MAILBOX_PICKLE_B_PUBLISH_TOKEN: f.env.ADK_MAILBOX_PUBLISH_TOKEN }))
 })

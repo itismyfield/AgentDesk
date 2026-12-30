@@ -302,6 +302,7 @@ struct Create {
     agent_id: String,
     channel_id: Option<String>,
     provider: Option<String>,
+    expect_text: Option<String>,
     task: Option<String>,
     tried: Option<String>,
     blocked: Option<String>,
@@ -331,6 +332,11 @@ async fn create(
         return Err(NodeNotServing);
     }
     let Json(body) = body.map_err(|_| BadRequest)?;
+    if let Some(text) = &body.expect_text
+        && (text.trim().is_empty() || body.channel_id.is_none())
+    {
+        return Err(BadRequest);
+    }
     let reason = handoff_reason(
         body.tried.as_deref(),
         body.blocked.as_deref(),
@@ -421,7 +427,7 @@ async fn create(
             resume: Some(resume),
         };
         let mut key = None;
-        let activate = async {
+        let activate: axum::response::Result<_> = async {
             drop(permit_creation(&state, &sessions).await?);
             let mut args = json!({"session":session.driver,"pid":pid,"window_id":window_id});
             let remote = if request.is_some() {
@@ -446,10 +452,10 @@ async fn create(
                 args["include_accessibility_tree"] = json!(false);
                 args["max_image_dimension"] = json!(0);
                 if let Err(error) =
-                    driver::call(&desktop.driver_bin, "get_window_state", args).await
+                    driver::call(&desktop.driver_bin, "get_window_state", args.clone()).await
                     && (request.is_none() || matches!(error, HandoffError::WindowClosed))
                 {
-                    return Err(error);
+                    return Err(error.into());
                 }
                 (format!("{base}/handoff/{id}"), app)
             };
@@ -468,6 +474,9 @@ async fn create(
             }
             .unzip();
             if let Some(request) = request {
+                if let Some(text) = body.expect_text {
+                    desktop.verify_view(args, text.trim()).await?;
+                }
                 let token = remote.as_ref().map(|_| hash.as_str());
                 let reserved = request.reserve(&state, desktop, token).await?;
                 let card = session.card.insert(reserved);
@@ -490,7 +499,9 @@ async fn create(
                 {
                     let target = json!([agent, payload]);
                     let source = key.insert(card.key(&hash));
-                    shared_config::remember_handoff_device(&pool, source, target, None).await?;
+                    shared_config::remember_handoff_device(&pool, source, target, None)
+                        .await
+                        .map_err(HandoffError::from)?;
                 }
                 card.publish(
                     &request,
@@ -503,7 +514,7 @@ async fn create(
                 drop(permit_creation(&state, &sessions).await?);
             }
             if deadline.is_some_and(|d| d <= Instant::now()) {
-                return Err(Closed);
+                return Err(Closed.into());
             }
             Ok((deployment, expires, deadline, url))
         }
@@ -532,8 +543,10 @@ async fn create(
         Ok(json!({"url": url, "expires_at": expires}))
     })
     .await
-    .map_err(|_| Unavailable)??;
-    Ok((StatusCode::CREATED, Json(created)).into_response())
+    .map_err(|_| Unavailable)?;
+    Ok(created
+        .map(|body| (StatusCode::CREATED, Json(body)))
+        .into_response())
 }
 
 async fn active(Extension(sessions): Extension<Sessions>) -> Json<Value> {
