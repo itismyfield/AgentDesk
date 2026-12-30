@@ -1,0 +1,539 @@
+#!/usr/bin/env python3
+from datetime import datetime
+import re
+import secrets
+import signal
+import sys
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root))
+from scripts.dev_instance import driver, keeper
+from scripts.e2e.tui_relay.mailbox_evidence import observed_target_mailbox, _mailbox_busy_reasons
+
+start = time.monotonic()
+deadline = start + 236
+phase = "admission"
+completed = []
+durations = {}
+last_message = None
+C, X = "claude", "codex"
+
+
+class Failure(Exception):
+    pass
+
+
+class Unobserved(Failure):
+    pass
+
+
+def require(condition, why):
+    if not condition:
+        raise Failure(why)
+
+
+def timeout(*args):
+    raise TimeoutError()
+
+
+def until(probe, why, seconds=50, interval=0.8):
+    end = min(deadline, time.monotonic() + seconds)
+    while time.monotonic() < end:
+        result = probe()
+        if result:
+            return result
+        time.sleep(interval)
+    raise Failure(why)
+
+
+def word():
+    return secrets.token_hex(8)
+
+
+class Switch:
+    def __init__(self, instance):
+        self.instance = instance
+        self.base = driver.safe_absolute(Path.home() / ".adk/dev/instances")
+        self.connect()
+        self.after = None
+        self.sent = {}
+        self.expected = {}
+        self.answers = {}
+        self.commands = {}
+        self.rows = {}
+        self.times = {}
+
+    def connect(self, restart=None):
+        admitted = driver.admit(self.base, self.instance, deadline)
+        manifest = admitted.manifest
+        require(all(p + "_login" in manifest for p in (C, X)), "login")
+        url = manifest["api"]["self_url"]
+        require(url == f"http://127.0.0.1:{manifest['api']['port']}", "api")
+        client = driver.discord_rest.Client(admitted, deadline)
+        channel = client.select_parent(C)
+        bots = manifest["profile"]["bots"]
+        if hasattr(self, "run"):
+            require(restart["status"] == "RESTARTED" and
+                    self.run["pid"] == restart["old_pid"] != restart["new_pid"] == admitted.run["pid"]
+                    and self.run["nonce"] == admitted.run["nonce"] and self.run["head"] == admitted.run["head"]
+                    and channel == self.channel and bots == self.bots and url == self.url, "restart-identity")
+        self.client, self.run, self.url = client, admitted.run, url
+        self.channel, self.bots = channel, bots
+
+    def get(self, route):
+        return driver.request_json(self.url + "/api/" + route, deadline, max_body_bytes=2097152)
+
+    def mailbox(self, provider):
+        return observed_target_mailbox(self.get("health/detail"), self.channel, provider)
+
+    def idle(self, provider):
+        box = self.mailbox(provider)
+        return box is not None and not _mailbox_busy_reasons(box)
+
+    def active(self, msg):
+        box = self.mailbox(C)
+        return box and str(box.get("active_user_message_id")) == msg and box.get("has_cancel_token")
+
+    def session(self, provider, old=None):
+        def read():
+            binding = self.get(f"agents/{self.channel}/session-evidence")
+            require(binding["channel_id"] == self.channel and binding["agent_id"] == C
+                    and binding["provider"] == provider, "selected-provider")
+            sid = binding.get("raw_provider_session_id")
+            if sid and sid != old and binding.get("session_key"):
+                return sid, binding["session_key"]
+        return until(read, "session-identity", 12)
+
+    def send(self, text):
+        global last_message
+        msg = self.client.send_prompt(self.channel, text)
+        last_message = msg
+        self.after = self.after or msg
+        return msg
+
+    def question(self, name, provider, instruction, result):
+        marker = "S" + word()
+        prompt = f"Reply with the joined prefix 'S' + '{marker[1:]}' followed by {instruction}"
+        msg = self.send(prompt)
+        self.sent[name] = msg
+        self.expected[marker] = (name, provider, result)
+        return msg
+
+    def scan(self):
+        global last_message
+        rows = self.client.messages(self.channel, self.after)
+        require(len(rows) < 100, "observation-overflow")
+        self.rows.update((row["id"], row) for row in rows)
+        for row in rows:
+            body = self.relay.relay_body(row)
+            if not body:
+                continue
+            author = row["author"]["id"]
+            if (author in (self.bots[C], self.bots[X]) and
+                    (row.get("content") or "").startswith("-# 💭 생각\n") and
+                    not (row.get("message_reference") or {}).get("message_id")):
+                continue
+            for marker, (name, provider, result) in self.expected.items():
+                if marker not in body:
+                    continue
+                if author != self.bots[provider]:
+                    last_message = self.sent[name]
+                    role = next((p for p in (C, X) if author == self.bots[p]), "other")
+                    print(f"answer {name} reply={row['id']} expected={provider} actual={role}", flush=True)
+                    raise Failure("wrong-bot")
+                require(int(row["id"]) > int(self.sent[name]), "early-reply")
+                require(body.count(marker) == 1 and self.answers.get(name, row["id"]) == row["id"],
+                        "duplicate-" + name)
+                if result:
+                    result(body.strip(), marker)
+                self.answers[name] = row["id"]
+                stamp = row.get("edited_timestamp") or row["timestamp"]
+                self.times.setdefault(name, datetime.fromisoformat(stamp.replace("Z", "+00:00")))
+        for msg, (provider, valid) in self.commands.items():
+            replies = [row for p in (C, X) for row in driver.command_replies(rows, self.channel, msg, self.bots[p])]
+            require(len(replies) <= 1, "duplicate-command")
+            if replies:
+                reply = replies[0]
+                if reply["author"]["id"] != self.bots[provider] or not valid(reply["content"]):
+                    role = next((p for p in (C, X) if reply["author"]["id"] == self.bots[p]), "other")
+                    refused = reply["content"].strip() == "AI를 바꾸지 못했어요."
+                    print(f"command {msg} reply={reply['id']} expected={provider} actual={role} "
+                          f"model_refused={refused}", flush=True)
+                    raise Failure("command-refused")
+        return rows
+
+    def audit(self):
+        self.scan()
+        require(self.answers.keys() == self.sent.keys(), "missing-reply")
+        for row in self.rows.values():
+            if not self.relay.relay_body(row):
+                continue
+            ref = (row.get("message_reference") or {}).get("message_id")
+            if ref in self.sent.values():
+                names = [name for name, mid in self.sent.items() if mid == ref]
+                require(row["id"] in [self.answers[name] for name in names], "extra-reply")
+        require(self.idle(C) and self.idle(X), "not-drained")
+
+    def command(self, provider, text, valid, sent=None):
+        msg = sent or self.send(text)
+        self.commands[msg] = (provider, valid)
+        replies = until(lambda: driver.command_replies(self.scan(), self.channel, msg, self.bots[provider]),
+                        "command-reply", 20)
+        return replies[0]["id"]
+
+    def choose(self, source, target, sent=None):
+        return self.command(source, "!model " + target,
+                            lambda body: body.strip() == f"다음 답변 AI로 {target}를 선택했어요.", sent)
+
+    def wait_answer(self, name):
+        global last_message
+        last_message = self.sent[name]
+        def check():
+            self.scan()
+            return self.answers.get(name)
+        return until(check, "missing-" + name)
+
+    def proof(self, name, provider, background=False):
+        global last_message
+        last_message = self.sent[name]
+        turn = f"discord:{self.channel}:{self.sent[name]}"
+        def recorded():
+            data = self.get(f"agents/{C}/transcripts?channel_id={self.channel}&limit=20&events=summary")
+            found = [r for r in data["transcripts"] if r["turn_id"] == turn]
+            if not found:
+                return False
+            require(len(found) == 1 and found[0]["provider"] == provider and found[0]["channel_id"] == self.channel,
+                    "turn-owner-" + name)
+            marker = next(m for m, (n, _, _) in self.expected.items() if n == name)
+            require(marker in found[0]["assistant_message"], "turn-body-" + name)
+            return background or self.idle(provider)
+        until(recorded, "turn-unsettled-" + name, 15)
+
+    def ask(self, name, provider, instruction, expected):
+        self.question(name, provider, instruction + " No tools or other text.", exact(name, expected))
+        self.wait_answer(name)
+        self.proof(name, provider)
+
+    def roundtrip(self):
+        self.amber, self.jade = word(), word()
+        self.ask("seed", C, f"' AMBER {self.amber}'. Remember that AMBER value.", " AMBER " + self.amber)
+        first, _ = self.session(C)
+        self.choose(C, X)
+        self.ask("out", X, f"' AMBER <earlier AMBER value> JADE {self.jade}'. Remember JADE.",
+                 f" AMBER {self.amber} JADE {self.jade}")
+        self.session(X)
+        self.choose(X, C)
+        self.ask("back", C, "' JADE <JADE value just given by the other assistant>'.", " JADE " + self.jade)
+        require(self.session(C)[0] == first, "return-session")
+
+    def busy(self, restart):
+        global last_message
+        name = "reboot" if restart else "batch"
+        hold, done = "H" + word(), "D" + word()
+        seconds = 26 if restart else 19
+        active = self.send(
+            "I'm testing message delivery while this channel is busy. I need a real foreground task "
+            "between two short status messages so I can check whether queued messages survive a switch. "
+            f"Output only the concatenation of 'H' and '{hold[1:]}' now. Then run Bash once in the foreground "
+            f"with run_in_background=false: sleep {seconds}. After it ends, output only the concatenation of "
+            f"'D' and '{done[1:]}'. Do not start a background job.")
+        self.sent[name] = active
+        self.expected[hold] = (name, C, None)
+        self.expected[done] = (name + "-end", C, None)
+        self.sent[name + "-end"] = active
+        self.wait_answer(name)
+        if not self.active(active):
+            raise Unobserved("not-busy")
+        def queued(item, owner, mid):
+            def waiting():
+                q = self.get(f"channels/{self.channel}/queued-inputs?provider={owner}")
+                require(q["channel_id"] == self.channel, "wrong-queue")
+                if q["provider"] is None and q.get("count") == 0 and q["inputs"] == []:
+                    return False
+                require(q["provider"] == owner, "wrong-queue")
+                count = sum(r["message_id"] == mid for r in q["inputs"])
+                require(count <= 1, "pending-duplicate")
+                return count == 1
+            until(waiting, "pending-missing", 8, 0.01 if owner == C else 0.04)
+            print(f"queued {item} {mid} {owner} at={time.time():.3f}", flush=True)
+            return item
+        pending = []
+        if restart:
+            ack = self.choose(C, X)
+        else:
+            item = name + "-a"
+            first = self.question(item, X, "nothing. No tools.", exact(item, ""))
+            try:
+                pending.append(queued(item, C, first))
+            except Failure as error:
+                if str(error) == "pending-missing":
+                    self.unsampled = (item, first)
+                    raise Unobserved("no-pre-switch-queue-sample") from error
+                raise
+            command = self.send("!model " + X)
+            require(int(first) < int(command), "selection-order")
+            ack = self.choose(C, X, command)
+            require(int(command) < int(ack), "selection-order")
+            last_message = first
+            try:
+                queued(item, X, first)
+            except Failure as error:
+                if str(error) == "pending-missing" and self.joined_before_transfer(first):
+                    raise Unobserved("joined-active-turn") from error
+                raise
+        item = name + "-b"
+        second = self.question(item, X, "nothing. No tools.", exact(item, ""))
+        require(int(ack) < int(second), "selection-order")
+        pending.append(queued(item, X, second))
+        self.scan()
+        require(self.active(active) and name + "-end" not in self.answers and
+                not any(item in self.answers for item in pending), "busy-window")
+        if restart:
+            result = keeper.restart(Path(self.client.admission.manifest["root"]))
+            self.connect(result)
+            self.session(X)
+        self.wait_answer(name + "-end")
+        last = self.times[name + "-end"]
+        require(datetime.fromisoformat(self.rows[ack]["timestamp"].replace("Z", "+00:00")) < last, "early-finish")
+        for item in pending:
+            self.wait_answer(item)
+            require(self.times[item] > last, "reply-order")
+            last = self.times[item]
+        for item in pending:
+            self.proof(item, X)
+        self.proof(name + "-end", C)
+        if restart:
+            self.ask("still", X, "nothing. No tools.", "")
+        self.old_x, _ = self.session(X)
+        self.choose(X, C)
+
+    def joined_before_transfer(self, mid):
+        try:
+            raw = driver.instance_log(self.client.admission.manifest, tail=True)
+            log = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw.decode(errors="replace"))
+            return (f'channel_id={self.channel} message_id={mid} source="native_consumed" '
+                    'emoji=➕ action="add" success=true') in log
+        except Exception:
+            return False
+
+    def clear(self):
+        tag = "B" + word()
+        def completed_task(body, marker):
+            match = re.fullmatch(re.escape(marker) + r" (\d+) (\d+)", body)
+            require(match is not None, "task-output")
+            begin, end = map(int, match.groups())
+            require(self.launched - 1 <= begin <= self.clearing < self.cleared < end <= time.time() + 1
+                    and end - begin >= 21, "task-lifetime")
+        self.launched = time.time()
+        command = ('python3 -c "import time; a=int(time.time()); time.sleep(22); '
+                   f"print('B'+'{tag[1:]}',a,int(time.time()))" + '"')
+        self.question("armed", C,
+            "nothing for the initial reply. The entire initial reply must be exactly 17 characters on one line. "
+            "Do not describe the command, its status or your plans. Before that reply run Bash exactly once with run_in_background=true "
+            f"and command: {command}\nDo not wait or poll. Finish the initial reply immediately. "
+            "When the task completion notification arrives, send only its exact stdout line including both timestamps. "
+            "Read that task's output if necessary.", exact("armed", ""))
+        self.sent["complete"] = self.sent["armed"]
+        self.expected[tag] = ("complete", C, completed_task)
+        try:
+            self.wait_answer("armed")
+        except Failure as error:
+            if str(error) == "content-armed":
+                raise Unobserved("invalid-initial-task-reply") from error
+            raise
+        self.proof("armed", C, background=True)
+        old_c, _ = self.session(C)
+        self.clearing = time.time()
+        self.cleared = float("inf")
+        ack = self.command(C, "!clear", driver.is_clear_success)
+        self.cleared = time.time()
+        require(int(self.wait_answer("complete")) > int(ack), "task-before-clear")
+        for p, old in [(C, old_c), (X, self.old_x)]:
+            if p == X:
+                self.choose(C, X)
+            self.ask("fresh-" + p, p,
+                     "' EMPTY' if no AMBER or JADE values are known in this conversation. "
+                     "Otherwise append all known values instead.", " EMPTY")
+            self.session(p, old)
+
+    def selected(self):
+        binding = self.get(f"agents/{self.channel}/session-evidence")
+        require(binding["channel_id"] == self.channel and binding["agent_id"] == C
+                and binding["provider"] in (C, X), "channel-identity")
+        return binding["provider"]
+
+    def select(self, target):
+        source = self.selected()
+        if source != target:
+            self.choose(source, target)
+            require(self.selected() == target, "selected-provider")
+
+    def prepare(self, stage):
+        self.select(C)
+        if stage in ("idle", "chain"):
+            return
+        if stage == "clear":
+            amber = word()
+            self.ask("prepare-c", C, f"' AMBER {amber}'. Remember AMBER.", " AMBER " + amber)
+        self.choose(C, X)
+        jade = word()
+        self.ask("prepare-x", X, f"' JADE {jade}'. Remember JADE.", " JADE " + jade)
+        self.old_x, _ = self.session(X)
+        self.choose(X, C)
+        self.session(C)
+
+    def run_all(self, stage="chain"):
+        global phase
+        with driver.load_assertions(self.bots) as self.relay:
+            self.prepare(stage)
+            actions = {"idle": self.roundtrip, "busy": lambda: self.busy(False),
+                       "restart": lambda: self.busy(True), "clear": self.clear}
+            for phase in actions if stage == "chain" else [stage]:
+                action = actions[phase]
+                begin = time.monotonic()
+                try:
+                    action()
+                    completed.append(phase)
+                finally:
+                    durations[phase] = time.monotonic() - begin
+            phase = "audit"
+            time.sleep(3)
+            self.audit()
+
+
+def exact(name, suffix):
+    def check(body, marker):
+        require(body == marker + suffix, "content-" + name)
+    return check
+
+
+def elapsed():
+    return " ".join(f"{stage}={seconds:.2f}s" for stage, seconds in durations.items())
+
+
+def server_tail(probe):
+    try:
+        log = driver.instance_log(probe.client.admission.manifest, tail=True)
+        lines = log.decode(errors="replace").splitlines()
+        for line in lines[-20:]:
+            line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line)
+            line = re.sub(r"[\x00-\x1f\x7f]", " ", line)
+            line = re.sub(r"(?i)(?:token|password|authorization|api[_-]?key|secret|cookie|private[_-]?key)\b[\"']?\s*[:=].*", "<redacted>", line)
+            line = re.sub(r"https?://\S+|\S+@\S+|[\w.-]{40,}", "<redacted>", line)
+            print("server |", line)
+        if last_message:
+            hit = f"intake_stage msg_id={last_message} "
+            if any("공식 통신 프로그램이 설치되어 있지 않아요." in line
+                   and "handoff refused before start" in line and str(probe.channel) in line for line in lines):
+                print("server hint | missing ACP adapter on this channel, use prepare --acp-agents")
+            for line in lines:
+                if hit in line:
+                    fields = re.findall(r"\b(?:stage|since_created_ms|wait_ms|held_ms|provider|result|reason)=[a-zA-Z0-9_]{1,64}\b",
+                                        line.partition(hit)[2])
+                    print("intake |", last_message, *fields)
+            for row in probe.rows.values():
+                if int(row["id"]) <= int(last_message):
+                    continue
+                author = (row.get("author") or {}).get("id")
+                role = next((name for name, uid in probe.bots.items() if uid == author), "other")
+                text = row.get("content") or ""
+                marker = any(key in text for key, (name, _, _) in probe.expected.items()
+                             if probe.sent.get(name) == last_message)
+                print("reply |", row["id"], role, "marker", marker, "chars", len(text),
+                      "embeds", len(row.get("embeds") or []))
+    except Exception as error:
+        print("server | unavailable", type(error).__name__)
+
+
+STAGES = ("idle", "busy", "restart", "clear")
+
+
+def reason(error):
+    return str(error) if isinstance(error, Failure) else type(error).__name__
+
+
+def one(instance, stage):
+    global start, deadline, phase, last_message
+    completed.clear()
+    durations.clear()
+    start = time.monotonic()
+    deadline = start + 236
+    phase, last_message = "setup", None
+    count = 4 if stage == "chain" else 1
+    probe = original = None
+    signal.alarm(237)
+    rc = 0
+    try:
+        probe = Switch(instance)
+        original = probe.selected()
+        probe.run_all(stage)
+    except Exception as error:
+        rc = 2 if isinstance(error, Unobserved) or phase == "setup" else 1
+        label = "UNOBSERVED" if rc == 2 else "FAIL"
+        failed = stage if phase == "setup" else phase
+        print(f"{label} switch stage={failed} reason={reason(error)} passed={len(completed)}/{count} "
+              f"message={last_message or 'none'} {elapsed()} part={phase}", flush=True)
+        server_tail(probe)
+    finally:
+        signal.alarm(0)
+        if original is not None:
+            deadline = time.monotonic() + 36
+            signal.alarm(37)
+            try:
+                restore = Switch(instance)
+                with driver.load_assertions(restore.bots) as restore.relay:
+                    require(restore.channel == probe.channel and restore.bots == probe.bots,
+                            "restore-identity")
+                    def quiet():
+                        return restore.idle(C) and restore.idle(X)
+                    remaining = 15
+                    if rc and phase in ("busy", "restart"):
+                        unseen = getattr(probe, "unsampled", None)
+                        pending = unseen and not probe.joined_before_transfer(unseen[1])
+                        if pending:
+                            item, first = unseen
+                            restore.after = first
+                            restore.sent[item] = first
+                            restore.expected = {k: (item, C, v[2]) for k, v in probe.expected.items() if v[0] == item}
+                            restore.wait_answer(item)
+                            restore.proof(item, C)
+                        began = time.monotonic()
+                        until(quiet, "restore-busy", remaining)
+                        remaining -= time.monotonic() - began
+                        current = restore.selected()
+                        if rc == 2 and current != original and not pending:
+                            restore.ask("restore-ready", current, "nothing. No tools.", "")
+                    restore.select(original)
+                    if not quiet():
+                        until(quiet, "restore-busy", remaining)
+                    print(f"restored stage={stage} provider={original} channel=same", flush=True)
+            except Exception as error:
+                print(f"FAIL switch stage=restore reason={reason(error)} part={stage} "
+                      f"message={last_message or 'none'} {elapsed()}", flush=True)
+                server_tail(probe)
+                rc = 1
+            finally:
+                signal.alarm(0)
+    if not rc:
+        evidence = " ".join(f"{name}={provider}/1/{probe.times[name]:%H%M%S}"
+                            for name, provider, _ in probe.expected.values())
+        print(f"PASS switch {' '.join(completed)} elapsed={int(time.monotonic() - start)}s "
+              f"{elapsed()} UTC {evidence}", flush=True)
+    return rc
+
+
+def main():
+    signal.signal(signal.SIGALRM, timeout)
+    options = sys.argv[2:] or list(STAGES)
+    if len(sys.argv) < 2 or any(s not in STAGES + ("chain",) for s in options):
+        print("FAIL switch stage=admission reason=instance-or-stage")
+        return 1
+    results = [one(sys.argv[1], stage) for stage in options]
+    return 1 if 1 in results else 2 if 2 in results else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
