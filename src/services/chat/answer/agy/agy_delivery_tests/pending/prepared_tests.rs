@@ -2497,6 +2497,23 @@ fn typed_screen(case: TypedCase) {
             .map(|s| posts_of(rig, s)),
             [0, 1, 1, 1]
         );
+        if matches!(case, TypedCase::Restart) {
+            use crate::services::chat::button_cards::fixtures::AGY_MODELS;
+            use crate::services::chat::watch::activity::choice_window::CHOICE_WINDOWS;
+            {
+                let mut world = rig.world.lock().unwrap();
+                let screen = world.sessions.last_mut().unwrap();
+                screen.report("idle");
+                screen.screen = AGY_MODELS.to_owned();
+            }
+            let mut windows = CHOICE_WINDOWS.subscribe();
+            let asked = windows.wait_for(|all| {
+                let window = all.get(&channel).and_then(Option::as_ref);
+                window.is_some_and(|window| window.question.is_some())
+            });
+            let asked = tokio::time::timeout(Duration::from_secs(10), asked).await;
+            assert!(asked.is_ok(), "an idle screen never offered its menu");
+        }
         gate.lost();
     };
     settled_on(Dialect::Agy, false, None, workers, "one", run);

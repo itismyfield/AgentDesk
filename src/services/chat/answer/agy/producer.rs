@@ -1247,19 +1247,26 @@ impl ScreenHost for Hosted {
         let observed = self.0.observed_status(std::time::Instant::now());
         #[cfg(unix)]
         if let Ok(channel) = self.2.owner.channel_id.parse() {
-            let status = match &observed {
-                HostStatusObservation::Reported(r) => Some(r),
+            use crate::services::chat::watch::activity::choice_window;
+            let (status, question) = match &observed {
+                HostStatusObservation::Reported(r) => {
+                    let provider = &self.2.owner.provider;
+                    let Ok(menu) = choice_window::screen_question(provider, &self.0, r) else {
+                        return observed;
+                    };
+                    (Some(r), menu.filter(|_| self.2.external().is_none()))
+                }
                 HostStatusObservation::Unavailable(_) => return observed,
-                _ => None,
+                _ => (None, None),
             };
-            crate::services::chat::watch::activity::choice_window::observe(
+            choice_window::observe(
                 channel,
                 &self.2.owner,
                 &self.2.location,
                 &self.2.execution_nonce,
                 false,
                 status,
-                None,
+                question,
             );
         }
         observed

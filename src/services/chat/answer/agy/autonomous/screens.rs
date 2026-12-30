@@ -6,6 +6,7 @@ use crate::services::{
     chat::{
         external_sessions::binding::{Change, Window, screen_window, settle_ended},
         queue_dispatch::canary_workspace::watch_directory,
+        watch::supervisor::TICK,
     },
     session_host::{
         hosted::external_probe,
@@ -98,6 +99,12 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                     _ = owner.wait_for(|now| now.epoch()!=Some(epoch)) => return None,
                     _ = changed.changed() => false,
                     _ = tokio::time::sleep(Duration::from_secs(30)), if pending => true,
+                    _ = tokio::time::sleep(TICK), if !pending && host.is_some() => {
+                        if let Some((host, _)) = &host {
+                            let _ = host.status().await;
+                        }
+                        continue;
+                    }
                 };
                 if directory.1 != parent {
                     if !*changed.borrow_and_update() {

@@ -18,6 +18,14 @@ pub use producer::{
     replace_quiet, retire_recorded, stop_screen,
 };
 
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub async fn observe_screen_for_tests(
+    record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+) {
+    let screen = producer::hosted_screen(record, &Default::default()).unwrap();
+    screen.status().await.unwrap();
+}
+
 mod recovery;
 #[cfg(windows)]
 pub use recovery::scan_recorded_custody;
