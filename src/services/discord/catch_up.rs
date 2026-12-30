@@ -325,18 +325,14 @@ async fn catch_up_missed_messages_with_api<A: CatchUpDiscordApi + ?Sized>(
     provider: &ProviderKind,
 ) {
     let pending_retry_channels = collect_catch_up_retry_pending_channels(shared);
-    let pending_count = pending_retry_channels.len();
-    if pending_count > 0 {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] 🔁 catch-up: sweep observed {pending_count} pending retry checkpoint(s)"
-        );
-    }
-    run_catch_up_sweep(
-        CatchUpDeps::new(api, shared, provider)
-            .with_pending_retry_channels(&pending_retry_channels),
-    )
-    .await;
+    tracing::info!(target: "agentdesk::services::discord::catch_up",
+        provider = provider.as_str(), pending_retries = pending_retry_channels.len(),
+        "periodic catch-up sweep started"
+    );
+    let mut deps = CatchUpDeps::new(api, shared, provider)
+        .with_pending_retry_channels(&pending_retry_channels);
+    deps.gateway = super::outbound::bot_http::context(&shared.http).map(|ctx| ctx.cache.as_ref());
+    run_catch_up_sweep(deps).await;
 }
 
 async fn register_boot_catch_up_candidates(
@@ -425,7 +421,14 @@ async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
                             .shutting_down
                             .load(std::sync::atomic::Ordering::Acquire);
                         if current == Some(seq) && !stopping {
-                            catch_up_missed_messages(&http, &shared, &provider).await;
+                            let api = SerenityCatchUpDiscordApi { http: &http };
+                            let pending = collect_catch_up_retry_pending_channels(&shared);
+                            let mut deps = CatchUpDeps::new(&api, &shared, &provider)
+                                .with_pending_retry_channels(&pending);
+                            deps.boot = Some(register_candidates);
+                            deps.gateway = super::outbound::bot_http::context(&shared.http)
+                                .map(|ctx| ctx.cache.as_ref());
+                            run_catch_up_sweep(deps).await;
                         }
                     },
                 );
@@ -508,48 +511,15 @@ impl SweepBotIds {
     }
 }
 
-async fn resolve_scan_binding<A: CatchUpDiscordApi + ?Sized>(
-    context: &SweepContext<'_, A>,
+fn unlisted_thread<A: CatchUpDiscordApi + ?Sized>(
+    deps: &CatchUpDeps<'_, A>,
     channel: ChannelId,
-    binding: &mut Option<RuntimeChannelBindingStatus>,
-) -> RuntimeChannelBindingStatus {
-    if let Some(status) = *binding {
-        return status;
-    }
-    let status = context
-        .deps
-        .api
-        .resolve_runtime_channel_binding_status(context.deps.provider, channel)
-        .await;
-    *binding = Some(status);
-    status
-}
-
-#[derive(Default)]
-struct SweepState {
-    unowned_channels: HashSet<ChannelId>,
-    consumed_retry_states_this_cycle: HashMap<ChannelId, CatchUpRetryState>,
-    incomplete_recent_channels: HashSet<ChannelId>,
-    ttl_retired_channels: HashSet<ChannelId>,
-    open_barriers: HashMap<ChannelId, RetainedBarrier>,
-    phase1_read_through: HashMap<ChannelId, u64>,
-    fully_read_channels: HashSet<ChannelId>,
-}
-
-impl SweepState {
-    fn retire<A: CatchUpDiscordApi + ?Sized>(
-        &mut self,
-        context: &SweepContext<'_, A>,
-        candidate: &CatchUpChannelCandidate,
-        scan: retry_state::CatchUpChannelScan<'_>,
-    ) {
-        let channel = candidate.channel_id;
-        self.consumed_retry_states_this_cycle.remove(&channel);
-        self.open_barriers.remove(&channel);
-        self.fully_read_channels.remove(&channel);
-        self.unowned_channels.insert(channel);
-        retire_unowned_candidate(context.deps.shared, context.deps.provider, candidate, scan);
-    }
+) -> bool {
+    let parent = session_runtime::known_thread_parent(channel)
+        .unwrap_or_else(|| o_threads::policy_channel(deps.provider, channel.get()));
+    parent != channel.get()
+        && deps.announced(channel).is_none()
+        && deps.announced(ChannelId::new(parent)).is_some()
 }
 
 fn insert_retry_candidates<A: CatchUpDiscordApi + ?Sized>(
@@ -736,10 +706,11 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
     let mut candidates = collect_catch_up_channel_candidates(&dir, provider, bindings);
     insert_retry_candidates(&deps, &foreign_channels, &mut candidates);
     candidates.retain(|_, candidate| {
-        if !o_threads::has_foreign_owner(&foreign_channels, candidate.channel_id) {
-            return true;
+        let channel = candidate.channel_id;
+        if !o_threads::has_foreign_owner(&foreign_channels, channel) {
+            return boot.is_some() || !unlisted_thread(&deps, channel) || deps.retry_owed(channel);
         }
-        if let Some(scan) = try_channel_scan(shared, candidate.channel_id, None) {
+        if let Some(scan) = try_channel_scan(shared, channel, None) {
             retire_unowned_candidate(shared, provider, candidate, scan);
         }
         false
@@ -809,7 +780,6 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
     let mut boot_scans = boot_scan::BootScans::default();
     let sweep_started = Instant::now();
     let (mut dirty, mut pending) = prioritize_candidates(&context.deps, candidates, &active).await;
-    let mut deferred = VecDeque::<(CatchUpChannelCandidate, _, _, _)>::new();
     let mut scans = FuturesUnordered::new();
     let mut limit = 1;
     'sweep: loop {
@@ -821,74 +791,55 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
         };
         tokio::pin!(gap);
         loop {
-            let more = !pending.is_empty() || !deferred.is_empty();
+            let more = !pending.is_empty();
             tokio::select! {
                 biased;
-                Some((first, second, later)) = scans.next() => {
+                Some((first, second)) = scans.next() => {
                     total_recovered += first;
                     phase2_recovered += second;
-                    if let Some(work) = later {
-                        deferred.push_back(work);
-                    }
                 }
                 _ = &mut gap, if more && scans.len() < limit => break,
                 else => break 'sweep,
             }
         }
-        limit = if boot.is_some() && dirty == 0 && deferred.is_empty() {
+        limit = if boot.is_some() && dirty == 0 {
             BOOT_SCAN_CONCURRENCY
         } else {
             1
         };
-        let live = if paced {
+        let next = if paced {
             scanned = false;
             let mut hints = shared.restart.live_history_waiters();
-            std::iter::from_fn(|| hints.pop_front()).find_map(|id| {
-                let held = deferred.iter().position(|(c, ..)| c.channel_id == id);
-                let unread = pending.iter().position(|c| c.channel_id == id);
-                held.or(unread).map(|_| (held, unread))
-            })
+            std::iter::from_fn(|| hints.pop_front())
+                .find_map(|id| pending.iter().position(|c| c.channel_id == id))
+                .unwrap_or(0)
         } else {
-            None
+            0
         };
-        let (held, unread) = live.unwrap_or(((dirty == 0).then_some(0), None));
-        let (candidate, prior, announced, _finished) = if let Some(work) =
-            held.and_then(|at| deferred.remove(at))
-        {
-            work
-        } else {
-            let next = unread.unwrap_or(0);
-            let candidate = pending.remove(next).unwrap();
-            dirty -= usize::from(next < dirty);
-            let channel = candidate.channel_id;
-            let finished = boot.map(|_| shared.finishing_restart(channel, RestartWork::History));
-            (candidate, None, context.deps.announced(channel), finished)
-        };
+        let candidate = pending.remove(next).unwrap();
+        dirty -= usize::from(next < dirty);
         let channel = candidate.channel_id;
+        let finished = boot.map(|_| shared.finishing_restart(channel, RestartWork::History));
         if boot.is_none()
             && shared.restart.channel_recovery.get().is_some()
             && shared.restart_work_in_scope(channel, RestartWork::History)
         {
             continue;
         }
-        if prior.is_some() && !boot_allowed().await
-            || !o_threads::candidate_allowed(
-                &*shared.settings.read().await,
-                provider,
-                &candidate,
-                &context.foreign_channels,
-            )
-        {
+        if !o_threads::candidate_allowed(
+            &*shared.settings.read().await,
+            provider,
+            &candidate,
+            &context.foreign_channels,
+        ) {
             continue;
         }
-        if prior.is_none()
-            && boot.is_some()
-            && boot_scans.skips(
-                announced,
-                scan_progress::read(channel),
-                context.deps.retry_owed(channel),
-            )
-        {
+        let announced = context.deps.announced(channel);
+        if boot_scans.skips(
+            announced,
+            scan_progress::read(channel),
+            context.deps.retry_owed(channel),
+        ) {
             continue;
         }
         if boot.is_none() && should_pace_before_scan(scanned) {
@@ -896,38 +847,18 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
         }
         scanned = true;
         scans.push(async move {
-            let mut recovered = 0;
-            let (mut state, recent, mut binding) = if let Some(prior) = prior {
-                prior
+            let _finished = finished;
+            let mut first = phase1_sweep::scan_channel(context, &candidate, bots).await;
+            let second = if let Some(recent) = first.recent.take() {
+                phase2_sweep::scan_channel(context, channel, &mut first.retained, bots, recent)
+                    .await
             } else {
-                let mut binding = None;
-                let mut state = SweepState::default();
-                let first =
-                    phase1_sweep::scan_channel(context, &candidate, &mut state, &mut binding, bots)
-                        .await;
-                recovered = first.recovered;
-                if live.is_none()
-                    && dirty != 0
-                    && state.open_barriers.is_empty()
-                    && state.consumed_retry_states_this_cycle.is_empty()
-                    && !context.deps.retry_owed(channel)
-                {
-                    let prior = Some((state, first.recent, binding));
-                    return (recovered, 0, Some((candidate, prior, announced, _finished)));
-                }
-                (state, first.recent, binding)
+                0
             };
-            let second = phase2_sweep::scan_channel(
-                context,
-                &candidate,
-                &mut state,
-                &mut binding,
-                bots,
-                recent,
-            )
-            .await;
             if let Some(announced) = announced
-                && state.fully_read_channels.contains(&channel)
+                && first.fully_read
+                && scan_wall_time.signed_duration_since(MessageId::new(announced).created_at())
+                    >= chrono::Duration::minutes(1)
             {
                 scan_progress::advance(
                     provider,
@@ -936,21 +867,18 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
                     scan_progress::Origin::ObservedFrontier,
                 );
             }
-            if let Some(retained) = state.open_barriers.get(&channel)
+            if let Some(retained) = first.retained
                 && !retained.exhausted
             {
                 arm_catch_up_retry_preserving_prior(
                     shared,
                     channel,
                     retained.retry_after,
-                    state
-                        .consumed_retry_states_this_cycle
-                        .get(&channel)
-                        .copied(),
+                    first.consumed_retry,
                     clock,
                 );
             }
-            (recovered, second, None)
+            (first.recovered, second)
         });
     }
     if boot.is_some() {
@@ -1551,7 +1479,6 @@ mod catch_up_recovery_tests {
                 fetch_failures: 2,
                 deferred_rearms: 0,
                 armed_at: older_armed_at,
-                phase2_range: None,
             },
         );
 
@@ -1562,7 +1489,6 @@ mod catch_up_recovery_tests {
                 fetch_failures: 1,
                 deferred_rearms: 0,
                 armed_at: newer_armed_at,
-                phase2_range: None,
             },
         )]);
 
@@ -1856,7 +1782,6 @@ mod catch_up_recovery_tests {
                 fetch_failures: 1,
                 deferred_rearms: 0,
                 armed_at,
-                phase2_range: None,
             };
             let retry_checkpoints = HashMap::from([(channel_id, retry_state)]);
 
@@ -1892,7 +1817,6 @@ mod catch_up_recovery_tests {
             fetch_failures: 0,
             deferred_rearms: CATCH_UP_RETRY_DEFERRED_REARM_LIMIT,
             armed_at,
-            phase2_range: None,
         };
         assert!(
             rearm_catch_up_retry_after_defer(
@@ -1920,7 +1844,6 @@ mod catch_up_recovery_tests {
             fetch_failures: 0,
             deferred_rearms: CATCH_UP_RETRY_DEFERRED_REARM_LIMIT - 1,
             armed_at,
-            phase2_range: None,
         };
         assert_eq!(
             rearm_catch_up_retry_after_defer(
@@ -1949,7 +1872,6 @@ mod catch_up_recovery_tests {
             fetch_failures: 0,
             deferred_rearms: CATCH_UP_RETRY_DEFERRED_REARM_LIMIT + 1,
             armed_at: Instant::now(),
-            phase2_range: None,
         };
         shared.catch_up_retry_pending.insert(channel_id, hold);
         let finish = super::retry_state::finish_hold_scan;
