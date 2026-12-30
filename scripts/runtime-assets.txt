@@ -11,6 +11,11 @@ prompts/adk-api-usage.md
 scripts/_defaults.sh
 scripts/install-windows-runtime-task.ps1
 scripts/agentdesk-dcserver.service
+scripts/agentdesk-wsl-follow.service
+scripts/wsl-follow-release.sh
+scripts/package_release.py
+scripts/release_source.py
+scripts/verify_release_artifacts.py
 scripts/install-windows-worker-firewall.ps1
 scripts/runtime-assets.txt
 scripts/install_runtime_assets.py

@@ -1,0 +1,40 @@
+stateDiagram-v2
+    [*] --> Deploy
+    Deploy --> [*] : 단독 배포, 미설정 또는 Mac 실패
+    Deploy --> Trigger : 두 Mac 성공, 비동기 서비스 시작
+    Trigger --> Offline : 연결 실패 기록 후 배포 완료
+    Offline --> Boot : 다음 WSL 기동
+    [*] --> Boot : WSL 사용자 서비스 기동
+    Boot --> Lock : 서버 시작 전
+    Trigger --> Lock : WSL 연결 성공
+    Lock --> [*] : 중복 실행
+    Lock --> Recover : 단독 실행
+    Recover --> Compare : 중단된 교체 복원, 소유 브랜치 정리
+    Compare --> [*] : 같은 판
+    Compare --> Stop : 두 Mac 불일치 또는 상태 확인 실패
+    Compare --> Find : 검증된 후속 커밋
+    Find --> CheckTarget : 동일 커밋의 성공한 Linux 산출물
+    Find --> Dispatch : 산출물 없음, 서버가 꺼져 있으면 옛 판으로 먼저 시작 후 임시 브랜치 생성
+    Dispatch --> Watch : 발행 없이 Linux 실행 번호 수신
+    Dispatch --> Cleanup : 요청 실패
+    Watch --> Cleanup : 성공, 실패 또는 취소
+    Cleanup --> CheckTarget : 실행 출처 일치, 소유 브랜치만 정리
+    Cleanup --> Retry : 실패, 취소 또는 실행 불일치
+    Cleanup --> Stop : 정리 실패, 다음 실행에서 재확인
+    CheckTarget --> Verify : 목표 유지
+    CheckTarget --> Retarget : 목표 변경
+    Verify --> Wait : 실행 보고와 아카이브, 바이너리 검증 성공
+    Verify --> Retry : 커밋 또는 해시 불일치
+    Wait --> Wait : 활성 세션, 진행 중인 턴 또는 종료 처리
+    Wait --> Retarget : 대기 중 목표 변경
+    Retarget --> Compare : 이전 후보 폐기 후 한 번만 재선택
+    Retarget --> Stop : 두 번째 변경
+    Wait --> Swap : 유휴, 목표 재확인, 원본 보관
+    Swap --> Register : 교체 후 서버 시작 또는 재시작
+    Register --> [*] : 새 부팅과 실행 파일 일치, 원본 보관 해제
+    Swap --> Restore : 교체 실패
+    Register --> Restore : 등록 실패 또는 목표 변경
+    Restore --> Retry : 복원 및 재시작
+    Retry --> Compare : 첫 실패
+    Retry --> Stop : 같은 판 두 번째 실패 또는 권한 부족
+    Stop --> [*] : 노드에 원인 기록

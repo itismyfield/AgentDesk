@@ -10,6 +10,51 @@ export DEPLOY_ALL_NODES=1 DEPLOY_PEER_INVOCATION=0 DEPLOY_SSH_CONNECT_TIMEOUT=1
 DEPLOY_BUILT_SOURCE_SHA="$(printf '%040d' 1)"
 advance=0
 _migration_floor_may_advance() { [ "$advance" = 1 ]; }
+(
+    export HOME="$ADK_REL" DEPLOY_BUILT_SOURCE_SHA
+    export PATH="$ADK_REL/bin:/usr/bin:/bin"
+    mkdir bin
+    cat >bin/ssh <<'EOF'
+#!/bin/bash
+echo "$*" >>"$HOME/wsl.calls"
+read -r -t 5 _ <&5 || { echo blocked >"$HOME/blocked"; exit 90; }
+exit 255
+EOF
+    chmod +x bin/ssh
+    mkfifo offline
+    for fn in _deploy_to_all_peers _finish_cluster_stage _schema_order_peers _run_peers_first; do
+        eval "$(awk -v begin="$fn() {" '$0 == begin {body=1} body {print} body && /^}$/ {exit}' \
+            "$SCRIPT_DIR/lib/deploy_peers.sh" "$SCRIPT_DIR/lib/deploy_schema_order.sh")"
+    done
+    _resolve_deploy_peers() { echo mac-peer; }
+    _doctor_migration_snapshot() { echo ' pending=[] '; }
+    _deploy_to_one_peer() { [ "$mock_result" != fail ]; }
+    awk '/^_finish_windows_leg$/ {tail=1} tail {print}' "$SCRIPT_DIR/deploy-release.sh" >finish.sh
+    export STAGED_BINARY=fixture DEPLOY_RUN_STARTED="$SECONDS"
+    for mock_result in unconfigured fail pass; do
+        if [ "$mock_result" = fail ]; then echo 'wsl-fixture' >config/deploy-wsl-node.txt; fi
+        rc=0
+        (
+            export SCHEMA_PEERS_FIRST_STATE="" SCHEMA_PEERS_FIRST_FAILED=0
+            _run_peers_first || exit 1
+            export DEPLOY_OK=1
+            . ./finish.sh
+            echo offline >&5
+            wait
+        ) 5<>offline || rc=$?
+        if [ "$mock_result" = fail ]; then
+            [ "$rc" = 1 ] && [ ! -s wsl.calls ] || exit 1
+        elif [ "$mock_result" = unconfigured ]; then
+            [ "$rc" = 0 ] && [ ! -s wsl.calls ] || exit 1
+        else
+            [ "$rc" = 0 ] || exit 1
+            grep -q 'wsl-fixture systemctl --user --no-block start agentdesk-wsl-follow.service' wsl.calls ||
+                { echo 'FAIL: two Macs succeeded but no WSL service request'; exit 1; }
+            [ ! -e blocked ] && [ "$(wc -l <wsl.calls)" -eq 1 ] || exit 1
+            grep -q 'unreachable' logs/deploy-wsl.log
+        fi
+    done
+)
 ssh() {
     local frame cmd
     IFS= read -r frame && [[ $frame == *. ]] || { echo incomplete-script; return 1; }

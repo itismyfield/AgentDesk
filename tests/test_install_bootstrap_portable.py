@@ -170,6 +170,20 @@ if [ "$1" = onboarding ]; then echo '{"state":"ready","field":"database"}'; fi
         )
         self.assertIn('node "$SCRIPT_DIR/check-dashboard-install-state.mjs" "$dashboard_dir"', deploy)
 
+    def test_release_dispatch_build_targets(self):
+        linux = "x86_64-unknown-linux-gnu"
+        platforms = {linux, "aarch64-apple-darwin", "x86_64-pc-windows-msvc"}
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        jobs = yaml.safe_load(workflow)["jobs"]
+        builds = [jobs[name] for name in jobs["publish"]["needs"] if "strategy" in jobs[name]]
+        for job in builds:
+            self.assertIsInstance(job["strategy"]["matrix"], dict, "release runners must be known before dispatch")
+        for linux_only, expected in [(False, platforms), (True, {linux})]:
+            enabled = {None: True, "${{ !inputs.linux_only }}": not linux_only}
+            targets = [row["target"] for job in builds if enabled[job.get("if")]
+                       for row in job["strategy"]["matrix"]["include"]]
+            self.assertCountEqual(targets, expected)
+
     def test_dashboard_workflows_require_high_audit(self):
         command = re.compile(r"^(?:bash\s+)?(?:\./)?scripts/verify-dashboard\.sh(?:\s|$)", re.M)
         for filename in ("ci-pr.yml", "ci-nightly.yml", "release.yml"):
