@@ -1277,7 +1277,7 @@ impl ScreenHost for Hosted {
                 HostStatusObservation::Unavailable(_) => return observed,
                 _ => (None, None),
             };
-            let epoch = self.1.current().epoch();
+            let epoch = self.1.subscribe().borrow().epoch();
             if epoch.is_none()
                 || matches!(&self.3, Some((e, open)) if Some(*e) != epoch || !*open.borrow())
                 || crate::services::session_host::execution_closing(&self.2.execution_nonce)
