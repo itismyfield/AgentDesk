@@ -54,7 +54,7 @@ const pairingSchema = z.object({
     dm_state: z.enum(["pending", "sent", "failed"]),
   }),
 });
-const sessionSchema = z.object({ authenticated: z.boolean() });
+const sessionSchema = z.object({ authenticated: z.boolean(), user: z.object({ id: z.string() }).nullish(), expires_at: z.string().nullish() });
 const refusalSchema = z.object({ context: z.object({ reason: z.string() }) });
 
 export type DecisionPageResponseInput = WireInput<typeof pageSchema, Wire.DecisionPageResponse>;
@@ -68,7 +68,7 @@ export type DecisionPage = z.infer<typeof pageSchema>;
 export type Answered = z.infer<typeof answeredSchema>;
 export type Pairing = z.infer<typeof pairingSchema>["pairing"];
 
-const QUIET = { suppressErrorToast: true } as const;
+const QUIET = { suppressErrorToast: true, cache: "no-store" } as const;
 const post = (body: unknown, signal?: AbortSignal) => ({ ...QUIET, method: "POST", body: JSON.stringify(body), signal });
 const decisionPath = (id: string) => `/api/decision-inbox/${encodeURIComponent(id)}`;
 

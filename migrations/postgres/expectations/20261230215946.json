@@ -1,0 +1,8 @@
+[
+  "not_null_column:decision_requests.scope",
+  "not_null_column:decision_publications.place",
+  "column:decision_publications.dm_channel_id",
+  "column:decision_publications.dm_message_id",
+  "column:decision_publications.deleted_at",
+  "not_null_column:decision_followups.place"
+]

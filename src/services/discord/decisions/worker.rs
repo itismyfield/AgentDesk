@@ -11,7 +11,7 @@ use super::publication::Audience;
 use super::runtime::{LOCK, WAKE, binding};
 use super::{discussion as replies, followup, publication};
 use crate::db::decisions::discussion;
-use crate::db::decisions::requests::{self, Lifecycle, PublicationState, RequestRow};
+use crate::db::decisions::requests::{self, PublicationState, RequestRow};
 use crate::db::postgres::PooledAdvisoryLock;
 use crate::services::chat::outbound::bot_http::BotHandles;
 use crate::services::chat::queue::waiting_inputs::load_waiting_queue;
@@ -33,12 +33,14 @@ pub fn spawn(shared: &Arc<SharedData>, registry: Arc<HealthRegistry>, bots: Arc<
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(SWEEP);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut wake = Box::pin(WAKE.notified());
         loop {
             tokio::select! {
                 _ = tick.tick() => {},
-                _ = WAKE.notified() => {},
+                _ = &mut wake => {},
                 _ = grants.changed() => {},
             }
+            wake.set(WAKE.notified());
             let (Some(shared), Some(registry), Some(bots)) =
                 (shared.upgrade(), registry.upgrade(), bots.upgrade())
             else {
@@ -130,76 +132,108 @@ async fn process_locked(
         let request = requests::load(pool, id).await?;
         request.ok_or_else(|| Error::from("decision request unavailable"))
     };
-    let mut request = load().await?;
+    let request = load().await?;
     if !shared.delivery_ready(request.target_channel_id.parse()?) {
         return Ok(());
     }
     let Some(audience) = Audience::of(shared, &request).await else {
         return Ok(());
     };
-    if request.publication.publication == Pending && request.closed_at.is_none() {
-        let (logical, provider) = binding(pool, &request).await?;
-        let bound = registry.bound(logical, &provider).await?;
-        if !std::ptr::eq(bound.as_ref(), shared) {
+    if request.closed_at.is_none()
+        && request.selected_at.is_none()
+        && request
+            .expires_at
+            .is_some_and(|at| at <= chrono::Utc::now())
+    {
+        let mut tx = pool.begin().await?;
+        discussion::end_if_decided(&mut tx, id).await?;
+        tx.commit().await?;
+    }
+    let sync = async |place: &str, refresh: bool| -> Result<(), Error> {
+        if request.scope != "both" && request.scope != place {
             return Ok(());
         }
-        publication::publish(pool, bots, ctx, &request, audience.recipient).await?;
-        request = load().await?;
-    }
-    let own = (Some(bot.to_string()), Some(app.to_string()));
-    if own
-        != (
-            request.provider_bot_id.clone(),
-            request.provider_application_id.clone(),
-        )
-    {
-        return Ok(());
-    }
-    if request.publication.publication == Posting && request.scan_due {
-        publication::reconcile(pool, &ctx.http, &request).await?;
-        request = load().await?;
-    }
-    if request.publication.publication != Disabled {
-        return Ok(());
-    }
-    if request.work_digest.is_some() && !request.post_deleted {
-        adk_runtime::services::remote_agent_mailbox::work::announce(pool, &request).await?;
-    }
-    if !request.post_deleted && request.scan_due && request.work_digest.is_none() {
-        match replies::catch_up(pool, &ctx.http, &request, audience).await {
-            Ok(()) => {
+        let read = async || {
+            requests::load_place(pool, id, place)
+                .await?
+                .ok_or_else(|| Error::from("decision request unavailable"))
+        };
+        let mut card = read().await?;
+        if !refresh && card.publication.publication == Pending && card.closed_at.is_none() {
+            let (logical, provider) = binding(pool, &card).await?;
+            let bound = registry.bound(logical, &provider).await?;
+            if !std::ptr::eq(bound.as_ref(), shared) {
+                return Ok(());
+            }
+            if card.scope == "both" && card.recipient.is_none() {
+                sqlx::query("UPDATE decision_requests SET recipient_user_id=$2 WHERE request_id=$1 AND recipient_user_id IS NULL")
+                    .bind(id).bind(audience.forum_recipient().to_string()).execute(pool).await?;
+            }
+            publication::publish(pool, bots, ctx, &card, audience).await?;
+            card = read().await?;
+        }
+        if card.provider_bot_id != Some(bot.to_string())
+            || card.provider_application_id != Some(app.to_string())
+        {
+            return Ok(());
+        }
+        if !refresh && card.publication.publication == Posting && card.scan_due {
+            publication::reconcile(pool, &ctx.http, &card).await?;
+            card = read().await?;
+        }
+        if card.publication.publication != Disabled || card.post_deleted {
+            return Ok(());
+        }
+        let projected =
+            publication::project(pool, bots, &ctx.http, &card, audience.forum_recipient()).await;
+        if refresh {
+            return projected;
+        }
+        if card.work_digest.is_some() {
+            adk_runtime::services::remote_agent_mailbox::work::announce(pool, &card).await?;
+        } else if card.scan_due {
+            replies::catch_up(pool, &ctx.http, &card, audience).await?;
+            if place == "forum" {
                 followup::remind_unanswered(pool, id).await?;
             }
-            Err(error) => {
-                tracing::warn!(%id, %error, "decision replies left for the next scan");
+        }
+        projected
+    };
+    let (forum, dm) = tokio::join!(sync("forum", false), sync("dm", false));
+    let initial = &request;
+    let request = load().await?;
+    if (request.publication.publication == Disabled || request.post_deleted)
+        && request.provider_bot_id == Some(bot.to_string())
+        && request.provider_application_id == Some(app.to_string())
+    {
+        if !request.record_only
+            && let Err(error) = deliver(pool, registry, shared, &request).await
+        {
+            tracing::warn!(%id,%error,"decision input left for the next sweep");
+        }
+        if !request.post_deleted && request.work_digest.is_none() {
+            followup::notify_settled(pool, id).await?;
+            if request.scope != "dm"
+                && !shared.restart.input_grants.stopped()
+                && request.selected_at.is_some()
+                && request.closed_at.is_none()
+                && crate::db::global_stop::current(pool).await?.is_none()
+            {
+                followup::remind_result(pool, id).await?;
+            }
+        }
+        if !request.post_deleted {
+            let latest = load().await?;
+            if latest.lifecycle != initial.lifecycle
+                || latest.delivery != initial.delivery
+                || latest.conclusion != initial.conclusion
+            {
+                let (a, b) = tokio::join!(sync("forum", true), sync("dm", true));
+                a.and(b)?;
             }
         }
     }
-    if !request.record_only
-        && let Err(error) = deliver(pool, registry, shared, &request).await
-    {
-        tracing::warn!(%id, %error, "decision input left for the next sweep");
-    }
-    let request = load().await?;
-    if request.post_deleted {
-        return Ok(());
-    }
-    if request.work_digest.is_some() {
-        return publication::project(pool, bots, &ctx.http, &request, audience.recipient).await;
-    }
-    followup::notify_settled(pool, id).await?;
-    if !shared.restart.input_grants.stopped()
-        && request.selected_at.is_some()
-        && request.closed_at.is_none()
-        && crate::db::global_stop::current(pool).await?.is_none()
-    {
-        followup::remind_result(pool, id).await?;
-    }
-    let projected = publication::project(pool, bots, &ctx.http, &request, audience.recipient).await;
-    if request.lifecycle == Lifecycle::Closed && projected.is_err() {
-        tracing::warn!(%id, "decision thread left open for its next moderation");
-    }
-    projected
+    forum.and(dm)
 }
 
 async fn deliver(

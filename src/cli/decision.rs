@@ -14,8 +14,9 @@ pub(crate) struct DecisionArgs {
 
 #[derive(Subcommand)]
 pub(crate) enum DecisionCommand {
-    /// Post a Decision request from a JSON body in its category's Decision forum; with
-    /// `record_only: true` the answer is only recorded for `get` and never sent to a session
+    #[command(
+        about = "Ask in the forum and by DM. Set recipient to {\"dm_only\":\"owner\"} for DM only. With record_only: true, get reads the answer and no session receives it."
+    )]
     Ask {
         /// Path of the request JSON, or `-` for stdin
         #[arg(
@@ -29,7 +30,7 @@ pub(crate) enum DecisionCommand {
         /// The request's ref, or the id the ask answered
         request: String,
     },
-    /// Post a follow-up that mentions the recipient under the request
+    #[command(about = "Reply on each available decision card")]
     Reply {
         /// The request's ref, or the id the ask answered
         request: String,

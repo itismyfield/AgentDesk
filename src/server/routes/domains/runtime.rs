@@ -5,6 +5,7 @@ use super::super::{
     protected_api_domain, provider_cli_api, queue_api, queued_inputs_api,
     request_actor::DashboardState, user_session, users,
 };
+
 use crate::server::dashboard_reads::{
     Topic, Topics, count_own_writes, seat_own_writes, seated, shared,
 };
@@ -14,7 +15,6 @@ use axum::{
     routing::{delete, get, patch, post, put},
 };
 
-const DECISION: Topics = &[Topic::Decision];
 const USER: Topics = &[Topic::User];
 const CALENDAR: Topics = &[Topic::Calendar];
 const MY_TASK: Topics = &[Topic::MyTask];
@@ -234,11 +234,11 @@ fn decision_inbox_routes() -> Router<DashboardState> {
     Router::new()
         .route(
             "/decision-inbox",
-            get(decision_inbox::list).layer(from_fn_with_state(DECISION, shared)),
+            get(decision_inbox::list).layer(from_fn(seated)),
         )
         .route(
             "/decision-inbox/{request_id}",
-            get(decision_inbox::detail).layer(from_fn_with_state(DECISION, shared)),
+            get(decision_inbox::detail).layer(from_fn(seated)),
         )
         .route(
             "/decision-inbox/{request_id}/selection",

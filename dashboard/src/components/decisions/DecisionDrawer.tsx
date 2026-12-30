@@ -102,7 +102,7 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
   const [connecting, setConnecting] = useState<Answer | null>(null);
   const opinionKey = useRef({ text: "", key: "" });
 
-  const settle = (answered: Answered) => client.setQueryData<Decision>(decisionKey(decision.request_id), { ...decision, ...answered, selectable: false });
+  const settle = (answered: Answered) => client.setQueryData<Decision>(decisionKey(decision.request_id, session.data?.user?.id ?? null), { ...decision, ...answered, selectable: false });
   const mutationKey = ["decision-answer", decision.request_id];
   const busy = useIsMutating({ mutationKey }) > 0;
   const send = useMutation({
@@ -238,7 +238,7 @@ function DecisionBody({ decision, agent, isKo, tr }: { decision: Decision; agent
           onClose={() => setConnecting(null)}
           onConnected={() => {
             setConnecting(null);
-            client.setQueryData(SESSION_KEY, { authenticated: true });
+            void client.invalidateQueries({ queryKey: SESSION_KEY });
             send.mutate(connecting);
           }}
         />
@@ -256,8 +256,8 @@ export function DecisionDrawer({ id, listed, agents, isKo, tr, onClose }: {
   onClose: () => void;
 }) {
   const query = useDecision(id, listed);
-  const decision = query.data ?? listed;
   const missing = refusalReason(query.error) === "decision_not_found";
+  const decision = missing ? undefined : query.data ?? listed;
   const title = decision ? plainLine(decision.title) : tr("결정", "Decision");
   return (
     <Drawer open={Boolean(id)} onClose={onClose} title={title} ariaLabel={title} width="min(560px, 100vw)">
