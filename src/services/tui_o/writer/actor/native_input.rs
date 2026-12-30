@@ -133,12 +133,7 @@ pub fn spawn_native<P, L, A, B>(
     writer: ChannelWriter<P, L, A>,
     provider: ShadowProvider,
     bindings: Arc<B>,
-    (stop, resumed, unsettled, owing): (
-        watch::Receiver<bool>,
-        watch::Sender<bool>,
-        Unsettled,
-        Owing,
-    ),
+    (stop, resumed, owing): (watch::Receiver<bool>, watch::Sender<bool>, Owing),
     native: Option<NativePort>,
 ) -> Option<JoinHandle<Option<StopCause>>>
 where
@@ -148,13 +143,12 @@ where
     B: BindingEvents,
 {
     let run = || {
-        let projections = (unsettled, owing);
         tokio::spawn(run_publishing(
             writer,
             provider,
             bindings,
             (stop, resumed),
-            projections,
+            owing,
             (None, readers, config.producer_absent, native),
         ))
     };

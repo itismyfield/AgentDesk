@@ -1015,6 +1015,26 @@ async fn self_rule_keyless_selection_saves_the_chosen_proposal_pg() {
 }
 
 #[tokio::test]
+async fn failed_rule_publication_closes_and_records_the_review_once_pg() {
+    let world = World::open().await;
+    world.project("code", thread()).await;
+    let pool = &world.site.pool;
+    let id = pending_question(&world, BRIEF, json!("설계 누락을 확인한다")).await;
+    assert!(begin_publication(pool, id, 1, 1, 1, &[]).await.unwrap());
+    let rejected = PublicationOutcome::Rejected("forbidden");
+    assert!(settle_publication(pool, id, rejected).await.unwrap());
+    tick(&world).await;
+    tick(&world).await;
+    assert!(load(pool, id).await.unwrap().unwrap().closed_at.is_some());
+    let recorded = events::list(pool, "code", Some("rule_selected"), 0)
+        .await
+        .unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].payload["request"], json!(id));
+    world.site.close().await;
+}
+
+#[tokio::test]
 async fn self_rule_startup_applies_and_closes_an_unanswered_brief_once_pg() {
     let (world, work) = running(false).await;
     let pool = &world.site.pool;

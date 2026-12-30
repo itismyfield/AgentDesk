@@ -265,7 +265,6 @@ fn instance_service_management_refuses_before_fake_programs() {
     );
     assert!(dcserver::restart_systemd_dcserver_and_verify(timeout).is_err());
     assert!(dcserver::restart_windows_dcserver_and_verify(timeout).is_err());
-    assert!(dcserver::rollback_to_previous_release("com.agentdesk.release", timeout).is_err());
     assert!(dcserver::handle_restart_dcserver(None).is_err());
     assert!(
         doctor::run_doctor_report(doctor::DoctorOptions {

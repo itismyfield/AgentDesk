@@ -505,7 +505,6 @@ pub mod services {
         pub use crate::services::chat::status::state::session::CoreState;
         use crate::services::turn_orchestrator::ChannelMailboxHandle;
         pub use crate::services::turn_orchestrator::ChannelMailboxRegistry;
-        use crate::services::turn_orchestrator::HasPendingSoftQueueResult;
         pub use crate::services::turn_orchestrator::Intervention;
         use crate::services::turn_orchestrator::{
             ActiveTurnKind, CancelActiveTurnResult, CancelQueuedMessageResult,
