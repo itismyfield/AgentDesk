@@ -63,6 +63,10 @@ impl CardChanges {
     }
 }
 
+pub(super) static BEARER_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"(?i)(\b|{ESCAPE_END}){BEARER}")).expect("valid bearer prefix")
+});
+
 pub fn redact_sensitive_for_placeholder(input: &str) -> String {
     static OPENAI_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
@@ -71,7 +75,7 @@ pub fn redact_sensitive_for_placeholder(input: &str) -> String {
         .expect("valid key regex")
     });
     static BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(r"(?i)(\b|{ESCAPE_END}){BEARER}(?:{BEARER}|\S)+"))
+        Regex::new(&format!(r"{}(?:{BEARER}|\S)+", BEARER_PREFIX.as_str()))
             .expect("valid bearer token regex")
     });
     static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
