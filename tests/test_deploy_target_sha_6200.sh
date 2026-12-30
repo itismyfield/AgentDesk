@@ -463,7 +463,11 @@ check_runtime_guide_deploy() (
     mkdir -p "$LEADER/skills" "$SEED/prompts"
     ln -s "$(dirname "$DEPLOY_SH")" "$PEER/scripts"
     printf 'old guide\n' >"$SEED/$guide"
-    git -C "$SEED" add -- "$guide"
+    printf 'old tool guidance\n' >"$SEED/$tool"
+    for template in "${templates[@]}"; do
+        printf 'old\n' >"$SEED/$template"
+    done
+    git -C "$SEED" add -- prompts
     git -C "$SEED" commit --quiet -m 'previous guide'
     local source_sha guide_sha mixed_sha deleted_sha linked_sha guide_after_code_sha
     source_sha="$(git -C "$SEED" rev-parse HEAD)"
@@ -490,10 +494,12 @@ check_runtime_guide_deploy() (
     rm "$SEED/$guide"
     printf 'intermediate guide\n' >"$SEED/$guide"
     printf 'code\n' >"$SEED/code"
+    mkdir -p "$SEED/scripts"
+    printf 'pinned updater\n' >"$SEED/scripts/wsl-follow-release.sh"
     for template in "${templates[@]}"; do
         printf 'pinned %s\n' "$template" >"$SEED/$template"
     done
-    git -C "$SEED" add -- code "$guide" "${templates[@]}"
+    git -C "$SEED" add -- code "$guide" "${templates[@]}" scripts/wsl-follow-release.sh
     git -C "$SEED" commit --quiet -m mixed
     mixed_sha="$(git -C "$SEED" rev-parse HEAD)"
     # The workflow sees a guide-only push, but a release at source_sha is still missing code.
@@ -724,6 +730,8 @@ check_runtime_guide_deploy() (
         [ "$(shasum -a 256 "$root/$guide" | awk '{print $1}')" = "$pinned_guide_sha" ] \
             || fail_test "$label: $root guide has the wrong hash: $out"
         check_templates "$mixed_sha" "$root"
+        grep -qxF 'pinned updater' "$root/scripts/wsl-follow-release.sh" \
+            || fail_test "$label: $root updater does not match the binary"
     done
 
     label=next-deploy-syncs-guide
@@ -747,6 +755,21 @@ check_runtime_guide_deploy() (
         || fail_test "$label: expected release CLI success; rc=$rc: $out"
     [ ! -s "$GH_CALLS_FILE" ] && [ ! -s "$GUIDE_RESTART_CALLS" ] && [ ! -s "$GUIDE_BUILD_CALLS" ] \
         || fail_test "$label: CI query, restart or build invoked"
+    label=operator-guide-on-peer
+    printf 'custom guide\n' >"$peer_root/$guide"
+    printf 'old tool guidance\n' >"$leader_root/$tool"
+    rc=0
+    out="$(AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY=1 AGENTDESK_DEPLOY_TARGET_SHA="" "$DEPLOY_SH" 2>&1)" || rc=$?
+    [ "$rc" -eq 0 ] && grep -qF "Preserved operator asset: $guide" <<<"$out" \
+        && grep -qxF 'custom guide' "$peer_root/$guide" && grep -qxF 'new tool guidance' "$leader_root/$tool" \
+        && [[ "$out" != *'Retry with'* ]] || fail_test "$label: $out"
+
+    label=broken-ledger-after-health
+    printf 'broken' >"$peer_root/runtime/install-assets.json"
+    rc=0
+    out="$(activate_release_fixture "$peer_root" 2>&1)" || rc=$?
+    [ "$rc" -eq 0 ] && grep -qF 'Could not install release assets' <<<"$out" \
+        && grep -qxF 'broken' "$peer_root/runtime/install-assets.json" || fail_test "$label: $out"
     for root in "$LEADER" "$PEER"; do
         [ "$(git -C "$root" rev-parse "$TRACKING_REF")" = "$SHA_C" ] || fail_test "guide moved tracking ref in $root"
         rm -f "$root/.git/$TRACKING_REF.lock"

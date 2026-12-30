@@ -19,7 +19,7 @@ import tarfile
 import tempfile
 import zipfile
 
-from install_runtime_assets import runtime_assets
+from install_runtime_assets import runtime_assets, sha256
 from release_source import SOURCE, sidecar, verified
 
 TARGETS = {
@@ -34,14 +34,6 @@ TARGETS = {
 
 def git(root: Path, *args: str) -> str:
     return subprocess.check_output(["git", "-C", str(root), *args]).decode("utf-8")
-
-
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def matching_ci_run(run: object, source: str) -> bool:
@@ -118,6 +110,7 @@ def write_json(path: Path, data: object) -> None:
 def package(root: Path, binary: Path, target: str, output: Path, dashboard: bool = True,
             profile: str = "release", *, source_record: Path | None = None) -> Path:
     import tomllib
+    from install_runtime_assets import asset_history
 
     if profile not in {"release", "release-fast"}:
         raise ValueError("unsupported build profile")
@@ -152,8 +145,8 @@ def package(root: Path, binary: Path, target: str, output: Path, dashboard: bool
             ci_run = json.loads(os.environ.get("AGENTDESK_RELEASE_CI_RUN", "null"))
         except (ValueError, RecursionError):
             ci_run = None
-        assets = git(root, "ls-files", "-z", "--", *runtime_assets(root)).split("\0")
-        for relative in filter(None, assets):
+        assets = git(root, "ls-files", "-z", "--", *runtime_assets(root)).split("\0")[:-1]
+        for relative in assets:
             copy_file(root / relative, staging / relative, root)
         if dashboard:
             dashboard_root = root / "dashboard/dist"
@@ -172,6 +165,7 @@ def package(root: Path, binary: Path, target: str, output: Path, dashboard: bool
         manifest = {
             "schema_version": 1, "version": version, "target": target,
             "dashboard_included": dashboard, **source_manifest,
+            "asset_history": asset_history(root, head, assets),
             "files": {p.relative_to(staging).as_posix(): sha256(p) for p in sorted(staging.rglob("*")) if p.is_file()},
         }
         write_json(staging / "release-manifest.json", manifest)

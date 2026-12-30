@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import nullcontext
+import errno
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -127,7 +129,7 @@ class ReleasePackagingTests(unittest.TestCase):
         (output / f"candidate-{linux}.json").write_text(json.dumps(report))
         return head
 
-    def wsl_fixture(self):
+    def wsl_fixture(self, *, witness=True):
         self.ignore_private_files()
         self.run_ids, self.history = {}, {}
         self.initial = packaging.git(self.root, "rev-parse", "HEAD").strip()
@@ -141,7 +143,8 @@ class ReleasePackagingTests(unittest.TestCase):
         self.installed = self.site / "bin/agentdesk"
         self.installed.parent.mkdir(parents=True)
         self.installed.write_bytes(b"old executable")
-        release_source.write(release_source.sidecar(self.installed), release_source.record(self.installed, self.old, linux))
+        if witness:
+            release_source.write(release_source.sidecar(self.installed), release_source.record(self.installed, self.old, linux))
         self.status = self.site / "runtime/wsl-follow.json"
         self.requested = self.target = self.head
         self.build = dict(source_sha=self.old, boot_id="first", target=linux)
@@ -149,6 +152,11 @@ class ReleasePackagingTests(unittest.TestCase):
 
     def wsl_call(self, args, **kwargs):
         cmd = Path(args[0]).name
+        if cmd == "sync":
+            self.events.append("sync")
+            if self.fault == "slow-sync" and self.restarts:
+                raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+            return ""
         stopped = self.fault.startswith("boot") and not self.restarts
         if cmd == "systemd-notify":
             self.events.append(args[1])
@@ -159,6 +167,8 @@ class ReleasePackagingTests(unittest.TestCase):
             if path == "/api/health/detail":
                 self.assertNotIn("AGENTDESK_API_URL", kwargs["env"])
                 busy = self.fault in ("boot-build", "advance", "rollout") and "turn" not in self.events
+                if self.fault == "late-turn" and "sync" in self.events and "turn" not in self.events:
+                    busy = True
                 self.events.append("turn" if busy else "idle")
                 return dict(boot_incarnation=self.build["boot_id"], running_binary=dict(binary_digest=self.build.get("sha256")),
                             global_active=0, global_finalizing=0,
@@ -259,7 +269,7 @@ class ReleasePackagingTests(unittest.TestCase):
         self.target = next(self.updates, self.target)
         return dict(workflow_run_id=self.run_ids[self.requested])
 
-    def run_wsl(self, fault="", failure=None):
+    def run_wsl(self, fault="", failure=None, *, refresh=False):
         self.fault = fault
         self.main = packaging.git(self.root, "rev-parse", "HEAD").strip()
         script = ROOT / "scripts/wsl-follow-release.sh"
@@ -273,16 +283,207 @@ class ReleasePackagingTests(unittest.TestCase):
             result = self.wsl_call(args, **kwargs)
             return subprocess.CompletedProcess(args, 0, stdout=json.dumps(result))
 
-        with (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "argv", ["-", str(script.parent)]),
+        self.log = io.StringIO()
+        argv = ["-", str(script.parent)] + (["--refresh-assets"] if refresh else [])
+        with (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "argv", argv),
+              mock.patch.object(sys, "stdout", self.log),
               mock.patch.object(sys, "path", sys.path.copy()), mock.patch.object(sys, "stderr", io.StringIO()),
               mock.patch("time.sleep", side_effect=(self.events.append("wait") for _ in range(64))),
               mock.patch.object(subprocess, "run", command),
               self.assertRaisesRegex(SystemExit, failure) if failure else nullcontext()):
             exec(compile(program, str(script), "exec"), {})
 
+    def test_install_revision_supports_python39_tarfile(self):
+        extractall = tarfile.TarFile.extractall
+
+        def extract39(archive, path=".", members=None, *, numeric_owner=False):
+            return extractall(archive, path, members, numeric_owner=numeric_owner)
+
+        with mock.patch.object(tarfile.TarFile, "extractall", extract39):
+            for guides_only in (True, False):
+                with self.subTest(guides_only=guides_only):
+                    site = Path(self.temp.name) / str(guides_only)
+                    runtime_assets.install_revision(self.root, site, "HEAD", guides_only)
+                    ledger = json.loads((site / "runtime/install-assets.json").read_text())
+                    for name in runtime_assets.runtime_assets(ROOT):
+                        if name.startswith(("prompts/", "scripts/")):
+                            if guides_only and name.startswith("scripts/"):
+                                self.assertFalse((site / name).exists())
+                            else:
+                                self.assertEqual((site / name).read_bytes(), (self.root / name).read_bytes())
+                                self.assertEqual(ledger[name], packaging.sha256(self.root / name))
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_waits_for_turn_started_during_sync(self):
+        self.wsl_fixture()
+        self.run_wsl("late-turn")
+        self.assertLess(self.events.index("sync"), self.events.index("turn"))
+        waited = self.events.index("wait", self.events.index("turn"))
+        self.assertLess(self.events.index("idle", waited), self.events.index("restart"))
+        self.assertEqual(self.restarts, [self.head])
+
+    def edit_during_wsl_wait(self, *, interrupt=False):
+        self.wsl_fixture()
+        guide = "prompts/agentdesk-runtime-guide.md"
+        rules = "prompts/review-rules.md"
+        (self.site / "prompts").mkdir()
+        shutil.copyfile(self.root / guide, self.site / guide)
+        (self.root / guide).write_text("new guide")
+        packaging.git(self.root, "add", guide)
+        self.requested = self.target = self.head = self.wsl_package("guide update")
+
+        def after_busy_turn():
+            self.assertEqual(self.events[-1], "wait")
+            saved = self.site / "prompts/draft"
+            saved.write_text("operator edit")
+            saved.replace(self.site / guide)
+            (self.site / rules).write_text("operator new file")
+            if interrupt:
+                os.kill(os.getpid(), signal.SIGTERM)
+            yield self.head, self.head
+
+        self.rollout = after_busy_turn()
+        return guide, rules
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_preserves_edits_during_wait(self):
+        guide, rules = self.edit_during_wsl_wait()
+        self.run_wsl("late-turn")
+        self.assertEqual(self.restarts, [self.head])
+        self.assertEqual((self.site / guide).read_text(), "operator edit")
+        self.assertEqual((self.site / rules).read_text(), "operator new file")
+        ledger = json.loads((self.site / "runtime/install-assets.json").read_text())
+        for path in (guide, rules):
+            self.assertIn("Preserved operator asset: " + path, self.log.getvalue())
+            self.assertNotIn(path, ledger)
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_interrupted_wait_keeps_edits_on_boot(self):
+        guide, rules = self.edit_during_wsl_wait(interrupt=True)
+        child = os.fork()
+        if not child:
+            try:
+                self.run_wsl("late-turn")
+            finally:
+                os._exit(1)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), -signal.SIGTERM)
+        self.rollout = iter(())
+        self.target = self.old
+        self.run_wsl("boot")
+        self.assertEqual((self.site / guide).read_text(), "operator edit")
+        self.assertEqual((self.site / rules).read_text(), "operator new file")
+        self.assertFalse(self.restarts)
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_slow_sync_after_registration_keeps_new_boot(self):
+        self.wsl_fixture()
+        self.run_wsl("slow-sync")
+        self.assertIn("timed out", self.log.getvalue())
+        self.assertFalse((self.site / "bin/.wsl-previous").exists())
+        self.run_wsl()
+        self.assertEqual(self.restarts, [self.head])
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_refresh_waits_for_running_follower(self):
+        import fcntl
+        self.wsl_fixture()
+        self.status.parent.mkdir(exist_ok=True)
+        flock = fcntl.flock
+        with self.status.with_suffix(".lock").open("a") as owner:
+            flock(owner, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(SystemExit, "^0$"):
+                self.run_wsl("boot")
+            self.assertEqual(self.events, ["--ready"])
+
+            def release_when_waiting(lock, flags):
+                if flags == fcntl.LOCK_EX:
+                    flock(owner, fcntl.LOCK_UN)
+                flock(lock, flags)
+
+            with mock.patch.object(fcntl, "flock", release_when_waiting):
+                self.run_wsl("reuse", refresh=True)
+        self.assertEqual(self.restarts, [self.head])
+        self.assertTrue((self.site / "scripts/wsl-follow-release.sh").is_file())
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_queued_refresh_skips_completed_install(self):
+        import fcntl
+        self.wsl_fixture()
+        flock, run = fcntl.flock, subprocess.run
+
+        def finish_first_request(lock, flags):
+            with mock.patch.object(fcntl, "flock", flock), mock.patch.object(subprocess, "run", run):
+                self.run_wsl("reuse", refresh=True)
+            flock(lock, flags)
+
+        with mock.patch.object(fcntl, "flock", finish_first_request):
+            self.run_wsl("reuse", refresh=True)
+        self.assertEqual(self.restarts, [self.head])
+        self.assertEqual(self.events.count("download"), 1)
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_upgrades_first_dashboard_and_retires_only_owned_files(self):
+        dashboard = Path("dashboard/dist")
+        assets = self.root / dashboard / "assets"
+        assets.mkdir()
+        (assets / "old.js").write_text("original")
+        (assets / "edited.js").write_text("original")
+        self.wsl_fixture()
+        for name, data in self.read_archive(self.archive).items():
+            relative = Path(*Path(name).parts[1:])
+            if relative.is_relative_to(dashboard) or relative.name == "release-manifest.json":
+                (self.site / relative).parent.mkdir(parents=True, exist_ok=True)
+                (self.site / relative).write_bytes(data)
+        live = self.site / dashboard
+        (live / "assets/edited.js").write_text("operator")
+        (live / "assets/local.js").write_text("local")
+        outside = self.site / "operator.txt"
+        outside.write_text("private")
+        (live / "assets/link.js").symlink_to(outside)
+        manifest = self.site / "release-manifest.json"
+        initial = json.loads(manifest.read_bytes())
+        for path in ("dashboard/dist/../../operator.txt", "dashboard/dist/assets/link.js"):
+            initial["files"][path] = packaging.sha256(outside)
+        manifest.write_text(json.dumps(initial))
+        (assets / "edited.js").unlink()
+        for old, new in (("old", "second"), ("second", "third")):
+            (assets / f"{old}.js").unlink()
+            (assets / f"{new}.js").write_text(new)
+            (self.root / dashboard / "index.html").write_text(new)
+            self.requested = self.target = self.wsl_package(new)
+            if old == "old":
+                self.run_wsl("registration", "did not register")
+                self.assertEqual((live / "assets/old.js").read_text(), "original")
+                self.assertEqual((live / "index.html").read_text(), "<html>test</html>")
+                self.assertFalse((live / "assets/second.js").exists())
+            self.run_wsl("reuse")
+            self.assertEqual((live / "index.html").read_text(), new)
+            self.assertFalse((live / f"assets/{old}.js").exists())
+            self.assertEqual((live / f"assets/{new}.js").read_text(), new)
+            self.assertEqual((live / "assets/edited.js").read_text(), "operator")
+            self.assertEqual((live / "assets/local.js").read_text(), "local")
+            self.assertEqual(outside.read_text(), "private")
+            self.assertTrue((live / "assets/link.js").is_symlink())
+            ledger = json.loads((self.site / "runtime/install-assets.json").read_text())
+            self.assertNotIn(f"dashboard/dist/assets/{old}.js", ledger)
+            self.assertEqual(ledger["dashboard/dist/index.html"], packaging.sha256(live / "index.html"))
+
     @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_busy_then_idempotent(self):
         self.wsl_fixture()
+        follower = "scripts/wsl-follow-release.sh"
+        guide = "prompts/agentdesk-runtime-guide.md"
+        same = "scripts/release_source.py"
+        edited = "prompts/base-discord.md"
+        (self.site / "scripts").mkdir()
+        (self.site / "prompts").mkdir()
+        for name in (follower, guide, same):
+            shutil.copyfile(self.root / name, self.site / name)
+        (self.site / edited).write_text("operator guidance")
+        for name in (follower, guide, edited):
+            (self.root / name).write_text("updated " + name)
+        packaging.git(self.root, "add", "scripts", "prompts")
+        self.requested = self.target = self.head = self.wsl_package("new runtime files")
         self.run_wsl("boot-build")
         self.assertLess(self.events.index("--ready"), self.events.index("start"))
         self.assertLess(self.events.index("start"), self.events.index("create"))
@@ -292,11 +493,41 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertFalse(self.refs)
         self.assertEqual(self.restarts, [self.old, self.head])
         self.assertEqual(self.installed.read_bytes(), self.binary("linux").read_bytes())
+        ledger = json.loads((self.site / "runtime/install-assets.json").read_text())
+        for name in (follower, guide, same, "dashboard/dist/index.html"):
+            self.assertEqual(packaging.sha256(self.site / name), packaging.sha256(self.root / name))
+            self.assertEqual(ledger[name], packaging.sha256(self.root / name))
+        self.assertEqual((self.site / edited).read_text(), "operator guidance")
+        self.assertNotIn(edited, ledger)
+        self.assertIn(edited, self.log.getvalue())
         self.assertEqual(json.loads((self.site / "runtime/release-source.json").read_text())["repo_head"], self.head)
         self.events.clear()
         self.run_wsl()
         self.assertEqual(self.events, [])
         self.assertFalse(self.status.exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_repairs_stale_guide_on_an_already_updated_binary(self):
+        self.wsl_fixture()
+        guide = "prompts/base-discord.md"
+        other = "scripts/release_source.py"
+        self.install_assets(self.root, self.site)
+        (self.root / guide).write_text("intermediate")
+        packaging.git(self.root, "add", guide)
+        self.wsl_commit("guide update")
+        shutil.copyfile(self.root / guide, self.site / guide)
+        shutil.copyfile(self.root / guide, self.site / other)
+        (self.root / guide).write_text("current")
+        packaging.git(self.root, "add", guide)
+        self.requested = self.target = self.wsl_package("binary only")
+        self.installed.write_bytes(self.binary("linux").read_bytes())
+        release_source.write(release_source.sidecar(self.installed),
+                             release_source.record(self.installed, self.target, verification.LINUX))
+        self.build["source_sha"] = self.target
+        self.run_wsl("reuse", refresh=True)
+        self.assertEqual((self.site / guide).read_text(), "current")
+        self.assertEqual((self.site / other).read_text(), "intermediate")
+        self.assertIn(other, self.log.getvalue())
 
     @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_catches_up_while_macs_advance(self):
@@ -396,9 +627,10 @@ class ReleasePackagingTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_offline_boot_updates_before_server_start(self):
-        self.wsl_fixture()
+        self.wsl_fixture(witness=False)
         self.run_wsl("boot")
         self.assertEqual(self.restarts, [self.head])
+        self.assertEqual((self.site / "prompts/base-discord.md").read_bytes(), (self.root / "prompts/base-discord.md").read_bytes())
         self.assertLess(self.events.index("--ready"), self.events.index("start"))
 
     @unittest.skipUnless(sys.platform == "linux", "WSL")
@@ -422,14 +654,93 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(self.installed.read_bytes(), b"old executable")
 
     @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_rejects_escaping_directory_and_link_before_extraction(self):
+        self.wsl_fixture()
+        original = self.archive.read_bytes()
+        for kind, error in ((tarfile.DIRTYPE, "unsafe release member"), (tarfile.SYMTYPE, "link or special")):
+            with self.subTest(kind=kind), tarfile.open(fileobj=io.BytesIO(original)) as src:
+                with tarfile.open(self.archive, "w:gz") as dst:
+                    for member in src:
+                        dst.addfile(member, src.extractfile(member) if member.isfile() else None)
+                    extra = tarfile.TarInfo("agentdesk-linux-x86_64/" + ("../../escape" if kind == tarfile.DIRTYPE else "link"))
+                    extra.type = kind
+                    extra.linkname = "../escape"
+                    dst.addfile(extra)
+                digest = packaging.sha256(self.archive)
+                self.archive.with_name(self.archive.name + ".sha256").write_text(f"{digest}  {self.archive.name}\n")
+                report = self.archive.parent / f"candidate-{verification.LINUX}.json"
+                report.write_text(json.dumps(dict(json.loads(report.read_text()), sha256=digest)))
+                self.run_wsl("reuse", error)
+                self.assertFalse(self.restarts)
+                self.assertFalse((self.site / "scripts").exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_restores_on_stale_registration(self):
         self.wsl_fixture()
+        contract = Path(self.temp.name) / "initial"
+        contract.write_text("scripts/wsl-follow-release.sh\nprompts/base-discord.md\n")
+        self.install_assets(self.root, self.site, contract=contract)
+        ledger = self.site / "runtime/install-assets.json"
+        original = ledger.read_bytes()
+        for name in contract.read_text().splitlines():
+            (self.root / name).write_text("new version")
+        packaging.git(self.root, "add", "scripts", "prompts")
+        self.requested = self.target = self.head = self.wsl_package("unhealthy")
         self.run_wsl("registration", "did not register")
         self.assertEqual(self.events.count(self.head), 1)
         self.assertEqual(self.restarts, [self.head, self.old] * 2)
         self.assertEqual(self.installed.read_bytes(), b"old executable")
         self.assertFalse((self.site / "runtime/release-source.json").exists())
+        self.assertEqual(ledger.read_bytes(), original)
+        for name, digest in json.loads(original).items():
+            self.assertEqual(packaging.sha256(self.site / name), digest)
+        self.assertFalse((self.site / "scripts/release_source.py").exists())
         self.assertIn("did not register", json.loads(self.status.read_text())["reason"])
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_power_loss_recovers_before_contacting_hub(self):
+        self.wsl_fixture()
+        replace = Path.replace
+
+        def power_loss(path, target):
+            replace(path, target)
+            if target == self.installed:
+                os._exit(72)
+
+        child = os.fork()
+        if not child:
+            try:
+                with mock.patch.object(Path, "replace", power_loss):
+                    self.run_wsl("reuse")
+            finally:
+                os._exit(1)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), 72)
+        self.assertEqual(self.installed.read_bytes(), self.binary("linux").read_bytes())
+        self.assertTrue((self.site / "scripts/wsl-follow-release.sh").is_file())
+        self.rollout = iter((None,))
+        self.target = self.old
+        self.run_wsl("boot")
+        self.assertEqual(self.restarts, [self.old])
+        self.assertEqual(self.installed.read_bytes(), b"old executable")
+        for name in ("runtime/install-assets.json", "scripts/wsl-follow-release.sh", "prompts/base-discord.md",
+                     "dashboard/dist/index.html"):
+            self.assertFalse((self.site / name).exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_out_of_space_restores_first_install(self):
+        self.wsl_fixture()
+        replace = Path.replace
+
+        def disk_full(path, target):
+            if target == self.installed and path.name == "agentdesk" and not path.samefile(target):
+                raise OSError(errno.ENOSPC, "disk full")
+            return replace(path, target)
+
+        with mock.patch.object(Path, "replace", disk_full):
+            self.run_wsl("reuse", "disk full")
+        self.assertEqual(self.installed.read_bytes(), b"old executable")
+        self.assertFalse((self.site / "runtime/install-assets.json").exists())
+        self.assertFalse((self.site / "prompts/base-discord.md").exists())
 
     @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_cleanup_on_denial_cancel_and_next_boot(self):
