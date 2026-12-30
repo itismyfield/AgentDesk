@@ -138,6 +138,10 @@ export function WorkspaceProvider({
         case "agent_deleted":
           refreshAgents();
           break;
+        case "dashboard_resync":
+          refreshAgents();
+          refreshSessions();
+          break;
         case "dispatched_session_new": {
           const s = event.payload as DispatchedSession;
           setSessions((prev) => [s, ...prev.filter((p) => p.id !== s.id)]);
@@ -159,7 +163,7 @@ export function WorkspaceProvider({
     }
     window.addEventListener("pcd-ws-event", handleWs);
     return () => window.removeEventListener("pcd-ws-event", handleWs);
-  }, [refreshAgents]);
+  }, [refreshAgents, refreshSessions]);
 
   const visibleDispatchedSessions = useMemo(
     () => sessions.filter((s) => s.status !== "disconnected" && !s.linked_agent_id),
