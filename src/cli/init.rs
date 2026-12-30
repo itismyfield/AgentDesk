@@ -374,6 +374,45 @@ mod tests {
     use crate::services::onboarding::{fixture as init, init::OnboardingAgentKind};
     use std::collections::BTreeMap;
 
+    #[cfg(windows)]
+    pub(super) fn nssm(command: &Command) -> Result<(), String> {
+        let root = crate::config::runtime_root().unwrap();
+        let args: Vec<_> = command.get_args().map(|s| s.to_str().unwrap()).collect();
+        match args.as_slice() {
+            ["install", "AgentDeskDcserver", exe, "dcserver"] => {
+                fs::write(root.join("Application"), exe)
+            }
+            ["set", "AgentDeskDcserver", key, value] => {
+                fs::write(root.join(key), value.strip_prefix('+').unwrap_or(value))
+            }
+            ["start", "AgentDeskDcserver"] => return Ok(()),
+            _ => return Err(format!("unexpected NSSM arguments {args:?}")),
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_registration_uses_installed_exe_and_runtime_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("runtime dir");
+        let _env = crate::config::set_agentdesk_root_for_test(&root);
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("agentdesk.exe");
+        fs::write(&exe, "installed").unwrap();
+        register().unwrap();
+        let read = |key: &str| fs::read_to_string(root.join(key)).unwrap_or_default();
+        let application = PathBuf::from(read("Application"));
+        let environment = format!("AGENTDESK_ROOT_DIR={}", root.display());
+        assert_eq!(
+            (application, read("AppEnvironmentExtra")),
+            (exe.clone(), environment)
+        );
+        assert_eq!(fs::read(exe).unwrap(), b"installed");
+        assert!(!bin.join("agentdesk").exists());
+    }
+
     #[test]
     fn start_after_saving_bots_restarts_only_the_outdated_service() {
         use crate::config::{Config, TestRuntimeRootGuard};
@@ -680,6 +719,10 @@ mod launchd_plist_tests {
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn run_service_command(command: &mut Command) -> Result<(), String> {
+    #[cfg(all(test, windows))]
+    if command.get_program() == "nssm" {
+        return tests::nssm(command);
+    }
     if command.output().is_ok_and(|r| r.status.success()) {
         Ok(())
     } else {

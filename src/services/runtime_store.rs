@@ -886,6 +886,29 @@ mod windows_contract {
         use super::super::*;
 
         #[test]
+        fn windows_generation_and_record_locks_exclude_other_handles() {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path();
+            let counter = lock_generation_path(&path.join("generation")).unwrap();
+            let record = record_lock::lock_record_path(&path.join("record.json")).unwrap();
+            let probes = ["generation.lock", "record.json.lock"].map(|name| {
+                fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(path.join(name))
+                    .unwrap()
+            });
+            let held = probes
+                .each_ref()
+                .map(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
+            assert_eq!(held, [true, true]);
+            drop((counter, record));
+            for file in probes {
+                file.try_lock().unwrap();
+            }
+        }
+
+        #[test]
         fn windows_parent_dir_sync_succeeds_without_flushing() {
             let root = tempfile::tempdir().expect("runtime root");
             let published = root.path().join("restart_persisted.nonce-w");
