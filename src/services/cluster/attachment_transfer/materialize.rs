@@ -142,18 +142,25 @@ pub async fn prepare(
                         .parse::<u64>()
                         .map_err(|_| Rejected("invalid attachment channel".into()))?;
                     for entry in &bundle.entries {
-                        let extension = entry
-                            .filename
-                            .rsplit_once('.')
-                            .map(|(_, s)| s)
-                            .filter(|s| {
-                                s.len() <= 10 && s.bytes().all(|b| b.is_ascii_alphanumeric())
-                            })
-                            .map(|s| format!(".{s}"))
-                            .unwrap_or_default();
+                        let (stem, extension) = match entry.filename.rsplit_once('.') {
+                            Some((stem, s))
+                                if s.len() <= 10
+                                    && s.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+                            {
+                                (stem, format!(".{s}"))
+                            }
+                            _ => (entry.filename.as_str(), String::new()),
+                        };
+                        let stem = if stem.len() > 120 {
+                            entry.sha256.clone()
+                        } else {
+                            stem.replace(
+                                |c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '.'),
+                                "_",
+                            )
+                        };
                         let ordinal = files.len();
-                        let dest =
-                            root.join(format!("{channel}-{ordinal}-{}{extension}", entry.sha256));
+                        let dest = root.join(format!("{channel}-{ordinal}.{stem}{extension}"));
                         std::fs::write(&dest, &entry.bytes)
                             .map_err(|e| Temporary(e.to_string()))?;
                         let file = MaterializedFile {
