@@ -2165,7 +2165,7 @@ fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
     let kind = crate::services::session_host::HostKind::Rex;
     on_desk(kind, (86_030_003, None), async |desk| {
         let tool = "AskUserQuestion";
-        let input = json!({"questions":[{"question":"Which token refresh strategy?","header":"Color",
+        let input = json!({"questions":[{"question":"What about the token: don't rotate?","header":"Color",
             "multiSelect":false,"options":[
                 {"label":"Basic plan","description":"warm"},{"label":"/Users/alice/project","description":"cool"}]}]});
         let asked = json!({"tool_input":input});
@@ -2173,7 +2173,7 @@ fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
             .await;
         desk.ask(
             "question",
-            "answer: Which token refresh strategy? (Basic plan · /Users/alice/project)",
+            "answer: What about the token: don't rotate? (Basic plan · /Users/alice/project)",
         )
         .await;
         let bare = desk.card(Method::POST, 1, "터미널에서 답해").await;
@@ -2183,7 +2183,7 @@ fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
         desk.hook("PermissionRequest", tool, None, asked.clone())
             .await;
         let full = desk.card(Method::PATCH, 1, "1. Basic plan").await;
-        assert!(full.to_string().contains("Which token refresh strategy?"));
+        assert!(full.to_string().contains("rotate?"));
         assert!(!full.to_string().contains("alice"));
         let labels: Vec<_> = buttons(&full).into_iter().map(|it| it.0).collect();
         assert_eq!(labels, ["1. Basic plan", "2. ~/project"]);
@@ -2192,7 +2192,7 @@ fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
         await_within(desk.keyed.notified(), WAIT_CAP).await;
         let mut answered = asked;
         answered["tool_response"] =
-            json!({"answers":{"Which token refresh strategy?":"/Users/alice/project"}});
+            json!({"answers":{"What about the token: don't rotate?":"/Users/alice/project"}});
         desk.hook("PostToolUse", tool, Some("q1"), answered).await;
         desk.closed_with(1, "<@77>: 2. ~/project").await;
         assert_eq!(desk.keys(), ["2"]);
@@ -2372,28 +2372,256 @@ p=pathlib.Path('src/components/agent-manager/auditRegressions.test.tsx'); t=p.re
 t=t.replace('it("lists a create dry-run conflict, drops','const STEPS_AFTER_CHANNEL = 5;\n\nit("lists a create dry-run conflict, drops',1); p.write_text(t)
 E
 (npx tsc --noEmit -p tsconfig.json 2>&1 | head -20; echo tsc done) & (npx eslint src 2>&1 | tail -12; echo eslint done) & (NODE_OPTIONS=--no-experimental-webstorage node node_modules/vitest/vitest.mjs run src/contexts src/api/client.test.ts src/components/agent-manager src/components/onboarding src/components/settings src/components/stats src/kit tests 2>&1 | /usr/bin/grep -vE '^ ✓|^$' | tail -60) & wait"###;
+        let clear: &[&str] = &["***"];
+        let hidden: &[&str] = &["violet", "acorn"];
+        let unchanged = |text: &'static str| (text, text, clear);
+        let cases: &[(&str, &str, &[&str])] = &[
+            (command, command, clear),
+            unchanged("Which token refresh strategy?"),
+            unchanged("1. Rotate / 2. Keep"),
+            unchanged("Which auth: OAuth or API key?"),
+            unchanged("1. Basic plan"),
+            unchanged("로그인 방식을 골라 주세요 / 1. OAuth"),
+            unchanged("GH_TOKEN= rm -rf build"),
+            unchanged("export TOKEN=\nrm -rf ~/work"),
+            unchanged("# don't print the token here\nrm -rf ~/important\necho ' done'"),
+            unchanged(
+                "git commit -F - <<'EOF'\nFix login\n\nDon't send the token to old hosts.\n\nKeep the retry loop.\nEOF\ngit push origin main",
+            ),
+            unchanged("find . -path ./x -print"),
+            unchanged("psql -c 'select 1'"),
+            unchanged("mysql"),
+            unchanged("mysql -P3306"),
+            unchanged("vault status"),
+            unchanged("docker login"),
+            unchanged("\"$PY\" script.py"),
+            unchanged("git commit -m \"Refresh token\" && rm -rf \"$HOME/my work\""),
+            unchanged("git commit -m \"Refresh token\" && git push origin main"),
+            unchanged("echo \"missing token\" && exit 1"),
+            unchanged("npx tsc --noEmit -p tsconfig.json"),
+            unchanged("mysql -P3306; find . -path ./x -print"),
+            unchanged("git status --short"),
+            unchanged("git diff --check"),
+            unchanged("git log -p -1"),
+            unchanged("git show --stat HEAD"),
+            unchanged("git switch main"),
+            unchanged("ls -la"),
+            unchanged("pwd"),
+            unchanged("mkdir -p build/output"),
+            unchanged("cp -p input.txt backup.txt"),
+            unchanged("tar -xzf archive.tgz"),
+            unchanged("rg -n 'token' src"),
+            unchanged("grep -i \"password\" README.md"),
+            unchanged("echo 'no secret' && exit 0"),
+            unchanged("printf \"%s\\n\" \"hello world\""),
+            unchanged("python3 -m pytest -q"),
+            unchanged("npm run build"),
+            unchanged("node -p process.version"),
+            unchanged("docker run -p 8080:80 server"),
+            unchanged("curl -sS https://example.invalid/health"),
+            unchanged("ssh -p 2222 host uptime"),
+            ("1. /Users/alice/project", "1. ~/project", &["alice"]),
+            (
+                "What about the token: don't rotate?",
+                "What about the token: ***'t rotate?",
+                &["줄 가림"],
+            ),
+            (
+                "bash -c 'TOKEN={value} ./run; rm -rf ~/work'",
+                "bash -c 'TOKEN=*** ./run; rm -rf ~/work'",
+                hidden,
+            ),
+            (
+                "ssh host 'GH_TOKEN={value} gh pr merge 1 --admin; rm -rf build'",
+                "ssh host 'GH_TOKEN=*** gh pr merge 1 --admin; rm -rf build'",
+                hidden,
+            ),
+            (
+                "psql \"host=db password={value}\" -c \"DROP TABLE users\"",
+                "psql \"host=db password=***\" -c \"DROP TABLE users\"",
+                hidden,
+            ),
+            (
+                "docker exec db mysql -uroot -p{value} app",
+                "docker exec db mysql -uroot -p*** app",
+                hidden,
+            ),
+            (
+                "docker compose exec -T db mysqldump -u root -p{value} app",
+                "docker compose exec -T db mysqldump -u root -p*** app",
+                hidden,
+            ),
+            (
+                "kubectl exec db-0 -- mysql -uroot -p{value}",
+                "kubectl exec db-0 -- mysql -uroot -p***",
+                hidden,
+            ),
+            (
+                "timeout 5 mysql -uroot -p{value} app",
+                "timeout 5 mysql -uroot -p*** app",
+                hidden,
+            ),
+            (
+                "if mysqladmin ping -p{value}; then echo ok; fi",
+                "if mysqladmin ping -p***; then echo ok; fi",
+                hidden,
+            ),
+            (
+                "sudo -u postgres mysql -p{value}",
+                "sudo -u postgres mysql -p***",
+                hidden,
+            ),
+            (
+                "timeout 5 curl -b \"sid={value}\" https://example.invalid",
+                "timeout 5 curl -b *** https://example.invalid",
+                hidden,
+            ),
+            (
+                "mysql -uroot -p{value} app",
+                "mysql -uroot -p*** app",
+                hidden,
+            ),
+            ("mysql -p{value} db", "mysql -p*** db", hidden),
+            ("TOKEN='{value}'/public", "TOKEN=***/public", hidden),
+            (
+                "mysql -p{value} -p{value} db",
+                "mysql -p*** -p*** db",
+                hidden,
+            ),
+            (
+                "echo \"TOKEN={value} next\" && git status",
+                "echo \"TOKEN=*** next\" && git status",
+                hidden,
+            ),
+            ("TOKEN={value}) && echo ok", "TOKEN=***) && echo ok", hidden),
+            (
+                "echo begin\n-----BEGIN PRIVATE KEY-----\n{value}\n{value}\nrm -rf build",
+                "echo begin\n***\nrm -rf build",
+                hidden,
+            ),
+            (
+                "cat <<EOF\nCookie: theme=dark; sid={value}\nEOF\n./run",
+                "cat <<EOF\nCookie: ***\nEOF\n./run",
+                hidden,
+            ),
+            (
+                "curl -H \"Cookie: theme=dark; sid={value}\" /path && echo done",
+                "curl -H \"Cookie: ***\" /path && echo done",
+                hidden,
+            ),
+            (
+                "curl -H \"Authorization: Bearer {value}\" /path",
+                "curl -H \"Authorization: Bearer ***\" /path",
+                hidden,
+            ),
+            (
+                "curl https://user:{value}@example.invalid/path",
+                "curl https://***@example.invalid/path",
+                hidden,
+            ),
+            ("password= \"{value}\"", "password= ***", hidden),
+            ("password = \"{value}\"", "password = ***", hidden),
+            ("password=\"{value}\"", "password=***", hidden),
+            ("TOKEN=`printf %s {value}` ./run", "TOKEN=*** ./run", hidden),
+            (
+                "TOKEN=\"$(printf %s '{value}')\" ./check",
+                "TOKEN=*** ./check",
+                hidden,
+            ),
+            (
+                "TOKEN= OTHER_TOKEN=';{value}' ./continue",
+                "TOKEN= OTHER_TOKEN=*** ./continue",
+                hidden,
+            ),
+            (
+                "curl \"--token\" '{value}' && echo safe",
+                "curl \"--token\" *** && echo safe",
+                hidden,
+            ),
+            (
+                "curl \"https://example.invalid/?token={value}&q=public\";echo ok",
+                "curl \"https://example.invalid/?token=***&q=public\";echo ok",
+                hidden,
+            ),
+            (
+                "TOKEN='{value} ./run && echo ok",
+                "TOKEN=*** ./run && echo ok",
+                hidden,
+            ),
+            (
+                "echo sk-{value} ghp_{value} gho_{value} xoxb-{value}",
+                "echo *** *** *** ***",
+                hidden,
+            ),
+            (
+                "curl --token {value} && echo ok",
+                "curl --token *** && echo ok",
+                hidden,
+            ),
+            (
+                "bash -c 'TOKEN={value};echo ok'",
+                "bash -c 'TOKEN=***;echo ok'",
+                hidden,
+            ),
+            (
+                "printf '%s' 'TOKEN={value}|next&last)'",
+                "printf '%s' 'TOKEN=***|next&last)'",
+                hidden,
+            ),
+        ];
+        let value = ["violet", "acorn"].join("");
+        let split = cases.iter().position(|row| row.2 != clear).unwrap();
         let description = "대시보드 표시를 고치고 시험해요.";
-        let pending = desk.permission(
-            "Bash",
-            json!({"tool_input":{"command":command,"description":description}}),
-        );
-        let card = desk.shown(1).await;
-        let shown = card.to_string();
-        assert!(shown.contains("attachment://command.txt") && shown.contains("python3"));
-        let file = desk.discord.lock().unwrap().upload.clone().unwrap().1;
-        assert_eq!(file, format!("Bash\n{command}"));
-        assert!(
-            shown.contains(description)
-                && shown.contains("이유")
-                && shown.contains("가린 내용 없음")
-        );
-        assert_eq!(
-            buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
-            ["이번 한 번 허용", "거절"]
-        );
-        pending.abort();
-        let _ = pending.await;
-        desk.disabled(1).await;
+        for (id, rows) in [
+            (1, &cases[..1]),
+            (2, &cases[1..split]),
+            (3, &cases[split..]),
+        ] {
+            let command = rows
+                .iter()
+                .map(|row| row.0.replace("{value}", &value))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let expected = rows.iter().map(|row| row.1).collect::<Vec<_>>().join("\n");
+            let pending = desk.permission(
+                "Bash",
+                json!({"tool_input":{"command":command,"description":description}}),
+            );
+            let card = desk.shown(id).await;
+            let shown = card.to_string();
+            let detail = if id == 1 {
+                assert!(shown.contains("attachment://command.txt") && shown.contains("python3"));
+                desk.discord.lock().unwrap().upload.take().unwrap().1
+            } else {
+                card["components"][0]["components"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|part| part["content"].as_str())
+                    .find_map(|s| s.split_once("```\n")?.1.strip_suffix("\n```"))
+                    .unwrap()
+                    .to_owned()
+            };
+            assert_eq!(detail, format!("Bash\n{expected}"));
+            for (_, _, forbidden) in rows {
+                for word in *forbidden {
+                    assert!(!detail.contains(*word) && !shown.contains(*word), "{word}");
+                }
+            }
+            assert!(shown.contains(description) && shown.contains("이유"));
+            if id < 3 {
+                assert!(shown.contains("가린 내용 없음"));
+            } else {
+                assert!(shown.contains(&format!("비밀값 {}곳", expected.matches("***").count())));
+            }
+            assert_eq!(
+                buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
+                ["이번 한 번 허용", "거절"]
+            );
+            pending.abort();
+            let _ = pending.await;
+            desk.disabled(id).await;
+        }
     });
 }
 
@@ -2424,7 +2652,7 @@ fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
             (
                 3,
                 format!(
-                    "curl --token={secret} TOKEN={split} \"TOKEN={} {}\" && echo ok",
+                    "curl --token={secret} TOKEN={split} TOKEN=\"{} {}\" && echo ok",
                     &secret[..6],
                     &secret[6..]
                 ),
@@ -2511,56 +2739,7 @@ fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
         let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
         let card = desk.shown(10).await;
         let shown = card.to_string();
-        assert!(shown.contains("echo begin") && shown.contains("2줄 가림"));
-        assert!(!shown.contains("violet") && !shown.contains("acorn"));
-        assert_eq!(
-            buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
-            ["거절"]
-        );
-        pending.abort();
-        let _ = pending.await;
-        desk.disabled(10).await;
-        let command = format!(
-            r#"GH_TOKEN= rm -rf build
-export TOKEN=
-rm -rf ~/work
-# don't print the token here
-rm -rf ~/important
-echo ' done'
-git commit -F - <<'EOF'
-Fix login
-
-Don't send the token to old hosts.
-
-Keep the retry loop.
-EOF
-git push origin main
-find . -path ./x -print
-psql -c 'select 1'
-mysql -P3306
-vault status
-docker login
-"$PY" script.py
-TOKEN=`printf %s {secret}` ./run
-TOKEN="$(printf %s '{secret}')" ./check
-mysql -p{secret} db
-TOKEN= OTHER_TOKEN=';{secret}' ./continue
-curl "--token" '{secret}' && echo safe
-curl "https://example.invalid/?token={secret}&q=public";echo ok"#
-        );
-        let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
-        let card = desk.shown(11).await;
-        let shown = card.to_string();
-        for part in [
-            r"GH_TOKEN= rm -rf build\nexport TOKEN=\nrm -rf ~/work",
-            r"rm -rf ~/important\necho ' done'",
-            r"Keep the retry loop.\nEOF\ngit push origin main",
-            r"find . -path ./x -print\npsql -c 'select 1'\nmysql -P3306\nvault status\ndocker login",
-            r#"\"$PY\" script.py\nTOKEN=*** ./run\nTOKEN=*** ./check\nmysql -p*** db\nTOKEN= OTHER_TOKEN=*** ./continue\ncurl \"--token\" *** && echo safe"#,
-            r#"curl \"https://example.invalid/?token=***&q=public\";echo ok"#,
-        ] {
-            assert!(shown.contains(part), "{card}");
-        }
+        assert!(shown.contains("echo begin") && shown.contains("비밀값 1곳"));
         assert!(!shown.contains("violet") && !shown.contains("acorn"));
         assert_eq!(
             buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
@@ -2568,7 +2747,7 @@ curl "https://example.invalid/?token={secret}&q=public";echo ok"#
         );
         pending.abort();
         let _ = pending.await;
-        desk.disabled(11).await;
+        desk.disabled(10).await;
     });
 }
 

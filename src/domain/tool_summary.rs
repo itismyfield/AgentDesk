@@ -535,7 +535,7 @@ const SHOWN_CHARS: usize = 900;
 
 pub fn choice_text(text: &str) -> (String, bool) {
     let mut changes = CardChanges::default();
-    let shown = question_text(text, &mut changes);
+    let shown = permission_text(text, &mut changes);
     let shown: String = shown.chars().take(SHOWN_CHARS).collect();
     let whole = shown == text;
     (shown, whole)
@@ -545,16 +545,9 @@ pub fn choice_text(text: &str) -> (String, bool) {
 enum Mask {
     Home,
     Secret,
-    Lines,
 }
 
 type Masks = Vec<(std::ops::Range<usize>, Mask)>;
-
-fn mark_lines(raw: &str, start: usize, end: usize, masks: &mut Masks) {
-    let left = raw[..start].rfind('\n').map_or(0, |i| i + 1);
-    let right = raw[end..].find('\n').map_or(raw.len(), |i| end + i);
-    masks.push((left..right, Mask::Lines));
-}
 
 fn registered_values(text: &str, at: &[usize], masks: &mut Masks) {
     use crate::utils::redact::contains_registered_secret as contains;
@@ -584,165 +577,104 @@ fn registered_values(text: &str, at: &[usize], masks: &mut Masks) {
     }
 }
 
-fn shell_value(raw: &str, key: usize, start: usize) -> Option<usize> {
-    let separator = |c| {
-        matches!(
-            c,
-            ' ' | '\t' | '\r' | '\n' | ';' | '&' | '|' | '<' | '>' | '(' | ')'
-        )
-    };
-    let head = raw[..key].rfind(separator).map_or(0, |i| i + 1);
-    let query = raw[key..].starts_with(['?', '&']) || raw[..key].ends_with(['?', '&']);
-    let mut chars = raw[head..].char_indices();
-    let mut quotes: Vec<(char, usize)> = Vec::new();
-    while let Some((i, c)) = chars.next() {
-        let pos = head + i;
-        let top = quotes.last().copied();
-        if query
-            && pos >= start
-            && matches!(c, '&' | '#')
-            && top.is_none_or(|(_, open)| open < start)
-        {
-            return Some(pos);
-        }
-        match (top, c) {
-            (Some((close, open)), _) if c == close => {
-                quotes.pop();
-                if open < start
-                    && pos >= start
-                    && quotes.is_empty()
-                    && (chars.as_str().is_empty() || chars.as_str().starts_with(separator))
-                {
-                    return Some(pos);
-                }
-            }
-            (Some(('\'', _)), _) => {}
-            (_, '\\') => {
-                chars.next()?;
-            }
-            (_, '`') => quotes.push(('`', pos)),
-            (_, '$') if chars.as_str().starts_with(['(', '{']) => {
-                let (_, opener) = chars.next()?;
-                quotes.push((if opener == '(' { ')' } else { '}' }, pos));
-            }
-            (Some(('"', _)), _) => {}
-            (_, '\'' | '"') => quotes.push((c, pos)),
-            (Some((')', _)), '(') => quotes.push((')', pos)),
-            (None, c) if pos >= start && separator(c) => return Some(pos),
-            _ => {}
-        }
-    }
-    quotes.is_empty().then_some(raw.len())
-}
-
-fn argument_masks(raw: &str, probe: &str, at: &[usize], command: bool, masks: &mut Masks) {
-    static HEADER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"(?i)((?:authorization|(?:set-)?cookie)[ \t]*:[ \t]*(?:(?:bearer|basic)[ \t]+)?)",
-        )
-        .unwrap()
+fn argument_masks(raw: &str, probe: &str, at: &[usize], masks: &mut Masks) {
+    static VALUE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"^(?:(?:'[^'\r\n]*'|"[^"\r\n]*"|`[^`\r\n]*`)(?:\\[^\s'"`;&|)<>]+)?|['"`]?[^\s'"`;&|)<>]+)"#).unwrap()
     });
-    static SHORT_OPTION: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?m)(?:^|[\s;&|])(-[pa][ \t]*|-[a-zA-Z]*?b[ \t]*)").unwrap());
+    static AUTH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\bauthorization[ \t]*:[ \t]*(?:(?:bearer|basic)[ \t]+)?").unwrap()
+    });
+    static COOKIE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b(?:set-)?cookie[ \t]*:[ \t]*").unwrap());
+    static SHORT: LazyLock<[(Regex, Regex); 4]> = LazyLock::new(|| {
+        [
+            (r"\b(?:mysql(?:admin|dump)?|mariadb)\b", r"[ \t]-p"),
+            (
+                r"\b(?:sshpass|mongo|mongosh|(?:docker|podman)[ \t]+login)\b",
+                r"[ \t]-p[ \t]*",
+            ),
+            (r"\bredis-cli\b", r"[ \t]-a[ \t]*"),
+            (r"\bcurl\b", r"[ \t]-[a-zA-Z]*?b[ \t]*"),
+        ]
+        .map(|(context, option)| (Regex::new(context).unwrap(), Regex::new(option).unwrap()))
+    });
     let mut argument = |key: regex::Match<'_>, userpass: bool| {
         let name = key.as_str().trim_end();
-        let from = key.start() + name.len();
-        let mut start = at[from - 1] + 1;
-        if from < key.end()
-            && (!name.ends_with('=') || name.ends_with(" =") || name.ends_with("\t="))
+        let after_name = at[key.start() + name.len() - 1] + 1;
+        let mut start = at[key.end() - 1] + 1;
+        let quoted = |i: usize| raw[i..].starts_with(['\'', '"', '`']);
+        if name.ends_with(['=', ':']) && quoted(after_name) {
+            start = after_name;
+        } else if name.ends_with('=')
+            && start > after_name
+            && !name.ends_with(" =")
+            && !name.ends_with("\t=")
+            && !quoted(start)
         {
-            start = at[from];
-            while start < raw.len() && start <= at[key.end() - 1] {
-                if raw[start..].starts_with("\\\n") {
-                    start += 2;
-                } else if raw[start..].starts_with([' ', '\t']) {
-                    start += 1;
-                } else {
-                    break;
-                }
-            }
+            return;
         }
-        let key = at[key.end() - key.as_str().trim_start().len()];
-        match shell_value(raw, key, start) {
-            Some(end) if start < end && (!userpass || raw[start..end].contains(':')) => {
-                masks.push((start..end, Mask::Secret));
-            }
-            None => mark_lines(raw, start, start, masks),
-            _ => {}
+        let Some(value) = VALUE.find(&raw[start..]) else {
+            return;
+        };
+        if !userpass || value.as_str().contains(':') {
+            masks.push((start..start + value.len(), Mask::Secret));
         }
     };
-    for key in HEADER.find_iter(probe) {
-        argument(key, false);
-    }
-    let assignments = [&ASSIGNMENTS, &ENV_VALUE, &FLAGS, &POSITIONAL, &SPACED];
-    let arguments = [&PROSE, &BARE];
-    for rule in assignments
-        .into_iter()
-        .chain(arguments.into_iter().filter(|_| command))
-    {
-        for key in rule.key.find_iter(probe) {
+    for rule in [
+        &ASSIGNMENTS.key,
+        &ENV_VALUE.key,
+        &FLAGS.key,
+        &POSITIONAL.key,
+        &AUTH,
+    ] {
+        for key in rule.find_iter(probe) {
             argument(key, false);
         }
     }
-    for cap in QUERY.captures_iter(probe) {
-        argument(cap.get(1).unwrap(), false);
-    }
-    if command {
-        for key in USERPASS.key.find_iter(probe) {
-            argument(key, true);
-        }
-        for cap in SHORT_OPTION.captures_iter(probe) {
-            let key = cap.get(1).unwrap();
-            let line = probe[..key.start()]
-                .rsplit(['\n', ';', '&', '|', '('])
+    for (context, option) in SHORT.iter() {
+        for key in option.find_iter(probe) {
+            let prefix = probe[..key.start()]
+                .rsplit(['\r', '\n', ';', '&', '|', ')'])
                 .next()
                 .unwrap();
-            let command = line
-                .split_whitespace()
-                .filter(|s| !s.contains('=') && !s.starts_with('-'))
-                .map(|s| s.rsplit('/').next().unwrap())
-                .find(|s| {
-                    !matches!(
-                        *s,
-                        "env" | "sudo" | "command" | "exec" | "nohup" | "time" | "doas"
-                    )
-                });
-            let flag = key.as_str().trim_end();
-            let credential = match command {
-                Some("curl" | "curl.exe") => flag.ends_with('b'),
-                Some("mysql" | "mysqladmin" | "mysqldump" | "mariadb") => key.as_str() == "-p",
-                Some("sshpass" | "mongo" | "mongosh") => flag == "-p",
-                Some("docker" | "podman") => {
-                    flag == "-p" && line.split_whitespace().any(|w| w == "login")
-                }
-                Some("redis-cli") => flag == "-a",
-                _ => false,
-            };
-            if credential {
+            if context.is_match(prefix) {
                 argument(key, false);
             }
         }
     }
-    for cap in USERINFO.captures_iter(probe) {
-        let Some(m) = cap.get(2).filter(|m| !m.is_empty()) else {
-            continue;
-        };
-        let start = at[m.start()];
-        let end = at[m.end() - 1] + 1;
-        match shell_value(raw, at[cap.get(0).unwrap().start()], start) {
-            Some(stop) if stop > start => masks.push((start..end.min(stop), Mask::Secret)),
-            None => mark_lines(raw, start, start, masks),
-            _ => {}
+    for key in USERPASS.key.find_iter(probe) {
+        argument(key, true);
+    }
+    for key in QUERY.captures_iter(probe) {
+        argument(key.get(1).unwrap(), false);
+    }
+    for cap in USERINFO.captures_iter(raw) {
+        if let Some(value) = cap.get(2).filter(|m| !m.is_empty()) {
+            masks.push((value.range(), Mask::Secret));
+        }
+    }
+    for key in COOKIE.find_iter(raw) {
+        let quote = raw[..key.start()]
+            .chars()
+            .next_back()
+            .filter(|&c| matches!(c, '\'' | '"'));
+        let value = raw[key.end()..]
+            .split(|c| matches!(c, '\r' | '\n') || Some(c) == quote)
+            .next()
+            .unwrap();
+        if !value.is_empty() {
+            masks.push((key.end()..key.end() + value.len(), Mask::Secret));
         }
     }
 }
 
-fn permission_masks(raw: &str, command: bool) -> Masks {
+fn permission_masks(raw: &str) -> Masks {
     static HOME: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)(?:[a-z]:[/\\]users[/\\]|/(?:users|home)/)[\p{L}\p{N}_.-]+"#).unwrap()
     });
-    static BLOCK: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)-----BEGIN(?: ([^\r\n-]+)-----)?").unwrap());
+    static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?im)-----BEGIN [a-z0-9 ]+-----(?:(?:\r?\n[a-z0-9+/=]+)+\r?\n-----END [a-z0-9 ]+-----|(?:\r?\n[a-z0-9+/=]{8,}\r?$)+)").unwrap()
+    });
     static WORDS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[a-zA-Z0-9_.+-]+(?:@[a-zA-Z0-9.-]+)?").unwrap());
     let mut masks = Vec::new();
@@ -783,23 +715,10 @@ fn permission_masks(raw: &str, command: bool) -> Masks {
     }
     registered_values(&probe, &at, &mut masks);
     let original = |m: regex::Match<'_>| at[m.start()]..at[m.end() - 1] + 1;
-    let lower = probe.to_ascii_lowercase();
-    for cap in BLOCK.captures_iter(&lower) {
-        let begin = cap.get(0).unwrap();
-        let start = at[begin.start()];
-        let end = cap.get(1).and_then(|label| {
-            let close = format!("-----end {}-----", label.as_str());
-            let i = lower[begin.end()..].find(&close)?;
-            Some(at[begin.end() + i + close.len() - 1] + 1)
-        });
-        if let Some(end) = end {
-            masks.push((start..end, Mask::Secret));
-        } else {
-            mark_lines(raw, start, raw.len(), &mut masks);
-            break;
-        }
+    for block in BLOCK.find_iter(&probe) {
+        masks.push((original(block), Mask::Secret));
     }
-    argument_masks(raw, &probe, &at, command, &mut masks);
+    argument_masks(raw, &probe, &at, &mut masks);
     for word in WORDS.find_iter(&probe) {
         let s = word.as_str();
         let range = original(word);
@@ -817,15 +736,7 @@ fn permission_masks(raw: &str, command: bool) -> Masks {
 }
 
 pub fn permission_text(raw: &str, changes: &mut CardChanges) -> String {
-    card_text(raw, changes, true)
-}
-
-pub fn question_text(raw: &str, changes: &mut CardChanges) -> String {
-    card_text(raw, changes, false)
-}
-
-fn card_text(raw: &str, changes: &mut CardChanges, command: bool) -> String {
-    let mut masks = permission_masks(raw, command);
+    let mut masks = permission_masks(raw);
     masks.sort_unstable_by_key(|(range, _)| range.start);
     let mut merged: Masks = Vec::new();
     for (range, kind) in masks {
@@ -850,11 +761,6 @@ fn card_text(raw: &str, changes: &mut CardChanges, command: bool) -> String {
             Mask::Secret => {
                 changes.secrets += 1;
                 output.push_str("***");
-            }
-            Mask::Lines => {
-                let count = raw[range.clone()].split('\n').count();
-                changes.lines += count;
-                output.push_str(&format!("[{count}줄 가림]"));
             }
         }
         cursor = range.end;

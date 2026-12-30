@@ -16,18 +16,13 @@ pub(crate) fn invisible(c: char) -> bool {
 pub struct CardChanges {
     pub(crate) secrets: usize,
     pub(crate) homes: usize,
-    pub(crate) lines: usize,
     controls: usize,
     fences: usize,
 }
 
 impl CardChanges {
-    pub fn hides_lines(&self) -> bool {
-        self.lines != 0
-    }
-
     pub fn unchanged_except_home(&self) -> bool {
-        self.lines + self.secrets + self.controls + self.fences == 0
+        self.secrets + self.controls + self.fences == 0
     }
 
     pub fn summary(&self) -> String {
@@ -37,9 +32,6 @@ impl CardChanges {
         }
         if self.homes > 0 {
             items.push(format!("홈 폴더 이름 {}곳", self.homes));
-        }
-        if self.lines > 0 {
-            items.push(format!("범위를 알 수 없는 값이 든 {}줄", self.lines));
         }
         let mut text = if items.is_empty() {
             "가린 내용 없음".to_owned()

@@ -27,7 +27,7 @@ use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::db::postgres::shared_config;
 use crate::domain::message_split::{byte_index_at_discord_message_units, discord_message_units};
 use crate::domain::provider::ProviderKind;
-use crate::domain::tool_summary::{choice_text, permission_text, question_text};
+use crate::domain::tool_summary::{choice_text, permission_text};
 use crate::domain::tool_text::CardChanges;
 use crate::services::channel_roles::config_projection::{binding_provider, find_channel_binding};
 use crate::services::claude_tui::composer_lock::try_with_composer_mutation_lock;
@@ -374,11 +374,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 Some(("Bash" | "execute", _)) | None => message,
                 Some((tool, _)) => tool,
             };
-            let shown = if kind == Some(Question) {
-                question_text(status, &mut changes)
-            } else {
-                permission_text(status, &mut changes)
-            };
+            let shown = permission_text(status, &mut changes);
             format!("\n```\n{}\n```", preview(&shown, 2400))
         };
         prompt.text = format!(
@@ -406,7 +402,6 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         } => {
             let mut changes = CardChanges::default();
             let detail = permission_text(&detail, &mut changes);
-            let missing_lines = changes.hides_lines();
             let mut intro = String::new();
             if let Some(what) = description.filter(|s| !s.trim().is_empty()) {
                 let what = preview(&collapsed(&permission_text(&what, &mut changes)), 300);
@@ -418,9 +413,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             }
             let why = reason_text(reason.as_deref(), private, &mut changes);
             intro.push_str(&format!("묻는 이유 · {why}\n{}", changes.summary()));
-            if missing_lines {
-                prompt.note = Some("명령에서 가린 줄을 확인할 수 없어 거절만 가능해요.".into());
-            } else if allow.is_some() {
+            if allow.is_some() {
                 prompt.choices.push(Answer::AllowOnce);
                 if private {
                     prompt.note = Some("세부 내용은 실행 컴퓨터의 창에서 볼 수 있어요.".into());
@@ -454,10 +447,8 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 prompt.choices.push(Answer::Select(labels));
             }
             let mut changes = CardChanges::default();
-            let shown = question_text(&text, &mut changes);
-            let incomplete = changes.hides_lines()
-                || text.chars().count() > 900
-                || discord_message_units(&shown) > 2400;
+            let shown = permission_text(&text, &mut changes);
+            let incomplete = text.chars().count() > 900 || discord_message_units(&shown) > 2400;
             let instruction = if multiple && record.is_some() {
                 "이 창의 여러 선택지를 여기서 보낼 수 없어요. 터미널에서 답해 주세요."
             } else if incomplete {
