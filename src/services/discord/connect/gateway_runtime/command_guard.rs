@@ -499,6 +499,7 @@ impl Data {
         {
             return Ok(None);
         }
+        crate::services::chat::terminal::sync_terminal_clear(pool, channel.get()).await?;
         let provider = crate::db::agents::resolve_channel_ai(
             pool,
             channel.get(),

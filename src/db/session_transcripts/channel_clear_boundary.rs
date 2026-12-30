@@ -9,6 +9,22 @@ pub const SESSION_ROTATION_ATTEMPTS: u8 = 3;
 
 tokio::task_local! {
     static FRESH_CHANNEL: String;
+    static CLEAR_REQUEST: u64;
+}
+
+pub fn discord_floor_at(at: chrono::DateTime<chrono::Utc>) -> u64 {
+    let millis = u64::try_from(at.timestamp_millis() - 1_420_070_400_000).unwrap_or_default();
+    (millis << 22) | ((1 << 22) - 1)
+}
+
+pub fn clear_request_floor() -> u64 {
+    CLEAR_REQUEST
+        .try_with(|&id| id)
+        .unwrap_or_else(|_| discord_floor_at(chrono::Utc::now()))
+}
+
+pub async fn at_clear_request<T>(floor: u64, clear: impl std::future::Future<Output = T>) -> T {
+    CLEAR_REQUEST.scope(floor, clear).await
 }
 
 pub async fn without_context_restore<T>(
@@ -73,11 +89,55 @@ pub async fn record_recent_context_boundary(
             "channel clear boundary requires non-empty channel_id"
         ));
     }
+    record_boundary(
+        pool,
+        channel_id,
+        serde_json::to_value(context)?,
+        Origin::Request,
+    )
+    .await
+}
+
+enum Origin<'a> {
+    Request,
+    Deferred(&'a str),
+    Terminal(chrono::DateTime<chrono::Utc>),
+}
+
+pub async fn defer_channel_clear(pool: &PgPool, channel: u64, provider: &str) -> Result<()> {
+    record_boundary(
+        pool,
+        &channel.to_string(),
+        cleared(),
+        Origin::Deferred(provider),
+    )
+    .await
+}
+
+pub async fn record_terminal_clear(
+    pool: &PgPool,
+    channel: u64,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Result<()> {
+    record_boundary(pool, &channel.to_string(), cleared(), Origin::Terminal(at)).await
+}
+
+fn cleared() -> serde_json::Value {
+    serde_json::json!({"kind": "cleared", "previous_session": null})
+}
+
+async fn record_boundary(
+    pool: &PgPool,
+    channel_id: &str,
+    context: serde_json::Value,
+    origin: Origin<'_>,
+) -> Result<()> {
+    let floor = clear_request_floor();
     let mut tx = begin_channel_clear_boundary_tx(pool).await?;
     lock_channel_transcript_clear_fence(&mut tx, channel_id)
         .await
         .map_err(|error| anyhow!("lock channel clear boundary failed: {error}"))?;
-    persist_context_boundary_tx(&mut tx, channel_id, serde_json::to_value(context)?).await?;
+    persist_context_boundary_tx(&mut tx, channel_id, context, floor, origin).await?;
     tx.commit()
         .await
         .map_err(|error| anyhow!("commit channel clear boundary failed: {error}"))
@@ -94,14 +154,52 @@ pub(crate) async fn record_native_context_boundary_tx(
         previous_session,
     })?;
     context["native_clear_request"] = serde_json::to_value(request)?;
-    persist_context_boundary_tx(tx, channel_id, context).await
+    persist_context_boundary_tx(
+        tx,
+        channel_id,
+        context,
+        clear_request_floor(),
+        Origin::Request,
+    )
+    .await
 }
 
 async fn persist_context_boundary_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     channel_id: &str,
     mut context: serde_json::Value,
+    floor: u64,
+    origin: Origin<'_>,
 ) -> Result<()> {
+    let mut terminal_at = None;
+    if context["kind"] == "cleared"
+        && let Ok(channel) = channel_id.parse::<u64>()
+    {
+        use crate::db::postgres::shared_config::Setting;
+        let address = Setting("channel_ai", channel_id);
+        let saved = address.lock_preference(&mut **tx).await?;
+        let mut state: serde_json::Value = serde_json::from_str(saved.as_deref().unwrap_or("{}"))?;
+        let prior = crate::db::agents::channel_clear_floor(&mut **tx, channel, &state).await?;
+        let requested = match origin {
+            Origin::Terminal(at) => {
+                let id = discord_floor_at(at);
+                if id <= prior {
+                    return Ok(());
+                }
+                terminal_at = Some(at);
+                id
+            }
+            Origin::Deferred(provider) => {
+                state["reset"][provider] = true.into();
+                floor
+            }
+            Origin::Request => floor,
+        };
+        state["floor"] = prior.max(requested).into();
+        state["floor_from_input"] = false.into();
+        state["read"] = serde_json::Value::Null;
+        address.put(&mut **tx, &state.to_string(), true).await?;
+    }
     if FRESH_CHANNEL
         .try_with(|id| id == channel_id)
         .unwrap_or(false)
@@ -119,11 +217,11 @@ async fn persist_context_boundary_tx(
     sqlx::query(concat!(
         "WITH frontier AS (
              SELECT COALESCE(MAX(id), 0) AS through_id, $2::jsonb->>'kind' = 'cleared' AS clearing
-             FROM transcript_records WHERE channel_id = $1
+             FROM transcript_records WHERE channel_id = $1 AND ($3::timestamptz IS NULL OR created_at <= $3)
          )
          INSERT INTO channel_session_clear_boundaries AS boundary
              (channel_id, cleared_at, cleared_through_id, clear_generation, recent_context)
-         SELECT $1, CASE WHEN clearing THEN NOW() ELSE TIMESTAMPTZ 'epoch' END,
+         SELECT $1, CASE WHEN clearing THEN COALESCE($3, NOW()) ELSE TIMESTAMPTZ 'epoch' END,
                 CASE WHEN clearing THEN through_id ELSE 0 END, clearing::int,
                 $2::jsonb || jsonb_build_object('clear_generation', clearing::int)
                   || CASE WHEN clearing THEN '{}'::jsonb
@@ -149,6 +247,7 @@ async fn persist_context_boundary_tx(
     ))
     .bind(channel_id)
     .bind(context)
+    .bind(terminal_at)
     .execute(&mut **tx)
     .await
     .map_err(|error| anyhow!("record channel clear boundary failed: {error}"))?;

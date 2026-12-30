@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod clear_paths;
+
 use crate::services::chat::status::test_support::queued_for_process;
 use crate::services::session_host;
 use std::sync::Arc;
@@ -485,7 +487,7 @@ async fn one_channel_clear_skips_only_reset_offline_sessions_pg() {
         .unwrap();
     assert_eq!(
         channel_snapshot(&rig.pool, id).await.unwrap()["floor"],
-        id + 10
+        60_163_003
     );
     rig.finish().await;
 }
@@ -523,6 +525,20 @@ async fn one_channel_clear_finishes_after_background_before_next_input_pg() {
         .await
     );
     rig.clear(Entry::Text, channel).await;
+    crate::db::agents::visible(
+        &rig.pool,
+        channel.get(),
+        "claude",
+        &[channel.get() + 4],
+        Some(17),
+    )
+    .await
+    .unwrap();
+    let before = crate::db::agents::channel_snapshot(&rig.pool, channel.get())
+        .await
+        .unwrap();
+    assert_eq!(before["floor"], channel.get() + 3);
+    assert_eq!(before["last"], channel.get() + 4);
     assert!(!token.cancelled.load(Ordering::SeqCst));
     assert_eq!(
         crate::db::agents::channel_snapshot(&rig.pool, channel.get())
@@ -538,6 +554,11 @@ async fn one_channel_clear_finishes_after_background_before_next_input_pg() {
     mailbox_finish_turn(shared, &ProviderKind::Claude, channel).await;
     assert!(shared.ready_for_input(channel, true).await);
     assert_eq!(rig.stored_selector(channel).await, None);
+    let after = crate::db::agents::channel_snapshot(&rig.pool, channel.get())
+        .await
+        .unwrap();
+    assert_eq!(after["floor"], before["floor"]);
+    assert_eq!(after["last"], before["last"]);
     assert_eq!(
         crate::db::agents::channel_snapshot(&rig.pool, channel.get())
             .await

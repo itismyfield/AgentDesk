@@ -74,6 +74,8 @@ impl HealthRegistry {
         forwarded: Option<&'static str>,
         bot: Option<&str>,
     ) -> Result<ChannelClearOutcome, ChannelClearError> {
+        use crate::db::session_transcripts::{at_clear_request, clear_request_floor};
+        let floor = clear_request_floor();
         if forwarded.is_some()
             && let Some(kind) = provider.and_then(ProviderKind::from_str)
         {
@@ -95,7 +97,11 @@ impl HealthRegistry {
         if bot.is_some_and(|token| token != shared.token_hash) {
             return Err(ChannelClearError::Runtime("owner".into()));
         }
-        Ok(Self::clear_resolved_target(&io, &shared, channel_id, actor, reason, forwarded).await)
+        Ok(at_clear_request(
+            floor,
+            Self::clear_resolved_target(&io, &shared, channel_id, actor, reason, forwarded),
+        )
+        .await)
     }
 
     pub async fn channel_runtime(

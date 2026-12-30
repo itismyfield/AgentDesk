@@ -241,9 +241,11 @@ async fn unread_after_switch(config_change: bool) {
     data.settings.get_mut().provider = Antigravity;
     let id = mock::CHANNEL_ID;
     let channel = ChannelId::new(id);
-    record_recent_context_boundary(Some(&pool), &id.to_string(), &CLEARED)
-        .await
-        .unwrap();
+    if config_change {
+        record_recent_context_boundary(Some(&pool), &id.to_string(), &CLEARED)
+            .await
+            .unwrap();
+    }
     let first_id =
         (chrono::Utc::now().timestamp_millis() as u64 + 60_000 - 1_420_070_400_000) << 22;
     let state = mock::DiscordMockState::new();
@@ -260,18 +262,20 @@ async fn unread_after_switch(config_change: bool) {
         resolve_channel_ai(&pool, id, id, &Claude, None, Some(first_id + 5))
             .await
             .unwrap();
-        assert_eq!(
-            channel_snapshot(&pool, id).await.unwrap()["floor"],
-            first_id + 4
-        );
+        let floor = channel_snapshot(&pool, id).await.unwrap()["floor"]
+            .as_u64()
+            .unwrap();
+        assert!(floor > id && floor < first_id);
     }
     resolve_channel_ai(&pool, id, id, &Claude, None, Some(first_id))
         .await
         .unwrap();
-    assert_eq!(
-        channel_snapshot(&pool, id).await.unwrap()["floor"],
-        first_id - 1
-    );
+    if !config_change {
+        assert_eq!(
+            channel_snapshot(&pool, id).await.unwrap()["floor"],
+            first_id - 1
+        );
+    }
     let first = crate::services::chat::prompt::ChannelRecentContextManifestInput::unread(
         Some(&pool),
         Claude.as_str(),
@@ -283,7 +287,11 @@ async fn unread_after_switch(config_change: bool) {
     )
     .await
     .unwrap();
-    assert!(first.unwrap().rendered_context.is_empty());
+    if config_change {
+        assert!(first.unwrap().rendered_context.is_empty());
+    } else {
+        assert!(first.is_none());
+    }
     visible(&pool, id, Claude.as_str(), &[first_id], None)
         .await
         .unwrap();

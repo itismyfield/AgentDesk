@@ -242,14 +242,6 @@ mod command {
     };
     use std::sync::Arc;
     impl ClearCommand {
-        fn history_floor(&self, floor: u64, last: u64) -> u64 {
-            floor.max(match self {
-                Self::Slash(id) => last.max(*id),
-                Self::Text(id) => *id,
-                Self::Http { .. } | Self::Forwarded(_) => last,
-            })
-        }
-
         pub(in crate::services::chat) async fn clear_all(
             self,
             io: &TurnIo,
@@ -262,7 +254,6 @@ mod command {
             let Some(pool) = &shared.pg_pool else {
                 return Box::pin(self.run(io, shared, provider, channel, actor, Vec::new())).await;
             };
-            use crate::db::agents::update_channel;
             let mut targets = Vec::new();
             let mut offline = Vec::new();
             for p in super::super::super::session::PROVIDERS {
@@ -304,15 +295,8 @@ mod command {
                     return Ok(result);
                 }
             }
-            if update_channel(pool, channel.get(), |s| {
-                let floor = s["floor"].as_u64().unwrap_or_default();
-                let last = s["last"].as_u64().unwrap_or_default();
-                s["floor"] = self.history_floor(floor, last).into();
-                s["floor_from_input"] = false.into();
-                s["read"] = serde_json::Value::Null;
-                !s["previous"].is_null()
-            })
-            .await?
+            if !crate::db::agents::channel_snapshot(pool, channel.get()).await?["previous"]
+                .is_null()
             {
                 shared
                     .transfer_waiting(channel)
@@ -342,6 +326,8 @@ mod command {
                 Self::Http { reason } => ("POST /api/channels/{id}/clear", Some(reason), None),
                 Self::Forwarded(command) => (command, None, None),
             };
+            use crate::db::session_transcripts::{at_clear_request, clear_request_floor};
+            let floor = event.unwrap_or_else(clear_request_floor);
             let Some(pool) = shared.pg_pool.as_ref() else {
                 anyhow::ensure!(!forwarded, "clear owner unavailable");
                 return clear_channel_session_state(io.clone(), shared, provider, channel, command)
@@ -408,7 +394,7 @@ mod command {
                 Some(command),
                 Some(&mut audit),
             );
-            let report = Box::pin(result).await?;
+            let report = at_clear_request(floor, Box::pin(result)).await?;
             audit.finish(&report).await;
             Ok(report)
         }

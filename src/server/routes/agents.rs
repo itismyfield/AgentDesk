@@ -196,6 +196,7 @@ pub async fn start_agent_turn(
     principal: Option<Extension<crate::api_caller_observability::RequestPrincipal>>,
     body: Result<Json<StartAgentTurnBody>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<Value>, Reply> {
+    let request_floor = crate::db::session_transcripts::clear_request_floor();
     let Json(body) = body.map_err(|error| fail(StatusCode::BAD_REQUEST, error.body_text()))?;
     let notice = super::imessage_input_notice::notice_line(body.source.as_deref(), &body.prompt);
     let not_echoed = |channel, reason: &str| {
@@ -302,6 +303,7 @@ pub async fn start_agent_turn(
         prompt: prompt.to_owned(),
         source: body.source.clone(),
         metadata: metadata.clone(),
+        request_floor,
         cleared: false,
         attempts: 0,
         round: uuid::Uuid::new_v4(),
@@ -348,7 +350,7 @@ pub async fn start_agent_turn(
         if rotation.defer(pool, held).await.map_err(retryable_error)? {
             return success(start.turn_id(), "queued", false);
         }
-        if let Err(error) = Box::pin(start.clear(&rotation.actor)).await {
+        if let Err(error) = Box::pin(start.clear(&rotation.actor, rotation.request_floor)).await {
             not_echoed(channel_id_num, "clear_unconfirmed");
             return Err((
                 StatusCode::SERVICE_UNAVAILABLE,

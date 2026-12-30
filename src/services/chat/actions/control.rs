@@ -1,3 +1,4 @@
+use crate::db::session_transcripts::{at_clear_request, clear_request_floor};
 use crate::services::chat::shared_state::TurnIo;
 use std::sync::Arc;
 
@@ -110,14 +111,17 @@ pub async fn clear_channel_session_state(
     channel_id: ChannelId,
     clear_source: &str,
 ) -> anyhow::Result<ClearReport> {
-    Box::pin(clear_with_audit(
-        &io,
-        shared,
-        provider,
-        channel_id,
-        Some(clear_source),
-        None,
-    ))
+    at_clear_request(
+        clear_request_floor(),
+        Box::pin(clear_with_audit(
+            &io,
+            shared,
+            provider,
+            channel_id,
+            Some(clear_source),
+            None,
+        )),
+    )
     .await
 }
 
@@ -217,7 +221,7 @@ async fn clear_with_audit(
     if checked {
         anyhow::ensure!(!pending, "작업 종료 대기 중");
         let pool = pool.ok_or_else(|| anyhow::anyhow!("작업 종료 대기 중"))?;
-        crate::db::agents::update_channel(pool, id, |s| s["reset"][p] = true.into()).await?;
+        crate::db::session_transcripts::defer_channel_clear(pool, id, p).await?;
         let mut core = shared.core.lock().await;
         let session = core.session_entry(channel_id);
         session.clear_provider_session();
@@ -331,18 +335,20 @@ async fn clear_with_audit(
     #[cfg(unix)]
     clear_teardown::resume_fence::set_channel(io, shared, provider, channel_id, &mut report).await;
     let session_key = resolve_session_key_for_clear(io, shared, channel_id, provider).await;
-    let previous = super::super::previous_provider_session::for_channel(
-        shared,
-        provider,
-        channel_id,
-        super::super::previous_provider_session::Selection {
-            key: session_key.as_deref(),
-            logical: tmux_name.as_deref(),
-            ..Default::default()
-        },
-    )
-    .await;
-    clear_teardown::write_boundary(shared, channel_id, previous, &mut report).await;
+    if !pending {
+        let previous = super::super::previous_provider_session::for_channel(
+            shared,
+            provider,
+            channel_id,
+            super::super::previous_provider_session::Selection {
+                key: session_key.as_deref(),
+                logical: tmux_name.as_deref(),
+                ..Default::default()
+            },
+        )
+        .await;
+        clear_teardown::write_boundary(shared, channel_id, previous, &mut report).await;
+    }
     if let Err(error) = native::clear_session_memory(shared, channel_id).await {
         report.fail("terminal_move", &error);
     }
@@ -458,6 +464,7 @@ pub(super) async fn clear_idle(
     use crate::services::hosted_launch::runtime_marker::{Release, release};
     use crate::services::session_host::thread_host::{Mode, switching_to};
     use native::settlement::{prepare, settle};
+    let floor = clear_request_floor();
     let pool = shared.pg_pool.as_ref().ok_or(false)?;
     let native = shared.restart.native_channel_owners.get();
     let owners = native.filter(|o| o.clear_ready).ok_or(false)?;
@@ -516,7 +523,7 @@ pub(super) async fn clear_idle(
             partial = true;
         }
         let clear = settle(ready, Some(&mut audit));
-        let progress = Box::pin(clear)
+        let progress = at_clear_request(floor, Box::pin(clear))
             .await
             .map_err(|error| refused(id, error.0, partial))?;
         let mut report = ClearReport::from_native(&progress);
@@ -568,6 +575,7 @@ pub async fn clear_idle_direct(
     use crate::services::chat::previous_provider_session::canonical_lookup;
     use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
     use crate::services::{agy_acp::dialect::Dialect, hosted_launch, session_host::registry};
+    let floor = clear_request_floor();
     let pool = shared.pg_pool.as_ref().ok_or(false)?;
     let provider = shared.provider.as_str();
     let hash = &shared.token_hash;
@@ -687,12 +695,17 @@ pub async fn clear_idle_direct(
             let Some(snapshot) = capture.await.ok().flatten() else {
                 return Err(refused(id, "selector_capture", true));
             };
-            let cleared = clear_selector_pg(pool, &snapshot, request).await;
+            let cleared =
+                at_clear_request(floor, clear_selector_pg(pool, &snapshot, request)).await;
             if !matches!(cleared, Ok(SelectorClear::Cleared)) {
                 return Err(refused(id, "selector", true));
             }
         } else if !matches!(
-            clear_absent_selector_pg(pool, provider, hash, id, request).await,
+            at_clear_request(
+                floor,
+                clear_absent_selector_pg(pool, provider, hash, id, request)
+            )
+            .await,
             Ok(true)
         ) {
             return Err(refused(id, "absent_selector", partial));

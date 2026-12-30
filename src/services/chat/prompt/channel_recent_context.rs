@@ -472,9 +472,12 @@ impl ChannelRecentContextManifestInput {
         let mut rows = History::new();
         let mut guild = "@me".to_string();
         let wanted = reset || r["seen"].is_null() || !r["from"].is_null();
-        if wanted && after < high {
-            after = after.max(crate::db::agents::channel_clear_floor(pool, ch, &state).await?);
-        }
+        let cleared = if wanted && (after < high || session.is_none()) {
+            crate::db::agents::channel_clear_floor(pool, ch, &state).await?
+        } else {
+            0
+        };
+        after = after.max(cleared);
         if wanted && after < high {
             let http = http.ok_or_else(|| anyhow::anyhow!("채널 읽기 연결이 없습니다."))?;
             while after < high {
@@ -553,6 +556,9 @@ impl ChannelRecentContextManifestInput {
             .await?,
             "채널 담당 또는 대화가 변경됐습니다."
         );
+        if session.is_none() && rows.is_empty() && cleared == 0 {
+            return Ok(None);
+        }
         let mut result = Self::disabled("channel_history");
         result.rendered_context = quoted(&rows, ch, &guild, reset);
         result.pair_count = rows.len();
@@ -905,6 +911,27 @@ mod tests {
                 false,
             )
         };
+        resolve_channel_ai(&pool, 8452, 8452, &Claude, None, Some(9001)).await?;
+        assert!(
+            ChannelRecentContextManifestInput::unread(
+                pg,
+                Claude.as_str(),
+                None,
+                channel,
+                None,
+                (9001, &[]),
+                |_| false
+            )
+            .await?
+            .is_none()
+        );
+        assert!(
+            load("claude")
+                .await
+                .unwrap()
+                .rendered_context
+                .contains("cleared-walnut")
+        );
         let empty = ChannelRecentContextManifestInput::disabled("cleared");
         record_recent_context_boundary(pg, "8452", &boundary).await?;
         assert_eq!(load("codex").await.unwrap(), empty);

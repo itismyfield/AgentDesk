@@ -237,17 +237,21 @@ impl HttpStart {
         Ok(None)
     }
 
-    pub async fn clear(&self, actor: &str) -> Result<(), String> {
+    pub async fn clear(&self, actor: &str, floor: u64) -> Result<(), String> {
         let channel = self.channel;
-        let outcome = crate::db::session_transcripts::without_context_restore(
-            channel.to_string(),
-            HealthRegistry::clear_resolved_target(
-                &self.runtime.0,
-                &self.shared,
-                channel,
-                actor,
-                "turn/start:new_session".into(),
-                None,
+        use crate::db::session_transcripts::{at_clear_request, without_context_restore};
+        let outcome = at_clear_request(
+            floor,
+            without_context_restore(
+                channel.to_string(),
+                HealthRegistry::clear_resolved_target(
+                    &self.runtime.0,
+                    &self.shared,
+                    channel,
+                    actor,
+                    "turn/start:new_session".into(),
+                    None,
+                ),
             ),
         )
         .await;

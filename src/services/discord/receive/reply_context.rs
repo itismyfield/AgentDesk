@@ -12,14 +12,25 @@ pub(in crate::services::chat) async fn build_reply_context(
     channel_id: ChannelId,
     new_message: &serenity::Message,
 ) -> Option<String> {
-    new_message.message_reference.as_ref()?;
-    let ref_msg = new_message.referenced_message.as_ref()?;
-    let floor = crate::db::agents::quote_floor(pool, channel_id.get())
-        .await
-        .ok()?;
-    if ref_msg.id.get() <= floor {
-        return None;
+    let target = new_message
+        .message_reference
+        .as_ref()?
+        .message_id
+        .or_else(|| new_message.referenced_message.as_ref().map(|m| m.id))?;
+    let floor = match crate::db::agents::quote_floor(pool, channel_id.get()).await {
+        Ok(floor) => floor,
+        Err(error) => {
+            tracing::warn!(%channel_id, %error, "reply clear boundary unavailable");
+            return Some("[대화 초기화 여부를 확인할 수 없어 답글의 원문을 싣지 않았다.]".into());
+        }
+    };
+    if target.get() <= floor {
+        return Some("[지운 대화의 글에 단 답글이라 내용을 싣지 않았다.]".into());
     }
+    let ref_msg = new_message
+        .referenced_message
+        .as_ref()
+        .filter(|m| m.id == target)?;
     let history = Span::start(new_message.id.get(), "reply_history_http");
     let page = serenity::builder::GetMessages::new()
         .before(ref_msg.id)
@@ -332,11 +343,11 @@ mod tests {
             message["referenced_message"] = mock::history_message_json(target, "target", false);
             serde_json::from_value(message)
         };
-        assert!(
-            build_reply_context(&ctx.http, pg, channel, &reply(old)?)
-                .await
-                .is_none()
-        );
+        let omitted = build_reply_context(&ctx.http, pg, channel, &reply(old)?)
+            .await
+            .unwrap();
+        assert!(omitted.contains("지운 대화의 글에 단 답글"));
+        assert!(!omitted.contains("target") && !omitted.contains("cleared-walnut"));
         let text = build_reply_context(&ctx.http, pg, channel, &reply(new + 1)?)
             .await
             .unwrap();

@@ -237,6 +237,10 @@ fn codex_clear_fixture_binds_the_verified_rollout_and_preserves_repeat_cursor() 
         Some(h.context.execution_nonce.as_str())
     );
     assert_eq!(event.cause, binding_events::BindingCause::Clear);
+    assert_eq!(
+        binding_events::latest_clear(event.channel_id).unwrap(),
+        Some(event.evidence.received_at)
+    );
     assert_eq!(event.evidence.hook_event.as_deref(), Some("session_start"));
     use std::os::unix::fs::MetadataExt;
     let meta = fs::metadata(&h.path).unwrap();
@@ -272,6 +276,10 @@ fn tmux_clear_binds_a_late_rollout_without_another_hook() {
     assert!(matches!(h.events().pop().unwrap().new,
         BindingTarget::Resolved { pending_seq, source }
         if pending_seq == pending.seq && source.path == h.path));
+    assert_eq!(
+        binding_events::latest_clear(pending.channel_id).unwrap(),
+        Some(pending.evidence.received_at)
+    );
 }
 
 #[test]
