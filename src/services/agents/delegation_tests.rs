@@ -620,7 +620,11 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
     let events = json!([
         {"kind": "assistant", "status": "success", "content": "progress"},
         {"kind": "tool_use", "tool_name": "Read"},
-        {"kind": "assistant", "status": "success", "content": "Calculation\nSix times seven\nFinal: 42"},
+        {"kind": "assistant", "status": "success", "content": concat!(
+            "Calculation\nSix times seven\nFinal: 42\n```json\n",
+            r#"{"status":"failed","summary":"Save failed","next_human_action":"Retry save"}"#,
+            "\n```"
+        )},
     ]);
     sqlx::query(
         "INSERT INTO session_transcripts (turn_id, channel_id, provider, events_json)
@@ -636,6 +640,9 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
     }
     let edits = waker.edits.into_inner().unwrap();
     assert_eq!(edits.len(), 1);
+    assert_eq!(card_status(&edits[0].2).0, "실패");
+    assert!(edits[0].2["done"].is_i64());
+    assert_eq!(edits[0].2["action"], "Retry save");
     assert_eq!(edits[0].2["preview"], "Six times seven\nFinal: 42");
     assert_eq!(
         edits[0].2["result"],
@@ -644,6 +651,10 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
     let attempts = waker.ids.into_inner().unwrap();
     assert_eq!(attempts.len(), 2);
     assert_eq!(attempts[0], attempts[1]);
+    let wakes = waker.wakes.into_inner().unwrap();
+    assert!(wakes[0].2.contains("위임 결과 (failed)"));
+    assert!(wakes[0].2.contains("Final: 42\nRetry save"));
+    assert!(!wakes[0].2.contains("```"));
     pool.close().await;
     db.drop().await;
 }
