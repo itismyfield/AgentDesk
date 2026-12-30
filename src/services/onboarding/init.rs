@@ -255,9 +255,9 @@ pub(super) fn write_postgres_compose(
     }
     let password = database
         .password
-        .as_deref()
+        .as_ref()
         .filter(|value| !value.trim().is_empty())
-        .map(str::to_owned)
+        .cloned()
         .unwrap_or_else(|| Alphanumeric.sample_string(&mut rand::rngs::OsRng, 32));
     let yaml = format!(
         r#"services:
