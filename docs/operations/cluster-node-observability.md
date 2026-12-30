@@ -141,9 +141,12 @@ viewed from another node.
    three bot entries, agy enabled, `pool_max: 8` and `foreground_reserve: 2`.
    Normal startup and heartbeat register it in `GET /api/cluster/nodes`; the
    guide does not register a device or authorize an agent assignment.
-4. Review the forwarding draft and apply the runner's exact trusted origin on
-   the hub if approved. Restart the hub through its normal safe procedure and
-   verify the trusted target and new readiness before assigning a test channel.
+4. Review the forwarding draft. On **every computer that can become the gateway**
+   (`runtime_profile: full`), including standbys, add the runner's approved
+   HTTPS origin to `cluster.nodes.<runner-id>.trusted_forward_origin`. Keep the
+   other entries. Restart each computer's AgentDesk instance in turn using its
+   normal safe procedure. Verify the trusted target on each and check runner
+   readiness before assigning a test channel.
    Joining sets the hub's draft origin on the runner only; the advertisement
    itself does not authorize forwarding. Use **Recheck CLI & credentials** to
    inspect the new device. Before starting persistent workers, budget the sum
