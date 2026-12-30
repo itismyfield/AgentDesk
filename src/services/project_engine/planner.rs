@@ -53,9 +53,12 @@ struct Room {
 
 pub async fn planner_loop(engine: Engine, wakeups: impl Stream<Item = ()> + Send, most: Duration) {
     refresh_provider_pressure_from_db(&engine.pool).await;
-    let mut refusals = CloseRefusals::new();
-    let tick = async |config: Arc<Config>| engine.plan_tick(&config, &mut refusals).await;
-    each_wakeup(wakeups, most, tick).await;
+    let engine = &engine;
+    let tick = |mut refusals, config: Arc<Config>| async move {
+        let next = engine.plan_tick(&config, &mut refusals).await;
+        (refusals, next)
+    };
+    each_wakeup(wakeups, most, CloseRefusals::new(), tick).await;
 }
 
 pub async fn runner_loop(
@@ -65,29 +68,37 @@ pub async fn runner_loop(
     most: Duration,
 ) {
     let (runner, engine) = (&runner, &engine);
-    let round = |config| async move { runner.round(&config).await.map(|(next, _)| next) };
-    let deliver = |config: Arc<Config>| async move { engine.deliver(&config).await.map(|_| None) };
+    let round = |(), config| async move { ((), runner.round(&config).await.map(|(next, _)| next)) };
+    let deliver =
+        |(), config: Arc<Config>| async move { ((), engine.deliver(&config).await.map(|_| None)) };
     let called = async |()| Some((runner.called.notified().await, ()));
     let called = stream::unfold((), called);
     tokio::join!(
-        each_wakeup(stream::select(wakeups.0, called), most, round),
-        each_wakeup(wakeups.1, most, deliver),
+        each_wakeup(stream::select(wakeups.0, called), most, (), round),
+        each_wakeup(wakeups.1, most, (), deliver),
     );
 }
 
-async fn each_wakeup(
+async fn each_wakeup<S, F>(
     wakeups: impl Stream<Item = ()> + Send,
     most: Duration,
-    mut act: impl AsyncFnMut(Arc<Config>) -> Result<Option<DateTime<Utc>>>,
-) {
+    mut state: S,
+    act: impl Fn(S, Arc<Config>) -> F,
+) where
+    F: Future<Output = (S, Result<Option<DateTime<Utc>>>)> + Send,
+{
     let wakeups = wakeups.fuse();
     tokio::pin!(wakeups);
     loop {
         let next = match crate::config::snapshot() {
-            Some(config) => act(config).await.unwrap_or_else(|error| {
-                tracing::warn!(%error, "project engine round failed");
-                None
-            }),
+            Some(config) => {
+                let (updated, result) = act(state, config).await;
+                state = updated;
+                result.unwrap_or_else(|error| {
+                    tracing::warn!(%error, "project engine round failed");
+                    None
+                })
+            }
             None => None,
         };
         let wait = next.and_then(|at| (at - Utc::now()).to_std().ok());
