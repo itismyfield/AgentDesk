@@ -96,7 +96,11 @@ function connectorItem(connector: OperatorConnectorStatus, tr: Tr, isKo: boolean
   return statusItem(connector.id, settingKeyMeta(connector.id) ? undefined : connector.name, connectorState(connector.state, tr), { tone: connectorTone(connector.state), prefixWarning: true, facts, steps: setup.steps.length > 0 ? { lines: setup.steps, translated: setup.translated } : undefined }, isKo);
 }
 
-const METRIC_REASON = /^provider:/;
+const REASON_METRIC: Record<string, string> = {
+  disconnected: "provider_disconnects",
+  restart_pending: "restart_pending",
+  deferred_hooks_backlog: "deferred_hooks",
+};
 
 export interface ConnectionSignalRow {
   rawKey: string;
@@ -115,7 +119,11 @@ export function buildConnectionSignalRows(data: HealthResponse, isKo: boolean): 
     severity: row.severity,
     detail: row.detail,
   }));
-  const rawReasons = (data.degraded_reasons ?? []).filter((reason) => !(metricRows.length > 0 && METRIC_REASON.test(reason)));
+  const shownMetrics = new Set(metricRows.map((row) => row.rawKey));
+  const rawReasons = (data.degraded_reasons ?? []).filter((reason) => {
+    const metric = REASON_METRIC[/^provider:[^:]+:([^:]+)/.exec(reason)?.[1] ?? ""];
+    return !metric || !shownMetrics.has(metric);
+  });
   const severity = data.status === "unhealthy" ? "danger" as const : "warning" as const;
   const reasonRows: ConnectionSignalRow[] = aggregateDegradedReasons(rawReasons, isKo).map((group) => ({
     rawKey: group.rawKey,
