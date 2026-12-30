@@ -112,8 +112,12 @@ impl Producer {
                     Ok(effect::Completion::NotSent(error))
                 }
             };
-            if let Some(token) = &producer.actor {
-                scope::observe_user_stop(token);
+            if producer
+                .actor
+                .as_deref()
+                .is_some_and(CancelToken::user_stopped)
+            {
+                scope::observe_user_stop();
             }
             result
         })

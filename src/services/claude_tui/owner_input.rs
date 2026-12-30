@@ -45,11 +45,9 @@ pub(crate) fn record_preparation_watch(probe: PreparationWatch) {
             .unwrap_or_else(|e| e.into_inner()) = Some(probe);
     }
 }
-pub fn observe_user_stop(token: &crate::services::provider::CancelToken) {
+pub fn observe_user_stop() {
     if let Some(scope) = current() {
-        scope
-            .hosted_stop
-            .store(token.user_stopped(), Ordering::SeqCst);
+        scope.hosted_stop.store(true, Ordering::SeqCst);
     }
 }
 
