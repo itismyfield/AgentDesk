@@ -131,6 +131,7 @@ pub struct RecordedPrompt {
     pub accepted_ms: Option<i64>,
     pub unconfirmed: bool,
     explicit_stop: Option<bool>,
+    permission_denied: bool,
     pub context_lost: bool,
     pub recovery_pairs: usize,
     key: TurnKey,
@@ -139,12 +140,12 @@ pub struct RecordedPrompt {
 
 impl RecordedPrompt {
     pub fn interruption(&self) -> Option<Outcome> {
-        let cancelled = match &self.terminal.as_ref()?.1 {
-            RecordedTerminal::Stop(StopReason::Cancelled) => true,
+        let denied = match &self.terminal.as_ref()?.1 {
+            RecordedTerminal::Stop(StopReason::Cancelled) => self.permission_denied,
             RecordedTerminal::Exited => false,
             _ => return None,
         };
-        Some(if self.explicit_stop.unwrap_or(cancelled) {
+        Some(if self.explicit_stop.unwrap_or(denied) {
             Outcome::Cancelled
         } else {
             Outcome::Interrupted
@@ -184,6 +185,7 @@ impl RecordedPrompt {
             accepted_ms: None,
             unconfirmed: false,
             explicit_stop: None,
+            permission_denied: false,
             context_lost: false,
             recovery_pairs: 0,
             key,
@@ -696,8 +698,9 @@ impl Fold {
             Record::Intent { epoch, body }
                 if body["kind"] == "recorded_cancel" && body["prompt"] == id =>
             {
-                self.cancel = body["explicit"]
-                    .as_bool()
+                self.cancel = body
+                    .get("explicit")
+                    .map_or(Some(true), Value::as_bool)
                     .map(|v| (entry.span.start, *epoch, v));
             }
             Record::Intent { epoch, body } if body["kind"] == "steering_prompt" => {
@@ -747,6 +750,16 @@ impl Fold {
                         || action.key != format!("reply:{}", action.cause)
                     {
                         return Err(invalid("agy recovered reply changed its cause"));
+                    }
+                    use crate::services::agent_protocol::choice::ChoiceRequest;
+                    if method == "session/request_permission"
+                        && params["sessionId"] == prompt.session
+                        && let ChoiceRequest::Approval { deny: Some(id), .. } =
+                            wire::approval(&params)
+                        && let Ok(reply) = serde_json::from_slice::<Value>(&action.raw)
+                        && reply["result"] == wire::permission_outcome(Some(&id))
+                    {
+                        prompt.permission_denied = true;
                     }
                     if let Some(notice) =
                         reply_notice(&method, &params, &action.raw, &prompt.session)

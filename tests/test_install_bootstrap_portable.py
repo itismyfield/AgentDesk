@@ -3,6 +3,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -359,7 +360,12 @@ if [ "$1" = onboarding ]; then echo '{"state":"ready","field":"database"}'; fi
             self.assertIn("requires Node >=22.22.0", result.stderr)
             self.assertIn("found v22.21.0", result.stderr)
 
-    def installer_sandbox(self, mode):
+    def free_port(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    def installer_sandbox(self, mode, defaults=None):
         temporary = tempfile.TemporaryDirectory(prefix="agentdesk-installer-test-")
         temp = Path(temporary.name)
         runtime = temp / "fresh-home/.adk/sandbox-release"
@@ -393,7 +399,7 @@ if [ "$1" = onboarding ]; then echo '{"state":"ready","field":"database"}'; fi
             if relative in ("scripts/runtime-assets.txt", "scripts/install_runtime_assets.py"):
                 shutil.copyfile(original, path)
             else:
-                content = "{}\n" if relative == "defaults.json" else "# distributed asset\n"
+                content = json.dumps(defaults or {}) if relative == "defaults.json" else "# distributed asset\n"
                 path.write_text(content, encoding="utf-8")
         for helper in ("runtime-assets.txt", "install_runtime_assets.py"):
             original = ROOT / "scripts" / helper
@@ -510,10 +516,12 @@ if [ "$1" = onboarding ]; then echo '{"state":"ready","field":"database"}'; fi
               echo "$((count + 1))" > "$FIXTURE_LAUNCH_COUNT"
             fi
         """)
-        for command in ("sudo", "xattr", "open", "sleep"):
+        for command in ("sudo", "xattr", "sleep"):
             self.write_executable(fakebin / command, "exit 0\n")
+        self.write_executable(fakebin / "open", 'echo "$1" >> "$TMPDIR/opened"\n')
         if sys.platform != "darwin":
             self.write_executable(fakebin / "chflags", "exit 0\n")
+            self.write_executable(fakebin / "stat", "exit 0\n")
         curl_body = r"""
 import json, os, pathlib, re, shutil, sys
 args = sys.argv[1:]
@@ -579,6 +587,8 @@ elif "releases/latest" in request:
     elif status != "200":
         sys.exit(22)
 elif "/api/health/detail" in request:
+    with (pathlib.Path(os.environ["TMPDIR"]) / "probes").open("a") as log:
+        print(next(arg for arg in args if "/api/health/detail" in arg), file=log)
     counter = pathlib.Path(os.environ["FIXTURE_LAUNCH_COUNT"])
     if not counter.exists():
         sys.exit(22)
@@ -705,6 +715,34 @@ else:
             "routines/default.yaml", "scripts/_defaults.sh",
         ):
             self.assertTrue((runtime / relative).is_file(), relative + "\n" + result.stdout)
+
+    @unittest.skipIf(os.name == "nt", "POSIX installer")
+    def test_installer_uses_release_and_source_defaults(self):
+        port = self.free_port()
+        defaults = {"host": "0.0.0.0", "loopback": "localhost", "port": port}
+        for mode in ("release", "source"):
+            with self.subTest(mode=mode):
+                _, root, fixture, env = self.installer_sandbox(mode, defaults)
+                env.update(AGENTDESK_ROOT_DIR=str(root), AGENTDESK_INSTALL_PORT="")
+                self.assert_installed_fixture(root, self.install_fixture(fixture, env))
+                server = yaml.safe_load((root / "config/agentdesk.yaml").read_text())["server"]
+                self.assertEqual(server, {"host": "localhost", "port": port})
+
+    @unittest.skipIf(os.name == "nt", "POSIX installer")
+    def test_reinstall_probes_and_opens_the_saved_server(self):
+        port = self.free_port()
+        _, root, fixture, env = self.installer_sandbox("release")
+        first = self.install_fixture(fixture, {**env, "AGENTDESK_INSTALL_PORT": str(port)})
+        self.assert_installed_fixture(root, first)
+        config = root / "config/agentdesk.yaml"
+        saved = config.read_bytes()
+        self.assertEqual(yaml.safe_load(saved)["server"]["port"], port)
+        tmp = Path(env["TMPDIR"])
+        self.assert_installed_fixture(root, self.install_fixture(fixture, env, "two"))
+        self.assertTrue(config.read_bytes() == saved)
+        url = f"http://127.0.0.1:{port}"
+        self.assertEqual(set((tmp / "probes").read_text().splitlines()), {url + "/api/health/detail"})
+        self.assertEqual((tmp / "opened").read_text().splitlines(), [url, url])
 
     @unittest.skipIf(os.name == "nt" or shutil.which("node") is None, "POSIX installer fixture requires Node")
     def test_installer_stops_before_installing_over_a_legacy_config(self):

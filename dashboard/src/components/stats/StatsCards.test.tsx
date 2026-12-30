@@ -74,6 +74,22 @@ describe("DailyTokenCompositionCard", () => {
     expect(Array.from(container.querySelectorAll(".aui-breakdown-chart tbody th"), (cell) => cell.textContent)).toEqual(["11-23", "11-24"]);
   });
 
+  it("shows daily cost totals without token columns even after hiding a token type", async () => {
+    await act(async () => root.render(
+      <DailyTokenCompositionCard t={t} loading={false} failed={false} series={dailySeries(t)} daily={DAILY} />,
+    ));
+    await act(async () => { await import("./DailyTokenCompositionChart"); });
+    const click = (selector: string) => act(async () => document.querySelector<HTMLButtonElement>(selector)!.click());
+    await click(".aui-breakdown-chart-legend button");
+    await click(".aui-breakdown-chart-picker-button");
+    await click('[role="option"][title="비용"]');
+    const texts = (selector: string) => Array.from(container.querySelectorAll(selector), (el) => el.textContent);
+    expect(texts("thead th")).toEqual(["날짜", "비용"]);
+    expect(texts("tbody td")).toEqual(["$1.25", "$2.25"]);
+    expect(texts(".aui-breakdown-chart-mobile-row strong")).toEqual(["$1.25", "$2.25"]);
+    expect(container.querySelector(".aui-breakdown-chart-legend")).toBeNull();
+  });
+
   it("preserves empty and all-zero daily token states", async () => {
     await act(async () => {
       root.render(

@@ -199,7 +199,7 @@ pub(super) async fn stop_restarted(
         }
         Err(detail) => {
             tracing::warn!(channel_id = id, %detail, "restarted stop authority held");
-            return Refused("authority");
+            return Stop(HostedStop::Refused(detail.into()));
         }
     };
     let (recorded, receipt) = match &claim {
@@ -458,7 +458,7 @@ pub(super) async fn hosted_command_stop_on_row(
         Ok(Authority::Claimed(claim)) => Some(claim),
         Err(detail) => {
             tracing::debug!(channel_id = channel.get(), %detail, "native stop authority held");
-            return Some(HostedStop::Refused(HostedNotSent::NotAdmitted));
+            return Some(HostedStop::Refused(detail.into()));
         }
     };
     let mailbox = shared.mailbox(channel);

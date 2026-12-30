@@ -15,6 +15,7 @@ use crate::services::session_host::registry::end_left;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, OriginalGroup,
 };
+use crate::services::turn_summary_line::{Footer, Outcome, quota::legacy_started, render};
 
 pub(super) struct Exited<'a> {
     pub nonce: &'a str,
@@ -72,6 +73,7 @@ impl Exited<'_> {
         let mut ended = Vec::new();
         let mut responding = false;
         let mut notify = false;
+        let mut footer = Footer::default();
         for (id, ticket) in self.attempts {
             if let Some(input) = settlement.attempt(&id)
                 && !settlement.native_control_ends(&id)
@@ -88,8 +90,19 @@ impl Exited<'_> {
                     .ok_or("missing exit attribution")?;
                 if replied {
                     responding = true;
+                    let episode = attr.owning_episode.as_ref();
                     notify |= !attr.followers.is_empty()
-                        || !super::super::native_effects::ops_episode(attr.owning_episode.as_ref());
+                        || !super::super::native_effects::ops_episode(episode);
+                    if live.is_some()
+                        && let Some(e) = episode
+                        && e.generation == shared.restart.current_generation
+                        && let Some(ctx) = e.extra.get("execution")
+                        && let Some(raw) = ctx["started_at"].as_str()
+                        && let Some(start) = raw.parse().ok().or_else(|| legacy_started(raw))
+                    {
+                        let elapsed = chrono::Utc::now() - start;
+                        footer.elapsed_ms = elapsed.num_milliseconds().try_into().ok();
+                    }
                 }
                 ended.push((id, attr.original_group()));
             }
@@ -98,7 +111,8 @@ impl Exited<'_> {
             return Ok(ended);
         }
         if notify {
-            retained_notice::provider_exit(pool, provider, channel.get(), nonce).await?;
+            let body = render(Outcome::Interrupted, footer);
+            retained_notice::provider_exit(pool, provider, channel.get(), nonce, &body).await?;
         }
         if let Some((row, record)) = live {
             end_left(record)

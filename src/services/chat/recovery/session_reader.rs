@@ -645,9 +645,10 @@ pub(in crate::services::chat) async fn first_input_waits_with_transition(
     channel: ChannelId,
     transition: Option<&Arc<OwnedMutexGuard<()>>>,
 ) -> bool {
-    first_input_hold(shared, provider, channel, transition)
-        .await
-        .is_some()
+    provider == &shared.provider
+        && first_input(shared, channel, transition, false)
+            .await
+            .is_err()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -656,70 +657,84 @@ pub enum FirstInputHold {
     SourceUnproven,
 }
 
-pub async fn first_input_hold(
+pub async fn first_input(
     shared: &Arc<SharedData>,
-    provider: &ProviderKind,
     channel: ChannelId,
     transition: Option<&Arc<OwnedMutexGuard<()>>>,
-) -> Option<FirstInputHold> {
-    let pool = shared.pg_pool.as_ref()?;
+    allow_resident: bool,
+) -> Result<Option<Box<HostedExecution>>, FirstInputHold> {
+    use FirstInputHold::Reconnect as Wait;
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return Ok(None);
+    };
+    let provider = &shared.provider;
     let scope = RestartScope::new(shared, channel);
-    if provider != &shared.provider
-        || match &scope.route {
-            Some(route) => {
-                crate::config::session_hosts::local_node().as_deref()
-                    != Some(route.endpoint.execution_node.as_str())
-            }
-            None => !route_unknown(channel.get()),
+    if match &scope.route {
+        Some(route) => {
+            crate::config::session_hosts::local_node().as_deref()
+                != Some(route.endpoint.execution_node.as_str())
         }
-    {
-        return None;
+        None => !route_unknown(channel.get()),
+    } {
+        return Ok(None);
     }
     let channel_text = channel.to_string();
     let row = match lookup_hosted(pool, &shared.token_hash, provider.as_str(), &channel_text).await
     {
         HostedLookup::Found(row) => row,
-        HostedLookup::Missing => return None,
-        HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => {
-            return Some(FirstInputHold::Reconnect);
-        }
+        HostedLookup::Missing => return Ok(None),
+        HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => return Err(Wait),
     };
     let record = match &row.record {
         HostedRecord::Known(record) if record.state == HostedState::Bound => record,
-        HostedRecord::Legacy | HostedRecord::Known(_) => return None,
-        HostedRecord::Unknown(_) => return Some(FirstInputHold::Reconnect),
+        HostedRecord::Legacy | HostedRecord::Known(_) => return Ok(None),
+        HostedRecord::Unknown(_) => return Err(Wait),
     };
     if record.owner.provider != provider.as_str()
         || record.owner.channel_id != channel_text
         || !owns_restart_row(shared, record)
     {
-        return None;
+        return Ok(None);
     }
     if scope.route.is_none() {
-        return Some(FirstInputHold::Reconnect);
+        return Err(Wait);
     }
     if !scope.matches(record) {
-        return None;
+        return Ok(None);
     }
     if !scope.route_current() {
-        return route_unknown(channel.get()).then_some(FirstInputHold::Reconnect);
+        return if route_unknown(channel.get()) {
+            Err(Wait)
+        } else {
+            Ok(None)
+        };
     }
     let free = || shared.transition_locks().lock(channel).try_lock_owned();
     let held = transition.cloned().or_else(|| free().ok().map(Arc::new));
     let Some(held) = held else {
-        let Ok(held) = shared.transition_locks().acquire(channel).await else {
-            return Some(FirstInputHold::Reconnect);
-        };
+        let held = shared
+            .transition_locks()
+            .acquire(channel)
+            .await
+            .map_err(|_| Wait)?;
         let held = Arc::new(held);
-        return Box::pin(first_input_hold(shared, provider, channel, Some(&held))).await;
+        return Box::pin(first_input(shared, channel, Some(&held), allow_resident)).await;
     };
-    if SessionTransitionLease::borrow(shared.as_ref(), channel, &held).is_err() {
-        return Some(FirstInputHold::Reconnect);
+    SessionTransitionLease::borrow(shared.as_ref(), channel, &held).map_err(|_| Wait)?;
+    if allow_resident
+        && scope.current()
+        && crate::services::chat::agy_delivery::resident_ready(provider, channel.get(), record)
+    {
+        retired_recovery::current(pool, &row)
+            .await
+            .map_err(|_| Wait)?;
+        return scope.current().then(|| Some(record.clone())).ok_or(Wait);
     }
     if let Some(ready) = scope.ready(record) {
-        return (!has_hosted_execution(channel.get(), provider)
-            && !scope.publish(pool, &row, record, ready).await)
-            .then_some(FirstInputHold::Reconnect);
+        return (has_hosted_execution(channel.get(), provider)
+            || scope.publish(pool, &row, record, ready).await)
+            .then_some(None)
+            .ok_or(Wait);
     }
     let shared = shared.clone();
     let pool = pool.clone();
@@ -732,11 +747,11 @@ pub async fn first_input_hold(
     })
     .await;
     match result {
-        Ok(Reconnect::SourceUnproven) => Some(FirstInputHold::SourceUnproven),
+        Ok(Reconnect::SourceUnproven) => Err(FirstInputHold::SourceUnproven),
         Ok(Reconnect::Withheld | Reconnect::Unknown | Reconnect::OutsideScope) | Err(_) => {
-            Some(FirstInputHold::Reconnect)
+            Err(Wait)
         }
-        Ok(_) => None,
+        Ok(_) => Ok(None),
     }
 }
 
