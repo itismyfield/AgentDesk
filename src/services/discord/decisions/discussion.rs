@@ -15,6 +15,17 @@ const PAGE: u8 = 100;
 pub(in crate::services::chat) const RECORDED: &str = "선택을 기록했어요.";
 pub(in crate::services::chat) const REFUSED: &str = "지금은 이 선택을 받을 수 없어요.";
 
+async fn clicked(
+    pool: &PgPool,
+    click: &discord::ComponentInteraction,
+) -> Result<Option<RequestRow>, sqlx::Error> {
+    if click.guild_id.is_none() {
+        requests::of_dm(pool, click.channel_id.get(), click.message.id.get()).await
+    } else {
+        requests::of_thread(pool, click.channel_id.get()).await
+    }
+}
+
 pub async fn owned(click: &discord::ComponentInteraction, shared: &SharedData) -> bool {
     if !click.data.custom_id.starts_with(publication::BUTTON) {
         return false;
@@ -22,9 +33,14 @@ pub async fn owned(click: &discord::ComponentInteraction, shared: &SharedData) -
     let Some(pool) = shared.pg_pool.as_ref() else {
         return false;
     };
-    let Ok(Some(request)) = requests::of_thread(pool, click.channel_id.get()).await else {
+    let Ok(Some(request)) = clicked(pool, click).await else {
         return false;
     };
+    if request.provider_application_id.as_deref() != Some(click.application_id.to_string().as_str())
+        || request.provider_bot_id.as_deref() != Some(click.message.author.id.to_string().as_str())
+    {
+        return false;
+    }
     let settings = shared.settings.read().await;
     request
         .logical_channel_id
@@ -74,16 +90,25 @@ pub async fn select(
     let Some(pool) = shared.pg_pool.as_ref() else {
         return Ok(Selection::Refused);
     };
-    let Some(request) = requests::of_thread(pool, click.channel_id.get()).await? else {
+    let Some(request) = clicked(pool, click).await? else {
         return Ok(Selection::Refused);
     };
     let audience = Audience::of(shared, &request).await;
-    if !audience.is_some_and(|audience| audience.admits(&click.user)) {
+    let dm = request.place == "dm";
+    if request.post_deleted
+        || !audience.is_some_and(|audience| {
+            audience.admits(&click.user) && (!dm || audience.recipient == Some(click.user.id))
+        })
+    {
         return Ok(Selection::Refused);
     }
     let known = |id: &Option<String>, seen: u64| id.as_deref() == Some(seen.to_string().as_str());
     let starter = known(
-        &request.publication.forum_message_id,
+        if dm {
+            &request.dm_message_id
+        } else {
+            &request.publication.forum_message_id
+        },
         click.message.id.get(),
     ) && known(&request.provider_bot_id, click.message.author.id.get())
         && known(&request.provider_application_id, click.application_id.get());
@@ -118,7 +143,20 @@ pub async fn select(
         _ if !request.multiple => vec![index as i16 + 1],
         (discord::ComponentInteractionDataKind::StringSelect { values }, 0) if open => {
             let draft: Result<Vec<i16>, _> = values.iter().map(|value| value.parse()).collect();
-            store::draft(pool, request.request_id, &draft?).await?;
+            let draft = draft?;
+            if draft
+                .iter()
+                .any(|n| *n < 1 || *n as usize > request.options.len())
+            {
+                return Ok(Selection::Refused);
+            }
+            if !store::draft(pool, &request, &draft).await? {
+                let now = requests::load(pool, request.request_id).await?;
+                return Ok(match now.and_then(|r| r.selected_options) {
+                    Some(held) => Selection::Previous(publication::names(&request, &held)),
+                    None => Selection::Refused,
+                });
+            }
             runtime::wake();
             return Ok(Selection::Undecided);
         }
@@ -163,7 +201,11 @@ async fn record(
     audience: Audience,
 ) -> Result<(), Error> {
     let said = message.content.trim();
-    if !audience.admits(&message.author) || message.webhook_id.is_some() || said.is_empty() {
+    if request.post_deleted
+        || !audience.admits(&message.author)
+        || message.webhook_id.is_some()
+        || said.is_empty()
+    {
         return Ok(());
     }
     let source = Source::Discord(message.id.get());
@@ -186,12 +228,24 @@ pub async fn catch_up(
     request: &RequestRow,
     audience: Audience,
 ) -> Result<(), Error> {
-    let posted = followup::unconfirmed(pool, request.request_id).await?;
-    if request.lifecycle != Lifecycle::Open && posted.is_empty() {
+    let dm = request.place == "dm";
+    let posted = followup::unconfirmed(pool, request.request_id, &request.place).await?;
+    if (dm || request.lifecycle != Lifecycle::Open) && posted.is_empty() {
         return Ok(());
     }
-    let thread: discord::ChannelId = publication::parsed(&request.publication.forum_thread_id)?;
-    let from = (request.scan_cursor.as_ref()).or(request.publication.forum_message_id.as_ref());
+    let thread: discord::ChannelId = publication::parsed(if dm {
+        &request.dm_channel_id
+    } else {
+        &request.publication.forum_thread_id
+    })?;
+    let from = if dm {
+        request.dm_message_id.as_ref()
+    } else {
+        request
+            .scan_cursor
+            .as_ref()
+            .or(request.publication.forum_message_id.as_ref())
+    };
     let mut cursor: discord::MessageId = publication::parsed(&from.cloned())?;
     loop {
         let query = discord::GetMessages::new().after(cursor).limit(PAGE);
@@ -201,23 +255,33 @@ pub async fn catch_up(
                 Err(error)
                     if crate::services::chat::http::is_missing_message_or_channel(&error) =>
                 {
-                    return Ok(store::close_deleted_post(pool, request.request_id).await?);
+                    return Ok(
+                        store::close_deleted_post(pool, request.request_id, &request.place).await?,
+                    );
                 }
                 result => result?,
             };
         page.sort_unstable_by_key(|message| message.id);
         for message in &page {
-            followup::confirm(pool, &posted, message).await?;
-            record(pool, request, message, audience).await?;
+            if request.provider_bot_id.as_deref() == Some(message.author.id.to_string().as_str()) {
+                followup::confirm(pool, &posted, message).await?;
+            }
+            if !dm {
+                record(pool, request, message, audience).await?;
+            }
         }
         let Some(last) = page.last() else { break };
         cursor = last.id;
-        store::scanned(pool, request.request_id, Some(cursor.get())).await?;
+        if !dm {
+            store::scanned(pool, request.request_id, Some(cursor.get())).await?;
+        }
         if page.len() < PAGE as usize {
             break;
         }
     }
-    store::scanned(pool, request.request_id, None).await?;
+    if !dm {
+        store::scanned(pool, request.request_id, None).await?;
+    }
     Ok(())
 }
 
