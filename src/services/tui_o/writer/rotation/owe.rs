@@ -369,6 +369,7 @@ pub(super) struct Reader {
     pub(super) source: SourceId,
     pub(super) key: String,
     pub(super) capture: Option<SourceCapture>,
+    pub(super) verified_child: Option<crate::services::tui_o::shadow::capture::VerifiedPrefix>,
     pub(super) pending: Option<CaptureBatch>,
     pub(super) captured_any: bool,
     pub(super) quiet: Option<(u64, Instant)>,
@@ -413,6 +414,7 @@ impl Reader {
             source,
             capture,
             pending: None,
+            verified_child: None,
             captured_any: false,
             quiet: None,
             rotated_at: None,
@@ -501,15 +503,6 @@ pub(super) struct NativeSources {
     >,
 }
 
-#[cfg(unix)]
-fn failed_openers(ends: &[(SourceId, u64)], source: &SourceId) -> Vec<u64> {
-    let same = crate::services::tui_o::shadow::capture::same_file;
-    ends.iter()
-        .filter(|(ended, _)| same(ended, source))
-        .map(|(_, opener)| *opener)
-        .collect()
-}
-
 pub(super) fn open_native(
     native: &mut Option<NativeSources>,
     channel: u64,
@@ -518,24 +511,8 @@ pub(super) fn open_native(
 ) -> std::io::Result<SourceCapture> {
     #[cfg(unix)]
     if let Some(native) = native {
-        let binding = crate::services::tui_o::shadow::SourceBinding {
-            channel_id: channel,
-            provider,
-            source: cursor.source.clone(),
-        };
-        let (capture, seed) = super::super::input_facts::native::Projection::reopen_with_failures(
-            binding,
-            cursor.captured_through,
-            &cursor.prefix_hash,
-            failed_openers(&native.failed_openers, &cursor.source),
-        )?;
-        native.deferred.remove(&cursor.source);
-        native.anchors.track(&cursor.source);
-        native
-            .seeds
-            .insert(cursor.source.clone(), observe_memo::Seed::new(seed));
-        native.source_revision = native.source_revision.wrapping_add(1);
-        native.measure();
+        let (capture, seed) = native.prepare(channel, provider, cursor)()?;
+        native.install(&cursor.source, seed);
         return Ok(capture);
     }
     let _ = (native, channel, provider);
@@ -552,10 +529,14 @@ pub(super) fn reopen_native(
     provider: crate::services::tui_o::shadow::ShadowProvider,
     cursor: &crate::services::tui_o::store::spool::Cursor,
 ) -> Result<SourceCapture, super::Reopen> {
-    open_native(native, channel, provider, cursor).map_err(|error| match error.kind() {
+    open_native(native, channel, provider, cursor).map_err(open_error)
+}
+
+fn open_error(error: std::io::Error) -> super::Reopen {
+    match error.kind() {
         std::io::ErrorKind::InvalidData => super::Reopen::Changed,
         _ => super::Reopen::Unread(error),
-    })
+    }
 }
 
 impl NativeSources {
@@ -724,17 +705,31 @@ impl<B: BindingEvents> Sources<B> {
         {
             let mut closed = false;
             for (source, seed) in &mut native.seeds {
-                closed |= seed.install_failures(failed_openers(&native.failed_openers, source));
+                closed |= seed.install_failures(&native.failed_openers, source);
             }
             native.source_revision = native.source_revision.wrapping_add(u64::from(closed));
         }
     }
 
-    pub(super) fn reopen_native(
+    pub(super) async fn reopen_native(
         &mut self,
-        cursor: &crate::services::tui_o::store::spool::Cursor,
+        cursor: &super::Cursor,
     ) -> Result<SourceCapture, super::Reopen> {
-        reopen_native(&mut self.native, self.channel, self.provider, cursor)
+        let failed = |error| super::Reopen::Unread(std::io::Error::other(error));
+        #[cfg(unix)]
+        if let Some(native) = &mut self.native {
+            let load = native.prepare(self.channel, self.provider, cursor);
+            let (capture, seed) = tokio::task::spawn_blocking(load)
+                .await
+                .map_err(failed)?
+                .map_err(open_error)?;
+            native.install(&cursor.source, seed);
+            return Ok(capture);
+        }
+        let cursor = cursor.clone();
+        tokio::task::spawn_blocking(move || super::reopen(&cursor))
+            .await
+            .map_err(failed)?
     }
 
     #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -941,7 +936,10 @@ impl<B: BindingEvents> Sources<B> {
             let (mut kept, incomplete_capture) = match viewed {
                 Ok(Some(snapshot)) => {
                     if deferred {
-                        match self.restore_deferred(&source, &devices, &snapshot, log.current()) {
+                        match self
+                            .restore_deferred(&source, &devices, &snapshot, log.current())
+                            .await
+                        {
                             Ok(false) => {
                                 if !snapshot.has_open_barrier
                                     && binding_tail != u64::MAX

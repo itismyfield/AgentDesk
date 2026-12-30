@@ -211,3 +211,99 @@ async fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
         );
     }
 }
+
+#[tokio::test]
+async fn native_observation_reuses_both_views_and_reads_only_the_appended_row() {
+    use crate::services::codex::source_io::Watch;
+    use crate::services::tui_o::shadow::{CaptureOutcome, SourceAnomalyKind};
+    use crate::services::tui_o::writer::input_facts::native::terminal::Tail;
+    use std::io::Write;
+
+    let f = Fixture::new();
+    let ticket = f.register("ours", "our request");
+    f.append(&[user("own", "our request")]);
+    f.receipt(&ticket, "own", "our request");
+    let source = &f.binding.source;
+    let path = &source.path;
+    let bytes = std::fs::read(path).unwrap();
+    let through = bytes.len() as u64;
+    let prefix_hash = hex::encode(sha2::Sha256::digest(&bytes));
+    let watch = Watch::start(path);
+    let (mut capture, projection) =
+        Projection::reopen(f.binding.clone(), through, &prefix_hash).unwrap();
+    let mut seed = Seed::new(projection);
+    let initial = watch.stats().read_bytes;
+    assert!(initial >= through);
+    let CaptureOutcome::Batch(empty) = capture.poll_checked(u64::MAX).await else {
+        panic!()
+    };
+    assert!(empty.records.is_empty());
+    assert_eq!(watch.stats().read_bytes, initial);
+
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    let row = close().to_string();
+    file.write_all(row.as_bytes()).unwrap();
+    let CaptureOutcome::Batch(partial) = capture.poll_checked(u64::MAX).await else {
+        panic!()
+    };
+    assert!(partial.records.is_empty());
+    let regs = f.history.native_classification_registrations().unwrap();
+    let raw = RawWitness {
+        version: 1,
+        tail: Tail {
+            through,
+            prefix_hash,
+            fingerprint: capture.fingerprint().unwrap(),
+            digest: blake3::hash(capture.tail()).to_hex().to_string(),
+        },
+        aborted: false,
+        execution_nonce: "birth-1".into(),
+        registrations_fingerprint: registrations_fingerprint(&regs).unwrap(),
+    };
+    let observations = watch.stats().read_bytes;
+    assert_eq!(observations - initial, through.min(4096) + row.len() as u64);
+    for witness in [None, Some(&raw), None, Some(&raw)] {
+        let result = seed
+            .analyzed(
+                source,
+                regs.clone().into(),
+                spelled(&regs).map(Arc::from),
+                witness,
+                || true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.0, fresh(&seed, &regs, witness).unwrap().0);
+    }
+    assert_eq!(seed.reduced(), 2);
+    assert_eq!(watch.stats().read_bytes, observations);
+    file.write_all(b"\n").unwrap();
+    let CaptureOutcome::Batch(batch) = capture.poll_checked(u64::MAX).await else {
+        panic!()
+    };
+    assert_eq!(batch.records.len(), 1);
+    seed.append(&batch.records[0]);
+    let result = seed
+        .analyzed(
+            source,
+            regs.clone().into(),
+            spelled(&regs).map(Arc::from),
+            None,
+            || true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(seed.reduced(), 3);
+    assert_eq!(result.0, fresh(&whole(&f), &regs, None).unwrap().0);
+    let mut changed = std::fs::read(path).unwrap();
+    changed[0] = b' ';
+    std::fs::write(path, changed).unwrap();
+    file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    let before = watch.stats().read_bytes;
+    let CaptureOutcome::Anomaly(error) = capture.poll_checked(u64::MAX).await else {
+        panic!()
+    };
+    assert_eq!(error.kind, SourceAnomalyKind::PrefixMismatch);
+    assert!(watch.stats().read_bytes - before >= through);
+}
