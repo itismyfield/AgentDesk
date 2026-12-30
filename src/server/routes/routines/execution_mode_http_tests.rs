@@ -1095,6 +1095,9 @@ async fn run_now_audits_each_accepted_claim_and_its_verified_actor_pg() {
     let id = created["routine"]["id"].as_str().unwrap();
     let path = format!("/api/routines/{id}/run-now");
     let running = store.claim_run_now(id).await.unwrap().unwrap();
+    let (status, refusal) = control(&state, "detach", id).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(refusal.to_string().contains("routine_running"), "{refusal}");
     let (status, _, _) = conditional_request(
         &conditional_router(state.clone()),
         "POST",
@@ -1256,6 +1259,74 @@ async fn conditional_request(
         parts.headers,
         serde_json::from_slice(&body).unwrap_or(Value::Null),
     )
+}
+
+#[tokio::test]
+async fn wake_on_check_follows_the_script_at_registration_and_stays_fixed_on_patch_pg() {
+    let root = tempfile::tempdir().unwrap();
+    let script = root.path().join("watch.js");
+    std::fs::write(
+        &script,
+        r#"agentdesk.routines.register({metadata: {check: {
+            wake_on_check: true, entrypoint: "probe", prompt: "Inspect the result."
+        }}});"#,
+    )
+    .unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    prompt_agent(&pool).await;
+    let app = conditional_router(conditional_state(pool.clone(), root.path()));
+    let mut body = json!({
+        "script_ref": "watch.js", "schedule": "@every 5m", "agent_id": "prompt-agent",
+        "execution_mode": "channel", "name": "Watch", "wake_on_check": false
+    });
+    let mismatch = |status, response: &Value| {
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{response}");
+        let error = response["error"].as_str().unwrap();
+        assert!(error.contains("request wake_on_check=false"), "{error}");
+        assert!(
+            error.contains("metadata.check.wake_on_check=true"),
+            "{error}"
+        );
+        assert!(error.contains("omit wake_on_check"), "{error}");
+    };
+    let (status, refused) = prompt_request(&app, &body).await;
+    mismatch(status, &refused);
+    body.as_object_mut().unwrap().remove("wake_on_check");
+    let (status, created) = prompt_request(&app, &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["routine"]["wake_on_check"], true);
+    let path = format!(
+        "/api/routines/{}",
+        created["routine"]["id"].as_str().unwrap()
+    );
+    let peer = "100.64.0.1:1";
+    let patch = r#"{"name":"Changed","wake_on_check":false}"#;
+    let (status, _, refused) = conditional_request(&app, "PATCH", &path, peer, patch).await;
+    mismatch(status, &refused);
+    let (status, _, kept) =
+        conditional_request(&app, "PATCH", &path, peer, r#"{"wake_on_check":true}"#).await;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    assert_eq!(kept["routine"]["wake_on_check"], true);
+
+    std::fs::write(&script, "agentdesk.routines.register({tick() {}});").unwrap();
+    let (status, _, refused) =
+        conditional_request(&app, "PATCH", &path, peer, r#"{"name":"Changed"}"#).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("stored wake_on_check=true"), "{error}");
+    assert!(
+        error.contains("metadata.check.wake_on_check=false"),
+        "{error}"
+    );
+    let (status, _, listed) = conditional_request(&app, "GET", "/api/routines", peer, "").await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let routines = listed["routines"].as_array().unwrap();
+    assert_eq!(routines.len(), 1);
+    assert_eq!(routines[0]["name"], "Watch");
+    assert_eq!(routines[0]["wake_on_check"], true);
+    pool.close().await;
+    db.drop().await;
 }
 
 #[cfg(unix)]
@@ -1524,6 +1595,61 @@ async fn get_view(state: &AppState, id: &str) -> Value {
         .view(routine)
         .await
         .expect("routine view")
+}
+
+#[tokio::test]
+async fn routine_list_keeps_dashboard_fields_and_omits_detached_history_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let state = pg_route_state(pool.clone(), None);
+    sqlx::query(
+        "INSERT INTO routines (id, script_ref, name, status, execution_mode, runner)
+         SELECT 'daily-'||i, 'daily.js', 'daily', CASE WHEN i>77 THEN 'detached' ELSE 'paused' END, 'script', $1
+         FROM generate_series(1,212) i",
+    )
+    .bind(json!({"kind":"quickjs","script_ref":"daily.js"}))
+    .execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO routine_runs (id, routine_id, status, started_at, result_json)
+         SELECT 'run-'||id, id, 'skipped', NOW(), jsonb_build_object(
+            'reason','same_detection','input_thread_id','123','trace',repeat('x',5000))
+         FROM routines WHERE status='paused'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        control(&state, "detach", "daily-77").await.0,
+        StatusCode::OK
+    );
+    for (id, reason) in [
+        ("daily-77", "routine_already_detached"),
+        ("missing", "routine_missing"),
+    ] {
+        let (status, refusal) = control(&state, "detach", id).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(refusal.to_string().contains(reason), "{refusal}");
+    }
+    let app = conditional_router(state);
+    let (status, _, list) =
+        conditional_request(&app, "GET", "/api/routines", "100.64.0.1:1", "").await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = list["routines"].as_array().unwrap();
+    assert_eq!(rows.len(), 76);
+    let size = serde_json::to_vec(&list).unwrap().len();
+    assert!(size < 100_000, "{size}");
+    for row in rows {
+        let run = &row["last_run"];
+        assert_eq!(run["status"], "skipped");
+        assert!(run["started_at"].is_string());
+        assert_eq!(
+            run["result_json"],
+            json!({"reason":"same_detection","input_thread_id":"123"})
+        );
+    }
+    drop(app);
+    pool.close().await;
+    db.drop().await;
 }
 
 #[tokio::test(flavor = "current_thread")]

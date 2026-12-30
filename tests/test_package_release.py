@@ -29,6 +29,58 @@ import verify_release_candidate as candidate
 import install_runtime_assets as runtime_assets
 
 
+class CandidateGatewayTests(unittest.IsolatedAsyncioTestCase):
+    async def test_upgrade_waits_for_recovery_before_first_turn(self):
+        writer = dict(provider="codex", channel_id=candidate.CHANNEL, accepts=True)
+        health = dict(version="1.2.3", db=True, providers=[dict(name="codex", connected=True)],
+                      tui_o_writer_readiness=[writer])
+        recovering = dict(health, fully_recovered=False, status="degraded",
+                          degraded_reasons=["provider:codex:reconcile_in_progress"])
+        recovered = dict(health, fully_recovered=True, status="healthy")
+        trial = mock.Mock(kind="codex", boot=0, origin="http://localhost", env={},
+                          ask="ask", answer="answer", scheduled="scheduled", delivered="delivered")
+        reports = iter((recovering, recovered))
+        latest = None
+
+        async def health_detail(path):
+            nonlocal latest
+            self.assertEqual(path, "/health/detail")
+            latest = next(reports, recovered)
+            return latest
+
+        trial.api = health_detail
+        child = mock.Mock(returncode=None)
+        child.terminate.side_effect = lambda: setattr(child, "returncode", 0)
+        child.wait = mock.AsyncMock()
+        with (tempfile.TemporaryDirectory() as home,
+              mock.patch.dict(sys.modules, aiohttp=mock.Mock(ClientConnectionError=ConnectionError)),
+              mock.patch.object(candidate, "run", return_value="agentdesk 1.2.3"),
+              mock.patch.object(candidate, "provision"),
+              mock.patch.object(asyncio, "create_subprocess_exec", return_value=child)):
+            trial.site = Path(home)
+            trial.previous = trial.site / "previous"
+            async with candidate.Trial.serve(trial, trial.previous):
+                self.assertTrue(latest["fully_recovered"])
+
+    async def test_candidate_http_failure_reports_only_public_reasons(self):
+        trial = mock.Mock(origin="http://localhost")
+        for body, labels in (
+            (dict(error="provider runtime is not ready"), ["reason=provider_runtime_not_ready"]),
+            (dict(code="database", context=dict(reason="database_unavailable", token="private"),
+                  error="private"), ["code=database", "reason=database_unavailable"]),
+            (dict(code="private", reason="private", error="private"), []),
+        ):
+            reply = mock.Mock(status=503, json=mock.AsyncMock(return_value=body))
+            trial.client.request.return_value = nullcontext(reply)
+            with self.assertRaises(candidate.ApiError) as failure:
+                await candidate.Trial.api(trial, candidate.AGENTS + "/turn/start", dict(prompt="private"))
+            detail = candidate.failure(failure.exception)
+            self.assertIn("HTTP 503", detail)
+            for label in labels:
+                self.assertIn(label, detail)
+            self.assertNotIn("private", detail)
+
+
 class ReleasePackagingTests(unittest.TestCase):
     def test_release_dispatch_platforms_and_publish_boundary(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")

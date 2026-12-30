@@ -14,7 +14,7 @@ import { googleSpeech } from './tts.ts'
 
 const lingerMs = 2 * 3_600_000
 
-function approved(env: NodeJS.ProcessEnv) {
+export function approved(env: NodeJS.ProcessEnv) {
   if (env.VOICE_ENABLED !== '1' || env.VOICE_EXTERNAL !== '1') return
   const config = modelConfig(JSON.parse(env.VOICE_MODELS ?? '{}'))
   for (const name of [config.model, 'gemini-decision-2'] as const) price(name)
@@ -29,7 +29,7 @@ function approved(env: NodeJS.ProcessEnv) {
   return { config, budget }
 }
 
-function gemini(http: Api, key: string) {
+export function gemini(http: Api, key: string) {
   return voiceTransport((path, body, signal) => http('https://generativelanguage.googleapis.com' + path, {
     method: 'POST', redirect: 'error', signal, body: JSON.stringify(body),
     headers: { 'content-type': 'application/json', 'x-goog-api-key': key, 'Api-Revision': '2026-05-20' },

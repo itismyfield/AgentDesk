@@ -85,6 +85,7 @@ pub struct StoredExecutionDefinition {
     pub runner: Option<Value>,
     pub execution_strategy: String,
     pub script_ref: Option<String>,
+    pub wake_on_check: bool,
     pub headless_failure_notice_limit: i32,
 }
 
@@ -268,7 +269,6 @@ pub struct ClaimDefinitionRow {
     pub discord_thread_id: Option<String>,
     pub post_prompt: bool,
     pub source_message_url: Option<String>,
-    pub wake_on_check: bool,
     pub one_shot: bool,
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -284,7 +284,7 @@ impl ClaimDefinitionRow {
             "agent_id": self.agent_id,
             "discord_thread_id": self.discord_thread_id,
             "post_prompt": self.post_prompt,
-            "wake_on_check": self.wake_on_check,
+            "wake_on_check": self.definition.wake_on_check,
             "expires_at": self.expires_at,
         });
         if let Some(url) = &self.source_message_url {

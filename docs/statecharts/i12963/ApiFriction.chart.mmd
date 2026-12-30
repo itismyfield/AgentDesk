@@ -1,0 +1,17 @@
+stateDiagram-v2
+  [*] --> Received: T1 답변 확정
+  [*] --> Received: T2 늦게 끝난 실행
+  [*] --> Replay: T3 재시작
+  Replay --> Received: T4 출처와 범위 확인
+  Replay --> Omitted: T5 원본 불일치
+  Received --> Invalid: T6 잘못된 신고 줄
+  Received --> Valid: T7 필수 값 확인
+  Valid --> Stored: T8 처음 저장
+  Valid --> Unchanged: T9 같은 턴의 재전달
+  Stored --> Linked: T10 기존 이슈 또는 과거 신고
+  Stored --> Pending: T11 아직 발행 전
+  Pending --> Claimed: T12 공개 정보 가림과 행 잠금
+  Pending --> Linked: T13 다른 작업자가 먼저 발행
+  Claimed --> Pending: T14 발행 실패
+  Claimed --> Linked: T15 이슈 주소 저장
+  Replay --> Pending: T16 미발행 신고 재조회

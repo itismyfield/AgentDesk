@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
+use parking_lot::Mutex;
 use tokio::time::Instant;
 
 use crate::services::tui_o::shadow::SourceId;
@@ -10,6 +10,7 @@ use crate::services::tui_o::store::ledger::LedgerState;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TurnInfo {
+    pub(super) cancelled_notice: Option<String>,
     pub source: Option<SourceId>,
     pub offset: u64,
     pub started: Option<DateTime<Utc>>,
@@ -51,14 +52,28 @@ pub(super) fn position(
     }
 }
 
-type Board = Mutex<HashMap<u64, (u64, ChannelProgress)>>;
+pub type StopCount = std::sync::Arc<Mutex<usize>>;
 
+#[derive(Default)]
+struct Published {
+    progress: Option<(u64, ChannelProgress)>,
+    stop: Option<(String, StopCount)>,
+}
+
+type Board = Mutex<HashMap<u64, Published>>;
 static BOARD: std::sync::LazyLock<Board> = std::sync::LazyLock::new(Board::default);
 
 static NEXT_ACTOR: AtomicU64 = AtomicU64::new(1);
 
-fn with_board<R>(use_board: impl FnOnce(&mut HashMap<u64, (u64, ChannelProgress)>) -> R) -> R {
-    use_board(&mut BOARD.lock().unwrap_or_else(PoisonError::into_inner))
+pub fn track_stop(channel: u64, turn: &str, count: StopCount) {
+    BOARD.lock().entry(channel).or_default().stop = Some((turn.to_owned(), count));
+}
+
+pub(super) fn stop_notice(channel: u64, turn: &str) -> Option<String> {
+    let stop = BOARD.lock().get(&channel)?.stop.clone();
+    let (_, count) = stop.filter(|(id, _)| id == turn)?;
+    let n = *count.lock();
+    (n > 0).then(|| crate::services::turn_summary_line::stopped_commands(n as u64))
 }
 
 pub struct Publisher {
@@ -73,25 +88,25 @@ impl Publisher {
     }
 
     pub fn publish(&self, progress: ChannelProgress) {
-        with_board(|board| board.insert(self.channel, (self.actor, progress)));
+        BOARD.lock().entry(self.channel).or_default().progress = Some((self.actor, progress));
     }
 }
 
 impl Drop for Publisher {
     fn drop(&mut self) {
-        with_board(|board| {
-            if board
-                .get(&self.channel)
-                .is_some_and(|(actor, _)| *actor == self.actor)
-            {
-                board.remove(&self.channel);
-            }
-        });
+        let mut board = BOARD.lock();
+        if board
+            .get(&self.channel)
+            .and_then(|entry| entry.progress)
+            .is_some_and(|(actor, _)| actor == self.actor)
+        {
+            board.remove(&self.channel);
+        }
     }
 }
 
 pub fn read(channel: u64) -> Option<ChannelProgress> {
-    with_board(|board| board.get(&channel).map(|(_, progress)| *progress))
+    Some(BOARD.lock().get(&channel)?.progress?.1)
 }
 
 #[cfg(test)]

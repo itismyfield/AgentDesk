@@ -18,6 +18,10 @@ pub const FAILED_MARK: &str = "-# 답변 실행 실패";
 pub const CLAUDE_MODEL_NOTICE: &str =
     "모델을 찾지 못했어요. `/model`에서 모델을 고른 뒤 다시 보내 주세요.";
 
+pub fn stopped_commands(n: u64) -> String {
+    format!("답변을 멈췄어요. 이 대화에서 돌던 명령 {n}개도 함께 멈췄어요.")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Outcome {
     Completed,
@@ -57,6 +61,7 @@ pub struct Model<'a> {
 
 #[derive(Default)]
 pub struct Footer<'a> {
+    pub cancelled_notice: Option<&'a str>,
     pub elapsed_ms: Option<u64>,
     pub started: Option<DateTime<Utc>>,
     pub ended: Option<DateTime<Utc>>,
@@ -155,7 +160,7 @@ pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
             "-# ✅ 완료"
         }
         Outcome::Completed => "-# ✅",
-        Outcome::Cancelled => CANCELLED_MARK,
+        Outcome::Cancelled => footer.cancelled_notice.unwrap_or(CANCELLED_MARK),
         Outcome::Interrupted => INTERRUPTED_MARK,
         Outcome::Failed
         | Outcome::InputRejected
