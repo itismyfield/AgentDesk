@@ -244,9 +244,9 @@ impl Lineage {
         hash: &str,
         cuts: &[u64],
     ) -> bool {
-        self.file_proof
-            .as_ref()
-            .is_some_and(|(prefix, saved)| saved.as_slice() == cuts && prefix.matches(stamp, through, hash))
+        self.file_proof.as_ref().is_some_and(|(prefix, saved)| {
+            saved.as_slice() == cuts && prefix.matches(stamp, through, hash)
+        })
     }
 
     pub(super) fn matches_spool(&self, through: u64, hash: &str, cuts: &[u64]) -> bool {
