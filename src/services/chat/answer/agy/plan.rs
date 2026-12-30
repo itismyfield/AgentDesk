@@ -57,6 +57,7 @@ fn shows_stop(footer: &str) -> bool {
     footer.starts_with("-# ⏹ 중단")
         || footer.starts_with("-# 중단했습니다")
         || footer.starts_with(CANCELLED_MARK)
+        || footer.starts_with("답변을 멈췄어요. 따로 하실 일은 없어요.")
 }
 
 impl Plan {

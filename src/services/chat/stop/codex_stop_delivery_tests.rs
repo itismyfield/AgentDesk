@@ -823,7 +823,7 @@ fn codex_stop_uses_a_live_turn_without_working_text_or_readable_screen() {
             assert_eq!(stopped, HostedStop::Requested(HostedDelivery::Sent));
             assert_eq!(
                 stopped.reply(),
-                "작업을 멈춰 달라고 요청했어요. 멈추면 알려 드릴게요. 따로 하실 일은 없어요."
+                "작업을 멈춰 달라고 요청했어요. 멈추면 알려 드릴게요."
             );
             assert_eq!(case.escapes(), 1);
         });

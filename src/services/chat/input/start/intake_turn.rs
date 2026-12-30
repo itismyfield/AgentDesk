@@ -1203,13 +1203,19 @@ impl TurnStart<'_> {
         );
         let compact_token_limit =
             adk_session::codex_compact_token_limit(pool, provider, model.as_deref()).await;
-        let (recorded, host): (_, TurnHost) = if self.recorded.is_some()
+        #[cfg(unix)]
+        let resident = owner.as_ref().and_then(OwnerTurn::resident);
+        #[cfg(windows)]
+        let resident = None;
+        let (recorded, host): (_, TurnHost) = if resident.is_some()
+            || self.recorded.is_some()
             || uses_relay(provider, channel.get())
         {
             let handoff = match self.recorded {
                 Some(candidate) => {
                     candidate.stamp_target(&mut turn);
                     let input = agy_recorded::Input {
+                        resident,
                         prompt: &prompt,
                         system: &system,
                         model: model.as_deref(),
@@ -1226,6 +1232,7 @@ impl TurnStart<'_> {
                         .prepare((connect, io.replay.clone()), shared, &turn, input)
                         .await
                 }
+                None if resident.is_some() => Err(SetupError::Reconnect),
                 None => Err("agy recorded writer is not ready".into()),
             };
             match handoff {

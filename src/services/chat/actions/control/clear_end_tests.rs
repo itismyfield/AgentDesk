@@ -29,6 +29,35 @@ async fn clear(shared: &Arc<SharedData>, provider: &ProviderKind, channel: Chann
     clear.await.expect("a clear always commits").reply()
 }
 
+#[tokio::test]
+async fn native_clear_advances_only_the_current_providers_scan_pg() {
+    use super::native::settlement::{prepare, settle};
+    use crate::services::chat::input::test_fixture::StoredRuntime;
+    use crate::services::chat::shared_state::catch_up_retry::scan;
+
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let stored = StoredRuntime::at(root.path());
+    let (db, pool) = postgres().await;
+    for provider in [ProviderKind::Codex, ProviderKind::Antigravity] {
+        let channel = ChannelId::new(940_487_400_000_100);
+        let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+        stored.attach(&shared);
+        let owners = shared.restart.native_channel_owners.get().unwrap();
+        let owner = owners.channel(channel.get()).await.unwrap();
+        seed_backlog(&shared, &provider, channel).await;
+        let ready = prepare(&shared, channel, &owner, false, false)
+            .await
+            .map_err(|e| e.0)
+            .unwrap();
+        settle(ready, None).await.map_err(|e| e.0).unwrap();
+        assert_eq!(scan::read(&ProviderKind::Claude, channel), None);
+        assert_eq!(scan::read(&provider, channel), Some(channel.get() + 1));
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
 async fn stored_selectors(pool: &sqlx::PgPool, key: &str) -> (Option<String>, Option<String>) {
     let query =
         "SELECT claude_session_id, raw_provider_session_id FROM sessions WHERE session_key = $1";
@@ -118,6 +147,8 @@ async fn provider_reset_archives_subagent_threads_only_when_the_session_is_repla
     use super::reset_channel_provider_state;
     use crate::services::chat::shared_state::ManagedReset;
     use crate::services::chat::test_fixtures::archive_tests::ArchiveMock;
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
     let (db, pool) = postgres().await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let provider = ProviderKind::Claude;
@@ -140,9 +171,32 @@ async fn provider_reset_archives_subagent_threads_only_when_the_session_is_repla
     );
     archive.no_new_archive(0).await;
     sqlx::query("ALTER TABLE sessions ADD CONSTRAINT fixture_no_reset CHECK (claude_session_id IS NOT NULL) NOT VALID").execute(&pool).await.unwrap();
-    let failed =
-        reset_channel_provider_state(turn_io(http), &shared, &provider, channel, true, None).await;
-    assert!(matches!(failed, ManagedReset::Applied(_)));
+    let token = "test-token";
+    shared.http.cached_bot_token.set(token.into()).unwrap();
+    super::super::config::update_channel_fast_mode(
+        &shared, token, channel, &provider, true, channel,
+    )
+    .await
+    .unwrap();
+    let pending = || {
+        super::reset_provider_session_if_pending(
+            turn_io(http),
+            &shared,
+            &provider,
+            channel,
+            channel,
+            None,
+        )
+    };
+    let failed = pending().await.unwrap();
+    assert!(matches!(failed, ManagedReset::SaveFailed(_)), "{failed:?}");
+    assert!(
+        archive
+            .discord
+            .every_write()
+            .iter()
+            .any(|body| body.contains("저장하지 못"))
+    );
     assert_eq!(
         stored_selectors(&pool, &managed.key).await.0.as_deref(),
         Some(OLD_SESSION)
@@ -152,9 +206,8 @@ async fn provider_reset_archives_subagent_threads_only_when_the_session_is_repla
         .execute(&pool)
         .await
         .unwrap();
-    let reset =
-        reset_channel_provider_state(turn_io(http), &shared, &provider, channel, true, None).await;
-    assert!(matches!(reset, ManagedReset::Applied(_)));
+    assert!(matches!(pending().await, Some(ManagedReset::Applied(_))));
+    assert_eq!(pending().await, None);
     assert_eq!(stored_selectors(&pool, &managed.key).await, (None, None));
     archive.archived_once().await;
     let repeated =
