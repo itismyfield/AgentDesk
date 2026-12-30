@@ -211,6 +211,13 @@ if [ "$1" = onboarding ]; then echo '{"state":"ready","field":"database"}'; fi
                         shard = subprocess.run(
                             [*runner, "--shard", "guards"], cwd=root, env=env, capture_output=True, timeout=120)
                         self.assertEqual(shard.returncode, 0, shard.stderr)
+                        (root / ".github/workflows").mkdir(parents=True)
+                        shutil.copy2(path, root / ".github/workflows/ci-pr.yml")
+                        env.update(GITHUB_EVENT_NAME="pull_request", SCRIPT_CHECK_CHANGES_RESULT="success")
+                        for changed, expected in (("docs/example.md", 0), ("dashboard/src/app.ts", 42)):
+                            env["SCRIPT_CHECK_CHANGED_FILES"] = json.dumps([changed])
+                            result = subprocess.run(runner, cwd=root, env=env, capture_output=True, timeout=120)
+                            self.assertEqual(result.returncode, expected, result.stderr)
                 else:
                     verify_steps = [step for step in job["steps"] if command.search(step.get("run", ""))]
                 self.assertTrue(verify_steps, "Dashboard verification step is required")
