@@ -22,7 +22,7 @@ pub(crate) struct Args {
     blocked: Option<String>,
     #[arg(
         long,
-        help = "Instead of --tried and --blocked: payment, verification, terms, password, captcha or trust"
+        help = "Instead of --tried and --blocked: payment, verification (a code sent to the phone or an approval on the phone), captcha or trust. Try the autofill-login skill first for logins and terms"
     )]
     human_only: Option<String>,
     #[arg(long, help = "Unique part of the window title")]

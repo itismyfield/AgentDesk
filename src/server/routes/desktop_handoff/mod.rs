@@ -8,7 +8,7 @@ pub(super) mod tests;
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, Path, State, WebSocketUpgrade};
@@ -213,18 +213,31 @@ async fn permit_creation(
     )
 }
 
+const HUMAN_ONLY: [(&str, &str); 4] = [
+    ("payment", "직접 결제 승인이 필요해요."),
+    ("verification", "본인 인증이 필요해요."),
+    ("captcha", "사람인지 확인해 주세요."),
+    ("trust", "폴더 신뢰 여부를 직접 결정해 주세요."),
+];
+
+static REASON_HELP: LazyLock<String> = LazyLock::new(|| {
+    let kinds = HUMAN_ONLY.map(|(kind, _)| kind).join(", ");
+    format!(
+        "직접 시도한 방법(tried)과 막힌 이유(blocked, 한 줄 100자 이내)를 적거나 human_only({kinds}) 중 하나만 고르세요. 로그인과 약관은 autofill-login 스킬로 먼저 해 본다. 맥북과 맥미니 중 1Password 가 풀려 있는 쪽을 쓴다."
+    )
+});
+
 pub(crate) fn handoff_reason<'a>(
     tried: Option<&str>,
     blocked: Option<&'a str>,
     human: Option<&str>,
 ) -> Result<&'a str, &'static str> {
     match (tried.map(str::trim), blocked.map(str::trim), human) {
-        (None, None, Some("payment")) => Ok("직접 결제 승인이 필요해요."),
-        (None, None, Some("verification")) => Ok("본인 인증이 필요해요."),
-        (None, None, Some("terms")) => Ok("약관을 직접 확인해 주세요."),
-        (None, None, Some("password")) => Ok("비밀번호를 직접 입력해 주세요."),
-        (None, None, Some("captcha")) => Ok("사람인지 확인해 주세요."),
-        (None, None, Some("trust")) => Ok("폴더 신뢰 여부를 직접 결정해 주세요."),
+        (None, None, Some(human)) => HUMAN_ONLY
+            .iter()
+            .find(|(kind, _)| *kind == human)
+            .map(|(_, reason)| *reason)
+            .ok_or(REASON_HELP.as_str()),
         (Some(method), Some(reason), None)
             if !method.is_empty()
                 && !reason.is_empty()
@@ -234,9 +247,7 @@ pub(crate) fn handoff_reason<'a>(
         {
             Ok(reason)
         }
-        _ => Err(
-            "직접 시도한 방법(tried)과 막힌 이유(blocked, 한 줄 100자 이내)를 적거나 human_only(payment, verification, terms, password, captcha, trust) 중 하나만 고르세요.",
-        ),
+        _ => Err(REASON_HELP.as_str()),
     }
 }
 
