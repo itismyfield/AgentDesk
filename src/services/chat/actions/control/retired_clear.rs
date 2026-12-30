@@ -23,12 +23,11 @@ pub(super) async fn clear(
     report: &mut ClearReport,
     audit: Option<&mut ClearAudit<'_>>,
 ) -> bool {
-    use crate::services::session_host::thread_host::{PolicyHost, parent_policy_for};
+    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
     if !retired_recovery::supports_recovery(provider) {
         return false;
     }
-    let PolicyHost::Hosted { via_parent, .. } = parent_policy_for(channel.get(), provider.as_str())
-    else {
+    let PolicyHost::Hosted { via_parent, .. } = parent_policy(channel.get()) else {
         return false;
     };
     let Some(pool) = shared.pg_pool.as_ref() else {
@@ -55,13 +54,6 @@ pub(super) async fn clear(
     .await;
     let reason = original_execution(shared, channel).await.err();
     discard_waiting(shared, provider, channel, report).await;
-    {
-        let mut core = shared.core.lock().await;
-        if let Some(session) = core.sessions.get_mut(&channel) {
-            session.history.clear();
-            session.pending_uploads.clear();
-        }
-    }
     if via_parent.is_some() {
         use super::clear_teardown::{HostedEnd, end_hosted};
         if reason.is_some() || guard.is_none() {
@@ -173,7 +165,7 @@ async fn original_execution(shared: &Arc<SharedData>, channel: ChannelId) -> Res
     Ok(())
 }
 
-pub(super) async fn discard_waiting(
+async fn discard_waiting(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -215,6 +207,11 @@ pub(super) async fn discard_waiting(
             report.discarded = None;
             report.fail("mailbox_discard", "mailbox unavailable");
         }
+    }
+    let mut core = shared.core.lock().await;
+    if let Some(session) = core.sessions.get_mut(&channel) {
+        session.history.clear();
+        session.pending_uploads.clear();
     }
 }
 

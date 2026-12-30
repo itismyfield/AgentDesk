@@ -47,31 +47,56 @@ pub(super) async fn thread_owner_bot(
         transient: false,
         message,
     };
-    let target = bot_http
-        .resolve(preferred.as_str())
-        .await
-        .map_err(|(_, message)| ThreadOwnerUnread {
-            transient: true,
-            message,
-        })?;
-    let parent = target
-        .read_parent(thread)
-        .await
-        .map_err(|(status, message)| ThreadOwnerUnread {
-            transient: !(400..500).contains(&status),
-            message,
-        })?
-        .ok_or_else(|| {
-            refused(format!(
-                "saved routine discord_thread_id {thread} is not a thread"
-            ))
-        })?;
-    channels
-        .registered_parent(parent, Some(preferred))
-        .ok_or_else(|| {
-            refused(format!(
-                "agent {agent_id} does not own routine thread {thread} parent {parent}"
-            ))
-        })?;
-    Ok(preferred.as_str().to_owned())
+    let mut readers = vec![preferred.clone()];
+    readers.extend(
+        channels
+            .owner_providers()
+            .into_iter()
+            .filter(|p| p != preferred),
+    );
+    let (mut errors, mut transient) = (Vec::new(), false);
+    for reader in readers {
+        let resolved = match resolve_routine_thread_http(bot_http, reader.as_str(), agent_id).await
+        {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                errors.push(format!("{}: {error}", reader.as_str()));
+                continue;
+            }
+        };
+        let parent = match resolved.target.read_parent(thread).await {
+            Ok(Some(parent)) => parent,
+            Ok(None) => {
+                return Err(refused(format!(
+                    "saved routine discord_thread_id {thread} is not a thread"
+                )));
+            }
+            Err((status, error)) => {
+                transient |= !(400..500).contains(&status);
+                errors.push(format!("{}: {error}", reader.as_str()));
+                continue;
+            }
+        };
+        let (owner, _) = channels
+            .registered_parent(parent, Some(preferred))
+            .ok_or_else(|| {
+                refused(format!(
+                    "agent {agent_id} does not own routine thread {thread} parent {parent}"
+                ))
+            })?;
+        if owner == reader {
+            return Ok(resolved.bot);
+        }
+        return resolve_routine_thread_http(bot_http, owner.as_str(), agent_id)
+            .await
+            .map(|owner| owner.bot)
+            .map_err(|error| refused(error.to_string()));
+    }
+    Err(ThreadOwnerUnread {
+        transient,
+        message: format!(
+            "routine thread {thread} parent unreadable ({})",
+            errors.join("; ")
+        ),
+    })
 }

@@ -357,7 +357,7 @@ fn read_optional(path: Option<std::path::PathBuf>) -> Result<Option<Vec<u8>>, St
 }
 fn bound_to(config: &Config, channel: u64) -> Vec<(&str, &crate::config::AgentChannelConfig)> {
     let id = |b: &crate::config::AgentChannelConfig| b.channel_id().and_then(|id| id.parse().ok());
-    let all = config.agents.iter().flat_map(|a| a.binding());
+    let all = config.agents.iter().flat_map(|a| a.channels.iter());
     all.filter(|(_, b)| id(b) == Some(channel)).collect()
 }
 async fn registration_channel(
@@ -379,9 +379,13 @@ async fn registration_channel(
 fn registered_tui(config: &Config, channel: u64, provider: &ProviderKind) -> bool {
     let bindings = bound_to(config, channel);
     !bindings.is_empty()
-        && bindings.iter().all(|(_, binding)| {
-            provider.is_supported()
-                && channel_effective_tui_request(config, binding, provider.as_str())
+        && bindings.iter().all(|(name, binding)| {
+            let name = binding
+                .provider()
+                .unwrap_or_else(|| (*name).into())
+                .trim()
+                .to_ascii_lowercase();
+            name == provider.as_str() && channel_effective_tui_request(config, binding, &name)
         })
 }
 

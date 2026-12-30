@@ -180,7 +180,7 @@ async fn a_thread_shows_the_node_it_inherits_from_its_parent_pg() {
     let mut config = crate::config::Config::default();
     config.agents = serde_json::from_value(serde_json::json!([{
         "id": "parent-agent", "name": "Parent", "provider": "claude",
-        "channel":{"id": parent.to_string(), "thread_inherit": false}
+        "channels": {"claude": {"id": parent.to_string(), "thread_inherit": false}}
     }]))
     .unwrap();
     crate::config_live_reload::install(config);
@@ -636,7 +636,7 @@ mod movement_tests {
         let mut config: crate::config::Config = serde_json::from_value(json!({
             "server": {},
             "cluster":{"enabled":true,"instance_id":NODE,"gateway_preferred_instance_id":NODE},
-            "agents":[{"id":"one","name":"One","provider":"antigravity","channel":parent.to_string()}],
+            "agents":[{"id":"one","name":"One","channels":{"antigravity":parent.to_string()}}],
             "agy_acp":{"enabled":true},
             "session_hosts":{"herdr_core":{
                 "default_endpoint":"core",
@@ -1273,7 +1273,6 @@ mod movement_tests {
                         &provider,
                         channel.into(),
                         pick.owner,
-                        Vec::new(),
                     )
                     .await
                     .unwrap()
@@ -1601,7 +1600,7 @@ mod movement_tests {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let mut config = boot_config((NODE, &parent.to_string(), &Claude), HerdrCore, &[]);
-        config.agents.push(serde_json::from_value(json!({"id":"other", "name":"Other", "channel":{"id":other.to_string(),"runtime":"tui"}})).unwrap());
+        config.agents.push(serde_json::from_value(json!({"id":"other", "name":"Other", "channels":{"claude":{"id":other.to_string(),"runtime":"tui"}}})).unwrap());
         config.tui_o =
             serde_json::from_value(json!({"writer":{"channels":[parent,other]}})).unwrap();
         let _hosts = force_config_for_test(&config);
@@ -1810,8 +1809,6 @@ mod movement_tests {
         assert!(outbox::mark_done(pool, delivery, "worker").await.unwrap());
         assert_only_parent_cleared(pool, parent).await;
         let _id = local("mac-b");
-        config.cluster.instance_id = Some("mac-b".into());
-        let host_b = force_config_for_test(&config);
         let fresh = execution::tests::thread_admission(&fixture, parent + 19, "mac-b").await;
         answer(&shared, "mac-b", fresh, || {}).await;
         let waiting = execution::tests::thread_admission(&fixture, parent + 20, "mac-b").await;
@@ -1828,7 +1825,6 @@ mod movement_tests {
         let request = crate::services::cluster::intake_worker::test_executor::request(&late);
         let replay = chat::input::start::worker_replay_admission(&shared, &request, true);
         assert!(replay.await.is_some());
-        drop(host_b);
         drop(_id);
         cleanup::advance_pending(pool, "claude").await.unwrap();
         for id in [waiting, pending] {
@@ -1947,7 +1943,7 @@ mod movement_tests {
             .unwrap_err();
         let at = refused.downcast_ref::<IdleBlock>().unwrap();
         let error = ClearCommand::Slash(2)
-            .run(runtime.0, &shared, &Claude, parent.into(), 42, Vec::new())
+            .run(runtime.0, &shared, &Claude, parent.into(), 42)
             .await
             .err()
             .unwrap();
@@ -2001,8 +1997,13 @@ mod movement_tests {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let mut config = boot_config((NODE, &parent.to_string(), &Claude), HerdrCore, &[]);
-        let binding = config.agents[0].channel.as_mut().unwrap();
+        let mut binding = config.agents[0]
+            .channels
+            .get(Claude.as_str())
+            .unwrap()
+            .clone();
         binding.name = Some("windows-control-fences-fixture".into());
+        config.agents[0].channels.insert(Claude.as_str(), binding);
         config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
         let _hosts = force_config_for_test(&config);
         let _boot = force_boot(BootChannels::validate(&config).unwrap());
@@ -2129,7 +2130,7 @@ mod movement_tests {
         assert_eq!(worker.mailbox(channel).snapshot().await.queue_depth(), 1);
         placement(&pool, &pick, parent, B).await;
         let clear = async |cmd: ClearCommand| {
-            cmd.run(&io, &sender, &Claude, channel, pick.owner, Vec::new())
+            cmd.run(&io, &sender, &Claude, channel, pick.owner)
                 .await
                 .unwrap()
         };

@@ -8,22 +8,24 @@ use std::time::{Duration, Instant};
 
 use poise::serenity_prelude as serenity;
 
+use super::super::models::is_default_picker_value;
 pub(in crate::services::chat) use super::super::models::launch::{
     EffectiveModelSnapshot, effective_model_snapshot, model_grade_replaces_configured_effort,
     model_picker_pending_to_override, resolve_model_for_turn,
 };
-use super::super::models::{SOURCE_PROVIDER_DEFAULT, is_default_picker_value};
 use super::super::{Error, SharedData, check_auth, check_owner, formatting::Context};
 use super::model_ui::{
-    build_model_picker_option_specs, build_model_picker_options, build_model_picker_summary_lines,
-    provider_card_color,
+    build_model_picker_options, build_model_picker_summary_lines, provider_card_color,
 };
 use crate::domain::provider::ProviderKind;
 
 const MODEL_PICKER_PENDING_TTL: Duration = Duration::from_secs(30 * 60);
-#[derive(Clone, Debug, Eq, PartialEq)]
+const MODEL_PICKER_SUBMIT_LABEL: &str = "저장";
+const MODEL_PICKER_RESET_LABEL: &str = "기본값";
+const MODEL_PICKER_CANCEL_LABEL: &str = "취소";
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::services::chat) enum ModelPickerAction {
-    Select(Option<ProviderKind>),
+    Select,
     Submit,
     Reset,
     Cancel,
@@ -190,7 +192,7 @@ pub(in crate::services::chat) fn remember_model_picker_pending(
     message_id: MessageId,
     owner_user_id: UserId,
     target_channel_id: ChannelId,
-    provider: ProviderKind,
+    pending_model: Option<String>,
 ) {
     prune_model_picker_pending(shared);
     shared.overrides.model_picker_pending.insert(
@@ -198,8 +200,7 @@ pub(in crate::services::chat) fn remember_model_picker_pending(
         super::super::ModelPickerPendingState {
             owner_user_id,
             target_channel_id,
-            provider,
-            pending_model: None,
+            pending_model,
             updated_at: Instant::now(),
         },
     );
@@ -213,9 +214,9 @@ pub(in crate::services::chat) fn clear_model_picker_pending(
 }
 
 impl ModelPickerAction {
-    fn prefix(&self) -> &'static str {
+    fn prefix(self) -> &'static str {
         match self {
-            Self::Select(_) => "agentdesk:model-picker",
+            Self::Select => "agentdesk:model-picker",
             Self::Submit => "agentdesk:model-submit",
             Self::Reset => "agentdesk:model-reset",
             Self::Cancel => "agentdesk:model-cancel",
@@ -223,11 +224,7 @@ impl ModelPickerAction {
     }
 
     fn custom_id(self, target: ChannelId) -> String {
-        let id = format!("{}:{}", self.prefix(), target.get());
-        match self {
-            Self::Select(Some(p)) => format!("{id}:{}", p.as_str()),
-            _ => id,
-        }
+        format!("{}:{}", self.prefix(), target.get())
     }
 }
 
@@ -236,19 +233,10 @@ pub(in crate::services::chat) fn parse_model_picker_custom_id(
     fallback_channel_id: ChannelId,
 ) -> Option<(ModelPickerAction, ChannelId)> {
     use ModelPickerAction::*;
-    [Select(None), Submit, Reset, Cancel]
+    [Select, Submit, Reset, Cancel]
         .into_iter()
         .find_map(|action| {
             let suffix = custom_id.strip_prefix(action.prefix())?;
-            let (action, suffix) = match (&action, suffix.rsplit_once(':')) {
-                (Select(_), Some((channel, id))) if !channel.is_empty() => {
-                    let p = super::session::PROVIDERS
-                        .into_iter()
-                        .find(|p| p.as_str() == id)?;
-                    (Select(Some(p)), channel)
-                }
-                _ => (action, suffix),
-            };
             let target = if suffix.is_empty() {
                 fallback_channel_id
             } else {
@@ -270,10 +258,17 @@ pub(in crate::services::chat) fn build_model_picker_embed_from_snapshot(
     pending_model: Option<&str>,
     notice: Option<&str>,
 ) -> serenity::CreateEmbed {
-    let lines =
-        build_model_picker_summary_lines(provider, &snapshot.effective, pending_model, notice);
+    let lines = build_model_picker_summary_lines(
+        provider,
+        &snapshot.effective,
+        snapshot.source,
+        pending_model,
+        snapshot.override_model.as_deref(),
+        snapshot.replaces_own_effort(provider, pending_model),
+        notice,
+    );
     serenity::CreateEmbed::new()
-        .title("AI와 모델 선택")
+        .title("모델 선택")
         .description(lines.join("\n"))
         .color(provider_card_color(provider))
 }
@@ -284,90 +279,47 @@ fn build_model_picker_action_rows(
     pending_model: Option<&str>,
     snapshot: &EffectiveModelSnapshot,
 ) -> Vec<serenity::CreateActionRow> {
-    let mut rows = Vec::new();
-    for p in super::session::PROVIDERS {
-        let active = &p == provider;
-        let selected = pending_model.and_then(|raw| match raw.split_once('|') {
-            Some((id, value)) => (id == p.as_str()).then_some(value),
-            None => active.then_some(raw),
-        });
-        let entries = build_model_picker_option_specs(
-            &p,
-            selected,
-            snapshot
-                .override_model
-                .as_deref()
-                .filter(|_| active && pending_model.is_none()),
-            if active {
-                &snapshot.default_model
-            } else {
-                "default"
-            },
-            if active {
-                snapshot.default_source
-            } else {
-                SOURCE_PROVIDER_DEFAULT
-            },
-        );
-        let menu = serenity::CreateSelectMenu::new(
-            ModelPickerAction::Select(Some(p.clone())).custom_id(target_channel_id),
-            serenity::CreateSelectMenuKind::String {
-                options: build_model_picker_options(entries),
-            },
-        )
-        .placeholder(format!("{} 모델 선택", p.display_name()))
-        .min_values(1)
-        .max_values(1);
-        rows.push(serenity::CreateActionRow::SelectMenu(menu));
-    }
+    let menu = serenity::CreateSelectMenu::new(
+        ModelPickerAction::Select.custom_id(target_channel_id),
+        serenity::CreateSelectMenuKind::String {
+            options: build_model_picker_options(
+                provider,
+                pending_model,
+                snapshot.override_model.as_deref(),
+                &snapshot.default_model,
+                snapshot.default_source,
+            ),
+        },
+    )
+    .placeholder("모델 선택")
+    .min_values(1)
+    .max_values(1);
 
-    let can_submit = pending_model.is_some_and(|value| value.contains('|'))
-        || snapshot.can_save(provider, pending_model);
+    let can_submit = snapshot.can_save(provider, pending_model);
 
-    use ModelPickerAction::*;
-    use serenity::ButtonStyle::*;
-    let button = |action: ModelPickerAction, label: &'static str, style, enabled: bool| {
-        serenity::CreateButton::new(action.custom_id(target_channel_id))
-            .label(label)
-            .style(style)
-            .disabled(!enabled)
-    };
-    let submit_button = button(Submit, "저장", Primary, can_submit);
-    let reset_button = button(
-        Reset,
-        "기본값",
-        Secondary,
-        snapshot.override_model.is_some()
-            || pending_model.is_some_and(|pending| !is_default_picker_value(pending)),
-    );
-    let cancel_button = button(Cancel, "취소", Danger, true);
-    rows.push(serenity::CreateActionRow::Buttons(vec![
-        submit_button,
-        reset_button,
-        cancel_button,
-    ]));
-    rows
-}
+    let submit_button =
+        serenity::CreateButton::new(ModelPickerAction::Submit.custom_id(target_channel_id))
+            .label(MODEL_PICKER_SUBMIT_LABEL)
+            .style(serenity::ButtonStyle::Primary)
+            .disabled(!can_submit);
 
-#[test]
-fn picker_menu_ids_identify_the_provider_and_keep_the_target_channel() {
-    let channel = ChannelId::new(42);
-    let mut ids = std::collections::HashSet::new();
-    for provider in super::session::PROVIDERS {
-        let action = ModelPickerAction::Select(Some(provider));
-        let id = action.clone().custom_id(channel);
-        assert!(ids.insert(id.clone()));
-        assert_eq!(
-            parse_model_picker_custom_id(&id, ChannelId::new(1)),
-            Some((action, channel))
-        );
-    }
-    assert_eq!(ids.len(), 3);
-    assert_eq!(
-        parse_model_picker_custom_id("agentdesk:model-picker:42", ChannelId::new(1)),
-        Some((ModelPickerAction::Select(None), channel))
-    );
-    assert!(parse_model_picker_custom_id("agentdesk:model-picker:42:unknown", channel).is_none());
+    let can_reset = snapshot.override_model.is_some()
+        || pending_model.is_some_and(|pending| !is_default_picker_value(pending));
+    let reset_button =
+        serenity::CreateButton::new(ModelPickerAction::Reset.custom_id(target_channel_id))
+            .label(MODEL_PICKER_RESET_LABEL)
+            .style(serenity::ButtonStyle::Secondary)
+            .disabled(!can_reset);
+
+    let cancel_button =
+        serenity::CreateButton::new(ModelPickerAction::Cancel.custom_id(target_channel_id))
+            .label(MODEL_PICKER_CANCEL_LABEL)
+            .style(serenity::ButtonStyle::Danger);
+
+    vec![
+        serenity::CreateActionRow::SelectMenu(menu),
+        serenity::CreateActionRow::Buttons(vec![submit_button, reset_button, cancel_button]),
+    ]
 }
 
 pub(in crate::services::chat) async fn build_model_picker_components_from_snapshot(

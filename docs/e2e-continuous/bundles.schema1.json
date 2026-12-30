@@ -147,7 +147,7 @@
     },
     "E-11": {
       "path": "tests/e2e/tui_relay/scenarios/E-11-dual-channel-concurrency.yaml",
-      "sha256": "4ddfb5a2bdc78da6d2715a45fed12180c84443f3c61b1e9ddf51580b0c5adcd0",
+      "sha256": "8e5802541ec3a94a57f9ac52c89eb7693fcf1c46bd563af171e99befad85c873",
       "coverage_class": "live",
       "cells": []
     },

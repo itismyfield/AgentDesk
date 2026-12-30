@@ -146,22 +146,28 @@ agents:
     peer_keywords: []
     avatar_emoji: null
     preferred_intake_node_labels: null
-    channel:
-      id: "123456789012345678"
-      o_home: null
-      owner_id: null
-      aliases: []
-      peer_agents: null
-      thread_inherit: true
-      dispatch_profile: null
-      isolate_override: null
-      name: "td"
-      workspace: "~/.adk/release/workspaces/ch-td"
-      prompt_file: "~/.adk/release/config/agents/ch-td.prompt.md"
-      providers:
-        claude: {model: null, reasoning_effort: null, tui_hosting: null}
-        codex: {model: null, reasoning_effort: null, tui_hosting: null}
-        antigravity: {}
+    channels:
+      claude:
+        id: "123456789012345678"
+        o_home: null
+        owner_id: null
+        aliases: []
+        provider: null
+        tui_hosting: null
+        model: null
+        reasoning_effort: null
+        peer_agents: null
+        thread_inherit: true
+        dispatch_profile: null
+        isolate_override: null
+        name: "td-cc"
+        workspace: "~/.adk/release/workspaces/ch-td"
+        prompt_file: "~/.adk/release/config/agents/ch-td.prompt.md"
+      codex:
+        id: "223456789012345678"
+        name: "td-cdx"
+        workspace: "~/.adk/release/workspaces/ch-td"
+        prompt_file: "~/.adk/release/config/agents/ch-td.prompt.md"
 
   # ─── Multi-provider Discord E2E cells ────────────────────────────────
   # Each worker owns one (provider, runtime) cell and one channel under
@@ -174,26 +180,28 @@ agents:
     name: "ADK Claude tui E2E"
     name_ko: "ADK Claude tui E2E"
     provider: claude
-    channel:
-      id: null
-      e2e_cell: true
-      name: "adk-claude-tui-e2e"
-      workspace: "~/.adk/release/workspaces/adk-claude-tui-e2e"
-      prompt_file: "~/.adk/release/config/agents/adk-claude-tui-e2e.prompt.md"
-      runtime: tui
+    channels:
+      claude:
+        id: "PLACEHOLDER_ADK_CLAUDE_TUI_E2E"
+        e2e_cell: true
+        name: "adk-claude-tui-e2e"
+        workspace: "~/.adk/release/workspaces/adk-claude-tui-e2e"
+        prompt_file: "~/.adk/release/config/agents/adk-claude-tui-e2e.prompt.md"
+        runtime: tui
 
   - id: adk-codex-tui-e2e
     peer_directory: false
     name: "ADK Codex tui E2E"
     name_ko: "ADK Codex tui E2E"
     provider: codex
-    channel:
-      id: null
-      e2e_cell: true
-      name: "adk-codex-tui-e2e"
-      workspace: "~/.adk/release/workspaces/adk-codex-tui-e2e"
-      prompt_file: "~/.adk/release/config/agents/adk-codex-tui-e2e.prompt.md"
-      runtime: tui
+    channels:
+      codex:
+        id: "PLACEHOLDER_ADK_CODEX_TUI_E2E"
+        e2e_cell: true
+        name: "adk-codex-tui-e2e"
+        workspace: "~/.adk/release/workspaces/adk-codex-tui-e2e"
+        prompt_file: "~/.adk/release/config/agents/adk-codex-tui-e2e.prompt.md"
+        runtime: tui
 
 # Both settings reload without a restart when config_hot_reload is enabled.
 session_idle:
@@ -335,6 +343,8 @@ routines:
 # - default_categories: operator-named labels → Discord category (channel)
 #   IDs. The wizard / factory agent picks from these labels rather than
 #   hardcoded numeric IDs.
+# - provider_suffix_map: overlays registry defaults. Add or replace a key;
+#   use null to remove a suffix. Empty preserves all registry defaults.
 # - default_provider: provider used when nothing else hints (empty = registry
 #   default, currently `claude`).
 onboarding:
@@ -344,6 +354,10 @@ onboarding:
     operations: "YOUR_OPERATIONS_CATEGORY_ID"
     notify: "YOUR_NOTIFY_CATEGORY_ID"
     content: "YOUR_CONTENT_CATEGORY_ID"
+  provider_suffix_map:
+    "-cc": claude
+    "-cdx": codex
+    "-ag": antigravity
   default_provider: claude
 
 # agentdesk.yaml 변경을 감시해 hot-swappable 설정을 재적용합니다. 기본값은 true입니다.

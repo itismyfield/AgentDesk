@@ -48,8 +48,8 @@ vi.mock("../../api/promptAudit", () => ({
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 const AGENTS: Agent[] = [
-  { id: "adk-main", name: "ADK Main", name_ko: "메인", status: "idle", cli_provider: "claude", discord_channel_id: "1" } as Agent,
-  { id: "relay-e2e", name: "Relay E2E", name_ko: "테스트", status: "idle", cli_provider: "claude", discord_channel_id: "2" } as Agent,
+  { id: "adk-main", name: "ADK Main", name_ko: "메인", status: "idle", cli_provider: "claude", discord_channel_cc: "1" } as Agent,
+  { id: "relay-e2e", name: "Relay E2E", name_ko: "테스트", status: "idle", cli_provider: "claude", discord_channel_cc: "2" } as Agent,
 ];
 
 function Location() {

@@ -271,20 +271,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn save_preserves_execution_settings_even_without_an_address() {
+    fn save_refuses_to_drop_channel_settings_the_yaml_form_omits() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agentdesk.yaml");
         write_secret_config(
             &path,
-            "agents:\n  - id: retained\n    name: Retained\n    channel:\n      providers: {future: {model: keep-model}}\n      workspace: keep-workspace\n",
+            "agents:\n  - id: retained\n    name: Retained\n    channels:\n      future:\n        model: keep-model\n        workspace: keep-workspace\n",
         );
+        let original = std::fs::read(&path).unwrap();
         let mut config = crate::config::load_from_path(&path).unwrap();
         config.shared_prompt = Some("/prompts/shared.md".to_string());
-        save_to_path(&path, &config).unwrap();
-        let saved = crate::config::load_from_path(&path).unwrap();
-        let binding = saved.agents[0].channel.as_ref().unwrap();
-        assert_eq!(binding.workspace().as_deref(), Some("keep-workspace"));
-        assert_eq!(binding.model("future").as_deref(), Some("keep-model"));
+
+        let error = format!("{:#}", save_to_path(&path, &config).unwrap_err());
+
+        assert!(error.contains("typed section agents"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), original);
     }
 
     #[test]

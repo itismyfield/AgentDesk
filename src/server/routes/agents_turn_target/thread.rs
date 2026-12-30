@@ -29,24 +29,53 @@ pub(super) async fn resolve(
         .filter(|id| *id != 0)
         .map(ChannelId::new)
         .ok_or_else(forbidden)?;
-    let matched =
-        resolve_direct_bound_target(bindings, agent, None, None).map_err(|_| forbidden())?;
-    if matched.channel_id == 0 {
+    let candidates: Vec<_> = bindings
+        .all_channels()
+        .iter()
+        .filter_map(|bound| resolve_direct_bound_target(bindings, agent, None, Some(bound)).ok())
+        .filter(|target| target.channel_id != 0)
+        .collect();
+    if candidates.is_empty() {
         return Err(forbidden());
     }
-    let read = ThreadTurnRuntime::read(
-        registry.ok_or_else(parent_unverified)?,
-        ChannelId::new(matched.channel_id),
-        &matched.provider,
-        channel,
-    );
-    let (parent, runtime) = tokio::time::timeout(Duration::from_secs(5), read)
+    let registry = registry.ok_or_else(parent_unverified)?;
+    let reads = futures::future::join_all(candidates.iter().map(|target| {
+        ThreadTurnRuntime::read(
+            registry,
+            ChannelId::new(target.channel_id),
+            &target.provider,
+            channel,
+        )
+    }));
+    let reads = tokio::time::timeout(Duration::from_secs(5), reads)
         .await
-        .map_err(|_| parent_unverified())?
         .map_err(|_| parent_unverified())?;
-    if parent != Some(matched.channel_id) {
-        return Err(forbidden());
+    let mut observed = None;
+    let mut verified = None;
+    let mut unread = false;
+    for (candidate, read) in candidates.into_iter().zip(reads) {
+        let Ok((parent, runtime)) = read else {
+            unread = true;
+            continue;
+        };
+        if observed.is_some_and(|previous| previous != parent) {
+            return Err(parent_unverified());
+        }
+        observed = Some(parent);
+        if parent == Some(candidate.channel_id) {
+            verified = Some((candidate, runtime));
+        }
     }
+    let Some((matched, runtime)) = verified else {
+        if unread
+            || observed.flatten().is_some_and(|parent| {
+                super::channel_override_is_allowed(&parent.to_string(), bindings)
+            })
+        {
+            return Err(parent_unverified());
+        }
+        return Err(forbidden());
+    };
     if !runtime.parent_consistent() {
         return Err(parent_unverified());
     }

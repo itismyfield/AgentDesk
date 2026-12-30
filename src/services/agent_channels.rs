@@ -52,21 +52,39 @@ mod tests {
         ) {
             return;
         }
-        let bindings = AgentChannelBindings {
+        let mut bindings = AgentChannelBindings {
             provider: None,
-            discord_channel_id: Some(" 101 ".into()),
+            discord_channel_id: Some(" legacy ".to_string()),
+            discord_channel_cc: Some(" cc ".to_string()),
+            discord_channel_cdx: Some(" cdx ".to_string()),
+            discord_channel_alt: Some(" alt ".to_string()),
+            ..Default::default()
         };
-        for (name, kind) in [
-            ("claude", ProviderKind::Claude),
-            ("codex", ProviderKind::Codex),
-        ] {
-            install_default(name);
-            assert_eq!(bindings.primary_channel().as_deref(), Some("101"));
-            assert_eq!(
-                bindings.provider_for_channel(|value| value == "101"),
-                Some(kind)
-            );
-        }
+        install_default("claude");
+        assert_eq!(bindings.primary_channel().as_deref(), Some("cc"));
+        install_default("codex");
+        assert_eq!(bindings.primary_channel().as_deref(), Some("cdx"));
+        assert_eq!(bindings.counter_model_channel().as_deref(), Some("cc"));
+        bindings.provider = Some("unknown-provider".to_string());
+        assert_eq!(bindings.primary_channel().as_deref(), Some("cdx"));
+        bindings.provider = Some("claude".to_string());
+        assert_eq!(bindings.primary_channel().as_deref(), Some("cc"));
+        bindings.provider = None;
+        install_default("claude");
+        assert_eq!(
+            bindings.provider_for_channel(|value| {
+                if value == "legacy" {
+                    install_default("codex");
+                }
+                value == "legacy"
+            }),
+            Some(ProviderKind::Codex)
+        );
+        assert_eq!(
+            bindings.provider_for_channel(|value| value == "cdx"),
+            Some(ProviderKind::Codex)
+        );
+        assert_eq!(bindings.provider_for_channel(|_| true), None);
         assert_eq!(bindings.provider_for_channel(|_| false), None);
     }
 }

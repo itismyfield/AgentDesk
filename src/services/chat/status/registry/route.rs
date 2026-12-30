@@ -5,7 +5,7 @@ fn parent_binding(id: u64) -> ChannelId {
     let mut config = crate::config::Config::default();
     config.agents = serde_json::from_value(serde_json::json!([{
         "id": "parent-agent", "name": "Parent", "provider": "claude",
-        "channel":{"id": parent.to_string()}
+        "channels": {"claude": {"id": parent.to_string()}}
     }]))
     .unwrap();
     crate::config_live_reload::install(config);

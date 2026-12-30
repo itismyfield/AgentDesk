@@ -163,7 +163,7 @@ fn reserve_as(provider: &str, channels: &[u64]) -> test_override::ChannelsGuard 
     let agents: Vec<_> = (channels.iter())
         .map(|id| {
             serde_json::json!({"id": format!("w{id}"), "name": "W",
-            "provider":provider,"channel":{"id": id.to_string(), "runtime": "tui"}})
+            "channels": {provider: {"id": id.to_string(), "runtime": "tui"}}})
         })
         .collect();
     let config: Config = serde_json::from_value(serde_json::json!({

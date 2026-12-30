@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
@@ -7,13 +8,15 @@ use crate::domain::channel::ChannelInfo;
 use crate::domain::ids::ChannelId;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::surface_policy::{VerifiedSurface, remember_thread_parent};
+use crate::services::tui_o::alarm::AlarmRouter;
 use crate::services::tui_o::store::agy_spool::AgyTarget;
 
-use super::{BootChannels, SelectedChannelKind, Site};
+use super::{Adoption, BootChannels, SelectedChannelKind, Site};
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct AgySelection {
     pub(super) selected: BTreeSet<u64>,
+    channels: BTreeSet<u64>,
     children: Arc<Mutex<BTreeMap<u64, Option<AgyThread>>>>,
 }
 
@@ -39,33 +42,52 @@ impl AgySelection {
                 }
             }
         }
+        selection.channels.clone_from(&selection.selected);
         (selection, tui)
+    }
+
+    pub(super) fn isolate_pane_stores(&mut self, pane_states: &mut BTreeMap<u64, Adoption>) {
+        self.channels
+            .retain(|channel| pane_states.remove(channel).is_none());
     }
 }
 
 impl BootChannels {
+    pub fn provider_conflict(&self, channel: u64) -> bool {
+        self.agy.selected.contains(&channel) && !self.agy_selected(channel)
+    }
+
+    pub(super) fn report_agy_conflicts(&self, runtime_root: &Path) {
+        let alarms = AlarmRouter::for_process(None, None);
+        for &channel in self.agy.selected.difference(&self.agy.channels) {
+            alarms.provider_conflict(channel, runtime_root);
+        }
+    }
+
     pub fn agy_acp_enabled(&self) -> bool {
-        !self.routes.is_empty() && self.agy_acp_enabled
+        !self.agy.channels.is_empty()
+            && crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn agy_home(&self) -> bool {
-        self.agy.selected.iter().chain(&self.channels).any(|&id| {
+        self.agy.channels.iter().any(|&id| {
             self.site(id) == &Site::Home
-                || self
-                    .execution_for(id, "antigravity")
-                    .is_some_and(|view| view.permit.is_ok())
+                || self.execution(id).is_some_and(|view| view.permit.is_ok())
         })
     }
 
     pub fn agy_channels(&self) -> &BTreeSet<u64> {
-        &self.agy.selected
+        &self.agy.channels
     }
 
     pub(crate) fn agy_selected(&self, channel: u64) -> bool {
-        self.agy.selected.contains(&channel)
+        self.agy.channels.contains(&channel)
     }
 
     pub fn agy_target(&self, destination: u64) -> Option<AgyTarget> {
+        if self.provider_conflict(destination) {
+            return None;
+        }
         let logical_channel = if self.agy_selected(destination) {
             destination
         } else {
@@ -94,7 +116,7 @@ impl BootChannels {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         self.agy
-            .selected
+            .channels
             .iter()
             .copied()
             .chain(children.iter().filter_map(|(&id, child)| child.map(|_| id)))

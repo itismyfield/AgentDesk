@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use super::super::super::SharedData;
 use super::super::super::models::launch::same_model_override;
-use super::super::super::settings::load_last_session_path_async;
+use super::super::super::settings::{
+    SettingsChannel, load_last_session_path_async, resolve_role_binding,
+};
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 
@@ -35,7 +37,10 @@ pub async fn channel_target(
             .and_then(|session| session.channel_name.clone())
     };
     let channel_name = session_channel_name.or(channel_name_hint);
-    (provider.clone(), channel_name)
+    let provider = resolve_role_binding(&SettingsChannel::of(channel_id, channel_name.as_deref()))
+        .and_then(|binding| binding.provider)
+        .unwrap_or_else(|| provider.clone());
+    (provider, channel_name)
 }
 
 pub fn session_toggle_reset_line(reset_pending: bool, next: &str) -> String {

@@ -1,6 +1,6 @@
 use clap::{Args, Subcommand};
 
-use super::{DoctorProfileArg, ReportProvider};
+use super::{AgentHandoffChannelKindArg, DoctorProfileArg, ReportProvider};
 
 #[derive(Args)]
 pub(crate) struct DcserverArgs {
@@ -77,6 +77,9 @@ pub(crate) struct SendToAgentArgs {
     /// Message body
     #[arg(long)]
     pub(crate) message: String,
+    /// Target channel binding kind
+    #[arg(long = "channel-kind", value_enum, default_value = "cc")]
+    pub(crate) channel_kind: AgentHandoffChannelKindArg,
     /// Send the body without the automatic handoff prefix
     #[arg(long = "no-prefix")]
     pub(crate) no_prefix: bool,

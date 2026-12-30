@@ -238,7 +238,7 @@ async fn repost_body_respects_agent_preview_policy_and_card_does_not() {
     let mut config = crate::config::Config::default();
     config.agents.push(
         serde_yaml::from_str(&format!(
-            "id: previews\nname: Previews\nlink_previews: true\nchannel: '{channel}'"
+            "id: previews\nname: Previews\nlink_previews: true\nchannels:\n  claude: '{channel}'"
         ))
         .unwrap(),
     );

@@ -55,21 +55,12 @@ async fn load_snapshot(
     params: AuditQuery,
 ) -> AppResult<(ProviderKind, Option<String>, Option<Snapshot>)> {
     let registry = state.health_registry.as_deref();
-    let target = resolve_agent_turn_target(pool, registry, id, None, None)
+    let target = resolve_agent_turn_target(pool, registry, id, params.provider.as_deref(), None)
         .await
         .map_err(|(status, _)| {
             AppError::new(status, ErrorCode::Config, "agent binding unavailable")
         })?;
     let provider = target.provider;
-    if let Some(requested) = params.provider.as_deref()
-        && ProviderKind::from_str(requested).as_ref() != Some(&provider)
-    {
-        return Err(AppError::new(
-            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-            ErrorCode::Config,
-            "agent binding unavailable",
-        ));
-    }
     let channel = target.channel_id;
     let current = if let Some(registry) = registry
         && let Some(shared) = registry

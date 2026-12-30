@@ -77,7 +77,9 @@ export default function AgentSetupWizard({
     busy,
     error,
     rollback,
+    providerAuto,
     channelName,
+    providerTouchedRef,
     validationByStep,
     currentValid,
     currentStep,
@@ -87,7 +89,7 @@ export default function AgentSetupWizard({
   const providerCatalog = useProviderCatalog(draft.provider);
   const initial = buildDefaultDraft(sourceAgent);
   const dirty = open && !pending && (Object.keys(initial) as Array<keyof typeof initial>)
-    .some((key) => draft[key] !== initial[key]);
+    .some((key) => (key === "provider" ? providerTouchedRef.current : true) && draft[key] !== initial[key]);
   const guard = useDraftLeaveGuard(dirty);
   const close = () => guard.confirmLeave(onClose);
   const [roleTouched, setRoleTouched] = useState(false);
@@ -129,7 +131,9 @@ export default function AgentSetupWizard({
     ? tr("AI 서비스 목록을 불러오는 중이에요.", "Loading providers…")
     : providerCatalog.error
       ? tr("목록을 불러오지 못해 기본 목록을 보여 줘요.", "Could not load the list; showing the built-in one.")
-      : undefined;
+      : providerAuto && !providerTouchedRef.current
+        ? tr(`자동 추천: ${providerAuto}`, `Suggested: ${providerAuto}`)
+        : undefined;
 
   return (
     <>
@@ -265,6 +269,7 @@ export default function AgentSetupWizard({
                       label={tr("AI 서비스", "Provider")}
                       value={draft.provider}
                       onChange={(provider) => {
+                        providerTouchedRef.current = true;
                         setDraft({ ...draft, provider: provider as CliProvider });
                       }}
                       disabled={providerCatalog.loading}

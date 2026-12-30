@@ -7,7 +7,8 @@ use anyhow::{Context, Result, ensure};
 use crate::config::Config;
 pub use crate::config::runtime_validation::tui_o_of;
 use crate::config::runtime_validation::{
-    SelectedChannelKind, ValidatedWriter, normalized_id, registered_kinds, validate_writer,
+    SelectedChannelKind, ValidatedWriter, agent_bindings, normalized_id, registered_kinds,
+    validate_writer,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::alarm::AlarmRouter;
@@ -31,20 +32,18 @@ pub struct BootChannels {
     init_scope: Arc<OnceLock<Arc<crate::services::session_host::surface_policy::InitScope>>>,
     selected: BTreeSet<u64>,
     agy: agy::AgySelection,
-    agy_acp_enabled: bool,
     tui_bindings: BTreeSet<u64>,
     dormant_channels: BTreeSet<u64>,
     late_adopt_capable: bool,
     turn: crate::services::tui_o::turn_mode::TurnConfig,
     kinds: BTreeMap<u64, RuntimeHandoffKind>,
-    routes: BTreeMap<(u64, String), bool>,
     fallback_site: Site,
     sites: BTreeMap<u64, Site>,
     configured_id: Option<String>,
     candidates: BTreeMap<u64, Candidate>,
     foreign_stores: BTreeMap<u64, Arc<Once>>,
     store_root: Option<std::path::PathBuf>,
-    execution: Arc<Mutex<BTreeMap<(u64, String), View>>>,
+    execution: Arc<Mutex<BTreeMap<u64, View>>>,
     execution_install: Arc<Mutex<()>>,
     execution_refresh: Arc<crate::services::session_transition::SessionTransitionLocks>,
     execution_read_pool: Arc<Mutex<Option<ExecutionReadPool>>>,
@@ -99,14 +98,6 @@ impl View {
     }
 }
 
-pub fn provider_kind(provider: &str) -> Option<RuntimeHandoffKind> {
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "claude" => Some(RuntimeHandoffKind::ClaudeTui),
-        "codex" => Some(RuntimeHandoffKind::CodexTui),
-        _ => None,
-    }
-}
-
 impl BootChannels {
     pub fn validate(config: &Config) -> Result<Self> {
         let tui_o = tui_o_of(config);
@@ -117,22 +108,12 @@ impl BootChannels {
             configured_id,
             sites,
         } = validate_writer(config)?;
-        let mut routes = BTreeMap::new();
-        for (&id, kind) in &kinds {
-            for p in ["claude", "codex", "antigravity"] {
-                let pane =
-                    matches!(kind, SelectedChannelKind::Tui(k) if Some(*k) == provider_kind(p));
-                routes.insert((id, p.into()), pane);
-            }
-        }
         let (agy, kinds) = agy::AgySelection::project(kinds);
         let channels = kinds.keys().copied().collect::<BTreeSet<_>>();
         Ok(Self {
-            routes,
-            agy_acp_enabled: config.agy_acp.enabled,
             selected: channels.clone(),
             agy,
-            bindings: config.agent_bindings().map(|(id, ..)| id).collect(),
+            bindings: agent_bindings(config).map(|(id, ..)| id).collect(),
             children: children::ChildEntries::default(),
             child_alarm_clock: tokio::runtime::Handle::try_current().ok(),
             init_scope: Arc::default(),
@@ -200,7 +181,7 @@ impl BootChannels {
             false
         });
         if local {
-            states.retain(|id, _| !self.agy_selected(*id));
+            self.agy.isolate_pane_stores(&mut states);
             let kept: BTreeSet<u64> = states
                 .keys()
                 .filter(|channel| !self.selected.contains(channel))
@@ -348,14 +329,10 @@ impl BootChannels {
     }
 
     pub fn configured_home(&self, channel: u64) -> Option<(u64, String, bool)> {
-        self.site_home(channel)
-    }
-
-    pub fn home_for(&self, channel: u64, provider: &str) -> Option<(u64, String, bool)> {
         let (policy, home, routed) = self.site_home(channel)?;
         let routed = routed
             || self
-                .execution_for(channel, provider)
+                .execution(channel)
                 .is_some_and(|v| matches!(v.remote_owner, Some((_, true))));
         Some((policy, home, routed))
     }
@@ -411,30 +388,14 @@ impl BootChannels {
         pool
     }
 
-    fn executions(&self) -> std::sync::MutexGuard<'_, BTreeMap<(u64, String), View>> {
+    fn executions(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, View>> {
         self.execution
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn execution(&self, channel: u64) -> Option<View> {
-        self.execution_for(channel, self.pane_provider(channel)?)
-    }
-    fn pane_provider(&self, channel: u64) -> Option<&'static str> {
-        match self.kind(channel) {
-            Some(RuntimeHandoffKind::ClaudeTui) => Some("claude"),
-            Some(RuntimeHandoffKind::CodexTui) => Some("codex"),
-            _ if self.agy_target(channel).is_some() => Some("antigravity"),
-            _ => None,
-        }
-    }
-    pub fn pane(&self, channel: u64, provider: &str) -> Option<bool> {
-        self.routes
-            .get(&(self.writer_policy_channel(channel), provider.into()))
-            .copied()
-    }
-    pub fn execution_for(&self, channel: u64, provider: &str) -> Option<View> {
-        self.executions().get(&(channel, provider.into())).cloned()
+        self.executions().get(&channel).cloned()
     }
 
     pub async fn lock_execution_refresh(&self, channel: u64) -> tokio::sync::OwnedMutexGuard<()> {
@@ -457,7 +418,6 @@ impl BootChannels {
             .map(|candidate| candidate.with_init_scope(self.init_scope_view()))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn install_execution(
         &self,
         channel: u64,
@@ -469,22 +429,8 @@ impl BootChannels {
         );
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn install_execution_observation(
         &self,
-        channel: u64,
-        result: Result<Option<Arc<OwnerPermit>>, ReadError>,
-    ) {
-        if let Ok(Some(permit)) = &result {
-            let provider = permit.identity.provider().to_owned();
-            self.observe_for(&provider, channel, result);
-        } else if let Some(provider) = self.pane_provider(channel) {
-            self.observe_for(provider, channel, result);
-        }
-    }
-    pub fn observe_for(
-        &self,
-        provider: &str,
         channel: u64,
         result: Result<Option<Arc<OwnerPermit>>, ReadError>,
     ) {
@@ -498,15 +444,13 @@ impl BootChannels {
             .execution_install
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let old = self.execution_for(channel, provider);
+        let old = self.execution(channel);
         if let (Some(old), Ok(Some(new))) = (&old, &result)
             && let Ok(prior) = &old.permit
             && let Some(bound) = prior.refresh_binding(new)
         {
-            self.executions().insert(
-                (channel, provider.into()),
-                View::active(bound, old.channel_candidate.clone()),
-            );
+            self.executions()
+                .insert(channel, View::active(bound, old.channel_candidate.clone()));
             return;
         }
         if let Some(old) = old
@@ -516,7 +460,7 @@ impl BootChannels {
         }
         let view = match result {
             Ok(None) => {
-                self.executions().remove(&(channel, provider.into()));
+                self.executions().remove(&channel);
                 return;
             }
             Err(error) => View::held(error, None),
@@ -530,15 +474,26 @@ impl BootChannels {
                 View::active(permit, candidate)
             }
         };
-        self.executions().insert((channel, provider.into()), view);
+        self.executions().insert(channel, view);
     }
 
-    pub fn suspend_execution_observation(&self, provider: &str, channel: u64, error: ReadError) {
+    pub fn suspend_execution(&self, channel: u64, reason: String, temporary: bool) {
+        self.suspend_execution_observation(
+            channel,
+            ReadError {
+                reason,
+                temporary,
+                remote_owner: None,
+            },
+        );
+    }
+
+    pub fn suspend_execution_observation(&self, channel: u64, error: ReadError) {
         let _install = self
             .execution_install
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let old = self.execution_for(channel, provider);
+        let old = self.execution(channel);
         let prior = old.as_ref().and_then(View::verified);
         if let Some(prior) = &prior {
             if error.temporary {
@@ -549,27 +504,22 @@ impl BootChannels {
         }
         let mut view = View::held(error, old.and_then(|view| view.channel_candidate));
         view.retained = prior.filter(|_| view.temporary);
-        self.executions().insert((channel, provider.into()), view);
+        self.executions().insert(channel, view);
     }
 
-    pub fn resume_for(
-        &self,
-        provider: &str,
-        channel: u64,
-        next: Option<&Arc<OwnerPermit>>,
-    ) -> bool {
+    pub fn resume_execution(&self, channel: u64, next: Option<&Arc<OwnerPermit>>) -> bool {
         let _install = self
             .execution_install
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let Some(old) = self.execution_for(channel, provider) else {
+        let Some(old) = self.execution(channel) else {
             return false;
         };
         let Some(next) = next else {
             if old.verified().is_some() {
                 return false;
             }
-            self.executions().remove(&(channel, provider.into()));
+            self.executions().remove(&channel);
             return true;
         };
         let Some(prior) = old.verified() else {
@@ -581,10 +531,8 @@ impl BootChannels {
         if restored.gate().current().epoch().is_none() && restored.gate().reacquired().is_none() {
             return false;
         }
-        self.executions().insert(
-            (channel, provider.into()),
-            View::active(restored, old.channel_candidate),
-        );
+        self.executions()
+            .insert(channel, View::active(restored, old.channel_candidate));
         true
     }
 
@@ -658,7 +606,8 @@ pub fn execution_is_remote(channel: u64) -> bool {
             .execution_install
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        boot.execution(channel)
+        boot.executions()
+            .get(&channel)
             .is_some_and(|view| view.remote_owner.is_some())
     })
 }

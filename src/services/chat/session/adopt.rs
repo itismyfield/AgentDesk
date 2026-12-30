@@ -166,8 +166,16 @@ async fn place(
     if cutover::boot_snapshot().is_none_or(|snapshot| {
         let id = parent.id.get();
         snapshot.configured_id().is_none()
-            || snapshot.pane(id, provider.as_str()).is_none()
-            || (*provider == ProviderKind::Antigravity && !snapshot.agy_acp_enabled())
+            || match provider {
+                ProviderKind::Antigravity => {
+                    !snapshot.agy_acp_enabled() || !snapshot.agy_channels().contains(&id)
+                }
+                _ => {
+                    !snapshot.tui_bound(id)
+                        || snapshot.kind(id)
+                            != cutover::intake_route::provider_kind(provider.as_str())
+                }
+            }
     }) {
         return Err(unserved(parent.id));
     }

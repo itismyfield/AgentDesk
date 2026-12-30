@@ -17,12 +17,12 @@ import { useAgentTurns } from "../home/useHomeData";
 import type { Translator } from "./types";
 
 export function resolveActiveAgentProvider(
-  agent: Pick<Agent, "cli_provider" | "discord_channel_id"> & { provider?: string | null },
+  agent: Pick<Agent, "cli_provider" | "discord_channel_cc"> & { provider?: string | null },
   workingSessions: readonly Pick<DispatchedSession, "provider">[],
   turnProvider?: string | null,
 ): string | null {
   const configured = (agent.cli_provider || agent.provider)?.trim().toLowerCase() || null;
-  const allowClaudeOverride = !configured || configured === "claude" || Boolean(agent.discord_channel_id);
+  const allowClaudeOverride = !configured || configured === "claude" || Boolean(agent.discord_channel_cc);
   const fromSession = workingSessions
     .map((session) => session.provider?.trim().toLowerCase())
     .find((provider) => provider && (provider !== "claude" || allowClaudeOverride));
@@ -233,7 +233,7 @@ export function AgentInfoCardContent({
   const connectionChannelIds =
     connections.open && shared.bindings !== undefined && sessions !== undefined
       ? [
-          ...bindings.map((binding) => binding.channelId),
+          ...bindings.flatMap((binding) => [binding.channelId, binding.counterModelChannelId]),
           ...live.map(sessionChannelId),
         ]
       : [];
