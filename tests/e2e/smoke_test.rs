@@ -2358,8 +2358,9 @@ mod fake_discord {
                     t.evidence.join("stoppable9802").is_file()
                 })
                 .await;
-                let stop = t.slash("stop", "fixture-agy-first-stop").await;
-                assert!(stop.starts_with("중지하고 있어요..."), "{stop}");
+                t.send("!stop");
+                let requested = "작업을 멈춰 달라고 요청했어요.";
+                t.visible(requested).await;
                 t.visible("답변을 멈췄어요. 실행 중이던 명령은 남아 있을 수 있어요.")
                     .await;
                 t.until("cancelled turn released", || {
@@ -2367,6 +2368,7 @@ mod fake_discord {
                         .is_some_and(|state| state["ended"] == "Complete")
                 })
                 .await;
+                assert_eq!(t.count(requested), 1);
                 let second = t.send("second9802");
                 t.until("active clearable tool", || {
                     t.evidence.join("clearable9802").is_file()
