@@ -50,6 +50,7 @@ pub struct OwnerPermit {
     pub identity: OwnerIdentity,
     pub executor: String,
     pub generation: i64,
+    pub project_run: Option<uuid::Uuid>,
     pub session_ref: SessionRef,
     gate: Arc<OwnershipGate>,
 }
@@ -73,6 +74,7 @@ impl OwnerPermit {
         self.identity == other.identity
             && self.executor == other.executor
             && self.generation == other.generation
+            && self.project_run == other.project_run
     }
 
     pub(crate) fn refresh_binding(self: &Arc<Self>, other: &Self) -> Option<Arc<Self>> {
@@ -87,6 +89,7 @@ impl OwnerPermit {
             identity: other.identity.clone(),
             executor: other.executor.clone(),
             generation: other.generation,
+            project_run: other.project_run,
             session_ref: other.session_ref.clone(),
             gate: self.gate(),
         }))
@@ -244,6 +247,19 @@ pub async fn read_refresh(
     (observation, pool_wait_us, execution_us)
 }
 
+pub fn project_binding(
+    config: &crate::config::Config,
+    agent: &str,
+    provider: &str,
+    parent: u64,
+) -> bool {
+    config.agents.iter().filter(|a| a.id == agent).any(|a| {
+        a.channels.get(provider).is_some_and(|c| {
+            c.thread_inherit && c.channel_id().and_then(|id| id.parse::<u64>().ok()) == Some(parent)
+        })
+    })
+}
+
 pub async fn read_observation(
     pool: &PgPool,
     provider: &str,
@@ -302,22 +318,58 @@ pub async fn read_observation_on(
     let managed: Option<bool> = sqlx::query_scalar("SELECT (routing_plan #>> '{home_proof,o_home}') IS NOT NULL FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL
         AND (routing_state='admitted' OR EXISTS(SELECT 1 FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2)) ORDER BY id DESC LIMIT 1")
         .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
-    let owner: Option<(String, i64)> = sqlx::query_as(
-        "SELECT owner_instance_id,generation FROM adk_latest_owner($1,$2) WHERE status='active'",
+    let owner: Option<(String, i64, Option<uuid::Uuid>)> = sqlx::query_as(
+        "SELECT o.owner_instance_id,o.generation,COALESCE(p.project_run_id,p.project_handoff_id)
+         FROM adk_latest_owner($1,$2) o
+         LEFT JOIN intake_session_owners p ON p.provider=$1 AND p.raw_channel_id=$2
+            AND p.generation=o.generation AND COALESCE(p.project_run_id,p.project_handoff_id) IS NOT NULL
+         WHERE o.status='active' AND p.routing_cleanup IS NULL",
     )
     .bind(identity.provider())
     .bind(identity.raw_channel_id())
     .fetch_optional(&mut *tx)
     .await
     .map_err(ReadError::postgres)?;
-    let requires_owner = managed.is_some() || selected && owner.is_some();
-    if !requires_owner && owner.as_ref().is_none_or(|(executor, _)| executor == local) {
+    let requires_owner = managed.is_some()
+        || owner
+            .as_ref()
+            .is_some_and(|(_, _, run)| selected || run.is_some());
+    if !requires_owner
+        && owner
+            .as_ref()
+            .is_none_or(|(executor, ..)| executor == local)
+    {
         return Ok(None);
     }
-    let (executor, generation) = owner
+    let (executor, generation, project_run) = owner
         .ok_or_else(|| ReadError::identity("managed channel has no active execution owner"))?;
     if executor != local {
         return Err(ReadError::remote(executor, managed.unwrap_or(true)));
+    }
+    if let Some(run) = project_run {
+        let stage: Option<(String, String)> = sqlx::query_as(
+            "SELECT executor->>'agent', evidence->>'parent' FROM stage_runs
+             WHERE id=$1 AND node_id=$2 AND executor->>'provider'=$3 AND evidence->>'thread_id'=$4
+               AND evidence->'cancel' IS DISTINCT FROM 'true'
+               AND evidence->'released' IS DISTINCT FROM 'true'",
+        )
+        .bind(run)
+        .bind(local)
+        .bind(identity.provider())
+        .bind(identity.raw_channel_id())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(ReadError::postgres)?;
+        let bound = stage.is_some_and(|(agent, parent)| {
+            parent.parse::<u64>().is_ok_and(|parent| {
+                (policy == channel || policy == parent)
+                    && crate::config::snapshot()
+                        .is_some_and(|config| project_binding(&config, &agent, provider, parent))
+            })
+        });
+        if !bound {
+            return Err(ReadError::identity("invalid stage thread"));
+        }
     }
     tx.rollback().await.map_err(ReadError::postgres)?;
     let session_ref =
@@ -327,6 +379,7 @@ pub async fn read_observation_on(
         identity,
         executor,
         generation,
+        project_run,
         session_ref,
         gate: OwnershipGate::for_execution(generation).shared(),
     })))

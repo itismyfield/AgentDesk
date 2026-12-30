@@ -45,6 +45,7 @@ pub struct BootChannels {
     store_root: Option<std::path::PathBuf>,
     execution: Arc<Mutex<BTreeMap<u64, View>>>,
     execution_install: Arc<Mutex<()>>,
+    execution_refresh: Arc<crate::services::session_transition::SessionTransitionLocks>,
     execution_read_pool: Arc<Mutex<Option<ExecutionReadPool>>>,
 }
 
@@ -132,6 +133,7 @@ impl BootChannels {
             store_root: None,
             execution: Arc::default(),
             execution_install: Arc::default(),
+            execution_refresh: Arc::default(),
             execution_read_pool: Arc::default(),
         })
     }
@@ -394,6 +396,13 @@ impl BootChannels {
 
     pub fn execution(&self, channel: u64) -> Option<View> {
         self.executions().get(&channel).cloned()
+    }
+
+    pub async fn lock_execution_refresh(&self, channel: u64) -> tokio::sync::OwnedMutexGuard<()> {
+        self.execution_refresh
+            .lock(crate::domain::ids::ChannelId::new(channel))
+            .lock_owned()
+            .await
     }
 
     #[cfg(any(test, feature = "test-support"))]

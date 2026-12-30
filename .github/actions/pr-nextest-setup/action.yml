@@ -1,5 +1,9 @@
 name: Prepare a PR nextest worker
 description: Start a dedicated test PostgreSQL service and install the worker tools.
+inputs:
+  cache-hc:
+    description: Restore and save the hc fixture
+    default: "true"
 outputs:
   hc-bin:
     description: Path to the verified hc fixture executable
@@ -50,6 +54,7 @@ runs:
         tool: cargo-nextest@0.9.149
     - name: Restore hc test binary
       id: hc_cache
+      if: inputs.cache-hc == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/hc-test-bin

@@ -3,6 +3,10 @@ name: CI Main
 on:
   workflow_dispatch:
     inputs:
+      red_tests:
+        description: RED test names separated by commas or spaces, optionally prefixed with -p PACKAGE and --lib, --bin or --test
+        type: string
+        default: ''
       cold_build:
         description: Measure the lib-test build peak from an empty target dir with compiler caches bypassed (#8588)
         type: boolean
@@ -24,14 +28,93 @@ permissions:
   contents: read
 
 jobs:
+  red_tests:
+    if: inputs.red_tests != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      POSTGRES_TEST_DATABASE_URL_BASE: postgresql://postgres:postgres@127.0.0.1:5432
+      POSTGRES_TEST_ADMIN_DB: postgres
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      AGENTDESK_REQUIRE_PG: "1"
+      CI: "1"
+    steps:
+      - name: Reject RED on main
+        if: github.ref_name == 'main'
+        run: echo '::error::RED tests require a ref other than main' && exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        id: checkout
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Retry checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: ./.github/actions/pr-nextest-setup
+        id: worker
+        with:
+          cache-hc: "false"
+      - name: Setup sccache
+        id: sccache
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: ./.github/actions/sccache-or-nothing
+      - name: Build uncached after setup timeout
+        if: steps.sccache.outcome == 'failure'
+        uses: ./.github/actions/sccache-or-nothing
+        with:
+          enabled: "false"
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-targets: true
+          cache-bin: false
+          shared-key: cargo-target-debug0-v1
+          save-if: false
+      - name: Ensure swap for the lib test build
+        uses: ./.github/actions/ensure-swap
+        with: {size-gb: "24"}
+      - name: Run requested RED tests
+        id: red
+        env:
+          RUST_BACKTRACE: 1
+          RED_TESTS: ${{ inputs.red_tests }}
+          ADK_TEST_HC_BIN: ${{ steps.worker.outputs.hc-bin }}
+        run: python3 scripts/ci/rust_test_failure_history.py red
+      - name: Publish RED verdict
+        if: always() && steps.red.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: red-result
+          path: ${{ runner.temp }}/red-result.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Stop PostgreSQL service
+        if: always() && steps.worker.outcome != 'skipped'
+        run: ./scripts/ci/postgres-service.sh stop
+
   fake_e2e:
     needs: reuse_pr_sweep
-    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
+    if: ${{ inputs.red_tests == '' && !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     uses: ./.github/workflows/fake-e2e.yml
 
   reuse_pr_sweep:
     name: Find a full PR sweep for the main tree
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && !inputs.cold_build
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && !inputs.cold_build && inputs.red_tests == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     continue-on-error: true
@@ -72,7 +155,7 @@ jobs:
   # The full nextest sweep also supplies timing data to CI PR.
   rust_build:
     needs: reuse_pr_sweep
-    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
+    if: ${{ inputs.red_tests == '' && !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Rust tests build and plan
     runs-on: >-
       ${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
@@ -479,7 +562,7 @@ jobs:
 
   lint:
     needs: reuse_pr_sweep
-    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
+    if: ${{ inputs.red_tests == '' && !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main lint
     runs-on: ubuntu-24.04
     timeout-minutes: 24
@@ -615,7 +698,7 @@ jobs:
 
   scripts:
     needs: reuse_pr_sweep
-    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
+    if: ${{ inputs.red_tests == '' && !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks
     runs-on: ubuntu-24.04
     timeout-minutes: 23
@@ -721,7 +804,7 @@ jobs:
 
   scripts_windows:
     needs: reuse_pr_sweep
-    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
+    if: ${{ inputs.red_tests == '' && !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (windows)
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -794,7 +877,7 @@ jobs:
 
   scripts_guards:
     needs: reuse_pr_sweep
-    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
+    if: ${{ inputs.red_tests == '' && !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (guards)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -836,7 +919,7 @@ jobs:
 
   scripts_contracts:
     needs: reuse_pr_sweep
-    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
+    if: ${{ inputs.red_tests == '' && !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (contracts)
     runs-on: ubuntu-24.04
     timeout-minutes: 53

@@ -62,6 +62,50 @@ test('voice_only_initial_model_preparation_accepts_a_25_second_response', async 
   await assert.rejects(turn, /voice model unavailable/)
 })
 
+test('voice_superseded_transcription_is_dropped_before_it_starts', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const started: number[] = [], recorded: number[] = []
+  t.mock.method(childProcess, 'spawn', (_: string, args: string[]) => {
+    const stdin = new PassThrough(), stdout = new PassThrough(), kind = args.at(-1)
+    let busy = Promise.resolve()
+    const answer = async (line: string) => {
+      const input = Buffer.from(line, 'base64')
+      if (kind === 'end') return true
+      if (kind === 'vad') {
+        const pcm = input.subarray(input.indexOf(10) + 1)
+        return pcm.length ? [[Number(pcm.some(Boolean)), pcm.toString('base64')]] : []
+      }
+      started.push(input.length)
+      await new Promise<void>(resolve => setTimeout(resolve, 1500))
+      return draft('이어 말한 요청')
+    }
+    stdin.on('data', data => {
+      for (const line of String(data).trim().split('\n'))
+        busy = busy.then(async () => { stdout.write(JSON.stringify(await answer(line)) + '\n') })
+    })
+    return Object.assign(new EventEmitter(), { stdin, stdout, exitCode: null, kill() { stdout.destroy() } })
+  })
+  const step = async (ms: number) => {
+    for (; ms > 0; ms -= 20) { t.mock.timers.tick(20); for (let i = 0; i < 6; i++) await setImmediate() }
+  }
+  const local = localModels()
+  t.after(local.close)
+  const receive = listen('owner', { playing: () => '', speech() {}, record: turn => { recorded.push(turn.asrMs) },
+    classify: async () => '작업', accept(_turn, _intent, settle) { settle() }, failed: assert.fail }, prepareModels(local))
+  const joined = receive({ type: 'joined', generation: 1 })
+  await step(1600)
+  await joined
+  started.length = 0
+  for (let pause = 0; pause < 6; pause++) {
+    void receive({ type: 'frame', generation: 1, userId: 'owner', pcm16: Buffer.alloc(640, 12) })
+    await step(600)
+  }
+  await step(6000)
+  assert.equal(started.at(-1), 640 * 6)
+  assert.ok(started.length < 6, String(started))
+  assert.ok(recorded.length === 1 && recorded[0] <= 300 + 2 * 1500, String(recorded))
+})
+
 test('voice_model_readiness', async t => {
   const unavailable = async (): Promise<never> => { throw new Error() }
   for (const models of [{ detect: unavailable }, { end: unavailable }, { transcribe: unavailable }]) {

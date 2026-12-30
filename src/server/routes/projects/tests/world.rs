@@ -475,10 +475,12 @@ impl World {
             .into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
         let threads = AtomicU64::new(5000);
+        let parents = std::sync::Mutex::new(std::collections::HashMap::<String, String>::new());
         let deleted: Arc<AtomicU64> = Arc::default();
         let gone = deleted.clone();
         let discord = MockDiscord::start_with(Arc::new(move |method, path| {
             let path = path.strip_prefix("/api/v10/channels/")?;
+            let mut parents = parents.lock().unwrap();
             let (id, kind, parent) = match path.strip_suffix("/threads") {
                 Some("4040") => {
                     return Some((
@@ -488,10 +490,14 @@ impl World {
                 }
                 Some(parent) => {
                     let thread = threads.fetch_add(1, Ordering::SeqCst).to_string();
+                    parents.insert(thread.clone(), parent.to_owned());
                     (thread, 11, Some(parent))
                 }
                 None if path == gone.load(Ordering::SeqCst).to_string() => {
                     return Some((404, json!({"code": 10003, "message": "Unknown Channel"})));
+                }
+                None if *method == Method::GET && parents.contains_key(path) => {
+                    (path.to_owned(), 11, Some(parents[path].as_str()))
                 }
                 None if *method == Method::PATCH => (path.to_owned(), 11, Some("4242")),
                 None if path == "9000" => (path.to_owned(), 4, None),

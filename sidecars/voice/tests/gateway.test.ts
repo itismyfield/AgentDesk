@@ -86,6 +86,7 @@ function fixture(t: TestContext, allowSend = true) {
     ready()
   }
   return {
+    enter: (extra: object, prepare: Parameters<typeof startVoice>[4]) => startVoice({ ...enabled, ...extra }, e => events.push(e), transport, undefined, prepare)!,
     run, hello, dispatch, events, requests, sent, stops,
     connect() {
       const call = run()!
@@ -118,6 +119,22 @@ function tone(sign = 1) {
   for (let i = 0; i < pcm.length; i++) pcm[i] = sign * 12000 * Math.sin(Math.floor(i / 2) / 10)
   return Buffer.from(new Encoder().encode(Buffer.from(pcm.buffer)))
 }
+
+test('voice_owner_is_called_by_the_name_discord_gives', async t => {
+  const user = { id: '9', username: 'otter9', global_name: '수달' }
+  for (const [member, expected] of [[{ nick: '북문지기', user }, '북문지기'], [{ user }, '수달'], [{ user: { ...user, global_name: null } }, 'otter9'], [undefined, undefined]] as const)
+    for (const late of [false, true]) await t.test(`${expected} ${late}`, async child => {
+      const f = fixture(child), names: (string | undefined)[] = []
+      const call = f.enter({ VOICE_OWNER_ID: '9' }, async (_, name) => { names.push(name) })
+      child.after(() => call.leave())
+      const state = { guild_id: '1', user_id: '9', channel_id: '2', member }
+      f.hello()
+      f.dispatch('READY', { user: { id: 'bot' } })
+      f.dispatch('GUILD_CREATE', { id: '1', channels: [{ id: '2', type: 2 }], voice_states: late ? [] : [state] })
+      if (late) f.dispatch('VOICE_STATE_UPDATE', state)
+      assert.deepEqual(names, [expected])
+    })
+})
 
 test('voice_gateway_roundtrip', async t => {
   const f = fixture(t)

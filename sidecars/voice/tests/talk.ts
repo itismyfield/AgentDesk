@@ -28,6 +28,10 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
   const find = (text: string) => text.split('\n').flatMap(part => said.get(part)?.slice(-1) ?? [])
   async function api(path: string, init: RequestInit) {
     const body = init.body && JSON.parse(String(init.body))
+    if (path === '/api/decision' && body.options.some(([key]: string[]) => key === 'pay')) {
+      await later(wait.decide)
+      return Response.json({ answer: /지워|지우|삭제|결제/.test(body.state.utterance) ? 'delete' : 'none', confidence: 1 })
+    }
     if (path === '/api/decision') {
       const { intent, decideMs = wait.decide } = find(body.state.utterance ?? body.state)[0]
       await later(decideMs)
