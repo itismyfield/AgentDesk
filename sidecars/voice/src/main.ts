@@ -58,13 +58,16 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
   if (!/^\d+$/.test(env.VOICE_LATE_MS ?? '4000') || !Number.isSafeInteger(lateMs) || lateMs > 2_147_483_647) throw new Error('invalid voice delay')
   const { VOICE_GUILD_ID: guildId, VOICE_OWNER_ID: ownerId, VOICE_TEXT_CHANNEL_ID: channelId,
     VOICE_AGENT_ID: agentId, VOICE_API_ORIGIN: origin, VOICE_API_TOKEN: token, GEMINI_API_KEY: key, GOOGLE_TTS_KEY: speechKey } = env
+  const handoffToken = env.VOICE_HANDOFF_TOKEN
   if (env.VOICE_HOST !== hostname() || !env.DISCORD_BOT_TOKEN || !token || !key || !speechKey || !agentId ||
+      !handoffToken || !/^[0-9a-f]{64}$/.test(handoffToken) || handoffToken === token ||
       !snowflake(guildId) || !snowflake(ownerId) || !snowflake(channelId) || !snowflake(env.VOICE_CHANNEL_ID) ||
       !origin || new URL(origin).origin !== origin || !/^(https:\/\/|http:\/\/127\.0\.0\.1:)/.test(origin))
     throw new Error('invalid voice settings')
   const api: Api = async (path, init) => {
     const headers = new Headers(init.headers)
     headers.set('authorization', 'Bearer ' + token)
+    if (init.method === 'POST' && path.endsWith('/handoff')) headers.set('x-agentdesk-voice-token', handoffToken)
     const response = await http(origin + path, { ...init, headers, redirect: 'error', signal: init.signal ?? AbortSignal.timeout(10_000) })
     if (response.status === 401 || response.status === 403 && !path.endsWith('/handoff')) deny()
     return response

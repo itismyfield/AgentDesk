@@ -201,6 +201,7 @@ pub async fn delegation_worker(
     agent: &str,
     prepared: &mut HandoffOrigin,
     own_thread: bool,
+    authenticated_voice: bool,
 ) -> Result<Option<ThreadWorker>, (u16, &'static str)> {
     use crate::services::agents::delegation::thread_worker::{
         is_thread_worker, reuse_thread_worker, worker_channels,
@@ -222,7 +223,7 @@ pub async fn delegation_worker(
     {
         return Err(denied);
     }
-    if turn_running(requester).await? {
+    if turn_running(requester).await? || authenticated_voice {
         return Ok(None);
     }
     for channel in worker_channels(pool, agent).await? {

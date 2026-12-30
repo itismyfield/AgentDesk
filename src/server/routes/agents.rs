@@ -501,6 +501,20 @@ pub async fn agent_message(
 mod handoff;
 pub use handoff::AgentHandoffRequest;
 
+fn authenticated_voice_handoff(headers: &axum::http::HeaderMap) -> bool {
+    use sha2::{Digest, Sha256};
+    let mut tokens = headers.get_all("x-agentdesk-voice-token").iter();
+    let Some(token) = tokens.next() else {
+        return false;
+    };
+    token.as_bytes().len() == 64
+        && tokens.next().is_none()
+        && std::env::var("VOICE_HANDOFF_TOKEN_SHA256").is_ok_and(|expected| {
+            let digest = hex::encode(Sha256::digest(token.as_bytes()));
+            crate::utils::auth::constant_time_token_eq(&expected, &digest)
+        })
+}
+
 pub async fn agent_handoff(
     State(state): State<super::AppState>,
     axum::extract::Path(to_agent_id): axum::extract::Path<String>,
@@ -616,8 +630,11 @@ pub async fn agent_handoff(
             Err(refusal) => return refuse(refusal),
         };
 
+        let voice = authenticated_voice_handoff(&headers);
         let reused =
-            match delegation_worker(pool, &body.from_agent_id, &mut prepared, own_thread).await {
+            match delegation_worker(pool, &body.from_agent_id, &mut prepared, own_thread, voice)
+                .await
+            {
                 Ok(worker) => worker,
                 Err(reason) => return refuse(reason),
             };

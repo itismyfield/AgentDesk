@@ -165,8 +165,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       const status = error instanceof Error ? Number(error.cause) : 0
       const refused = status >= 400 && status < 500
       if (refused) work.fail(job, '받는 쪽에서 거절해서 시작하지 않았어.', 'refused')
-      const next = status === 403 && work.mine() ? '내가 맡은 일이 끝나면 다시 말해 줘.' : '아직 아무한테도 맡기지 않았어.'
-      void respond(job, refused ? `${job.to === self ? '새 일을 시작하지' : job.to + '한테 보내지'} 못했어. ${next}` : unknown)
+      void respond(job, refused ? `${job.to === self ? '새 일을 시작하지' : job.to + '한테 보내지'} 못했어. 아직 아무한테도 맡기지 않았어.` : unknown)
       failed()
     }
   }
