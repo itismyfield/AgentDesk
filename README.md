@@ -274,7 +274,7 @@ A campaign is a durable ledger of work nodes and dependency edges, stored as one
 - `/api/campaigns` reads and writes the ledger and its history.
 
 ### Decision Requests
-An agent can ask a person to choose. `agentdesk decision ask` (or `POST /api/decisions`) posts the question to a Discord forum thread with one button per option. The owner's choice, or any other message the owner writes there, is delivered to the requesting agent's current session once. `agentdesk decision get` reads the state, `reply` answers in the thread, and `close` concludes it; see the [Decision forum design](docs/decision-forum.design.md).
+An agent can ask a person to choose. `agentdesk decision ask` (or `POST /api/decisions`) posts a forum card and sends the recipient a DM. Use `"recipient":{"dm_only":"owner"}` to send only a DM. A choice in Discord or the dashboard updates the other cards and reaches the requesting session once. See the [decision guide](docs/decision-forum.design.md).
 
 ### Multinode Runtime
 AgentDesk can run multiple release instances against one PostgreSQL control plane. Each node advertises identity, labels, and capabilities, while PostgreSQL leases prevent duplicate cluster-wide side effects.
@@ -314,7 +314,7 @@ AgentDesk is planned in the open: goals and decisions are recorded in this repos
 - **Input and output** — One inbox, one owner per channel, and one way to start a turn; one delivery ledger and one publisher per channel ([#9307](https://github.com/itismyfield/AgentDesk/issues/9307)). The old `turn_bridge` and inflight path is deleted ([#7651](https://github.com/itismyfield/AgentDesk/issues/7651)).
 - **Routines** — Shrink to "a condition plus one channel input" ([#8216](https://github.com/itismyfield/AgentDesk/issues/8216)), finish without a person stepping in ([#8965](https://github.com/itismyfield/AgentDesk/issues/8965)), and run on a chosen node ([#8966](https://github.com/itismyfield/AgentDesk/issues/8966)).
 - **Campaigns** — A single campaign engine: the server records node state and grants launches, and the rules live in scripts ([#7438](https://github.com/itismyfield/AgentDesk/issues/7438)).
-- **CLI and Discord surface** — CLI commands become clients of the HTTP API ([#8981](https://github.com/itismyfield/AgentDesk/issues/8981)). The Discord DM feature is removed and owner alerts move to another path ([#8813](https://github.com/itismyfield/AgentDesk/issues/8813)).
+- **CLI and Discord surface** — CLI commands become clients of the HTTP API ([#8981](https://github.com/itismyfield/AgentDesk/issues/8981)). Discord DMs support decision controls and device pairing.
 - **State boundary** — Metadata, history, and configuration live in PostgreSQL. The per-turn hot path, local recovery, terminal direct input, and node liveness stay on the node ([#9307](https://github.com/itismyfield/AgentDesk/issues/9307)).
 
 ### 4. Code an Agent Can Change Safely

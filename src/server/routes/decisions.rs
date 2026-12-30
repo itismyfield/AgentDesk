@@ -40,7 +40,7 @@ pub async fn ask(
     headers: HeaderMap,
     body: Result<Json<Ask>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Reply, Reply> {
-    let body = match body {
+    let mut body = match body {
         Ok(Json(body)) => body,
         Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
             return Err(fail(
@@ -71,7 +71,19 @@ pub async fn ask(
             .shared_for_provider_on_channel(&target.provider, logical)
             .await
             .ok_or_else(unavailable)?;
-        if !publication::may_receive(&bot, recipient).await {
+        if matches!(&body.recipient, Some(decisions::Recipient::Direct { dm_only }) if dm_only.trim()=="owner")
+        {
+            let owner = bot
+                .settings
+                .read()
+                .await
+                .owner_user_id
+                .filter(|id| *id != 0)
+                .ok_or_else(unavailable)?;
+            body.recipient = Some(decisions::Recipient::Direct {
+                dm_only: owner.to_string(),
+            });
+        } else if !publication::may_receive(&bot, recipient).await {
             return Err(fail(StatusCode::FORBIDDEN, "recipient_not_allowed"));
         }
     }

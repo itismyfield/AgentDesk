@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { getDecision, listDecisions, type Decision } from "../../api/decisions";
 import { isTestAgent } from "../../lib/agentHelpers";
+import { useDeviceSession } from "../common/personalData";
 import type { DotTone } from "../common/KitPrimitives";
 
 type Tr = (ko: string, en: string) => string;
@@ -9,16 +10,18 @@ export const DECISIONS_KEY = ["decisions"] as const;
 export const decisionPath = (id: string) => `/decisions?id=${encodeURIComponent(id)}`;
 export const isTestDecision = ({ agent_id: id }: Pick<Decision, "agent_id">) => isTestAgent({ id });
 
-const LIVE = { refetchOnWindowFocus: true, retry: false, staleTime: 5_000 } as const;
+const useViewer = () => useDeviceSession().data?.user?.id ?? null;
+
+const LIVE = { gcTime: 0, refetchOnWindowFocus: true, retry: false, staleTime: 5_000 } as const;
 
 export const useOpenDecisions = () => useQuery({
-  queryKey: [...DECISIONS_KEY, "open"],
+  queryKey: [...DECISIONS_KEY, "open", useViewer()],
   queryFn: ({ signal }) => listDecisions("open", null, signal),
   ...LIVE,
 });
 
 export const usePastDecisions = (enabled: boolean) => useInfiniteQuery({
-  queryKey: [...DECISIONS_KEY, "past"],
+  queryKey: [...DECISIONS_KEY, "past", useViewer()],
   queryFn: ({ pageParam, signal }) => listDecisions("all", pageParam, signal),
   initialPageParam: null as string | null,
   getNextPageParam: (page) => page.next_cursor,
@@ -26,10 +29,10 @@ export const usePastDecisions = (enabled: boolean) => useInfiniteQuery({
   ...LIVE,
 });
 
-export const decisionKey = (id: string | null) => [...DECISIONS_KEY, "one", id];
+export const decisionKey = (id: string | null, viewer: string | null) => [...DECISIONS_KEY, "one", id, viewer];
 
 export const useDecision = (id: string | null, listed: Decision | undefined) => useQuery({
-  queryKey: decisionKey(id),
+  queryKey: decisionKey(id, useViewer()),
   queryFn: ({ signal }) => getDecision(id!, signal),
   enabled: Boolean(id),
   placeholderData: listed,

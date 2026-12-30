@@ -176,6 +176,12 @@ pub async fn handle_event(
             {
                 return Ok(());
             }
+            if let Some(component) = interaction.as_message_component().filter(|c|c.guild_id.is_none())
+                && super::super::decisions::discussion::owned(component,&data.shared).await
+            {
+                super::super::decisions::discussion::component(ctx,component,data).await?;
+                return Ok(());
+            }
             if let Some(component) = interaction
                 .as_message_component()
                 .filter(|component| component.guild_id.is_some())

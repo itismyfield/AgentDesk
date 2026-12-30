@@ -145,7 +145,7 @@ pub(super) async fn validate(
         } => {
             let posted: bool = sqlx::query_scalar(
                 "SELECT EXISTS (
-                SELECT 1 FROM decision_publications p JOIN decision_requests d USING(request_id)
+                SELECT 1 FROM decision_publication_status p JOIN decision_requests d USING(request_id)
                 JOIN stage_runs r ON r.id=d.stage_run_id JOIN project_items i ON i.uid=r.item_uid
                 JOIN decision_options o USING(request_id)
                 WHERE i.project_id=$2 AND i.uid<>$3 AND d.request_id=$1 AND o.option_key=$4

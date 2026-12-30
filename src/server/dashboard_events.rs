@@ -44,6 +44,9 @@ pub(super) fn spawn(pool: &PgPool, events: BroadcastTx) -> Arc<DashboardReads> {
         match notice {
             DashboardNotice::Changed(payload) => match serde_json::from_str::<Changed>(&payload) {
                 Ok(changed) => {
+                    if changed.topic == "decision" {
+                        crate::services::chat::decisions::runtime::wake();
+                    }
                     relayed.changed(&changed.topic);
                     emit_event(&events, "dashboard_changed", json!(changed));
                 }

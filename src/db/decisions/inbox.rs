@@ -111,7 +111,7 @@ const ENTRIES: &str = concat!(
     lifecycle!(),
     ",
                 CASE WHEN s.event_id IS NOT NULL THEN 'already_selected'
-                     WHEN r.closed_at IS NOT NULL THEN 'closed'
+                     WHEN r.closed_at IS NOT NULL OR r.expires_at <= clock_timestamp() THEN 'closed'
                      WHEN p.state IS DISTINCT FROM 'disabled' THEN 'not_published'
                      WHEN EXISTS (SELECT 1 FROM remote_agent_requests w
                                   WHERE w.work_decision = r.request_id) THEN 'forum_only'
@@ -137,11 +137,12 @@ const ENTRIES: &str = concat!(
                 'https://discord.com/channels/' || f.guild_id || '/' || p.forum_thread_id
                     AS thread_url
          FROM decision_requests r
-         LEFT JOIN decision_publications p USING (request_id)
+         JOIN decision_publication_status p USING (request_id)
          LEFT JOIN decision_forums f ON f.forum_id = p.forum_id
          LEFT JOIN decision_input_events s
                 ON s.request_id = r.request_id AND s.kind = 'selection'
          LEFT JOIN decision_delivery_attempts a ON a.event_id = s.event_id
+         WHERE (r.scope <> 'dm' OR r.recipient_user_id=$6)
      ) q
      WHERE ($1::UUID IS NULL OR q.request_id = $1)
        AND ($2::TEXT IS NULL OR q.lifecycle = $2)
@@ -156,14 +157,16 @@ pub async fn page(
     lifecycle: Option<&str>,
     before: Option<(DateTime<Utc>, Uuid)>,
     limit: i64,
+    viewer: Option<&str>,
 ) -> Result<(i64, Vec<Entry>), sqlx::Error> {
     let mut tx = pool.begin_with(SNAPSHOT).await?;
     let open_count = sqlx::query_scalar(
         "SELECT COUNT(*) FROM decision_requests r
-         WHERE r.closed_at IS NULL
+         WHERE r.closed_at IS NULL AND (r.scope <> 'dm' OR r.recipient_user_id=$1)
            AND NOT EXISTS (SELECT 1 FROM decision_input_events s
                            WHERE s.request_id = r.request_id AND s.kind = 'selection')",
     )
+    .bind(viewer)
     .fetch_one(&mut *tx)
     .await?;
     let entries = sqlx::query_as(ENTRIES)
@@ -172,6 +175,7 @@ pub async fn page(
         .bind(before.map(|(at, _)| at))
         .bind(before.map(|(_, id)| id))
         .bind(limit)
+        .bind(viewer)
         .fetch_all(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -181,6 +185,7 @@ pub async fn page(
 pub async fn entry<'e>(
     pool: impl sqlx::PgExecutor<'e>,
     id: Uuid,
+    viewer: Option<&str>,
 ) -> Result<Option<Entry>, sqlx::Error> {
     sqlx::query_as(ENTRIES)
         .bind(id)
@@ -188,13 +193,18 @@ pub async fn entry<'e>(
         .bind(None::<DateTime<Utc>>)
         .bind(None::<Uuid>)
         .bind(1_i64)
+        .bind(viewer)
         .fetch_optional(pool)
         .await
 }
 
-pub async fn detail(pool: &PgPool, id: Uuid) -> Result<Option<Entry>, sqlx::Error> {
+pub async fn detail(
+    pool: &PgPool,
+    id: Uuid,
+    viewer: Option<&str>,
+) -> Result<Option<Entry>, sqlx::Error> {
     let mut tx = pool.begin_with(SNAPSHOT).await?;
-    let Some(mut entry) = entry(&mut *tx, id).await? else {
+    let Some(mut entry) = entry(&mut *tx, id, viewer).await? else {
         return Ok(None);
     };
     let opinions = sqlx::query_as(
