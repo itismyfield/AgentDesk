@@ -871,7 +871,8 @@ async fn remote_delegation(stop: bool) {
     let delegate = async |from: &str, origin: Option<&str>, prompt: &str| {
         let body = serde_json::from_value(json!({
             "from_agent_id":"work", "requester_channel_id":from, "delegation":origin.is_some(),
-            "parent_turn_id":format!("discord:{from}:123"), "prompt":prompt, "origin_id":origin
+            "parent_turn_id":format!("discord:{from}:123"), "prompt":prompt, "origin_id":origin,
+            "requester_key":origin.map(|_| "")
         }))
         .unwrap();
         let (status, axum::Json(response)) = Box::pin(super::super::agents::agent_handoff(
@@ -896,6 +897,7 @@ async fn remote_delegation(stop: bool) {
             .as_str()
             .is_some_and(|id| id.starts_with("dlg:7340822:"))
     );
+    assert!(direct.get("requester_key").is_none(), "{direct}");
     if stop {
         use crate::services::agents::delegation::{
             Actor, Click, DelegationOrigin, click_reply, parse_click,
