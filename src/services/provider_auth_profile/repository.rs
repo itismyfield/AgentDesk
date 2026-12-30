@@ -41,6 +41,9 @@ pub fn set_provider_primary_profile_at(
     let Some(profile) = document.provider_auth_profiles.get(profile_id) else {
         return Err(format!("unknown auth_profile '{profile_id}'"));
     };
+    if profile.cswap_account.is_some() {
+        return Err("cswap profiles are project-only".into());
+    }
     if !profile.provider.eq_ignore_ascii_case(&provider) {
         return Err(format!(
             "auth_profile '{profile_id}' provider '{}' does not match provider '{provider}'",
@@ -113,6 +116,9 @@ fn bind_agent_at(path: &Path, role_id: &str, auth_profile: Option<&str>) -> Resu
             .provider_auth_profiles
             .get(profile_id)
             .ok_or_else(|| format!("unknown auth_profile '{profile_id}'"))?;
+        if profile.cswap_account.is_some() {
+            return Err("cswap profiles are project-only".to_owned().into());
+        }
         if let Some(provider) = agent.provider.as_deref()
             && !profile.provider.eq_ignore_ascii_case(provider)
         {
@@ -189,6 +195,7 @@ fn unlink_at(org_path: &Path, profile_id: &str, provider: &str) -> Result<(), Wr
     if document.provider_auth_fallbacks.values().any(|policy| {
         policy.fallback_profile.as_deref() == Some(profile_id)
             || policy.priority.iter().any(|id| id == profile_id)
+            || policy.project_profiles.iter().any(|id| id == profile_id)
     }) {
         return Err(WriteError::StillBound(format!(
             "auth profile '{profile_id}' is still bound to a fallback policy; detach it first"

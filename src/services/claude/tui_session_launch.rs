@@ -83,7 +83,7 @@ pub fn prepare_hosted_for_login_test(
         system_prompt,
         (model_override, None, None),
         hook_endpoint,
-        (auth_env_lines, None),
+        (auth_env_lines, None, None),
     )
 }
 
@@ -96,7 +96,7 @@ pub(crate) fn prepare_claude_hosted_launch(
     system_prompt: Option<&str>,
     (model_override, effort, fast_mode): (Option<&str>, Option<&str>, Option<bool>),
     hook_endpoint: String,
-    (auth_env_lines, claude_home): (&str, Option<&std::path::Path>),
+    (auth_env_lines, claude_home, account): (&str, Option<&std::path::Path>, Option<&str>),
 ) -> Result<crate::services::hosted_launch::HostedLaunchCommand, String> {
     use crate::services::claude_tui::session::{
         self, ClaudeTuiLaunchConfig, ClaudeTuiLaunchSettings,
@@ -111,7 +111,16 @@ pub(crate) fn prepare_claude_hosted_launch(
     }
     let exe =
         std::env::current_exe().map_err(|e| format!("Failed to get executable path: {}", e))?;
-    let (claude_bin, _resolution) = resolve_claude_binary()?;
+    let (mut claude_bin, mut resolution) = resolve_claude_binary()?;
+    if let Some(alias) = account {
+        let cli = resolution
+            .resolved_path
+            .as_deref()
+            .ok_or("Claude CLI unavailable")?;
+        resolution.resolved_path = Some(crate::services::cswap::project_cli(alias, cli)?);
+        claude_bin = crate::services::claude_command::ClaudeBinary::from_resolution(&resolution)
+            .ok_or("Claude launch unavailable")?;
+    }
     let resume = context.launch_mode == "resume";
     let launch_config = ClaudeTuiLaunchConfig {
         tmux_session_name: prepared.context.tmux_session.clone(),
@@ -193,7 +202,7 @@ mod tests {
             None,
             (None, None, None),
             "http://localhost/unused".into(),
-            ("", None),
+            ("", None, None),
         );
         result.map(|_| ())
     }
@@ -359,7 +368,7 @@ fi
             Some(system_prompt),
             (None, Some("ultra"), Some(true)),
             "http://127.0.0.1:1".into(),
-            (&auth, None),
+            (&auth, None, None),
         )
         .unwrap();
         assert_eq!(hosted.cwd, root.path());
@@ -630,7 +639,7 @@ invalid
                     Some(PROMPT),
                     (Some(MODEL), Some(EFFORT), None),
                     "http://127.0.0.1:1".into(),
-                    (&auth, None),
+                    (&auth, None, None),
                 )
                 .unwrap();
                 let tag = format!("hosted-{case}");
@@ -800,7 +809,7 @@ invalid
                     None,
                     (None, None, None),
                     "http://127.0.0.1:1".into(),
-                    ("", claude_home),
+                    ("", claude_home, None),
                 )
                 .unwrap();
                 let raw = std::fs::read(dir.join(".claude.json")).unwrap();

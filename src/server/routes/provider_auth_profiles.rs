@@ -319,6 +319,7 @@ pub async fn login_complete(
     repository::append_provider_auth_profile(
         profile_id,
         ProviderAuthProfileDef {
+            cswap_account: None,
             provider: kind.as_str().to_string(),
             home: Some(compact_home_for_yaml(&home)),
             env: BTreeMap::new(),

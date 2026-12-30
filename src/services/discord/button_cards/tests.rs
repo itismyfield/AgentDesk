@@ -1501,6 +1501,81 @@ fn check_discord_pick() {
 
 #[cfg(unix)]
 #[test]
+fn a_permission_click_counts_only_from_an_allowed_person_for_every_provider_pg() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    crate::config::snapshot_reader_support::isolated(|| {
+        runtime.block_on(check_permission_clicks());
+    });
+}
+
+#[cfg(unix)]
+async fn check_permission_clicks() {
+    use super::super::session_choice;
+    use crate::db::postgres::shared_config::{Setting, insert_choice};
+    use crate::services::chat::{make_shared_data_for_tests_with_storage, outbound::test_rest};
+
+    let channel = 86_030_061u64;
+    let refused: [(&str, fn(&mut ComponentInteraction)); 5] = [
+        ("another person", |c| c.user.id = 78.into()),
+        ("bot", |c| c.user.bot = true),
+        ("system", |c| c.user.system = true),
+        ("webhook", |c| c.message.webhook_id = Some(123.into())),
+        ("another server", |c| c.guild_id = Some(13.into())),
+    ];
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (http, _, server, _) = mock_http().await;
+    let _rest = test_rest::install(Arc::new(http));
+    for name in ["claude", "codex", "antigravity"] {
+        let provider = ProviderKind::from_str(name).unwrap();
+        let mut config = crate::config::Config::default();
+        let agent = json!({"id":"relay","name":"Relay","provider":name,
+            "channels":{name:{"id":channel.to_string()}}});
+        config.agents = vec![serde_json::from_value(agent).unwrap()];
+        crate::config_live_reload::install(config);
+        let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+        let mut settings = shared.settings.write().await;
+        (settings.provider, settings.owner_user_id) = (provider.clone(), Some(77));
+        drop(settings);
+        let (nonce, opened) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4());
+        let card = json!({"boot":opened,"provider":name,"bot":shared.token_hash,"nonce":nonce,
+            "opened":opened,"guild":12,"channel":channel,"message":8,"state":"open","revision":1,"shown":1,
+            "prompt":{"title":"t","text":"pwd","choices":["allow_once","deny"]}});
+        let raw = card.to_string();
+        insert_choice(&pool, &nonce, &raw).await.unwrap();
+        let stored = async || -> Value {
+            let raw = Setting("session_choice", &nonce).read(&pool).await.unwrap();
+            serde_json::from_str(&raw.unwrap()).unwrap()
+        };
+        let mut allow = click("permission", 0, 0);
+        allow.data.custom_id = format!("sc:{nonce}:{opened}:1:0");
+        allow.channel_id = channel.into();
+        allow.guild_id = Some(12.into());
+        allow.user.id = 77.into();
+        allow.message.channel_id = allow.channel_id;
+        allow.message.author.bot = true;
+        let press = async |click: &ComponentInteraction| {
+            session_choice::click(&pool, shared.choice_access(), click, &provider)
+                .await
+                .unwrap()
+        };
+        for (who, change) in refused {
+            let mut other = allow.clone();
+            change(&mut other);
+            assert!(!press(&other).await, "{name}: {who}");
+            assert_eq!(stored().await, card, "{name}: {who}");
+        }
+        assert!(press(&allow).await, "{name}");
+        assert_eq!(stored().await["picked"], json!([0, 77]), "{name}");
+    }
+    server.abort();
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+#[test]
 fn a_card_reports_one_pick_and_distinguishes_a_window_close_pg() {
     let kind = crate::services::session_host::HostKind::HerdrCore;
     on_desk(kind, (86_030_080, None), async |desk| {

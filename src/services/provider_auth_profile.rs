@@ -151,6 +151,19 @@ pub fn validate_profile_def(
 ) -> Result<(), AuthProfileError> {
     validate_profile_id(id)?;
     let provider = intern_provider(&def.provider)?;
+    if let Some(alias) = &def.cswap_account {
+        let valid = !alias.starts_with('-')
+            && !alias.bytes().all(|b| b.is_ascii_digit())
+            && alias
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b));
+        if provider != ProviderKind::Claude || !valid || def.home.is_some() || !def.env.is_empty() {
+            return Err(AuthProfileError::Io(format!(
+                "auth_profile '{id}' requires a Claude cswap alias without home or env"
+            )));
+        }
+        return Ok(());
+    }
     if named_profile_requires_home(&provider) {
         let home = def.home.as_deref().map(str::trim).unwrap_or("");
         if home.is_empty() {
@@ -277,6 +290,7 @@ fn resolve_at(
     }
 
     let overlay = ProviderAuthOverlay {
+        cswap_account: None,
         profile_id: profile_id.to_string(),
         provider,
         env,
@@ -287,7 +301,7 @@ fn resolve_at(
     Ok(overlay)
 }
 
-fn validate_instance_overlay(overlay: &ProviderAuthOverlay) -> Result<(), String> {
+pub(crate) fn validate_instance_overlay(overlay: &ProviderAuthOverlay) -> Result<(), String> {
     crate::config::test_instance::environment::validate_overlay(
         overlay.provider.as_str(),
         &overlay.profile_id,
@@ -462,6 +476,7 @@ pub fn overlay_for_home(
     home: &Path,
 ) -> ProviderAuthOverlay {
     ProviderAuthOverlay {
+        cswap_account: None,
         profile_id: profile_id.to_string(),
         provider: provider.clone(),
         env: home_env_for(&provider, home),
@@ -711,6 +726,7 @@ mod tests {
                 &catalog_with(
                     id,
                     ProviderAuthProfileDef {
+                        cswap_account: None,
                         provider: provider.as_str().to_string(),
                         home: Some(home.display().to_string()),
                         env: BTreeMap::new(),
@@ -735,6 +751,7 @@ mod tests {
             &catalog_with(
                 "work",
                 ProviderAuthProfileDef {
+                    cswap_account: None,
                     provider: "codex".to_string(),
                     home: Some(home.display().to_string()),
                     env: BTreeMap::new(),
@@ -760,6 +777,7 @@ mod tests {
         catalog.insert(
             "work".to_string(),
             ProviderAuthProfileDef {
+                cswap_account: None,
                 provider: "codex".into(),
                 home: Some(work.display().to_string()),
                 env: BTreeMap::new(),
@@ -768,6 +786,7 @@ mod tests {
         catalog.insert(
             "other".to_string(),
             ProviderAuthProfileDef {
+                cswap_account: None,
                 provider: "codex".into(),
                 home: Some(other.display().to_string()),
                 env: BTreeMap::new(),
@@ -794,6 +813,7 @@ mod tests {
         let catalog = catalog_with(
             "work",
             ProviderAuthProfileDef {
+                cswap_account: None,
                 provider: "claude".into(),
                 home: Some(claude_home.display().to_string()),
                 env: BTreeMap::new(),
@@ -805,6 +825,7 @@ mod tests {
         let catalog = catalog_with(
             "work",
             ProviderAuthProfileDef {
+                cswap_account: None,
                 provider: "codex".into(),
                 home: Some(
                     extra_account_home_at(dir.path(), &ProviderKind::Codex, "work")
@@ -824,6 +845,7 @@ mod tests {
         env.insert("CODEX_HOME".into(), "/secret/home".into());
         env.insert("OPENAI_API_KEY".into(), "sk-secret".into());
         let overlay = ProviderAuthOverlay {
+            cswap_account: None,
             profile_id: "work".into(),
             provider: ProviderKind::Codex,
             env,
@@ -851,6 +873,7 @@ mod tests {
             &catalog_with(
                 "codex-alt",
                 ProviderAuthProfileDef {
+                    cswap_account: None,
                     provider: "codex".into(),
                     home: Some(home.display().to_string()),
                     env: extra,
@@ -871,6 +894,7 @@ mod tests {
             &catalog_with(
                 "codex-alt",
                 ProviderAuthProfileDef {
+                    cswap_account: None,
                     provider: "codex".into(),
                     home: Some(home.display().to_string()),
                     env: unknown,
@@ -890,6 +914,7 @@ mod tests {
         catalog.insert(
             "default".into(),
             ProviderAuthProfileDef {
+                cswap_account: None,
                 provider: "codex".into(),
                 home: None,
                 env: BTreeMap::new(),
@@ -904,6 +929,7 @@ mod tests {
         catalog.insert(
             "work".into(),
             ProviderAuthProfileDef {
+                cswap_account: None,
                 provider: "codex".into(),
                 home: None,
                 env: BTreeMap::new(),
@@ -922,6 +948,7 @@ mod tests {
         let catalog = catalog_with(
             profile_id,
             ProviderAuthProfileDef {
+                cswap_account: None,
                 provider: "codex".into(),
                 home: Some(managed_home.display().to_string()),
                 env: BTreeMap::from([("OPENAI_API_KEY".into(), "profile-key".into())]),
@@ -932,6 +959,7 @@ mod tests {
         let outside_catalog = catalog_with(
             profile_id,
             ProviderAuthProfileDef {
+                cswap_account: None,
                 provider: "codex".into(),
                 home: Some("/tmp/not-an-agentdesk-profile".into()),
                 env: BTreeMap::new(),
@@ -945,6 +973,7 @@ mod tests {
         let home_override_catalog = catalog_with(
             profile_id,
             ProviderAuthProfileDef {
+                cswap_account: None,
                 provider: "codex".into(),
                 home: Some(managed_home.display().to_string()),
                 env: BTreeMap::from([("HOME".into(), "/tmp/unsafe".into())]),
@@ -961,6 +990,7 @@ mod tests {
         let catalog = catalog_with(
             "agy-extra",
             ProviderAuthProfileDef {
+                cswap_account: None,
                 provider: "agy".into(),
                 home: None,
                 env: {
@@ -1007,6 +1037,7 @@ mod tests {
         let catalog = catalog_with(
             "claude-b",
             ProviderAuthProfileDef {
+                cswap_account: None,
                 provider: "claude".into(),
                 home: Some(home.display().to_string()),
                 env: BTreeMap::new(),

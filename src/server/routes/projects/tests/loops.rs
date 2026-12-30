@@ -1343,17 +1343,149 @@ async fn an_issue_github_does_not_know_holds_back_no_other_pg() {
 }
 
 async fn codex_used(world: &World, buckets: Value) {
+    provider_used(world, "codex", buckets).await;
+}
+
+async fn provider_used(world: &World, provider: &str, buckets: Value) {
     let used = "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at)
-                VALUES ('codex', 'default', $1, EXTRACT(EPOCH FROM NOW())::BIGINT)
+                VALUES ($2, 'default', $1, EXTRACT(EPOCH FROM NOW())::BIGINT)
                 ON CONFLICT (provider, profile_id) DO UPDATE SET data = EXCLUDED.data";
     let used = sqlx::query(used).bind(json!({"buckets": buckets}).to_string());
-    used.execute(&world.site.pool).await.unwrap();
+    used.bind(provider).execute(&world.site.pool).await.unwrap();
     refresh_provider_pressure_from_db(&world.site.pool).await;
 }
 
 fn thread_writers(body: &mut Value) {
     world::commits(body);
     body["pipeline"]["roles"]["writer"] = json!([codex(), claude()]);
+}
+
+fn fake_project_accounts(world: &World) -> (crate::config::TestEnvVarGuard, String, [String; 2]) {
+    use crate::config::TestEnvVarGuard;
+    use crate::services::chat::runtime_store::org_schema_path;
+    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+
+    let exe = world.file(
+        "cswap",
+        r#"#!/bin/sh
+case "$1" in
+    --list) cat "$0.list";;
+    --switch-to) echo '{"switched":true}';;
+    *) exit 1;;
+esac
+"#,
+    );
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    let fake = TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_CSWAP_PATH",
+        Path::new(&exe),
+    );
+    let ids = [(); 2].map(|_| format!("p{}", uuid::Uuid::new_v4().simple()));
+    let mut schema = json!({"version":1,"agents":{},"provider_auth_fallbacks":{"claude":{"project_profiles":ids}}});
+    for id in &ids {
+        schema["provider_auth_profiles"][id] = json!({"provider":"claude","cswap_account":id});
+    }
+    let org = org_schema_path().unwrap();
+    fs::create_dir_all(org.parent().unwrap()).unwrap();
+    fs::write(org, schema.to_string()).unwrap();
+    (fake, exe, ids)
+}
+
+#[tokio::test]
+async fn a_blocked_project_account_hands_the_repair_to_another_model_pg() {
+    use crate::db::turns::TerminalOutcome;
+    use crate::services::cswap::CswapService;
+    use std::fs;
+
+    for before_input in [false, true] {
+        let mut world = World::open().await;
+        let repo = world.repository();
+        let (fake, exe, ids) = fake_project_accounts(&world);
+        let base = u64::from(uuid::Uuid::new_v4().as_fields().0);
+        let reset = DateTime::from_timestamp(Utc::now().timestamp() + 3600, 0).unwrap();
+        let week = reset + chrono::Duration::days(1);
+        let sample = async |pct: u64, weekly: u64| {
+            let accounts = ids.iter().enumerate().map(|(i, id)| {
+                let (hour, day) = if i == 0 { (pct, weekly) } else { (40, 10) };
+                json!({
+                    "number":base+i as u64, "alias":id, "email":id, "usageStatus":"ok", "usageAgeSeconds":0,
+                    "usage":{"fiveHour":{"pct":hour,"resetsAt":reset},
+                             "sevenDay":{"pct":day,"resetsAt":week}}
+                })
+            }).collect::<Vec<_>>();
+            let data = json!({"activeAccountNumber":base+2,"accounts":accounts});
+            fs::write(format!("{exe}.list"), data.to_string()).unwrap();
+            CswapService::global()
+                .switch_account("fixture")
+                .await
+                .unwrap();
+        };
+        sample(10, 10).await;
+        world.channels(json!({"codex":"4343"})).await;
+        world
+            .shaped("code", thread(), |body| {
+                world::commits(body);
+                body["pipeline"]["roles"]["writer"] = json!([claude(), codex()]);
+            })
+            .await;
+        world.held.send_replace(before_input);
+        let server = world.serve(SOON);
+        world.add("code", "fix", "초안").await;
+        let (path, until) = if before_input {
+            let ready = |runs: &Value| runs[0]["evidence"]["thread_id"].is_string();
+            let first = world.until("/project-runs", "runs", ready).await[0].take();
+            assert_eq!(first["executor"]["provider"], "claude");
+            sample(10, 95).await;
+            world.held.send_replace(false);
+            (
+                format!("/project-runs/{}", first["id"].as_str().unwrap()),
+                week - chrono::Duration::hours(3),
+            )
+        } else {
+            let first = world.turn().await;
+            assert_eq!(first.provider, "claude");
+            assert_eq!(
+                first.session.as_ref().unwrap().project_profile.as_ref(),
+                Some(&ids[0])
+            );
+            world
+                .until(&first.run(), "run", |r| r["state"] == "started")
+                .await;
+            sample(10, 95).await;
+            world.finish_turn(&first, TerminalOutcome::Failed).await;
+            let finish = world.turn().await;
+            assert_eq!(finish.channel, first.channel);
+            assert_eq!(finish.provider, "claude");
+            world
+                .until(&first.run(), "run", |r| {
+                    r["evidence"]["turn_id"] == finish.origin
+                })
+                .await;
+            sample(100, 95).await;
+            world.finish_turn(&finish, TerminalOutcome::Failed).await;
+            (first.run(), reset)
+        };
+        let second = world.turn().await;
+        assert_eq!(second.provider, "codex");
+        let old = world.until(&path, "run", |r| r["state"] == "settled").await;
+        assert_eq!(old["outcome"], "not_started");
+        assert_eq!(old["started_at"].is_null(), before_input);
+        assert_eq!(
+            old["check_after"]
+                .as_str()
+                .unwrap()
+                .parse::<DateTime<Utc>>()
+                .unwrap(),
+            until
+        );
+        drop(server);
+        CswapService::global()
+            .switch_account("fixture")
+            .await
+            .unwrap();
+        drop((repo, fake));
+        world.site.close().await;
+    }
 }
 
 #[tokio::test]
@@ -1442,6 +1574,45 @@ async fn thread_handoff_waits_for_all_channel_accounts_and_then_for_reset_pg() {
         .unwrap();
     refresh_provider_pressure_from_db(&pool).await;
     drop((repo, home_guard));
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_thread_older_than_the_project_accounts_hands_off_at_the_work_line_pg() {
+    let mut world = World::open().await;
+    let repo = world.repository();
+    world.channels(json!({"codex":"4343"})).await;
+    world
+        .shaped("code", thread(), |body| {
+            world::commits(body);
+            body["pipeline"]["roles"]["writer"] = json!([claude(), codex()]);
+        })
+        .await;
+    world.held.send_replace(true);
+    let server = world.serve(SOON);
+    world.add("code", "fix", "초안").await;
+    let ready = |runs: &Value| runs[0]["evidence"]["thread_id"].is_string();
+    let first = world.until("/project-runs", "runs", ready).await[0].take();
+    assert_eq!(first["executor"]["provider"], "claude");
+    assert!(first["evidence"]["project_profile"].is_null());
+    let (fake, _, _) = fake_project_accounts(&world);
+    let reset = Utc::now().timestamp() + 86_400;
+    let weekly = json!([{"name":"7d","utilization":95,"reset":reset}]);
+    provider_used(&world, "claude", weekly).await;
+    world.held.send_replace(false);
+    let path = format!("/project-runs/{}", first["id"].as_str().unwrap());
+    let old = world
+        .until(&path, "run", |run| run["state"] == "settled")
+        .await;
+    let until = old["check_after"]
+        .as_str()
+        .unwrap()
+        .parse::<DateTime<Utc>>()
+        .unwrap();
+    assert_eq!(until.timestamp(), reset - 3 * 3600);
+    assert_eq!(world.turn().await.provider, "codex");
+    provider_used(&world, "claude", json!([])).await;
+    drop((repo, fake));
     world.close(server).await;
 }
 
