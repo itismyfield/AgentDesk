@@ -42,11 +42,18 @@ fn resumed_project_thread_relay_started_without_a_terminal_pg() {
         module_path!(),
         "::resumed_project_thread_relay_started_without_a_terminal_pg"
     )) {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(Box::pin(resume_thread(false)));
+            })
             .unwrap()
-            .block_on(resume_thread(false));
+            .join()
+            .unwrap()
     }
 }
 
@@ -193,7 +200,10 @@ async fn resume_thread(fail_activation: bool) {
         world.site.close().await;
         return;
     }
-    let worker = wake_engine(&world, tick_engine(&world, Some(registry.clone())));
+    let worker = Box::pin(wake_engine(
+        &world,
+        tick_engine(&world, Some(registry.clone())),
+    ));
     let writer = poll_within(
         async || start_writer().ok_or_else(|| "no thread writer".to_string()),
         WAIT_CAP,

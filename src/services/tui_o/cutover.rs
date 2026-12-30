@@ -48,7 +48,8 @@ pub(super) fn boot_ownership_with(
                 hosted
                     && !blocked
                     && !snapshot.child_dormant(channel)
-                    && adoption != channel_policy::Adoption::Released
+                    && (adoption != channel_policy::Adoption::Released
+                        || snapshot.channels().contains(&channel))
                     && (dir_fsync_flushes || adoption.owned())
             });
             (channel, kind, candidate)
