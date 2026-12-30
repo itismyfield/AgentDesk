@@ -96,7 +96,7 @@ enum WakeResult {
     Rejected,
     InvalidReply(&'static str),
     Unknown,
-    AmbiguousReply,
+    Busy,
 }
 
 #[derive(serde::Deserialize)]

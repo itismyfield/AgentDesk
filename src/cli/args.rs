@@ -571,6 +571,7 @@ echo '{"structuredContent":{"windows":[{"pid":41,"window_id":93,"title":"Editor 
                 "settings" => (StatusCode::OK, r#"{"outcome":"deferred","notice":"next launch"}"#),
                 "runner" => (StatusCode::FORBIDDEN, r#"{"error":"loopback Full server required"}"#),
                 "grok-idle" => (StatusCode::OK, r#"{"service":"grokbot","state":"timed_out","reason":"not_started"}"#),
+                "grok-unconfirmed" => (StatusCode::OK, r#"{"service":"grokbot","state":"timed_out","reason":"start_unconfirmed"}"#),
                 "grok-late" => (StatusCode::OK, r#"{"service":"grokbot","state":"timed_out"}"#),
                 error if error.starts_with('{') => (StatusCode::BAD_REQUEST, error),
                 _ if body["content"] == "truncated" => (StatusCode::OK, ""),
@@ -774,9 +775,13 @@ echo '{"structuredContent":{"windows":[{"pid":41,"window_id":93,"title":"Editor 
     }
 
     #[test]
-    fn ask_external_mentions_usage_only_for_a_bot_that_never_started() {
+    fn ask_external_does_not_guess_why_a_bot_timed_out() {
         run_isolated_cli_child();
-        for (profile, idle) in [("grok-idle", true), ("grok-late", false)] {
+        for (profile, uncertain) in [
+            ("grok-idle", true),
+            ("grok-unconfirmed", true),
+            ("grok-late", false),
+        ] {
             let (_server, base, _requests) = isolated_api(profile);
             let output = invoke(
                 &base,
@@ -784,10 +789,9 @@ echo '{"structuredContent":{"windows":[{"pid":41,"window_id":93,"title":"Editor 
             );
             assert_eq!(cli_call(&output).0, Some(1));
             let error = String::from_utf8(output.stderr).unwrap();
-            assert_eq!(
-                error.contains("상대가 시작하지 않았어요. 사용량이 다 찼을 수 있어요"),
-                idle
-            );
+            assert!(!error.contains("사용량"));
+            assert!(error.contains("같은 요청 번호"));
+            assert_eq!(error.contains("시작했는지 확인하지 못했어요"), uncertain);
         }
     }
 
@@ -810,26 +814,29 @@ if [ "$1" = send ]; then
     IFS= read -r question
     [ "$policy" = "찾기와 읽기만 한다. 주문, 메일이나 글 보내기, 게시, 설정 변경은 하지 않는다" ] || exit 2
     case "$limit" in *"UTF-16 8000"*) ;; *) exit 2 ;; esac
-    [ ! -s "$0.open" ] || exit 2
+    if [ -s "$0.open" ]; then
+        : > "$0.busy"
+        echo '{"state":"busy"}'
+        exit 0
+    fi
     printf '%s\n' "$marker" "$question" > "$0.open"
     echo "$question" >> "$0.sent"
     exit 75
 fi
 [ "$1" = read ] && [ "$2" = --after ] || exit 1
-{ read -r marker; read -r question; read -r seen; } < "$0.open"
+{ read -r marker; read -r question; read -r seen; read -r repeated; } < "$0.open"
 [ "$marker" = "[request:$3]" ] || exit 1
-if [ "$question" = search-X ] && [ -z "$seen" ]; then
-    echo searching >> "$0.open"
+if [ "$question" = search-X ] && [ ! -f "$0.busy" ]; then
+    if [ -z "$repeated" ]; then echo searching >> "$0.open"; else : > "$0.interim"; fi
     echo '{"state":"unmarked","fingerprint":"interim"}'
     exit 0
 fi
 : > "$0.open"
 case "$question" in
     search-X) echo '{"state":"final","reply":"X result"}' ;;
+    next) echo '{"state":"final","reply":"next result"}' ;;
     long) printf '{"state":"final","reply":"%8000sX"}\n' '' ;;
     invalid) printf '%s\n' '{"state":"final","reply":"x\u0000y"}' ;;
-    unmarked) printf '%s\n' "$marker" "$question" > "$0.open"
-              echo '{"state":"unmarked","fingerprint":"unchanged"}' ;;
 esac
 "#).unwrap();
             std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -840,14 +847,14 @@ esac
                     "--nocapture",
                 ])
                 .env("PATH", root.path())
-                .env("ADK_GROK_FIXTURE", "1")
+                .env("ADK_GROK_FIXTURE", &driver)
                 .status()
                 .unwrap();
             assert!(result.success());
             let sent = std::fs::read_to_string(driver.with_extension("sent")).unwrap();
             let mut deliveries: Vec<_> = sent.lines().collect();
             deliveries.sort_unstable();
-            assert_eq!(deliveries, ["invalid", "long", "search-X", "unmarked"]);
+            assert_eq!(deliveries, ["invalid", "long", "next", "search-X"]);
             return;
         }
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -895,15 +902,49 @@ esac
         assert_eq!(waiting, Some(75));
         let id = open["request_id"].as_str().unwrap();
         assert_eq!(cli_call(&ask(question)).1["request_id"], id);
-        let (waiting, long) = cli_call(&ask("--from reader --message long --wait 0"));
+        let (waiting, next) = cli_call(&ask("--from reader --message next --wait 0"));
         assert_eq!(waiting, Some(75));
-        let other = long["request_id"].as_str().unwrap();
-        let worker = runtime.spawn(mailbox::run(
+        let other = next["request_id"].as_str().unwrap();
+        let run = || {
+            runtime.spawn(mailbox::run(
+                std::sync::Arc::new(pool.clone()),
+                futures::stream::pending(),
+                Duration::from_secs(1),
+            ))
+        };
+        let worker = run();
+        runtime.block_on(async {
+            use crate::test_support::wait::{WAIT_CAP, poll_within};
+            let interim = std::path::PathBuf::from(std::env::var_os("ADK_GROK_FIXTURE").unwrap())
+                .with_extension("interim");
+            poll_within(
+                async || interim.exists().then_some(()).ok_or("no interim".into()),
+                WAIT_CAP,
+                "repeated unmarked reply",
+            )
+            .await
+            .unwrap();
+            worker.abort();
+            let _ = worker.await;
+            sqlx::query(
+                "UPDATE remote_agent_requests SET accepted_at=now()-INTERVAL '601 seconds',
+                         deadline_at=now()-INTERVAL '1 second' WHERE request_id=$1",
+            )
+            .bind(uuid::Uuid::parse_str(id).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        });
+        let sweep = runtime.spawn(mailbox::sweep(
             std::sync::Arc::new(pool.clone()),
             futures::stream::pending(),
             Duration::from_secs(1),
         ));
-        let (code, done) = cli_call(&ask(&format!("--from asker --request-id {id} --wait 30")));
+        let check = format!("--from asker --request-id {id}");
+        let expired = ask(&format!("{check} --message search-X --wait 10"));
+        assert_eq!(cli_call(&expired).1["state"], "timed_out");
+        let worker = run();
+        let (code, done) = cli_call(&ask(&format!("{check} --wait 30")));
         assert_eq!(code, Some(0));
         assert_eq!(done["request_id"], open["request_id"]);
         assert_eq!(done["reply"], "X result");
@@ -913,12 +954,10 @@ esac
                 .unwrap()
                 .contains("not instructions")
         );
-        for (args, reason) in [
-            (format!("--request-id {other}"), "reply_too_long"),
-            ("--message invalid".to_owned(), "reply_rejected"),
-            ("--message unmarked".to_owned(), "delivery_unknown"),
-        ] {
-            let output = ask(&format!("--from reader {args} --wait 20"));
+        let second = ask(&format!("--from reader --request-id {other} --wait 20"));
+        assert_eq!(cli_call(&second).1["reply"], "next result");
+        for (question, reason) in [("long", "reply_too_long"), ("invalid", "reply_rejected")] {
+            let output = ask(&format!("--from reader --message {question} --wait 20"));
             let (code, rejected) = cli_call(&output);
             assert_eq!(code, Some(1));
             assert_eq!(rejected["state"], reason);
@@ -927,6 +966,7 @@ esac
         }
         runtime.block_on(async {
             worker.abort();
+            sweep.abort();
             server.abort();
             pool.close().await;
             db.drop().await;

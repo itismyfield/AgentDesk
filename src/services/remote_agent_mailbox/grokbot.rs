@@ -8,10 +8,11 @@ use tokio::{io::AsyncWriteExt, process::Command, time};
 #[serde(tag = "state", rename_all = "snake_case")]
 enum Response {
     Accepted,
+    Busy,
     Missing,
     Idle,
     Progress,
-    Unmarked { fingerprint: String },
+    Unmarked,
     Invalid,
     Final { reply: String },
     Unknown,
@@ -64,17 +65,13 @@ async fn send(wake: &Wake) -> WakeResult {
     let send = invoke(wake.request_id, Some(&wake.text));
     match time::timeout(remaining.min(Duration::from_secs(20)), send).await {
         Ok(Ok(Response::Accepted)) => WakeResult::Accepted,
+        Ok(Ok(Response::Busy)) => WakeResult::Busy,
         Ok(Err(result)) => result,
         _ => WakeResult::Unknown,
     }
 }
 
-async fn step(
-    pool: &PgPool,
-    mailbox: &Mailbox,
-    unmarked: &mut Option<(Uuid, String)>,
-) -> Result<bool, Error> {
-    let previous = unmarked.take();
+async fn step(pool: &PgPool, mailbox: &Mailbox) -> Result<bool, Error> {
     let id = sqlx::query_scalar::<_, Uuid>(
         "SELECT request_id FROM remote_agent_requests
          WHERE home_node=$1 AND mailbox=$2 AND service='grokbot' AND caller_agent_id IS NOT NULL
@@ -93,6 +90,11 @@ async fn step(
         store::finish_wake(pool, mailbox, wake.request_id, outcome).await?;
         return Ok(true);
     };
+    read(pool, mailbox, request_id).await?;
+    Ok(true)
+}
+
+async fn read(pool: &PgPool, mailbox: &Mailbox, request_id: Uuid) -> Result<(), Error> {
     let result = time::timeout(Duration::from_secs(15), invoke(request_id, None)).await;
     let outcome = match result {
         Ok(Ok(Response::Final { ref reply })) if reply.encode_utf16().count() > MAX_REPLY_UTF16 => {
@@ -106,26 +108,44 @@ async fn step(
             };
             match store::receive(pool, mailbox, answer).await {
                 Err(Error::InvalidInput) => WakeResult::InvalidReply("reply_rejected"),
-                result => return result.map(|_| true),
+                result => return result,
             }
         }
         Ok(Ok(Response::Idle)) => WakeResult::Accepted,
-        Ok(Ok(Response::Progress)) => WakeResult::Progress,
+        Ok(Ok(Response::Progress | Response::Unmarked)) => WakeResult::Progress,
         Ok(Ok(Response::Invalid)) => WakeResult::InvalidReply("reply_rejected"),
-        Ok(Ok(Response::Unmarked { fingerprint })) => {
-            let current = (request_id, fingerprint);
-            if previous.as_ref() == Some(&current) {
-                WakeResult::AmbiguousReply
-            } else {
-                *unmarked = Some(current);
-                WakeResult::Progress
-            }
-        }
-        Ok(Ok(Response::Unknown)) => WakeResult::AmbiguousReply,
-        _ => return Ok(true),
+        _ => return Ok(()),
     };
-    store::finish_wake(pool, mailbox, request_id, outcome).await?;
-    Ok(true)
+    store::finish_wake(pool, mailbox, request_id, outcome).await
+}
+
+pub(super) async fn late_replies(pool: &PgPool, mailbox: &Mailbox, fallback: Duration) {
+    let mut cursor = Uuid::nil();
+    loop {
+        let next = sqlx::query_scalar::<_, Uuid>(
+            "SELECT request_id FROM remote_agent_requests
+             WHERE home_node=$1 AND mailbox=$2 AND service='grokbot' AND caller_agent_id IS NOT NULL
+               AND wake_started_at IS NOT NULL AND state IN ('timed_out','delivery_unknown')
+               AND settled_at>statement_timestamp()-INTERVAL '7 days' AND request_text IS NOT NULL
+             ORDER BY request_id<=$3,request_id LIMIT 1",
+        )
+        .bind(&mailbox.home_node)
+        .bind(store::endpoint(mailbox))
+        .bind(cursor)
+        .fetch_optional(pool)
+        .await;
+        match next {
+            Ok(Some(id)) => {
+                cursor = id;
+                if read(pool, mailbox, id).await.is_err() {
+                    tracing::warn!("grokbot late reply unavailable");
+                }
+            }
+            Ok(None) => (),
+            Err(_) => tracing::warn!("grokbot mailbox unavailable"),
+        }
+        time::sleep(fallback).await;
+    }
 }
 
 pub(super) async fn poll(
@@ -134,9 +154,8 @@ pub(super) async fn poll(
     reads: &tokio::sync::Notify,
     fallback: Duration,
 ) {
-    let mut unmarked = None;
     loop {
-        match step(pool, mailbox, &mut unmarked).await {
+        match step(pool, mailbox).await {
             Ok(false) => {
                 tokio::select! {
                     _ = reads.notified() => (),

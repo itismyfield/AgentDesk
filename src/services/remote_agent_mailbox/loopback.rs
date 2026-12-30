@@ -236,6 +236,7 @@ pub async fn run(pool: Arc<PgPool>, wakeups: impl Stream<Item = ()>, fallback: D
                     _ = serve(pool.as_ref().clone(), mailbox.clone(), listener) => (),
                     _ = poll(&pool, mailbox, &mut wakeups, fallback, &reads) => (),
                     _ = grokbot::poll(&pool, mailbox, &reads, fallback) => (),
+                    _ = grokbot::late_replies(&pool, mailbox, fallback) => (),
                 }
             }
             Err(_) => tracing::warn!("remote mailbox reply listener unavailable"),
