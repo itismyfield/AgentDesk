@@ -221,6 +221,11 @@ pub struct OwedView {
     pub demand: Demand,
 }
 
+fn accepts_writer(channel: u64) -> bool {
+    !crate::services::tui_o::channel_policy::boot()
+        .is_some_and(|boot| boot.provider_conflict(channel))
+}
+
 fn locked<T>(set: &Mutex<T>) -> MutexGuard<'_, T> {
     set.lock().unwrap_or_else(PoisonError::into_inner)
 }

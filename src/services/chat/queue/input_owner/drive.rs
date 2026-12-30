@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::future::{Future, pending};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until};
@@ -123,9 +123,10 @@ impl Lane {
     }
 }
 
+type Lanes = Mutex<HashMap<u64, Weak<Lane>>>;
+static LANES: LazyLock<Lanes> = LazyLock::new(Default::default);
 fn lane(channel: u64) -> Arc<Lane> {
-    static LANES: OnceLock<Mutex<HashMap<u64, Weak<Lane>>>> = OnceLock::new();
-    lane_for(LANES.get_or_init(Default::default), channel)
+    lane_for(&LANES, channel)
 }
 
 pub(super) fn lane_for<K: Eq + std::hash::Hash, T: Default>(

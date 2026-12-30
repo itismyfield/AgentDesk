@@ -394,6 +394,13 @@ impl BootChannels {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn report_agy_conflicts(&self, runtime_root: &std::path::Path) {
+        let alarms = AlarmRouter::for_process(None, None);
+        for &channel in self.agy.selected.difference(&self.agy.channels) {
+            alarms.provider_conflict(channel, runtime_root);
+        }
+    }
+
     pub fn execution(&self, channel: u64) -> Option<View> {
         self.executions().get(&channel).cloned()
     }

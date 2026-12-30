@@ -2,7 +2,6 @@ use std::path::Path;
 use tokio::sync::watch;
 
 use super::unless_stopped;
-use crate::services::tui_o::channel_policy;
 use crate::services::tui_o::store::ledger::Unsent;
 use crate::services::tui_o::store::{ChannelStore, OStore, StoreConfig, StoreError, transient_io};
 use crate::services::tui_o::writer::resume::Backoff;
@@ -43,13 +42,12 @@ pub(super) fn recover(
     runtime_root: &Path,
     channel: u64,
     unsent: Option<&Unsent>,
+    accepts: fn(u64) -> bool,
 ) -> Result<Recovered, Unrecovered> {
     let config = StoreConfig { enabled: true };
-    let store = OStore::open_for_writer(&config, runtime_root, |channel| {
-        !channel_policy::boot().is_some_and(|boot| boot.provider_conflict(channel))
-    })
-    .map_err(|error| Unrecovered::new(format!("store: {error}"), Some(error.kind())))?
-    .ok_or_else(|| Unrecovered::from("store disabled"))?;
+    let store = OStore::open_for_writer(&config, runtime_root, accepts)
+        .map_err(|error| Unrecovered::new(format!("store: {error}"), Some(error.kind())))?
+        .ok_or_else(|| Unrecovered::from("store disabled"))?;
     let era = store
         .read_era()
         .map_err(|error| Unrecovered::of_store("era", &error))?;
@@ -78,11 +76,12 @@ pub(super) async fn recover_boot(
     runtime_root: &Path,
     channel: u64,
     stopping: &watch::Receiver<bool>,
+    accepts: fn(u64) -> bool,
     report: impl Fn(&str, Alarm),
 ) -> Option<Result<Recovered, Unrecovered>> {
     let mut backoff = Backoff::default();
     loop {
-        match recover(runtime_root, channel, None) {
+        match recover(runtime_root, channel, None, accepts) {
             Err(error) if error.transient => {
                 let detail = "boot store retry cap reached";
                 let Some(wait) = backoff.next_wait(|alarm| report(detail, alarm)) else {
