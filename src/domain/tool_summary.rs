@@ -459,7 +459,14 @@ fn mask_credentials(raw: &str) -> String {
     redact_urls(&masked)
 }
 
-fn sanitized(raw: &str) -> Option<String> {
+pub fn mask_prose(raw: &str) -> String {
+    let masked = redact_tokens(&mask_credentials(raw));
+    let masked = crate::domain::tool_text::redact_sensitive_for_placeholder(&masked);
+    let masked = crate::utils::redact::redact_known_secrets(&masked);
+    anonymize_accounts(&anonymize_home(&masked))
+}
+
+pub fn sanitized(raw: &str) -> Option<String> {
     let probe = raw.replace('\\', "");
     let lower = probe.to_ascii_lowercase();
     let env_key = ENV_VALUE.key.find(&probe);
@@ -496,10 +503,7 @@ fn sanitized(raw: &str) -> Option<String> {
     {
         return None;
     }
-    let masked = redact_tokens(&mask_credentials(raw));
-    let masked = crate::domain::tool_text::redact_sensitive_for_placeholder(&masked);
-    let masked = crate::utils::redact::redact_known_secrets(&masked);
-    let masked = anonymize_accounts(&anonymize_home(&masked));
+    let masked = mask_prose(raw);
     let dequoted = masked.replace(['\'', '"'], "");
     if dequoted != masked
         && (mask_credentials(&dequoted) != dequoted
@@ -515,13 +519,9 @@ fn sanitized(raw: &str) -> Option<String> {
 
 pub fn safe_section(raw: &str) -> Option<String> {
     for line in raw.lines() {
-        if credential_executable_line(line) {
+        let command = line.trim().strip_prefix("└ Bash ");
+        if credential_executable_line(line) || command.is_some_and(credential_command) {
             return None;
-        }
-        if let Some(command) = line.trim().strip_prefix("└ Bash ") {
-            if credential_command(command) {
-                return None;
-            }
         }
     }
     let masked = sanitized(raw)?;
