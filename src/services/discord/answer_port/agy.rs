@@ -1144,11 +1144,6 @@ mod tests {
         let clean = root.path().join("clean").display().to_string();
         std::fs::create_dir(&clean).unwrap();
         std::fs::write(root.path().join("workspace/left.txt"), "left").unwrap();
-        let marker = |id: u64| {
-            format!(
-                "API_FRICTION: {{\"endpoint\":\"/api/{id}\",\"friction_type\":\"docs\",\"summary\":\"gap\"}}"
-            )
-        };
         let owners = projection.0.restart.native_channel_owners.get().unwrap();
         let owner = owners.channel(channel).await.unwrap();
         let holds = async |sql: &'static str, name: String, wanted: &'static str| {
@@ -1218,25 +1213,10 @@ mod tests {
             let (mut seen, mut cut, mut measured) = (Vec::new(), Vec::new(), Vec::new());
             let (done, stopped) = (TerminalOutcome::Completed, TerminalOutcome::Cancelled);
             for (id, outcome, cwd, body) in [
-                (
-                    940_000_000_008_201,
-                    done,
-                    &workspace,
-                    format!("answer\n{}", marker(940_000_000_008_201)),
-                ),
-                (
-                    940_000_000_008_202,
-                    done,
-                    &workspace,
-                    marker(940_000_000_008_202),
-                ),
-                (
-                    940_000_000_008_203,
-                    stopped,
-                    &clean,
-                    format!("partial\n{}", marker(940_000_000_008_203)),
-                ),
-                (retired, done, &workspace, "plain".to_string()),
+                (940_000_000_008_201, done, &workspace, "answer"),
+                (940_000_000_008_202, done, &workspace, "NO_REPLY"),
+                (940_000_000_008_203, stopped, &clean, "partial"),
+                (retired, done, &workspace, "plain"),
             ] {
                 let lease = TurnLease {
                     key: TurnKey {
@@ -1272,7 +1252,7 @@ mod tests {
                         lease,
                         (execution, &[], Some(&source)),
                         outcome,
-                        Some(body.as_str()),
+                        Some(body),
                         (&[], [0; 32]),
                         (None, Default::default()),
                     ))
@@ -1350,9 +1330,8 @@ mod tests {
                 let (repeated, ()) = tokio::join!(confirm(), reactions_finish);
                 repeated.unwrap();
                 confirm().await.unwrap();
-                let (answer, results, reports, completions, warning): (
+                let (answer, results, completions, warning): (
                     Option<String>,
-                    i64,
                     i64,
                     i64,
                     Option<String>,
@@ -1361,13 +1340,11 @@ mod tests {
                         (SELECT count(*) FROM session_transcripts,
                                 jsonb_array_elements(events_json) e
                           WHERE turn_id=$1 AND e->>'kind'='result'),
-                        (SELECT count(*) FROM api_friction_events WHERE endpoint=$2),
                         (SELECT count(*) FROM agent_quality_event
                           WHERE source_event_id=$1 AND event_type='turn_complete'),
-                        (SELECT value FROM kv_meta WHERE key=$3)",
+                        (SELECT value FROM kv_meta WHERE key=$2)",
                 )
                 .bind(&turn)
-                .bind(format!("/api/{id}"))
                 .bind(format!(
                     "turn_end_wip_warning:{}",
                     stash_scope(&provider, channel)
@@ -1381,7 +1358,7 @@ mod tests {
                     "unseen warning"
                 };
                 let warned = warning.is_some_and(|text| text.contains(next));
-                seen.push((answer, results, reports, completions, warned));
+                seen.push((answer, results, completions, warned));
                 sqlx::query("UPDATE agent_quality_event SET created_at=NOW() - INTERVAL '91 days'")
                     .execute(&pool)
                     .await
@@ -1429,21 +1406,15 @@ mod tests {
             )
         );
         let expected = [
-            ("answer", 1, 1, 1, true),
-            ("NO_REPLY", 1, 1, 1, true),
-            ("partial", 0, 1, 0, true),
-            ("plain", 1, 0, 1, true),
+            ("answer", 1, 1, true),
+            ("NO_REPLY", 1, 1, true),
+            ("partial", 0, 0, true),
+            ("plain", 1, 1, true),
         ];
         assert_eq!(
             seen,
-            expected.map(|(answer, results, reports, completions, warned)| {
-                (
-                    Some(answer.to_string()),
-                    results,
-                    reports,
-                    completions,
-                    warned,
-                )
+            expected.map(|(answer, results, completions, warned)| {
+                (Some(answer.to_string()), results, completions, warned)
             })
         );
         pool.close().await;

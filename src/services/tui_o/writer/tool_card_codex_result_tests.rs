@@ -145,6 +145,7 @@ fn command(second: i64, id: &str, started: i64, exit_code: i64) -> CapturedRecor
         json!({
             "type":"item_completed","turn_id":"turn-1",
             "started_at_ms":(1_790_812_800 + started) * 1000,
+            "completed_at_ms":(1_790_812_800 + second) * 1000,
             "item":{"type":"CommandExecution","id":id,"exit_code":exit_code}
         }),
     )
@@ -167,6 +168,79 @@ fn pending_script_stays_separate_from_completed_repeats() {
             "{posted:?}"
         );
     }
+}
+
+#[test]
+fn user_stop_keeps_the_codex_card_unknown_without_hiding_a_real_failure() {
+    let result = |second, id: &str, output: Value| {
+        timed(
+            second,
+            "response_item",
+            json!({
+                "type":"custom_tool_call_output","call_id":id,"output":output,
+            }),
+        )
+    };
+    let stopped = "aborted by user after 0.5s";
+    for stop_first in [false, true] {
+        let mut end = [
+            command(1, "exec-b", 1, 130),
+            result(1, "second", json!(stopped)),
+        ];
+        if stop_first {
+            end.reverse();
+        }
+        let posted = turn_cards(
+            [
+                turn(0),
+                script(0, "first"),
+                result(
+                    0,
+                    "first",
+                    json!([
+                        {"type":"input_text","text":"Script completed\nOutput:"},
+                        {"type":"input_text","text":stopped}
+                    ]),
+                ),
+                command(1, "exec-a", 0, 130),
+                script(1, "second"),
+            ]
+            .into_iter()
+            .chain(end),
+        );
+        assert_eq!(
+            posted,
+            ["-# ▸ Bash  exit 130  ✗\n-# ▸ Bash  Bash · git status  ?"]
+        );
+    }
+}
+
+#[test]
+fn stopping_the_second_command_keeps_the_first_failure_in_one_script() {
+    let call = timed(
+        0,
+        "response_item",
+        json!({
+            "type":"custom_tool_call","id":"native-pair","call_id":"pair","name":"exec",
+            "input":"await tools.exec_command({cmd:'false'}); await tools.exec_command({cmd:'sleep 5'});"
+        }),
+    );
+    let stop = timed(
+        1,
+        "response_item",
+        json!({
+            "type":"custom_tool_call_output","call_id":"pair","output":"aborted by user after 1.0s"
+        }),
+    );
+    let posted = turn_cards([
+        turn(0),
+        call,
+        command(0, "exec-a", 0, 1),
+        command(1, "exec-b", 0, 130),
+        stop,
+    ]);
+    assert_eq!(posted.len(), 1);
+    assert!(posted[0].ends_with('✗'), "{posted:?}");
 }
 
 #[test]

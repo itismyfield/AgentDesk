@@ -3,6 +3,7 @@ set -euo pipefail
 export GH_HOST=github.com GH_PROMPT_DISABLED=1 GIT_TERMINAL_PROMPT=0
 exec python3 -IB - "$(dirname "$0")" <<'PY'
 import fcntl
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -23,8 +24,7 @@ repo = "itismyfield/AgentDesk"
 unit = "agentdesk-dcserver.service"
 root = Path(os.environ["AGENTDESK_ROOT_DIR"])
 binary = root / "bin/agentdesk"
-manifest = root / "runtime/release-source.json"
-files = [binary, source.sidecar(binary), manifest]
+files = [binary, source.sidecar(binary), root / "runtime/release-source.json"]
 state = root / "runtime/wsl-follow.json"
 previous = root / "bin/.wsl-previous"
 hub = os.getenv("AGENTDESK_WSL_HUB_URL", "")
@@ -47,20 +47,30 @@ def api(path, remote=True):
     return json.loads(run(cli, "api", "GET", "/api/" + path, env=env, timeout=15))
 
 
-def cluster():
+def cluster(*, wait=False, registering=False):
     if not node or len(macs) != 2 or len(set(macs + [node])) != 3 or not hub.startswith(("https://", "http://")):
         raise ValueError("configure two Macs, the local node and the hub")
-    data = api("cluster/nodes")
-    if data.get("session_owner_error"):
-        raise ValueError("active session counts unavailable")
-    rows = {row["instance_id"]: row for row in data["nodes"]}
-    commits = {rows[key]["running_build"]["source_sha"] for key in macs if rows[key]["status"] == "online"}
-    if len(commits) != 1 or any(rows[key]["status"] != "online" for key in macs):
-        raise ValueError("Mac nodes offline or running different builds")
-    sha = commits.pop()
-    if not source.SOURCE.fullmatch(sha or ""):
-        raise ValueError("Mac source unverified")
-    return sha, rows.get(node, {})
+    while True:
+        try:
+            data = api("cluster/nodes")
+        except subprocess.SubprocessError:
+            if not (wait or registering):
+                raise
+            data = {"nodes": []}
+        if data.get("session_owner_error"):
+            raise ValueError("active session counts unavailable")
+        rows = {row["instance_id"]: row for row in data["nodes"]}
+        online = [rows[key] for key in macs if rows.get(key, {}).get("status") == "online"]
+        commits = [(row.get("running_build") or {}).get("source_sha") for row in online]
+        if any(not source.SOURCE.fullmatch(sha or "") for sha in commits):
+            raise ValueError("Mac source unverified")
+        sha = commits[0] if len(commits) == 2 and commits[0] == commits[1] else None
+        if sha or registering:
+            return sha, rows.get(node, {})
+        if not wait:
+            raise ValueError("Mac nodes offline or running different builds")
+        notify("--ready")
+        time.sleep(10)
 
 
 def github(path, **payload):
@@ -71,11 +81,8 @@ def github(path, **payload):
 
 
 def cleanup():
-    if not state.exists():
-        return
-    record = json.loads(state.read_text())
-    branch = record.get("branch")
-    if not branch:
+    record = json.loads(state.read_text()) if state.exists() else {}
+    if not (branch := record.pop("branch", None)):
         return
     sha = record["sha"]
     if not source.SOURCE.fullmatch(sha) or not re.fullmatch(r"wsl-follow-[0-9a-f]{32}-" + sha, branch):
@@ -87,7 +94,6 @@ def cleanup():
             run("git", "init", "--quiet", "--bare", bare)
             run("git", "-C", bare, "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
                 "push", "--force-with-lease=" + ref + ":" + sha, f"https://github.com/{repo}.git", ":" + ref)
-    record.pop("branch")
     source.write(state, record)
 
 
@@ -99,6 +105,7 @@ def eligible(row, sha):
             and type(row["id"]) is int and row["id"] > 0)
 
 
+@cache
 def release(sha):
     workflow = "actions/workflows/release.yml"
     artifact = "agentdesk-" + verify.LINUX
@@ -120,8 +127,7 @@ def release(sha):
                 if "HTTP 403" in error.stderr:
                     raise PermissionError("cannot create branch with existing gh login (check contents write)") from error
             raise
-        dispatch = github(workflow + "/dispatches", ref=branch, inputs=dict(publish=False, linux_only=True))
-        rid = dispatch["workflow_run_id"]
+        rid = github(workflow + "/dispatches", ref=branch, inputs=dict(publish=False, linux_only=True))["workflow_run_id"]
         if type(rid) is not int or rid < 1:
             raise ValueError("invalid release run ID")
         run("gh", "run", "watch", str(rid), "--repo", repo, "--interval", "20", "--exit-status", timeout=10800)
@@ -160,6 +166,7 @@ def server_running():
     return int(run("systemctl", "--user", "show", "--property=MainPID", "--value", unit, timeout=120)) != 0
 
 
+@cache
 def notify(*args):
     if notify_socket:
         run("systemd-notify", *args, env=dict(os.environ, NOTIFY_SOCKET=notify_socket))
@@ -170,17 +177,29 @@ def start_server(restart=False):
     run("systemctl", "--user", "restart" if restart else "start", unit, timeout=120)
 
 
+@cache
+def compare(base, target):
+    diff = dict(status="identical", files=[]) if base == target else github(f"compare/{base}...{target}")
+    changed_files = diff.get("files")
+    compatible = isinstance(changed_files, list) and len(changed_files) < 300 and not any(
+        path.startswith("migrations/postgres/")
+        for item in changed_files for path in (item["filename"], item.get("previous_filename") or ""))
+    return dict(status=diff["status"], usable=compatible and diff["status"] in ("ahead", "identical"))
+
+
 def wait_idle(sha=None):
     while True:
         for _ in range(2):
-            target, local = cluster()
-            if sha and target != sha:
+            target, local = cluster(wait=sha is not None)
+            if sha and not compare(sha, target)["usable"]:
                 return None
             running = server_running()
-            online = local.get("status") == "online"
-            if running and not online:
+            status = local.get("status")
+            if running and status != "online":
+                if status == "offline" and (local.get("capabilities") or {}).get("startup_failure") == "schema_ahead":
+                    continue
                 raise RuntimeError("running WSL server is not registered with hub")
-            if online != running or local.get("active_session_count", 0) != 0:
+            if (status == "online") != running or local.get("active_session_count", 0) != 0:
                 break
             if running:
                 health = api("health/detail", remote=False)
@@ -217,10 +236,10 @@ def activate(directory, sha, digest, running, old_boot):
             (directory / dest.name).replace(dest)
         start_server(restart=running)
         for _ in range(30):
-            target, local = cluster()
+            target, local = cluster(registering=True)
             build = local.get("running_build") or {}
-            if target != sha:
-                raise ValueError("target changed during restart")
+            if target and not compare(sha, target)["usable"]:
+                raise ValueError("incompatible target during restart")
             if (local.get("status") == "online" and build.get("source_sha") == sha
                     and build.get("target") == verify.LINUX and build.get("boot_id") and build["boot_id"] != old_boot):
                 health = api("health/detail", remote=False)
@@ -238,16 +257,16 @@ def activate(directory, sha, digest, running, old_boot):
 def follow(sha, current):
     if github(f"compare/{sha}...main")["status"] not in ("identical", "ahead"):
         raise ValueError("target is not on main")
-    if current and github(f"compare/{current}...{sha}")["status"] != "ahead":
+    if current and compare(current, sha)["status"] != "ahead":
         raise ValueError("refusing downgrade")
     rid = release(sha)
+    if not compare(sha, cluster(wait=True)[0])["usable"]:
+        return
     with tempfile.TemporaryDirectory(dir=binary.parent) as tmp:
-        if cluster()[0] != sha:
-            return False
         digest = stage(Path(tmp), sha, rid)
         if before := wait_idle(sha):
             activate(Path(tmp), sha, digest, *before)
-        return before is not None
+            return sha
 
 
 def main():
@@ -260,25 +279,18 @@ def main():
     running = (local.get("running_build") or {}).get("source_sha")
     if not current and local.get("status") == "online" and source.SOURCE.fullmatch(running or ""):
         current = running
-    changes = failures = 0
+    failed_sha = None
     while sha != current:
         try:
-            if follow(sha, current):
-                break
-            changed = True
+            current = follow(sha, current) or current
+            failed_sha = None
         except Exception as error:
-            failures += 1
             record = json.loads(state.read_text()) if state.exists() else {}
-            source.write(state, dict(record, sha=sha, reason=str(error), attempts=failures))
-            if failures == 2 or previous.exists() or record.get("branch") or isinstance(error, PermissionError):
+            source.write(state, dict(record, sha=sha, reason=str(error), attempts=2 if failed_sha == sha else 1))
+            if failed_sha == sha or previous.exists() or record.get("branch") or isinstance(error, PermissionError):
                 raise
-            changed = False
-        latest, _ = cluster()
-        if changed or latest != sha:
-            changes += 1
-            if changes > 1 or latest == sha:
-                raise RuntimeError("target changed twice, update deferred")
-            sha, failures = latest, 0
+            failed_sha = sha
+        sha = cluster(wait=True)[0]
     state.unlink(missing_ok=True)
 
 

@@ -23,7 +23,6 @@ pub(super) struct Scan {
 #[derive(Clone, Copy)]
 pub(super) struct Unanswered {
     pub(super) checkpoint: Option<u64>,
-    pub(super) read_through: Option<u64>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -58,18 +57,7 @@ impl Scan {
             self.frontier.seal(mid);
             self.frontier.retry_after(self.scan_checkpoint, mid)
         };
-        let mut prior = history.consumed_retry;
-        if reason == Block::Utility
-            && self
-                .unanswered
-                .is_some_and(|scan| scan.read_through.is_none_or(|read| mid > read))
-        {
-            let retry = CatchUpRetryState {
-                phase2_range: Some((mid, history.scanned[0].id.get())),
-                ..CatchUpRetryState::new_at(cursor, context.scan_instant)
-            };
-            prior = Some(retry_state::merge_catch_up_retry_state(prior, retry));
-        }
+        let prior = history.consumed_retry;
         let CatchUpDeps { shared, clock, .. } = context.deps;
         if reason == Block::Capacity {
             let next =
@@ -366,13 +354,6 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                     && pass.recovery_after.is_some_and(|after| mid > after);
                 let limit = if held {
                     phase1_sweep::RECOVERY_WINDOW
-                } else if retry
-                    .and_then(|s| s.phase2_range)
-                    .is_some_and(|(a, b)| (a..=b).contains(&mid))
-                {
-                    context
-                        .max_age
-                        .max(Duration::from_secs(phase2::MAX_AGE_SECS as u64))
                 } else {
                     context.max_age
                 };
@@ -384,7 +365,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                     held && human,
                 )
             }
-            Some(Unanswered { checkpoint, .. }) => {
+            Some(Unanswered { checkpoint }) => {
                 let age = match phase2_pre_gate(msg, &known, checkpoint, age_reference) {
                     Phase2PreGate::Skip => continue,
                     Phase2PreGate::Duplicate => {

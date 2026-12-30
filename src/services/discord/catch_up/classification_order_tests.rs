@@ -161,55 +161,35 @@ async fn finished_notice_is_not_recovered_by_the_sweep() {
     use crate::domain::outbound::alert_origin::prepend_inline_operational_alert_origin;
 
     let finished = prepend_inline_operational_alert_origin("-# ✅ 끝남 · 빌드");
-    for phase2 in [false, true] {
-        let root = scoped_runtime_root();
-        let shared = super::super::make_shared_data_for_tests();
-        shared
-            .settings
-            .write()
-            .await
-            .allowed_bot_ids
-            .push(INFO_BOT_ID);
-        let provider = ProviderKind::Claude;
-        let channel = ChannelId::new(8_714_001 + u64::from(phase2));
-        #[cfg(unix)]
-        let _ready = crate::services::chat::catch_up::fixtures::ready_for_recovery_tests(channel);
-        let anchor = message_id_with_age(1, Duration::from_secs(3_700));
-        let stale = message_id_with_age(2, Duration::from_secs(3_600));
-        let fresh = message_id_with_age(3, Duration::from_secs(60));
-        let request = message_id_with_age(4, Duration::from_secs(30));
-        write_checkpoint(root.path(), &provider, channel, anchor.get());
-        let mut messages = vec![
-            discord_message(channel, request, INFO_BOT_ID, true, "빌드 결과 확인해 줘"),
-            discord_message(channel, fresh, INFO_BOT_ID, true, &finished),
-            discord_message(channel, stale, INFO_BOT_ID, true, &finished),
-        ];
-        let api = if phase2 {
-            messages.push(discord_message(
-                channel,
-                anchor,
-                CURRENT_BOT_ID,
-                true,
-                "이전 응답",
-            ));
-            TestCatchUpApi::new(Vec::new()).with_phase2_messages(messages)
-        } else {
-            TestCatchUpApi::new(messages)
-        };
+    let root = scoped_runtime_root();
+    let shared = super::super::make_shared_data_for_tests();
+    shared
+        .settings
+        .write()
+        .await
+        .allowed_bot_ids
+        .push(INFO_BOT_ID);
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(8_714_001);
+    #[cfg(unix)]
+    let _ready = crate::services::chat::catch_up::fixtures::ready_for_recovery_tests(channel);
+    let anchor = message_id_with_age(1, Duration::from_secs(3_700));
+    let stale = message_id_with_age(2, Duration::from_secs(3_600));
+    let fresh = message_id_with_age(3, Duration::from_secs(60));
+    let request = message_id_with_age(4, Duration::from_secs(30));
+    write_checkpoint(root.path(), &provider, channel, anchor.get());
+    let messages = vec![
+        discord_message(channel, request, INFO_BOT_ID, true, "빌드 결과 확인해 줘"),
+        discord_message(channel, fresh, INFO_BOT_ID, true, &finished),
+        discord_message(channel, stale, INFO_BOT_ID, true, &finished),
+    ];
+    let api = TestCatchUpApi::new(messages);
 
-        run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
+    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
 
-        assert_eq!(
-            queued_sources(&shared, channel).await,
-            [request],
-            "phase2={phase2}"
-        );
-        assert!(
-            api.dead_letters.lock().unwrap().is_empty(),
-            "phase2={phase2}"
-        );
-        assert!(api.expired.lock().unwrap().is_empty(), "phase2={phase2}");
-    }
+    assert_eq!(queued_sources(&shared, channel).await, [request]);
+    assert!(api.dead_letters.lock().unwrap().is_empty());
+    assert!(api.expired.lock().unwrap().is_empty());
 }
 
 #[cfg(test)]
@@ -302,7 +282,6 @@ struct TestCatchUpApi {
     expired: Mutex<Vec<(ChannelId, u64, String)>>,
     current_user_id: Option<u64>,
     messages: Vec<serenity::Message>,
-    phase2_messages: Option<Vec<serenity::Message>>,
     scripted_fetches: Option<ScriptedHistoryFetches>,
     fetch_calls: AtomicUsize,
     dead_letters: Arc<Mutex<Vec<crate::db::relay_dead_letter::RelayDeadLetterRecord>>>,
@@ -320,7 +299,6 @@ impl TestCatchUpApi {
             expired: Mutex::default(),
             current_user_id: Some(CURRENT_BOT_ID),
             messages,
-            phase2_messages: None,
             scripted_fetches: None,
             fetch_calls: AtomicUsize::new(0),
             dead_letters: Arc::new(Mutex::new(Vec::new())),
@@ -355,12 +333,6 @@ impl TestCatchUpApi {
     ) -> Self {
         self.command_resolution = command_resolution;
         self.notify_resolution = notify_resolution;
-        self
-    }
-
-    #[cfg(test)]
-    fn with_phase2_messages(mut self, messages: Vec<serenity::Message>) -> Self {
-        self.phase2_messages = Some(messages);
         self
     }
 
@@ -440,7 +412,7 @@ impl CatchUpDiscordApi for TestCatchUpApi {
                     .filter(|msg| ids::channel_id(msg.channel_id) == channel_id);
                 return Ok(history_page(history, request));
             }
-            let call = self.fetch_calls.fetch_add(1, Ordering::Relaxed);
+            self.fetch_calls.fetch_add(1, Ordering::Relaxed);
             if let Some(fetches) = &self.scripted_fetches {
                 return fetches
                     .lock()
@@ -449,14 +421,7 @@ impl CatchUpDiscordApi for TestCatchUpApi {
                     .expect("scripted fetch response")
                     .map_err(Into::into);
             }
-            Ok(if call > 0 {
-                self.phase2_messages
-                    .as_ref()
-                    .unwrap_or(&self.messages)
-                    .clone()
-            } else {
-                self.messages.clone()
-            })
+            Ok(self.messages.clone())
         })
     }
 
@@ -733,7 +698,7 @@ fn queued_intervention(message_id: MessageId, index: usize) -> Intervention {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn queue_membership_alone_does_not_advance_the_phase2_checkpoint() {
+async fn queue_membership_alone_does_not_advance_the_checkpoint() {
     let root = scoped_runtime_root();
     let shared = super::super::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
@@ -766,8 +731,7 @@ async fn queue_membership_alone_does_not_advance_the_phase2_checkpoint() {
         .await;
     }
 
-    let api = TestCatchUpApi::new(Vec::new());
-    let api = api.with_phase2_messages(vec![
+    let api = TestCatchUpApi::new(vec![
         discord_message(
             channel_id,
             fresh_id,
@@ -782,20 +746,9 @@ async fn queue_membership_alone_does_not_advance_the_phase2_checkpoint() {
             false,
             "queued but never dispatched",
         ),
-        discord_message(
-            channel_id,
-            bot_id,
-            CURRENT_BOT_ID,
-            true,
-            "previous bot response",
-        ),
     ]);
     run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
 
-    assert!(
-        api.fetch_calls.load(Ordering::Relaxed) >= 2,
-        "phase 2 must have run its own fetch"
-    );
     let retry = shared
         .catch_up_retry_pending
         .get(&channel_id)
@@ -860,53 +813,8 @@ async fn phase1_unauthorized_human_is_not_enqueued() {
     }
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn phase2_unauthorized_human_is_not_enqueued() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_604_204);
-    #[cfg(unix)]
-    let _ready = crate::services::chat::catch_up::fixtures::ready_for_recovery_tests(channel_id);
-    let bot_id = message_id_with_age(1, Duration::from_secs(300));
-    let fresh_id = message_id_with_age(2, Duration::from_secs(30));
-    write_checkpoint(root.path(), &provider, channel_id, bot_id.get());
-
-    let api = TestCatchUpApi::new(Vec::new());
-    let api = api.with_phase2_messages(vec![
-        discord_message(
-            channel_id,
-            fresh_id,
-            HUMAN_ID,
-            false,
-            "미인가 사용자의 phase 2 요청",
-        ),
-        discord_message(
-            channel_id,
-            bot_id,
-            CURRENT_BOT_ID,
-            true,
-            "previous bot response",
-        ),
-    ]);
-
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-    assert!(
-        api.fetch_calls.load(Ordering::Relaxed) >= 2,
-        "phase 2 must have run its own fetch"
-    );
-    let mailbox =
-        crate::services::chat::catch_up::fixtures::queued_items_for_tests(&shared, channel_id)
-            .await;
-    assert!(
-        mailbox.is_empty(),
-        "phase 2 must keep refusing an unauthorized author"
-    );
-}
-
 #[cfg(test)]
-async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
+async fn assert_catch_up_human_mentions_are_skipped(history_available: bool) {
     let root = scoped_runtime_root();
     let shared = super::super::make_shared_data_for_tests();
     {
@@ -915,7 +823,7 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
         settings.allowed_bot_ids.push(INFO_BOT_ID);
     }
     let provider = ProviderKind::Claude;
-    let channel = ChannelId::new(8_776_001 + u64::from(phase2));
+    let channel = ChannelId::new(8_776_001 + u64::from(history_available));
     #[cfg(unix)]
     let _ready = crate::services::chat::catch_up::fixtures::ready_for_recovery_tests(channel);
     let bot_anchor = message_id_with_age(1, Duration::from_secs(720));
@@ -924,11 +832,7 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     let plain_id = MessageId::new(mention_id.get() + 1);
     let bot_mention_id = MessageId::new(mention_id.get() + 2);
     let allowed_mention_id = MessageId::new(mention_id.get() + 3);
-    let notify_mention_id = if phase2 {
-        message_id_with_age(1, Duration::from_secs(420))
-    } else {
-        MessageId::new(mention_id.get() + 4)
-    };
+    let notify_mention_id = MessageId::new(mention_id.get() + 4);
     let announce_id = MessageId::new(mention_id.get() + 5);
     let allowed_id = MessageId::new(mention_id.get() + 6);
     write_checkpoint(root.path(), &provider, channel, bot_anchor.get());
@@ -976,15 +880,7 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
             "previous bot response",
         )
     };
-    let unavailable = if phase2 {
-        TestCatchUpApi::new(Vec::new()).with_scripted_fetches(vec![
-            Err("phase 1 fetch unavailable".into()),
-            Ok(vec![notify_reply.clone(), anchor()]),
-        ])
-    } else {
-        TestCatchUpApi::new(vec![notify_reply.clone()])
-    }
-    .with_utility_bot_resolutions(
+    let unavailable = TestCatchUpApi::new(vec![notify_reply.clone()]).with_utility_bot_resolutions(
         UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
         UtilityBotUserIdResolution::Unavailable,
     );
@@ -1021,21 +917,13 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
         message.kind = serenity::model::channel::MessageType::InlineReply;
         message.mentions.push(human.clone());
     }
-    let mut messages = vec![self_reply, allowed, announce];
-    if !phase2 {
-        messages.push(notify_reply.clone());
-    }
+    let mut messages = vec![self_reply, allowed, announce, notify_reply];
     messages.extend(targets.into_iter().rev().map(reply));
     messages.extend([plain, mention, aged]);
-    let mut api = if phase2 {
-        messages.push(anchor());
-        TestCatchUpApi::new(vec![notify_reply]).with_phase2_messages(messages)
-    } else {
-        TestCatchUpApi::new(messages)
-    }
-    .with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
+    let mut api = TestCatchUpApi::new(messages)
+        .with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
 
-    let history = (!phase2)
+    let history = history_available
         .then(|| axum::Json(vec![anchor()]))
         .ok_or(axum::http::StatusCode::NOT_FOUND);
     let app = axum::Router::new().fallback(move || async move { history });
@@ -1062,7 +950,7 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
         notify_mention_id,
     ];
     expected.sort_unstable();
-    assert_eq!(queued, expected, "phase2={phase2}");
+    assert_eq!(queued, expected);
     for item in &mailbox {
         let context = RetryPromptContext::restore(item.reply_context.clone());
         if item.message_id == reply_id {
@@ -1070,7 +958,7 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
             assert!(context.may_select());
             let quote = context.raw.expect("missing recovered quote");
             assert!(quote.contains("Author: user-9002\nContent: run the normal request"));
-            assert_eq!(quote.contains("previous bot response"), !phase2);
+            assert_eq!(quote.contains("previous bot response"), history_available);
         } else {
             assert!(context.raw.is_none());
         }
@@ -1088,8 +976,8 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn catch_up_human_mentions_phase1() {
-    for phase2 in [false, true] {
-        assert_catch_up_human_mentions_are_skipped(phase2).await;
+    for history_available in [false, true] {
+        assert_catch_up_human_mentions_are_skipped(history_available).await;
     }
 }
 
@@ -1539,12 +1427,7 @@ async fn catch_up_requires_direct_mention_in_channel_and_thread() {
         ProviderKind::Codex,
         ProviderKind::Antigravity,
     ] {
-        for (channel, phase2) in [
-            (parent, false),
-            (parent, true),
-            (thread, false),
-            (thread, true),
-        ] {
+        for channel in [parent, thread] {
             let root = scoped_runtime_root();
             #[cfg(unix)]
             let _ready = super::fixtures::ready_for_recovery_tests(channel);
@@ -1562,33 +1445,24 @@ async fn catch_up_requires_direct_mention_in_channel_and_thread() {
             let plain = human(2, "사람끼리 대화");
             let quoted = forwarded_inputs(human(3, "")).remove(0);
             let direct = human(4, &format!("<@{CURRENT_BOT_ID}> 요청"));
-            let history = |mut messages: Vec<serenity::Message>| {
-                if phase2 {
-                    messages.push(anchor.clone());
-                    TestCatchUpApi::new(Vec::new()).with_phase2_messages(messages)
-                } else {
-                    TestCatchUpApi::new(messages)
-                }
-            };
-            let api = history(vec![quoted, plain]);
+            let api = TestCatchUpApi::new(vec![quoted, plain]);
             run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
             assert!(
                 queued_sources(&shared, channel).await.is_empty(),
-                "{provider:?} {channel} phase2={phase2}"
+                "{provider:?} {channel}"
             );
             assert!(!channel_runs_turn(&shared, channel).await);
 
             let mut pending = HashSet::new();
-            if !phase2 {
-                let mut unknown = history(vec![direct.clone()]);
-                unknown.current_user_id = None;
-                run_catch_up_sweep(CatchUpDeps::new(&unknown, &shared, &provider)).await;
-                assert!(queued_sources(&shared, channel).await.is_empty());
-                assert!(shared.catch_up_retry_pending.contains_key(&channel));
-                pending.insert(channel);
-            }
+
+            let mut unknown = TestCatchUpApi::new(vec![direct.clone()]);
+            unknown.current_user_id = None;
+            run_catch_up_sweep(CatchUpDeps::new(&unknown, &shared, &provider)).await;
+            assert!(queued_sources(&shared, channel).await.is_empty());
+            assert!(shared.catch_up_retry_pending.contains_key(&channel));
+            pending.insert(channel);
             for _ in 0..2 {
-                let api = history(vec![direct.clone()]);
+                let api = TestCatchUpApi::new(vec![direct.clone()]);
                 run_catch_up_sweep(
                     CatchUpDeps::new(&api, &shared, &provider)
                         .with_pending_retry_channels(&pending),
@@ -1597,7 +1471,7 @@ async fn catch_up_requires_direct_mention_in_channel_and_thread() {
                 assert_eq!(
                     queued_sources(&shared, channel).await,
                     [ids::message_id(direct.id)],
-                    "{provider:?} {channel} phase2={phase2}"
+                    "{provider:?} {channel}"
                 );
                 pending.clear();
             }
@@ -1629,15 +1503,8 @@ async fn forwarded_inputs_recovered_once_pg() {
         false,
         "",
     ));
-    let mut history: Vec<_> = messages.iter().rev().cloned().collect();
-    history.push(discord_message(
-        channel,
-        bot,
-        CURRENT_BOT_ID,
-        true,
-        "previous response",
-    ));
-    let api = TestCatchUpApi::new(Vec::new()).with_phase2_messages(history);
+    let api = TestCatchUpApi::new(Vec::new())
+        .with_scripted_fetches(vec![Ok(messages.clone()), Ok(Vec::new())]);
     for _ in 0..2 {
         run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
     }

@@ -157,6 +157,7 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
                         "/api/v10/users/@me" => (Code::OK, Json(json!({"id":"99","username":"bot","discriminator":"0","bot":true}))),
                         "/api/v10/channels/42/messages" => (Code::OK, Json(json!([]))),
                         "/api/v10/channels/42" => (Code::OK, Json(json!({"id":"42","type":11,"name":"thread","guild_id":"12","parent_id":"41"}))),
+                        "/api/v10/channels/86030061/messages/8" => (Code::OK, Json(json!({"components":[{"type":17,"components":[{"type":10,"content":"### t"},{"type":10,"content":"pwd"}]}]}))),
                         "/api/v10/channels/86030061" => (Code::OK, Json(json!({"id":"86030061","type":0,"name":"desk","guild_id":"12"}))),
                         "/api/v10/channels/860302" => (Code::OK, Json(json!({"id":"860302","type":11,"name":"known","guild_id":"12","parent_id":"860301"}))),
                         "/api/v10/channels/860303" => (Code::OK, Json(json!({"id":"860303","type":11,"name":"unknown","guild_id":"12"}))),
@@ -582,6 +583,7 @@ async fn reusable_card_second_action_uses_new_revision() {
     f.finish().await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn claude_continue_button_delivers_once_across_restart_pg() {
     use crate::services::chat::outbound::answer_port::GatewayPort;
@@ -643,8 +645,63 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
     assert_eq!(inputs.len(), 1);
     assert_eq!(inputs[0]["text"], "이어서 진행해 주세요.");
 
+    use crate::services::chat::actions::stop::{NO_ACTIVE_TURN_RESPONSE, command_text};
+    use crate::services::chat::stop::begin_user_stop;
     use crate::services::provider::CancelToken;
-    use crate::services::turn_summary_line::quota::TEST_CLAUDE_ACCOUNTS;
+    use crate::services::provider_auth_profile::ProviderAuthOverlay;
+    use crate::services::turn_summary_line::quota::record_launch;
+    use adk_runtime::services::cswap::CswapService;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let cswap = dir.path().join("cswap");
+    let (list, reads) = (cswap.with_extension("json"), cswap.with_extension("reads"));
+    std::fs::write(
+        &cswap,
+        "#!/bin/sh\ncat \"$0.json\" && echo read >> \"$0.reads\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&cswap, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _cswap = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_CSWAP_PATH",
+        &cswap,
+    );
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        dir.path(),
+    );
+    let login = |number: Option<u64>| {
+        let now = chrono::Utc::now();
+        let reset = (now + chrono::Duration::hours(5)).to_rfc3339();
+        let usage = json!({"fiveHour":{"pct":15,"resetsAt":reset}});
+        let row = json!({"number":number,"active":true,"usageStatus":"ok",
+            "usageFetchedAt":now.to_rfc3339(),"usage":usage});
+        let body = number.map(|_| json!({"activeAccountNumber":number,"accounts":[row]}));
+        std::fs::write(
+            &list,
+            body.map_or_else(String::new, |body| body.to_string()),
+        )
+        .unwrap();
+    };
+    let launch = async |number| {
+        login(number);
+        let _ = std::fs::remove_file(&reads);
+        record_launch(
+            Some(42),
+            ProviderAuthOverlay::default_for(ProviderKind::Claude),
+        )
+        .unwrap();
+        for _ in 0..500 {
+            if reads.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    login(Some(1));
+    CswapService::global()
+        .list_accounts("fixture".into(), None)
+        .await
+        .unwrap();
     let shared = super::super::make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
     f.cache.claude_turns = shared.http.claude_turns.clone();
     let mut port = port;
@@ -676,9 +733,13 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
         };
         post.id
     };
-    let switched = (Some(1), Some(2));
+    let stop = async || {
+        command_text(&begin_user_stop(&shared, &ProviderKind::Claude, channel, "!stop").await)
+    };
+    launch(Some(1)).await;
+    login(Some(2));
     shared.http.claude_turns.insert(channel, turn.clone());
-    let first = TEST_CLAUDE_ACCOUNTS.scope(switched, failed(input)).await;
+    let first = failed(input).await;
     f.token = continuation_token(first);
     turn.cancel.mark_completion_cleanup();
     turn.cancel.cancelled.store(true, Ordering::Release);
@@ -689,11 +750,35 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
             .unwrap()
             .is_none()
     );
-    TEST_CLAUDE_ACCOUNTS
-        .scope(switched, f.recover())
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    f.mock.lock().unwrap().hold = Some((entered.clone(), release.clone()));
+    let accepted = async {
+        entered.notified().await;
+        let body: Value = sqlx::query_scalar(
+            "SELECT pending_payload FROM discord_chat_cards WHERE card_token=$1",
+        )
+        .bind(&f.token)
+        .fetch_one(&f.pool)
         .await
         .unwrap();
+        let claimed = claim_pending(&f.pool, "", &body).await;
+        let stopped = stop().await;
+        release.notify_one();
+        assert!(claimed);
+        assert_eq!(stopped, NO_ACTIVE_TURN_RESPONSE);
+    };
+    let (resumed, ()) = await_within(async { tokio::join!(f.recover(), accepted) }, WAIT_CAP).await;
+    resumed.unwrap();
     f.recover().await.unwrap();
+    let closed: bool = sqlx::query_scalar(
+        "SELECT status='closed' AND delivery_state='confirmed' FROM discord_chat_cards WHERE card_token=$1",
+    )
+    .bind(&f.token)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert!(closed);
+    shared.http.claude_turns.insert(channel, turn.clone());
     {
         let m = f.mock.lock().unwrap();
         assert_eq!(m.inputs.len(), 2);
@@ -706,12 +791,9 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
         assert_eq!(edit["embeds"], json!([]));
         assert_eq!(edit["components"], json!([]));
     }
-    let second = TEST_CLAUDE_ACCOUNTS.scope(switched, failed(input)).await;
+    let second = failed(input).await;
     f.token = continuation_token(second);
-    TEST_CLAUDE_ACCOUNTS
-        .scope(switched, f.recover())
-        .await
-        .unwrap();
+    f.recover().await.unwrap();
     assert_eq!(f.mock.lock().unwrap().inputs.len(), 2);
     assert_eq!(
         f.mock.lock().unwrap().sent.last().unwrap()["components"][0]["components"][0]["label"],
@@ -727,7 +809,11 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
     f.recover().await.unwrap();
     assert_eq!(f.mock.lock().unwrap().inputs.len(), 3);
 
-    for case in ["same", "invalid", "next", "stop", "restart"] {
+    for case in [
+        "same", "unread", "invalid", "ended", "next", "stop", "restart",
+    ] {
+        launch(Some(if case == "same" { 2 } else { 1 })).await;
+        login((case != "unread").then_some(2));
         let mut candidate = ClaudeTurn {
             session: case.into(),
             cancel: Arc::new(CancelToken::new()),
@@ -736,29 +822,26 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
         if case == "invalid" {
             candidate.model = Some("no-such-claude-model".into());
         }
-        let cancel = candidate.cancel.clone();
         shared.http.claude_turns.insert(channel, candidate);
-        let accounts = if case == "same" {
-            (Some(2), Some(2))
-        } else {
-            switched
-        };
-        let post = TEST_CLAUDE_ACCOUNTS.scope(accounts, failed(input)).await;
+        if case == "ended" {
+            assert_eq!(stop().await, NO_ACTIVE_TURN_RESPONSE);
+        }
+        let post = failed(input).await;
         f.token = continuation_token(post);
         match case {
             "next" => {
                 shared.last_message_ids.insert(channel, input + 1);
             }
-            "stop" => cancel.publish_cancel("user"),
+            "stop" => {
+                assert_eq!(stop().await, "이어가지 않을게요.");
+                assert_eq!(stop().await, NO_ACTIVE_TURN_RESPONSE);
+            }
             "restart" => {
                 shared.http.claude_turns.remove(&channel);
             }
             _ => {}
         }
-        TEST_CLAUDE_ACCOUNTS
-            .scope(accounts, f.recover())
-            .await
-            .unwrap();
+        f.recover().await.unwrap();
         shared.last_message_ids.remove(&channel);
         let m = f.mock.lock().unwrap();
         assert_eq!(m.inputs.len(), 3, "{case}");
@@ -779,15 +862,13 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
             ..turn
         },
     );
+    launch(None).await;
+    login(Some(2));
     for _ in 0..2 {
-        let unknown = (None, Some(2));
-        let post = TEST_CLAUDE_ACCOUNTS.scope(unknown, failed(input)).await;
+        let post = failed(input).await;
         f.token = continuation_token(post);
-        TEST_CLAUDE_ACCOUNTS
-            .scope(unknown, f.recover())
-            .await
-            .unwrap();
-        assert_eq!(f.mock.lock().unwrap().inputs.len(), 4);
+        f.recover().await.unwrap();
+        assert_eq!(f.mock.lock().unwrap().inputs.len(), 3);
     }
     shared.http.claude_turns.remove(&channel);
     f.finish().await;
@@ -1891,6 +1972,53 @@ fn a_card_reports_one_pick_and_distinguishes_a_window_close_pg() {
 
 #[cfg(unix)]
 #[test]
+fn pending_codex_trust_reports_the_unregistered_folder_once_pg() {
+    let host = crate::services::session_host::HostKind::HerdrCore;
+    provider_desk(
+        Some(ProviderKind::Codex),
+        host,
+        (86_032_780, Some(86_032_781)),
+        true,
+        async |desk| {
+            let dir = desk
+                .rig
+                .root
+                .path()
+                .canonicalize()
+                .unwrap()
+                .join("unregistered folder");
+            std::fs::create_dir(&dir).unwrap();
+            {
+                let mut world = desk.core.world();
+                world.startup_trust = true;
+                world.sessions[0].cwd = json!(dir);
+            }
+            desk.ask("permission", "").await;
+            let card = desk.shown(1).await;
+            let body = card.to_string();
+            assert!(
+                body.contains(dir.to_str().unwrap())
+                    && body.contains("test-node")
+                    && body.contains("훅이 명령"),
+                "{card}"
+            );
+            assert_eq!(
+                buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
+                ["신뢰", "거절"]
+            );
+            desk.tick().await;
+            desk.core.world().sessions[0].report("idle");
+            desk.tick().await;
+            desk.disabled(1).await;
+            assert!(!desk.press(1, &card, 0).await);
+            assert_eq!(desk.posts(), 1);
+            assert!(desk.keys().is_empty() && desk.core.world().sessions[0].typed.is_empty());
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_pending_folder_trust_checks_the_same_host_and_directory_pg() {
     use super::super::watch::activity::choice_window::CHOICE_WINDOWS;
     use crate::services::session_host::{HostKind, registry::attach_command};
@@ -2986,6 +3114,88 @@ E
 
 #[cfg(unix)]
 #[test]
+fn an_incomplete_command_leaves_only_refusal_pg() {
+    use crate::services::session_host::HostKind::HerdrCore;
+    use Fault::*;
+    enum Fault {
+        ShortBodyOnEdit,
+        ShortBodyOnRead,
+        ShortUpload,
+        FailedUpload,
+        MissingFile,
+        BadFile(&'static str, Value),
+    }
+    on_desk(HerdrCore, (86_032_770, None), async |desk| {
+        let cases = [
+            ShortBodyOnEdit,
+            ShortBodyOnRead,
+            ShortUpload,
+            FailedUpload,
+            MissingFile,
+            BadFile("/file/attachment_id", Value::Null),
+            BadFile("/file/attachment_id", json!("502")),
+            BadFile("/name", json!("wrong.txt")),
+            BadFile("/size", json!(1)),
+        ];
+        for (index, fault) in cases.into_iter().enumerate() {
+            let id = index as u64 + 1;
+            let inline = matches!(fault, ShortBodyOnEdit | ShortBodyOnRead);
+            let command = format!(
+                "printf '%s' {}",
+                "a".repeat(if inline { 901 } else { 4300 })
+            );
+            {
+                let mut http = desk.discord.lock().unwrap();
+                http.cut_body = matches!(fault, ShortBodyOnEdit);
+                http.cut_upload = matches!(fault, ShortUpload);
+                http.refuse_upload = matches!(fault, FailedUpload);
+            }
+            let request = desk.permission("Bash", json!({"tool_input":{"command":command}}));
+            let mut card = desk.shown(id).await;
+            let changed_after_post = {
+                let mut http = desk.discord.lock().unwrap();
+                match fault {
+                    ShortBodyOnEdit | ShortUpload | FailedUpload => false,
+                    ShortBodyOnRead => {
+                        assert!(card.to_string().contains(&command));
+                        http.cut_body = true;
+                        true
+                    }
+                    MissingFile => {
+                        http.upload = None;
+                        true
+                    }
+                    BadFile(path, value) => {
+                        let (_, _, parts) = http.upload.as_mut().unwrap();
+                        *parts[0]["components"][2].pointer_mut(path).unwrap() = value;
+                        true
+                    }
+                }
+            };
+            if changed_after_post {
+                assert!(!desk.press(id, &card, 0).await);
+                desk.discord.lock().unwrap().cut_body = false;
+                desk.card(Method::PATCH, id, "거절만").await;
+                assert!(!desk.press(id, &card, 0).await);
+                card = desk.shown(id).await;
+            }
+            assert_eq!(
+                buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
+                ["거절"]
+            );
+            assert!(desk.press(id, &card, 0).await);
+            assert_eq!(
+                request.await.unwrap()["hookSpecificOutput"]["decision"]["behavior"],
+                "deny"
+            );
+            desk.disabled(id).await;
+        }
+        assert!(desk.keys().is_empty());
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
     let kind = crate::services::session_host::HostKind::HerdrCore;
     on_desk(kind, (86_030_004, None), async |desk| {
@@ -3070,17 +3280,6 @@ fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
             )
         );
         assert!(card.to_string().contains("echo before TOKEN=***"));
-        assert!(!desk.press(8, &card, 0).await);
-        for (path, value) in [
-            ("/file/attachment_id", Value::Null),
-            ("/name", json!("wrong.txt")),
-            ("/size", json!(upload.1.chars().count())),
-        ] {
-            let mut changed = upload.clone();
-            *changed.2[0]["components"][2].pointer_mut(path).unwrap() = value;
-            desk.discord.lock().unwrap().upload = Some(changed);
-            assert!(!desk.press(8, &card, 0).await, "{path}");
-        }
         let mut minimal = upload;
         let file = minimal.2[0]["components"][2].as_object_mut().unwrap();
         file.remove("name");
@@ -3354,6 +3553,164 @@ const CLAUDE_MODELS: &str = r#"Select model
   ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel"#;
 
 #[cfg(unix)]
+const CLAUDE_DEFAULT: &str = r#"Select model
+  Your pick is the default for new sessions. For other models, use --model.
+  ❯ 1.  Default (recommended) ✔  Opus 5.6 · For complex work and everyday tasks
+    2.  Opus 5.6                 For complex work and everyday tasks
+    3.  Fable 5.2                For your toughest challenges
+    4.  Sonnet 5.6               Most efficient for simpler tasks
+    5.  Haiku 5.5                Fastest for quick answers
+    ▸   More models
+  ◐ Medium effort (default) ←/→ to adjust
+  Use /fast to turn on fast mode (Opus 5.5).
+  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel"#;
+
+#[cfg(unix)]
+const CODEX_MODELS: &str = r#"Select Model and Effort
+
+
+  1. GPT-6.3 Astra          Our most capable and intuitive model.
+  2. GPT-6.2 Astra          Previous generation model for complex coding and professional work.
+› 3. GPT-6.2 Sol (current)  Fast, go-to model for coding and everyday work.
+  4. GPT-6.1 Terra          Efficient model that excels at visual understanding and computer use.
+  5. GPT-6.1 Sol            Previous generation model for coding and everyday work.
+  6. GPT-6 Astra            Previous generation model for complex coding and professional work.
+  7. GPT-6 Sol              Legacy model for coding and everyday work.
+  8. GPT-6 Luna             Fast and affordable model for easier tasks.
+↓
+  enter select · esc back"#;
+
+#[cfg(unix)]
+const EFFORT: &str = r#"Select Reasoning Level for GPT-6.2 Sol
+› 1. Low (default)    Fast responses with lighter reasoning
+  2. Medium           Balances speed and reasoning depth for everyday tasks
+  3. High             Greater reasoning depth for complex problems
+  4. Extra high       Extra high reasoning depth for complex problems
+  5. More reasoning…  Max and Ultra consume usage limits faster
+  enter default · s session · esc back"#;
+
+#[cfg(unix)]
+const CURRENT_EFFORT: &str = r#"Select Reasoning Level for GPT-6.2 Sol
+  1. Low (default) (current)  Fast responses with lighter reasoning
+› 2. Medium                   Balances speed and reasoning depth for everyday tasks
+  3. High                     Greater reasoning depth for complex problems
+  4. Extra high               Extra high reasoning depth for complex problems
+  5. More reasoning…          Max and Ultra consume usage limits faster
+  enter default · s session · esc back"#;
+
+#[cfg(unix)]
+#[test]
+fn codex_effort_replaces_the_model_card_even_after_a_lost_reply_pg() {
+    use crate::services::session_host::HostKind::HerdrCore;
+    for thread in [false, true] {
+        let id = 86_032_760 + u64::from(thread);
+        provider_desk(
+            Some(ProviderKind::Codex),
+            HerdrCore,
+            (id, thread.then_some(id + 2)),
+            false,
+            async |desk| {
+                {
+                    let mut host = desk.core.world();
+                    host.sessions[0].report("idle");
+                    host.sessions[0].screen = CODEX_MODELS.to_owned();
+                    host.lose_reply = thread;
+                    host.on_key = Some(Box::new(move |session, key| {
+                        session.screen = match key {
+                            "3" if thread => CURRENT_EFFORT.to_owned(),
+                            "3" => EFFORT.to_owned(),
+                            "1" => String::new(),
+                            _ => panic!("unexpected menu key {key}"),
+                        };
+                    }));
+                }
+                desk.tick().await;
+                let model = desk.shown(1).await;
+                assert!(desk.press(1, &model, 2).await);
+                desk.closed_with(
+                    1,
+                    if thread {
+                        "보냈는지 확인하지 못했어요"
+                    } else {
+                        "앞 메뉴가 닫혔어요"
+                    },
+                )
+                .await;
+                desk.core.world().incomplete_screen = true;
+                desk.tick().await;
+                desk.tick().await;
+                let effort = desk.shown(2).await;
+                assert!(!desk.press(1, &model, 1).await);
+                assert_eq!(desk.keys(), ["3"]);
+                assert_eq!(
+                    super::super::session_choice::waiting(&desk.rig.shared, id).await,
+                    Ok(None)
+                );
+                let labels: Vec<_> = buttons(&effort).into_iter().map(|b| b.0).collect();
+                assert_eq!(
+                    labels,
+                    [
+                        if thread {
+                            "1. Low (default) (current)"
+                        } else {
+                            "1. Low (default)"
+                        },
+                        "2. Medium",
+                        "3. High",
+                        "4. Extra high",
+                        "5. More reasoning…",
+                    ]
+                );
+                let shown = effort.to_string();
+                assert!(shown.contains("Select Reasoning Level for GPT-6.2 Sol"));
+                assert!(shown.contains("Max and Ultra consume usage limits faster"));
+                let (a, b) = tokio::join!(desk.press(2, &effort, 0), desk.press(2, &effort, 0));
+                assert_ne!(a, b);
+                desk.closed_with(2, "앞 메뉴가 닫혔어요").await;
+                desk.tick().await;
+                assert_eq!(desk.keys(), ["3", "1"]);
+                assert_eq!(desk.posts(), 2);
+            },
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_recovered_screen_checks_the_new_menu_before_sending_pg() {
+    let host = crate::services::session_host::HostKind::HerdrCore;
+    provider_desk(
+        Some(ProviderKind::Codex),
+        host,
+        (86_032_800, None),
+        false,
+        async |desk| {
+            {
+                let mut world = desk.core.world();
+                world.sessions[0].report("idle");
+                world.sessions[0].screen = CODEX_MODELS.to_owned();
+            }
+            desk.tick().await;
+            let first = desk.shown(1).await;
+            desk.core.world().sessions[0].screen = EFFORT.to_owned();
+            desk.core.world().incomplete_screen = true;
+            assert!(desk.press(1, &first, 0).await);
+            desk.closed_with(1, "창이 바뀌어").await;
+            desk.tick().await;
+            let effort = desk.shown(2).await;
+            desk.core.world().sessions[0].screen = format!(
+                "{EFFORT}\nSelect login method:\n > 1. Continue with Google\n   2. Use enterprise SSO"
+            );
+            assert!(desk.press(2, &effort, 0).await);
+            desk.closed_with(2, "창이 바뀌어").await;
+            desk.tick().await;
+            assert_eq!(desk.posts(), 2);
+            assert!(desk.keys().is_empty());
+        },
+    );
+}
+
+#[cfg(unix)]
 #[test]
 fn a_menu_click_cannot_answer_a_login_that_replaced_it_pg() {
     let host = crate::services::session_host::HostKind::HerdrCore;
@@ -3385,13 +3742,7 @@ fn incomplete_screen_reads_preserve_the_model_card_and_its_pending_pick_pg() {
         {
             let mut world = desk.core.world();
             world.sessions[0].report("idle");
-            world.sessions[0].screen = CLAUDE_MODELS
-                .replace("Sonnet 5.6 ✔", "Sonnet 5.6")
-                .replace("Default (recommended)", "Default (recommended) ✔")
-                .replace(
-                    "Use /fast to turn on fast mode (Opus 5.5).",
-                    "Fast mode is on (/fast). Switching models can turn it off.",
-                );
+            world.sessions[0].screen = CLAUDE_DEFAULT.to_owned();
             world.on_key = Some(Box::new(|session, _| session.screen.clear()));
         }
         desk.tick().await;
@@ -3413,19 +3764,6 @@ fn incomplete_screen_reads_preserve_the_model_card_and_its_pending_pick_pg() {
 #[test]
 fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
     use crate::services::session_host::HostKind::HerdrCore;
-    let codex = r#"Select Model and Effort
-
-
-  1. GPT-6.3 Astra          Our most capable and intuitive model.
-  2. GPT-6.2 Astra          Previous generation model for complex coding and professional work.
-› 3. GPT-6.2 Sol (current)  Fast, go-to model for coding and everyday work.
-  4. GPT-6.1 Terra          Efficient model that excels at visual understanding and computer use.
-  5. GPT-6.1 Sol            Previous generation model for coding and everyday work.
-  6. GPT-6 Astra            Previous generation model for complex coding and professional work.
-  7. GPT-6 Sol              Legacy model for coding and everyday work.
-  8. GPT-6 Luna             Fast and affordable model for easier tasks.
-↓
-  enter select · esc back"#;
     let models = &[
         "1. Default (recommended)",
         "2. Opus 5.6",
@@ -3452,7 +3790,7 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
         ),
         (
             ProviderKind::Codex,
-            codex,
+            CODEX_MODELS,
             gpt,
             "Fast and affordable model for easier tasks.",
         ),

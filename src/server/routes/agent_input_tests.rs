@@ -1091,6 +1091,13 @@ esac
             assert!(!edit.contains("까지") && !edit.contains("/handoff/"));
             let card = sent.get().unwrap();
             assert_eq!(card["content"], "");
+            let hint = "처음 여는 화면이면 위쪽 마우스 모양을 한 번 눌러 꺼 주세요. 그러면 누른 자리가 눌려요.";
+            assert_eq!(
+                card["embeds"][0]["description"],
+                format!("{hint}\n이유 · 본인 인증이 필요해요."),
+                "{case}"
+            );
+            assert!(!card["embeds"].to_string().contains("node-a"));
             assert_eq!(
                 card["embeds"][0]["footer"]["text"],
                 "TailRemote · 전체 화면"
@@ -1159,6 +1166,7 @@ esac
                 register_inject_runtime(&late, &[channel], Some(pool.clone())).await;
             }
             wait_for_closed_card(&bot, "끝났").await;
+            assert!(!bot.every_write().last().unwrap().contains(hint));
             assert!(!root.path().join("virtual").exists());
             assert!(!root.path().join("handoff-display").exists());
             let messages = queue_texts(&runtime, channel).await;

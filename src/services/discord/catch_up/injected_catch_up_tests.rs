@@ -19,7 +19,7 @@ fn checkpoint(shared: &chat::SharedData, channel_id: ChannelId) -> Option<u64> {
 }
 
 #[cfg(test)]
-async fn phase2_after(
+async fn retry_after_injection(
     shared: &Arc<chat::SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -46,7 +46,7 @@ async fn phase2_after(
         .await;
     }
     dispatched::record_joined(provider, channel_id, injected).unwrap();
-    let api = TestCatchUpApi::new(Vec::new()).with_phase2_messages(vec![
+    let api = TestCatchUpApi::new(vec![
         discord_message(
             channel_id,
             fresh_id,
@@ -60,13 +60,6 @@ async fn phase2_after(
             HUMAN_ID,
             false,
             "typed into the busy turn",
-        ),
-        discord_message(
-            channel_id,
-            bot_id,
-            CURRENT_BOT_ID,
-            true,
-            "previous bot response",
         ),
     ]);
     run_catch_up_sweep(CatchUpDeps::new(&api, shared, provider)).await;
@@ -100,7 +93,7 @@ async fn phase1_skips_a_message_the_ring_records_and_passes_it() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn phase2_passes_an_injected_message_unless_the_queue_also_holds_it() {
+async fn recovery_passes_an_injected_message_unless_the_queue_also_holds_it() {
     let _root = scoped_runtime_root();
     let shared = chat::make_shared_data_for_tests();
     authorize(&shared).await;
@@ -112,7 +105,7 @@ async fn phase2_passes_an_injected_message_unless_the_queue_also_holds_it() {
             crate::services::chat::catch_up::fixtures::ready_for_recovery_tests(channel_id);
         let injected = message_id_with_age(21 + n as u64, Duration::from_secs(120));
         let (retry, bot) =
-            phase2_after(&shared, &provider, channel_id, injected, also_queued).await;
+            retry_after_injection(&shared, &provider, channel_id, injected, also_queued).await;
         assert_eq!(retry, if also_queued { bot } else { injected.get() });
     }
 }
@@ -189,11 +182,7 @@ async fn phase1_preserves_queued_inputs_when_live_intake_fills_last_slot() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn both_phases_refresh_custody_without_replaying_an_answered_command() {
-    use super::super::{
-        CatchUpChannelCandidate, SweepBotIds, SweepContext, SweepState, phase1_sweep, phase2_sweep,
-        scan_progress,
-    };
+async fn retry_refreshes_custody_without_replaying_an_answered_command() {
     let root = scoped_runtime_root();
     let shared = chat::make_shared_data_for_tests();
     authorize(&shared).await;
@@ -221,14 +210,7 @@ async fn both_phases_refresh_custody_without_replaying_an_answered_command() {
     ];
     let first_page = history.clone();
     history.insert(0, human(fresh, "new input"));
-    history.push(discord_message(
-        channel,
-        anchor,
-        CURRENT_BOT_ID,
-        true,
-        "earlier response",
-    ));
-    let api = TestCatchUpApi::new(first_page).with_phase2_messages(history);
+    let api = TestCatchUpApi::new(first_page);
     write_checkpoint(root.path(), &provider, channel, anchor.get());
     shared.last_message_ids.insert(channel, anchor.get());
     for i in 0..MAX_INTERVENTIONS_PER_CHANNEL {
@@ -243,28 +225,8 @@ async fn both_phases_refresh_custody_without_replaying_an_answered_command() {
         )
         .await;
     }
-    let candidate = CatchUpChannelCandidate {
-        channel_id: channel,
-        disk_checkpoint: Some(anchor.get()),
-        checkpoint_path: None,
-        thread_created_at: None,
-        fallback_name: None,
-    };
-    let context = SweepContext {
-        deps: CatchUpDeps::new(&api, &shared, &provider),
-        scan_wall_time: chrono::Utc::now(),
-        scan_instant: Instant::now(),
-        max_age: Duration::from_secs(300),
-        current_bot_user_id: Some(CURRENT_BOT_ID),
-        foreign_channels: HashSet::new(),
-    };
-    let bots = SweepBotIds::resolve(&context).await;
-    let mut state = SweepState::default();
-    let mut binding = None;
-    let first =
-        phase1_sweep::scan_channel(&context, &candidate, &mut state, &mut binding, &bots).await;
-    assert_eq!(first.recovered, 0);
-    assert_eq!(state.open_barriers[&channel].barrier, held.get());
+    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
+    assert_eq!(checkpoint(&shared, channel), Some(anchor.get()));
     let handle = shared.mailbox(channel);
     handle.v2_arm_head_for_tests("held-input").await.unwrap();
     let receipt = handle
@@ -276,24 +238,14 @@ async fn both_phases_refresh_custody_without_replaying_an_answered_command() {
         .await;
     receipt.unwrap();
     dispatched::record_joined(&provider, channel, injected).unwrap();
-    let second = phase2_sweep::scan_channel(
-        &context,
-        &candidate,
-        &mut state,
-        &mut binding,
-        &bots,
-        first.recent,
-    )
-    .await;
+    let api = TestCatchUpApi::new(history);
+    super::super::catch_up_missed_messages_with_api(&api, &shared, &provider).await;
     let queued = queued_sources(&shared, channel)
         .await
         .into_iter()
         .filter(|m| [held, injected, command, fresh].contains(m))
         .collect::<Vec<_>>();
-    assert_eq!((second, queued), (1, vec![fresh]));
-    assert_eq!(checkpoint(&shared, channel), Some(anchor.get()));
-    assert_eq!(scan_progress::read(channel), Some(anchor.get()));
-    assert_eq!(state.open_barriers[&channel].barrier, held.get());
+    assert_eq!(queued, [fresh]);
 }
 
 #[cfg(unix)]

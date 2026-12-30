@@ -263,7 +263,10 @@ pub async fn promote(
     let admitted = sqlx::query("UPDATE intake_outbox SET status='pending',routing_state='admitted',owner_instance_id=$2,owner_generation=$3,target_instance_id=$2,admission_kind=CASE WHEN forwarded_by_instance_id=$2 THEN 'local' ELSE 'forwarded' END
         WHERE id=$1 AND routing_state='held' AND EXISTS (SELECT FROM intake_session_owners
             WHERE provider=$4 AND raw_channel_id=$5 AND owner_instance_id=$2
-              AND generation=$3 AND status='active' AND routing_cleanup IS NULL FOR SHARE)")
+              AND generation=$3 AND status='active' AND routing_cleanup IS NULL
+              AND NOT EXISTS (SELECT FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
+                JOIN projects p ON p.id=i.project_id WHERE r.id=project_handoff_id
+                  AND (p.control='stopping' OR r.state<>'settled' AND r.evidence->'cancel'='true')) FOR SHARE)")
         .bind(delivery).bind(target).bind(generation).bind(id.provider()).bind(id.raw_channel_id()).execute(&mut *tx).await?;
     if admitted.rows_affected() != 1 {
         return Ok(false);

@@ -58,9 +58,21 @@ fn menu(provider: &str, screen: &str) -> Option<ChoiceRequest> {
         ))
         .unwrap()
     });
+    static EFFORT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?m)^ *(Select Reasoning Level for GPT-[0-9]+\.[0-9]+ [A-Za-z]+) *\n\s*",
+            r"((?:› )?1\. Low \(default\)(?: \(current\))? {2,}Fast responses with lighter reasoning *\n",
+            r" *(?:› )?2\. Medium {2,}Balances speed and reasoning depth for everyday tasks *\n",
+            r" *(?:› )?3\. High {2,}Greater reasoning depth for complex problems *\n",
+            r" *(?:› )?4\. Extra high {2,}Extra high reasoning depth for complex problems *\n",
+            r" *(?:› )?5\. More reasoning… {2,}Max and Ultra consume usage limits faster *\n)",
+            r"\s*enter default · s session · esc back\s*\z"
+        ))
+        .unwrap()
+    });
     let menu = match provider {
         "claude" => CLAUDE.captures(screen),
-        "codex" => CODEX.captures(screen),
+        "codex" => CODEX.captures(screen).or_else(|| EFFORT.captures(screen)),
         _ => None,
     }?;
     let cursor = ['❯', '›'];
@@ -102,7 +114,8 @@ impl ChoiceWindow {
         self.record.as_ref().is_some_and(|r| {
             r.kind == Some(BlockedKind::Permission)
                 && (r.status_id.as_deref() == Some("startup/trust")
-                    || self.owner.provider == "claude"
+                    || (self.owner.provider == "claude"
+                        || self.owner.provider == ProviderKind::Antigravity.as_str())
                         && r.status_id.is_none()
                         && r.says("trust this folder"))
         })
@@ -134,7 +147,36 @@ impl ChoiceWindow {
 const TRUST_WAIT: &str = "폴더 신뢰 확인에서 멈췄어요.";
 pub const TRUST: &str = "이 폴더를 신뢰할지 직접 결정해 주세요.";
 
-pub fn trust_window_text(owner: &HostedOwner, location: Option<&HostedLocation>) -> String {
+pub fn trust_window_text(record: &HostedExecution) -> Option<String> {
+    use crate::domain::tool_summary::CardText::Permission;
+    use crate::domain::tool_text::CardChanges;
+    let owner = &record.owner;
+    let location = record.location.as_ref();
+    let channel = owner.channel_id.parse::<u64>().ok()?;
+    {
+        let windows = CHOICE_WINDOWS.borrow();
+        let current = windows.get(&channel)?.as_ref()?;
+        if current.nonce != record.execution_nonce
+            || current.owner != *owner
+            || current.location != record.location
+            || !current.folder_trust()
+        {
+            return None;
+        }
+    }
+    let folder = registry::working_dir(record)
+        .and_then(|dir| {
+            let path = dir.to_str()?;
+            let mut changes = CardChanges::default();
+            let shown = Permission.render(path, &mut changes);
+            (dir.is_absolute()
+                && !path.chars().any(char::is_control)
+                && !path.contains('`')
+                && changes.unchanged_except_home()
+                && shown.len() <= 1024)
+                .then(|| format!(" 폴더 `{shown}`."))
+        })
+        .unwrap_or_default();
     let safe = |value: &str| {
         (!value.is_empty()
             && value.len() <= 128
@@ -169,9 +211,9 @@ pub fn trust_window_text(owner: &HostedOwner, location: Option<&HostedLocation>)
             ))
         })
         .unwrap_or_else(|| "터미널 목록에서 열고".into());
-    format!(
-        "{TRUST_WAIT} {node}에서 {session} 창을 {open} 창에 표시된 폴더를 본 뒤 직접 답해 주세요. {TRUST}"
-    )
+    Some(format!(
+        "{TRUST_WAIT}{folder} 폴더 설정과 훅이 명령을 실행할 수 있어요. {node}에서 {session} 창을 {open} 창에 표시된 폴더를 본 뒤 직접 답해 주세요. {TRUST}"
+    ))
 }
 
 pub(crate) fn is_trust_window_text(text: &str) -> bool {

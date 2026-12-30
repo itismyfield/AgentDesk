@@ -69,11 +69,12 @@ pub fn stable_host_identity() -> Option<String> {
         .find(|id| !id.is_empty())
 }
 
+fn valid_execution_nonce(nonce: &str) -> bool {
+    nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 pub fn context_path(provider: &str, nonce: &str) -> io::Result<PathBuf> {
-    if !matches!(provider, "claude" | "codex" | "antigravity")
-        || nonce.len() != 32
-        || !nonce.bytes().all(|b| b.is_ascii_hexdigit())
-    {
+    if !matches!(provider, "claude" | "codex" | "antigravity") || !valid_execution_nonce(nonce) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid context identity",
@@ -114,6 +115,12 @@ pub fn observe_spawn_nonce_marker(tmux: &str) -> SpawnNonceMarker {
 }
 
 pub(crate) const CONTEXT_ENV: &str = "AGENTDESK_BINDING_CONTEXT";
+
+pub fn inherited_execution_nonce() -> Option<String> {
+    let path = PathBuf::from(std::env::var_os(CONTEXT_ENV)?);
+    let nonce = path.file_stem()?.to_str()?;
+    valid_execution_nonce(nonce).then(|| nonce.to_owned())
+}
 pub const BINDING_HEADER: &str = "x-agentdesk-binding-context";
 const CONTEXT_LIMIT: u64 = 16 * 1024;
 const HEADER_LIMIT: usize = 32 * 1024;

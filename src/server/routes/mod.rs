@@ -13,6 +13,7 @@ pub(in crate::server) mod agents_turn_target {
     pub(in crate::server) mod rotation;
 }
 pub mod analytics;
+mod api_friction;
 #[cfg(test)]
 mod api_transport_tests;
 pub mod auth;

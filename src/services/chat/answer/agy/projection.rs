@@ -272,9 +272,6 @@ impl Projection for AgyProjection {
             discord_message_started_at_millis, persist_native_completion_cas_db,
         };
         use crate::domain::ids::MessageId;
-        use crate::services::api_friction::{
-            ApiFrictionRecordContext, extract_api_friction_reports, store_api_friction_reports,
-        };
         use crate::services::chat::finish::terminal_handler::writer_completion::{
             measure_completion, note_last_turn, record_completion, record_effects, turn_role,
         };
@@ -339,12 +336,6 @@ impl Projection for AgyProjection {
             confirmed_at,
         };
         let stopped = outcome == crate::db::turns::TerminalOutcome::Cancelled;
-        let friction = extract_api_friction_reports(body.unwrap_or_default());
-        let body = match friction.cleaned_response.as_str() {
-            _ if friction.reports.is_empty() => body,
-            "" => Some("NO_REPLY"),
-            cleaned => Some(cleaned),
-        };
         let events = metadata.events(outcome, body);
         let sourced = match source {
             Some(row) => {
@@ -474,13 +465,6 @@ impl Projection for AgyProjection {
         steering::delivered(&mut tx, lease.key, execution, &receipt, usage)
             .await
             .map_err(|error| error.to_string())?;
-        let context = ApiFrictionRecordContext {
-            channel_id: channel,
-            session_key: session_key.as_deref(),
-            provider,
-            turn_id: &turn,
-        };
-        store_api_friction_reports(&mut tx, &context, &friction).await?;
         let (mut measured, mut recorded) = (None, None);
         if let Some((ended, role)) = &completed {
             if !stopped {
@@ -535,7 +519,7 @@ impl Projection for AgyProjection {
                 &ended,
                 &role,
                 None,
-                friction.cleaned_response,
+                body.unwrap_or_default().to_owned(),
                 events.as_deref().unwrap_or_default(),
             ))
             .await;

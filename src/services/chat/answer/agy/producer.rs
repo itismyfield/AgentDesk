@@ -1552,8 +1552,7 @@ impl<P: LiveTransport, L: DeliveryLease, J: Projection + Sync> RecordedObserver
     #[cfg(unix)]
     fn screen_permission(&self) -> Option<String> {
         use crate::services::chat::watch::activity::choice_window::trust_window_text;
-        let record = &self.selected.record;
-        Some(trust_window_text(&record.owner, record.location.as_ref()))
+        trust_window_text(&self.selected.record)
     }
 
     fn on_handed_off(&mut self) {

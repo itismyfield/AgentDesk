@@ -718,6 +718,15 @@ pub async fn dispatch_channel_edit(
     message_id: MessageId,
     edit: impl serde::Serialize,
 ) -> serenity::Result<Message> {
+    dispatch_channel_edit_as(http, channel_id, message_id, edit).await
+}
+
+pub(super) async fn dispatch_channel_edit_as<T: serde::de::DeserializeOwned + Send>(
+    http: &serenity::Http,
+    channel_id: ChannelId,
+    message_id: MessageId,
+    edit: impl serde::Serialize,
+) -> serenity::Result<T> {
     let route = Route::ChannelMessage {
         channel_id: sdk_channel(channel_id),
         message_id: sdk_message(message_id),
@@ -726,11 +735,11 @@ pub async fn dispatch_channel_edit(
     Box::pin(write_message(http, request, without_link_previews(edit)?)).await
 }
 
-async fn write_message(
+async fn write_message<T: serde::de::DeserializeOwned + Send>(
     http: &serenity::Http,
     request: Request<'_>,
     payload: serde_json::Value,
-) -> serenity::Result<Message> {
+) -> serenity::Result<T> {
     if let Some(content) = payload["content"].as_str() {
         let len = content.chars().count();
         if len > DISCORD_CONTENT_HARD_CAP_UNITS {

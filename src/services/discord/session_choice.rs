@@ -22,7 +22,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::http::{
-    dispatch_channel_card, dispatch_channel_edit, dispatch_channel_files, is_archived_thread,
+    dispatch_channel_card, dispatch_channel_edit_as, dispatch_channel_files, is_archived_thread,
 };
 use super::shared_state::TurnIo;
 use super::{Data, Error, SharedData, formatting::text_reply, pg_wakeup};
@@ -46,6 +46,7 @@ use crate::services::session_host::registry::CoreExecution;
 use crate::services::session_host::{HostKey, HostMutation, HostStatusObservation};
 
 const ATTACHMENT_FAILED: &str = "전체 명령을 첨부하지 못해 거절만 가능해요.";
+const INCOMPLETE: &str = "카드가 보낸 내용과 일치하는지 확인할 수 없어 거절만 가능해요.";
 const COMMAND: &str = "command.txt";
 const PREFIX: &str = "sc:";
 const CHOICE: &str = "session_choice";
@@ -117,21 +118,21 @@ impl Prompt {
         self.names.get(value).map_or(value, String::as_str)
     }
 
-    fn attachment_failed(&mut self) {
+    fn delivery_failed(&mut self, message: &str) {
         self.file = None;
         self.choices.retain(|a| *a == Answer::Deny);
-        self.note = Some(ATTACHMENT_FAILED.into());
+        self.note = Some(message.into());
     }
 
-    fn previously_failed(&self, stored: &Self) -> bool {
-        self.file.is_some()
-            && stored.note.as_deref() == Some(ATTACHMENT_FAILED)
-            && self.text == stored.text
-            && self
-                .request
-                .as_ref()
-                .zip(stored.request.as_ref())
-                .is_some_and(|(new, old)| new.1 == old.1)
+    fn previous_failure(&self, stored: &Self) -> Option<&'static str> {
+        if self.text != stored.text || self.request.as_ref()?.1 != stored.request.as_ref()?.1 {
+            return None;
+        }
+        match stored.note.as_deref()? {
+            ATTACHMENT_FAILED => Some(ATTACHMENT_FAILED),
+            INCOMPLETE => Some(INCOMPLETE),
+            _ => None,
+        }
     }
 
     fn show_permission(&mut self, intro: String, detail: String) {
@@ -190,6 +191,8 @@ struct Card {
     picked: Option<(usize, u64)>,
     #[serde(default)]
     selected: Vec<String>,
+    #[serde(default)]
+    upload: Option<u64>,
     result: Option<String>,
     prompt: Prompt,
 }
@@ -350,6 +353,11 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     let message = record.map_or("", |r| r.message());
     let choice = window.question.as_ref().map(|q| &q.request);
     let kind = match choice {
+        None if window.owner.provider == ProviderKind::Antigravity.as_str()
+            && record.is_some_and(|r| r.kind == Some(Permission)) =>
+        {
+            return None;
+        }
         Some((_, _, ChoiceRequest::Approval { .. })) => Some(Permission),
         Some(_) => Some(Question),
         None => record.and_then(|r| r.kind),
@@ -734,22 +742,45 @@ impl Card {
         Ok(body)
     }
 
-    fn attached(message: &Value, text: &str) -> bool {
-        let Some(parts) = message["components"][0]["components"].as_array() else {
-            return false;
-        };
+    fn attachment(message: &Value, text: &str, uploaded: Option<u64>) -> Option<u64> {
+        let parts = message["components"][0]["components"].as_array()?;
         let mut files = parts.iter().filter(|part| part["type"] == 13);
-        let Some(file) = files.next() else {
-            return false;
-        };
-        files.next().is_none()
-            && file["file"]["attachment_id"]
-                .as_str()
-                .is_some_and(|id| id.parse::<std::num::NonZeroU64>().is_ok())
+        let file = files.next()?;
+        let id = file["file"]["attachment_id"].as_str()?;
+        let number = id.parse::<std::num::NonZeroU64>().ok()?.get();
+        let metadata = message["attachments"]
+            .as_array()
+            .and_then(|items| items.iter().find(|item| item["id"] == id));
+        let valid = |size: &Value| size.as_u64() == Some(text.len() as u64);
+        (files.next().is_none()
+            && uploaded.is_none_or(|old| old == number)
             && file.get("name").is_none_or(|name| name == COMMAND)
-            && file
-                .get("size")
-                .is_none_or(|size| size.as_u64() == Some(text.len() as u64))
+            && file.get("size").is_none_or(valid)
+            && metadata.is_none_or(|m| m["filename"] == COMMAND && valid(&m["size"]))
+            && (uploaded.is_some() || file.get("size").is_some() || metadata.is_some()))
+        .then_some(number)
+    }
+
+    fn incomplete(&mut self) {
+        self.prompt.delivery_failed(INCOMPLETE);
+        self.result = None;
+        self.revision += 1;
+    }
+
+    fn delivered(&self, message: &Value) -> Result<bool, Error> {
+        fn texts(body: &Value) -> impl Iterator<Item = &Value> {
+            body["components"][0]["components"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|part| part["type"] == 10)
+                .map(|part| &part["content"])
+        }
+        let expected = self.body()?;
+        Ok(texts(&expected).eq(texts(message))
+            && self.prompt.file.as_ref().is_none_or(|text| {
+                self.upload.is_some() && Self::attachment(message, text, self.upload).is_some()
+            }))
     }
 
     fn hook(&self) -> Option<&str> {
@@ -785,6 +816,7 @@ impl Card {
                         .is_some_and(|id| prompt.request.as_ref().is_some_and(|r| r.1 == id))
                     || (self.prompt.reported_at.is_some()
                         && self.prompt.reported_at == prompt.reported_at
+                        && (!window.answers_with(Number) || self.prompt == *prompt)
                         && (self.state == State::Sending
                             || self.result.as_deref() == Some(DELIVERY_UNKNOWN))));
         }
@@ -842,7 +874,15 @@ impl Row {
         let pending = card.shown < card.revision;
         if pending && !*archived {
             let (channel, message) = (ChannelId::new(card.channel), MessageId::new(card.message));
-            match dispatch_channel_edit(http, channel, message, card.body()?).await {
+            match dispatch_channel_edit_as::<Value>(http, channel, message, card.body()?).await {
+                Ok(sent)
+                    if card.state == State::Open
+                        && card.prompt.choices.contains(&Answer::AllowOnce)
+                        && !card.delivered(&sent)? =>
+                {
+                    self.change(pool, Card::incomplete).await?;
+                    return Ok(false);
+                }
                 Ok(_) => {}
                 Err(error) if is_archived_thread(&error) => *archived = true,
                 Err(error)
@@ -963,14 +1003,12 @@ pub(super) async fn click(
     {
         return Ok(false);
     }
-    if card.prompt.choices[index] == Answer::AllowOnce
-        && let Some(text) = &card.prompt.file
-    {
+    if card.prompt.choices[index] == Answer::AllowOnce && matches!(&i.data.kind, Kind::Button) {
         let http = super::outbound::bot_http::owner_bot(&access.shared.http)?;
         let message =
-            super::http::channel_message_value(&http, channel, MessageId::new(card.message))
-                .await?;
-        if !Card::attached(&message, text) {
+            super::http::channel_message_value(&http, channel, MessageId::new(card.message)).await;
+        if !message.is_ok_and(|m| card.delivered(&m).unwrap_or(false)) {
+            row.change(pool, Card::incomplete).await?;
             return Ok(false);
         }
     }
@@ -1349,14 +1387,12 @@ impl Worker {
         let http = http.ok_or("discord client unavailable")?;
         if let Some(mut row) = row {
             self.nonce = Some(row.card.nonce.clone());
-            let failed = now
-                .as_ref()
-                .filter(|(_, p)| p.previously_failed(&row.card.prompt))
-                .cloned()
-                .map(|(w, mut p)| {
-                    p.attachment_failed();
-                    (w, p)
-                });
+            let failed = now.as_ref().and_then(|(w, p)| {
+                let failure = p.previous_failure(&row.card.prompt)?;
+                let mut prompt = p.clone();
+                prompt.delivery_failed(failure);
+                Some((w.clone(), prompt))
+            });
             let same = failed
                 .as_ref()
                 .or(now.as_ref())
@@ -1501,8 +1537,8 @@ impl Worker {
         if !live {
             prompt.reported_at = card.prompt.reported_at;
         }
-        if prompt.previously_failed(&card.prompt) {
-            prompt.attachment_failed();
+        if let Some(failure) = prompt.previous_failure(&card.prompt) {
+            prompt.delivery_failed(failure);
         }
         let request = std::mem::replace(&mut prompt.request, card.prompt.request.clone());
         let same = match (hook, live) {
@@ -1561,6 +1597,7 @@ impl Worker {
             shown: 0,
             picked: None,
             selected: Vec::new(),
+            upload: None,
             result: None,
             prompt,
         };
@@ -1569,8 +1606,13 @@ impl Worker {
             let sent = dispatch_channel_files::<Value>(http, channel, card.body()?, files)
                 .await
                 .ok();
-            if sent.as_ref().is_none_or(|m| !Card::attached(m, text)) {
-                card.prompt.attachment_failed();
+            card.upload = sent.as_ref().and_then(|m| Card::attachment(m, text, None));
+            if card.upload.is_none() {
+                card.prompt.delivery_failed(ATTACHMENT_FAILED);
+            } else if let Some(message) = &sent
+                && !card.delivered(message)?
+            {
+                card.prompt.delivery_failed(INCOMPLETE);
             }
             sent.map(serde_json::from_value).transpose()?
         } else {
@@ -2011,6 +2053,7 @@ pub(super) mod tests {
             shown: 1,
             picked: None,
             selected: vec![],
+            upload: None,
             result: None,
             prompt: describe(&window, false).unwrap(),
         };

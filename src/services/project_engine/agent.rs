@@ -199,6 +199,8 @@ async fn claim_thread(
     .context(CHECK_OWNER)?;
     let previous = sqlx::query_as::<_, (i64, Option<uuid::Uuid>, bool)>(
         "SELECT o.generation, o.project_run_id, project_thread_has_input(o)
+             OR EXISTS (SELECT FROM intake_outbox d WHERE d.provider=o.provider
+                        AND d.channel_id=o.raw_channel_id AND d.routing_state='held')
          FROM intake_session_owners o JOIN stage_runs r ON r.id=COALESCE(o.project_run_id,o.project_handoff_id)
          WHERE o.provider=$1 AND o.raw_channel_id=$2 AND o.owner_instance_id=$3
            AND o.status='active' AND o.routing_cleanup IS NULL

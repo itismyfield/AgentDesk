@@ -8,7 +8,7 @@ import { listen, type Settle, type Turn } from './listen.ts'
 import { modelConfig, type ModelConfig, type VoiceTransport } from './model_config.ts'
 import { recording, recent, said, handoff, nod, question } from './record.ts'
 import { cutMark, voicePlayer } from './player.ts'
-import { called, dropped, label, later, ledger, self, snowflake, statusText, type Agent, type Answering, type Api, type Job, type Speech, type Target } from './results.ts'
+import { called, dropped, label, later, ledger, namedRequest, self, snowflake, statusText, type Agent, type Answering, type Api, type Job, type Receipts, type Speech, type Target } from './results.ts'
 import { voiceTransport } from './transport.ts'
 import { synthesize, type SpokenClip } from './tts.ts'
 
@@ -23,7 +23,7 @@ interface Ports {
   prepared: Parameters<typeof listen>[2]
   failed(): void
 }
-type Instruction = Classified & { foreground: Promise<string | undefined>; unconfirmed?: boolean; grave: ReturnType<typeof consequential> }
+type Instruction = Classified & { foreground: Promise<string | undefined>; receipts: Receipts; unconfirmed?: boolean; grave: ReturnType<typeof consequential> }
 type Decision = {
   ok: boolean; multiple: boolean; expires_at?: string
   request_id: string; ref: string; agent_id: string; target_channel_id: string; logical_channel_id: string
@@ -237,10 +237,13 @@ export function connectVoice(input: Binding, ports: Ports) {
     let queued = false
     const speak = (clip: SpokenClip) => { if (valid()) { queued = true; play(clip) } }
     try {
-      const tasks = work.tasks(await instruction.foreground)
+      const active = await instruction.foreground
       if (!valid() || play.signal.aborted) return
+      const tasks = work.tasks(active, instruction.intent === 'status' ? instruction.receipts : undefined)
       const status = instruction.intent === 'status' && !open ? statusText(tasks) : undefined
-      if (status && !tasks.some(task => task.to !== undefined)) return await say(status, 'reply', play)
+      if (status && tasks.length === 1 && work.tell(mine)) return
+      if (status && (!tasks.some(task => task.to !== undefined) || tasks.length === 1 && tasks[0].state === 'running'))
+        return await say(status, 'reply', play)
       const lines = log.read()
       const text = lines.filter(l => asked.includes(l.ref)).map(l => l.text).join('\n')
       const context = { conversation: lines.filter(x => !asked.includes(x.ref)).map(said), tasks,
@@ -374,7 +377,7 @@ export function connectVoice(input: Binding, ports: Ports) {
   function observeWork() {
     let ready: (() => string | undefined) | undefined
     const pending = work.snapshot().then(read => ready = read, () => undefined)
-    return { pending, current: () => ready }
+    return { pending, current: () => ready, receipts: work.receipts(failed) }
   }
   async function decide(turn: Turn, signal: AbortSignal, observed?: { foreground: ReturnType<typeof observeWork>; grave: Instruction['grave'] }) {
     const { scene, key } = context()
@@ -382,7 +385,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (!scene.opening && murmur(turn.text) && !scene.assistant_asked && (scene.speaking || !scene.waiting_decision)) return { key }
     if (!scope.accepts(turn)) return { key, result: 'clarify' as const }
     const seen = observed ?? { foreground: observeWork(), grave: consequential(scope, turn, io, signal) }
-    const result = await classify(scope, turn, io, scene, signal)
+    const result = await classify(scope, turn, io, scene, signal, action => namedRequest(turn.text, agents, action))
     return { key, result, seen, ms: Date.now() - turn.endMs }
   }
   const receiveAudio = listen(ownerId, {
@@ -417,7 +420,7 @@ export function connectVoice(input: Binding, ports: Ports) {
         if (!wait) return lastActive
       })
       void accept(turn, result && result !== 'clarify'
-        ? { ...result, foreground, unconfirmed: !wait && !read || undefined, grave: guess.seen!.grave } : result, settle).catch(failed)
+        ? { ...result, foreground, receipts: guess.seen!.foreground.receipts, unconfirmed: !wait && !read || undefined, grave: guess.seen!.grave } : result, settle).catch(failed)
     },
   }, ports.prepared)
 

@@ -1,11 +1,12 @@
 use super::*;
 use crate::services::chat;
 
-async fn check_slash_sweep(phase2: bool) {
+#[tokio::test(flavor = "current_thread")]
+async fn phase1_skips_registered_human_slash_and_recovers_unknown() {
     let root = scoped_runtime_root();
     let shared = chat::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
-    let channel = ChannelId::new(8_154_001 + u64::from(phase2));
+    let channel = ChannelId::new(8_154_001);
     #[cfg(unix)]
     let _ready = crate::services::chat::catch_up::fixtures::ready_for_recovery_tests(channel);
     {
@@ -48,21 +49,8 @@ async fn check_slash_sweep(phase2: bool) {
         discord_message(channel, clear, HUMAN_ID, false, "/clear"),
         discord_message(channel, with_args, HUMAN_ID, false, "/clear args"),
     ];
-    let mut history: Vec<_> = messages.iter().rev().cloned().collect();
-    history.push(discord_message(
-        channel,
-        bot,
-        CURRENT_BOT_ID,
-        true,
-        "previous response",
-    ));
     let api = TestCatchUpApi::new(Vec::new())
-        .with_scripted_fetches(vec![
-            Ok(if phase2 { Vec::new() } else { messages }),
-            Ok(history.clone()),
-            Ok(Vec::new()),
-            Ok(history),
-        ])
+        .with_scripted_fetches(vec![Ok(messages), Ok(Vec::new())])
         .with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
     for sweep in 1..=2 {
         run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
@@ -85,10 +73,4 @@ async fn check_slash_sweep(phase2: bool) {
         assert!(!shared.catch_up_retry_pending.contains_key(&channel));
         assert!(api.dead_letters.lock().unwrap().is_empty());
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn phase1_skips_registered_human_slash_and_recovers_unknown() {
-    check_slash_sweep(false).await;
-    check_slash_sweep(true).await;
 }

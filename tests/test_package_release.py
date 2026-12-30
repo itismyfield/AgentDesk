@@ -115,27 +115,48 @@ class ReleasePackagingTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(data["publish"], "false")
 
-    def wsl_fixture(self):
-        self.ignore_private_files()
-        self.head = packaging.git(self.root, "rev-parse", "HEAD").strip()
+    def wsl_commit(self, name):
+        packaging.git(self.root, "-c", "user.name=Release Test", "-c", "user.email=release@example.invalid",
+                      "commit", "--allow-empty", "-qm", name)
+        head = packaging.git(self.root, "rev-parse", "HEAD").strip()
+        for base in packaging.git(self.root, "rev-list", head).split()[1:]:
+            paths = packaging.git(self.root, "diff", "--name-only", base, head).splitlines()
+            self.history[base, head] = [dict(filename=path) for path in paths]
+        return head
+
+    def wsl_package(self, name):
+        head = self.wsl_commit(name)
+        run = self.run_ids[head] = 712 + len(self.run_ids)
+        output = self.output / str(run)
         linux = verification.LINUX
         binary = self.binary("linux")
         witness = release_source.sidecar(binary)
-        release_source.write(witness, release_source.record(binary, self.head, linux))
-        self.archive = packaging.package(self.root, binary, linux, self.output, profile="release-fast", source_record=witness)
+        release_source.write(witness, release_source.record(binary, head, linux))
+        self.archive = packaging.package(self.root, binary, linux, output, profile="release-fast", source_record=witness)
         stages = verification.NATIVE + verification.PREPARATION + verification.SCENARIOS
-        report = dict(commit=self.head, version="1.2.3", target=linux, sha256=packaging.sha256(self.archive),
-                      run="712", previous=verification.previous_source("b" * 64), rollback_commit=verification.PREVIOUS_COMMIT,
+        report = dict(commit=head, version="1.2.3", target=linux, sha256=packaging.sha256(self.archive),
+                      run=str(run), previous=verification.previous_source("b" * 64), rollback_commit=verification.PREVIOUS_COMMIT,
                       stages=[[name, "pass"] for name in stages])
-        (self.output / f"candidate-{linux}.json").write_text(json.dumps(report))
+        (output / f"candidate-{linux}.json").write_text(json.dumps(report))
+        return head
+
+    def wsl_fixture(self):
+        self.ignore_private_files()
+        self.run_ids, self.history = {}, {}
+        self.initial = packaging.git(self.root, "rev-parse", "HEAD").strip()
+        self.old = self.wsl_commit("installed")
+        self.head = self.wsl_package("first")
+        self.updates = iter(())
+        self.rollout = iter(())
+        self.comparisons = []
+        linux = verification.LINUX
         self.site = Path(self.temp.name) / "release"
         self.installed = self.site / "bin/agentdesk"
         self.installed.parent.mkdir(parents=True)
         self.installed.write_bytes(b"old executable")
-        self.old = "a" * 40
         release_source.write(release_source.sidecar(self.installed), release_source.record(self.installed, self.old, linux))
         self.status = self.site / "runtime/wsl-follow.json"
-        self.target = self.head
+        self.requested = self.target = self.head
         self.build = dict(source_sha=self.old, boot_id="first", target=linux)
         self.events, self.refs, self.restarts = [], {}, []
 
@@ -150,20 +171,30 @@ class ReleasePackagingTests(unittest.TestCase):
             path = args[3]
             if path == "/api/health/detail":
                 self.assertNotIn("AGENTDESK_API_URL", kwargs["env"])
-                if self.build["source_sha"] == self.head:
-                    return dict(boot_incarnation=self.build["boot_id"], running_binary=dict(binary_digest=self.build["sha256"]))
-                busy = self.fault == "boot-build" and "turn" not in self.events
+                busy = self.fault in ("boot-build", "advance", "rollout") and "turn" not in self.events
                 self.events.append("turn" if busy else "idle")
-                return dict(global_active=0, global_finalizing=0, providers=[dict(runtime_state_complete=True, active_turns=int(busy))])
+                return dict(boot_incarnation=self.build["boot_id"], running_binary=dict(binary_digest=self.build.get("sha256")),
+                            global_active=0, global_finalizing=0,
+                            providers=[dict(runtime_state_complete=True, active_turns=int(busy))])
             self.assertEqual(kwargs["env"]["AGENTDESK_API_URL"], "https://hub.invalid")
             if path == "/api/decision-inbox?status=open&limit=1":
                 return dict(open_count=int(self.fault == "boot"))
             self.assertEqual(path, "/api/cluster/nodes")
-            nodes = [dict(instance_id=name, status="online", running_build=dict(source_sha=self.target))
-                     for name in ("mac1", "mac2")]
-            online = not stopped and self.fault != "boot-unregistered"
+            pair = self.target, self.target
+            if stopped or "turn" in self.events:
+                pair = next(self.rollout, pair)
+                if pair is None:
+                    raise subprocess.CalledProcessError(1, args)
+                self.target = pair[0]
+                if pair[0] == pair[1]:
+                    self.events.append("agreed")
+            nodes = [dict(instance_id=name, status="online" if sha else "offline", running_build=dict(source_sha=sha))
+                     for name, sha in zip(("mac1", "mac2"), pair)]
+            blocked = self.fault == "schema-ahead" and not self.restarts
+            online = not stopped and not blocked and self.fault != "boot-unregistered"
             nodes.append(dict(instance_id="wsl", status="online" if online else "offline",
-                              active_session_count=0, running_build=self.build))
+                              capabilities={"startup_failure": "schema_ahead"} if blocked else {},
+                              active_session_count=int(blocked), running_build=self.build))
             return dict(nodes=nodes)
         if cmd == "systemctl":
             self.assertEqual(args[-1], "agentdesk-dcserver.service")
@@ -184,30 +215,38 @@ class ReleasePackagingTests(unittest.TestCase):
                 self.events.append("delete")
             return ""
         self.assertEqual(cmd, "gh")
+        rid = self.run_ids[self.requested]
         if args[1] == "run":
-            self.assertEqual(args[3], "712")
+            self.assertEqual(args[3], str(rid))
             self.events.append(args[2])
             if args[2] == "watch":
                 self.assertIn("--exit-status", args)
-                if self.fault == "cancel":
+                if self.fault == "cancel" or (self.fault == "transient" and self.events.count(self.requested) == 1):
                     raise subprocess.CalledProcessError(1, args)
-                if self.fault != "moved":
-                    self.target = self.head
+                self.target = next(self.updates, self.target)
             else:
                 self.assertEqual(args[2], "download")
-                shutil.copytree(self.output, args[args.index("--dir") + 1], dirs_exist_ok=True)
+                shutil.copytree(self.output / args[3], args[args.index("--dir") + 1], dirs_exist_ok=True)
             return ""
         path = args[4].removeprefix("repos/itismyfield/AgentDesk/")
         repo = dict(full_name="itismyfield/AgentDesk")
-        row = dict(repository=repo, head_repository=repo, name="Release", path=".github/workflows/release.yml",
-                   id=712, status="completed", conclusion="success", event="workflow_dispatch", head_sha=self.head)
         if path.startswith("compare/"):
-            return dict(status="behind" if self.fault == "older" and path.endswith(self.head) else "ahead")
+            base, target = path.removeprefix("compare/").split("...")
+            self.comparisons.append((base, target))
+            if target == "main":
+                target = self.main
+            if base == target:
+                return dict(status="identical", files=[])
+            if (base, target) in self.history:
+                return dict(status="ahead", files=self.history[base, target])
+            return dict(status="behind" if (target, base) in self.history else "diverged", files=[])
+        row = dict(repository=repo, head_repository=repo, name="Release", path=".github/workflows/release.yml",
+                   id=rid, status="completed", conclusion="success", event="workflow_dispatch", head_sha=self.requested)
         if path.startswith("actions/workflows/release.yml/runs?"):
             return dict(workflow_runs=[row] if self.fault in ("reuse", "boot") else [])
-        if path.startswith("actions/runs/712/artifacts?"):
+        if path.startswith(f"actions/runs/{rid}/artifacts?"):
             return dict(artifacts=[dict(name="agentdesk-" + verification.LINUX, expired=False)])
-        if path == "actions/runs/712":
+        if path == f"actions/runs/{rid}":
             return dict(row, head_branch=self.branch, head_sha=self.old if self.fault == "wrong-run" else self.requested)
         if path.startswith("git/matching-refs/"):
             if self.fault == "interrupted":
@@ -230,10 +269,12 @@ class ReleasePackagingTests(unittest.TestCase):
         self.events.append(self.requested)
         if self.fault == "dispatch":
             raise subprocess.CalledProcessError(1, args)
-        return dict(workflow_run_id=712)
+        self.target = next(self.updates, self.target)
+        return dict(workflow_run_id=self.run_ids[self.requested])
 
     def run_wsl(self, fault="", failure=None):
         self.fault = fault
+        self.main = packaging.git(self.root, "rev-parse", "HEAD").strip()
         script = ROOT / "scripts/wsl-follow-release.sh"
         program = script.read_text().split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
         env = dict(AGENTDESK_ROOT_DIR=str(self.site), AGENTDESK_WSL_HUB_URL="https://hub.invalid",
@@ -247,7 +288,8 @@ class ReleasePackagingTests(unittest.TestCase):
 
         with (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "argv", ["-", str(script.parent)]),
               mock.patch.object(sys, "path", sys.path.copy()), mock.patch.object(sys, "stderr", io.StringIO()),
-              mock.patch("time.sleep", side_effect=[None] * 64), mock.patch.object(subprocess, "run", command),
+              mock.patch("time.sleep", side_effect=(self.events.append("wait") for _ in range(64))),
+              mock.patch.object(subprocess, "run", command),
               self.assertRaisesRegex(SystemExit, failure) if failure else nullcontext()):
             exec(compile(program, str(script), "exec"), {})
 
@@ -270,15 +312,100 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertFalse(self.status.exists())
 
     @unittest.skipUnless(sys.platform == "linux", "WSL")
-    def test_wsl_follow_rechecks_target_before_download(self):
+    def test_wsl_follow_catches_up_while_macs_advance(self):
         self.wsl_fixture()
-        self.target = "c" * 40
-        self.run_wsl()
-        self.assertIn("c" * 40, self.events)
-        self.assertLess(self.events.index(self.head), self.events.index("download"))
+        skipped = self.wsl_commit("skipped")
+        second = self.wsl_package("second")
+        migration = "migrations/postgres/0002_new.sql"
+        (self.root / migration).touch()
+        packaging.git(self.root, "add", migration)
+        latest = self.wsl_package("latest")
+        self.updates = iter((skipped, second, latest))
+        self.run_wsl("advance")
+        self.assertEqual(self.restarts, [self.head, latest])
+        self.assertEqual([event for event in self.events if event in self.run_ids], [self.head, second, latest])
+        self.assertIn((self.head, second), self.comparisons)
+        self.assertEqual(len(self.comparisons), len(set(self.comparisons)))
+        self.assertEqual(json.loads((self.site / "runtime/release-source.json").read_text())["repo_head"], latest)
         self.assertFalse(self.refs)
-        self.assertEqual(self.events.count("download"), 1)
+        self.assertFalse(self.status.exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_waits_for_both_macs_after_busy_turn(self):
+        self.wsl_fixture()
+        latest = self.wsl_package("latest")
+        agreed = (latest, latest)
+        self.rollout = iter(((latest, self.head), None, None, (latest, None), agreed, agreed, None, agreed))
+        self.run_wsl("rollout")
+        self.assertEqual(self.restarts, [self.head, latest])
+        self.assertLess(self.events.index("agreed"), self.events.index("restart"))
+        self.assertEqual(self.events.count("download"), 2)
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_boot_does_not_wait_for_mac_rollout(self):
+        self.wsl_fixture()
+        self.rollout = iter(((self.head, None),))
+        self.run_wsl("boot", "Mac nodes offline")
+        self.assertFalse(self.restarts)
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_boot_releases_server_before_waiting_with_cached_build(self):
+        self.wsl_fixture()
+        self.rollout = iter(((self.head, self.head), (self.head, None), (self.head, None)))
+        self.run_wsl("boot")
+        self.assertEqual(self.events.count("--ready"), 1)
+        self.assertLess(self.events.index("--ready"), self.events.index("wait"))
         self.assertEqual(self.restarts, [self.head])
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_skips_ancestor_at_compare_file_limit(self):
+        self.wsl_fixture()
+        changes = self.root / "changes"
+        changes.mkdir()
+        for index in range(300):
+            (changes / str(index)).touch()
+        packaging.git(self.root, "add", "changes")
+        latest = self.wsl_package("large release")
+        self.updates = iter((latest,))
+        self.run_wsl()
+        self.assertEqual(self.restarts, [latest])
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_replaces_server_held_by_schema_ahead(self):
+        self.wsl_fixture()
+        self.run_wsl("schema-ahead")
+        self.assertEqual(self.restarts, [self.head])
+        self.assertFalse(self.status.exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_retries_each_new_target(self):
+        self.wsl_fixture()
+        latest = self.wsl_package("latest")
+        self.updates = iter((latest,))
+        self.run_wsl("transient")
+        self.assertEqual(self.restarts, [latest])
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_discards_diverged_build(self):
+        self.wsl_fixture()
+        packaging.git(self.root, "checkout", "--detach", "-q", self.old)
+        fork = self.wsl_commit("fork")
+        packaging.git(self.root, "checkout", "--detach", "-q", self.head)
+        self.updates = iter((fork,))
+        self.run_wsl(failure="target is not on main")
+        self.assertNotIn("download", self.events)
+        self.assertFalse(self.restarts)
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_discards_rollback_before_download(self):
+        self.wsl_fixture()
+        self.updates = iter((self.old,))
+        self.run_wsl()
+        self.assertIn(self.head, self.events)
+        self.assertNotIn("download", self.events)
+        self.assertFalse(self.restarts)
+        self.assertEqual(self.installed.read_bytes(), b"old executable")
+        self.assertFalse(self.refs)
 
     @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_offline_boot_updates_before_server_start(self):
@@ -297,8 +424,10 @@ class ReleasePackagingTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_rejects_corruption_and_downgrade(self):
         self.wsl_fixture()
-        self.run_wsl("older", "downgrade")
+        self.target = self.initial
+        self.run_wsl(failure="downgrade")
         self.assertFalse(self.events)
+        self.target = self.head
         self.archive.write_bytes(self.archive.read_bytes() + b"changed")
         self.run_wsl("reuse", "checksum mismatch")
         self.assertEqual(self.events, ["download", "download"])
@@ -309,6 +438,7 @@ class ReleasePackagingTests(unittest.TestCase):
     def test_wsl_follow_restores_on_stale_registration(self):
         self.wsl_fixture()
         self.run_wsl("registration", "did not register")
+        self.assertEqual(self.events.count(self.head), 1)
         self.assertEqual(self.restarts, [self.head, self.old] * 2)
         self.assertEqual(self.installed.read_bytes(), b"old executable")
         self.assertFalse((self.site / "runtime/release-source.json").exists())
@@ -337,7 +467,8 @@ class ReleasePackagingTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_preserves_moved_ref_and_rejects_wrong_archive_commit(self):
         self.wsl_fixture()
-        self.target = "c" * 40
+        self.target = self.wsl_commit("wrong archive")
+        self.run_ids[self.target] = self.run_ids[self.head]
         self.run_wsl("moved", "does not match the publishing commit")
         self.assertEqual(self.refs["refs/heads/" + self.branch], self.old)
         self.assertNotIn("delete", self.events)

@@ -43,7 +43,7 @@ verify_helper_hash scripts/ci/prepare-fake-e2e.sh c5bb4f10d6b2038167a50130d66aa0
 verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1
 verify_helper_hash scripts/ci/pr_nextest_wiring.rb 7ef12149263485585ec67b5558a65baf1e335d6fab4a73bfaf22a4594d4bcd5f || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
-verify_helper_hash scripts/ci/nextest_base_rerun.py 30aaca26f778b9dd5feef84eb4b0893a71c20f2f2ed8df267639b5cb005e191a || exit 1
+verify_helper_hash scripts/ci/nextest_base_rerun.py a507174fbcc31f186ac36ad1b955e35a1fb0cf6d3324ade8f36851fe740fe276 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 66a73f6b3cca1208f6e0c96f5620db97a743f415671fd16f2dafbd9d3db44e89 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 23f385aab3cf48abbdcc898795dd7ee15a0c644823b240789ad55e774b9371b8 || exit 1
 verify_helper_hash scripts/ci/runner-memory.sh b01e2b057f4e6c6b0536977592c914cc31d03dd1b1c71df0732b1c21f42b50f2 || exit 1

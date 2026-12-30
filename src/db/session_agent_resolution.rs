@@ -3,9 +3,11 @@ use std::collections::BTreeMap;
 use sqlx::PgPool;
 
 use crate::db::agents::{
-    AgentChannelBindings, load_all_agent_channel_bindings_pg, resolve_existing_agent_id_with_pg,
+    AgentChannelBindings, load_all_agent_channel_bindings_pg, try_resolve_existing_agent_id_with_pg,
 };
-use crate::db::dispatched_session_canonical_identity::resolve_session_row_pg;
+use crate::db::dispatched_session_canonical_identity::{
+    HookSessionUpsertError, resolve_session_row_pg,
+};
 use crate::db::normalized_opt;
 pub use crate::domain::provider::naming::parse_thread_channel_name;
 use crate::domain::session_identity::SessionIdentity;
@@ -72,23 +74,40 @@ fn channel_owner(
     Ok(owner.map(|(id, _)| id.clone()))
 }
 
+fn lookup_error(error: sqlx::Error) -> String {
+    crate::utils::redact::redact_known_secrets(&error.to_string())
+}
+
 async fn load_session_context_pg(
     pool: &PgPool,
     session_key: &str,
-) -> Option<(Option<String>, Option<String>)> {
-    let (id, _) = resolve_session_row_pg(pool, Some(session_key), None, None)
-        .await
-        .ok()??;
+) -> Result<Option<(Option<String>, Option<String>)>, String> {
+    let id = match resolve_session_row_pg(pool, Some(session_key), None, None).await {
+        Ok(Some((id, _))) => id,
+        Ok(None) | Err(HookSessionUpsertError::Conflict(_)) => return Ok(None),
+        Err(HookSessionUpsertError::Database(error)) => return Err(error),
+    };
     sqlx::query_as("SELECT agent_id, thread_channel_id FROM sessions WHERE id = $1")
         .bind(id)
         .fetch_optional(pool)
         .await
-        .ok()?
+        .map_err(lookup_error)
+}
+
+async fn try_session_row_agent_pg(
+    pool: &PgPool,
+    session_key: &str,
+) -> Result<Option<String>, String> {
+    Ok(load_session_context_pg(pool, session_key)
+        .await?
+        .and_then(|(agent_id, _)| normalized_opt(agent_id.as_deref())))
 }
 
 pub async fn session_row_agent_pg(pool: &PgPool, session_key: &str) -> Option<String> {
-    let (agent_id, _) = load_session_context_pg(pool, session_key).await?;
-    normalized_opt(agent_id.as_deref())
+    try_session_row_agent_pg(pool, session_key)
+        .await
+        .ok()
+        .flatten()
 }
 
 #[derive(Clone, Copy, Default)]
@@ -105,6 +124,16 @@ pub async fn resolve_session_agent_pg(
     pool: &PgPool,
     evidence: SessionAgentEvidence<'_>,
 ) -> Option<String> {
+    try_resolve_session_agent_pg(pool, evidence)
+        .await
+        .ok()
+        .flatten()
+}
+
+pub async fn try_resolve_session_agent_pg(
+    pool: &PgPool,
+    evidence: SessionAgentEvidence<'_>,
+) -> Result<Option<String>, String> {
     let SessionAgentEvidence {
         explicit_agent_id,
         session_key,
@@ -114,16 +143,22 @@ pub async fn resolve_session_agent_pg(
         parent_channel_id,
     } = evidence;
     if let Some(id) = explicit_agent_id.map(str::trim).filter(|id| !id.is_empty())
-        && let Some(agent_id) = resolve_existing_agent_id_with_pg(pool, id).await
+        && let Some(agent_id) = try_resolve_existing_agent_id_with_pg(pool, id)
+            .await
+            .map_err(lookup_error)?
     {
-        return Some(agent_id);
+        return Ok(Some(agent_id));
     }
 
     let mut agents = None;
     if let Some(channel) = numeric_channel_id(channel_id) {
-        let bindings = load_all_agent_channel_bindings_pg(pool).await.ok()?;
-        if let Some(owner) = channel_owner(&bindings, channel).ok()? {
-            return Some(owner);
+        let bindings = load_all_agent_channel_bindings_pg(pool)
+            .await
+            .map_err(lookup_error)?;
+        match channel_owner(&bindings, channel) {
+            Ok(Some(owner)) => return Ok(Some(owner)),
+            Err(()) => return Ok(None),
+            Ok(None) => {}
         }
         agents = Some(bindings);
     }
@@ -131,10 +166,10 @@ pub async fn resolve_session_agent_pg(
     let session_key = session_key.map(str::trim).filter(|key| !key.is_empty());
     let mut stored_thread = None;
     if let Some(key) = session_key
-        && let Some((agent_id, thread)) = load_session_context_pg(pool, key).await
+        && let Some((agent_id, thread)) = load_session_context_pg(pool, key).await?
     {
         if let Some(agent_id) = normalized_opt(agent_id.as_deref()) {
-            return Some(agent_id);
+            return Ok(Some(agent_id));
         }
         stored_thread = thread;
     }
@@ -150,21 +185,28 @@ pub async fn resolve_session_agent_pg(
         numeric_channel_id(parent_channel_id),
     ];
     if candidates.iter().all(Option::is_none) {
-        return None;
+        return Ok(None);
     }
     let agents = match agents {
         Some(agents) => agents,
-        None => load_all_agent_channel_bindings_pg(pool).await.ok()?,
+        None => load_all_agent_channel_bindings_pg(pool)
+            .await
+            .map_err(lookup_error)?,
     };
     for channel in candidates.into_iter().flatten() {
-        if let Some(owner) = channel_owner(&agents, channel).ok()? {
-            return Some(owner);
+        match channel_owner(&agents, channel) {
+            Ok(Some(owner)) => return Ok(Some(owner)),
+            Err(()) => return Ok(None),
+            Ok(None) => {}
         }
     }
 
-    let parent_key = parent_session_key_for_thread(session_key?)?;
-    let parent = session_row_agent_pg(pool, &parent_key).await?;
-    agents.contains_key(&parent).then_some(parent)
+    let Some(parent_key) = session_key.and_then(parent_session_key_for_thread) else {
+        return Ok(None);
+    };
+    Ok(try_session_row_agent_pg(pool, &parent_key)
+        .await?
+        .filter(|parent| agents.contains_key(parent)))
 }
 
 #[cfg(test)]

@@ -110,7 +110,7 @@ can display a menu without reporting its options or even a `blocked` state.
 For Claude and Codex on Herdr Core, each observation of an internally managed, bound
 session adds one `terminal.read` call when the host reports a timestamped resting state
 and no permission hook is open. The cost has not been measured. AgentDesk reads only
-the visible screen and keeps the recognized model question and options. This card does
+the visible screen and keeps the recognized model or reasoning question and its options. This card does
 not hold ordinary chat messages.
 
 When you click, AgentDesk checks that the menu still matches before sending one digit.
@@ -118,14 +118,23 @@ An incomplete read keeps the current card and any pending click for another atte
 The host checks the screen and sends keys in separate operations, so avoid using the
 keyboard at the same time. After delivery, AgentDesk checks for a change to the menu
 for up to five seconds. A closed menu alone cannot confirm which model is active.
+When Codex replaces the model list with the five numbered reasoning options, the old
+buttons expire and a separate card opens, even if the host timestamp stayed the same.
+The card sends the number alone. Provider defaults may change. Use the terminal for
+session-only controls, fast mode, scrolling and any further menus.
+
+On Herdr Core, Codex 0.180.0 accepted the current model number and then the current
+Low reasoning number without Enter. Claude 2.1.358 showed Default as selected after
+a session-only choice with `s`. No further question appeared. These observations did
+not cover fast mode on, the agy model picker, or current safeguard and quota menus.
 
 Tool permissions cover commands (including dangerous deletions), file access, web and
 network access, and other tools. A batch or subagent can make its own request.
 
 | Prompt | Claude | Codex | agy | What, why and how to answer on the card |
 | --- | --- | --- | --- | --- |
-| Folder trust at startup | Trust or refuse for an identified folder | Trust or refuse for `startup/trust` | Terminal | Computer, folder and scope, risk from settings and hooks, then Trust or Refuse. If the folder is uncertain, check it in the terminal. |
-| Tool permission in screen mode | Allow once or refuse with a live permission hook, otherwise terminal | Terminal | Terminal | Tool and target, reason if reported, then Allow once or Refuse. A status alone explains the missing controls and directs you to the terminal. |
+| Folder trust at startup | Trust or refuse for an identified folder | Trust or refuse for `startup/trust` | Terminal with a notice for recognized prompts | Computer, folder and scope, risk from settings and hooks. Use Trust or Refuse only where available. If the folder is uncertain, check it in the terminal. |
+| Tool permission in screen mode | Allow once or refuse with a live permission hook, otherwise terminal | Terminal | Terminal | Tool and target, reason if reported, then the available decisions. The agy relay posts a terminal notice for a screen-only wait. A status alone explains the missing controls and directs you to the terminal. |
 | Tool permission in official mode | Allow once or refuse | Allow once or refuse | Allow once or refuse | Tool description or tool name and target, reason when supplied, then the available buttons. |
 | Plan review or mode change | Permission buttons for a live hook or ACP request, otherwise terminal | Permission buttons for an ACP request, otherwise terminal | Permission buttons for an ACP request, otherwise terminal | Tool name and any supplied explanation, then permission controls for a pending request. Without them, use the terminal. |
 | Single choice in screen mode | Button for a matching `AskUserQuestion` | Button for a recorded synchronous or asynchronous question | Terminal | Question, numbered options and instructions to pick one to continue. If the options are missing, answer in the terminal. |
@@ -134,9 +143,9 @@ network access, and other tools. A batch or subagent can make its own request.
 | Free response, several questions together or unsupported field types | Terminal for an open prompt | Terminal in screen mode. Unsupported ACP forms return an error | Terminal in screen mode. The relay cancels unsupported ACP forms and posts a notice | When a status is available, the notice explains that the options could not be confirmed and directs you to the terminal. |
 | Initial setup, resume from summary, update or unidentified confirmation | Terminal | Terminal | Terminal | A reported setup or confirmation shows the available context and directs you to the terminal. Unreported screens have no card. |
 | Safeguard pause without a structured request | Terminal | Terminal if shown | Terminal if shown | Only reported context is available. With no structured options, check the safeguard in the terminal. |
-| Model switch without a structured request | Buttons for the first numbered `/model` menu on Herdr Core | Buttons for the first numbered `/model` menu on Herdr Core | Terminal if shown | Choose a visible model by number. Use the terminal on other hosts, for unrecognized menus and for any follow-up reasoning level prompt. |
+| Model switch without a structured request | First numbered `/model` menu on Herdr Core, including Default | Numbered model menu and recognized five-option reasoning menu on Herdr Core | Terminal if shown | Pick one visible number. Other hosts, unrecognized menus and further reasoning options require the terminal. |
 | Usage limit with a choice of how to continue | Terminal to switch models or wait for the reset | Terminal if shown | Terminal if shown | Only reported context is available. Check the limit and choose in the terminal unless a structured question supplies buttons. |
-| Sign-in, password or payment | Use the provider directly | Use the provider directly | Use the provider directly | Sign-in notices direct you to the provider for account verification. Cards never collect credentials or payment details. |
+| Sign-in, password, account consent, payment or upgrade | Use the provider directly | Use the provider directly | Use the provider directly | Sign-in notices direct you to the provider for account verification. Cards never collect credentials or payment details. |
 
 Permission cards can offer refusal alone if AgentDesk cannot identify a unique one-time
 approval or show the full command. Some plan exits proceed automatically, as described
@@ -176,7 +185,7 @@ The host must report the same timestamp and window before it receives a choice k
 - **Folder trust** uses a single blocked permission record, a matching execution and an absolute working directory. The host identifies Codex by `startup/trust`. Claude can also report the OSC message `trust this folder`. The card shows the execution computer, directory and the risk of running hooks. For Claude in a Git worktree, it also shows the whole repository that trust covers. The server reads Git's directory pointers to identify the primary checkout. If it cannot verify or safely display that path, the card warns that trust may include the repository and home directory. The server rechecks ownership, location, directory, status and timestamp before sending keys. The host cannot compare and send atomically. Local keyboard input can still change the selection between checks. Other pending sessions stay ineligible for ordinary input.
 - **Permission details** include the description when supplied, the tool, the command or file name, and the working directory when supplied for a command. The card shows a reason only when the provider supplies one. AgentDesk uses hook and session data and never scrapes the terminal for an explanation. The card names the source of an external tool’s description. Other private arguments, edit text, file contents, search terms and prompts stay on the execution computer.
 - **Redactions** show how many likely secrets and home directory names the card masked. A value ends at a space or delimiter. A quote directly around a value can enclose spaces on the same line. Cookie headers extend to the closing quote or the end of the line. The card marks invisible characters with Unicode code points and substitutes a visible marker for code fences. Masking preserves the one-time choice.
-- **Long commands** show a preview and the full, identically redacted `command.txt` on the same message. The 4,000 UTF-16 unit budget includes the title, context and outcome. AgentDesk requires a file component with an attachment ID. It checks the name and byte count when present. It checks the upload response before enabling approval and reads the message again when you choose Allow once. A failed upload leaves the preview and an explanation with only Refuse. That restriction follows the original message across restarts. A replacement card attempts its own upload. The acknowledgement confirms receipt of the selection. The connection may close before the provider receives it.
+- **Long commands** show a preview and the full, identically redacted `command.txt` on the same message. The 4,000 UTF-16 unit budget includes the title, context and outcome. AgentDesk requires a file component with an attachment ID. It checks the uploaded byte count and pins the attachment ID. AgentDesk compares the returned card text and file metadata when enabling approval and again when you choose Allow once. A failed upload, incomplete command or failed verification leaves only Refuse. That restriction follows the original message across restarts. These checks cannot verify that anyone read the file. A replacement card attempts its own upload. The acknowledgement confirms receipt of the selection. The connection may close before the provider receives it.
 - **Terminal prompts** do not supply button labels through status text. When a permission card has no live request, Discord cannot deliver a refusal either. Answer in the terminal or use `!stop` to stop the turn. Model, safeguard and usage-limit menus without ordered choices cannot be answered from Discord.
 - **Claude screen** sends the answer to the individual live `PermissionRequest` hook. A subagent can ask while the root is working. When the card closes after a confirmed interrupt for that execution, it reports the stop. A running hook can reconnect to the same endpoint for up to 90 seconds after a disconnect. The overall wait is limited to 86,390 seconds. Each attempt has a separate receipt. The hook checks a keyed response bound to that attempt and the original request before returning a decision. A terminal answer remains possible. Hooks launched before this change cannot reconnect. A single-select question with 1–9 options must match the recorded title and ordered labels and fit on the card. The card masks values and home names in question text, choices and confirmations. Answers use the original labels or option numbers. A live multiple-selection request returns the selected labels in the hook’s `updatedInput.answers`. Without a live hook, a multiple-choice prompt directs the user to the terminal. After a restart, `!stop` checks the root turn first. If only subagent requests remain, it closes their cards and reports that it sent no interrupt key. Check the terminal if the prompt is still open.
 - **Codex screen** uses the session record for the question and its options. A synchronous `request_user_input` requires a live `blocked` window with `kind=question`. The selected number and Enter go to that window. An unanswered agent message with `delivery=async` can open a card during `working`, `done` or `idle`. The same card stays active across those transitions. A click submits the label as user text. The card acknowledges the selected label when the session host confirms text submission. An uncertain submission keeps the warning. Permission and folder trust prompts cannot receive a question answer.
@@ -227,6 +236,7 @@ stateDiagram-v2
 | Valid human click | Ignore | Save first pick | Ignore | Ignore | Ignore |
 | Unauthorized, stale or duplicate click | Ignore | Ignore | Ignore | Ignore | Ignore |
 | Dispatch with matching source | Stay absent | Wait | Claim once | Never replay | Stay closed |
+| Model list replaced by reasoning options | Open new question | Retire old buttons | Discard old pick | Close without replay | Retire before new card |
 | Text answer, changed question, lost ownership or new session | Stay absent | Close | Close | Close without retry | Stay closed |
 | Explicit refusal before input | Stay absent | Wait | Wait | Reopen with new revision | Stay closed |
 | Submitted or uncertain outcome | Stay absent | Wait | Wait | Close | Stay closed |

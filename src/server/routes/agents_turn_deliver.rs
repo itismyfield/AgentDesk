@@ -120,7 +120,7 @@ async fn deliver(
     id: &str,
     headers: axum::http::HeaderMap,
     raw: &[u8],
-    approval: Option<&mut card::Approval<'_>>,
+    approval: Option<card::Approval<'_>>,
 ) -> RouteResponse {
     let Ok(body) = serde_json::from_slice::<DeliverTurnInputBody>(raw) else {
         return bad_request("invalid_body");
@@ -175,20 +175,28 @@ async fn deliver(
     {
         return failure(StatusCode::FORBIDDEN, "invalid_handoff");
     }
-    let card_parent = if let Some(approved) = &approval {
-        Some(approved.parent)
+    let (context, payload): (_, Value);
+    let approval = if approval.is_some() {
+        approval
     } else if source == "a2ui_card" || handoff {
-        let context = forwarding::ForwardCallerContext::from(state);
-        let Ok(payload) = serde_json::from_slice(raw) else {
-            return bad_request("invalid_body");
+        context = forwarding::ForwardCallerContext::from(state);
+        payload = match serde_json::from_slice(raw) {
+            Ok(payload) => payload,
+            Err(_) => return bad_request("invalid_body"),
         };
         match card::route(&context, pool, Some(&headers), id, &payload).await {
-            Ok(parent) => Some(parent),
+            Ok(parent) => {
+                let local = context.cluster_instance_id.as_deref().unwrap_or_default();
+                let claimed = payload["auto_continue"].is_string();
+                let card = claimed.then_some((local, &payload));
+                Some(card::Approval { parent, card })
+            }
             Err(response) => return response,
         }
     } else {
         None
     };
+    let card_parent = approval.map(|approved| approved.parent);
     let provider_override = non_empty(body.provider);
     let channel_override = non_empty(body.channel_id);
     let target = match resolve_agent_turn_target(

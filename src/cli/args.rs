@@ -438,7 +438,7 @@ mod tests {
             .filter(|topic| *topic != "<topic>")
             .collect();
         let index = crate::cli::guide::render(None, false).unwrap();
-        for topic in ["automation", "decisions"] {
+        for topic in ["automation", "decisions", "api-friction"] {
             assert!(topics.contains(&topic), "missing runtime shortcut {topic}");
             assert!(index.contains(&format!("`agentdesk guide {topic}`")));
         }
@@ -495,6 +495,14 @@ mod tests {
     }
 
     fn isolated_cli(base: &str, args: &[&str]) -> std::process::Output {
+        isolated_cli_with_binding(base, args, None)
+    }
+
+    fn isolated_cli_with_binding(
+        base: &str,
+        args: &[&str],
+        binding: Option<(&str, &str)>,
+    ) -> std::process::Output {
         run_isolated_cli_child();
         let root = tempfile::tempdir().unwrap();
         #[cfg(unix)]
@@ -524,6 +532,13 @@ echo '{"structuredContent":{"windows":[{"pid":41,"window_id":93,"title":"Editor 
             .env("AGENTDESK_ROOT_DIR", root.path())
             .env("AGENTDESK_CONFIG", config)
             .env("AGENTDESK_API_URL", base)
+            .envs(binding.map(|(provider, id)| {
+                (
+                    "AGENTDESK_BINDING_CONTEXT",
+                    root.path()
+                        .join(format!("runtime/binding_contexts/{provider}/{id}.json")),
+                )
+            }))
             .env(
                 "ADK_ISOLATED_CLI_ARGS",
                 serde_json::to_string(args).unwrap(),
@@ -558,7 +573,11 @@ echo '{"structuredContent":{"windows":[{"pid":41,"window_id":93,"title":"Editor 
         let (tx, rx) = std::sync::mpsc::channel();
         let app = Router::new().fallback(post(move |uri: Uri, headers: HeaderMap, data: Bytes| async move {
             let body: Value = serde_json::from_slice(&data).unwrap();
-            tx.send(json!({"path":uri.path(), "body":body, "source_header":headers.contains_key("x-agentdesk-source"),"media":headers["content-type"].to_str().unwrap()})).unwrap();
+            let mut request = json!({"path":uri.path(), "body":body, "source_header":headers.contains_key("x-agentdesk-source"),"media":headers["content-type"].to_str().unwrap()});
+            if let Some(value) = headers.get("x-agentdesk-execution-nonce") {
+                request["execution"] = json!(value.to_str().unwrap());
+            }
+            tx.send(request).unwrap();
             match profile {
                 "handoff" => (StatusCode::CREATED, r#"{"ok":true}"#),
                 "undecided" => (StatusCode::OK, r#"{"ok":false,"reason":"undecided"}"#),
@@ -583,6 +602,31 @@ echo '{"structuredContent":{"windows":[{"pid":41,"window_id":93,"title":"Editor 
         let base = format!("http://{}", listener.local_addr().unwrap());
         runtime.spawn(async move { axum::serve(listener, app).await.unwrap() });
         (runtime, base, rx)
+    }
+
+    #[test]
+    fn api_cli_sends_inherited_execution_only_with_a_friction_report() {
+        run_isolated_cli_child();
+        let (_server, base, requests) = isolated_api("friction");
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let body = r#"{"endpoint":"GET /api/agents","friction_type":"missing-docs","summary":"Missing fields"}"#;
+        for (path, binding, expected) in [
+            ("/api/friction", Some(("claude", nonce)), Some(nonce)),
+            ("/api/friction", Some(("codex", nonce)), Some(nonce)),
+            ("/api/friction", Some(("antigravity", nonce)), Some(nonce)),
+            ("/api/friction", None, None),
+            ("/api/friction", Some(("claude", "invalid")), None),
+            ("/api/routines", Some(("claude", nonce)), None),
+        ] {
+            assert_cli_success(isolated_cli_with_binding(
+                &base,
+                &["agentdesk", "api", "POST", path, body],
+                binding,
+            ));
+            let request = requests.try_recv().unwrap();
+            assert_eq!(request["path"], path);
+            assert_eq!(request["execution"].as_str(), expected);
+        }
     }
 
     fn assert_cli_success(output: std::process::Output) {

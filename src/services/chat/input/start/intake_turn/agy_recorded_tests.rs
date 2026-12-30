@@ -298,9 +298,7 @@ async fn recorded_completion_survives_inflight_clear_and_restart_pg() {
     use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
     for id in [100_000_833_900_002, SYNTHETIC_KEY_BASE + 2] {
         for restart in [false, true] {
-            let said = [
-                "recovered answer\nAPI_FRICTION: {\"endpoint\":\"/api/fixture\",\"friction_type\":\"docs\",\"summary\":\"missing field\"}",
-            ];
+            let said = ["recovered answer"];
             let turn = Box::pin(recorded_sealed_exit(
                 restart,
                 None,
@@ -1619,10 +1617,9 @@ async fn recorded_sealed_exit(
     assert_eq!(usage, answered.then_some((15, 2, 3, 7)).unwrap_or_default());
     assert_idle().await;
     if source.is_some() {
-        let (tokens, warning, reports): (Option<i64>, Option<String>, i64) = sqlx::query_as(
+        let (tokens, warning): (Option<i64>, Option<String>) = sqlx::query_as(
             "SELECT (SELECT tokens FROM sessions WHERE session_key='agy-recorded-fixture'),
-                        (SELECT value FROM kv_meta WHERE key=$1),
-                        (SELECT count(*) FROM api_friction_events WHERE endpoint='/api/fixture')",
+                    (SELECT value FROM kv_meta WHERE key=$1)",
         )
         .bind(format!(
             "turn_end_wip_warning:{}",
@@ -1631,13 +1628,8 @@ async fn recorded_sealed_exit(
         .fetch_one(&pool)
         .await
         .unwrap();
-        let reported = said.concat().contains("API_FRICTION:");
-        let effects = (
-            tokens,
-            warning.is_some_and(|text| text.contains(&workspace)),
-            reports,
-        );
-        assert_eq!(effects, (Some(20), true, i64::from(reported)));
+        assert_eq!(tokens, Some(20));
+        assert!(warning.is_some_and(|text| text.contains(&workspace)));
     }
     for id in bot.into_iter().flat_map(|id| [id, person_message]) {
         use crate::db::turns::{discord_turn_id, find_origin_receipt};
