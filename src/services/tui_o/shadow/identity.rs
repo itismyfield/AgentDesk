@@ -234,17 +234,17 @@ fn claude_tool_result(item: &Value) -> Option<RecordFact> {
         _ => UnitContent::Excluded("normal_tool_result"),
     };
     const MISSING: &str =
-        "[Tool call interrupted: the session ended before this call's result was recorded]";
+        "[Tool call interrupted: the session ended before this call's result was recorded";
     if let UnitContent::Payload(text) = &content
-        && text.trim() == MISSING
+        && !matches!(&item["content"], Value::Array(parts) if parts.len() != 1)
+        && let Some(rest) = text.trim().strip_prefix(MISSING)
+        && let Some(detail) = rest.strip_suffix(']')
+        && (detail.is_empty() || detail.starts_with([',', '.', ':', ';']))
+        && !detail.contains(['[', ']', '\n', '\r'])
     {
         return None;
     }
-    Some(RecordFact::Unit(
-        id.to_owned(),
-        UnitKind::ToolResult,
-        content,
-    ))
+    Some(RecordFact::Unit(id.into(), UnitKind::ToolResult, content))
 }
 
 fn codex(record: &Value, identity_version: u32) -> Vec<RecordFact> {

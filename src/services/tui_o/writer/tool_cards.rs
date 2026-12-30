@@ -897,7 +897,7 @@ fn render<'a>(rows: impl Iterator<Item = Line<'a>>, layout: Layout) -> String {
         }
         let summary = layout.summary(row);
         let mut count = 1;
-        if !matches!(layout, Layout::Boundary) && matches!(row.status, '✓' | '·') {
+        if !matches!(layout, Layout::Boundary) && matches!(row.status, '✓' | '?') {
             while rows.get(at + count).is_some_and(|next| {
                 layout.includes(next)
                     && next.status == row.status

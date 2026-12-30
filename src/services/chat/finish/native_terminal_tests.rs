@@ -633,7 +633,7 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     let path = &f.ticket.source.as_ref().unwrap().transcript;
     let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
     let missing = json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"run",
-        "is_error":true,"content":"[Tool call interrupted: the session ended before this call's result was recorded]"}]}});
+        "is_error":true,"content":"[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown. Check whether it took effect before relying on it or running it again.]"}]}});
     write!(file, "{answer}\n{missing}\n{{\"type\":\"").unwrap();
     file.write_all(&"한".as_bytes()[..2]).unwrap();
     if row == RowAtNotice::SaveFailedOnce {

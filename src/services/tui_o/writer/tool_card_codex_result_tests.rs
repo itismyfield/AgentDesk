@@ -86,28 +86,25 @@ fn code_mode_exec_status_line_resolves_the_card_result() {
         ("Script completed later", None, '?'),
     ] {
         let mut derive = deriver();
-        derive.derive(&record(json!({"type":"response_item","payload":{
-            "type":"custom_tool_call","id":"native-exec","call_id":"exec","name":"exec",
-            "input":"const r = await tools.exec_command({cmd: \"cargo check\"});"
-        }})));
-        let mut output = json!({"type":"response_item","payload":{
-            "type":"custom_tool_call_output","call_id":"exec",
-            "output":[{"type":"input_text","text":header},{"type":"input_text","text":failed_command},
-                {"type":"input_text","text":"PRIVATE_RESULT_BODY"}]
-        }});
-        if let Some(is_error) = is_error {
-            output["payload"]["is_error"] = json!(is_error);
+        for id in ["exec-a", "exec-b"] {
+            derive.derive(&script(0, id));
+            let mut output = json!({"type":"response_item","payload":{
+                "type":"custom_tool_call_output","call_id":id,
+                "output":[{"type":"input_text","text":header},{"type":"input_text","text":failed_command},
+                    {"type":"input_text","text":"PRIVATE_RESULT_BODY"}]
+            }});
+            if let Some(is_error) = is_error {
+                output["payload"]["is_error"] = json!(is_error);
+            }
+            derive.derive(&record(output));
         }
-        derive.derive(&record(output));
         let work = derive.derive(&end());
         let posted = cards(&work);
         assert_eq!(posted.len(), 1, "{header}");
-        assert!(
-            posted[0].payload.ends_with(&format!("  {expected}")),
-            "{header}: {}",
-            posted[0].payload
-        );
-        assert!(!posted[0].payload.contains("PRIVATE_RESULT_BODY"));
+        let text = &posted[0].payload;
+        assert_eq!(text.contains("×2"), expected == '?', "{text}");
+        assert!(text.ends_with(&format!("  {expected}")), "{header}: {text}");
+        assert!(!text.contains("PRIVATE_RESULT_BODY"));
     }
 }
 
