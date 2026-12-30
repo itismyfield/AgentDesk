@@ -83,7 +83,7 @@ async fn stop_acknowledges_withdrawal_before_clearing_the_queue_marker() {
         .http
         .cached_bot_token
         .set("Bot test-token".to_string());
-    let channel = ChannelId::new(13_023_190);
+    let channel = ChannelId::new(100_000_013_023_190);
     let mailbox = queued_pair(&shared, channel).await;
     let reply = run_slash_stop(&shared, &shared.provider, channel).await;
     assert_eq!(reply.text(), "시작하기 전에 멈췄어요.");
