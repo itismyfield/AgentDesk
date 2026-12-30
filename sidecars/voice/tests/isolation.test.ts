@@ -10,7 +10,7 @@ import { setImmediate } from 'node:timers/promises'
 import { roomChat } from '../src/chat.ts'
 import { recording } from '../src/record.ts'
 import { openVoiceDb } from '../src/budget.ts'
-import { goodbye, listening, notice, phraseList } from '../src/fillers.ts'
+import { goodbye, listening, phraseList } from '../src/fillers.ts'
 import { clipSettings, speechVoice, ttsFrameBytes } from '../src/model_config.ts'
 import { prepareVoicePhrases, startAssistant } from '../src/main.ts'
 import { lab, settings } from './assistant.ts'
@@ -127,9 +127,7 @@ test('voice_limits_end_the_call', async t => {
     assert.equal(f.notices.at(-1), goodbye)
     assert.equal([...f.chat.values()].some(s => s.includes(goodbye)), frames === 1)
     assert.equal(f.calls.at(-1), '/api/discord/send')
-    const requests = countRequests()
-    assert.ok(requests > 0)
-    assert.equal(report.usage.find(row => row.model === speechVoice)?.limited, requests)
+    assert.equal(report.usage.find(row => row.model === speechVoice)?.limited ?? 0, countRequests())
   }
   for (const status of [503, 403, undefined]) {
     using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
@@ -228,11 +226,6 @@ test('voice_room_edits_one_post_through_bursts_and_reconnect', async t => {
   const warning = t.mock.method(console, 'error', () => {})
   let text = '', limited = true, outage = false
   const answered: string[] = [], contexts: string[] = []
-  {
-    using db = openVoiceDb(dir.path)
-    db.prepare('INSERT INTO voice_clips(text,settings,pcm) VALUES(?,?,?)')
-      .run(notice, clipSettings, Buffer.alloc(ttsFrameBytes, 7))
-  }
   const voice = await startAssistant(settings, f.gateway, async (url, init) => {
     if (url.includes('/v1beta/interactions') && JSON.parse(String(init.body)).response_format.type === 'text') {
       const { request, conversation } = JSON.parse(JSON.parse(String(init.body)).input)
@@ -260,7 +253,6 @@ test('voice_room_edits_one_post_through_bursts_and_reconnect', async t => {
   await setImmediate()
   t.mock.timers.tick(200)
   await setImmediate()
-  assert.ok([...f.chat.values()][0].includes(notice))
   outage = true
   t.mock.timers.tick(10000)
   await setImmediate()
@@ -280,7 +272,7 @@ test('voice_room_edits_one_post_through_bursts_and_reconnect', async t => {
   assert.ok([...f.chat.values()].every(s => s.length <= 2000 && !s.includes('[origin=')))
   assert.match([...f.chat.values()].join(''), /하늘색.*첫 대화.*나{1900}.*마지막 대화/s)
   assert.deepEqual(answered.slice(0, 2), ['하늘색', '첫 대화'])
-  assert.ok(contexts[1].includes(notice) && contexts[1].includes('하늘색'))
+  assert.ok(contexts[1].includes('하늘색'))
   assert.ok([...f.chat.values()].join('').includes('나'.repeat(1994) + '😀' + '나'.repeat(210)))
   const expires = Date.now() + 30 * 86_400_000
   const clean = async (ms: number, reject = false) => {
@@ -343,11 +335,6 @@ test('voice_playback_exports_one_offline_listening_sample', () => {
 test('voice_normal_departure_is_clean_and_rejoin_checks_the_workers', async t => {
   for (const retry of [false, true]) await t.test(retry ? 'unavailable on rejoin' : 'ordinary departure', async () => {
     using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
-    {
-      using db = openVoiceDb(dir.path)
-      db.prepare('INSERT INTO voice_clips(text,settings,pcm) VALUES(?,?,?)')
-        .run(notice, clipSettings, Buffer.alloc(ttsFrameBytes, 7))
-    }
     const f = lab(dir.path)
     let unavailable = false
     let rejectReset: ((error: Error) => void) | undefined

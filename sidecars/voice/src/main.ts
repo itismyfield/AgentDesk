@@ -87,7 +87,6 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
   let cleaning = Promise.resolve()
   let farewell: { generation: number; bytes: number; accepted: number; resolve(): void } | undefined
   const done = Promise.withResolvers<void>()
-  const noticeDrops: Record<string, number> = {}
   function failed() { failures++ }
   function detach() {
     const previous = session
@@ -214,7 +213,6 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
         session = connectVoice({ ...binding, generation: event.generation }, {
           budget, call: call!, config, split: env.VOICE_SPLIT !== '0', lateMs, api: checked, interaction, speech: speak, jobs,
           prepared: prepared!, failed, authorized: () => !stopped, changed: record!.changed,
-          noticeDropped(reason) { noticeDrops[reason] = (noticeDrops[reason] ?? 0) + 1 },
         })
       }
       void session?.receive(event).catch(fatal)
@@ -240,7 +238,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
         const timing = db.prepare(`SELECT end_ms,asr_ms,classified_ms,text_ms,sound_ms,reason FROM voice_answers
           JOIN voice_log USING(ref) WHERE call=? ORDER BY voice_log.rowid`).all(budget.callId)
         owed = departed && !denied && !!db.prepare("SELECT 1 FROM recent_voice_requests WHERE state IN ('accepted','held') AND created>voice_now()-86400").get()
-        return { failures, noticeDrops, limitReached, totals: budget.totals(), usage: budget.usage(), timing }
+        return { failures, limitReached, totals: budget.totals(), usage: budget.usage(), timing }
       } finally { db.close() }
     })
     void finished.then(async () => {

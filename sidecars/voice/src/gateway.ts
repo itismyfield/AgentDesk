@@ -1,5 +1,4 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { once } from 'node:events'
 import { hostname, homedir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -19,7 +18,7 @@ export interface Transport {
     send(packet: GatewaySendPayload): boolean
     close(): void
   }
-  join(options: Parameters<typeof joinVoiceChannel>[0], status: (state: Status) => void, failed: () => void): AudioLink & Pick<VoiceCall, 'waitForSend'>
+  join(options: Parameters<typeof joinVoiceChannel>[0], status: (state: Status) => void, failed: () => void): AudioLink
 }
 
 export const discord: Transport = {
@@ -64,9 +63,6 @@ export const discord: Transport = {
     if (voice.state.status === Status.Disconnected) queueMicrotask(failed)
     return {
       receiver: voice.receiver,
-      async waitForSend(signal) {
-        while (!canSend()) await once(voice, 'transitioned', { signal })
-      },
       send: packet => canSend() && voice.playOpusPacket(packet) === true,
       stop() { voice.setSpeaking(false) },
       destroy() { if (voice.state.status !== Status.Destroyed) voice.destroy() },
@@ -306,7 +302,6 @@ export function startVoice(
 
   armDeadline()
   return {
-    waitForSend: signal => link?.waitForSend?.(signal),
     play: frame => audio?.play(frame) ?? false,
     stopPlayback: () => audio?.stop(),
     leave,

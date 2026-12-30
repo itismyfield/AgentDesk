@@ -38,20 +38,20 @@ export class VoiceScope {
 
 export type Intent = 'status' | 'research' | 'stop' | 'work' | 'chat' | 'think' | 'approval' | 'not_for_me' | 'repeat' | 'stop_speaking'
 type Choice = Intent | 'side_talk' | 'backchannel'
-export type Classified = { intent: Intent; route: 'direct' | 'approval-draft' | 'conversation' | 'none'; uncertain?: Intent | 'unknown' }
+export type Classified = { intent: Intent; route: 'direct' | 'conversation' | 'none'; uncertain?: Intent | 'unknown' }
 export type Said = { role: 'user' | 'assistant'; text: string }
 export type Scene = { opening?: boolean; recent: Said[]; speaking: boolean; assistant_asked: boolean; waiting_decision: boolean; agents?: string[] }
-const options = [['status', '이 방에서 도는 작업의 진행을 묻는 말'], ['research', '저장소·이슈·파일·서버를 새로 읽거나 조사하거나 초안을 쓰라는 요청. 에이전트 이름을 부르며 조사나 확인을 맡기거나 물어보라는 말도 포함한다'], ['stop', '도는 작업을 멈추라는 요청'],
+const options = [['status', '이 방에서 도는 작업의 진행을 묻는 말'], ['research', '저장소·이슈·파일·서버를 새로 읽거나 조사하거나 초안을 쓰라는 요청. 에이전트 이름을 부르며 조사나 확인을 맡기거나 물어보라는 말도 포함한다'], ['stop', '방금 맡긴 일이나 도는 작업을 멈추거나 취소하라는 요청'],
   ['stop_speaking', '비서가 지금 하는 말만 그만하라는 요청. 작업은 그대로 둔다'],
-  ['work', '저장소·이슈·파일·서버의 변경·착지·삭제·강제 정리, 외부 전송·결제 등 실행 요청'], ['approval', '기다리는 결정을 승인하거나 거절하는 말'],
-  ['chat', '사실이나 짧은 질문, 일상 대화. 들리는지 묻기, 자기소개, 앞말이나 이미 맡긴 조사의 결과 묻기, 짧게 되묻기, 비서가 물은 말에 답하기, 대화 내용을 기억·정정·확인하기'], ['repeat', '비서가 방금 한 말을 되묻기'],
+  ['work', '저장소·이슈·파일·서버의 변경·착지·삭제·강제 정리, 외부 전송·결제 등 실행 요청. 무엇을 나중을 위해 남겨 달라, 적어 달라, 기억해 달라는 부탁도 포함한다'], ['approval', '기다리는 결정을 승인하거나 거절하는 말'],
+  ['chat', '사실이나 짧은 질문, 일상 대화. 들리는지 묻기, 자기소개, 앞말이나 이미 맡긴 조사의 결과 묻기, 짧게 되묻기, 비서가 물은 말에 답하기, 방금 말한 내용을 정정하거나 알아들었는지 확인하기, 따라 말해 보기. "장소는 북문이야. 확인해 줘"도 여기에 속한다'], ['repeat', '비서가 방금 한 말을 되묻기'],
   ['think', '새 조사나 실행 없이 함께 의논하거나 계산하기, 여러 조건을 따져 길게 생각해야 하는 질문, 이야기 짓기. 짧게 말해도 의논과 계산은 여기에 속한다'],
   ['side_talk', '이름이나 호칭으로 비서도 agents도 아닌 다른 사람을 불러 한 말. 그 사람에게 한 부탁과 질문도 포함한다'],
   ['backchannel', '응답을 기대하지 않는 단순 맞장구나 감탄, 기침. 비서의 질문에 대한 대답은 대화다'],
   ['not_for_me', '혼잣말 등 그 밖에 비서에게 한 말이 아닌 경우']]
-const routes: Partial<Record<Intent, Classified['route']>> = { chat: 'conversation', think: 'conversation', repeat: 'conversation', work: 'approval-draft', approval: 'none', not_for_me: 'none', stop_speaking: 'none' }
+const routes: Partial<Record<Intent, Classified['route']>> = { chat: 'conversation', think: 'conversation', repeat: 'conversation', approval: 'none', not_for_me: 'none', stop_speaking: 'none' }
 const minimum: Record<Choice, number> = { status: 0.7, chat: 0, think: 0, repeat: 0, not_for_me: 0.9, side_talk: 0.7, backchannel: 0.7,
-  stop_speaking: 0.5, research: 0.7, work: 0.8, approval: 0.9, stop: 0.9 }
+  stop_speaking: 0.5, research: 0.7, work: 0.7, approval: 0.9, stop: 0.9 }
 
 async function decide(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>, request: object, discarded?: AbortSignal) {
   const { signal, settle } = scope.begin(u, 'gemini-decision-2', request, AbortSignal.any([AbortSignal.timeout(3000), ...(discarded ? [discarded] : [])]))
@@ -75,13 +75,28 @@ export async function classify(scope: VoiceScope, u: Utterance, io: Pick<VoiceTr
     if (typeof confidence !== 'number' || !(confidence >= 0 && confidence <= 1)) return fallback(intent)
     if (scene?.opening && intent === 'not_for_me' && !(choice === 'side_talk' && confidence >= minimum.side_talk)) return fallback(intent)
     const quiet = intent === 'not_for_me' && !scene?.assistant_asked && p && p.backchannel + p.side_talk + p.not_for_me >= minimum[choice]
-    if (confidence < minimum[choice] && !quiet) return fallback(intent)
+    const entrusted = (intent === 'work' || intent === 'research') && p && p.work + p.research >= minimum[choice]
+    if (confidence < minimum[choice] && !quiet && !entrusted) return fallback(intent)
     return { intent, route: routes[intent] ?? 'direct' }
   } catch { return fallback() }
 }
 
-export function turnRequest(scope: VoiceScope, u: Utterance, result: Classified) {
-  if (!scope.accepts(u) || !['status', 'research', 'work'].includes(result.intent)) return
-  return { request: u.text, note: '음성에서 온 요청, 잘못 들었을 수 있음. '
-    + (result.route === 'direct' ? '읽기·조사만 한다. 바꾸는 일이 필요하면 멈추고 글로 묻는다.' : '글 승인 전 실행하지 않는다.') }
+const effects = [['delete', '파일·글·기록·브랜치·계정 등을 지우거나 비우거나 없애라는 요청'], ['pay', '돈이 나가는 결제·구매·송금·유료 구독·충전 요청'],
+  ['send', '메일·문자·메시지·서류를 회사 밖이나 다른 사람에게 실제로 보내라는 요청'], ['publish', '글·저장소·자료·앱을 누구나 볼 수 있게 공개하거나 게시하거나 출시하라는 요청'],
+  ['none', '넷에 들지 않음. 찾기·조사·요약·초안 쓰기·고치기·합치기·배포·재시작·적어 두기·알려 주기. 이미 지웠거나 보냈거나 결제한 것을 찾거나 확인하기, 그런 기능의 코드 고치기, 지우지 말거나 보내지 말라는 말도 여기에 속한다']]
+const effectMinimum = 0.5
+
+export async function consequential(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>) {
+  try {
+    const request = { format: 'choice', question: 'utterance가 지금 실제로 하라고 시킨 일의 종류. 낱말이 아니라 시킨 일의 결과로 고른다.', options: effects, state: { utterance: u.text } }
+    const { answer, confidence } = await decide(scope, u, io, request) ?? {}
+    return answer !== 'none' && effects.some(([key]) => key === answer) && typeof confidence === 'number' && confidence >= effectMinimum
+  } catch { return false }
+}
+
+export function turnRequest(scope: VoiceScope, u: Utterance, approved: boolean) {
+  if (!scope.accepts(u)) return
+  return { request: u.text, note: '음성에서 온 요청이라 잘못 들었을 수 있다. '
+    + (approved ? '' : '삭제, 결제, 외부 발송, 공개에 드는 일이 나오면 그 앞에서 멈추고 결정 글로 묻는다. ')
+    + '답의 첫 문단은 소리 내어 읽을 두 문장, 기호 없이, 통화와 같은 친근한 반말로 쓴다.' }
 }

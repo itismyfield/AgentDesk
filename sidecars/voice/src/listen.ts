@@ -16,33 +16,44 @@ function worker<T>(name: string, limit = 12) {
     cwd: new URL('../', import.meta.url), stdio: ['pipe', 'pipe', 'ignore'],
     env: { PATH, VOICE_TRANSCRIBE_MODEL, VOICE_SMART_TURN, VOICE_SILERO, HF_HUB_OFFLINE: '1' },
   })
-  const pending: PromiseWithResolvers<T>[] = []
-  let deadline: NodeJS.Timeout
+  type Work = PromiseWithResolvers<T> & { pcm: Buffer; timeoutMs: number }
+  const pending: Work[] = []
+  let running: Work | undefined, deadline: NodeJS.Timeout
   function close() {
     clearTimeout(deadline)
     child.kill()
-    for (const job of pending.splice(0)) job.reject(new Error('voice model unavailable'))
+    for (const work of [running, ...pending.splice(0)]) work?.reject(new Error('voice model unavailable'))
+    running = undefined
+  }
+  function next() {
+    clearTimeout(deadline)
+    running = pending.shift()
+    if (!running) return
+    deadline = setTimeout(close, running.timeoutMs)
+    child.stdin.write(running.pcm.toString('base64') + '\n')
   }
   child.on('error', close).on('close', close)
   child.stdin.on('error', close)
   createInterface({ input: child.stdout }).on('error', close).on('line', line => {
     try {
       const value = JSON.parse(line)
-      const job = pending.shift()!
-      if (value === null) job.reject(new Error('voice request failed'))
-      else job.resolve(value)
-      if (pending.length) deadline.refresh()
-      else clearTimeout(deadline)
+      if (value === null) running!.reject(new Error('voice request failed'))
+      else running!.resolve(value)
+      next()
     } catch { close() }
   })
   return {
     close,
-    async run(pcm: Buffer, timeoutMs = responseMs) {
+    async run(pcm: Buffer, timeoutMs = responseMs, superseded?: AbortSignal) {
       if (child.killed || child.exitCode !== null || pending.length >= limit) throw new Error('voice model unavailable')
-      const job = Promise.withResolvers<T>()
-      if (pending.push(job) === 1) deadline = setTimeout(close, timeoutMs)
-      child.stdin.write(pcm.toString('base64') + '\n')
-      return job.promise
+      const work = { ...Promise.withResolvers<T>(), pcm, timeoutMs }
+      pending.push(work)
+      superseded?.addEventListener('abort', () => {
+        const waiting = pending.indexOf(work)
+        if (waiting >= 0) pending.splice(waiting, 1)[0].reject(superseded.reason)
+      }, { once: true })
+      if (!running) next()
+      return work.promise
     },
   }
 }
@@ -139,8 +150,8 @@ export function listen<T>(owner: string, hooks: {
       if (s.bytes > maxSpeechBytes - silenceBytes) await until(pauseMs)
       if (!current()) return
       const pcm = Buffer.concat(s.chunks.slice(0, s.voiced))
-      const ending = s.bytes <= maxSpeechBytes ? local.end(pcm).catch(() => null) : Promise.resolve(null)
-      const transcription = s.bytes <= maxSpeechBytes ? local.transcribe(pcm).then(transcript => {
+      const ending = s.bytes <= maxSpeechBytes ? local.end(pcm, undefined, controller.signal).catch(() => null) : Promise.resolve(null)
+      const transcription = s.bytes <= maxSpeechBytes ? local.transcribe(pcm, undefined, controller.signal).then(transcript => {
         if (!current() || !transcript.text.trim()) return
         const turn = { ...transcript, userId, generation: source, utterance, endMs: at, asrMs: Date.now() - at }
         const playing = hooks.playing()

@@ -3,7 +3,7 @@ import { absent, handed, running } from './fillers.ts'
 import type { SpeechDecision } from './player.ts'
 
 export interface Target { agentId: string; channelId: string; parentId?: string }
-export type Speech = 'intro' | 'arrival' | 'notice' | 'reply' | 'result' | 'progress'
+export type Speech = 'notice' | 'reply' | 'result' | 'progress'
 export type Api = (path: string, init: RequestInit, before?: () => void) => Promise<Response>
 export type Read = <T>(path: string, body?: object) => Promise<T>
 export type State = 'asking' | 'waiting' | 'held' | 'sending' | 'sent' | 'running' | 'done' | 'failed'
@@ -37,8 +37,20 @@ export const later = '앞 일이 끝나면 이어서 맡길게.'
 export const dropped = '기다리던 일은 보내지 않고 닫았어.'
 const held = (to: string) => to === self ? '내가 맡은 일' : to ? `${to}한테 맡긴 일` : '맡기려던 일'
 
+function aloud(text: string, to: string) {
+  const own = !to || to === self
+  return text.replace(/\[([^\]\n]+)\]\([^)\n]*\)/g, '$1').replace(/^\s*(?:[-*+•]|#{1,6}|>)\s+/gm, '').replace(/[*`#~|]|\p{Extended_Pictographic}|\uFE0F/gu, '')
+    .replace(/(?<![\p{L}\p{N}])(?:제|저의|내|나의)(?=\s+(?:추정|추측|생각|판단|의견|짐작|해석|결론|예상|계산))/gu, own ? '내' : to + '의')
+    .replace(/(?<![\p{L}\p{N}])(?:제가|내가)(?=\s)/gu, own ? '내가' : to + (batchim(to) ? '이' : '가'))
+    .replace(/(?<![\p{L}\p{N}])저는(?=\s)/gu, own ? '나는' : to + (batchim(to) ? '은' : '는'))
+}
+const batchim = (name: string) => {
+  const code = name.charCodeAt(name.length - 1) - 0xAC00
+  return code >= 0 && code < 11172 && code % 28 > 0
+}
+
 export function report({ state, to, name, result }: Pick<Job, 'state' | 'to' | 'name' | 'result'>) {
-  const sentences = new Intl.Segmenter('ko', { granularity: 'sentence' }).segment((result ?? '').slice(0, 400))
+  const sentences = new Intl.Segmenter('ko', { granularity: 'sentence' }).segment(aloud(result ?? '', to).slice(0, 400))
   const text = Array.from(sentences, s => s.segment).slice(0, 2).join('').trim()
   if (!name) return state === 'done' ? text : ''
   if (state === 'failed') return `${held(to)}은 실패했어. ${text || brief(name, to) + ', 하고 부탁한 일이야.'}`
@@ -118,6 +130,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
   let answering: Answering | undefined
   const busy = () => !!answering && !answering.play?.signal.aborted
   const find = (state: State) => jobs.find(job => job.state === state)
+  const waiting = () => jobs.filter(job => job.state === 'waiting')
   const live = (job: Job) => !job.quiet && ['sending', 'sent', 'running'].includes(job.state)
 
   function speechDecision(decision: SpeechDecision) {
@@ -181,11 +194,13 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     }
   }
 
-  async function stop({ to, turn }: Pick<Job, 'to' | 'turn'>) {
+  async function stop({ to, turn, ref }: Pick<Job, 'to' | 'turn'> & { ref?: string }) {
     const [, channel, id] = to === self && turn?.split(':') || []
-    if (!id) return `${held(to)}은 글방 카드에서 멈춰 줘.`
-    const reply = await read<{ ok: boolean }>(`/api/turns/${channel}/cancel`, { expected_message_id: id }).catch(() => ({ ok: false }))
-    return reply.ok ? '작업을 멈춰 달라고 했어.' : '작업이 멈췄는지 확인 못 했어.'
+    const request = id ? read<{ ok: boolean }>(`/api/turns/${channel}/cancel`, { expected_message_id: id })
+      : read<{ ok: boolean }>('/api/automations/control', { action: 'stop', scope: 'item', id: 'delegation:' + ref })
+    const { ok } = await request.catch(() => ({ ok: false }))
+    const name = to === self ? '작업' : held(to)
+    return ok ? `${name}을 멈춰 달라고 했어.` : `${name}이 멈췄는지 확인 못 했어.`
   }
 
   async function cancel(foreground: Promise<string | undefined>, close: (job: Job) => unknown) {
@@ -197,9 +212,9 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
       if (job.state !== 'sending') fail(job, dropped, 'declined')
     }
     const others = jobs.filter(job => live(job) && !going.includes(job))
-    const own = others.findLast(job => job.to === self && job.turn), other = others.findLast(job => job.name)
+    const entrusted = others.findLast(job => job.name)
     const id = await foreground
-    const target = own ?? (id ? { to: self, turn: `:${channelId}:${id}` } : other)
+    const target = entrusted ?? (id ? { to: self, turn: `:${channelId}:${id}` } : undefined)
     const text = [target ? await stop(target) : '', kept.length ? dropped : ''].join(' ').trim()
     if (text || !going.length) say(text || absent, 'reply')
   }
@@ -268,5 +283,5 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     answering = undefined
     for (const job of jobs) if (job.told === 'queued') job.told = 'no'
   }
-  return { add(job: Job) { jobs.push(job); return job }, find, store, sent, fail, hold, told, tasks, snapshot, cancel, stop, poll, speechDecision, busy, begin, end, take, sounded, leave }
+  return { add(job: Job) { jobs.push(job); return job }, find, waiting, store, sent, fail, hold, told, tasks, snapshot, cancel, stop, poll, speechDecision, busy, begin, end, take, sounded, leave }
 }
