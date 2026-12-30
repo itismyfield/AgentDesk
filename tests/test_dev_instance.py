@@ -396,16 +396,25 @@ for name in ('claude-agent-acp', 'codex-acp'):
     dist.mkdir(parents=True)
     (dist / 'index.js').write_text({agent!r})
 """)
-        result = self.cli(*args, **env)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        validate(self.base, self.instance_id, {})
-        self.assertFalse(any(path.is_symlink() for path in root.rglob("*")))
-        for name in ("claude-agent-acp", "codex-acp"):
-            reply = subprocess.check_output([root / "acp-agents/node_modules/.bin" / name],
-                                            input='{"id":1,"method":"initialize"}\n', text=True, env={"PATH": ""})
-            self.assertEqual(json.loads(reply), {"id": 1, "result": name})
-        self.assertEqual(self.cli("down", "--instance", self.instance_id).returncode, 0)
-        self.assertFalse(root.exists())
+
+        def initialized(*command):
+            result = self.cli(*command, **env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            validate(self.base, self.instance_id, {})
+            self.assertFalse(any(path.is_symlink() for path in root.rglob("*")))
+            for name in ("claude-agent-acp", "codex-acp"):
+                reply = subprocess.check_output([root / "acp-agents/node_modules/.bin" / name],
+                                                input='{"id":1,"method":"initialize"}\n', text=True, env={"PATH": ""})
+                self.assertEqual(json.loads(reply), {"id": 1, "result": name})
+            self.assertEqual(self.cli("down", "--instance", self.instance_id).returncode, 0)
+            self.assertFalse(root.exists())
+
+        initialized(*args)
+        live = self.home / "tui-live.json"
+        live.write_text(json.dumps(profile()))
+        plan = self.home / "preland.files"
+        plan.write_text("review:switch\0/review/preland/switch\0")
+        initialized("prepare", self.worktree, "--profile", live, "--instance", self.instance_id)
         (source / "verify.mjs").write_text(f"raise SystemExit('codex-acp answered as another agent: {SENTINEL}')\n")
         self.git("commit", "-qam", "adapter failed to initialize")
         rejected("verify.mjs failed: codex-acp answered as another agent")
