@@ -126,12 +126,14 @@ pub(in crate::server::routes) mod fixture {
     pub struct Fake {
         publisher: Arc<Mutex<Option<Publisher>>>,
         no_picture: bool,
+        name: Option<&'static str>,
     }
 
     impl Fake {
         pub fn picture(available: bool) -> Self {
             Self {
                 no_picture: !available,
+                name: Some("node.fixture.ts.net"),
                 ..Self::default()
             }
         }
@@ -154,8 +156,12 @@ pub(in crate::server::routes) mod fixture {
 
     #[async_trait::async_trait]
     impl CaptureBackend for Fake {
-        async fn window_info(&self, _: i32) -> Result<(String, bool), HandoffError> {
-            Ok(("ExampleApp".into(), false))
+        async fn app_name(&self, _: i32) -> Result<String, HandoffError> {
+            Ok("ExampleApp".into())
+        }
+
+        async fn tailnet_name(&self) -> Option<String> {
+            self.name.map(str::to_owned)
         }
 
         fn thumbnail(&self, frame: Frame) -> Option<Vec<u8>> {

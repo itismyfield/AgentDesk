@@ -1,16 +1,15 @@
-fn screen_embed(title: &str) -> CreateEmbed {
-    CreateEmbed::new().title(title).colour(0x3498DB)
-}
 use super::error::HandoffError;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::ids::{ChannelId, MessageId};
+use crate::domain::message_split::byte_index_at_discord_message_units;
 use crate::services::chat::ids::{message_id, sdk_channel, sdk_message};
 use crate::services::chat::status::HealthRegistry;
 use crate::services::chat::{http, outbound::ports::discard_post};
 use adk_runtime::services::discord_http::rest_admission::admitted;
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude::{
-    Builder, CreateAllowedMentions, CreateAttachment, CreateEmbed, EditMessage, Http,
+    Builder, CreateActionRow, CreateAllowedMentions, CreateAttachment, CreateButton, CreateEmbed,
+    CreateEmbedFooter, EditMessage, Http,
 };
 use serde_json::json;
 use std::fs::{self, File};
@@ -20,6 +19,7 @@ use std::sync::Arc;
 pub(super) struct Request {
     pub channel: u64,
     pub task: String,
+    pub reason: String,
     pub no_thumbnail: bool,
 }
 
@@ -29,6 +29,23 @@ pub(super) struct Card {
     message: MessageId,
     path: PathBuf,
     _lock: File,
+}
+
+fn screen_embed(title: &str) -> CreateEmbed {
+    CreateEmbed::new().title(title).colour(0x3498DB)
+}
+
+fn first_sentence(task: &str) -> (&str, &str) {
+    let limit = byte_index_at_discord_message_units(task, 256);
+    let end = task
+        .char_indices()
+        .zip(task.chars().skip(1))
+        .find(|((_, mark), next)| {
+            *next == '\n' || (matches!(mark, '.' | '?' | '!') && next.is_whitespace())
+        })
+        .map_or(task.len(), |((at, mark), _)| at + mark.len_utf8());
+    let (title, rest) = task.split_at(end.min(limit));
+    (title, rest.trim_start())
 }
 
 fn bot(registry: Option<&HealthRegistry>) -> Option<Arc<Http>> {
@@ -77,25 +94,31 @@ impl Request {
 impl Card {
     pub async fn publish(
         &self,
-        task: &str,
+        request: &Request,
         url: &str,
         expires: DateTime<Utc>,
-        (app, preview): (String, Option<Vec<u8>>),
+        app: &str,
+        preview: Option<Vec<u8>>,
     ) -> Result<(), HandoffError> {
-        let time = expires
+        let until = expires
             .with_timezone(&chrono_tz::Asia::Seoul)
-            .format("%H:%M:%S")
-            .to_string();
-        let content = format!(
-            "{task}\n{app} · 한국 시간 {time}까지 아래 링크로 화면을 열어 주세요.\n<{url}>"
-        );
-        let mut edit = EditMessage::new()
-            .content(content)
-            .embed(screen_embed("화면 시청"))
-            .allowed_mentions(CreateAllowedMentions::new());
+            .format("%H:%M까지");
+        let (title, rest) = first_sentence(&request.task);
+        let body = format!("{rest}\n이유 · {}", request.reason);
+        let mut embed = screen_embed(title)
+            .description(body.trim_start())
+            .footer(CreateEmbedFooter::new(format!("{app} · {until}")));
+        let mut edit = EditMessage::new();
         if let Some(bytes) = preview {
+            embed = embed.thumbnail("attachment://window.jpg");
             edit = edit.new_attachment(CreateAttachment::bytes(bytes, "window.jpg"));
         }
+        let open = CreateButton::new_link(url).label("화면 열기");
+        let edit = edit
+            .content("")
+            .embed(embed)
+            .components(vec![CreateActionRow::Buttons(vec![open])])
+            .allowed_mentions(CreateAllowedMentions::new());
         let target = (sdk_channel(self.channel), sdk_message(self.message), None);
         admitted("post", edit.execute(self.http.as_ref(), target))
             .await
@@ -104,7 +127,9 @@ impl Card {
     }
 
     pub async fn close(self, reason: &str) {
-        let edit = json!({"content":format!("{reason} 따로 하실 일은 없어요."),"attachments":[],"embeds":[screen_embed("시청 종료")]});
+        let ended =
+            screen_embed("시청 종료").description(format!("{reason} 따로 하실 일은 없어요."));
+        let edit = json!({"content":"","attachments":[],"components":[],"embeds":[ended]});
         for _ in 0..2 {
             match http::dispatch_channel_edit(&self.http, self.channel, self.message, &edit).await {
                 Ok(message) if message.attachments.is_empty() => return self.forget(),

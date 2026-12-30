@@ -188,20 +188,10 @@ char *adk_window_list(bool terminal, bool titles) {
     }
 }
 
-bool adk_window_info(pid_t pid, char *name, size_t cap) {
+void adk_app_name(pid_t pid, char *name, size_t cap) {
     @autoreleasepool {
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
         [app.localizedName getCString:name maxLength:cap encoding:NSUTF8StringEncoding];
-        if (@available(macOS 12.0, *)) {
-            NSURL *web = [NSURL URLWithString:@"https://example.org/"];
-            NSArray<NSURL *> *handlers = [NSWorkspace.sharedWorkspace URLsForApplicationsToOpenURL:web];
-            if (!app.bundleIdentifier || !handlers.count) return true;
-            for (NSURL *url in handlers) {
-                if ([app.bundleIdentifier isEqual:[NSBundle bundleWithURL:url].bundleIdentifier]) return true;
-            }
-            return false;
-        }
-        return true;
     }
 }
 

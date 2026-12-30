@@ -278,7 +278,7 @@ pub async fn put_kv_meta_if_absent(pool: &PgPool, key: &str, value: &str) -> sql
     changed(pool, query.bind(key).bind(value)).await
 }
 
-pub async fn remember_handoff_viewer(
+pub async fn remember_handoff_device(
     pool: &PgPool,
     key: &str,
     target: Value,
@@ -286,18 +286,18 @@ pub async fn remember_handoff_viewer(
 ) -> sqlx::Result<()> {
     let save = sqlx::query(
         "WITH expired AS (
-            DELETE FROM kv_meta WHERE setting_name='handoff_viewer' AND expires_at<=now()
+            DELETE FROM kv_meta WHERE setting_name='handoff_device' AND expires_at<=now()
          ) INSERT INTO kv_meta(setting_name,scope_key,value,expires_at)
-           VALUES ('handoff_viewer',$1,$2,$3)",
+           VALUES ('handoff_device',$1,$2,$3)",
     );
     let save = save.bind(key).bind(target.to_string()).bind(expires);
     save.execute(pool).await.map(drop)
 }
 
-pub async fn claim_handoff_viewer(pool: &PgPool, key: &str) -> sqlx::Result<Option<String>> {
+pub async fn claim_handoff_device(pool: &PgPool, key: &str) -> sqlx::Result<Option<String>> {
     let claim = sqlx::query_scalar(
         "UPDATE kv_meta SET value=jsonb_set(value::jsonb, '{2}', to_jsonb(clock_timestamp()+interval '15 seconds'))::text
-         WHERE setting_name='handoff_viewer' AND scope_key=$1 AND expires_at>now()
+         WHERE setting_name='handoff_device' AND scope_key=$1 AND expires_at>now()
            AND COALESCE((value::jsonb->>2)::timestamptz,'-infinity')<=now() RETURNING value",
     );
     claim.bind(key).fetch_optional(pool).await

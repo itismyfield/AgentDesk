@@ -540,21 +540,6 @@ if marker.exists():
     sys.exit(1)
 context = Path(__file__).with_name(args["session"])
 if tool == "get_window_state":
-    if args.get("include_screenshot") is False:
-        assert args["full_output"] and args["tree_format"] == "elements" and "query" not in args
-        assert "--screenshot-out-file" not in sys.argv
-        tree = Path(__file__).with_name("tree.json")
-        result = json.loads(tree.read_text()) if tree.exists() else {"truncated":False,"elements":[{"role":"AXButton","element_index":0,"depth":0}]}
-        rows = result.get("structuredContent", result)["elements"]
-        rows[:] = [row for row in rows if (row.get("depth") or 0) <= args.get("max_depth", 25)]
-        if rows and rows[0]["role"] == "AXWindow":
-            if tree.with_suffix(".sharing").exists() and not result.pop("sharing_pending", False):
-                rows.append(dict(role="AXMenuButton", depth=1, parent_index=0, element_index=len(rows)))
-            else:
-                for sub in ("AXCloseButton", "AXMinimizeButton", "AXFullScreenButton"):
-                    rows.append(dict(role="AXButton", subrole=sub, depth=1, parent_index=0, element_index=len(rows)))
-        print(json.dumps(result))
-        sys.exit(0)
     assert args["max_image_dimension"] == 0 and args["include_accessibility_tree"] is False
     Path(sys.argv[sys.argv.index("--screenshot-out-file") + 1]).write_bytes(b"discard")
     context.touch()
@@ -944,6 +929,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             assert_eq!(response.status(), StatusCode::CREATED);
             let body = json_body(response).await;
             let url = body["url"].as_str().unwrap();
+            assert!(url.starts_with("http://node.fixture.ts.net:8791/handoff/"));
             let id = u64::from(dispatch.port);
             let sender = [&dispatch, &bot]
                 .into_iter()

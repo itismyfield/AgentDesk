@@ -39,7 +39,7 @@ pub(crate) struct Args {
     command: Option<String>,
     #[arg(
         long,
-        help = "Hide the preview for login, codes, payments or private data"
+        help = "Hide the preview only while one-time codes or card numbers are visible"
     )]
     no_thumbnail: bool,
     #[arg(long, default_value = "요청한 작업을 이어서 진행해 주세요.")]
@@ -119,7 +119,7 @@ fn terminal(_: &std::path::Path, _: &str) -> Result<(tempfile::TempDir, String),
     Err("Terminal requires macOS".into())
 }
 
-fn select(args: &mut Args) -> Result<(i32, u64), String> {
+fn select(args: &Args) -> Result<(i32, u64), String> {
     let launched = args
         .dir
         .as_deref()
@@ -145,7 +145,6 @@ fn select(args: &mut Args) -> Result<(i32, u64), String> {
             if args.channel.is_none() {
                 return Err(error);
             }
-            args.no_thumbnail = true;
             let raw = unsafe { adk_window_list(launched.is_some(), title.is_some()) };
             if raw.is_null() {
                 return Err(error);
@@ -202,7 +201,7 @@ fn select(args: &mut Args) -> Result<(i32, u64), String> {
     }
 }
 
-pub(super) fn run(mut args: Args) -> Result<(), String> {
+pub(super) fn run(args: Args) -> Result<(), String> {
     if args.channel.is_some() && args.task.as_ref().is_none_or(|s| s.trim().is_empty()) {
         return Err("--channel requires --task".into());
     }
@@ -212,7 +211,7 @@ pub(super) fn run(mut args: Args) -> Result<(), String> {
         args.human_only.as_deref(),
     )
     .map_err(|why| format!("--tried, --blocked / --human-only: {why}"))?;
-    let (pid, window) = select(&mut args)?;
+    let (pid, window) = select(&args)?;
     let body = json!({"agent_id":args.agent,"channel_id":args.channel,"task":args.task,
         "tried":args.tried,"blocked":args.blocked,"human_only":args.human_only,
         "pid":pid,"window_id":window,"no_thumbnail":args.no_thumbnail,"resume_prompt":args.resume_prompt});
