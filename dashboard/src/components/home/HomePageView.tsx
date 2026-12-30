@@ -1,5 +1,10 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
+import { getOnboardingConnectionStatus } from "../../api/settingsRuntime";
+import { useI18n } from "../../i18n";
+import { Button } from "../../kit/free/button-clean";
+import { onboardingDismissed } from "../onboardingDraft";
+import { SettingsOnboardingOverlay } from "../settings/SettingsOnboardingOverlay";
 import { startActions } from "../startActions";
 import { PageFrame } from "../../app/PageFrame";
 import { AlertDialog } from "../../kit/free/dialog-clean";
@@ -16,6 +21,8 @@ import {
   buildTodoItems,
   buildTriageAlerts,
   buildUsageRows,
+  onlyMissingBots,
+  type Tr,
 } from "./homeModel";
 import {
   NO_TOPICS,
@@ -34,6 +41,25 @@ import { useProjects, useWaitingItems } from "../projects/projectQueries";
 import { useProjectScope } from "../projects/workspaces";
 import { CardBoundary } from "../common/CardBoundary";
 
+function HomeSetup({ needed, isKo, tr, label }: { needed: boolean; isKo: boolean; tr: Tr; label: string }) {
+  const [open, setOpen] = useState<boolean | null>(null);
+  const { t } = useI18n(isKo ? "ko" : undefined);
+  if (needed && open === null) setOpen(!onboardingDismissed());
+  return (
+    <>
+      {needed && (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--r-md)] border border-[var(--line)] bg-[var(--bg-2)] p-3">
+          <strong className="text-sm font-semibold">{label}</strong>
+          <Button onClick={() => setOpen(true)}>
+            {t({ ko: "이어서 하기", en: "Resume setup", ja: "設定を再開", zh: "继续设置" })}
+          </Button>
+        </section>
+      )}
+      <SettingsOnboardingOverlay firstSetup={needed} isKo={isKo} open={open === true} onClose={() => setOpen(false)} tr={tr} />
+    </>
+  );
+}
+
 export default function HomePageView({
   isKo,
   agents,
@@ -46,12 +72,25 @@ export default function HomePageView({
   onNotify?: (message: string, type?: Notification["type"]) => void;
 }) {
   const tr = useCallback((ko: string, en: string) => (isKo ? ko : en), [isKo]);
+  const { t } = useI18n(isKo ? "ko" : undefined);
   const { sessions, setSessions, sessionsFailed, refreshAgents } = useWorkspace();
   const scope = useProjectScope();
   const projects = useProjects();
   const waiting = useWaitingItems();
   const decisions = useOpenDecisions();
+  const onboarding = useLiveRead(getOnboardingConnectionStatus, NO_TOPICS);
   const health = useLiveRead(loadHomeHealth, TURN_TOPICS);
+  const needsSetup = !onboarding.failed && onboarding.data?.completed === false;
+  const setupLabel = t({
+    ko: "처음 설정이 남았어요",
+    en: "Finish setting up AgentDesk",
+    ja: "初期設定がまだ終わっていません",
+    zh: "初始设置尚未完成",
+  });
+  const missingBots = !health.failed && onlyMissingBots(health.data);
+  const checkingSetup = missingBots && !onboarding.failed && !onboarding.data;
+  const setupOnly = missingBots && needsSetup;
+  const triageHealth = health.failed || checkingSetup || setupOnly ? null : health.data;
   const usage = useLiveRead(loadHomeUsage, TURN_TOPICS);
   const runtime = useLiveRead(loadRuntimeConfig, NO_TOPICS);
 
@@ -100,11 +139,11 @@ export default function HomePageView({
         sessions,
         agentEntries: entries,
         turns: liveTurns,
-        health: health.failed ? null : health.data,
+        health: triageHealth,
         tr,
         isKo,
       }),
-    [usageRows, now, rule, sessions, entries, liveTurns, health.failed, health.data, tr, isKo],
+    [usageRows, now, rule, sessions, entries, liveTurns, triageHealth, tr, isKo],
   );
 
   const confirmStopAgentTurn = useCallback(async (agent: Agent) => {
@@ -137,6 +176,7 @@ export default function HomePageView({
       title={tr("홈", "Home")}
     >
       <div className="flex min-w-0 flex-col gap-3 sm:gap-4">
+        <HomeSetup needed={needsSetup} isKo={isKo} tr={tr} label={setupLabel} />
         <section data-testid="home-start-actions" className="grid min-w-0 gap-2">
           <h2 className="m-0 text-sm font-semibold">{tr("이런 일을 시작해요", "Get started")}</h2>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
@@ -161,7 +201,13 @@ export default function HomePageView({
           />
           </CardBoundary>
           <CardBoundary name={tr("시스템", "system status")} isKo={isKo}>
-          <HomeSystemCard healthState={health} mementoState={memento} tr={tr} className="flex-[1_1_18.75rem]" />
+          <HomeSystemCard
+            healthState={checkingSetup ? { ...health, data: null } : health}
+            mementoState={memento}
+            setupLabel={setupOnly ? setupLabel : undefined}
+            tr={tr}
+            className="flex-[1_1_18.75rem]"
+          />
           </CardBoundary>
         </div>
         <CardBoundary name={tr("에이전트", "agents")} isKo={isKo}>

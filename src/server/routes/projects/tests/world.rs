@@ -24,7 +24,7 @@ use crate::config::test_env_lock::{SharedTestEnvLockGuard, acquire_shared_test_e
 use crate::config_live_reload::{TestLiveGuard, install, test_live_guard};
 use crate::db::decisions::discussion::{Admission, Source, admit};
 use crate::db::decisions::requests::{
-    PublicationOutcome, RequestRow, begin_publication, load, settle_publication,
+    PublicationOutcome, RequestRow, begin_publication, claim, load, settle_publication,
 };
 use crate::db::postgres::connect_test_pool_with_max_connections;
 use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt};
@@ -816,7 +816,10 @@ impl World {
                 thread_id: id.as_u64_pair().1,
                 message_id: 1,
             },
-            None => PublicationOutcome::Rejected("the forum is gone"),
+            None => {
+                assert!(claim(pool, id, None, None, (1, 1), &[]).await.unwrap());
+                PublicationOutcome::Rejected("the forum is gone")
+            }
         };
         assert!(settle_publication(pool, id, posted).await.unwrap());
         if let Some(choice) = choice {

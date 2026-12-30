@@ -164,7 +164,8 @@ async function send<T>(
   const auth = credentialScope();
   const method = opts?.method?.toUpperCase() ?? "GET";
   const isGet = method === "GET";
-  const shouldDedupe = isGet && !opts?.signal && opts?.shareInflight !== false;
+  const cacheable = isGet && opts?.cache !== "no-store";
+  const shouldDedupe = cacheable && !opts?.signal && opts?.shareInflight !== false;
   const timeoutMs = opts?.timeoutMs ?? REQUEST_TIMEOUT_MS;
   const maxRetries = opts?.maxRetries ?? MAX_RETRIES;
 
@@ -197,7 +198,7 @@ async function send<T>(
         } = opts ?? {};
         const headers = new Headers(fetchOpts.headers);
         if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-        const remembered = isGet ? etagBodies.get(url) : undefined;
+        const remembered = cacheable ? etagBodies.get(url) : undefined;
         if (remembered && !headers.has("If-None-Match")) headers.set("If-None-Match", remembered.etag);
         if (auth.token) {
           if (!url.startsWith("/") || url.startsWith("//")) throw new Error("Authenticated API requests must use same-origin paths");
@@ -240,7 +241,7 @@ async function send<T>(
         const rawPayload: unknown = await res.json();
         auth.signal.throwIfAborted();
         const payload = parser ? parser.parse(rawPayload) : (rawPayload as T);
-        if (isGet) {
+        if (cacheable) {
           storeCachedGet(url, payload);
           rememberEtagBody(url, res.headers?.get("ETag") ?? null, payload);
         }

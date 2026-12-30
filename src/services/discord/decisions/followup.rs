@@ -22,6 +22,7 @@ const UNANSWERED_WITHIN_MINUTES: i32 = 24 * 60;
 
 #[derive(sqlx::FromRow)]
 struct FollowupRow {
+    place: String,
     request_id: Uuid,
     followup_id: Uuid,
     reference_message_id: Option<String>,
@@ -58,8 +59,8 @@ async fn lock_owned(
     .await?;
     let conclusion = held.ok_or(Refused::NotOwner)?;
     let posted: Option<String> = sqlx::query_scalar(
-        "SELECT p.state FROM decision_publications p JOIN decision_requests r USING (request_id)
-         WHERE p.request_id = $1 AND p.state <> 'post_failed' AND r.forum_deleted_at IS NULL",
+        "SELECT p.state FROM decision_publication_status p JOIN decision_requests r USING (request_id)
+         WHERE p.request_id = $1 AND p.state NOT IN ('pending','post_failed') AND r.forum_deleted_at IS NULL",
     )
     .bind(id)
     .fetch_optional(&mut **tx)
@@ -212,7 +213,7 @@ pub async fn remind_unanswered(pool: &PgPool, id: Uuid) -> Result<bool, Error> {
     let mut tx = pool.begin().await?;
     let due: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM decision_publications
-          WHERE request_id = $1 AND state = 'disabled'
+          WHERE request_id = $1 AND place='forum' AND deleted_at IS NULL AND state = 'disabled'
             AND started_at BETWEEN NOW() - make_interval(mins => $2)
                                AND NOW() - make_interval(mins => $3))",
     )
@@ -244,16 +245,21 @@ pub async fn remind_result(pool: &PgPool, id: Uuid) -> Result<bool, Error> {
     Ok(created)
 }
 
-pub async fn unconfirmed(pool: &PgPool, id: Uuid) -> Result<Vec<(Uuid, i64)>, sqlx::Error> {
+pub async fn unconfirmed(
+    pool: &PgPool,
+    id: Uuid,
+    place: &str,
+) -> Result<Vec<(Uuid, i64)>, sqlx::Error> {
     sqlx::query_as(
         "SELECT f.followup_id, f.outbox_id FROM decision_followups f
          JOIN message_outbox o ON o.id = f.outbox_id
-         WHERE f.request_id = $1 AND o.transport_state IN ('posting', 'unknown')
+         WHERE f.request_id = $1 AND f.place=$4 AND o.transport_state IN ('posting', 'unknown')
            AND NOT (f.kind = $2 AND f.idempotency_key = $3)",
     )
     .bind(id)
     .bind(RESULT_DUE.0)
     .bind(RESULT_DUE.1)
+    .bind(place)
     .fetch_all(pool)
     .await
 }
@@ -283,7 +289,7 @@ pub async fn send(
     body: &str,
 ) -> (String, String) {
     let found: Result<Option<FollowupRow>, _> = sqlx::query_as(
-        "SELECT request_id, followup_id, reference_message_id, kind, idempotency_key, body_sha256
+        "SELECT place, request_id, followup_id, reference_message_id, kind, idempotency_key, body_sha256
          FROM decision_followups WHERE outbox_id = $1",
     )
     .bind(outbox_id)
@@ -341,10 +347,18 @@ async fn post(
     let (reminds, result, overdue) = (kind == UNANSWERED, kind == RESULT, kind == RESULT_DUE);
     let pings = kind.0 != "notice" && !result;
     let followup = row.followup_id;
-    let request = requests::load(pool, row.request_id)
+    let request = requests::load_place(pool, row.request_id, &row.place)
         .await?
         .ok_or("decision request unavailable")?;
-    if request.post_deleted {
+    if request.post_deleted
+        || request.publication.publication == requests::PublicationState::PostFailed
+    {
+        return Err(Post::Deleted);
+    }
+    if request.publication.publication != requests::PublicationState::Disabled {
+        return Err(Post::NotSent("decision publication pending".into()));
+    }
+    if row.place == "dm" && kind.0 == "notice" {
         return Err(Post::Deleted);
     }
     let route = if overdue {
@@ -359,10 +373,10 @@ async fn post(
     let shared = registry.bound(logical, &provider).await?;
     let ctx = crate::services::chat::outbound::bot_http::context(&shared.http);
     let ctx = ctx.ok_or("decision bot unavailable")?;
-    if (result || overdue) && row.body_sha256 != digest(body) {
+    if row.body_sha256 != digest(body) {
         return Err(Post::NotSent("decision followup body changed".into()));
     }
-    if (result || overdue)
+    if (result || overdue || row.place == "dm")
         && (ctx.http.application_id().is_none()
             || request.provider_bot_id.as_deref()
                 != Some(ctx.cache.current_user().id.to_string().as_str())
@@ -375,17 +389,31 @@ async fn post(
     {
         return Err(Post::NotSent("decision provider identity changed".into()));
     }
-    if (result || overdue)
-        && let Some(recipient) = request.recipient.as_deref()
-        && !publication::may_receive(&shared, recipient).await
-    {
-        return Err(Post::NotSent("decision recipient no longer allowed".into()));
-    }
     let audience = publication::Audience::of(&shared, &request)
         .await
         .ok_or("decision owner unavailable")?;
-    let current = publication::read_thread(&ctx.http, &request).await?;
     let receipt = |message: discord::Message| serde_json::json!({"ok": true, "message_id":message.id.to_string()});
+    if row.place == "dm" {
+        if audience.recipient.is_none() {
+            return Err(Post::NotSent("decision recipient no longer allowed".into()));
+        }
+        let channel: discord::ChannelId = publication::parsed(&request.dm_channel_id)?;
+        let payload = serde_json::json!({
+            "content":format!("{body}\n{}",footer(followup)),
+            "message_reference":{"message_id":request.dm_message_id},
+            "allowed_mentions":{"parse":[],"replied_user":false},
+            "flags":4096,
+        });
+        return crate::services::chat::http::post_message(
+            &ctx.http,
+            ids::channel_id(channel),
+            payload,
+        )
+        .await
+        .map(receipt)
+        .map_err(replied);
+    }
+    let current = publication::read_thread(&ctx.http, &request).await?;
     if let Some(route) = route {
         if shared.restart.input_grants.stopped()
             || crate::db::global_stop::current(pool).await?.is_some()
@@ -425,7 +453,7 @@ async fn post(
         .map_err(replied);
     }
     let pinged = ((pings || reminds) && publication::can_ping(&ctx.http, &request).await)
-        .then_some(audience.recipient);
+        .then_some(audience.forum_recipient());
     let mut reservation;
     if reminds {
         reservation = pool.begin().await?;
