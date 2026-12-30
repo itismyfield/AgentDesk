@@ -9,6 +9,7 @@ use crate::config::{
 };
 use crate::server::routes::AppState;
 use crate::services::cluster::node_registry;
+use crate::services::settings::join;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::{io::Write, time::Duration};
 
@@ -116,7 +117,7 @@ pub(super) fn prepare_runner(
         runner_origin,
         postgres,
     };
-    let config = request.prepare()?;
+    let mut config = request.prepare()?;
     request.runner_id = config.cluster.instance_id.clone().unwrap_or_default();
     let token = token.filter(|value| !value.trim().is_empty());
     let database = crate::services::settings::startup::database_summary(&config);
@@ -151,12 +152,14 @@ pub(super) fn prepare_runner(
         }
         Ok(())
     })?;
-    run_async(verify_runner_database(
-        &request,
-        options,
-        config.cluster.lease_ttl_secs,
-    ))?;
-    install_runner_config(&path, &config)?;
+    run_async(async {
+        let settings = verify_runner_database(&request, options, config.cluster.lease_ttl_secs)
+            .await?
+            .ok_or("restart the hub to publish runner settings before joining")?;
+        install_runner_config(&path, &mut config, &settings)?;
+        settings.report_missing().await;
+        Ok(())
+    })?;
     println!(
         "Runner configuration prepared. Starting the normal registry heartbeat.\n\
          On every computer that can become the gateway (runtime_profile: full), including standbys, \
@@ -190,21 +193,28 @@ async fn verify_runner_database(
     request: &RunnerJoin,
     options: PgConnectOptions,
     lease_ttl_secs: u64,
-) -> Result<(), String> {
+) -> Result<Option<join::JoinSettings>, String> {
     tokio::time::timeout(Duration::from_secs(8), async {
         let pool = PgPoolOptions::new().max_connections(1).connect_with(options).await
             .map_err(|_| "could not connect to the shared PostgreSQL database with the local credentials")?;
         let nodes = node_registry::list_worker_nodes(&pool, lease_ttl_secs).await
             .map_err(|_| "could not confirm the shared cluster registry")?;
+        request.verify_registry(&nodes)?;
+        let settings = join::read(&pool).await;
         pool.close().await;
-        request.verify_registry(&nodes)
+        settings
     }).await.map_err(|_| "shared cluster verification timed out")?.map_err(str::to_owned)
 }
 
-fn install_runner_config(path: &std::path::Path, config: &Config) -> Result<(), String> {
+fn install_runner_config(
+    path: &std::path::Path,
+    config: &mut Config,
+    settings: &join::JoinSettings,
+) -> Result<(), String> {
     if !config.cluster.enabled || config.cluster.role != ClusterRole::Runner {
         return Err("join writes only a cluster.role=runner configuration".into());
     }
+    settings.fill(config, path)?;
     let dir = path
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -213,6 +223,9 @@ fn install_runner_config(path: &std::path::Path, config: &Config) -> Result<(), 
         "server": {},
         "database": config.database,
         "discord": {"bots": config.discord.bots},
+        "agents": config.agents,
+        "workspaces": config.workspaces,
+        "projects": {"resources": config.projects.resources},
         "agy_acp": config.agy_acp,
         "cluster": config.cluster,
     });
@@ -442,10 +455,10 @@ mod guild_tests {
         let path = root.path().join("config/agentdesk.yaml");
         let mut config = runner_join("hub").prepare().unwrap();
         config.cluster.role = ClusterRole::Hub;
-        install_runner_config(&path, &config).unwrap_err();
+        install_runner_config(&path, &mut config, &Default::default()).unwrap_err();
         assert!(!path.exists());
         config.cluster.role = ClusterRole::Runner;
-        install_runner_config(&path, &config).unwrap();
+        install_runner_config(&path, &mut config, &Default::default()).unwrap();
 
         let saved = crate::config::load_from_path(&path).unwrap();
         let mut providers: Vec<_> = crate::services::chat::load_discord_bot_launch_configs(&saved)
@@ -497,6 +510,69 @@ mod guild_tests {
     }
 
     #[tokio::test]
+    async fn join_installs_project_settings_into_an_empty_directory_pg() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let request = runner_join("hub");
+        let mut hub = Config::default();
+        hub.cluster.enabled = true;
+        hub.cluster.instance_id = Some(request.hub_id.clone());
+        hub.cluster.role = ClusterRole::Hub;
+        hub.cluster.api_base_url = Some(request.hub_origin.clone());
+        hub.agents = serde_json::from_value(json!([{
+            "id": "worker", "name": "Worker", "provider": "claude",
+            "channels": {"claude": {"id": "123", "workspace": "lab"}}
+        }]))
+        .unwrap();
+        hub.workspaces = serde_json::from_value(json!({"lab": {
+            "name": "Lab", "decision_agent": "worker", "tools_dir": "tools",
+            "tools": {"check": {"argv": ["check"], "resource": "slot"}}
+        }}))
+        .unwrap();
+        hub.projects.resources.insert("slot".into(), 2);
+        let dir = root.path().join("config");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("org.yaml"), "version: 1\nagents: {}\nprovider_auth_profiles:\n  build: {provider: claude, cswap_account: builder}\nprovider_auth_fallbacks:\n  claude: {project_profiles: [build]}\n").unwrap();
+        join::publish(&pool, &hub).await.unwrap();
+        node_registry::register_boot_for_tests(&pool, &hub, ClusterRole::Hub)
+            .await
+            .unwrap();
+        let mut runner = request.prepare().unwrap();
+        let settings = verify_runner_database(
+            &request,
+            (*pool.connect_options()).clone(),
+            runner.cluster.lease_ttl_secs,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let empty = tempfile::tempdir().unwrap();
+        let path = empty.path().join("config/agentdesk.yaml");
+        install_runner_config(&path, &mut runner, &settings).unwrap();
+        let saved = crate::config::load_from_path(&path).unwrap();
+        assert_eq!(saved.workspaces, hub.workspaces);
+        assert_eq!(saved.projects.resources, hub.projects.resources);
+        assert_eq!(saved.agents, hub.agents);
+        let org = adk_runtime::services::org_catalog::parse_org_schema(
+            &std::fs::read_to_string(path.with_file_name("org.yaml")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            org.provider_auth_fallbacks["claude"].project_profiles,
+            ["build"]
+        );
+        assert_eq!(
+            org.provider_auth_profiles.unwrap()["build"]
+                .cswap_account
+                .as_deref(),
+            Some("builder")
+        );
+        pool.close().await;
+        fixture.drop().await;
+    }
+
+    #[tokio::test]
     async fn tunnel_to_another_database_is_refused_pg() {
         let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
@@ -512,7 +588,7 @@ mod guild_tests {
         let verify = async |hub_id, options| {
             verify_runner_database(&runner_join(hub_id), options, hub.cluster.lease_ttl_secs).await
         };
-        verify("hub", options.clone()).await.unwrap();
+        assert!(verify("hub", options.clone()).await.unwrap().is_none());
         verify("hub", options.clone().database("postgres"))
             .await
             .unwrap_err();
