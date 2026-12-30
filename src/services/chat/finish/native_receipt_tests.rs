@@ -260,6 +260,8 @@ async fn ownerless_tui_turn_confirms_only_executed_discord_joins_pg() {
         ),
     ] {
         let message = channel + 1;
+        let _discord =
+            crate::services::chat::outbound::test_rest::recording_mock(7000, channel).await;
         let observed = || {
             let mut reactions = BTreeSet::new();
             let mut confirmations = 0;
@@ -1378,6 +1380,8 @@ async fn accepted_stop_needs_idle_and_a_late_receipt_still_wins_once_pg() {
         (Unconfirmed, false),
     ] {
         let channel = crate::test_support::synthetic_channel_id();
+        let _discord =
+            crate::services::chat::outbound::test_rest::recording_mock(7000, channel).await;
         let (shared, f, id, owner) = codex_primary(&pool, &root, channel).await;
         let turn = stop_before_receipt(&shared, &f, &owner, &id, stop).await;
         let mut capture = SupplyCapture::new(&f, &root.join(format!("writer-{channel}")), true);
@@ -2657,7 +2661,7 @@ async fn switch_notices(case: NoticeCase) {
     };
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let channel = 940_000_000_027_583;
+    let channel = crate::test_support::synthetic_channel_id() * 10;
     let name = provider.as_str();
     let mut config = crate::config::Config::default();
     config.agents = serde_yaml::from_str(&format!(
@@ -2710,9 +2714,25 @@ async fn switch_notices(case: NoticeCase) {
             user("interrupt", "[Request interrupted by user]")
         };
         writeln!(file, "{interrupt}").unwrap();
-        for _ in 0..2 {
-            native_poll(&mut capture, &shared).await;
-        }
+        poll_within(
+            async || {
+                native_poll(&mut capture, &shared).await;
+                let sent = discord.successful_requests_for(channel);
+                pending
+                    .iter()
+                    .all(|&(_, body)| {
+                        sent.iter()
+                            .any(|r| r.starts_with("POST ") && r.contains(body))
+                    })
+                    .then_some(())
+                    .ok_or_else(|| format!("pending interruption notices: {sent:?}"))
+            },
+            WAIT_CAP,
+            "each unanswered post receives its own notice",
+        )
+        .await
+        .unwrap();
+        native_poll(&mut capture, &shared).await;
         let sent = discord.successful_requests_for(channel);
         for &(_, body) in pending {
             let notices = sent
@@ -2843,7 +2863,7 @@ async fn switch_after_the_turn_ended(codex: bool, end: &str, received: bool) {
     let _log = BindingLogRoot::enter(&root);
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let channel = 940_000_000_017_583;
+    let channel = crate::test_support::synthetic_channel_id() * 10;
     let authority = (!codex)
         .then(|| adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap());
     let (shared, f, primary, owner) = if let Some(authority) = &authority {
@@ -3023,7 +3043,7 @@ async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
     let root = runtime.path().canonicalize().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let channel = 940_000_000_007_583;
+    let channel = crate::test_support::synthetic_channel_id() * 10;
     let cid = ChannelId::new(channel);
     let authority = (!codex)
         .then(|| adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap());

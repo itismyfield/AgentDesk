@@ -1435,6 +1435,8 @@ async fn stopping_before_a_receipt_releases_the_thread_for_parent_node_selection
     ] {
         let parent = crate::test_support::synthetic_channel_id();
         let channel = crate::test_support::synthetic_channel_id();
+        let _discord =
+            crate::services::chat::outbound::test_rest::recording_mock(7000, channel).await;
         let shared =
             with_root_routes(receipt_boot(&pool, &root, provider.clone(), 1, channel).await);
         let (first, id, owner) = registered_primary(&shared, &root, channel, "stopped").await;
