@@ -1,4 +1,4 @@
-use crate::domain::tool_text::{CardChanges, invisible};
+use crate::domain::tool_text::{BEARER_PREFIX, CardChanges, invisible};
 use crate::utils::redact::ESCAPE_END;
 use regex::Regex;
 use serde_json::Value;
@@ -256,7 +256,10 @@ static SPACED: LazyLock<CredentialPattern> = LazyLock::new(|| {
     CredentialPattern::new(r#"\b[a-z0-9_]*(?:_authToken|secret_access_key)[ \t]+"#)
 });
 static BARE: LazyLock<CredentialPattern> = LazyLock::new(|| {
-    CredentialPattern::new(r#"\b(?:password|passwd|token|api[_-]?key|secret|bearer|basic)[ \t]+"#)
+    CredentialPattern::new(&format!(
+        r"(?:\b(?:password|passwd|token|api[_-]?key|secret|basic)[ \t]+|{})",
+        BEARER_PREFIX.as_str()
+    ))
 });
 static USERINFO: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)([a-z][a-z0-9+.-]*://)([^\s/'"<>]*)@"#).expect("URL userinfo")
@@ -582,7 +585,11 @@ fn argument_masks(raw: &str, probe: &str, at: &[usize], masks: &mut Masks) {
         Regex::new(r#"^(?:(?:'[^'\r\n]*'|"[^"\r\n]*"|`[^`\r\n]*`)(?:\\[^\s'"`;&|)<>]+)?|['"`]?[^\s'"`;&|)<>]+)"#).unwrap()
     });
     static AUTH: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\bauthorization[ \t]*:[ \t]*(?:(?:bearer|basic)[ \t]+)?").unwrap()
+        Regex::new(&format!(
+            r"(?i)\bauthorization[ \t]*:[ \t]*(?:{}|basic[ \t]+)?",
+            BEARER_PREFIX.as_str()
+        ))
+        .unwrap()
     });
     static COOKIE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)\b(?:set-)?cookie[ \t]*:[ \t]*").unwrap());
@@ -647,6 +654,11 @@ fn argument_masks(raw: &str, probe: &str, at: &[usize], masks: &mut Masks) {
     }
     for key in QUERY.captures_iter(probe) {
         argument(key.get(1).unwrap(), false);
+    }
+    for key in BEARER_PREFIX.find_iter(raw) {
+        if let Some(value) = VALUE.find(&raw[key.end()..]) {
+            masks.push((key.end()..key.end() + value.len(), Mask::Secret));
+        }
     }
     for cap in USERINFO.captures_iter(raw) {
         if let Some(value) = cap.get(2).filter(|m| !m.is_empty()) {
