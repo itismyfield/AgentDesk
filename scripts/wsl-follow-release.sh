@@ -24,8 +24,7 @@ repo = "itismyfield/AgentDesk"
 unit = "agentdesk-dcserver.service"
 root = Path(os.environ["AGENTDESK_ROOT_DIR"])
 binary = root / "bin/agentdesk"
-manifest = root / "runtime/release-source.json"
-files = [binary, source.sidecar(binary), manifest]
+files = [binary, source.sidecar(binary), root / "runtime/release-source.json"]
 state = root / "runtime/wsl-follow.json"
 previous = root / "bin/.wsl-previous"
 hub = os.getenv("AGENTDESK_WSL_HUB_URL", "")
@@ -52,7 +51,12 @@ def cluster(*, wait=False, registering=False):
     if not node or len(macs) != 2 or len(set(macs + [node])) != 3 or not hub.startswith(("https://", "http://")):
         raise ValueError("configure two Macs, the local node and the hub")
     while True:
-        data = api("cluster/nodes")
+        try:
+            data = api("cluster/nodes")
+        except subprocess.SubprocessError:
+            if not (wait or registering):
+                raise
+            data = {"nodes": []}
         if data.get("session_owner_error"):
             raise ValueError("active session counts unavailable")
         rows = {row["instance_id"]: row for row in data["nodes"]}
@@ -65,6 +69,7 @@ def cluster(*, wait=False, registering=False):
             return sha, rows.get(node, {})
         if not wait:
             raise ValueError("Mac nodes offline or running different builds")
+        notify("--ready")
         time.sleep(10)
 
 
@@ -76,11 +81,8 @@ def github(path, **payload):
 
 
 def cleanup():
-    if not state.exists():
-        return
-    record = json.loads(state.read_text())
-    branch = record.get("branch")
-    if not branch:
+    record = json.loads(state.read_text()) if state.exists() else {}
+    if not (branch := record.pop("branch", None)):
         return
     sha = record["sha"]
     if not source.SOURCE.fullmatch(sha) or not re.fullmatch(r"wsl-follow-[0-9a-f]{32}-" + sha, branch):
@@ -92,7 +94,6 @@ def cleanup():
             run("git", "init", "--quiet", "--bare", bare)
             run("git", "-C", bare, "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
                 "push", "--force-with-lease=" + ref + ":" + sha, f"https://github.com/{repo}.git", ":" + ref)
-    record.pop("branch")
     source.write(state, record)
 
 
@@ -126,8 +127,7 @@ def release(sha):
                 if "HTTP 403" in error.stderr:
                     raise PermissionError("cannot create branch with existing gh login (check contents write)") from error
             raise
-        dispatch = github(workflow + "/dispatches", ref=branch, inputs=dict(publish=False, linux_only=True))
-        rid = dispatch["workflow_run_id"]
+        rid = github(workflow + "/dispatches", ref=branch, inputs=dict(publish=False, linux_only=True))["workflow_run_id"]
         if type(rid) is not int or rid < 1:
             raise ValueError("invalid release run ID")
         run("gh", "run", "watch", str(rid), "--repo", repo, "--interval", "20", "--exit-status", timeout=10800)
@@ -166,6 +166,7 @@ def server_running():
     return int(run("systemctl", "--user", "show", "--property=MainPID", "--value", unit, timeout=120)) != 0
 
 
+@cache
 def notify(*args):
     if notify_socket:
         run("systemd-notify", *args, env=dict(os.environ, NOTIFY_SOCKET=notify_socket))

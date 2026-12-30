@@ -170,6 +170,8 @@ class ReleasePackagingTests(unittest.TestCase):
             pair = self.target, self.target
             if stopped or "turn" in self.events:
                 pair = next(self.rollout, pair)
+                if pair is None:
+                    raise subprocess.CalledProcessError(1, args)
                 self.target = pair[0]
                 if pair[0] == pair[1]:
                     self.events.append("agreed")
@@ -273,7 +275,8 @@ class ReleasePackagingTests(unittest.TestCase):
 
         with (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "argv", ["-", str(script.parent)]),
               mock.patch.object(sys, "path", sys.path.copy()), mock.patch.object(sys, "stderr", io.StringIO()),
-              mock.patch("time.sleep", side_effect=[None] * 64), mock.patch.object(subprocess, "run", command),
+              mock.patch("time.sleep", side_effect=(self.events.append("wait") for _ in range(64))),
+              mock.patch.object(subprocess, "run", command),
               self.assertRaisesRegex(SystemExit, failure) if failure else nullcontext()):
             exec(compile(program, str(script), "exec"), {})
 
@@ -318,7 +321,8 @@ class ReleasePackagingTests(unittest.TestCase):
     def test_wsl_follow_waits_for_both_macs_after_busy_turn(self):
         self.wsl_fixture()
         latest = self.wsl_package("latest")
-        self.rollout = iter(((latest, self.head), (latest, None), (latest, latest)))
+        agreed = (latest, latest)
+        self.rollout = iter(((latest, self.head), None, None, (latest, None), agreed, agreed, None, agreed))
         self.run_wsl("rollout")
         self.assertEqual(self.restarts, [self.head, latest])
         self.assertLess(self.events.index("agreed"), self.events.index("restart"))
@@ -330,6 +334,15 @@ class ReleasePackagingTests(unittest.TestCase):
         self.rollout = iter(((self.head, None),))
         self.run_wsl("boot", "Mac nodes offline")
         self.assertFalse(self.restarts)
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_boot_releases_server_before_waiting_with_cached_build(self):
+        self.wsl_fixture()
+        self.rollout = iter(((self.head, self.head), (self.head, None), (self.head, None)))
+        self.run_wsl("boot")
+        self.assertEqual(self.events.count("--ready"), 1)
+        self.assertLess(self.events.index("--ready"), self.events.index("wait"))
+        self.assertEqual(self.restarts, [self.head])
 
     @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_skips_ancestor_at_compare_file_limit(self):
