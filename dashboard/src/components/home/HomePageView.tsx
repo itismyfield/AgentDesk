@@ -41,17 +41,22 @@ import { useProjects, useWaitingItems } from "../projects/projectQueries";
 import { useProjectScope } from "../projects/workspaces";
 import { CardBoundary } from "../common/CardBoundary";
 
-function HomeSetup({ isKo, tr, label }: { isKo: boolean; tr: Tr; label: string }) {
-  const [open, setOpen] = useState(() => !onboardingDismissed());
+function HomeSetup({ needed, isKo, tr, label }: { needed: boolean; isKo: boolean; tr: Tr; label: string }) {
+  const [open, setOpen] = useState<boolean | null>(null);
   const { t } = useI18n(isKo ? "ko" : undefined);
+  if (needed && open === null) setOpen(!onboardingDismissed());
   return (
-    <section className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--r-md)] border border-[var(--line)] bg-[var(--bg-2)] p-3">
-      <strong className="text-sm font-semibold">{label}</strong>
-      <Button onClick={() => setOpen(true)}>
-        {t({ ko: "이어서 하기", en: "Resume setup", ja: "設定を再開", zh: "继续设置" })}
-      </Button>
-      <SettingsOnboardingOverlay firstSetup isKo={isKo} open={open} onClose={() => setOpen(false)} tr={tr} />
-    </section>
+    <>
+      {needed && (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--r-md)] border border-[var(--line)] bg-[var(--bg-2)] p-3">
+          <strong className="text-sm font-semibold">{label}</strong>
+          <Button onClick={() => setOpen(true)}>
+            {t({ ko: "이어서 하기", en: "Resume setup", ja: "設定を再開", zh: "继续设置" })}
+          </Button>
+        </section>
+      )}
+      <SettingsOnboardingOverlay firstSetup={needed} isKo={isKo} open={open === true} onClose={() => setOpen(false)} tr={tr} />
+    </>
   );
 }
 
@@ -171,7 +176,7 @@ export default function HomePageView({
       title={tr("홈", "Home")}
     >
       <div className="flex min-w-0 flex-col gap-3 sm:gap-4">
-        {needsSetup && <HomeSetup isKo={isKo} tr={tr} label={setupLabel} />}
+        <HomeSetup needed={needsSetup} isKo={isKo} tr={tr} label={setupLabel} />
         <section data-testid="home-start-actions" className="grid min-w-0 gap-2">
           <h2 className="m-0 text-sm font-semibold">{tr("이런 일을 시작해요", "Get started")}</h2>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">

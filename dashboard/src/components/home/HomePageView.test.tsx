@@ -11,7 +11,8 @@ import { DEFAULT_SETTINGS, type Agent, type DispatchedSession } from "../../type
 import AppShellRoutes from "../../app/AppShellRoutes";
 import { SettingsProvider } from "../../contexts/SettingsContext";
 import { ToastProvider } from "../common/overlay/ToastProvider";
-import { clearOnboardingDraft } from "../onboardingDraft";
+import * as wizardActions from "../onboarding/OnboardingWizardActions";
+import { clearOnboardingDraft, onboardingDismissed } from "../onboardingDraft";
 import HomePageView from "./HomePageView";
 import type { HomeHealth } from "./homeModel";
 import { loadHomeHealth, loadHomeRoutines, loadHomeUsage, stopAgentTurn } from "./useHomeData";
@@ -56,8 +57,39 @@ vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 const TEN_DAYS_AGO = new Date(Date.now() - 10 * 86_400_000).toISOString();
 const noBots = { status: "unhealthy", db: true, providers: [], degraded_reasons: ["no_providers_registered"], queue_depth: 0 };
 const freshSetup = { completed: false, setup_mode: "fresh", resume_state: "none" };
-const mockWizard = () => vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
-  Response.json(String(url).endsWith("/status") ? freshSetup : { draft: null }));
+const mockWizard = () => vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+  if (String(url).endsWith("/complete")) return Response.json({ ok: true, checklist: [] });
+  if (String(url).endsWith("/startup/latest")) return Response.json({ artifact: { checks: [] } });
+  if (String(url).endsWith("/memory")) {
+    return Response.json({ connected: false, error: null, first_message: init?.method === "POST" ? "설치해 줘" : null });
+  }
+  return Response.json(String(url).endsWith("/status") ? freshSetup : { draft: null });
+});
+
+const dialog = () => document.querySelector('[role="dialog"][aria-label="초기 설정"]');
+const setupAction = (by: string) => act(async () => {
+  if (by === "Escape") window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  else [...dialog()!.querySelectorAll("button")].find((button) => button.textContent === by)!.click();
+});
+
+function setupHome() {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const fetchSpy = mockWizard();
+  const show = (completed: boolean, failed = false) => act(async () => {
+    useLiveReadMock.mockImplementation((load) => ({
+      data: load === getOnboardingConnectionStatus ? { ...freshSetup, completed } : null,
+      failed: load === getOnboardingConnectionStatus && failed, at: 1,
+    }));
+    root.render(<MemoryRouter><HomePageView isKo agents={[]} onOpenAgent={vi.fn()} /></MemoryRouter>);
+  });
+  const dispose = async () => {
+    await act(async () => root.unmount());
+    fetchSpy.mockRestore();
+    clearOnboardingDraft();
+  };
+  return { container, show, dispose };
+}
 
 describe("HomePageView", () => {
   afterEach(() => {
@@ -74,7 +106,6 @@ describe("HomePageView", () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
-    const dialog = () => document.querySelector('[role="dialog"][aria-label="초기 설정"]');
     const resume = () => [...container.querySelectorAll("button")].find((button) => button.textContent === "이어서 하기");
     const render = (key: string) => act(async () => {
       root.render(<MemoryRouter key={key}><HomePageView isKo agents={[]} onOpenAgent={vi.fn()} /></MemoryRouter>);
@@ -93,8 +124,7 @@ describe("HomePageView", () => {
       await render("first");
       await act(vi.dynamicImportSettled);
       expect(dialog()?.textContent).toContain("config/agentdesk.yaml");
-      const close = [...dialog()!.querySelectorAll("button")].find((button) => button.textContent === "닫기");
-      await act(async () => close!.click());
+      await setupAction("닫기");
       expect(dialog()).toBeNull();
       await render("reloaded");
       expect(dialog()).toBeNull();
@@ -102,13 +132,72 @@ describe("HomePageView", () => {
       expect(container.textContent).not.toMatch(/장애|모두 정상|오류 · 연결된 봇 없음/);
       await act(async () => resume()!.click());
       expect(dialog()?.textContent).toContain("Discord 봇 연결");
-      await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+      await setupAction("Escape");
       expect(dialog()).toBeNull();
       expect(resume()).toBeTruthy();
     } finally {
       await act(async () => root.unmount());
       fetchSpy.mockRestore();
       clearOnboardingDraft();
+    }
+  });
+
+  it("keeps the open wizard and unsaved input across failed and completed status reads", async () => {
+    const { container, show, dispose } = setupHome();
+    const token = () => dialog()?.querySelector<HTMLInputElement>('input[type="password"]');
+    try {
+      await show(false);
+      await act(vi.dynamicImportSettled);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(token(), "unsaved");
+        token()!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(token()?.value).toBe("unsaved");
+      await show(false, true);
+      expect.soft(token()?.value).toBe("unsaved");
+      await show(true);
+      expect(token()?.value).toBe("unsaved");
+      await setupAction("Escape");
+      expect(dialog()).toBeNull();
+      expect(container.textContent).not.toContain("이어서 하기");
+      expect(onboardingDismissed()).toBe(false);
+    } finally {
+      await dispose();
+    }
+  });
+
+  it.each([
+    { by: "닫기", completed: false },
+    { by: "Escape", completed: false },
+    { by: "대시보드로 돌아가기", completed: true },
+  ])("keeps the install request until $by, then refreshes home (completed=$completed)", async ({ by, completed }) => {
+    const { show, dispose } = setupHome();
+    const reload = vi.spyOn(window.location, "reload").mockImplementation(() => {});
+    const useActions = wizardActions.useOnboardingWizardActions;
+    let submit!: () => Promise<void>;
+    const actions = vi.spyOn(wizardActions, "useOnboardingWizardActions").mockImplementation((args) => {
+      const result = useActions({ ...args, completionReady: true });
+      submit = result.handleComplete;
+      return result;
+    });
+    try {
+      await show(false);
+      await act(vi.dynamicImportSettled);
+      await act(() => submit());
+      expect(dialog()?.textContent).toContain("대시보드로 돌아가기");
+      await setupAction("에이전트에게 보낼 설치 요청 준비");
+      expect(dialog()?.textContent).toContain("설치해 줘");
+      await show(completed);
+      expect(dialog()?.textContent).toContain("설치해 줘");
+      expect(reload).not.toHaveBeenCalled();
+      await setupAction(by);
+      expect(dialog()).toBeNull();
+      expect.soft(onboardingDismissed()).toBe(false);
+      expect(reload).toHaveBeenCalledTimes(1);
+    } finally {
+      actions.mockRestore();
+      reload.mockRestore();
+      await dispose();
     }
   });
 

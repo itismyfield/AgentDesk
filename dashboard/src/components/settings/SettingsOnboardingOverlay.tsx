@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { lockBackground } from "../common/overlay/lockBackground";
+import type { OnboardingWizardHandle } from "../OnboardingWizard";
 import { dismissOnboarding } from "../onboardingDraft";
 import { SettingsButton } from "./SettingsPrimitives";
 
@@ -34,7 +35,13 @@ export function SettingsOnboardingOverlay({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const onboardingDialogRef = useRef<HTMLDivElement | null>(null);
   const onboardingCloseButtonRef = useRef<HTMLButtonElement | null>(null);
+  const wizard = useRef<OnboardingWizardHandle>(null);
+  const finish = () => {
+    onClose();
+    window.location.reload();
+  };
   const dismiss = () => {
+    if (wizard.current?.completed) return finish();
     if (firstSetup) dismissOnboarding();
     onClose();
   };
@@ -111,13 +118,7 @@ export function SettingsOnboardingOverlay({
         </div>
         <div className="flex-1 px-4 pt-[clamp(0.5rem,4vh,3rem)]">
           <Suspense fallback={<div role="status" className="py-8 text-center text-[13px] text-[var(--fg-muted)]">{tr("불러오는 중…", "Loading…")}</div>}>
-            <OnboardingWizard
-              isKo={isKo}
-              onComplete={() => {
-                onClose();
-                window.location.reload();
-              }}
-            />
+            <OnboardingWizard ref={wizard} isKo={isKo} onComplete={finish} />
           </Suspense>
         </div>
       </div>
