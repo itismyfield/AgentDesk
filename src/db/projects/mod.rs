@@ -6,7 +6,7 @@ pub mod evals;
 pub mod events;
 pub mod items;
 pub mod moving;
-mod phases;
+pub(crate) mod phases;
 pub mod pipelines;
 pub mod runs;
 #[cfg(test)]

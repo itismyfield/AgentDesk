@@ -171,7 +171,20 @@ impl JoinSettings {
             .filter(|d| !expand_tilde_path(d).is_dir())
     }
 
-    pub async fn report_missing(&self) {
+    pub(super) fn unassigned_message(&self, node: &str) -> Option<String> {
+        self.workspaces.is_empty().then(|| {
+            format!(
+                "허브가 이 컴퓨터({node})에 배정한 작업 공간이 없습니다. 프로젝트 일을 맡기려면 \
+                 허브의 agentdesk.yaml에서 workspaces.<작업 공간 ID>.nodes에 {node}를 넣은 뒤 \
+                 이 컴퓨터의 AgentDesk를 다시 시작하세요."
+            )
+        })
+    }
+
+    pub async fn report_missing(&self, node: &str) {
+        if let Some(message) = self.unassigned_message(node) {
+            eprintln!("{message}");
+        }
         for dir in self.missing_dirs() {
             eprintln!("이 컴퓨터에 작업 폴더가 없습니다. {dir}");
         }
@@ -220,7 +233,11 @@ pub async fn prepare_server(pool: &PgPool, config: &mut Config) -> Result<(), St
 async fn supplement(pool: &PgPool, config: &mut Config, path: &Path) -> Result<(), String> {
     let node = node_registry::resolve_instance_id(&config.cluster);
     let mut draft = config.clone();
-    read(pool, &node).await?.fill(&mut draft, path)?;
+    let settings = read(pool, &node).await?;
+    if let Some(message) = settings.unassigned_message(&node) {
+        tracing::warn!("{message}");
+    }
+    settings.fill(&mut draft, path)?;
     if draft != *config {
         config::save_to_path(path, &draft).map_err(|_| "cannot save runner settings")?;
         *config = draft;

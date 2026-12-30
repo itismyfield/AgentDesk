@@ -779,8 +779,11 @@ async fn project_waits(tx: &mut Tx, now: DateTime<Utc>, room: usize) -> Result<A
     use uuid::Uuid;
     type Row = (Uuid, i64, Option<String>, Json<WaitReason>, i64);
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT i.uid, w.n, CASE WHEN NOT p.private THEN concat_ws(' · ', p.id, i.id,
+        concat!("SELECT i.uid, w.n, CASE WHEN NOT p.private THEN concat_ws(' · ', p.id, i.id,
             NULLIF(w.v->>'stage',''), NULLIF(w.v->>'key',''),
+            (SELECT ", crate::db::projects::phases::tool_missing!(), " FROM stage_runs r
+                WHERE r.item_uid=i.uid AND r.stage_id=w.v->>'stage' AND r.instance_key=w.v->>'key'
+                  AND w.v->>'reason'='no_node' AND r.state='reserved' ORDER BY r.attempt DESC LIMIT 1),
             (SELECT r.evidence->>'error' FROM stage_runs r WHERE r.item_uid=i.uid
                 AND r.stage_id=w.v->>'stage' AND r.instance_key=w.v->>'key'
                 AND CASE w.v->>'reason'
@@ -797,7 +800,7 @@ async fn project_waits(tx: &mut Tx, now: DateTime<Utc>, room: usize) -> Result<A
                  AND r.state<>'settled' AND r.evidence->>'hold_review' IS NOT NULL)
            AND (i.hold_condition IS NOT NULL) = (w.v->>'reason'='hold_impossible')
            AND w.v->'alerted'='false'::jsonb AND (w.v->>'since')::bigint <= $1
-         ORDER BY 5, i.uid, w.n LIMIT $2 FOR UPDATE OF i SKIP LOCKED",
+         ORDER BY 5, i.uid, w.n LIMIT $2 FOR UPDATE OF i SKIP LOCKED"),
     ).bind(five_minutes_ago(now)).bind(room as i64).fetch_all(&mut **tx).await?;
     let mut alerts = Vec::new();
     for (uid, n, place, Json(reason), since) in rows {

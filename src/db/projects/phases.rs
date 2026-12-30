@@ -42,6 +42,13 @@ macro_rules! latest_stop {
 }
 pub(super) use latest_stop;
 
+macro_rules! tool_missing {
+    () => {
+        "(SELECT string_agg(value, ' · ' ORDER BY key) FROM jsonb_each_text(r.evidence->'tool_missing'))"
+    };
+}
+pub(crate) use tool_missing;
+
 macro_rules! listed {
     ($labels:literal, $rest:literal) => {
         concat!(
@@ -88,6 +95,7 @@ macro_rules! listed {
                              WHEN 'review' THEN '담당 에이전트의 판단을 기다려요'
                              WHEN 'needs' THEN (c.labels->>c.reason) || COALESCE(' · ' || needs.names, '')
                              WHEN 'repo_unmapped' THEN COALESCE(run.repo_error, c.labels->>c.reason)
+                             WHEN 'no_node' THEN concat_ws(' · ', run.tool_missing, c.labels->>c.reason)
                              WHEN 'unknown' THEN '실행이 살아 있는지 확인하지 못했어요'
                              ELSE COALESCE(c.labels->>c.reason, '이어서 할 차례를 기다려요') END) END AS pending
                  FROM project_items i JOIN projects p ON p.id = i.project_id
@@ -95,6 +103,7 @@ macro_rules! listed {
                  ", $crate::db::projects::phases::latest_stop!(), "
                  LEFT JOIN LATERAL (
                      SELECT r.stage_id, r.executor->>'tool' AS tool, y.why, q.prompt, q.choice_url, r.evidence->>'error' AS repo_error,
+                         ", $crate::db::projects::phases::tool_missing!(), " AS tool_missing,
                          ' 재확인이 ' || to_char(COALESCE(r.check_after, (r.evidence->>'recheck_at')::timestamptz)
                              AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI \"KST\"') || '부터 멈췄어요 · ' || d.why AS delay,
                          max(COALESCE(r.started_at, r.reserved_at))
