@@ -174,7 +174,8 @@ export function WorkflowCanvas({ rows, selected, onSelect, onConnect, onAdd, pal
     if (!disabled && palette.some(t => t.id === type)) onAdd(type, parent);
   }
 
-  return <div ref={root} className="aui-workflow-builder-shell aui-workflow-builder">
+  return <div ref={root} className="aui-workflow-builder-shell aui-workflow-builder"
+    onKeyDown={e => { if (e.key === 'Escape' && !e.defaultPrevented && chosen && !narrow && addMenu === null) onSelect(); }}>
     <style>{styles}</style>
     <div ref={canvas} className="aui-workflow-builder-canvas" style={{ height }}>
       <svg className="aui-workflow-builder-edges" width={width} height={height} aria-hidden>

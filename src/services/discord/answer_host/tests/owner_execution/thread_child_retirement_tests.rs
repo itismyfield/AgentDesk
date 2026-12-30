@@ -1241,8 +1241,8 @@ async fn release_during_answer(case: Release) {
     if delete_in_window {
         assert!(refused());
         let notices = exit_notices(&pool, child).await.join("\n");
-        assert!(notices.contains("일부 내용을 게시하지 못했습니다"));
-        assert!(!notices.contains("게시하지 못한 조각"), "{notices}");
+        assert!(notices.contains("일부 내용을 올리지 못했어요"));
+        assert!(!notices.contains("올리지 못한 조각"), "{notices}");
         pool.close().await;
         return;
     }

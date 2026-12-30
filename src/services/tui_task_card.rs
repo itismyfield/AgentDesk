@@ -7,7 +7,9 @@ const RESULT_PREVIEW_BUDGET: usize = 1400;
 const RESULT_PREVIEW_LINES: usize = 10;
 
 const DISCORD_MESSAGE_LIMIT_UNITS: usize = crate::domain::message_split::DISCORD_MSG_LIMIT;
-const RESULT_PREVIEW_TRUNCATED_MARKER: &str = "… (truncated)";
+const RESULT_PREVIEW_TRUNCATED_MARKER: &str = "… (이하 생략)";
+pub const BACKGROUND_COMMAND: &str = "Background command";
+pub const BACKGROUND_COMMAND_LABEL: &str = "백그라운드 명령";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TaskNotification {
@@ -51,7 +53,7 @@ pub fn parse_task_notification(raw: &str) -> TaskNotification {
 impl TaskNotification {
     pub fn kind(&self) -> &'static str {
         let summary = self.summary.as_deref().unwrap_or("").trim_start();
-        if summary.starts_with("Background command") {
+        if summary.starts_with(BACKGROUND_COMMAND) {
             "background"
         } else if summary.starts_with("Dynamic workflow") {
             "workflow"
@@ -160,24 +162,15 @@ fn summarize_json_result(result: &str) -> Option<String> {
     let value: Value = serde_json::from_str(result.trim()).ok()?;
     let obj = value.as_object()?;
     let mut parts: Vec<String> = Vec::new();
-    for (key, label) in [
-        ("results", "results"),
-        ("reviews", "reviews"),
-        ("plans", "plans"),
-    ] {
+    for (key, label) in [("results", "결과"), ("reviews", "리뷰"), ("plans", "계획")] {
         if let Some(arr) = obj.get(key).and_then(Value::as_array) {
-            parts.push(format!("{} {label}", arr.len()));
+            parts.push(format!("{label} {}개", arr.len()));
         }
     }
     if parts.is_empty() {
-        let kind = if value.is_array() {
-            "JSON array"
-        } else {
-            "JSON object"
-        };
-        return Some(format!("structured {kind} result (preview suppressed)"));
+        return Some("JSON 객체 · 미리보기 생략".into());
     }
-    Some(format!("aggregate: {}", parts.join(", ")))
+    Some(format!("집계 · {}", parts.join(", ")))
 }
 
 fn markdown_preview(result: &str) -> String {

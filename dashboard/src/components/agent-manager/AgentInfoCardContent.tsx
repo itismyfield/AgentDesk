@@ -38,7 +38,7 @@ import { AgentActivitySection, AgentSkillsSection, AgentTelemetrySection } from 
 import { AgentInfoTurnsSection } from "./AgentInfoTurnsSection";
 import { AgentExecutionNodeSelect } from "./AgentExecutionNodeSelect";
 import type { DetailFold } from "./AgentInfoCardSections";
-import { agentSkillCalls, inferBindingSource, isTurnSession, stopAgentTurn, turnMonitorSteps } from "./AgentInfoCardModel";
+import { agentSkillCalls, inferBindingSource, isTurnSession, sessionChannelId, stopAgentTurn, turnMonitorSteps } from "./AgentInfoCardModel";
 import { isDiscordSnowflake } from "./discord-routing";
 import { agentSecondaryLine } from "./AgentRow";
 import { useAgentSkills, type useAgentSessions, useDiscordChannels, useReadWhenOpen, type AgentDetailShared } from "./useAgentDetailData";
@@ -227,14 +227,14 @@ export function AgentInfoCardContent({
     return candidateNowSessions;
   }, [candidateNowSessions, monitored, liveTurn?.session_key]);
   const nowChannelIds = useMemo(
-    () => nowSessions.map((s) => s.thread_channel_id ?? s.resolved_thread_channel_id ?? s.thread_id),
+    () => nowSessions.map(sessionChannelId),
     [nowSessions],
   );
   const connectionChannelIds =
     connections.open && shared.bindings !== undefined && sessions !== undefined
       ? [
           ...bindings.flatMap((binding) => [binding.channelId, binding.counterModelChannelId]),
-          ...live.map((session) => session.thread_channel_id ?? session.resolved_thread_channel_id ?? session.thread_id),
+          ...live.map(sessionChannelId),
         ]
       : [];
   const channelInfo = useDiscordChannels(
