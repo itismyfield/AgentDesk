@@ -26,7 +26,7 @@ pub(super) async fn deliver(
     input: &AdmissionInput<'_>,
     mut request: HumanInputRequest,
     line: Option<&str>,
-    approval: Option<&mut super::card::Approval<'_>>,
+    approval: Option<super::card::Approval<'_>>,
     resend: Option<crate::services::chat::button_cards::ResendAttachments>,
 ) -> RouteResponse {
     let (pool, registry, thread) = (audit.pool, audit.registry, audit.target.thread.as_ref());
