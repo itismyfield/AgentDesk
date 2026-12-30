@@ -344,9 +344,25 @@ fn missing_adapter_stops_project_and_notifies_thread_once_pg() {
     );
 }
 
+#[test]
+fn queued_project_login_failure_returns_to_planner_once_pg() {
+    if let Some(served) = crate::services::agy_acp::relay::launch::run_from_env(|_, _| {}) {
+        served.unwrap();
+        return;
+    }
+    run_thread(
+        concat!(
+            module_path!(),
+            "::queued_project_login_failure_returns_to_planner_once_pg"
+        ),
+        Some(StartFault::Login),
+    );
+}
+
 enum StartFault {
     Activation,
     Adapter,
+    Login,
 }
 
 fn run_thread(name: &'static str, fault: Option<StartFault>) {
@@ -376,7 +392,7 @@ async fn repeated_project_thread_activation_failure_stops_with_a_reason_pg() {
     }
 }
 
-fn claude_fixture(root: &Path, adapter: bool) -> crate::config::TestEnvVarGuard {
+fn claude_fixture(root: &Path, fault: Option<&StartFault>) -> crate::config::TestEnvVarGuard {
     use crate::services::claude_command::ClaudeBinary;
     let program = |name: &str, body: &str| {
         let path = root.join(name);
@@ -385,12 +401,27 @@ fn claude_fixture(root: &Path, adapter: bool) -> crate::config::TestEnvVarGuard 
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     };
+    let reply = if matches!(fault, Some(StartFault::Login)) {
+        r#"printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp"},"agentCapabilities":{}}}'
+while IFS= read -r request; do
+    case "$request" in
+        *'"method":"session/new"'*)
+            printf '%s\n' "$request" >> "$0.rejected"
+            printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"authentication required"}}' ;;
+    esac
+done"#
+    } else {
+        ""
+    };
     let cli = program(
         "claude",
-        r#"if [ "$1" = "--version" ]; then echo 9.9.9; exit; fi
-IFS= read -r request && printf '%s\n' "$request" >> "$0.started""#,
+        &format!(
+            r#"if [ "$1" = "--version" ]; then echo 9.9.9; exit; fi
+IFS= read -r request && printf '%s\n' "$request" >> "$0.started"
+{reply}"#
+        ),
     );
-    if adapter {
+    if !matches!(fault, Some(StartFault::Adapter)) {
         program(
             "acp-agents/node_modules/.bin/claude-agent-acp",
             r#"exec "$CLAUDE_CODE_EXECUTABLE""#,
@@ -448,7 +479,7 @@ async fn resume_thread(fault: Option<StartFault>) {
     drop(first);
     let _restarted = boot();
     let root = crate::config::runtime_root().unwrap();
-    let _cli = claude_fixture(&root, !matches!(fault, Some(StartFault::Adapter)));
+    let _cli = claude_fixture(&root, fault.as_ref());
     let _rest = chat::test_fixtures::rest_for_test(world.discord.http.clone());
     let registry = Arc::new(chat::outbound::registry::new_registry());
     let mut shared = chat::make_shared_data_for_tests_with_storage(Some(world.site.pool.clone()));
@@ -572,6 +603,37 @@ async fn resume_thread(fault: Option<StartFault>) {
     .await
     .unwrap();
     assert_eq!(received["method"], "initialize");
+    if matches!(fault, Some(StartFault::Login)) {
+        poll_within(
+            async || {
+                leader.tick(&config).await.unwrap();
+                let card = world.site.get("/projects/remote/items/design").await;
+                (card["item"]["pending"]["reason"] == "provider_login")
+                    .then_some(())
+                    .ok_or_else(|| card.to_string())
+            },
+            WAIT_CAP,
+            "project login wait",
+        )
+        .await
+        .unwrap();
+        leader.tick(&config).await.unwrap();
+        wake_worker(&world).await;
+        let runs = world.runs(&item).await;
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[1]["outcome"], "not_started");
+        assert!(runs[1]["started_at"].is_null());
+        let rejected = std::fs::read_to_string(root.join("claude.rejected")).unwrap();
+        assert_eq!(rejected.lines().count(), 1);
+        let posts = world.discord.successful_requests_for(child);
+        assert_eq!(
+            posts
+                .iter()
+                .filter(|p| p.contains("다시 로그인해야 해요"))
+                .count(),
+            1
+        );
+    }
     writer.stop_and_join().await.unwrap();
     world.site.close().await;
 }

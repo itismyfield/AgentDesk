@@ -1975,6 +1975,137 @@ esac
     (fake, exe, ids)
 }
 
+fn login_sample(exe: &str, ids: &[String; 2], status: &str, second: u64) {
+    let reset = Utc::now() + chrono::Duration::hours(1);
+    let week = reset + chrono::Duration::days(1);
+    let rows = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            json!({"number":i+1,"alias":id,"email":format!("{id}@example.test"),
+            "usageStatus":if i == 0 {status} else {"ok"}, "usageAgeSeconds":0,
+            "usage":{"fiveHour":{"pct":if i == 0 {5} else {second},"resetsAt":reset},
+                     "sevenDay":{"pct":10,"resetsAt":week}}})
+        })
+        .collect::<Vec<_>>();
+    let list = json!({"activeAccountNumber":3,"accounts":rows});
+    std::fs::write(format!("{exe}.list"), list.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn project_session_failure_rechecks_login_and_starts_the_live_account_pg() {
+    use crate::services::cswap::CswapService;
+    for (cached, second) in [(false, 20), (true, 20), (true, 100)] {
+        let mut world = World::open().await;
+        let (_fake, exe, ids) = fake_project_accounts(&world);
+        let service = CswapService::global();
+        service.switch_account("fixture").await.unwrap();
+        if cached {
+            login_sample(&exe, &ids, "ok", 20);
+            service.list_accounts("fixture".into(), None).await.unwrap();
+            *world.setup_failure.lock().unwrap() =
+                Some("Claude acp session/new failed (-32603): Internal error");
+        }
+        login_sample(&exe, &ids, "relogin_required", second);
+        if second == 100 {
+            world.channels(json!({"codex":"4343"})).await;
+            world
+                .shaped("code", thread(), |body| {
+                    body["pipeline"]["roles"]["writer"] = json!([claude(), codex()]);
+                })
+                .await;
+        } else {
+            world.project("code", thread()).await;
+        }
+        world.add("code", "fix", "초안").await;
+        let engine = tick_engine(&world, Some(world.bots()));
+        let config = crate::config::snapshot().unwrap();
+        for _ in 0..4 {
+            engine.tick(&config).await.unwrap();
+        }
+        let turn = world.try_turn().unwrap();
+        if second == 100 {
+            assert_eq!(turn.provider, "codex");
+        } else {
+            assert_eq!(turn.provider, "claude");
+            assert_eq!(
+                turn.session.unwrap().project_profile.as_ref(),
+                Some(&ids[1])
+            );
+        }
+        let runs = item_runs(&world, "code", "fix").await;
+        assert_eq!(runs.len(), 1 + usize::from(cached));
+        if cached {
+            assert_eq!(runs[0]["outcome"], "not_started");
+            assert!(runs[0]["started_at"].is_null());
+        }
+        for run in &runs {
+            let thread = run["evidence"]["thread_id"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(
+                world
+                    .discord
+                    .successful_requests_for(thread)
+                    .iter()
+                    .all(|p| !p.contains("다시 로그인해야 해요"))
+            );
+        }
+        assert_eq!(runs.last().unwrap()["state"], "started");
+        assert!(world.quiet());
+        service.switch_account("fixture").await.unwrap();
+        world.site.close().await;
+    }
+}
+
+#[tokio::test]
+async fn project_login_wait_tells_the_stage_thread_once_without_account_details_pg() {
+    use crate::services::cswap::CswapService;
+    let mut world = World::open().await;
+    let (_fake, exe, ids) = fake_project_accounts(&world);
+    let service = CswapService::global();
+    service.switch_account("fixture").await.unwrap();
+    login_sample(&exe, &ids, "relogin_required", 100);
+    world.project("code", thread()).await;
+    world.add("code", "fix", "초안").await;
+    let config = crate::config::snapshot().unwrap();
+    for _ in 0..5 {
+        tick_engine(&world, Some(world.bots()))
+            .tick(&config)
+            .await
+            .unwrap();
+    }
+    let item = world.site.get("/projects/code/items/fix").await["item"].take();
+    assert_eq!(item["pending"]["reason"], "provider_login");
+    let text = item["pending"]["text"].as_str().unwrap();
+    assert!(text.starts_with("다시 로그인해야 해요"));
+    assert!(text.contains("컴퓨터") && !text.contains("한도"));
+    let runs = world.runs(&item).await;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["outcome"], "not_started");
+    let thread = runs[0]["evidence"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let posts = world.discord.successful_requests_for(thread);
+    assert_eq!(
+        posts
+            .iter()
+            .filter(|p| p.contains("다시 로그인해야 해요"))
+            .count(),
+        1
+    );
+    for id in &ids {
+        assert!(!text.contains(id) && posts.iter().all(|p| !p.contains(id)));
+    }
+    assert!(world.quiet());
+    service.switch_account("fixture").await.unwrap();
+    world.site.close().await;
+}
+
 #[tokio::test]
 async fn a_blocked_project_account_hands_the_repair_to_another_model_pg() {
     use crate::db::turns::TerminalOutcome;
