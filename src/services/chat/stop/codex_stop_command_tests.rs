@@ -47,7 +47,10 @@ fn command_notices(partial: bool) -> (String, String) {
                 "-u",
                 "-c",
                 r#"
-import subprocess, sys
+import fcntl, os, pty, subprocess, sys, termios
+master, slave = pty.openpty()
+os.setsid()
+fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
 partial = sys.argv[1] == "true"
 jobs = [subprocess.Popen(["/bin/cat"], stdin=subprocess.PIPE, start_new_session=partial)
         for _ in range(2 if partial else 1)]
