@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { BreakdownChart, type BreakdownChartLabels, type BreakdownDimension, type BreakdownMeasure, type BreakdownRecord } from "../../kit/pro/breakdown-chart";
 import type { TokenAnalyticsDailyPoint } from "../../types";
 import type { TFunction } from "../dashboard/model";
-import { formatCompactDate, msg, type DailySeriesDescriptor } from "./statsModel";
+import { formatCompactDate, formatCurrency, msg, type DailySeriesDescriptor } from "./statsModel";
 
 export default function DailyTokenCompositionChart({
   t,
@@ -22,7 +22,7 @@ export default function DailyTokenCompositionChart({
           date: day.date,
           kind: item.key,
           tokens: day[item.key],
-          cost: day.total_tokens > 0 ? (day.cost * day[item.key]) / day.total_tokens : index === 0 ? day.cost : 0,
+          cost: index === 0 ? day.cost : 0,
         })),
       ),
     [daily, series],
@@ -47,7 +47,7 @@ export default function DailyTokenCompositionChart({
   const measures = useMemo<BreakdownMeasure[]>(
     () => [
       { id: "tokens", label: t(msg("토큰", "Tokens", "トークン", "Token")), field: "tokens" },
-      { id: "cost", label: t(msg("비용", "Cost", "コスト", "成本")), unit: "USD", field: "cost" },
+      { id: "cost", label: t(msg("비용", "Cost", "コスト", "成本")), field: "cost", segmented: false, format: formatCurrency },
     ],
     [t],
   );
@@ -66,6 +66,7 @@ export default function DailyTokenCompositionChart({
       )),
       hiddenInChart: t(msg(" (차트에서 감춤)", " (hidden in chart)", " (チャートで非表示)", "（图表中已隐藏）")),
       legendToggleLabel: (label) => t(msg(`${label} 켜고 끄기`, `Toggle ${label} visibility`, `${label}の表示切替`, `切换${label}显示`)),
+      unsegmentedHint: t(msg("날짜별 전체 비용이에요.", "Total cost per day.", "日ごとの合計コストです。", "每日总成本。")),
       restoreAll: t(msg("모두 보기", "Restore all", "すべて復元", "全部恢复")),
     }),
     [t],

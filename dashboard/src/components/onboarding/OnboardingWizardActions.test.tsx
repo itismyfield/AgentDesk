@@ -68,6 +68,14 @@ it("keeps a Korean display name and assigns the ASCII custom-agent fallback", as
   expect(args.setExpandedAgent).toHaveBeenLastCalledWith("agent-1");
 });
 
+it("gives a custom agent an ID no other agent has", async () => {
+  const setAgents = vi.fn();
+  const agents = ["agent-1", "agent-3"].map((id) => ({ id, name: id, description: "", prompt: "", custom: true }));
+  await render({ agents, customName: "요리사", setAgents });
+  await act(async () => { actions.addCustomAgent(); });
+  expect(setAgents.mock.calls[0][0](agents).at(-1).id).toBe("agent-3-2");
+});
+
 it("uses ASCII parts of a mixed-language custom name as its ID", async () => {
   const setAgents = vi.fn();
   await render({ customName: "요리 Team 42", setAgents });
