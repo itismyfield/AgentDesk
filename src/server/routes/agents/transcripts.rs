@@ -221,6 +221,50 @@ async fn session_node_turns(
     }
 }
 
+pub(super) async fn turn_activity(
+    state: &AppState<impl LiveTurns>,
+    pool: &sqlx::PgPool,
+    id: &str,
+    target: &crate::services::agents::turn::LiveTarget,
+) -> Vec<Value> {
+    if let Some(owner) = target
+        .owner
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && state
+            .cluster_instance_id
+            .as_deref()
+            .is_some_and(|local| local != owner)
+    {
+        let context = ForwardCallerContext::from(state);
+        let params = LiveTranscriptQuery {
+            channel_id: Some(target.channel.clone()),
+            after: None,
+        };
+        let read = session_node_turns(&context, pool, owner, id, &params);
+        return tokio::time::timeout(SESSION_NODE_TIMEOUT, read)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(|(turns, _)| turns)
+            .unwrap_or_default();
+    }
+    let (Some(registry), Ok(channel), Some(provider)) = (
+        state.health_registry.as_ref(),
+        target.channel.parse::<u64>(),
+        ProviderKind::from_str(&target.provider),
+    ) else {
+        return Vec::new();
+    };
+    let (turns, _) = registry.live_turns(&provider, channel, None).await;
+    turns
+        .iter()
+        .filter(|live| live.turn.agent_id.as_deref() == Some(id))
+        .map(|live| json!(live))
+        .collect()
+}
+
 pub async fn agent_live_transcripts(
     State(state): State<AppState<impl LiveTurns>>,
     Path(id): Path<String>,

@@ -275,6 +275,10 @@ mod event {
     pub(super) enum TaskCardPayload {
         Task(super::super::tui_task_card::TaskNotification),
         Subagent(String),
+        Part {
+            content: String,
+            status: Option<&'static str>,
+        },
     }
 
     #[derive(Clone, Debug)]
@@ -344,6 +348,43 @@ pub async fn ensure_card_with_shared(
 }
 
 async fn ensure_card<T: TaskCardTransport>(
+    pool: Option<&PgPool>,
+    clients: &CardDeliveryClients,
+    transport: &T,
+    event: &TaskCardEvent,
+) -> Result<CardEnsureOutcome, CardEnsureError> {
+    if event.payload.is_completion_card() && !event.payload.is_monitor() {
+        let body = event.payload.render(1);
+        if crate::domain::message_split::needs_multiple_messages(&body) {
+            let mut first = None;
+            for (index, content) in crate::domain::message_split::split_message(&body)
+                .into_iter()
+                .enumerate()
+            {
+                let mut part = event.clone();
+                if index != 0 {
+                    let key = |key: &str| full_fingerprint(&["card-part", key, &index.to_string()]);
+                    part.scope.event_key = key(&event.scope.event_key);
+                    part.scope.terminal_delivery_fingerprint = event
+                        .scope
+                        .terminal_delivery_fingerprint
+                        .as_deref()
+                        .map(key);
+                }
+                part.payload = TaskCardPayload::Part {
+                    content,
+                    status: event.payload.card_status(),
+                };
+                let outcome = ensure_single_card(pool, clients, transport, &part).await?;
+                first.get_or_insert(outcome);
+            }
+            return first.ok_or_else(|| CardEnsureError::Permanent("empty task card".into()));
+        }
+    }
+    ensure_single_card(pool, clients, transport, event).await
+}
+
+async fn ensure_single_card<T: TaskCardTransport>(
     pool: Option<&PgPool>,
     clients: &CardDeliveryClients,
     transport: &T,

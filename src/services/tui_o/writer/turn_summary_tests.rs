@@ -50,6 +50,20 @@ fn summaries(work: &[Derived]) -> Vec<&PieceWork> {
 }
 
 #[test]
+fn claude_footer_keeps_main_context_after_subagent_usage() {
+    let mut derive = enabled(ShadowProvider::Claude, inputs(Some(1000)));
+    for (id, child, tokens) in [("main", false, 120), ("side", true, 820)] {
+        derive.derive(&record(
+            json!({"type":"assistant","uuid":id,"apiBlockIndex":0,"isSidechain":child,
+            "message":{"id":id,"usage":{"input_tokens":tokens,"cache_read_input_tokens":80},
+            "content":[{"type":"text","text":id}]}}),
+        ));
+    }
+    let work = derive.derive(&record(json!({"type":"result","is_error":false})));
+    assert!(summaries(&work)[0].payload.contains("📦 20%"));
+}
+
+#[test]
 fn settled_replay_preserves_codex_context_and_bodyless_turn_until_terminal_error() {
     let source = crate::services::tui_o::shadow::SourceId {
         session_id: "codex-summary".into(),

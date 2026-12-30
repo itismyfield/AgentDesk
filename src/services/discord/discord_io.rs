@@ -23,11 +23,10 @@ fn reserve_api_slot(
     now: tokio::time::Instant,
 ) -> tokio::time::Instant {
     let min_gap = tokio::time::Duration::from_secs(1);
-    let target = slots
-        .get(&channel_id)
-        .map_or(now, |last| (*last + min_gap).max(now));
-    slots.insert(channel_id, target);
-    target
+    *slots
+        .entry(channel_id)
+        .and_modify(|last| *last = (*last + min_gap).max(now))
+        .or_insert(now)
 }
 
 fn forget_idle_api_slots(slots: &ApiSlots, now: tokio::time::Instant) {
@@ -76,17 +75,18 @@ pub async fn send_message_to_channel(
         adk_runtime::services::discord_http::discord_api_base_url(),
     );
     client.agent_channel = Some(ChannelId::new(channel_id));
-    let outbound_msg = DiscordOutboundMessage::new(
-        format!("discord-io:no-idempotency:{channel_id}"),
-        "discord-io:no-idempotency",
-        message,
-        ChannelId::new(channel_id),
-        DiscordOutboundPolicy::review_notification().without_idempotency(),
-    );
-    let result = deliver_outbound(&client, shared_outbound_deduper(), outbound_msg).await;
-    delivery_raw_message_id(result)
-        .map(drop)
-        .map_err(Into::into)
+    for part in crate::domain::message_split::inline_parts(message) {
+        let outbound_msg = DiscordOutboundMessage::new(
+            format!("discord-io:no-idempotency:{channel_id}"),
+            "discord-io:no-idempotency",
+            part,
+            ChannelId::new(channel_id),
+            DiscordOutboundPolicy::preserve_inline_content().without_idempotency(),
+        );
+        let result = deliver_outbound(&client, shared_outbound_deduper(), outbound_msg).await;
+        delivery_raw_message_id(result)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -185,6 +185,33 @@ mod tests {
         assert_eq!(slots.len(), 2);
         forget_idle_api_slots(&slots, boot + second * 600);
         assert!(slots.contains_key(&busy) && !slots.contains_key(&idle));
+    }
+
+    #[test]
+    fn concurrent_posts_to_one_channel_reserve_distinct_seconds() {
+        let slots = ApiSlots::new();
+        let now = tokio::time::Instant::now();
+        let start = std::sync::Barrier::new(12);
+        let mut times = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..12)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        reserve_api_slot(&slots, ChannelId::new(708), now)
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        times.sort_unstable();
+        assert!(
+            times
+                .windows(2)
+                .all(|pair| pair[1] - pair[0] >= std::time::Duration::from_secs(1))
+        );
     }
 
     #[test]

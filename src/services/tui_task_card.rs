@@ -374,7 +374,7 @@ fn truncate_preview_at_boundary(value: &str, limit: usize) -> String {
     let truncated = &value[..end];
     let boundary = preview_boundary(truncated);
     let clipped = truncated[..boundary].trim_end();
-    let clipped = if clipped.is_empty() {
+    let clipped = if discord_message_units(clipped) < content_limit.div_ceil(2) {
         truncated.trim_end()
     } else {
         clipped
@@ -624,6 +624,29 @@ mod tests {
         let parsed = parse_task_notification(raw);
         assert_eq!(parsed.status.as_deref(), Some("completed"));
         assert_eq!(parsed.summary.as_deref(), Some("hi"));
+    }
+
+    #[test]
+    fn long_unbroken_body_with_a_short_tail_survives_delivery() {
+        let text = format!("a.{}\n{}", "한".repeat(1988), "끝".repeat(24));
+        let pieces = crate::domain::message_split::inline_parts(&text);
+        assert!(
+            pieces
+                .iter()
+                .all(|p| discord_message_units(p) <= DISCORD_MESSAGE_LIMIT_UNITS)
+        );
+        assert_eq!(pieces.concat(), text);
+        let preview = clamp_discord_message_content(&text);
+        assert!(preview.contains(&"한".repeat(1900)));
+        let note = parse_task_notification(&payload(&[
+            ("status", "completed"),
+            ("summary", &text),
+            ("result", "done"),
+        ]));
+        let card = format_task_notification_card(&note, 1);
+        let posted = crate::domain::message_split::inline_parts(&card);
+        assert_eq!(posted.concat(), card);
+        assert!(card.contains(&"끝".repeat(24)) && card.contains("done"));
     }
 
     #[test]

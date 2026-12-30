@@ -265,15 +265,18 @@ fn write_atomic_spool_file(dir: &Path, stem: &str, line: &str) -> io::Result<(Pa
     fs::create_dir_all(dir)?;
     let tmp_path = dir.join(format!("{stem}.tmp"));
     let final_path = dir.join(format!("{stem}.jsonl"));
-    let mut tmp = OpenOptions::new()
+    let created = OpenOptions::new()
         .create_new(true)
         .read(true)
         .write(true)
         .open(&tmp_path)?;
+    let cleanup = crate::domain::atomic_write::UnpublishedTemp::new(&tmp_path);
+    let mut tmp = created;
     tmp.try_lock().map_err(io::Error::from)?;
     writeln!(tmp, "{line}")?;
     tmp.sync_all()?;
     fs::rename(&tmp_path, &final_path)?;
+    cleanup.published();
     if let Err(error) = crate::domain::file_sync::fsync_parent_dir(&final_path) {
         let _ = fs::remove_file(&final_path);
         return Err(error);

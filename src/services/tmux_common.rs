@@ -96,7 +96,7 @@ fn write_tmux_channel_binding_with_name(
         return Err("tmux channel binding requires a non-zero channel id".to_string());
     }
     let path = std::path::PathBuf::from(tmux_channel_path(tmux_session_name));
-    let temp_path = path.with_extension("channel.tmp");
+    let temp_path = path.with_extension(format!("channel.{}.tmp", uuid::Uuid::new_v4().simple()));
     let changed = read_tmux_channel_binding(tmux_session_name) != Some(channel_id);
     std::fs::write(&temp_path, channel_id.to_string())
         .and_then(|_| {
@@ -104,6 +104,9 @@ fn write_tmux_channel_binding_with_name(
                 authority.invalidate();
             }
             std::fs::rename(&temp_path, &path)
+        })
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&temp_path);
         })
         .map_err(|e| format!("Failed to write tmux channel binding: {e}"))
 }

@@ -9,6 +9,7 @@ impl TaskCardPayload {
 
     pub(super) fn is_completion_card(&self) -> bool {
         match self {
+            Self::Part { .. } => true,
             Self::Task(note) => card::has_completion_body(note),
             Self::Subagent(card) => card.lines().skip(1).any(|line| !line.trim().is_empty()),
         }
@@ -19,6 +20,7 @@ impl TaskCardPayload {
             return None;
         }
         let icon = match self {
+            Self::Part { status, .. } => return *status,
             Self::Task(note) => card::note_title(note).0,
             Self::Subagent(text) => text.split_whitespace().next()?,
         };
@@ -46,6 +48,7 @@ impl TaskCardPayload {
 
     pub(super) fn render(&self, count: u64) -> String {
         match self {
+            Self::Part { content, .. } => content.clone(),
             Self::Task(note) if self.is_completion_card() => {
                 card::format_task_notification_card(note, count)
             }

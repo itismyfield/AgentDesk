@@ -113,15 +113,17 @@ pub(crate) fn persist_org_document(path: &Path, document: &OrgDocument) -> Resul
     }
     let rendered = serde_yaml::to_string(document)
         .map_err(|e| format!("Failed to serialize '{}': {e}", path.display()))?;
-    let tmp = path.with_extension("yaml.tmp");
-    fs::write(&tmp, rendered).map_err(|e| format!("Failed to write '{}': {e}", tmp.display()))?;
-    fs::rename(&tmp, path).map_err(|e| {
-        format!(
-            "Failed to replace '{}' with '{}': {e}",
-            path.display(),
-            tmp.display()
-        )
-    })?;
+    let tmp = path.with_extension(format!("yaml.{}.tmp", uuid::Uuid::new_v4().simple()));
+    fs::write(&tmp, rendered)
+        .and_then(|()| fs::rename(&tmp, path))
+        .map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!(
+                "Failed to replace '{}' with '{}': {e}",
+                path.display(),
+                tmp.display()
+            )
+        })?;
     Ok(())
 }
 

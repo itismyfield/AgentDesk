@@ -411,3 +411,87 @@ fn copied_join_receipt_cuts_ticketless_prefix() {
         [(0, cut)]
     );
 }
+
+#[test]
+fn retried_anchor_survives_an_interrupted_append() {
+    use crate::services::tui_o::store::fault::{self, Keep, Step};
+    let harness = Harness::new();
+    let store = harness.channel();
+    let f = Fixture::new();
+    let binding = |anchor| AnchorBinding {
+        source: f.binding.source.clone(),
+        run_start: anchor,
+        anchor,
+        joined: Vec::new(),
+    };
+    store.record_anchor(&binding(A)).unwrap();
+    let _fault = fault::plant(
+        harness._runtime.path(),
+        Step::Append(Keep::Half),
+        std::io::ErrorKind::StorageFull,
+        Some(1),
+    );
+    let interrupted = store.record_anchor(&binding(B));
+    store.record_anchor(&binding(B)).unwrap();
+    assert_eq!(store.anchor_bindings().unwrap(), [binding(A), binding(B)]);
+    assert!(interrupted.is_err());
+}
+
+#[tokio::test]
+async fn queued_image_replies_to_its_input_after_source_refresh() {
+    use crate::services::tui_o::{
+        shadow::{ShadowProvider, UnitKind},
+        writer::{
+            actor::Actor,
+            binding::BindingLog,
+            pieces::{ImageAttachment, UnitDeriver},
+            rotation::Sources,
+        },
+    };
+    let f = Fixture::new();
+    f.register("a", "prompt");
+    let range = append(&f, &[user("u", "prompt"), answer("photo")]);
+    let anchors = Anchors::default();
+    settle(&f, &anchors, &registrations(&f, &[("a", A)]));
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let mut writer = harness.writer();
+    writer.attach_reply_anchors(anchors);
+    let log = Arc::new(BindingLog);
+    let mut sources = Sources::new(harness.channel_id, ShadowProvider::Claude, log.clone());
+    let mut old = f.binding.source.clone();
+    old.ino += 1;
+    sources
+        .refreshed
+        .push((old.clone(), f.binding.source.clone()));
+    let mut actor = Actor::new_for_test(
+        writer,
+        UnitDeriver::new(harness.channel_id, ShadowProvider::Claude),
+        sources,
+        log,
+    );
+    let Derived::Piece(mut work) = piece(&f, "photo", range.clone()) else {
+        unreachable!()
+    };
+    work.reply = Some(ReplyRef::At(Coord { source: old, range }));
+    let bytes = b"photo".to_vec();
+    let sha256 = hex::encode(sha2::Sha256::digest(&bytes));
+    work.unit_key.kind = UnitKind::ToolImage;
+    work.unit_key.native_key = format!("image:{sha256}");
+    let image = Derived::Image(
+        work,
+        Arc::new(ImageAttachment {
+            sha256,
+            bytes,
+            filename: "photo.png".into(),
+        }),
+    );
+    actor.owed_mut_for_test().push_back(image);
+    actor.persist_notice_evidence_for_test();
+    let image = actor.owed_mut_for_test().pop_front().unwrap();
+    assert_eq!(
+        actor.writer_mut_for_test().deliver(&image).await,
+        Step::Done
+    );
+    assert_eq!(*harness.port.reply_to.lock().unwrap(), [Some(A)]);
+}

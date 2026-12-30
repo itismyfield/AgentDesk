@@ -544,6 +544,7 @@ fn write_hook_relay_failure_marker(
     let rendered = serde_json::to_vec(&marker)
         .map_err(|err| format!("serialize hook relay failure marker: {err}"))?;
     std::fs::write(&temp_path, rendered).map_err(|err| {
+        let _ = std::fs::remove_file(&temp_path);
         format!(
             "write hook relay failure marker temp {}: {err}",
             temp_path.display()

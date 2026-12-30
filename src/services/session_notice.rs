@@ -47,8 +47,16 @@ pub fn preview(text: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     let remaining = lines.count();
+    let mut escaped = tui_task_card::truncate_chars_ascii(&escape(&first), 600);
+    if remaining > 0 {
+        escaped.push_str(&format!(" (+{remaining}줄)"));
+    }
+    escaped
+}
+
+fn escape(text: &str) -> String {
     let mut escaped = String::new();
-    for ch in first.chars() {
+    for ch in text.chars() {
         match ch {
             '\\' | '`' | '*' | '_' | '~' | '|' | '[' | ']' | '#' => {
                 escaped.push('\\');
@@ -59,11 +67,13 @@ pub fn preview(text: &str) -> String {
             _ => escaped.push(ch),
         }
     }
-    let mut escaped = tui_task_card::truncate_chars_ascii(&escaped, 600);
-    if remaining > 0 {
-        escaped.push_str(&format!(" (+{remaining}줄)"));
-    }
     escaped
+}
+
+pub fn notification(icon: &str, text: &str) -> String {
+    let text = normalize_line_separators(&tui_task_card::strip_terminal_controls(text));
+    let body = escape(text.trim()).replace('\n', "\n-# ");
+    format!("-# {icon} {body}")
 }
 
 pub fn subtext(icon: &str, text: &str) -> String {
@@ -71,7 +81,7 @@ pub fn subtext(icon: &str, text: &str) -> String {
 }
 
 pub fn finish(text: String) -> String {
-    tui_task_card::clamp_discord_message_content(&tui_task_card::truncate_chars_ascii(&text, 900))
+    tui_task_card::truncate_chars_ascii(&text, 900)
 }
 
 pub fn is_inline(text: &str) -> bool {

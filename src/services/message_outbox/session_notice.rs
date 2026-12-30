@@ -91,7 +91,7 @@ async fn provider_hint(
 fn display_content(content: &str) -> String {
     let content = content.trim();
     if session_notice::is_inline(content) {
-        return session_notice::finish(content.to_string());
+        return content.to_string();
     }
     let content = content.strip_prefix("-# ").unwrap_or(content);
     let leading_icon = [
@@ -105,7 +105,11 @@ fn display_content(content: &str) -> String {
             .map(|detail| (icon, detail.trim_start()))
     });
     let (icon, detail) = leading_icon.unwrap_or(("ℹ️", content));
-    session_notice::subtext(icon, detail)
+    if crate::domain::message_split::needs_multiple_messages(content) {
+        session_notice::notification(icon, detail)
+    } else {
+        session_notice::subtext(icon, detail)
+    }
 }
 
 pub(super) async fn designation(
