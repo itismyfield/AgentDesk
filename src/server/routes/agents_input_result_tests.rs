@@ -215,8 +215,8 @@ async fn input_result_follows_the_live_owner_until_terminal_pg() {
     let pool = db.connect_and_migrate().await;
     let channel = 7340823;
     let raw = channel.to_string();
-    bind(&pool, "work", None, Some(&raw)).await;
-    bind(&pool, "other", Some("7340824"), None).await;
+    bind(&pool, "work", Some(&raw), "codex").await;
+    bind(&pool, "other", Some("7340824"), "claude").await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let _allowed = allow_loopback_for_test(address);
