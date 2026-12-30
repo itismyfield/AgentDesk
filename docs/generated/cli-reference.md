@@ -300,12 +300,13 @@ Usage: `agentdesk screen-handoff [OPTIONS]`
 | `--task <TASK>` | `String` |  | Public task, one or two lines |
 | `--tried <TRIED>` | `String` |  | What you tried before requesting help |
 | `--blocked <BLOCKED>` | `String` |  | Public reason you could not continue, one line |
-| `--human-only <HUMAN_ONLY>` | `String` |  | Instead of --tried and --blocked: payment, verification, terms, password, captcha or trust |
+| `--human-only <HUMAN_ONLY>` | `String` |  | Instead of --tried and --blocked: payment, verification (a code sent to the phone or an approval on the phone), captcha or trust. Try the autofill-login skill first for logins and terms |
 | `--title <TITLE>` | `String` |  | Unique part of the window title |
 | `--window-id <WINDOW_ID>` | `u64` |  | Exact window number |
 | `--dir <DIR>` | `PathBuf` |  | Start Terminal in this directory |
 | `--command <COMMAND>` | `String` |  | Shell command for the new Terminal window |
-| `--no-thumbnail` | flag |  | Hide the preview for login, codes, payments or private data |
+| `--no-thumbnail` | flag |  | Hide the preview only while one-time codes or card numbers are visible |
+| `--close <LINK>` | `String` |  | Close the handoff this agent opened when it is no longer needed. Does not resume the agent |
 | `--resume-prompt <RESUME_PROMPT>` | `String` | `요청한 작업을 이어서 진행해 주세요.` |  |
 
 ## `agentdesk guide`

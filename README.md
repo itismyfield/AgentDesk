@@ -347,7 +347,7 @@ cluster:
   runtime_profile: full
 ```
 
-Use an agent's **Preferred execution device** for new sessions. Configure `cluster.nodes` explicitly for trusted forwarding origins; runner self-advertisement does not establish trust.
+Use an agent's **Preferred execution device** for new sessions. When adding a runner, set `cluster.nodes.<runner-id>.trusted_forward_origin` to its approved HTTPS origin on **every computer that can become the gateway** (`runtime_profile: full`), including standbys. A runner's advertisement alone does not establish trust.
 
 See [configuration reload classes](docs/config-reload-classes.md) to tell which edits apply immediately and which need a restart.
 

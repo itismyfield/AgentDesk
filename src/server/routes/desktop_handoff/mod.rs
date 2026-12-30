@@ -6,9 +6,9 @@ mod store;
 #[cfg(test)]
 pub(super) mod tests;
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, Path, State, WebSocketUpgrade};
@@ -27,6 +27,7 @@ use super::auth::{HumanInputCaller, is_tailnet_peer};
 use super::respond::present;
 use super::{ApiRouter, AppState, protected_api_domain};
 use crate::db::postgres::shared_config;
+use crate::server::web_surface::host_allowlist::{interface_ips, matching_origin};
 use crate::services::cluster::session_routing::resolve_worker_api_base_url;
 use crate::services::routines::store::ScreenWaitRef;
 use error::HandoffError::{self, Closed, Unavailable};
@@ -59,7 +60,9 @@ fn router_with_capture(
 ) -> ApiRouter {
     card::recover(state.health_registry.as_deref(), creation_root.as_deref());
     protected_api_domain(
-        Router::new().route("/handoffs", post(create).get(active)),
+        Router::new()
+            .route("/handoffs", post(create).get(active))
+            .route("/handoffs/close", post(close)),
         state,
     )
     .merge(
@@ -89,41 +92,42 @@ fn router_with_capture(
     ))
 }
 
-fn check_peer(
+fn direct_peer(
     headers: &HeaderMap,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
-    creator: bool,
-) -> Result<(), HandoffError> {
+) -> Result<SocketAddr, HandoffError> {
     let forwarded =
         headers.contains_key(header::FORWARDED) || headers.contains_key("x-forwarded-for");
-    let browser = headers.keys().any(|name| {
-        [header::ORIGIN, header::REFERER].contains(name) || name.as_str().starts_with("sec-fetch-")
-    });
-    let loopback = |peer: SocketAddr| peer.ip().to_canonical().is_loopback();
-    peer.map(|Extension(ConnectInfo(peer))| peer)
-        .filter(|peer| match creator {
-            true => !browser && loopback(*peer),
-            false => loopback(*peer) || is_tailnet_peer(Some(*peer)),
-        })
-        .filter(|_| !forwarded)
-        .map(drop)
+    peer.filter(|_| !forwarded)
+        .map(|Extension(ConnectInfo(peer))| peer)
         .ok_or(HandoffError::Forbidden)
 }
 
-fn viewer(headers: &HeaderMap) -> Result<String, HandoffError> {
-    let cookies = headers.get_all(header::COOKIE);
-    let values = cookies.iter().filter_map(|value| value.to_str().ok());
-    let mut parts = values.flat_map(|cookies| cookies.split(';'));
-    parts
-        .find_map(|part| secret_hash(part.trim().strip_prefix("handoff_viewer=")?))
-        .ok_or(Closed)
+fn check_creator(
+    headers: &HeaderMap,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+) -> Result<(), HandoffError> {
+    let browser = headers.keys().any(|name| {
+        [header::ORIGIN, header::REFERER].contains(name) || name.as_str().starts_with("sec-fetch-")
+    });
+    let loopback = direct_peer(headers, peer)?
+        .ip()
+        .to_canonical()
+        .is_loopback();
+    (loopback && !browser)
+        .then_some(())
+        .ok_or(HandoffError::Forbidden)
 }
 
-fn verify_viewer(session: &Session, presented: &str) -> Result<(), HandoffError> {
-    let expected = session.viewer.as_deref().ok_or(Closed)?;
-    crate::utils::auth::constant_time_token_eq(expected, presented)
-        .then_some(())
-        .ok_or(Closed)
+fn viewing_device(
+    headers: &HeaderMap,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+) -> Result<IpAddr, HandoffError> {
+    let peer = direct_peer(headers, peer)?;
+    let device = peer.ip().to_canonical();
+    (is_tailnet_peer(Some(peer)) && !interface_ips().contains(&device))
+        .then_some(device)
+        .ok_or(HandoffError::Forbidden)
 }
 
 async fn open(
@@ -132,14 +136,14 @@ async fn open(
     headers: &HeaderMap,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     claim: bool,
-) -> Result<(String, OwnedMutexGuard<Session>), HandoffError> {
-    check_peer(headers, peer, false)?;
+) -> Result<(String, IpAddr, OwnedMutexGuard<Session>), HandoffError> {
+    let device = viewing_device(headers, peer)?;
     let hash = secret_hash(id).ok_or(Closed)?;
     let session = sessions.lock(&hash).await.ok_or(Closed)?;
-    if !claim || session.viewer.is_some() {
-        verify_viewer(&session, &viewer(headers)?)?;
+    if session.device.map_or(!claim, |first| first != device) {
+        return Err(Closed);
     }
-    Ok((hash, session))
+    Ok((hash, device, session))
 }
 
 fn marker_present(path: &FsPath) -> Result<bool, HandoffError> {
@@ -211,18 +215,31 @@ async fn permit_creation(
     )
 }
 
+const HUMAN_ONLY: [(&str, &str); 4] = [
+    ("payment", "직접 결제 승인이 필요해요."),
+    ("verification", "본인 인증이 필요해요."),
+    ("captcha", "사람인지 확인해 주세요."),
+    ("trust", "폴더 신뢰 여부를 직접 결정해 주세요."),
+];
+
+static REASON_HELP: LazyLock<String> = LazyLock::new(|| {
+    let kinds = HUMAN_ONLY.map(|(kind, _)| kind).join(", ");
+    format!(
+        "직접 시도한 방법(tried)과 막힌 이유(blocked, 한 줄 100자 이내)를 적거나 human_only({kinds}) 중 하나만 고르세요. 로그인과 약관은 autofill-login 스킬로 먼저 해 본다. 맥북과 맥미니 중 1Password 가 풀려 있는 쪽을 쓴다."
+    )
+});
+
 pub(crate) fn handoff_reason<'a>(
     tried: Option<&str>,
     blocked: Option<&'a str>,
     human: Option<&str>,
 ) -> Result<&'a str, &'static str> {
     match (tried.map(str::trim), blocked.map(str::trim), human) {
-        (None, None, Some("payment")) => Ok("직접 결제 승인이 필요해요."),
-        (None, None, Some("verification")) => Ok("본인 인증이 필요해요."),
-        (None, None, Some("terms")) => Ok("약관을 직접 확인해 주세요."),
-        (None, None, Some("password")) => Ok("비밀번호를 직접 입력해 주세요."),
-        (None, None, Some("captcha")) => Ok("사람인지 확인해 주세요."),
-        (None, None, Some("trust")) => Ok("폴더 신뢰 여부를 직접 결정해 주세요."),
+        (None, None, Some(human)) => HUMAN_ONLY
+            .iter()
+            .find(|(kind, _)| *kind == human)
+            .map(|(_, reason)| *reason)
+            .ok_or(REASON_HELP.as_str()),
         (Some(method), Some(reason), None)
             if !method.is_empty()
                 && !reason.is_empty()
@@ -232,9 +249,7 @@ pub(crate) fn handoff_reason<'a>(
         {
             Ok(reason)
         }
-        _ => Err(
-            "직접 시도한 방법(tried)과 막힌 이유(blocked, 한 줄 100자 이내)를 적거나 human_only(payment, verification, terms, password, captcha, trust) 중 하나만 고르세요.",
-        ),
+        _ => Err(REASON_HELP.as_str()),
     }
 }
 
@@ -266,9 +281,9 @@ async fn create(
     Extension(sessions): Extension<Sessions>,
     body: Result<Json<Create>, JsonRejection>,
 ) -> Result<Response, HandoffError> {
-    check_peer(&headers, peer, true)?;
+    check_creator(&headers, peer)?;
     drop(permit_creation(&state, &sessions).await?);
-    let base = link_origin(&state).ok_or(HandoffError::NodeNotServing)?;
+    let mut base = link_origin(&state).ok_or(HandoffError::NodeNotServing)?;
     let Json(body) = body.map_err(|_| HandoffError::BadRequest)?;
     let reason = handoff_reason(
         body.tried.as_deref(),
@@ -313,7 +328,8 @@ async fn create(
                 }
                 request = Some(card::Request {
                     channel: target.channel_id,
-                    task: format!("{task}\n이유 · {reason}"),
+                    task: task.to_owned(),
+                    reason: reason.to_owned(),
                     no_thumbnail: body.no_thumbnail,
                 });
             }
@@ -346,43 +362,36 @@ async fn create(
     let (pid, window_id) = (body.pid, body.window_id);
     let (id, hash) = new_secret();
     drop(permit_creation(&state, &sessions).await?);
+    if let Some(url::Host::Ipv4(ip)) = base.host()
+        && crate::cluster_join::is_tailnet_ip(ip.into())
+        && let Some(name) = sessions.backend.tailnet_name().await
+    {
+        base.set_host(Some(&name)).map_err(|_| Unavailable)?;
+    }
     let url = format!("{}/handoff/{id}", base.as_str().trim_end_matches('/'));
-    let (app, browser) = sessions.backend.window_info(pid).await?;
+    let app = sessions.backend.app_name(pid).await?;
     let created = tokio::spawn(async move {
         let mut session = Session {
             card: None,
             driver: format!("handoff-{hash}"),
             pid,
             window_id,
-            viewer: None,
+            device: None,
             expires: chrono::Utc::now(),
             capture: sessions.backend.check_window(pid, window_id).await?,
             active_stream: None,
             resume: Some(resume),
         };
         let activate = async {
-            let tree = json!({
-                "session": session.driver, "pid": pid, "window_id": window_id,
-                "include_screenshot": false, "full_output": true,
-                "tree_format": "elements", "max_depth": driver::INSPECTION_DEPTH,
-            });
-            let inspect = || driver::inspect(&sessions.driver_bin, &tree, browser);
-            let show = request.as_ref().is_some_and(|r| !r.no_thumbnail);
-            let before = if show { inspect().await } else { Err("hidden") };
             drop(permit_creation(&state, &sessions).await?);
-            let mut preview = session
-                .capture
-                .preview(sessions.backend.as_ref(), before, inspect())
-                .await;
             let args = json!({
                 "session": session.driver, "pid": pid, "window_id": window_id,
                 "include_accessibility_tree": false, "max_image_dimension": 0,
             });
-            if let Err(error) = driver::call(&sessions.driver_bin, "get_window_state", args).await {
-                if request.is_none() || matches!(error, HandoffError::WindowClosed) {
-                    return Err(error);
-                }
-                preview = Err("driver");
+            if let Err(error) = driver::call(&sessions.driver_bin, "get_window_state", args).await
+                && (request.is_none() || matches!(error, HandoffError::WindowClosed))
+            {
+                return Err(error);
             }
             let deployment = permit_creation(&state, &sessions).await?;
             let started = Instant::now();
@@ -415,10 +424,14 @@ async fn create(
                 );
                 session.capture.frames.borrow().as_ref().map_err(|e| *e)?;
                 drop(permit_creation(&state, &sessions).await?);
+                let preview = match request.no_thumbnail {
+                    true => Err("hidden"),
+                    false => session.capture.preview(sessions.backend.as_ref()),
+                };
                 if let Err(reason) = preview {
                     tracing::info!(reason, "handoff thumbnail omitted");
                 }
-                card.publish(&request.task, &url, expires, (app, preview.ok()))
+                card.publish(&request, &url, expires, &app, preview.ok())
                     .await?;
                 drop(permit_creation(&state, &sessions).await?);
                 if deadline <= Instant::now() {
@@ -469,7 +482,7 @@ async fn frame(
     Extension(sessions): Extension<Sessions>,
     Path(id): Path<String>,
 ) -> Result<Response, HandoffError> {
-    let (hash, mut session) = open(&sessions, &id, &headers, peer, true).await?;
+    let (hash, device, mut session) = open(&sessions, &id, &headers, peer, true).await?;
     let frame = session.capture.frames.borrow().clone()?;
     let (width, height) = frame.native;
     session.capture.displayed.send_replace(frame.native);
@@ -482,20 +495,17 @@ async fn frame(
         frame.jpeg,
     )
         .into_response();
-    if session.viewer.is_some() {
+    if session.device.is_some() {
         return Ok(response);
     }
-    let (token, viewer) = new_secret();
     if let Some(ResumeTarget::Human(agent, payload)) = &session.resume {
         let pool = state.pg_pool_ref().ok_or(Unavailable)?;
-        let key = format!("{hash}:{viewer}");
+        let key = format!("{hash}:{device}");
         let target = json!([agent, payload]);
-        shared_config::remember_handoff_viewer(pool, &key, target, session.expires).await?;
+        shared_config::remember_handoff_device(pool, &key, target, session.expires).await?;
     }
-    session.viewer = Some(viewer);
-    let cookie =
-        format!("handoff_viewer={token}; HttpOnly; SameSite=Strict; Path=/api/handoff/{id}");
-    Ok(([(header::SET_COOKIE, cookie)], response).into_response())
+    session.device = Some(device);
+    Ok(response)
 }
 
 async fn stream(
@@ -516,12 +526,10 @@ async fn stream(
             .get(header::HOST)
             .and_then(|value| value.to_str().ok());
         host.zip(origin.to_str().ok())
-            .and_then(|(host, origin)| {
-                crate::server::web_surface::host_allowlist::matching_origin(host, origin)
-            })
+            .and_then(|(host, origin)| matching_origin(host, origin))
             .ok_or(HandoffError::Forbidden)?;
     }
-    let (_, mut session) = open(&sessions, &id, &headers, peer, false).await?;
+    let (_, _, mut session) = open(&sessions, &id, &headers, peer, false).await?;
     let frames = session.capture.frames.subscribe();
     let displayed = session.capture.displayed.clone();
     let (active, replaced) = oneshot::channel();
@@ -599,7 +607,7 @@ async fn input(
     Path(id): Path<String>,
     body: Result<Json<Input>, JsonRejection>,
 ) -> Result<Response, HandoffError> {
-    let (_, mut session) = open(&sessions, &id, &headers, peer, false).await?;
+    let (_, _, mut session) = open(&sessions, &id, &headers, peer, false).await?;
     let Json(input) = body.map_err(|_| HandoffError::BadRequest)?;
     let capture = &session.capture;
     capture.frames.borrow().as_ref().map_err(|err| *err)?;
@@ -628,12 +636,11 @@ async fn done(
     Path(id): Path<String>,
 ) -> Result<Response, HandoffError> {
     tokio::spawn(async move {
-        check_peer(&headers, peer, false)?;
+        let device = viewing_device(&headers, peer)?;
         let hash = secret_hash(&id).ok_or(Closed)?;
-        let viewer = viewer(&headers)?;
         let mut live = sessions.lock(&hash).await;
-        if let Some(session) = &live {
-            verify_viewer(session, &viewer)?;
+        if live.as_ref().is_some_and(|s| s.device != Some(device)) {
+            return Err(Closed);
         }
         let pool = state.pg_pool_ref().ok_or(Unavailable)?;
         let result = match live.as_ref().and_then(|session| session.resume.as_ref()) {
@@ -643,9 +650,9 @@ async fn done(
                 .map_err(|_| Unavailable)?
                 .then_some(("delivered", None)),
             _ => {
-                let key = format!("{hash}:{viewer}");
-                let claim_key = shared_config::Setting("handoff_viewer", &key);
-                let claim = shared_config::claim_handoff_viewer(pool, &key)
+                let key = format!("{hash}:{device}");
+                let claim_key = shared_config::Setting("handoff_device", &key);
+                let claim = shared_config::claim_handoff_device(pool, &key)
                     .await?
                     .ok_or(Closed)?;
                 let (agent, payload, _): (String, Value, String) =
@@ -679,6 +686,46 @@ async fn done(
         let (status, error) = result.ok_or(Closed)?;
         let body = json!({"ok": true, "resume_status": status, "resume_error": error});
         Ok(Json(body).into_response())
+    })
+    .await
+    .map_err(|_| Unavailable)?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Close {
+    agent_id: String,
+    id: String,
+}
+
+async fn close(
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Extension(sessions): Extension<Sessions>,
+    body: Result<Json<Close>, JsonRejection>,
+) -> Result<Response, HandoffError> {
+    check_creator(&headers, peer)?;
+    let Json(Close { agent_id, id }) = body.map_err(|_| HandoffError::BadRequest)?;
+    let hash = secret_hash(&id).ok_or(HandoffError::BadRequest)?;
+    tokio::spawn(async move {
+        let live = sessions.lock(&hash).await;
+        if let Some(session) = &live {
+            match &session.resume {
+                Some(ResumeTarget::Human(agent, _)) if *agent == agent_id => {}
+                _ => return Err(HandoffError::Forbidden),
+            }
+        }
+        let pool = state.pg_pool_ref().ok_or(Unavailable)?;
+        shared_config::forget_handoff_device(pool, &hash, &agent_id).await?;
+        if let Some(mut session) = live {
+            session.resume.take();
+            session
+                .finish(&sessions.driver_bin, "이제 필요 없어요.")
+                .await;
+            sessions.remove(&hash);
+        }
+        Ok(Json(json!({"ok": true})).into_response())
     })
     .await
     .map_err(|_| Unavailable)?
