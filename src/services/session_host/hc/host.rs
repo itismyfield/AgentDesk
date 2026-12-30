@@ -146,6 +146,17 @@ impl InteractiveSessionHost for HcHost {
             .map_or_else(CallFailure::mutation, |_| Ok(HostMutation::Confirmed))
     }
 
+    fn codex_stop_input(
+        &self,
+        session: HostSessionRef<'_>,
+        wait: Duration,
+    ) -> Result<HostMutation, HostError> {
+        let params = json!({"terminal": session.name, "text": "/stop", "if": "idle"});
+        self.socket
+            .call("terminal.send", params, wait)
+            .map_or_else(CallFailure::mutation, |_| Ok(HostMutation::Confirmed))
+    }
+
     fn interrupt(
         &self,
         session: HostSessionRef<'_>,

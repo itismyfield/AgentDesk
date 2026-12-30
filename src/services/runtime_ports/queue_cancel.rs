@@ -40,5 +40,6 @@ pub trait QueueCancelPort: Send + Sync {
         &'a self,
         provider: &'a ProviderKind,
         channel: u64,
+        until: Option<std::time::Instant>,
     ) -> BoxFuture<'a, Option<serde_json::Value>>;
 }

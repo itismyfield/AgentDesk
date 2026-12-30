@@ -19,6 +19,9 @@ use crate::services::turn_orchestrator::native_settlement::{
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "codex_stop_command_tests.rs"]
+mod command_tests;
+
 #[test]
 fn hosted_delivery_sends_once_for_both_providers() {
     with_cases(|case, runtime| {
@@ -842,6 +845,15 @@ fn codex_stop_uses_a_live_turn_without_working_text_or_readable_screen() {
 
 #[test]
 fn waiting_behind_codex_paste_never_stops_the_next_turn() {
+    stop_behind_paste(true);
+}
+
+#[test]
+fn expired_command_deadline_still_waits_for_paste_and_interrupts_the_same_turn() {
+    stop_behind_paste(false);
+}
+
+fn stop_behind_paste(replaced: bool) {
     use crate::services::chat::stop::codex_stop_delivery_hook_test_support::AFTER_IDENTITY;
     use crate::services::claude_tui::host_input::InputRun;
     use crate::services::codex_tui::input::try_with_composer_mutation_lock;
@@ -871,17 +883,39 @@ fn waiting_behind_codex_paste_never_stops_the_next_turn() {
                         done.recv_timeout(Duration::from_millis(250)),
                         Err(mpsc::RecvTimeoutError::Timeout)
                     );
-                    next();
+                    if replaced {
+                        next();
+                    }
                 })
                 .unwrap();
                 leaving.send(()).unwrap();
             });
             active.recv_timeout(Duration::from_secs(5)).unwrap();
-            let stop = runtime.block_on(case.delivery("/stop"));
+            let stop = if replaced {
+                runtime.block_on(case.delivery("/stop"))
+            } else {
+                use crate::services::chat::stop::ChannelStop;
+                let until = Some(std::time::Instant::now());
+                let stop = ChannelStop::hosted_user_stop(
+                    &case.shared,
+                    &case.provider,
+                    case.channel,
+                    until,
+                );
+                match runtime.block_on(stop) {
+                    Some(CommandStop::Hosted(HostedStop::Requested(sent))) => sent,
+                    _ => panic!("expected hosted stop"),
+                }
+            };
             let _ = finished.send(());
             left.recv_timeout(Duration::from_secs(5)).unwrap();
-            assert_eq!(stop, HostedDelivery::NotSent(HostedNotSent::Identity));
-            assert_eq!(case.rig.keys(), ["enter"]);
+            if replaced {
+                assert_eq!(stop, HostedDelivery::NotSent(HostedNotSent::Identity));
+                assert_eq!(case.rig.keys(), ["enter"]);
+            } else {
+                assert_eq!(stop, HostedDelivery::Sent);
+                assert_eq!(case.rig.keys(), ["enter", "esc"]);
+            }
         });
     });
 }

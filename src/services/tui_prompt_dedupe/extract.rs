@@ -42,11 +42,19 @@ fn is_codex_shell_command_record(payload: &Value) -> bool {
 }
 
 pub(crate) fn is_codex_context_record(payload: &Value) -> bool {
-    const CONTEXT: [&str; 2] = ["agents_md.instructions", "environments.environment_context"];
+    const CONTEXT: [&str; 3] = [
+        "agents_md.instructions",
+        "environments.environment_context",
+        "generic.turn_aborted",
+    ];
     let text = extract_message_content_text(payload).unwrap_or_default();
     let context = match codex_content_item_kinds(payload) {
         Some(mut kinds) => kinds.all(|kind| kind.is_some_and(|kind| CONTEXT.contains(&kind))),
-        None => is_codex_agents_md_prompt(&text),
+        None => {
+            is_codex_agents_md_prompt(&text)
+                || (text.trim_start().starts_with("<turn_aborted>")
+                    && text.trim_end().ends_with("</turn_aborted>"))
+        }
     };
     context || is_environment_context_prompt(&text)
 }

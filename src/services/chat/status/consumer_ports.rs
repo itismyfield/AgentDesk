@@ -211,8 +211,9 @@ impl QueueCancelPort for HealthRegistry {
         &'a self,
         provider: &'a ProviderKind,
         channel: u64,
+        until: Option<std::time::Instant>,
     ) -> BoxFuture<'a, Option<serde_json::Value>> {
-        Box::pin(stop::run_hosted_cancel(self, provider, channel))
+        Box::pin(stop::run_hosted_cancel(self, provider, channel, until))
     }
 }
 

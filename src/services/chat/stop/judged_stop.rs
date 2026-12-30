@@ -1,5 +1,7 @@
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
+use super::codex_stop_verdict::{command_deadline, user_command};
 use super::{Arc, CancelToken, ChannelId, ProviderKind, SharedData, TmuxCleanupPolicy};
 use super::{StopOutcome, StopTarget, stop_active_turn_on};
 #[cfg(unix)]
@@ -209,8 +211,9 @@ pub async fn begin_user_stop(
     channel: ChannelId,
     reason: &str,
 ) -> CommandStop {
+    let until = command_deadline(provider).filter(|_| user_command(reason));
     let judgement = ChannelStop::judge(shared, provider, channel, None).await;
-    begin_judged_stop(shared, provider, channel, Some(reason), judgement).await
+    begin_judged_stop(shared, provider, channel, reason, judgement, until).await
 }
 
 pub async fn begin_slash_stop(
@@ -218,6 +221,7 @@ pub async fn begin_slash_stop(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> (CommandStop, Option<Arc<CancelToken>>) {
+    let until = command_deadline(provider);
     let judgement = ChannelStop::judge(shared, provider, channel, None).await;
     #[cfg(unix)]
     let cancelled_hosted = hosted_turn(&judgement)
@@ -225,7 +229,7 @@ pub async fn begin_slash_stop(
         .cloned();
     #[cfg(not(unix))]
     let cancelled_hosted = None;
-    let stop = begin_judged_stop(shared, provider, channel, Some("/stop"), judgement).await;
+    let stop = begin_judged_stop(shared, provider, channel, "/stop", judgement, until).await;
     (stop, cancelled_hosted)
 }
 
@@ -237,6 +241,7 @@ impl ChannelStop {
         channel: ChannelId,
         expected: &crate::services::agents::turn::AgentHostedStop,
     ) -> Option<CommandStop> {
+        let until = command_deadline(provider);
         let nonce = expected.turn_nonce.as_deref()?;
         let mailbox = shared.mailbox_peek(channel);
         let token = match &mailbox {
@@ -244,7 +249,7 @@ impl ChannelStop {
             None => None,
         };
         let (Some(mailbox), Some(token)) = (mailbox, token) else {
-            return restarted_stop(shared, provider, channel, Some(expected)).await;
+            return restarted_stop(shared, provider, channel, Some(expected), until).await;
         };
         let state = token.hosted_interrupt_state()?;
         if token.turn_nonce() != Some(nonce)
@@ -265,26 +270,25 @@ impl ChannelStop {
             return None;
         }
         let stop = super::codex_stop_delivery::hosted_command_stop_on_row;
-        Some(hosted_answer(
-            stop(shared, provider, channel, &token, "/stop", Some(expected)).await,
-        ))
+        let expected = Some(expected);
+        let result = stop(shared, provider, channel, &token, "/stop", expected, until);
+        Some(hosted_answer(result.await))
     }
 
     pub async fn hosted_user_stop(
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
         channel: ChannelId,
+        until: Option<Instant>,
     ) -> Option<CommandStop> {
         let judgement = Self::judge(shared, provider, channel, None).await;
+        let until = until.filter(|_| *provider == ProviderKind::Codex);
         #[cfg(unix)]
         if let Some(token) = hosted_turn(&judgement) {
-            let stop = super::codex_stop_delivery::hosted_command_stop;
-            return Some(hosted_answer(
-                stop(shared, provider, channel, token, "/stop").await,
-            ));
+            return Some(deferred_stop(shared, provider, channel, token, "/stop", until).await);
         }
         if matches!(judgement, Ok(None)) {
-            return restarted_stop(shared, provider, channel, None).await;
+            return restarted_stop(shared, provider, channel, None, until).await;
         }
         None
     }
@@ -295,6 +299,7 @@ async fn restarted_stop(
     provider: &ProviderKind,
     channel: ChannelId,
     expected: Option<&AgentHostedStop>,
+    until: Option<Instant>,
 ) -> Option<CommandStop> {
     #[cfg(unix)]
     let at = chrono::Utc::now();
@@ -310,7 +315,7 @@ async fn restarted_stop(
     }
     #[cfg(windows)]
     {
-        let _ = provider;
+        let _ = (provider, until);
         None
     }
     #[cfg(unix)]
@@ -332,7 +337,7 @@ async fn restarted_stop(
             HostDecision::Hosted { .. } => {}
         }
         let result = if crate::services::tui_o::turn_mode::transcript_turns(channel.get()) {
-            stop_restarted(shared, provider, channel, expected).await
+            stop_restarted(shared, provider, channel, expected, until).await
         } else {
             RestartedStop::Idle
         };
@@ -367,21 +372,19 @@ async fn begin_judged_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    reason: Option<&str>,
+    reason: &str,
     judgement: ChannelJudgement,
+    until: Option<Instant>,
 ) -> CommandStop {
     if matches!(&judgement, Ok(Some(stop)) if stop.token.is_completion_cleanup()) {
         return CommandStop::NoActiveTurn;
     }
     #[cfg(unix)]
-    if let Some(reason) = reason
-        && let Some(token) = hosted_turn(&judgement)
-    {
-        let stop = super::codex_stop_delivery::hosted_command_stop;
-        return hosted_answer(stop(shared, provider, channel, token, reason).await);
+    if let Some(token) = hosted_turn(&judgement) {
+        return deferred_stop(shared, provider, channel, token, reason, until).await;
     }
-    if reason.is_some() && matches!(judgement, Ok(None)) {
-        return restarted_stop(shared, provider, channel, None)
+    if matches!(judgement, Ok(None)) {
+        return restarted_stop(shared, provider, channel, None, until)
             .await
             .unwrap_or(CommandStop::NoActiveTurn);
     }
@@ -399,7 +402,9 @@ async fn begin_judged_stop(
         StopCancel::NotCurrent => CommandStop::NoActiveTurn,
         StopCancel::AlreadyStopping(_) => CommandStop::AlreadyStopping,
         StopCancel::Published(_) => CommandStop::Stop(stop),
-        StopCancel::Hosted(token) => deferred_stop(shared, provider, channel, &token, reason).await,
+        StopCancel::Hosted(token) => {
+            deferred_stop(shared, provider, channel, &token, reason, until).await
+        }
     }
 }
 
@@ -408,15 +413,19 @@ async fn deferred_stop(
     provider: &ProviderKind,
     channel: ChannelId,
     token: &Arc<CancelToken>,
-    reason: Option<&str>,
+    reason: &str,
+    until: Option<Instant>,
 ) -> CommandStop {
     #[cfg(unix)]
-    if let Some(reason) = reason {
-        let stop = super::codex_stop_delivery::hosted_command_stop;
-        return hosted_answer(stop(shared, provider, channel, token, reason).await);
+    {
+        let stop = super::codex_stop_delivery::hosted_command_stop_on_row;
+        hosted_answer(stop(shared, provider, channel, token, reason, None, until).await)
     }
-    let _ = (shared, provider, channel, token, reason);
-    CommandStop::HostRefused
+    #[cfg(not(unix))]
+    {
+        let _ = (shared, provider, channel, token, reason, until);
+        CommandStop::HostRefused
+    }
 }
 
 #[cfg(unix)]

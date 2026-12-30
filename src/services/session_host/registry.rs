@@ -589,11 +589,25 @@ impl CoreExecution {
     }
 
     pub fn interrupt(&self) -> Result<InterruptOutcome, HostError> {
+        self.interrupt_then(|_| {})
+    }
+
+    pub(super) fn interrupt_then(
+        &self,
+        after: impl FnOnce(&InterruptOutcome),
+    ) -> Result<InterruptOutcome, HostError> {
         let send = || self.host.interrupt(self.session(), INTERRUPT_WAIT);
         let pin = self.cancel_pin.lock().take();
         let permit = pin.map_or_else(|| self.permit(Mutation::Cancel(CORE_MUTATION_WAIT)), Ok);
-        self.admitted(permit, send)
+        self.admitted(permit, || send().inspect(after))
             .unwrap_or_else(|why| Ok(InterruptOutcome::Refused(why)))
+    }
+
+    #[cfg(unix)]
+    pub(super) fn command_count(&self) -> Option<usize> {
+        let process = &self.expected.provider_process;
+        let count = crate::services::process::tree::command_sessions(process.pid).ok()?;
+        (process_liveness(process) == HostLiveness::Live).then_some(count)
     }
 
     fn closable(&self) -> Result<(), HostedGateRefusal> {

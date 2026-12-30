@@ -25,6 +25,7 @@ import {
   loadHomeUsage,
   loadRuntimeConfig,
   stopAgentTurn,
+  stoppedCommands,
   useAgentTurns,
   useLiveRead,
 } from "./useHomeData";
@@ -118,7 +119,7 @@ export default function HomePageView({
         );
       }
       refreshAgents();
-      onNotify?.(tr(`${name}의 응답을 멈췄어요.`, `Stopped ${name}'s turn.`), "success");
+      onNotify?.(tr(`${name}의 응답을 멈췄어요.`, `Stopped ${name}'s turn.`) + stoppedCommands(response, tr), "success");
     } catch (error) {
       onNotify?.(
         error instanceof Error ? error.message : tr(`${name}의 응답을 멈추지 못했어요.`, `Failed to stop ${name}'s turn.`),

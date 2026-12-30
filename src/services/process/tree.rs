@@ -46,7 +46,12 @@ pub(crate) fn parents() -> io::Result<HashMap<u32, u32>> {
 }
 
 pub(crate) fn has_command_session(pid: u32) -> io::Result<bool> {
+    command_sessions(pid).map(|count| count > 0)
+}
+
+pub(crate) fn command_sessions(pid: u32) -> io::Result<usize> {
     let parents = parents()?;
+    let mut count = 0;
     if !parents.contains_key(&pid) {
         return Err(unreadable());
     }
@@ -61,10 +66,10 @@ pub(crate) fn has_command_session(pid: u32) -> io::Result<bool> {
             return Err(unreadable());
         }
         if session == child as i32 && !super::pid_is_zombie(child) {
-            return Ok(true);
+            count += 1;
         }
     }
-    Ok(false)
+    Ok(count)
 }
 
 pub(crate) fn mark_tools(command: &mut Command, channel: u64) {
