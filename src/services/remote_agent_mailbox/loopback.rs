@@ -123,8 +123,11 @@ async fn register(client: &reqwest::Client, mailbox: &Mailbox, wake: &Wake) -> W
     if remaining.is_zero() {
         return WakeResult::Rejected;
     }
-    let result = client
-        .post(format!("http://{}/requests", mailbox.register))
+    let mut request = client.post(format!("http://{}/requests", mailbox.register));
+    if wake.service == "pickle" {
+        request = request.header("x-mailbox-deadline-ms", wake.deadline_at.timestamp_millis());
+    }
+    let result = request
         .timeout(remaining.min(Duration::from_secs(8)))
         .json(wake)
         .send()
@@ -137,7 +140,7 @@ async fn register(client: &reqwest::Client, mailbox: &Mailbox, wake: &Wake) -> W
         {
             WakeResult::Rejected
         }
-        Err(error) if error.is_connect() => WakeResult::Rejected,
+        Err(error) if error.is_connect() && wake.service != "pickle" => WakeResult::Rejected,
         _ => WakeResult::Unknown,
     }
 }

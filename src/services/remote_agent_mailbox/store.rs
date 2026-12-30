@@ -8,7 +8,8 @@ const MAX_QUESTION_UTF16: usize = 32_768;
 const MAX_REGISTRATION_BYTES: usize = 65_536;
 pub(super) const MAX_REPLY_UTF16: usize = 8000;
 const CALL_FIELDS: &str = "request_id,service,reply_text AS reply,deadline_at,
-    CASE WHEN service='grokbot' AND state='registered' AND wake_accepted
+    CASE WHEN service='pickle' AND state='registered' THEN 'waiting_for_pickup'
+         WHEN service='grokbot' AND state='registered' AND wake_accepted
               AND wake_started_at<=statement_timestamp()-INTERVAL '2 minutes' THEN 'not_started'
          WHEN service='grokbot' AND state='registration_failed'
               AND terminal_digest IN ('reply_too_long','reply_rejected') THEN terminal_digest
@@ -122,7 +123,7 @@ pub async fn ask(pool: &PgPool, question: Question<'_>) -> Result<Call, Error> {
          (request_id,caller_agent_id,service,home_node,mailbox,request_text,input_digest,
           accepted_at,deadline_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,statement_timestamp(),
-                 statement_timestamp()+INTERVAL '600 seconds')
+                 statement_timestamp()+CASE WHEN $3='pickle' THEN INTERVAL '2 hours' ELSE INTERVAL '600 seconds' END)
          ON CONFLICT DO NOTHING RETURNING request_id)
          SELECT pg_notify('adk_cluster_intake',json_build_array($8::text,'')::text) FROM new",
     )
@@ -186,7 +187,10 @@ pub(super) async fn begin_wake(
     let pending = sqlx::query_as(
         "WITH due AS (
            SELECT request_id FROM remote_agent_requests
-           WHERE work_owner IS NULL AND home_node=$1 AND mailbox=$2 AND settled_at IS NULL AND wake_started_at IS NULL
+           WHERE work_owner IS NULL AND home_node=$1 AND mailbox=$2 AND settled_at IS NULL
+             AND (service<>'pickle' OR caller_agent_id IS NOT NULL)
+             AND (wake_started_at IS NULL OR (service='pickle' AND NOT wake_accepted
+               AND wake_started_at<=statement_timestamp()-INTERVAL '30 seconds'))
              AND deadline_at>statement_timestamp() AND (service='grokbot' AND caller_agent_id IS NOT NULL)=$4
              AND (NOT $4 OR NOT EXISTS (
                SELECT 1 FROM remote_agent_requests WHERE service='grokbot' AND caller_agent_id IS NOT NULL
@@ -213,6 +217,7 @@ pub(super) async fn begin_wake(
 struct Locked {
     request_id: Uuid,
     grokbot: bool,
+    pickle: bool,
     late_reply: bool,
     origin_channel_id: Option<String>,
     reply_bot_identity: Option<String>,
@@ -233,6 +238,7 @@ async fn lock(
         "SELECT request_id,origin_channel_id,reply_bot_identity,wake_started_at,wake_accepted,
                 deadline_at,state,progress_digests,terminal_digest,
                 (service='grokbot' AND caller_agent_id IS NOT NULL) AS grokbot,
+                (service='pickle' AND caller_agent_id IS NOT NULL) AS pickle,
                 (state IN ('timed_out','delivery_unknown') AND request_text IS NOT NULL
                  AND settled_at>clock_timestamp()-INTERVAL '7 days') AS late_reply
          FROM remote_agent_requests
@@ -379,7 +385,7 @@ pub(super) async fn finish_wake(
             WakeResult::InvalidReply(code) => {
                 settle(&mut tx, &row, Terminal::InvalidReply(code)).await?
             }
-            WakeResult::Unknown if row.grokbot => {}
+            WakeResult::Unknown if row.grokbot || row.pickle => {}
             WakeResult::Unknown => settle(&mut tx, &row, Terminal::Unknown).await?,
         }
     }
@@ -449,14 +455,17 @@ pub(super) async fn receive(pool: &PgPool, mailbox: &Mailbox, reply: Reply) -> R
     let hash = body_digest(text)?;
     let mut tx = pool.begin().await?;
     let row = lock(&mut tx, mailbox, reply.request_id).await?;
-    if row.grokbot != (reply.kind == Kind::GrokFinal) {
+    if row.grokbot != (reply.kind == Kind::GrokFinal)
+        || row.pickle != matches!(reply.kind, Kind::PickleProgress | Kind::PickleFinal)
+    {
         return Err(Error::Denied);
     }
-    if reply.kind == Kind::Progress && row.progress_digests.contains(&hash) {
+    let progress = matches!(reply.kind, Kind::Progress | Kind::PickleProgress);
+    if progress && row.progress_digests.contains(&hash) {
         return Ok(());
     }
     if row.state == "final" {
-        return if reply.kind == Kind::Progress || row.terminal_digest.as_ref() == Some(&hash) {
+        return if progress || row.terminal_digest.as_ref() == Some(&hash) {
             Ok(())
         } else {
             Err(Error::Conflict)
@@ -471,7 +480,7 @@ pub(super) async fn receive(pool: &PgPool, mailbox: &Mailbox, reply: Reply) -> R
         return Err(Error::Expired);
     }
     match reply.kind {
-        Kind::Progress => {
+        Kind::Progress | Kind::PickleProgress => {
             let notice = enqueue(&mut tx, &row, "remote_agent.progress", text).await?;
             let (hashes, ids): (Vec<String>, Vec<i64>) =
                 notice.map(|id| (hash, id)).into_iter().unzip();
@@ -487,7 +496,9 @@ pub(super) async fn receive(pool: &PgPool, mailbox: &Mailbox, reply: Reply) -> R
             .execute(&mut *tx)
             .await?;
         }
-        Kind::Final | Kind::GrokFinal => settle(&mut tx, &row, Terminal::Final(text)).await?,
+        Kind::Final | Kind::GrokFinal | Kind::PickleFinal => {
+            settle(&mut tx, &row, Terminal::Final(text)).await?
+        }
     }
     tx.commit().await?;
     Ok(())
@@ -496,7 +507,7 @@ pub(super) async fn receive(pool: &PgPool, mailbox: &Mailbox, reply: Reply) -> R
 pub(super) async fn next_expiry(pool: &PgPool) -> Result<Option<Duration>, Error> {
     let seconds: Option<f64> = sqlx::query_scalar(
         "SELECT EXTRACT(EPOCH FROM MIN(LEAST(deadline_at,
-                  CASE WHEN NOT wake_accepted AND (service<>'grokbot' OR caller_agent_id IS NULL)
+                  CASE WHEN NOT wake_accepted AND (service NOT IN ('grokbot','pickle') OR caller_agent_id IS NULL)
                   THEN wake_started_at+INTERVAL '30 seconds' END))
                 -statement_timestamp())::double precision
          FROM remote_agent_requests WHERE work_owner IS NULL AND settled_at IS NULL",
@@ -511,10 +522,11 @@ pub(super) async fn expire_due(pool: &PgPool) -> Result<(), Error> {
     let rows: Vec<Locked> = sqlx::query_as(
         "SELECT request_id,origin_channel_id,reply_bot_identity,wake_started_at,wake_accepted,
                 deadline_at,state,progress_digests,terminal_digest,
-                (service='grokbot' AND caller_agent_id IS NOT NULL) AS grokbot, FALSE AS late_reply
+                (service='grokbot' AND caller_agent_id IS NOT NULL) AS grokbot,
+                (service='pickle' AND caller_agent_id IS NOT NULL) AS pickle, FALSE AS late_reply
          FROM remote_agent_requests WHERE work_owner IS NULL AND settled_at IS NULL AND
             (deadline_at<=statement_timestamp() OR
-             (NOT wake_accepted AND (service<>'grokbot' OR caller_agent_id IS NULL)
+             (NOT wake_accepted AND (service NOT IN ('grokbot','pickle') OR caller_agent_id IS NULL)
               AND wake_started_at<=statement_timestamp()-INTERVAL '30 seconds'))
          ORDER BY deadline_at,request_id LIMIT 16 FOR UPDATE SKIP LOCKED",
     )
@@ -651,18 +663,23 @@ mod tests {
         let inbox = observed.clone();
         let requests = Router::new().route(
             "/requests",
-            post(move |Json(body): Json<Value>| {
-                let inbox = inbox.clone();
-                async move {
-                    let status = match body["text"].as_str() {
-                        Some("reject") => StatusCode::UNPROCESSABLE_ENTITY,
-                        Some("uncertain" | "interrupted") => StatusCode::BAD_GATEWAY,
-                        _ => StatusCode::ACCEPTED,
-                    };
-                    inbox.lock().unwrap().push(body);
-                    status
-                }
-            }),
+            post(
+                move |headers: axum::http::HeaderMap, Json(mut body): Json<Value>| {
+                    let inbox = inbox.clone();
+                    async move {
+                        if let Some(deadline) = headers.get("x-mailbox-deadline-ms") {
+                            body["deadline"] = json!(deadline.to_str().unwrap());
+                        }
+                        let status = match body["text"].as_str() {
+                            Some("reject") => StatusCode::UNPROCESSABLE_ENTITY,
+                            Some("uncertain" | "interrupted") => StatusCode::BAD_GATEWAY,
+                            _ => StatusCode::ACCEPTED,
+                        };
+                        inbox.lock().unwrap().push(body);
+                        status
+                    }
+                },
+            ),
         );
         let driver = tokio::spawn(async move { axum::serve(register, requests).await.unwrap() });
         let server = tokio::spawn(loopback::serve(pool.clone(), mailbox.clone(), replies));
@@ -1011,6 +1028,51 @@ mod tests {
         assert_eq!(
             answer(&pool, "stranger", asked).await.unwrap_err(),
             Error::Denied
+        );
+        let pickup = Uuid::new_v4();
+        let waiting = ask(
+            &pool,
+            Question {
+                service: "pickle",
+                ..question(pickup, "asker", "read")
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(waiting.state, "waiting_for_pickup");
+        assert!(waiting.deadline_at > Utc::now() + chrono::Duration::hours(1));
+        loopback::pump(&pool, &mailbox).await.unwrap();
+        assert!(observed.lock().unwrap().contains(&json!({
+            "request_id": pickup, "service": "pickle", "text": "read",
+            "deadline": waiting.deadline_at.timestamp_millis().to_string()
+        })));
+        assert_eq!(
+            status(pickup, "final", "wrong service").await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            status(asked, "pickle_final", "Friday").await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            status(pickup, "pickle_progress", "picked up").await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            answer(&pool, "asker", pickup).await.unwrap().state,
+            "progress"
+        );
+        assert_eq!(
+            status(pickup, "pickle_final", "read it").await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            answer(&pool, "asker", pickup)
+                .await
+                .unwrap()
+                .reply
+                .as_deref(),
+            Some("read it")
         );
         for (text, state) in [
             ("reject", "registration_failed"),
