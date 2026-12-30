@@ -97,14 +97,15 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 let expired = tokio::select! {
                     biased;
                     _ = owner.wait_for(|now| now.epoch()!=Some(epoch)) => return None,
-                    _ = changed.changed() => false,
-                    _ = tokio::time::sleep(Duration::from_secs(30)), if pending => true,
-                    _ = tokio::time::sleep(TICK), if !pending && host.is_some() => {
-                        if let Some((host, _)) = &host {
-                            let _ = host.status().await;
-                        }
-                        continue;
+                    _ = changed.changed() => Some(false),
+                    _ = tokio::time::sleep(Duration::from_secs(30)), if pending => Some(true),
+                    _ = tokio::time::sleep(TICK), if !pending && host.is_some() => None,
+                };
+                let Some(expired) = expired else {
+                    if let Some((host, _)) = &host {
+                        let _ = host.status().await;
                     }
+                    continue;
                 };
                 if directory.1 != parent {
                     if !*changed.borrow_and_update() {
