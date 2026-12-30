@@ -1242,12 +1242,7 @@ pub fn serve_writer(
         writer,
         provider,
         bindings,
-        (
-            stopped,
-            watch::channel(false).0,
-            watch::channel(None).0,
-            owing,
-        ),
+        (stopped, watch::channel(false).0, owing),
         Some(port),
     )
     .unwrap();

@@ -1188,9 +1188,6 @@ async fn keyed_followers_settle_or_return_to_the_queue_after_restart() {
                 .unwrap();
             assert!(store.restart_group(&attempt, "run").is_some());
             store.return_ended(&mailbox, attempt.clone()).await.unwrap();
-            let queue = on_queue(&mailbox).await;
-            assert_eq!(queue["items"][0]["message_id"], message);
-            assert_eq!(queue["retained_inputs"].as_array().unwrap().len(), 0);
         } else {
             if matches!(case, "received" | "synthetic_received") {
                 let input = store.settlement().attempt(&attempt).unwrap();
@@ -1255,12 +1252,41 @@ async fn keyed_followers_settle_or_return_to_the_queue_after_restart() {
                 AttemptPhase::OutcomeCommitted { .. }
             ));
             let claim = store.claim_effect(&attempt).await.unwrap().unwrap();
+            let (original, followers) = store
+                .settlement()
+                .attempt(&attempt)
+                .unwrap()
+                .attribution
+                .as_ref()
+                .unwrap()
+                .original_group();
+            let (key, members) = (original.clone(), followers.clone());
+            mailbox
+                .v2_request(move |slot| slot.as_mut().unwrap().settle_native(&key, &members, 1))
+                .await
+                .unwrap();
             store
                 .ack_effect(claim, EffectConfirmation::Done)
                 .await
                 .unwrap();
+            mailbox
+                .v2_request(move |slot| {
+                    slot.as_mut()
+                        .unwrap()
+                        .ack_native_terminal(&original, &followers)
+                })
+                .await
+                .unwrap();
             store.retire_effect(&attempt).await.unwrap();
         }
+        let queue = on_queue(&mailbox).await;
+        if case == "restart" {
+            assert_eq!(queue["items"].as_array().unwrap().len(), 1, "{case}");
+            assert_eq!(queue["items"][0]["message_id"], message, "{case}");
+        } else {
+            assert_eq!(queue["items"], json!([]), "{case}");
+        }
+        assert_eq!(queue["retained_inputs"], json!([]), "{case}");
     }
 }
 

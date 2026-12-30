@@ -222,52 +222,6 @@ class DiscordClient:
         )
         return self._read_json(request, operation="delete_message")
 
-    def inject_failure(
-        self,
-        channel_id: int | str,
-        *,
-        provider: str,
-        operation: str,
-        count: int = 1,
-    ) -> dict[str, Any]:
-        body = json.dumps(
-            {
-                "provider": provider,
-                "channel_id": str(channel_id),
-                "operation": operation,
-                "count": count,
-            }
-        ).encode("utf-8")
-        request = urllib.request.Request(
-            f"{self.base_url}/api/e2e/discord/failures",
-            data=body,
-            headers=request_headers(self.base_url, {"Content-Type": "application/json"}),
-            method="POST",
-        )
-        return self._read_json(request, operation="inject_failure")
-
-    def clear_failure(
-        self,
-        channel_id: int | str,
-        *,
-        provider: str,
-        operation: str,
-    ) -> dict[str, Any]:
-        body = json.dumps(
-            {
-                "provider": provider,
-                "channel_id": str(channel_id),
-                "operation": operation,
-            }
-        ).encode("utf-8")
-        request = urllib.request.Request(
-            f"{self.base_url}/api/e2e/discord/failures",
-            data=body,
-            headers=request_headers(self.base_url, {"Content-Type": "application/json"}),
-            method="DELETE",
-        )
-        return self._read_json(request, operation="clear_failure")
-
     def _read_json(
         self, request: urllib.request.Request, *, operation: str
     ) -> dict[str, Any]:

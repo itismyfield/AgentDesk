@@ -54,9 +54,7 @@ class DiscordOrigin(unittest.TestCase):
                 client = driver.discord.DiscordClient(base, handoff_to_agent="agent", handoff_from_agent="source")
                 client.deliver("agent", "text", "1", "source", "origin")
                 client.delete_message("41", "100", provider="claude")
-                client.inject_failure("41", provider="claude", operation="send")
-                client.clear_failure("41", provider="claude", operation="send")
                 client.send_prompt("41", "prompt")
                 requests = [c.args[0] for c in self.http.call_args_list]
-                self.assertEqual([r.get_method() for r in requests], ["POST", "DELETE", "POST", "DELETE", "POST"])
-                self.assertEqual([r.get_header("Origin") for r in requests], [expected] * 5)
+                self.assertEqual([r.get_method() for r in requests], ["POST", "DELETE", "POST"])
+                self.assertEqual([r.get_header("Origin") for r in requests], [expected] * 3)

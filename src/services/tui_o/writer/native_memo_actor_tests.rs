@@ -95,7 +95,6 @@ fn spawn_bound(
     let projections = (
         stopped,
         watch::channel(false).0,
-        watch::channel(None).0,
         crate::services::tui_o::writer::actor::Owing::default(),
     );
     let inner = port.clone() as Arc<dyn EvidencePort>;
