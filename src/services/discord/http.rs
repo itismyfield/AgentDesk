@@ -142,6 +142,11 @@ pub fn is_missing_message_or_channel(error: &serenity::Error) -> bool {
         if response.status_code.as_u16() == 404 && matches!(response.error.code, 10003 | 10008))
 }
 
+pub(super) fn is_archived_thread(error: &serenity::Error) -> bool {
+    matches!(error, serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
+        if response.status_code.as_u16() == 400 && response.error.code == 50083)
+}
+
 pub(in crate::services::chat) fn discord_content_or_zwsp(
     content: &str,
 ) -> Result<&str, &'static str> {
@@ -758,7 +763,7 @@ mod tests {
             .iter()
             .map(|call| serde_json::from_str(&call[call.find('{').unwrap()..]).unwrap())
             .collect();
-        let expected = "답변을 멈췄어요. 따로 하실 일은 없어요.\n-# 작업 정보 · 11초 · Haiku 5.5";
+        let expected = "답변을 멈췄어요. 실행 중이던 명령은 남아 있을 수 있어요.\n-# 작업 정보 · 11초 · Haiku 5.5";
         assert_eq!(posts.len(), 2);
         assert_eq!(posts[0]["content"], "");
         assert_eq!(posts[0]["embeds"][0]["title"], "답변 중단");

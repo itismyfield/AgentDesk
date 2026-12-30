@@ -100,7 +100,7 @@ pub struct DiscordMockState {
     pub(super) hold_response: Arc<Mutex<Option<HeldResponse>>>,
     pub(super) deleted: Arc<Mutex<Vec<u64>>>,
     pub(super) delete_refusals: Arc<AtomicUsize>,
-    pub(super) forbid_deletes: Arc<AtomicBool>,
+    pub(super) delete_error: Arc<Mutex<Option<(StatusCode, u32)>>>,
     pub(super) seeded: Arc<Mutex<std::collections::HashMap<u64, String>>>,
     pub(super) extra_channels: Arc<Mutex<std::collections::HashSet<u64>>>,
     pub(super) threads: Arc<Mutex<std::collections::HashMap<u64, Value>>>,
@@ -154,7 +154,7 @@ impl DiscordMockState {
             hold_response: Arc::default(),
             deleted: Arc::new(Mutex::new(Vec::new())),
             delete_refusals: Arc::default(),
-            forbid_deletes: Arc::default(),
+            delete_error: Arc::default(),
             seeded: Arc::new(Mutex::new(std::collections::HashMap::new())),
             extra_channels: Arc::new(Mutex::new(std::collections::HashSet::new())),
             threads: Arc::new(Mutex::new(std::collections::HashMap::new())),
@@ -938,11 +938,11 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         return StatusCode::NO_CONTENT.into_response();
     }
     if method == Method::DELETE && message_id.is_some() {
-        if state.forbid_deletes.load(Ordering::SeqCst) {
+        if let Some((status, code)) = *state.delete_error.lock().unwrap() {
             state.delete_refusals.fetch_add(1, Ordering::SeqCst);
             return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"message":"Missing Access","code":50001})),
+                status,
+                Json(json!({"message":"delete refused","code":code})),
             )
                 .into_response();
         }

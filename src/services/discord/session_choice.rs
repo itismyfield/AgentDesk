@@ -19,7 +19,9 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::http::{dispatch_channel_card, dispatch_channel_edit, dispatch_channel_files};
+use super::http::{
+    dispatch_channel_card, dispatch_channel_edit, dispatch_channel_files, is_archived_thread,
+};
 use super::shared_state::TurnIo;
 use super::{Data, Error, SharedData, formatting::text_reply, pg_wakeup};
 use crate::config::session_hosts::local_node;
@@ -479,6 +481,10 @@ pub(super) struct Access {
     io: TurnIo,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("thread is closed")]
+struct ClosedThread;
+
 impl SharedData {
     pub(super) fn choice_access(self: &Arc<Self>) -> Option<Access> {
         Some(Access {
@@ -533,15 +539,16 @@ impl Card {
                 .is_some_and(|w| w.nonce == self.nonce && w.answers_by_text())
     }
 
-    async fn authorized(&self, access: &Access, channel: ChannelId, user: u64) -> bool {
-        self.channel == channel.get()
+    async fn authorized(
+        &self,
+        access: &Access,
+        channel: ChannelId,
+        user: u64,
+    ) -> Result<bool, Error> {
+        Ok(self.channel == channel.get()
             && self.bot == access.shared.token_hash
             && self.guild.is_some()
-            && self.guild
-                == guild(access, channel, &self.provider, Some(user))
-                    .await
-                    .ok()
-                    .flatten()
+            && self.guild == guild(access, channel, &self.provider, Some(user)).await?)
     }
 
     fn body(&self) -> Result<Value, Error> {
@@ -708,12 +715,20 @@ impl Row {
         Ok(done)
     }
 
-    async fn settle(&mut self, pool: &PgPool, http: &Http, retain: bool) -> Result<bool, Error> {
+    async fn settle(
+        &mut self,
+        pool: &PgPool,
+        http: &Http,
+        retain: bool,
+        archived: &mut bool,
+    ) -> Result<bool, Error> {
         let card = &self.card;
-        if card.shown < card.revision {
+        let pending = card.shown < card.revision;
+        if pending && !*archived {
             let (channel, message) = (ChannelId::new(card.channel), MessageId::new(card.message));
             match dispatch_channel_edit(http, channel, message, card.body()?).await {
                 Ok(_) => {}
+                Err(error) if is_archived_thread(&error) => *archived = true,
                 Err(error)
                     if card.state == State::Open && super::http::is_unknown_message(&error) =>
                 {
@@ -726,14 +741,14 @@ impl Row {
                         && card.state == State::Closed => {}
                 Err(error) => return Err(error.into()),
             }
-            if !self.change(pool, |card| card.shown = card.revision).await? {
-                return Ok(false);
-            }
         }
-        if self.card.state != State::Closed || retain {
-            return Ok(false);
+        if card.state == State::Closed && !retain {
+            return Ok(shared_config::change_choice(pool, &card.nonce, &self.raw, None).await?);
         }
-        Ok(shared_config::change_choice(pool, &self.card.nonce, &self.raw, None).await?)
+        if pending && (!*archived || card.state == State::Closed) {
+            self.change(pool, |card| card.shown = card.revision).await?;
+        }
+        Ok(false)
     }
 }
 
@@ -749,10 +764,13 @@ async fn guild(
         .io
         .channel(channel)
         .await?
-        .filter(|c| c.id == channel && !c.closed)
+        .filter(|c| c.id == channel)
     else {
         return Ok(None);
     };
+    if info.closed {
+        return Err(ClosedThread.into());
+    }
     let parent = info.parent_id.filter(|_| info.kind == ChannelKind::Thread);
     let settings = access.shared.settings.read().await;
     if settings.owner_user_id.is_none_or(|id| id == 0)
@@ -822,7 +840,12 @@ pub(super) async fn click(
         return Ok(false);
     };
     let channel = super::ids::channel_id(i.channel_id);
-    if !current || !card.authorized(&access, channel, i.user.id.get()).await {
+    if !current
+        || !card
+            .authorized(&access, channel, i.user.id.get())
+            .await
+            .unwrap_or(false)
+    {
         return Ok(false);
     }
     let selected = match (&card.prompt.choices[index], &i.data.kind) {
@@ -1055,6 +1078,7 @@ struct Worker {
     boot: Uuid,
     lost: Option<Instant>,
     preferred: Option<String>,
+    archived: bool,
 }
 
 impl Worker {
@@ -1176,8 +1200,12 @@ impl Worker {
                 || row.card.result.as_deref() == Some(DELIVERY_UNKNOWN);
             let retain = same.is_some_and(|(window, _)| window.answers_by_text() || keep)
                 || (keep && seen.is_none());
-            if !row.settle(&self.pool, &http, retain).await? {
-                if let Some((w, _)) = same
+            if !row
+                .settle(&self.pool, &http, retain, &mut self.archived)
+                .await?
+            {
+                if !self.archived
+                    && let Some((w, _)) = same
                     && w.location.is_none()
                     && row.card.state == State::Open
                     && row.card.shown == row.card.revision
@@ -1214,7 +1242,8 @@ impl Worker {
             && prompt
                 .reported_at
                 .is_some_and(|stamp| self.covered_permission == Some((window.opened, stamp)));
-        if !answered
+        if !self.archived
+            && !answered
             && !covered
             && let Some(access) = self.shared.choice_access()
             && let Some(server) =
@@ -1458,6 +1487,7 @@ impl Worker {
                 .await?;
                 Ok(idle)
             }
+            State::Clicked if self.archived => Ok(pg_wakeup::FALLBACK),
             State::Clicked => self.answer(row, window).await,
             State::Sending => {
                 self.finish(row, DELIVERY_UNKNOWN.into(), true, false)
@@ -1514,7 +1544,7 @@ impl Worker {
         let (pool, window) = (self.pool.clone(), window.clone());
         let mut claimed = row.clone();
         let runtime = tokio::runtime::Handle::current();
-        let (sent, claimed) = tokio::task::spawn_blocking(move || {
+        let (sent, claimed, closed) = tokio::task::spawn_blocking(move || {
             let card = claimed.card.clone();
             let shared = &access.shared;
             let bot = &shared.token_hash;
@@ -1527,8 +1557,13 @@ impl Worker {
                 }
             };
             let mut permission = None;
+            let mut closed = false;
             let claim = || {
-                if !runtime.block_on(card.authorized(&access, channel, user)) {
+                let allowed = runtime.block_on(card.authorized(&access, channel, user));
+                closed = allowed
+                    .as_ref()
+                    .is_err_and(|error| error.is::<ClosedThread>());
+                if !allowed.unwrap_or(false) {
                     return false;
                 }
                 permission = permission_window(card.channel, &window);
@@ -1540,9 +1575,12 @@ impl Worker {
             if matches!(sent, Sent::Confirmed(_)) {
                 claimed.card.permission_window = permission;
             }
-            (sent, claimed)
+            (sent, claimed, closed)
         })
         .await?;
+        if closed {
+            return Err(ClosedThread.into());
+        }
         *row = claimed;
         let who = format!("<@{user}>");
         let released = matches!(sent, Sent::Delivered { released: true });
@@ -1591,13 +1629,24 @@ impl Worker {
         let mut windows = CHOICE_WINDOWS.subscribe();
         let mut requests = CHOICE_REQUESTS.subscribe();
         let mut clicks = pg_wakeup::subscribe(&self.pool, pg_wakeup::Topic::SessionChoice);
+        let mut activity = pg_wakeup::subscribe_thread(&self.pool, self.channel);
         loop {
+            if !self.archived {
+                activity.begin_read();
+            }
             windows.borrow_and_update();
             requests.borrow_and_update();
             clicks.begin_read();
             let wait = match self.step().await {
                 Ok(None) => return,
                 Ok(Some(wait)) => wait,
+                Err(error)
+                    if error.is::<ClosedThread>()
+                        || error.downcast_ref().is_some_and(is_archived_thread) =>
+                {
+                    self.archived = true;
+                    pg_wakeup::FALLBACK
+                }
                 Err(error) => {
                     tracing::warn!(%error, channel_id = self.channel, "session choice deferred");
                     RETRY
@@ -1607,6 +1656,7 @@ impl Worker {
                 _ = windows.changed() => {}
                 _ = requests.changed() => {}
                 () = clicks.changed() => {}
+                () = activity.changed(), if self.archived => self.archived = false,
                 () = tokio::time::sleep_until(Instant::now() + wait) => {}
             }
         }
@@ -1711,6 +1761,7 @@ pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
                 covered_permission: None,
                 lost: None,
                 preferred: None,
+                archived: false,
             };
             serving.insert(workers.spawn(worker.run()).id(), channel);
         }

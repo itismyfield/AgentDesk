@@ -171,9 +171,16 @@ impl AgentDefinitionEdit {
     }
 
     pub fn save(self) -> Result<(), String> {
-        crate::config::validate_config(&self.config)
-            .and_then(|()| crate::config::save_to_path(&self.path, &self.config))
-            .map_err(|error| format!("write config '{}': {error}", self.path.display()))
+        let (_, _saving) =
+            super::settings::lock_bot_settings().map_err(|error| error.to_string())?;
+        let (mut current, path) = Self::load()?;
+        if path != self.path {
+            return Err("config path changed during agent edit".into());
+        }
+        current.agents = self.config.agents;
+        crate::config::validate_config(&current)
+            .and_then(|()| crate::config::save_to_path(&path, &current))
+            .map_err(|error| format!("write config '{}': {error}", path.display()))
     }
 }
 
