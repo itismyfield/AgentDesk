@@ -14,7 +14,7 @@ use poise::serenity_prelude::{
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use super::{
     Data, Error, SharedData,
