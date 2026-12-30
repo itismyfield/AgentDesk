@@ -82,7 +82,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
   let timer: NodeJS.Timeout | undefined, hourly: NodeJS.Timeout | undefined, refresh: NodeJS.Timeout | undefined
   let stopped = false, ended = false, limitReached = false, failures = 0, outage: number | undefined, closing = Promise.resolve()
   let checking = 0, denied = false, watching: Promise<number> | undefined
-  const jobs: Job[] = [], researcher = env.VOICE_RESEARCH_AGENT ?? 'personal-obiseo'
+  const jobs: Job[] = [], excluded = env.VOICE_ROUTE_EXCLUDE?.split(',').map(id => id.trim())
   const hush = new AbortController()
   let cleaning = Promise.resolve()
   let farewell: { generation: number; bytes: number; accepted: number; resolve(): void } | undefined
@@ -212,7 +212,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
           timer = setTimeout(() => void stop(true), budget.remaining())
         }
         session = connectVoice({ ...binding, generation: event.generation }, {
-          budget, call: call!, config, split: env.VOICE_SPLIT !== '0', lateMs, api: checked, interaction, speech: speak, jobs, researcher,
+          budget, call: call!, config, split: env.VOICE_SPLIT !== '0', lateMs, api: checked, interaction, speech: speak, jobs, excluded,
           prepared: prepared!, failed, authorized: () => !stopped, changed: record!.changed,
           noticeDropped(reason) { noticeDrops[reason] = (noticeDrops[reason] ?? 0) + 1 },
         })

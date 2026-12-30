@@ -53,19 +53,33 @@ const routes: Partial<Record<Intent, Classified['route']>> = { chat: 'conversati
 const minimum: Record<Choice, number> = { status: 0.7, chat: 0, think: 0, repeat: 0, not_for_me: 0.9, side_talk: 0.7, backchannel: 0.7,
   stop_speaking: 0.5, research: 0.7, work: 0.8, approval: 0.9, stop: 0.9 }
 
+async function decide(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>, request: object, discarded?: AbortSignal) {
+  const { signal, settle } = scope.begin(u, 'gemini-decision-2', request, AbortSignal.any([AbortSignal.timeout(3000), ...(discarded ? [discarded] : [])]))
+  const response = await io.decision('/api/decision', request, signal)
+  settle(undefined, response.status)
+  if (!signal.aborted && scope.accepts(u) && response.status === 200)
+    return response.body as { answer?: string; confidence?: number; probabilities?: Record<string, number> } | null
+}
+
+export async function specialist(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>, fields: [string, string][]) {
+  if (!fields.length) return
+  try {
+    const value = await decide(scope, u, io, { format: 'choice', state: u.text,
+      question: '음성으로 받은 요청을 맡을 담당 하나를 고른다. 요청이 담당 분야에 분명히 들어맞을 때만 그 담당을 고르고 아니면 none을 고른다.',
+      options: [...fields, ['none', '맡을 곳 없음. 특정 담당의 일이 아니거나 어느 담당의 일인지 분명하지 않은 요청']] })
+    return fields.find(([id]) => id === value?.answer && Number(value.probabilities?.[id]) > 0.8)?.[0]
+  } catch { return }
+}
+
 export async function classify(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>, scene?: Scene, discarded?: AbortSignal): Promise<Classified | undefined> {
   if (!scope.accepts(u) || discarded?.aborted) return
   const fallback = (uncertain: Classified['uncertain'] = 'unknown'): Classified | undefined =>
     scope.accepts(u) && !discarded?.aborted ? { intent: 'chat', route: 'conversation', uncertain } : undefined
   try {
     const request = { format: 'choice', question: 'utterance의 의도 분류. recent는 앞말이다. assistant_asked가 참이면 짧은 대답도 대화로 보고, 앞말의 정정과 되묻기는 대화로 이어 간다. agents는 일을 맡길 수 있는 에이전트 이름이다.', options, state: { ...scene, utterance: u.text } }
-    const { signal, settle } = scope.begin(u, 'gemini-decision-2', request, AbortSignal.any([AbortSignal.timeout(3000), ...(discarded ? [discarded] : [])]))
-    const response = await io.decision('/api/decision', request, signal)
-    settle(undefined, response.status)
-    if (signal.aborted || !scope.accepts(u)) return fallback()
-    const value = response.body as { answer?: Choice; confidence?: number; probabilities?: Record<Choice, number> } | null
-    if (response.status !== 200 || !value || !options.some(([key]) => key === value.answer)) return fallback()
-    const choice = scene?.assistant_asked && value.answer === 'backchannel' ? 'not_for_me' : value.answer!
+    const value = await decide(scope, u, io, request, discarded)
+    if (!value || !options.some(([key]) => key === value.answer)) return fallback()
+    const choice = scene?.assistant_asked && value.answer === 'backchannel' ? 'not_for_me' : value.answer as Choice
     const intent = choice === 'side_talk' || choice === 'backchannel' ? 'not_for_me' : choice
     const { confidence, probabilities: p } = value
     if (typeof confidence !== 'number' || !(confidence >= 0 && confidence <= 1)) return fallback(intent)

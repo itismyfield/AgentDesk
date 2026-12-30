@@ -825,7 +825,7 @@ test('a known running status stays audible when both reply services are unavaila
 })
 
 test('the answer model knows which investigation was handed off and which is running', async t => {
-  const f = await room(t), name = '두 날짜가 다른지 조사해 줘', to = '비서방'
+  const f = await room(t), name = '두 날짜가 다른지 조사해 줘', to = '나'
   await f.say(name)
   f.state.answer = 'chat'
   await f.say('요일은 언제야?')

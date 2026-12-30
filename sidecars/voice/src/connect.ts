@@ -1,14 +1,14 @@
 import { randomBytes } from 'node:crypto'
 import { answer } from './answer.ts'
 import type { VoiceBudget } from './budget.ts'
-import { classify, turnRequest, VoiceScope, type Classified } from './classify.ts'
+import { classify, specialist, turnRequest, VoiceScope, type Classified } from './classify.ts'
 import type { VoiceCall, VoiceEvent } from './events.ts'
 import { goodbye, notice, phraseClips, unanswered, written, type FillerGroup } from './fillers.ts'
 import { listen, type Settle, type Turn } from './listen.ts'
 import { modelConfig, type ModelConfig, type VoiceTransport } from './model_config.ts'
 import { recording, recent, said, handoff } from './record.ts'
 import { cutMark, voicePlayer } from './player.ts'
-import { brief, called, label, ledger, snowflake, statusText, type Agent, type Answering, type Api, type Job, type Speech, type Target } from './results.ts'
+import { brief, called, label, ledger, self, snowflake, statusText, type Agent, type Answering, type Api, type Job, type Speech, type Target } from './results.ts'
 import { voiceTransport } from './transport.ts'
 import { synthesize, type SpokenClip } from './tts.ts'
 
@@ -17,7 +17,7 @@ interface Binding extends Target {
 }
 interface Ports {
   config?: ModelConfig; split?: boolean; lateMs?: number; budget: VoiceBudget; call: VoiceCall; api: Api; interaction: VoiceTransport['interaction']; speech: VoiceTransport['speech']
-  jobs?: Job[]; researcher?: string
+  jobs?: Job[]; excluded?: string[]
   authorized(binding: Readonly<Binding>): boolean
   changed?(): void
   noticeDropped?(reason: string): void
@@ -163,7 +163,8 @@ export function connectVoice(input: Binding, ports: Ports) {
         if (!r.ok || r.origin_id !== job.ref) throw new Error('no receipt')
         work.sent(job)
       }
-      void respond(job, `${job.to}한테 ${brief(job.name, job.to)}, 하고 맡겼어.`)
+      const asked = brief(job.name, label(agents, job.agent))
+      void respond(job, job.to === self ? `${asked}, 하는 건 내가 직접 ${job.direct ? '찾아볼게' : '할게'}.` : `${job.to}한테 ${asked}, 하고 맡겼어.`)
     } catch (error) {
       const status = error instanceof Error ? Number(error.cause) : 0
       const refused = job.agent !== agentId && status >= 400 && status < 500
@@ -238,6 +239,11 @@ export function connectVoice(input: Binding, ports: Ports) {
       play.close()
     }
   }
+  function fields() {
+    const { excluded } = ports
+    return excluded ? agents.filter(agent => !excluded.includes(agent.id)).map(({ id, peer_keywords: words = [] }): [string, string] =>
+      [id, [label(agents, id), ...words.length ? [words.slice(0, 4).join(', ')] : []].join(': ')]) : []
+  }
   async function entrust(u: Turn, result: Classified) {
     if (work.find('waiting')) return say('아직 고르지 않은 결정 글이 있어. 그것부터 골라 주고 새 일은 다시 말해 줘.', 'reply')
     const asking = work.find('asking')
@@ -252,14 +258,18 @@ export function connectVoice(input: Binding, ports: Ports) {
     }
     if (!valid()) return
     const found = asking ? called(u.text, asking.choices ?? agents, true) : called(u.text, agents)
-    const job: Job = asking ?? work.add({ ref: reference(u), agent: '', to: '', name: u.text, content: '', direct, state: 'asking', told: 'full' })
-    if (found.agents.length > 1 || found.unknown) {
+    const unclear = found.agents.length > 1 || found.unknown
+    const id = found.agents[0]?.id ?? (unclear ? undefined : await specialist(scope, u, io, fields()))
+    if (!valid()) return
+    const job: Job = asking ?? work.add({ ref: reference(u), agent: '', to: '', name: u.text, content: '', state: 'asking', told: 'full' })
+    job.direct = direct
+    if (unclear) {
       if (found.agents.length) job.choices = found.agents
       return say(found.agents.length ? found.agents.map(agent => label(agents, agent.id)).join(', ') + ' 중에 누구한테 맡길까?' : '누구한테 맡길까? 이름을 다시 말해 줘.', 'reply')
     }
     const { ref } = job
-    job.agent = found.agents[0]?.id ?? (direct ? ports.researcher ?? agentId : agentId)
-    job.to = label(agents, job.agent)
+    job.agent = agents.find(agent => agent.id === id)?.id ?? agentId
+    job.to = job.agent === agentId ? self : label(agents, job.agent)
     job.content = handoff(log.read().filter(l => l.ref !== ref && l.ref !== reference(u)), direct ? draft.note : '음성에서 온 요청, 잘못 들었을 수 있음.', draft.request)
     if (job.content.length > 1200) {
       work.fail(job, '요청이 너무 길어서 보내지 않았어.', 'refused')

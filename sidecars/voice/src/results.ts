@@ -7,7 +7,7 @@ export type Speech = 'intro' | 'arrival' | 'notice' | 'reply' | 'result' | 'prog
 export type Api = (path: string, init: RequestInit) => Promise<Response>
 export type Read = <T>(path: string, body?: object) => Promise<T>
 export type State = 'asking' | 'waiting' | 'sending' | 'sent' | 'running' | 'done' | 'failed'
-export interface Agent { id: string; name?: string; name_ko?: string | null }
+export interface Agent { id: string; name?: string; name_ko?: string | null; peer_keywords?: string[] }
 interface Input { agent: string; origin: string; channels?: string[] }
 interface Outcome { state: State; turn?: string; result?: string }
 export interface Job extends Partial<Input>, Outcome {
@@ -32,13 +32,16 @@ export const brief = (request = '', to = '') => {
   return text.length > 60 ? text.slice(0, 60) + '…' : text
 }
 
+export const self = '나'
+const held = (to: string) => to === self ? '내가 맡은 일' : `${to}한테 맡긴 일`
+
 export function report({ state, to, name, message, result }: Pick<Job, 'state' | 'to' | 'name' | 'message' | 'result'>) {
   const sentences = new Intl.Segmenter('ko', { granularity: 'sentence' }).segment((result ?? '').slice(0, 400))
   const text = Array.from(sentences, s => s.segment).slice(0, 2).join('').trim()
   if (!name) return state === 'done' ? text : ''
-  if (state === 'failed') return `${to}한테 맡긴 일은 실패했어. ${text || brief(name, to) + ', 하고 부탁한 일이야.'}`
+  if (state === 'failed') return `${held(to)}은 실패했어. ${text || brief(name, to) + ', 하고 부탁한 일이야.'}`
   if (message && text) return text
-  return `${to}한테 맡긴 일이 끝났어. ${text || '남긴 답은 없어.'}`
+  return `${held(to)}이 끝났어. ${text || '남긴 답은 없어.'}`
 }
 
 export function statusText(tasks: Task[]) {
@@ -73,7 +76,7 @@ export async function leftover(db: DatabaseSync, read: Read, live: string, card:
     const finished = end?.state === 'done' || end?.state === 'failed'
     const posted = finished && await (async () => {
       const list = await read<{ agents: Agent[] } | null>('/api/agents')
-      const to = label(list?.agents ?? [], agent), title = `${to}한테 맡긴 일이 ${end.state === 'done' ? '끝났어' : '실패했어'}`
+      const to = label(list?.agents ?? [], agent), title = `${held(message ? self : to)}이 ${end.state === 'done' ? '끝났어' : '실패했어'}`
       await card(ref, title, brief(content.split('\n').at(-1), to) + '\n\n' + (end.result || '남긴 답은 없어.'))
       return true
     })().catch(() => false)
@@ -173,7 +176,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
   }
 
   async function cancel(id?: string) {
-    const elsewhere = jobs.findLast(job => !job.message && live(job))
+    const elsewhere = jobs.findLast(job => job.to !== self && !job.message && live(job))
     if (!id) return say(elsewhere ? `${elsewhere.to}한테 맡긴 일은 글방 카드에서 멈춰 줘.` : absent, 'reply')
     const reply = await read<{ ok: boolean }>(`/api/turns/${channelId}/cancel`, { expected_message_id: id })
       .catch(() => ({ ok: false }))
