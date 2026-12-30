@@ -63,6 +63,8 @@ pub struct AttachRoutineBody {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchRoutineBody {
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    wake_on_check: Option<bool>,
     #[serde(default, deserialize_with = "required_name")]
     pub name: Option<String>,
     #[serde(default, deserialize_with = "description_patch")]
@@ -470,6 +472,34 @@ impl<'a> Routines<'a> {
         Ok(self.store.local_watch_receipt(run, bot_http).await?)
     }
 
+    async fn resolve_wake(
+        &self,
+        script: Option<&str>,
+        requested: Option<bool>,
+        stored: Option<bool>,
+    ) -> RequestResult<bool> {
+        let fallback = stored.or(requested).unwrap_or(false);
+        let (wake, source) = if let Some(name) = script.filter(|s| !builtin_check::recognizes(s))
+            && let Some(script) = self.load_scripts().await?.get_script(name)?
+        {
+            let declared = super::loader::declares_wake(&script.metadata);
+            (declared, "script metadata.check.wake_on_check")
+        } else {
+            (fallback, "stored wake_on_check")
+        };
+        if let Some(saved) = stored.filter(|&value| value != wake) {
+            return Err(invalid(format!(
+                "stored wake_on_check={saved} but {source}={wake}. Restore the script declaration to {saved} or register a new routine."
+            )));
+        }
+        if let Some(value) = requested.filter(|&value| value != wake) {
+            return Err(invalid(format!(
+                "request wake_on_check={value} but {source}={wake}. Please omit wake_on_check or set it to {wake}."
+            )));
+        }
+        Ok(wake)
+    }
+
     pub async fn attach<E, F>(
         &self,
         mut body: AttachRoutineBody,
@@ -618,7 +648,9 @@ impl<'a> Routines<'a> {
         let mut lifecycle = RoutineLifecycle {
             requester,
             check_state: None,
-            wake_on_check: body.wake_on_check.unwrap_or(false),
+            wake_on_check: self
+                .resolve_wake(script_ref.as_deref(), body.wake_on_check, None)
+                .await?,
             one_shot: body.one_shot.unwrap_or(false),
             expires_at: body.expires_at,
         };
@@ -718,6 +750,9 @@ impl<'a> Routines<'a> {
             .await?
             .remove(&routine_id)
             .ok_or_else(|| missing_routine("", &routine_id))?;
+        let script = current.script_ref.as_deref();
+        self.resolve_wake(script, body.wake_on_check, Some(current.wake_on_check))
+            .await?;
         let execution_definition = definition_for_patch(
             body.execution_mode.as_ref().map(|value| value.as_deref()),
             body.runner.as_ref().map(Option::as_ref),

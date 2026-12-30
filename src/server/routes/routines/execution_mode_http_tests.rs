@@ -1261,6 +1261,74 @@ async fn conditional_request(
     )
 }
 
+#[tokio::test]
+async fn wake_on_check_follows_the_script_at_registration_and_stays_fixed_on_patch_pg() {
+    let root = tempfile::tempdir().unwrap();
+    let script = root.path().join("watch.js");
+    std::fs::write(
+        &script,
+        r#"agentdesk.routines.register({metadata: {check: {
+            wake_on_check: true, entrypoint: "probe", prompt: "Inspect the result."
+        }}});"#,
+    )
+    .unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    prompt_agent(&pool).await;
+    let app = conditional_router(conditional_state(pool.clone(), root.path()));
+    let mut body = json!({
+        "script_ref": "watch.js", "schedule": "@every 5m", "agent_id": "prompt-agent",
+        "execution_mode": "channel", "name": "Watch", "wake_on_check": false
+    });
+    let mismatch = |status, response: &Value| {
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{response}");
+        let error = response["error"].as_str().unwrap();
+        assert!(error.contains("request wake_on_check=false"), "{error}");
+        assert!(
+            error.contains("metadata.check.wake_on_check=true"),
+            "{error}"
+        );
+        assert!(error.contains("omit wake_on_check"), "{error}");
+    };
+    let (status, refused) = prompt_request(&app, &body).await;
+    mismatch(status, &refused);
+    body.as_object_mut().unwrap().remove("wake_on_check");
+    let (status, created) = prompt_request(&app, &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["routine"]["wake_on_check"], true);
+    let path = format!(
+        "/api/routines/{}",
+        created["routine"]["id"].as_str().unwrap()
+    );
+    let peer = "100.64.0.1:1";
+    let patch = r#"{"name":"Changed","wake_on_check":false}"#;
+    let (status, _, refused) = conditional_request(&app, "PATCH", &path, peer, patch).await;
+    mismatch(status, &refused);
+    let (status, _, kept) =
+        conditional_request(&app, "PATCH", &path, peer, r#"{"wake_on_check":true}"#).await;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    assert_eq!(kept["routine"]["wake_on_check"], true);
+
+    std::fs::write(&script, "agentdesk.routines.register({tick() {}});").unwrap();
+    let (status, _, refused) =
+        conditional_request(&app, "PATCH", &path, peer, r#"{"name":"Changed"}"#).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("stored wake_on_check=true"), "{error}");
+    assert!(
+        error.contains("metadata.check.wake_on_check=false"),
+        "{error}"
+    );
+    let (status, _, listed) = conditional_request(&app, "GET", "/api/routines", peer, "").await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let routines = listed["routines"].as_array().unwrap();
+    assert_eq!(routines.len(), 1);
+    assert_eq!(routines[0]["name"], "Watch");
+    assert_eq!(routines[0]["wake_on_check"], true);
+    pool.close().await;
+    db.drop().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_pg() {

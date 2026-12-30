@@ -3753,7 +3753,7 @@
         "type": "string"
       },
       "wake_on_check": {
-        "description": "Watch: open an agent turn only when the scheduled check passes. Requires agent_id, execution_mode channel or thread, a schedule, and a script_ref with a check or a built-in one: builtin/watch-web, builtin/watch-build or builtin/watch-mail",
+        "description": "Open an agent turn only when a scheduled check passes. For a loaded QuickJS script, omit this field to use metadata.check.wake_on_check (false if undeclared). A conflicting value returns 422. For builtin/watch-web, builtin/watch-build or builtin/watch-mail, set it to true. A watch requires agent_id, channel or thread execution, a schedule and no webhook.",
         "location": "body",
         "required": false,
         "type": "boolean"
@@ -3860,6 +3860,12 @@
         "location": "body",
         "required": false,
         "type": "string|null"
+      },
+      "wake_on_check": {
+        "description": "Optional consistency check. PATCH preserves the stored value. A conflicting request or a loaded script whose metadata.check.wake_on_check differs from the stored value returns 422. Restore the declaration or register a new routine to change it.",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
       }
     },
     "path": "/api/routines/{id}"
