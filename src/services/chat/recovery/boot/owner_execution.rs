@@ -126,7 +126,9 @@ pub async fn prepare(provider: &ProviderKind, pool: Option<&sqlx::PgPool>) {
     let local = super::instance::local_id(snapshot.configured_id(), Duration::from_secs(10)).await;
     let local = &local;
     let limit = pool.map_or(1, |pool| pool.options().get_max_connections() / 2);
+    let snapshot = &snapshot;
     let read = |channel| async move {
+        let guard = snapshot.lock_execution_refresh(channel).await;
         let result = match (pool, local) {
             (Some(pool), Ok(local)) => {
                 let read = execution::read_observation(pool, provider.as_str(), channel, local);
@@ -143,12 +145,12 @@ pub async fn prepare(provider: &ProviderKind, pool: Option<&sqlx::PgPool>) {
             )),
             (_, Err(reason)) => Err(execution::ReadError::temporary(reason)),
         };
-        (channel, result)
+        (channel, result, guard)
     };
     let mut reads = futures::stream::iter(channels)
         .map(read)
         .buffer_unordered(limit.clamp(1, 8) as usize);
-    while let Some((channel, result)) = reads.next().await {
+    while let Some((channel, result, _guard)) = reads.next().await {
         if let Err(error) = &result {
             record_hold(provider.as_str(), channel);
             if error.remote_owner.is_none() {
@@ -430,6 +432,7 @@ pub(in crate::services::chat) async fn refresh_on<F: Future<Output = ()>>(
             continue;
         }
         changed.push(channel);
+        let _refresh = snapshot.lock_execution_refresh(channel).await;
         let (result, pool_wait_us, execution_us) = match (pool, &local) {
             (Some(pool), Ok(local)) => {
                 let read_pool = snapshot.execution_read_pool(pool);

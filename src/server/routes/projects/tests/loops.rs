@@ -364,23 +364,87 @@ async fn remote_stage(provider: &str, parent: u64) -> (World, Config) {
 }
 
 #[cfg(target_os = "linux")]
+async fn deliver_final_reply(
+    child: u64,
+    scope: &crate::services::cluster::intake_router_hook::owner_record::output::Scope,
+) {
+    use crate::services::chat::{
+        agy_delivery as agy, outbound::answer_port::GatewayPort, test_fixtures::recorder::Recorder,
+    };
+    use crate::services::tui_o::{
+        cutover,
+        shadow::ShadowProvider,
+        writer::{
+            deliver::{ChannelWriter, Step},
+            pieces::Derived,
+            test_support::{Harness, piece},
+        },
+    };
+    use std::sync::Arc;
+
+    let text = "마무리 답변";
+    let recorder = Recorder::start_with(Arc::new(move |_, _| {
+        Some(json!({
+            "id":"900001", "channel_id":child.to_string(), "content":text,
+            "author":{"id":"1","username":"t","discriminator":"0001","avatar":null},
+            "timestamp":"2026-10-02T00:00:00+00:00", "edited_timestamp":null,
+            "tts":false, "mention_everyone":false, "mentions":[], "mention_roles":[],
+            "attachments":[], "embeds":[], "pinned":false, "type":0
+        }))
+    }))
+    .await;
+    let port = GatewayPort::new(recorder.http.clone(), 1).with_owner_scope(scope.clone());
+    if scope.provider == "antigravity" {
+        let body = agy::Piece {
+            title: None,
+            attachment: None,
+            source: 0..text.len(),
+            payload: text.into(),
+            nonce: "final".into(),
+            payload_hash: agy::hash(text),
+            output_origin: scope.stamp_for(child),
+            reply_to: None,
+        };
+        assert!(matches!(
+            agy::Transport::post(&port, child, &body).await,
+            agy::Post::Created(_)
+        ));
+    } else {
+        let h = Harness::build_channel(child, |_| Vec::new());
+        let boot = cutover::boot_snapshot().unwrap();
+        let gate = boot.execution(child).unwrap().permit.unwrap().gate();
+        let mut writer = ChannelWriter::new(h.channel(), gate, Arc::new(port), h.lease, h.alarms);
+        let Derived::Piece(mut body) = piece("final", text) else {
+            unreachable!()
+        };
+        body.unit_key.channel_id = child;
+        body.unit_key.provider = ShadowProvider::parse(&scope.provider).unwrap();
+        assert_eq!(writer.deliver(&Derived::Piece(body)).await, Step::Done);
+    }
+    let posted = recorder.take();
+    assert_eq!(posted.len(), 1);
+    assert!(posted[0].contains(text) && posted[0].contains(&format!("/{child}/messages")));
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
     use crate::domain::{channel::ChannelInfo, provider::ProviderKind};
+    use crate::services::chat::agy_delivery::projection::execution_of;
     use crate::services::chat::connect::owner_execution;
-    use crate::services::chat::{
-        agy_delivery::projection::execution_of, routine_delivery::routine_http_target,
-        test_fixtures::recorder::Recorder,
-    };
     use crate::services::cluster::intake_router_hook::owner_record::output;
-    use crate::services::routines::discord_port::RoutineNotice;
     use crate::services::session_host::thread_host::{RecordedSeat, recorded_seat};
     use crate::services::tui_o::{
         channel_policy::BootChannels,
         cutover::{self, intake_route},
     };
 
-    for (provider, parent) in [("claude", 4242), ("codex", 4343), ("antigravity", 4444)] {
+    for (provider, parent, reassign) in [
+        ("claude", 4242, false),
+        ("codex", 4343, false),
+        ("antigravity", 4444, false),
+        ("codex", 4343, true),
+    ] {
         let (mut world, config) = remote_stage(provider, parent).await;
         let node = world.node;
         let _agy = (provider == "antigravity")
@@ -393,7 +457,7 @@ async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
         assert_eq!(original, Some((parent, "gateway".to_owned(), false)));
         wake_worker(&world).await;
         wake_worker(&world).await;
-        let turn = world.try_turn().unwrap();
+        let mut turn = world.try_turn().unwrap();
         assert!(world.quiet());
         assert_eq!(turn.session.as_ref().unwrap().node_id, node);
         let child = turn.channel;
@@ -427,37 +491,54 @@ async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
         let origin = scope.execution_origin(child).unwrap();
         origin.start_prompt(&scope.pool).await.unwrap();
         let stamp = origin.seal("answer");
-        let guard = output::acquire(Some(&scope), &child.to_string(), "answer", Some(&stamp))
-            .await
-            .unwrap();
-        let recorder = Recorder::start().await;
-        let bot = routine_http_target(recorder.http.clone());
-        guard
-            .run(bot.post_notice(child, RoutineNotice::Text("answer".into())))
-            .await
-            .unwrap()
-            .unwrap();
-        let posted = recorder.take();
-        assert_eq!(posted.len(), 1);
-        assert!(posted[0].contains("answer") && posted[0].contains(&format!("/{child}/messages")));
+        let ordinary = output::Scope {
+            execution: None,
+            ..scope.clone()
+        };
+        assert!(matches!(
+            output::acquire(Some(&ordinary), &child.to_string(), "answer", None).await,
+            Err(output::AcquireError::Withheld(
+                crate::domain::intake_identity::MISSING_STAMP
+            ))
+        ));
         assert!(matches!(
             output::acquire(Some(&scope), &sibling.to_string(), "answer", Some(&stamp)).await,
             Err(output::AcquireError::Withheld("output owner scope changed"))
         ));
 
-        let other = output::Scope {
-            provider: if provider == "claude" {
-                "codex"
-            } else {
-                "claude"
-            }
-            .to_owned(),
-            ..scope.clone()
-        };
+        let mut other = scope.clone();
+        other.provider = if provider == "claude" {
+            "codex"
+        } else {
+            "claude"
+        }
+        .into();
         assert!(matches!(
             output::acquire(Some(&other), &child.to_string(), "answer", Some(&stamp)).await,
             Err(output::AcquireError::Withheld("output owner scope changed"))
         ));
+        if !reassign {
+            if provider == "codex" {
+                world
+                    .project("next", json!({"agent":"lab-agent","provider":provider}))
+                    .await;
+                let stop = json!({"mode":"finish","reason":"점검"});
+                world.site.done("POST", "/projects/next/stop", stop).await;
+                world
+                    .site
+                    .done("POST", "/projects/next/resume", json!({"reason":"재개"}))
+                    .await;
+                let path = "/projects/remote/items/design";
+                let revision = world.site.get(path).await["item"]["revision"].take();
+                let to = json!({"to_project":"next","expected_revision":revision,"reason":"이동"});
+                world.site.done("POST", &format!("{path}/move"), to).await;
+            }
+            world.write(&turn).await;
+            let original = turn.origin.clone();
+            turn.origin.push_str(":1");
+            world.leave(&turn).await;
+            turn.origin = original;
+        }
         drop(first);
         let _restart = boot();
         cutover::record_thread_child(&info);
@@ -466,12 +547,9 @@ async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
         assert_eq!(execution_of(child), scope.execution);
         wake_worker(&world).await;
         assert!(world.quiet());
-        if provider == "codex" {
-            let uid = world.site.get("/projects/remote/items/design").await["item"]["uid"]
-                .as_str()
-                .unwrap()
-                .parse()
-                .unwrap();
+        if reassign {
+            let item = world.site.get("/projects/remote/items/design").await;
+            let uid = item["item"]["uid"].as_str().unwrap().parse().unwrap();
             crate::db::projects::runs::change(
                 &world.site.pool,
                 &config.workspaces,
@@ -487,11 +565,12 @@ async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
             .await
             .unwrap();
         } else {
-            world.write(&turn).await;
+            deliver_final_reply(child, &scope).await;
+            world.leave(&turn).await;
         }
         assert!(matches!(
             output::acquire(Some(&scope), &child.to_string(), "late", Some(&stamp)).await,
-            Err(output::AcquireError::Withheld(_))
+            Err(output::AcquireError::Withheld("output owner revoked"))
         ));
         assert!(matches!(
             origin.start_prompt(&scope.pool).await,
@@ -499,6 +578,11 @@ async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
         ));
         owner_execution::prepare(&kind, Some(&world.site.pool)).await;
         assert!(execution_of(child).is_none());
+        drop(
+            output::acquire(Some(&ordinary), &child.to_string(), "이어진 답변", None)
+                .await
+                .unwrap(),
+        );
         assert_eq!(home(), original);
         world.site.close().await;
     }
@@ -518,12 +602,10 @@ async fn assigned_project_thread_waits_before_consuming_and_respects_existing_ow
         if occupied {
             let mut tx = world.site.pool.begin().await.unwrap();
             custody::lock(&mut tx, &id).await.unwrap();
-            assert!(matches!(
-                acquire_owner_in_tx(&mut tx, &id, "elsewhere")
-                    .await
-                    .unwrap(),
-                AcquireOutcome::AcquiredLocal { .. }
-            ));
+            let owner = acquire_owner_in_tx(&mut tx, &id, "elsewhere")
+                .await
+                .unwrap();
+            assert!(matches!(owner, AcquireOutcome::AcquiredLocal { .. }));
             tx.commit().await.unwrap();
         }
         wake_worker(&world).await;
@@ -531,7 +613,10 @@ async fn assigned_project_thread_waits_before_consuming_and_respects_existing_ow
         let item = world.site.get("/projects/remote/items/design").await;
         let run = &world.runs(&item["item"]).await[0];
         if occupied {
-            assert_eq!(run["evidence"]["error"], "thread_owner_unavailable");
+            assert_eq!(
+                run["evidence"]["error"],
+                "다른 실행이 이 스레드를 사용하고 있습니다."
+            );
             let mut tx = world.site.pool.begin().await.unwrap();
             let owner = read_latest_owner_in_tx(&mut tx, &id)
                 .await
@@ -552,6 +637,15 @@ async fn assigned_project_thread_waits_before_consuming_and_respects_existing_ow
         }
         world.site.close().await;
     }
+    let (mut world, mut config) = remote_stage("claude", 4242).await;
+    config.tui_o.as_mut().unwrap().writer.all_tui = Some(false);
+    config.tui_o.as_mut().unwrap().turn.all_owned = Some(false);
+    install(config.clone());
+    let _boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    assert!(cutover::intake_route::configured_home("claude", 4242).is_none());
+    wake_worker(&world).await;
+    assert_eq!(world.try_turn().unwrap().channel, 5000);
+    world.site.close().await;
 }
 
 #[tokio::test]

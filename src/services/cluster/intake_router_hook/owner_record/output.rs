@@ -217,7 +217,7 @@ impl Scope {
             }
             (None, None) => {
                 let managed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL)
-                    OR EXISTS(SELECT 1 FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND project_run_id IS NOT NULL)")
+                    OR EXISTS(SELECT 1 FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND project_run_id IS NOT NULL AND status='active')")
                     .bind(id.provider()).bind(id.raw_channel_id()).fetch_one(&mut *tx).await?;
                 if managed || self.execution.is_some() {
                     return Err(AcquireError::Withheld(MISSING_STAMP));

@@ -26,6 +26,9 @@ use crate::services::tui_o::{cutover, ownership::execution};
 pub const THREADS: &str = "threads";
 const START_MINUTES: i64 = 10;
 const NO_SEAT: &str = "배정할 컴퓨터에서 이 스레드를 실행할 수 없다";
+const THREAD_BUSY: &str = "다른 실행이 이 스레드를 사용하고 있습니다.";
+const WRONG_THREAD: &str = "스레드의 담당 컴퓨터나 작업 공간이 배정과 다릅니다.";
+const CHECK_OWNER: &str = "스레드의 실행 권한을 확인하지 못했습니다.";
 
 fn origin(run: &Run) -> String {
     match run.evidence["turn"].as_u64().unwrap_or_default() {
@@ -162,37 +165,44 @@ async fn claim_thread(
         NO_SEAT
     );
     let id = OwnerIdentity::new(provider, &thread.to_string());
-    let mut tx = pool.begin().await?;
-    custody::lock(&mut tx, &id).await?;
+    let mut tx = pool.begin().await.context(CHECK_OWNER)?;
     sqlx::query(
-        "SELECT r.id FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
-         JOIN projects p ON p.id=i.project_id
+        "SELECT r.id FROM projects p JOIN project_items i ON i.project_id=p.id
+         JOIN stage_runs r ON r.item_uid=i.uid
          WHERE r.id=$1 AND r.node_id=$2 AND r.control_epoch=$3 AND p.control_epoch=$3
            AND p.control='running' AND r.state IN ('consumed','started')
            AND r.evidence->>'thread_id'=$4 AND r.evidence ? 'parent' AND r.evidence->'cancel' IS DISTINCT FROM 'true'
            AND r.evidence->'released' IS DISTINCT FROM 'true'
-         FOR UPDATE OF r FOR SHARE OF i,p",
+           AND r.evidence->>'turn_id' IS NULL AND r.evidence->>'turn' IS NOT DISTINCT FROM $5
+         FOR SHARE OF p,i FOR UPDATE OF r",
     )
     .bind(run.id)
     .bind(node)
     .bind(run.control_epoch)
     .bind(id.raw_channel_id())
-    .fetch_one(&mut *tx)
-    .await?;
-    let session = runs::thread_session(&mut *tx, (thread, parent), (agent, provider)).await?;
-    anyhow::ensure!(
-        session.is_some_and(|s| s.node_id == node),
-        "invalid stage thread"
-    );
-    let acquired = match acquire_owner_in_tx(&mut tx, &id, node).await? {
+    .bind(run.evidence["turn"].as_u64().map(|turn| turn.to_string()))
+    .fetch_optional(&mut *tx)
+    .await.context(CHECK_OWNER)?
+    .context("단계의 배정이나 실행 상태가 바뀌었습니다.")?;
+    custody::lock(&mut tx, &id).await.context(CHECK_OWNER)?;
+    let session = runs::thread_session(&mut *tx, (thread, parent), (agent, provider))
+        .await
+        .context(WRONG_THREAD)?;
+    anyhow::ensure!(session.is_some_and(|s| s.node_id == node), WRONG_THREAD);
+    let acquired = match acquire_owner_in_tx(&mut tx, &id, node)
+        .await
+        .context(CHECK_OWNER)?
+    {
         AcquireOutcome::AcquiredLocal { generation } => Some(generation),
-        AcquireOutcome::Blocked { reason } if reason == "external_owned" => anyhow::bail!(reason),
+        AcquireOutcome::Blocked { reason } if reason == "external_owned" => {
+            anyhow::bail!("외부 세션이 이 스레드를 사용하고 있습니다.")
+        }
         AcquireOutcome::Blocked { .. } => None,
     };
     let generation = sqlx::query_scalar::<_, i64>(
-        "UPDATE intake_session_owners SET project_run_id=$1
+        "UPDATE intake_session_owners SET project_run_id=$1, project_origin_id=$6
          WHERE provider=$2 AND raw_channel_id=$3 AND owner_instance_id=$4 AND status='active'
-           AND routing_cleanup IS NULL AND (generation=$5 OR project_run_id=$1)
+           AND routing_cleanup IS NULL AND (generation=$5 OR (project_run_id=$1 AND project_origin_id=$6))
            AND NOT EXISTS (SELECT FROM intake_session_owners WHERE raw_channel_id=$3
                            AND provider<>$2 AND status='active')
          RETURNING generation",
@@ -202,15 +212,18 @@ async fn claim_thread(
     .bind(id.raw_channel_id())
     .bind(node)
     .bind(acquired)
+    .bind(origin(run))
     .fetch_optional(&mut *tx)
-    .await?
-    .context("thread_owner_unavailable")?;
-    tx.commit().await?;
+    .await.context(CHECK_OWNER)?
+    .context(THREAD_BUSY)?;
+    tx.commit().await.context(CHECK_OWNER)?;
+    let _refresh = boot.lock_execution_refresh(thread).await;
     let permit = execution::read_observation(pool, provider, thread, node)
         .await
-        .map_err(|e| AnyError::msg(e.reason))?
+        .map_err(|e| AnyError::msg(e.reason))
+        .context(CHECK_OWNER)?
         .filter(|p| p.project_run == Some(run.id) && p.generation == generation)
-        .context("thread_owner_unavailable")?;
+        .context(CHECK_OWNER)?;
     boot.install_execution(thread, Some(Ok(permit)));
     Ok(generation)
 }
@@ -544,11 +557,7 @@ impl Engine {
         let remote = run.node_id.as_ref() == Some(&self.node)
             && self.node != THREADS
             && config.cluster.enabled
-            && home
-                .as_ref()
-                .map(|(_, home, _)| home)
-                .or(config.cluster.gateway_preferred_instance_id.as_ref())
-                .is_some_and(|home| home != &self.node);
+            && home.as_ref().is_some_and(|(_, home, _)| home != &self.node);
         if remote {
             anyhow::ensure!(
                 execution::project_binding(config, agent, &provider, parent)
@@ -633,7 +642,7 @@ impl Engine {
         let generation = if remote {
             anyhow::ensure!(
                 thread != parent && target.read_parent(thread).await == Ok(Some(parent)),
-                "thread_parent_unverified"
+                "이 스레드가 배정된 부모 채널에 속하는지 확인하지 못했습니다."
             );
             Some(
                 claim_thread(

@@ -349,7 +349,7 @@ pub async fn read_observation_on(
         let stage: Option<(String, String)> = sqlx::query_as(
             "SELECT executor->>'agent', evidence->>'parent' FROM stage_runs
              WHERE id=$1 AND node_id=$2 AND executor->>'provider'=$3 AND evidence->>'thread_id'=$4
-               AND state IN ('consumed','started') AND evidence->'cancel' IS DISTINCT FROM 'true'
+               AND evidence->'cancel' IS DISTINCT FROM 'true'
                AND evidence->'released' IS DISTINCT FROM 'true'",
         )
         .bind(run)
