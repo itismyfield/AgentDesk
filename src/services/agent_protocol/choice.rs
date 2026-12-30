@@ -63,6 +63,12 @@ pub enum ChoiceRequest {
     Permission(String, String),
     Approval {
         detail: String,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        reason: Option<String>,
+        #[serde(default)]
+        directory: Option<String>,
         private: bool,
         allow: Option<String>,
         deny: Option<String>,
@@ -80,6 +86,7 @@ impl ChoiceRequest {
         name: &str,
         input: &Value,
         agent: &str,
+        reason: Option<&str>,
         allow: Option<String>,
         deny: Option<String>,
     ) -> Self {
@@ -107,12 +114,30 @@ impl ChoiceRequest {
             detail.push('\n');
             detail.push_str(value);
         }
+        let field = |key: &str| input[key].as_str().map(str::to_owned);
+        let complete = |s: &str| {
+            !s.contains('…')
+                && s.match_indices("...").all(|(at, _)| {
+                    s[..at].trim_end().ends_with(['[', '{', '(', ','])
+                        && s[at + 3..]
+                            .starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$'))
+                })
+        };
         Self::Approval {
             detail,
+            description: field("description")
+                .filter(|text| !text.trim().is_empty())
+                .map(|text| {
+                    if command || name == "Task" {
+                        text
+                    } else {
+                        format!("{} · {text}", label(name))
+                    }
+                }),
+            reason: reason.map(str::to_owned),
+            directory: command.then(|| field("cwd")).flatten(),
             private: !command,
-            allow: allow.filter(|_| {
-                !command || target.is_some_and(|s| !s.contains("...") && !s.contains('…'))
-            }),
+            allow: allow.filter(|_| !command || target.is_some_and(complete)),
             deny,
         }
     }

@@ -949,12 +949,8 @@ fn first_screen(id: u64, project: bool, answer: Answer) {
                     status["items"][0]["decision_url"],
                     format!("https://discord.com/channels/12/{id}/1")
                 );
-                assert!(
-                    card["pending"]["text"]
-                        .as_str()
-                        .unwrap()
-                        .contains("터미널 목록")
-                );
+                let waiting = card["pending"]["text"].as_str().unwrap();
+                assert!(waiting.contains(hint) && waiting.contains("터미널 목록"));
                 assert_eq!(
                     crate::db::projects::runs::get(&pool, stage)
                         .await
@@ -1077,15 +1073,14 @@ fn project_running_question_closes_when_host_ends_pg() {
         project_stage(pool, id).await;
         desk.core.world().sessions[0].report("working");
         desk.tick().await;
-        desk.ask("other", "Continue working?").await;
+        desk.ask("other", "Continue working? /home/alice/project")
+            .await;
         desk.card(Method::POST, 1, "Continue working?").await;
         desk.answerable(1).await;
-        assert!(
-            project_card(pool).await["pending"]["text"]
-                .as_str()
-                .unwrap()
-                .contains("Continue working?")
-        );
+        let card = project_card(pool).await;
+        assert_eq!(card["pending"]["reason"], "user_reply");
+        let waiting = card["pending"]["text"].as_str().unwrap();
+        assert!(waiting.contains("Continue working?") && !waiting.contains("alice"));
         desk.core.world().sessions[0].end(Some(0));
         desk.tick().await;
         desk.card(Method::PATCH, 1, "창이 닫혔어요").await;
