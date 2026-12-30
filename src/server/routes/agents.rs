@@ -556,7 +556,8 @@ async fn submit_handoff(
         let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
         fail(status, error)
     };
-    let key = body.requester_key.take().map(|key| key_hash(&key));
+    let key = body.requester_key.take_if(|key| !key.trim().is_empty());
+    let key = key.map(|key| key_hash(&key));
     let unavailable = || refuse((503, "delegation_state_unavailable"));
     let forwarded = approved.is_some();
     let (prepared, requester) = if let Some(work) = approved {

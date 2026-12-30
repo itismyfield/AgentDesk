@@ -155,8 +155,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             Some(ReplyRef::Fixed(anchor)) => return Ok(Some(*anchor)),
             _ => return Ok(None),
         };
-        let can_reply =
-            can_reply && piece.unit_key.kind == UnitKind::Body && !piece.payload.trim().is_empty();
+        let can_reply = can_reply
+            && matches!(piece.unit_key.kind, UnitKind::Body | UnitKind::ToolImage)
+            && !piece.payload.trim().is_empty();
         let Some(anchors) = &self.reply_anchors else {
             return Ok(None);
         };
@@ -202,6 +203,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         }
         if !can_reply {
             return Ok(None);
+        }
+        if piece.unit_key.kind == UnitKind::ToolImage {
+            return Ok(inputs.last().copied());
         }
         let ledger = self.store.ledger();
         let Some(anchor) = inputs.into_iter().find(|anchor| !ledger.replied(*anchor)) else {

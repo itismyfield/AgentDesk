@@ -77,19 +77,23 @@ $ agentdesk ask-external --from project-agentdesk --service pickle --message - <
 $ agentdesk ask-external --from project-agentdesk --request-id <uuid> --wait 90
 ```
 
-**Call.** The CLI makes the request ID, prints it to stderr before sending, and posts to `POST /api/agents/{id}/remote-requests` on loopback only. With `service` and `text` the route asks; with `request_id` alone it reads. Both are idempotent. The home node stores each question in the existing mailbox. Dot and Grok Bot keep their 600-second deadline. Dot uses the local sidecar.
+**Call.** The CLI makes the request ID, prints it to stderr before sending, and posts to `POST /api/agents/{id}/remote-requests` on loopback only. With `service` and `text` the route asks; with `request_id` alone it reads. Both are idempotent. The receiving server stores each question in the shared mailbox. Dot and Grok Bot keep their 600-second deadline. Dot uses the local sidecar.
 
 **Pickle.** Use the [phone setup](../sidecars/remote-agent-mailbox/README.md#pickle). A two-hour deadline gives the phone up to one hour before its first check and another hour to answer. The server passes the original deadline as Unix milliseconds in `X-Mailbox-Deadline-Ms` on private registration. An unconfirmed registration can be retried after 30 seconds with the same ID and deadline. The sidecar saves the question without a wake. The caller sees `waiting_for_pickup` until a pull reports `pickle_progress` through `/replies`, then `progress`. If disconnected, the phone can fetch the open question again. A `pickle_final` both acknowledges pickup and closes the question. These two reply kinds apply only to Pickle agent calls. Late first answers are refused. Use `--request-id` to read the result with the external-data notice.
 
-**Grok Bot.** Install the `grok` version with JSON `busy` and marker-based reads on the home server’s PATH before enabling calls. Sign in to the desktop app with a dedicated individual bot named `뉴스견`. Keep personal chats separate. Grant only read access on its connections. The server asks for search and reading only, forbids orders, sending mail or messages, posting and settings changes, and requests at most 8,000 UTF-16 units of answer text followed by a final line containing the request ID. The prompt cannot enforce permissions. Never send progress updates to Grok Bot.
+**Grok Bot.** Set `remote_agents.mailbox.grokbot_node` to the cluster instance ID of the computer with the signed-in app. Use the same setting and mailbox addresses on all servers and restart them. A missing or blank value selects `home_node`. Dot, Pickle and the reply socket stay on `home_node`. In a cluster, a new call to a missing or offline worker immediately returns `registration_failed` with the configured node in `reason`. If the worker goes offline after acceptance, the original deadline still applies.
 
-The home node sends one question at a time via `grok send --agent 뉴스견 --json`. A `busy` response confirms that the tool did not transmit anything. The request waits its turn again within its original deadline. An uncertain send is never repeated. Dot has a separate send loop. After an interrupted send or restart the home node only runs `grok read --agent 뉴스견 --after <uuid> --json` for the claimed request. The Dot reply socket cannot answer a Grok Bot call.
+Install the `grok` version with JSON `busy` and marker-based reads on the selected worker’s PATH before enabling calls. Sign in to the desktop app with a dedicated individual bot named `뉴스견`. Keep personal chats separate. Grant only read access on its connections. The server asks for search and reading only, forbids orders, sending mail or messages, posting and settings changes, and requests at most 8,000 UTF-16 units of answer text followed by a final line containing the request ID. The prompt cannot enforce permissions. Never send progress updates to Grok Bot.
+
+The selected worker sends one question at a time via `grok send --agent 뉴스견 --json`. A `busy` response confirms that the tool did not transmit anything. The request waits its turn again within its original deadline. An uncertain send is never repeated. Dot has a separate send loop. After an uncertain send or restart the worker only runs `grok read --agent 뉴스견 --after <uuid> --json` for the claimed request. The Dot reply socket cannot answer a Grok Bot call.
+
+A send has up to 20 seconds and a read has 15 seconds. If either command hangs, the worker stops its process group and closes the request as `registration_failed` with reason `그록봇 앱이 답하지 않았다. 맥의 허용 창이 떠 있을 수 있다`. This also ends late checks for that request. A successful progress response keeps the request open.
 
 An accepted question stays `registered` until the bot runs, composes, streams or answers. After two minutes without observed activity the status reads `not_started`. Check the same request ID again. Work observed at any time changes the status to `progress`. If an accepted request expires without observed activity, the result is `timed_out` with reason `start_unconfirmed`. A short observation window or failed reads can also cause this result. An unconfirmed send expires as `delivery_unknown`. If the tool or app is unavailable before transmission, check `registration_failed`.
 
 Only a complete reply from the requested bot with a matching final line before the next user turn is returned. The running indicator can still be on. Intermediate messages may repeat or change. An ambiguous author, a different final ID or a streaming message cannot complete a request. An oversized answer closes as `reply_too_long`. Empty marked answers, NULs and registered secrets close as `reply_rejected`. These failures return no answer text.
 
-**Late answers.** After the deadline the home node keeps checking previously attempted Grok Bot calls that ended in `timed_out` or `delivery_unknown`. Each minute it checks one ID in rotation, within the original seven-day retention period and the recent transcript available to the tool. A matching final answer becomes available to the original caller under that ID. Use `--request-id` alone with `--wait 0` for the current status or a positive wait to keep checking for a late result. A new question gets its own ID.
+**Late answers.** After the deadline the selected worker keeps checking previously attempted Grok Bot calls that ended in `timed_out` or `delivery_unknown`. Each minute it checks one ID in rotation, within the original seven-day retention period and the recent transcript available to the tool. A matching final answer becomes available to the original caller under that ID. Use `--request-id` alone with `--wait 0` for the current status or a positive wait to keep checking for a late result. A new question gets its own ID.
 
 **Waiting.** The CLI polls every 3 seconds for 90 seconds by default (`--wait 0` to `600`). A connection error or 503, such as a server restart, is retried under the same request ID within that time. When the wait ends the question stays open. No later turn is started and nothing is posted to Discord, so an agent that still needs the answer must run the command again with `--request-id`.
 
@@ -135,14 +139,7 @@ Start queues the approved text for a separate turn on the agent’s primary chan
 
 **Upgrade and rollback.** Pause submissions at the work client and let accepted work finish before upgrading every serving AgentDesk node. Keep the previous sidecar release and its settings. Build and test the new [sidecar](../sidecars/remote-agent-mailbox/README.md#run-locally), set `ADK_MAILBOX_DOT_CLIENT` to Dot’s registered OAuth client ID and restart the single sidecar using the same private state and key. Check Dot access and a harmless approved job on a test agent before reopening submissions. For rollback, pause submissions, drain accepted work, stop the sidecar and restore its previous release and settings with work disabled. Keep the state and key intact. Retain the updated AgentDesk nodes and restrict Dot grants at the identity provider.
 
-## Pickle and Muse
-
-Public guidance checked 2026-12-30. Neither phone app has completed a live mailbox exchange.
-
-| Service | Send a task | Receive the answer | Limits |
-| --- | --- | --- | --- |
-| [Pickle](https://www.pickle.com/ko) | Give instructions in the app. It would poll `/pickle/pull` hourly. | The app would post to `/pickle/reply`. Scheduled use of a secret header is unverified. | [Terms](https://pickle.com/terms-of-service) prohibit accessing Pickle outside its app, scraping and bypassing controls. Check each destination's automation rules. |
-| [Meta Muse](https://ai.meta.com/muse/) | Use an app or WhatsApp conversation. [Scheduled work](https://muse.ai/blog/how-we-designed-muse) is supported. | Read the reply in that conversation. No AgentDesk connector is enabled. | [Meta guidance](https://www.meta.com/en-gb/help/superintelligence/1385290430137537/) requires oversight and permissions. [Muse terms](https://muse.ai/terms) required sign-in. Whether automated control is prohibited remains unclear. |
+[Compare how Pickle and Muse receive tasks, return answers and restrict automation.](design/i11422-external-ai-mcp.design.md#피클과-뮤즈)
 
 ## Verification level by service
 
@@ -153,7 +150,7 @@ Only Dot has completed a live mailbox exchange. Local protocol tests use fake re
 | Service label | Wake | Read and answer | Driver code | Evidence for the external side | Live exchange |
 | --- | --- | --- | --- | --- | --- |
 | `dot` (default) | Signed MCP Events webhook, at most two retries | MCP tools | Present, off by default | Test-channel event, read and final | First live round trip 2026-12-24, 16:15:44 to 16:18:42 KST (2 min 58 s) |
-| `grokbot` | Home node runs `grok send` for agent calls only | `grok read` with request and final markers | Desktop gateway, no sidecar registration | Offline mock only | Not verified |
+| `grokbot` | Selected worker runs `grok send` for agent calls only | `grok read` with request and final markers | Desktop gateway, no sidecar registration | Offline mock only | Not verified |
 | `pickle` | No wake | Phone polls and submits a final | Optional sidecar routes | Local simulation only | Not verified |
 | `muse` | None | None | Absent, registration gets 403 | No approved path. Remote connector support is unconfirmed | Not verified |
 

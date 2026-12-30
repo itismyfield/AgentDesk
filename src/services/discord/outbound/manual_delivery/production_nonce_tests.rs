@@ -43,10 +43,10 @@ async fn discord_rest(State(state): State<WireState>, request: Request<Body>) ->
 
 #[tokio::test]
 async fn manual_delivery_posts_preserve_discord_length_rejection() {
-    let detail = "Invalid Form Body: BASE_TYPE_MAX_LENGTH";
+    let detail = "Invalid Form Body (content: too long)";
     let api = await_within(
         MockDiscord::start_with(Arc::new(move |_, _| {
-            Some((400, serde_json::json!({"code": 50035, "message": detail})))
+            Some((400, serde_json::json!({"code":50035,"message":"Invalid Form Body","errors":{"content":{"_errors":[{"code":"BASE_TYPE_MAX_LENGTH","message":"too long"}]}}})))
         })),
         WAIT_CAP,
     )
@@ -106,7 +106,7 @@ async fn manual_delivery_reports_missing_access_as_a_permanent_refusal() {
         WAIT_CAP,
     )
     .await;
-    assert_eq!(status, "422 Unprocessable Entity", "{body}");
+    assert_eq!(status, "403 Forbidden", "{body}");
     let error: Value = serde_json::from_str(&body).unwrap();
     assert!(
         error["error"]
@@ -123,7 +123,11 @@ async fn oversize_manual_delivery_distinguishes_discord_refusal_from_retry() {
     let channel = CHANNEL_ID.to_string();
     let target = format!("channel:{CHANNEL_ID}");
     for (code, status) in [
-        (403, "422 Unprocessable Entity"),
+        (400, "422 Unprocessable Entity"),
+        (403, "403 Forbidden"),
+        (404, "404 Not Found"),
+        (409, "409 Conflict"),
+        (429, "429 Too Many Requests"),
         (503, "500 Internal Server Error"),
     ] {
         let api = await_within(

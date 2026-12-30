@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::agent_protocol::claude_record::{
-    ClaudeKind as Kind, ClaudeRecord, OpenPrompts,
+    ClaudeKind as Kind, ClaudeRecord, OpenPrompts, claude_sidechain_record,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -28,6 +28,9 @@ impl StreamLineState {
     }
 
     pub fn observe_assistant_usage(&mut self, frame: &Value) {
+        if claude_sidechain_record(frame) {
+            return;
+        }
         let message = &frame["message"];
         if let Some(model) = message["model"].as_str() {
             self.last_model = Some(model.to_owned());

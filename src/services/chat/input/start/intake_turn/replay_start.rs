@@ -23,6 +23,7 @@ pub fn check<'a>(
     turn: &'a ExecutionContext,
     cancel_token: &'a Arc<CancelToken>,
     owner: &'a mut Option<OwnerTurn>,
+    input: &'a mut super::race_loss::ChannelInput,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Checked> + Send + 'a>> {
     Box::pin(async move {
         let Some(pool) = shared
@@ -32,18 +33,21 @@ pub fn check<'a>(
         else {
             return Ok(());
         };
-        let input = admission::discord_input(
+        let canonical = admission::discord_input(
             provider.as_str(),
             turn.channel_id,
             turn.user_msg_id,
             turn.source_message_ids.iter().copied(),
             &turn.user_text,
         );
-        match admission::legacy_start(pool, &input).await {
+        match admission::legacy_start(pool, &canonical).await {
             Ok(()) => Ok(()),
             Err(refused) => {
                 let owned = owner.take();
                 let consumed = matches!(refused, StartStop::Consumed);
+                if !consumed {
+                    input.deferred(cancel_token, None).await;
+                }
                 crate::services::chat::mailbox_finish::release_unstarted_turn(
                     shared,
                     ChannelId::new(turn.channel_id),

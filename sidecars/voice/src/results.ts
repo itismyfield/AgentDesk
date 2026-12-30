@@ -4,7 +4,7 @@ import type { SpeechDecision } from './player.ts'
 
 export interface Target { agentId: string; channelId: string; parentId?: string }
 export type Speech = 'intro' | 'arrival' | 'notice' | 'reply' | 'result' | 'progress'
-export type Api = (path: string, init: RequestInit) => Promise<Response>
+export type Api = (path: string, init: RequestInit, before?: () => void) => Promise<Response>
 export type Read = <T>(path: string, body?: object) => Promise<T>
 export type State = 'asking' | 'waiting' | 'held' | 'sending' | 'sent' | 'running' | 'done' | 'failed'
 export interface Agent { id: string; name?: string; name_ko?: string | null }
@@ -181,19 +181,27 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     }
   }
 
-  const mine = () => jobs.findLast(job => job.to === self && job.turn && live(job))
-  async function cancel(foreground: Promise<string | undefined>) {
-    const kept = jobs.filter(job => job.state === 'held')
-    for (const job of kept) fail(job, dropped, 'declined')
-    for (const job of jobs) if (job.state === 'sending') job.halted = true
-    const tell = (text = '') => say([text, kept.length ? dropped : ''].join(' ').trim() || absent, 'reply')
+  async function stop({ to, turn }: Pick<Job, 'to' | 'turn'>) {
+    const [, channel, id] = to === self && turn?.split(':') || []
+    if (!id) return `${held(to)}은 글방 카드에서 멈춰 줘.`
+    const reply = await read<{ ok: boolean }>(`/api/turns/${channel}/cancel`, { expected_message_id: id }).catch(() => ({ ok: false }))
+    return reply.ok ? '작업을 멈춰 달라고 했어.' : '작업이 멈췄는지 확인 못 했어.'
+  }
+
+  async function cancel(foreground: Promise<string | undefined>, close: (job: Job) => unknown) {
+    const going = jobs.filter(job => job.state === 'sending' && job.halted !== undefined)
+    const kept = jobs.filter(job => job.state === 'held' || job.state === 'waiting')
+    for (const job of [...going, ...kept]) {
+      job.halted = true
+      if (job.state === 'waiting') void close(job)
+      if (job.state !== 'sending') fail(job, dropped, 'declined')
+    }
+    const others = jobs.filter(job => live(job) && !going.includes(job))
+    const own = others.findLast(job => job.to === self && job.turn), other = others.findLast(job => job.name)
     const id = await foreground
-    const [, channel, message] = mine()?.turn?.split(':') ?? ['', channelId, id]
-    const asked = jobs.findLast(job => job.name && live(job))
-    if (!message) return tell(asked && `${held(asked.to)}은 글방 카드에서 멈춰 줘.`)
-    const reply = await read<{ ok: boolean }>(`/api/turns/${channel}/cancel`, { expected_message_id: message })
-      .catch(() => ({ ok: false }))
-    tell(reply.ok ? '작업을 멈춰 달라고 했어.' : '작업이 멈췄는지 확인 못 했어.')
+    const target = own ?? (id ? { to: self, turn: `:${channelId}:${id}` } : other)
+    const text = [target ? await stop(target) : '', kept.length ? dropped : ''].join(' ').trim()
+    if (text || !going.length) say(text || absent, 'reply')
   }
 
   async function discover() {
@@ -260,5 +268,5 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     answering = undefined
     for (const job of jobs) if (job.told === 'queued') job.told = 'no'
   }
-  return { add(job: Job) { jobs.push(job); return job }, find, store, sent, fail, hold, told, tasks, snapshot, cancel, poll, speechDecision, busy, begin, end, take, sounded, leave }
+  return { add(job: Job) { jobs.push(job); return job }, find, store, sent, fail, hold, told, tasks, snapshot, cancel, stop, poll, speechDecision, busy, begin, end, take, sounded, leave }
 }

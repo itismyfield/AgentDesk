@@ -5,7 +5,7 @@ import { mkdtempDisposableSync, readFileSync, readdirSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { roomChat } from '../src/chat.ts'
 import { recording } from '../src/record.ts'
@@ -431,6 +431,96 @@ test('voice_chat_retries_the_final_patch_at_shutdown', async () => {
   assert.match([...f.chat.values()][0], /첫 응답.*끝 인사/s)
 })
 
+async function calling(t: TestContext, stateDir: string, api: (path: string, init: RequestInit) => Promise<Response | undefined>) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
+  t.mock.method(console, 'error', () => {})
+  const f = lab(stateDir), cancels: string[] = [], state = { text: '', handoffs: 0, finished: false }
+  const voice = await startAssistant(settings, f.gateway, async (url, init) => {
+    const { pathname: path } = new URL(url)
+    if (path === '/api/decision') return Response.json({ answer: state.text === '멈춰' ? 'stop' : 'research', confidence: 1 })
+    const turn = path.endsWith('/handoff') ? ++state.handoffs : 0
+    if (path.endsWith('/cancel')) cancels.push(path + ' ' + JSON.parse(String(init.body)).expected_message_id)
+    const reply = await api(path, init)
+    if (turn) return Response.json({ ok: true, to_agent_id: 'agent', origin_id: JSON.parse(String(init.body)).origin_id, turn_id: `discord:${turn}:${turn}0` })
+    return reply ?? f.http(url, init)
+  }, () => ({ ...f.models(), transcribe: async () => ({ text: state.text, confidence: 1 }) }), f.speech)
+  void voice!.finished.then(() => { state.finished = true })
+  await f.join()
+  const settle = async () => { for (let i = 0; i < 6; i++) await setImmediate() }
+  return { ...f, state, cancels, settle, stop: voice!.stop, async say(text: string) {
+    state.text = text
+    f.speak()
+    await setImmediate()
+    t.mock.timers.tick(1000)
+    await settle()
+  } }
+}
+
+test('voice_stop_during_the_last_check_sends_nothing', async t => {
+  for (const stops of [false, true]) await t.test(String(stops), async t => {
+    using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+    const gate = Promise.withResolvers<void>()
+    let checking = 0, asked = false
+    const f = await calling(t, dir.path, async path => {
+      if (path === '/api/users' && asked) { checking++; await gate.promise }
+      return undefined
+    })
+    asked = true
+    await f.say('보고서 찾아줘')
+    assert.equal(checking, 1)
+    if (stops) await f.say('멈춰')
+    gate.resolve()
+    await f.settle()
+    assert.equal(f.state.handoffs, stops ? 0 : 1)
+    await f.stop()
+  })
+})
+test('voice_leaving_right_after_stop_finishes_the_stop_before_the_call_ends', async t => {
+  for (const at of ['handoff', 'cancel', 'cancel without an answer']) await t.test(at, async t => {
+    using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+    const received = Promise.withResolvers<void>(), cancelled = Promise.withResolvers<void>()
+    const f = await calling(t, dir.path, async path => {
+      if (path.endsWith('/handoff') && at === 'handoff') await received.promise
+      if (!path.endsWith('/cancel')) return undefined
+      await cancelled.promise
+      return Response.json({ ok: true })
+    })
+    await f.say('보고서 찾아줘')
+    await f.say('멈춰')
+    f.depart()
+    received.resolve()
+    await f.settle()
+    assert.deepEqual([f.cancels, f.state.finished], [['/api/turns/1/cancel 10'], false])
+    if (at === 'cancel without an answer') t.mock.timers.tick(30_000)
+    else cancelled.resolve()
+    await f.settle()
+    assert.equal(f.state.finished, true)
+    cancelled.resolve()
+    await f.settle()
+    await f.stop()
+  })
+})
+test('voice_stop_spares_a_request_made_after_it', async t => {
+  for (const leaves of [false, true]) await t.test(leaves ? 'then leaves' : 'in the call', async t => {
+    using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+    const gate = Promise.withResolvers<void>()
+    const f = await calling(t, dir.path, async (path, { signal }) => {
+      if (!path.endsWith('/watcher-state') || f.state.text !== '멈춰') return undefined
+      await Promise.race([gate.promise, once(signal!, 'abort')])
+      signal!.throwIfAborted()
+      return undefined
+    })
+    await f.say('보고서 찾아줘')
+    await f.say('멈춰')
+    await f.say('날씨 찾아줘')
+    assert.deepEqual([f.state.handoffs, f.cancels], [2, []])
+    if (leaves) f.depart()
+    else gate.resolve()
+    await f.settle()
+    assert.deepEqual(f.cancels, ['/api/turns/1/cancel 10'])
+    await f.stop()
+  })
+})
 test('voice_card_post_stops_at_once_when_the_program_stops', async () => {
   using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
   using db = openVoiceDb(dir.path)

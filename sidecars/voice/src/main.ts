@@ -179,11 +179,12 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       } finally { checking-- }
     }
     await verify()
-    const checked: Api = async (path, init) => {
+    const checked: Api = async (path, init, before) => {
       if (init.method === 'POST' && !path.endsWith('/close') && path !== '/api/decision') {
         await confirm()
         init.signal?.throwIfAborted()
       }
+      before?.()
       return api(path, init)
     }
     console.error('준비 안 된 문구 ' + phraseClips(budget).missing().length + '개.')

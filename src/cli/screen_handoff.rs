@@ -201,7 +201,7 @@ fn select(args: &Args) -> Result<(i32, u64), String> {
             return Ok(window);
         }
         if launched.is_none() || Instant::now() >= until {
-            return Err("일치하는 창이 없어요. 창이 열려 있는지, --title이나 --window-id가 맞는지 확인해 주세요.".into());
+            return Err("창을 찾지 못했으니 열린 창의 제목(--title)이나 번호(--window-id)를 다시 입력해 주세요.".into());
         }
         std::thread::sleep(Duration::from_millis(150));
     }

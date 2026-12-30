@@ -5,9 +5,13 @@ use futures::{StreamExt, stream::FuturesUnordered};
 use poise::serenity_prelude::{self as serenity, Http};
 
 use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 
+pub type ApiSlots = dashmap::DashMap<ChannelId, tokio::time::Instant>;
+
 pub struct BotHandles {
+    pub(in crate::services::chat) api_timestamps: Arc<ApiSlots>,
     discord_http: tokio::sync::Mutex<Vec<(String, Arc<Http>)>>,
     pub utility_bots: [UtilityBotRuntime; UtilityBotRole::ALL.len()],
     pub reply_bots: OnceLock<BTreeMap<String, Arc<UtilityBotClient>>>,
@@ -16,6 +20,7 @@ pub struct BotHandles {
 impl Default for BotHandles {
     fn default() -> Self {
         Self {
+            api_timestamps: Default::default(),
             discord_http: Default::default(),
             utility_bots: UtilityBotRole::ALL.map(UtilityBotRuntime::new),
             reply_bots: Default::default(),

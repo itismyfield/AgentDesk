@@ -89,6 +89,8 @@ impl Answer {
 struct Prompt {
     #[serde(default)]
     first_screen: bool,
+    #[serde(default)]
+    missing_start: bool,
     title: String,
     text: String,
     note: Option<String>,
@@ -307,8 +309,34 @@ fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool)
     Some(prompt)
 }
 
+pub(super) async fn active_project_thread(
+    pool: &PgPool,
+    channel: u64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
+             WHERE r.state <> 'settled' AND r.revoked_at IS NULL AND r.evidence->>'thread_id' = $1
+               AND i.status NOT IN ('cancelled', 'done', 'failed')
+               AND r.evidence->>'cancel' IS DISTINCT FROM 'true')",
+    )
+    .bind(channel.to_string())
+    .fetch_one(pool)
+    .await
+}
+
 fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     use BlockedKind::*;
+    if window.first_screen && window.record.is_none() {
+        let text = "시작하지 못함 · Claude에서 시작 신호가 오지 않았어요. 작업을 실행한 컴퓨터에서 Claude 창을 열고 로그인, 폴더 신뢰, 첫 안내 중 화면에 나온 절차를 마쳐 주세요. 시작 신호가 오면 작업을 이어 가요.";
+        return project.then(|| Prompt {
+            first_screen: true,
+            missing_start: true,
+            title: "Claude 시작 대기".into(),
+            text: text.into(),
+            waiting: Some(text.into()),
+            ..Default::default()
+        });
+    }
     let record = window.record.as_ref();
     let message = record.map_or("", |r| r.message());
     let choice = window.question.as_ref().map(|q| &q.request);
@@ -1141,9 +1169,7 @@ impl Worker {
         }
         let mut row = Row::load(&self.pool, nonce).await?;
         self.preferred = row.as_ref().and_then(|r| r.card.hook().map(str::to_owned));
-        let project = window.is_some() && sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM stage_runs WHERE state <> 'settled' AND revoked_at IS NULL AND evidence->>'thread_id' = $1)"
-        ).bind(self.channel.to_string()).fetch_one(&self.pool).await?;
+        let project = window.is_some() && active_project_thread(&self.pool, self.channel).await?;
         if self.seen().await != seen {
             return Ok(Some(Duration::ZERO));
         }
@@ -1156,7 +1182,10 @@ impl Worker {
             let question = window.as_ref().and_then(|w| w.question.as_ref());
             let missing = match card.hook() {
                 Some(id) => old && question.is_none_or(|q| q.request.1 != id),
-                None => old && (seen.is_none() || card.recorded() && window.is_none()),
+                None => {
+                    old && (seen.is_none()
+                        || (card.recorded() || card.prompt.missing_start) && window.is_none())
+                }
             };
             if missing
                 && let Some(left) = SEEN_AGAIN_WITHIN
@@ -1457,6 +1486,7 @@ impl Worker {
                 let recorded = row.card.recorded();
                 let seen = ours && CHOICE_WINDOWS.borrow().contains_key(&self.channel);
                 let why = match (ours, recorded || seen, row.card.state) {
+                    _ if row.card.prompt.missing_start => "시작 대기가 끝났어요.",
                     _ if recorded && !ours => self.recorded_end(&row.card.nonce).await?,
                     (.., State::Sending) => DELIVERY_UNKNOWN,
                     _ if row.card.hook().is_some() => DISCONNECTED,
@@ -1515,8 +1545,15 @@ impl Worker {
         let closed = row
             .change(&self.pool, |card| {
                 card.state = State::Closed;
+                if card.prompt.missing_start {
+                    card.prompt.title = "Claude 시작 대기 종료".into();
+                    card.prompt.waiting = None;
+                    card.prompt.text = result;
+                    card.result = None;
+                } else {
+                    card.result = Some(result);
+                }
                 card.revision += 1;
-                card.result = Some(result);
             })
             .await?;
         if closed && blocking && abandoned && waiting(&self.shared, self.channel).await?.is_none() {
