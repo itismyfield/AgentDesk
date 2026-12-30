@@ -130,9 +130,8 @@ pub async fn cancel_queued_with_audit(
 ) -> (CancelQueuedMessageResult, Vec<u64>) {
     let failed = |error| {
         let result = CancelQueuedMessageResult {
-            removed: None,
-            queue_exit_events: Vec::new(),
             persistence_error: Some(error),
+            ..Default::default()
         };
         (result, Vec::new())
     };
