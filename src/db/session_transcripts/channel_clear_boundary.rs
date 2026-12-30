@@ -370,10 +370,14 @@ pub async fn channel_edit_inputs(
     channel: u64,
     provider: &str,
     turns: &[String],
-) -> Result<Vec<(String, String)>> {
+) -> Result<Vec<(String, String, String)>> {
     Ok(sqlx::query_as(
-        "SELECT e->>'tool_name', e->>'content'
+        "SELECT s.cwd, e->>'tool_name', e->>'content'
          FROM transcript_records t
+         LEFT JOIN session_key_aliases a ON a.session_key = t.session_key
+         JOIN sessions s ON (s.session_key = t.session_key OR s.id = a.session_id)
+           AND s.provider = t.provider AND COALESCE(NULLIF(s.thread_channel_id, ''), s.channel_id) = t.channel_id
+           AND s.cwd IS NOT NULL AND s.cwd <> ''
          LEFT JOIN channel_session_clear_boundaries b ON b.channel_id = t.channel_id
          CROSS JOIN LATERAL jsonb_array_elements(
              CASE WHEN jsonb_typeof(t.events_json) = 'array' THEN t.events_json ELSE '[]'::jsonb END
@@ -382,8 +386,7 @@ pub async fn channel_edit_inputs(
            AND (b.cleared_through_id IS NULL OR t.id > b.cleared_through_id)
            AND (b.cleared_at IS NULL OR t.created_at > b.cleared_at)
            AND e->>'kind' = 'tool_use' AND e->>'content' IS NOT NULL
-           AND e->>'parent_span_id' IS NULL AND e->>'is_error' IS DISTINCT FROM 'true'
-           AND COALESCE(e->>'status','') NOT IN ('error','failed','cancelled','denied')
+           AND e->>'span_id' IS NOT NULL AND e->>'is_error' = 'false' AND e->>'status' = 'success'
            AND (lower(e->>'tool_name') IN ('edit','write','multiedit','multi_edit','notebookedit',
                   'edit_file','write_file','apply_patch','functions.apply_patch')
                 OR (lower(e->>'tool_name') IN ('exec','functions.exec') AND e->>'content' LIKE '%apply_patch%'))

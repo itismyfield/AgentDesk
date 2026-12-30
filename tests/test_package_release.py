@@ -480,6 +480,9 @@ class ReleasePackagingTests(unittest.TestCase):
         seed = tempfile.TemporaryDirectory()
         cls.addClassCleanup(seed.cleanup)
         cls.seed = Path(seed.name)
+        # git archive honors the revision's EOL rules. Match the LF checkout
+        # even on Windows, including files synthesized before the first commit.
+        shutil.copyfile(ROOT / ".gitattributes", cls.seed / ".gitattributes")
         for name, text in {
             "Cargo.toml": '[package]\nname="agentdesk"\nversion="1.2.3"\n',
             "Cargo.lock": "version = 4\n",
@@ -492,14 +495,14 @@ class ReleasePackagingTests(unittest.TestCase):
         }.items():
             path = cls.seed / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
+            path.write_bytes(text.encode("utf-8"))
         for relative in runtime_assets.runtime_assets(ROOT):
             path = cls.seed / relative
             if relative in {"routines", "skills"} or (ROOT / relative).is_dir():
                 path = path / "contract-fixture.dat"
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.exists():
-                path.write_text("runtime fixture\n", encoding="utf-8")
+                path.write_bytes(b"runtime fixture\n")
         for relative in ("scripts/runtime-assets.txt", "scripts/install_runtime_assets.py"):
             shutil.copyfile(ROOT / relative, cls.seed / relative)
         guide = Path("prompts/agentdesk-runtime-guide.md")

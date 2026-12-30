@@ -373,6 +373,36 @@ fn reply_target(m: &Message) -> Option<MessageId> {
         .or_else(|| m.referenced_message.as_ref().map(|r| r.id))
 }
 
+fn history_entry(
+    m: &Message,
+    responder: Option<&str>,
+    is_command: fn(&str) -> bool,
+) -> Option<(bool, String)> {
+    use crate::services::chat::turn_admission::has_non_turn_provenance;
+    let body = history_body(m, is_command).or_else(|| {
+        (!m.author.bot && !m.attachments.is_empty()).then(|| "[첨부 파일]".to_owned())
+    })?;
+    let alert = m.author.bot
+        && (has_non_turn_provenance(&m.content)
+            || m.embeds
+                .iter()
+                .filter_map(|e| e.description.as_deref())
+                .any(has_non_turn_provenance));
+    let role = match (responder, reply_target(m)) {
+        (Some(p), Some(target)) => format!("AI({p}) #{target}에 대한 답글"),
+        (Some(p), None) => format!("AI({p})"),
+        (None, _) if alert => "자동 알림".to_owned(),
+        (None, _) if m.author.bot => "사용자 입력(봇 경유)".to_owned(),
+        (None, _) => "사용자 입력".to_owned(),
+    };
+    let body = quote_channel_body(&body);
+    let row = format!(
+        "> {role} {} {} #{}\n> {body}\n",
+        m.author.id, m.timestamp, m.id
+    );
+    Some((responder.is_some() || alert, row))
+}
+
 impl HistoryFloor {
     pub async fn load(pool: Option<&PgPool>, channel: u64) -> anyhow::Result<Self> {
         let Some(pool) = pool else {
@@ -437,7 +467,13 @@ fn quote_channel_body(body: &str) -> String {
 
 const QUOTE_BYTES: usize = 16_000;
 
-fn quoted(rows: &History, channel: u64, guild: &str, fresh: bool, files: &[String]) -> String {
+fn quoted(
+    rows: &History,
+    channel: u64,
+    guild: &str,
+    fresh: bool,
+    same_workspace_files: Option<&[String]>,
+) -> String {
     if rows.is_empty() {
         return String::new();
     }
@@ -501,7 +537,9 @@ fn quoted(rows: &History, channel: u64, guild: &str, fresh: bool, files: &[Strin
     for row in selected.values() {
         out.push_str(row)
     }
-    if !files.is_empty() {
+    if same_workspace_files.is_none() {
+        out.push_str("\n> 앞 AI는 다른 작업 폴더에서 일했습니다\n");
+    } else if let Some(files) = same_workspace_files.filter(|files| !files.is_empty()) {
         out.push_str("\n> 앞 AI가 고친 파일\n");
         let limit = QUOTE_BYTES - RESTORE_END.len() - 1;
         for (i, file) in files.iter().enumerate() {
@@ -587,6 +625,7 @@ impl ChannelRecentContextManifestInput {
         let high = state["last"].as_u64().unwrap_or_default();
         let mut after = r["from"].as_u64().unwrap_or(seen).min(seen).max(floor);
         let mut rows = History::new();
+        let mut turns = Vec::new();
         let mut guild = "@me".to_string();
         let wanted = reset || r["seen"].is_null() || !r["from"].is_null();
         if !restoring && wanted && after < high {
@@ -614,7 +653,7 @@ impl ChannelRecentContextManifestInput {
                     }
                     let responder = state["bots"].as_object().and_then(|bots| {
                         bots.iter().find_map(|(provider, id)| {
-                            (m.author.bot && id == m.author.id.get()).then_some(provider)
+                            (m.author.bot && id == m.author.id.get()).then_some(provider.as_str())
                         })
                     });
                     if responder.is_some() {
@@ -629,29 +668,18 @@ impl ChannelRecentContextManifestInput {
                     if let Some(server) = m.guild_id {
                         guild = server.to_string();
                     }
-                    if let Some(body) = history_body(&m, is_command) {
-                        let role = match (responder, reply_target(&m)) {
-                            (Some(p), Some(target)) => format!("AI({p}) #{target}에 대한 답글"),
-                            (Some(p), None) => format!("AI({p})"),
-                            (None, _) if m.author.bot => "사용자 입력(봇 경유)".to_owned(),
-                            (None, _) => "사용자 입력".to_owned(),
-                        };
-                        let body = quote_channel_body(&body);
-                        let row =
-                            format!("> {role} {} {} #{n}\n> {body}\n", m.author.id, m.timestamp);
-                        rows.insert(n, (responder.is_some(), row));
+                    if let Some(row) = history_entry(&m, responder, is_command) {
+                        if responder.is_none() {
+                            turns.push(crate::db::turns::discord_turn_id(ch, n));
+                        }
+                        rows.insert(n, row);
                     }
                 }
                 after = next;
             }
         }
-        let turns: Vec<_> = rows
-            .iter()
-            .filter(|(_, row)| !row.0)
-            .map(|(&id, _)| crate::db::turns::discord_turn_id(ch, id))
-            .collect();
         let files = if workspace.is_empty() || turns.is_empty() {
-            Vec::new()
+            Some(Vec::new())
         } else {
             let edits =
                 crate::db::session_transcripts::channel_edit_inputs(pool, ch, p, &turns).await?;
@@ -694,7 +722,7 @@ impl ChannelRecentContextManifestInput {
             return Ok((first, None));
         }
         let mut result = Self::disabled("channel_history");
-        result.rendered_context = quoted(&rows, ch, &guild, reset, &files);
+        result.rendered_context = quoted(&rows, ch, &guild, reset, files.as_deref());
         result.pair_count = rows.len();
         Ok((false, Some(result)))
     }
@@ -764,7 +792,7 @@ mod tests {
         let row = format!("> 봇 3 #7\n> {}\n", quote_channel_body(&old));
         let rows = History::from([(7, (true, row))]);
         let mut recent = ChannelRecentContextManifestInput::disabled("channel_history");
-        recent.rendered_context = quoted(&rows, 5, "4", false, &[]);
+        recent.rendered_context = quoted(&rows, 5, "4", false, Some(&[]));
         let prompt = TurnContext {
             uploads: &[],
             trigger: None,
@@ -793,7 +821,7 @@ mod tests {
             );
         }
         rows.insert(106, (true, "마지막 답".into()));
-        let prompt = quoted(&rows, 5, "4", false, &[]);
+        let prompt = quoted(&rows, 5, "4", false, Some(&[]));
         assert!(prompt.len() <= 16000);
         assert!(
             prompt.contains("원본1 ") && prompt.contains("원본105 ") && prompt.contains("끝105")
@@ -819,7 +847,7 @@ mod tests {
             (5, (false, "계속".into())),
             (6, (true, "마지막 답".into())),
         ]);
-        let prompt = quoted(&rows, 5, "4", false, &[]);
+        let prompt = quoted(&rows, 5, "4", false, Some(&[]));
         assert!(prompt.len() <= 16000);
         for n in [1, 2, 3, 5, 6] {
             assert_eq!(prompt.matches(rows[&n].1.as_str()).count(), 1);

@@ -1,5 +1,6 @@
 use super::{
-    SessionTranscriptEvent, SessionTranscriptEventKind, WatcherToolState, format_tool_input,
+    SessionTranscriptEvent, SessionTranscriptEventKind, WatcherToolState, finish_tool,
+    format_tool_input,
 };
 use crate::domain::provider::ProviderKind;
 use crate::services::claude_tui::transcript_tail::claude_transcript_line_timestamp;
@@ -278,14 +279,21 @@ impl ClaudeTools {
             } else {
                 block
             };
-            if !events.iter().rev().any(|e| {
-                e.kind == SessionTranscriptEventKind::ToolUse
-                    && e.span_id.as_deref() == Some(span)
-                    && e.parent_span_id.is_none()
-            }) {
+            let Some(event) = events.iter_mut().rev().find(|e| {
+                e.kind == SessionTranscriptEventKind::ToolUse && e.span_id.as_deref() == Some(span)
+            }) else {
+                continue;
+            };
+            let result = task_result(block, aggregate);
+            if result != TaskResult::Running {
+                finish_tool(
+                    event,
+                    result == TaskResult::Refused || record["is_error"] == true,
+                );
+            }
+            if event.parent_span_id.is_some() {
                 continue;
             }
-            let result = task_result(block, aggregate);
             let key = || {
                 background_task_id(aggregate)
                     .map(str::to_owned)
@@ -447,8 +455,24 @@ impl ClaudeTools {
                 let child = ids.next();
                 if session_id(row).is_none_or(|session| session == self.session)
                     && ids.all(|id| Some(id) == child)
-                    && row["type"] == "assistant"
                 {
+                    if row["type"] == "user" {
+                        for (span, block) in tool_results(row) {
+                            if let Some((_, event)) = self.inline.iter_mut().find(|(id, event)| {
+                                id.as_deref() == child
+                                    && event.parent_span_id.as_deref() == Some(parent)
+                                    && event.span_id.as_deref() == Some(span)
+                            }) {
+                                finish_tool(
+                                    event,
+                                    block["is_error"] == true || row["is_error"] == true,
+                                );
+                            }
+                        }
+                    }
+                    if row["type"] != "assistant" {
+                        return true;
+                    }
                     for event in Self::child_tools(self.started_at, parent, row, !progress) {
                         if self.inline.len() >= MAX_CHILD_TOOLS {
                             break;
@@ -721,8 +745,25 @@ impl WatcherToolState {
         Ok(())
     }
 
+    pub(super) fn tool_call(&mut self, span: &str) -> Option<&mut SessionTranscriptEvent> {
+        self.transcript_events.iter_mut().rev().find(|event| {
+            event.kind == SessionTranscriptEventKind::ToolUse
+                && event.span_id.as_deref() == Some(span)
+        })
+    }
+
     pub(super) fn observe_native_claude_record(&mut self, record: &Value) -> bool {
         let Some(tools) = self.native_run.as_mut().and_then(|run| run.claude.as_mut()) else {
+            if record["type"] == "user" {
+                for (span, block) in tool_results(record) {
+                    if let Some(event) = self.tool_call(span) {
+                        finish_tool(
+                            event,
+                            block["is_error"] == true || record["is_error"] == true,
+                        );
+                    }
+                }
+            }
             return false;
         };
         if tools.observe_record(record) {
@@ -780,6 +821,7 @@ impl WatcherToolState {
         let summary = format_tool_input(name, &input);
         let mut event = SessionTranscriptEvent {
             tool_name: Some(name.to_string()),
+            span_id: tool_id(&block["id"]).map(str::to_owned),
             summary: (!summary.is_empty()).then_some(summary),
             content: input,
             status: Some("running".to_string()),
@@ -789,10 +831,6 @@ impl WatcherToolState {
             ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
         };
         if let Some(run) = &mut self.native_run {
-            event.span_id = block["id"]
-                .as_str()
-                .filter(|id| !id.trim().is_empty())
-                .map(str::to_owned);
             event.offset_ms = offset_ms(run.started_at, record);
             if let Some(tools) = run.claude.as_mut()
                 && let Some(span) = tool_id(&block["id"])

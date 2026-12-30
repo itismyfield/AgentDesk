@@ -418,7 +418,23 @@ async fn follow_live_owner(token: bool, outcome: crate::db::turns::TerminalOutco
         assert_eq!(status, StatusCode::NOT_FOUND, "{absent}");
         assert_eq!(absent["error"], "origin_not_found");
     }
-    if !token {
+    if token {
+        // Claude now has a separate, unavailable owner. The previous Codex
+        // owner still knows this origin. A miss there alone is inconclusive.
+        let mut tx = pool.begin().await.unwrap();
+        let claude = OwnerIdentity::new("claude", &raw);
+        let acquired = acquire_owner_in_tx(&mut tx, &claude, "absent")
+            .await
+            .unwrap();
+        assert!(matches!(acquired, AcquireOutcome::AcquiredLocal { .. }));
+        tx.commit().await.unwrap();
+        let (status, found) = ask(uri).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["execution_id"], turn);
+        let (status, unknown) = ask("/agents/work/input-result?origin_id=missing").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{unknown}");
+        assert_eq!(unknown["reason"], "owner_unavailable");
+    } else {
         registered_node(&pool, "gateway", OTHER_PEER.parse().unwrap(), false).await;
         let logs = tempfile::NamedTempFile::new_in(gateway_root.path()).unwrap();
         crate::logging::test_capture::pin_callsite_interest();

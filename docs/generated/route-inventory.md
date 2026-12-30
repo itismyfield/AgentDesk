@@ -24,7 +24,7 @@
 | `GET` | `/api/agents/{id}/input-result` | `agents_input_result::input_result` | `src/server/routes/agents_input_result.rs:30` | `src/server/routes/domains/runtime.rs:139` |
 | `POST` | `/api/agents/{id}/message` | `agents::agent_message` | `src/server/routes/agents.rs:455` | `src/server/routes/domains/agents.rs:35` |
 | `GET` | `/api/agents/{id}/prompt-audit` | `prompt_audit::prompt` | `src/server/routes/prompt_audit.rs:96` | `src/server/routes/domains/runtime.rs:149` |
-| `POST` | `/api/agents/{id}/remote-requests` | `agents_input_result::remote_request` | `src/server/routes/agents_input_result.rs:156` | `src/server/routes/domains/runtime.rs:143` |
+| `POST` | `/api/agents/{id}/remote-requests` | `agents_input_result::remote_request` | `src/server/routes/agents_input_result.rs:180` | `src/server/routes/domains/runtime.rs:143` |
 | `GET` | `/api/agents/{id}/session-evidence` | `super::super::session_evidence::get` | `src/server/routes/session_evidence.rs:10` | `src/server/routes/domains/agents.rs:26` |
 | `GET` | `/api/agents/{id}/skills` | `agents::agent_skills` | `src/server/routes/agents.rs:137` | `src/server/routes/domains/agents.rs:37` |
 | `GET` | `/api/agents/{id}/time-split` | `telemetry_latency::time_split` | `src/server/routes/telemetry_latency.rs:187` | `src/server/routes/domains/analytics.rs:31` |

@@ -69,6 +69,16 @@ impl WatcherToolState {
     }
 }
 
+// Keep the result on the call itself. Tool output may contain private data.
+fn finish_tool(event: &mut SessionTranscriptEvent, failed: bool) {
+    event.is_error |= failed;
+    if event.is_error {
+        event.status = Some("error".into());
+    } else if event.status.as_deref() == Some("running") {
+        event.status = Some("success".into());
+    }
+}
+
 pub fn process_watcher_lines(
     lines: &str,
     state: &mut StreamLineState,

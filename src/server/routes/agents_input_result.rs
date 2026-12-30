@@ -85,36 +85,56 @@ pub async fn input_result(
         (status, Json(body))
     };
     let mut owners = std::collections::BTreeSet::new();
+    let mut incomplete = false;
     let channel_ids: Vec<_> = channels.iter().map(|c| c.channel_id.to_string()).collect();
     for (c, raw) in channels.iter().zip(&channel_ids) {
         if delegated.is_some_and(|target| target.id != c.channel_id) {
             continue;
         }
-        let owner = handoff_owner(&ctx, pool, &id, &c.provider, raw)
-            .await
-            .map_err(|_| unknown("owner_unavailable"))?
-            .or_else(|| {
-                let provider = ProviderKind::from_str_or_unsupported(&c.provider);
-                execution_for(c.channel_id, &provider)
-                    .endpoint()
-                    .map(|e| e.execution_node)
-            });
+        let Ok(owner) = handoff_owner(&ctx, pool, &id, &c.provider, raw).await else {
+            incomplete = true;
+            continue;
+        };
+        let owner = owner.or_else(|| {
+            let provider = ProviderKind::from_str_or_unsupported(&c.provider);
+            execution_for(c.channel_id, &provider)
+                .endpoint()
+                .map(|e| e.execution_node)
+        });
         owners.extend(owner.filter(|node| Some(node.as_str()) != local));
     }
-    let Some(owner) = owners.first() else {
-        return Err(missing);
-    };
-    if owners.len() > 1 {
-        return Err(unknown("owner_ambiguous"));
+    // A switch can leave the origin on the previous provider's node.
+    // Only a complete set of negative replies proves the input is absent.
+    for owner in owners {
+        match lookup_owner(&ctx, pool, &owner, &id, origin, &channel_ids).await {
+            Ok(Some(body)) => return Ok(Json(body)),
+            Ok(None) => {}
+            Err(()) => incomplete = true,
+        }
     }
-    let resolution = forward::resolve_forward_target(&ctx, Some(owner), pool).await;
+    Err(if incomplete {
+        unknown("owner_unavailable")
+    } else {
+        missing
+    })
+}
+
+async fn lookup_owner(
+    ctx: &forward::ForwardCallerContext,
+    pool: &sqlx::PgPool,
+    owner: &str,
+    id: &str,
+    origin: &str,
+    channel_ids: &[String],
+) -> Result<Option<Value>, ()> {
+    let resolution = forward::resolve_forward_target(ctx, Some(owner), pool).await;
     let forward::ForwardResolution::Forward(peer) = resolution else {
-        return Err(unknown("owner_unavailable"));
+        return Err(());
     };
-    let agent = forward::encode_path_segment(&id);
+    let agent = forward::encode_path_segment(id);
     let path = format!("/api/agents/{agent}/input-result");
-    let request = forward::trusted_request(&ctx, &peer, reqwest::Method::GET, &path)
-        .map_err(|_| unknown("owner_unavailable"))?
+    let request = forward::trusted_request(ctx, &peer, reqwest::Method::GET, &path)
+        .map_err(|_| ())?
         .query(&[("origin_id", origin)]);
     let (status, Json(body)) = forward::forward_json_response(request, "input-result", &peer).await;
     if status == StatusCode::OK
@@ -126,13 +146,17 @@ pub async fn input_result(
             .iter()
             .any(|raw| body["channel_id"] == raw.as_str())
     {
-        Ok(Json(body))
-    } else if status == StatusCode::NOT_FOUND && body["error"] == "origin_not_found" {
-        Err(missing)
+        Ok(Some(body))
+    } else if status == StatusCode::NOT_FOUND
+        && body["error"] == "origin_not_found"
+        && body["contract"] == CONTRACT
+        && body["ok"] == false
+    {
+        Ok(None)
     } else {
         let reason = match body["code"].as_str().or_else(|| body["error"].as_str()) {
             Some("session_forward_failed" | "session_forward_invalid_response") => {
-                return Err(unknown("owner_unavailable"));
+                return Err(());
             }
             Some(
                 code @ ("caller_not_allowed"
@@ -150,7 +174,7 @@ pub async fn input_result(
             reason,
             "input result forwarding failed"
         );
-        Err(unknown("owner_unavailable"))
+        Err(())
     }
 }
 
