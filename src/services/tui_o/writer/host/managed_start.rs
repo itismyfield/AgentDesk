@@ -64,7 +64,7 @@ impl ReadinessClaim {
         } else {
             slot.boot = None;
             if !self.settled.load(Ordering::SeqCst) {
-                self.record_startup_failure("writer actor ended abnormally");
+                self.record_startup_failure("writer actor ended abnormally", None);
             }
         }
     }
@@ -146,10 +146,17 @@ pub fn start_managed<I: HostIo>(
         let Some(claim) = readiness.claim(channel) else {
             continue;
         };
+        let execution = io.execution_permit(channel);
+        if let Some(Ok(permit)) = &execution
+            && let Some(run) = permit.project_run
+            && readiness.project_start_failure(channel, run).is_some()
+        {
+            claim.release();
+            continue;
+        }
         let keep = Arc::new(AtomicBool::new(false));
         let reservation = candidate.late_cleanup_guard(channel, runtime_root.clone());
         let reservation = reservation.map(|guard| guard.kept_by(Arc::clone(&keep)));
-        let execution = io.execution_permit(channel);
         let authorized = match &execution {
             Some(Ok(_)) => true,
             Some(Err(_)) => false,

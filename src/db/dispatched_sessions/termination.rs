@@ -24,6 +24,45 @@ pub struct ForceKillHosted {
     pub session_key: String,
     pub identity: [Option<String>; 4],
     pub hosted: Option<serde_json::Value>,
+    version: String,
+}
+
+impl ForceKillHosted {
+    pub async fn disconnect_ended_project_session(&self, pool: &PgPool) -> sqlx::Result<bool> {
+        use super::hosted_execution::{HostedRecord, HostedState};
+        match HostedRecord::decode(self.hosted.as_ref()) {
+            HostedRecord::Legacy => {}
+            HostedRecord::Known(record)
+                if record.state == HostedState::Retired
+                    && record.external().is_none()
+                    && self.execution.execution_node.as_ref() == Some(&record.owner.owner_node)
+                    && super::hosted_execution::owner_matches_row(
+                        &record.owner,
+                        &self.identity,
+                    ) => {}
+            _ => return Ok(false),
+        }
+        let result = sqlx::query(
+            "UPDATE sessions s SET status='disconnected'
+             WHERE s.id=$1 AND s.session_key=$2 AND s.xmin::text=$3
+               AND s.status IN ('idle','turn_active','working')
+               AND (s.hosted_execution IS NULL OR (s.status='idle' AND s.active_turn_nonce IS NULL))
+               AND session_idle_status(s, s.hosted_execution)='disconnected'
+               AND s.active_turn_delivery_outbox_id IS NULL AND COALESCE(s.active_children,0)=0
+               AND NOT EXISTS (SELECT FROM sessions child WHERE child.parent_session_id=s.id AND child.closed_at IS NULL)
+               AND EXISTS (SELECT FROM projects p JOIN project_items i ON i.project_id=p.id
+                   JOIN stage_runs r ON r.item_uid=i.uid
+                   WHERE p.control='stopping' AND r.state='settled' AND r.kind='work' AND r.executor->>'type'='agent'
+                     AND r.executor->>'agent'=s.agent_id
+                     AND r.evidence->>'thread_id'=COALESCE(NULLIF(s.thread_channel_id,''),s.channel_id))",
+        )
+        .bind(self.execution.row_id)
+        .bind(&self.session_key)
+        .bind(&self.version)
+        .execute(pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
 }
 
 pub async fn load_force_kill_session_hosted_pg(
@@ -33,6 +72,7 @@ pub async fn load_force_kill_session_hosted_pg(
     let selected = select(pool, session_key).await?;
     Ok(selected.map(|(session, row)| {
         let hosted = ForceKillHosted {
+            version: row.version,
             session_key: row.execution.primary.clone(),
             identity: [
                 row.execution.provider.clone(),
@@ -49,6 +89,7 @@ pub async fn load_force_kill_session_hosted_pg(
 
 #[derive(sqlx::FromRow)]
 struct ForceKillRow {
+    version: String,
     #[sqlx(flatten)]
     execution: KillExecution,
     identity_kind: Option<String>,
@@ -63,7 +104,7 @@ async fn select(
 ) -> Result<Option<(ForceKillSession, ForceKillRow)>, String> {
     let row = load_resolved_session::<ForceKillRow>(
         pool, session_key, "force-kill session", "postgres session",
-        "SELECT id AS row_id, active_turn_nonce AS nonce, status, active_dispatch_id AS dispatch,
+        "SELECT id AS row_id, xmin::text AS version, active_turn_nonce AS nonce, status, active_dispatch_id AS dispatch,
                 agent_id AS agent, thread_channel_id AS channel, provider, instance_id AS execution_node,
                 session_key AS \"primary\", identity_kind, discord_token_hash, channel_id, hosted_execution
          FROM sessions

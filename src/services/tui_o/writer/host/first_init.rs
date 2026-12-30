@@ -49,7 +49,7 @@ impl ReadinessClaim {
         detail: &str,
     ) {
         if !*stopping.borrow() {
-            self.record_startup_failure(detail);
+            self.record_startup_failure(detail, None);
             io.writer_unavailable(self.channel);
         }
         stopped(stopping.clone()).await;
@@ -74,14 +74,15 @@ pub(super) async fn start<I: HostIo>(
     let alarms = io.alarms();
     let log = io.bindings(channel, provider);
     let registered = crate::services::session_host::thread_host::registration(channel).is_some();
-    let owner_fresh = io.execution_permit(channel).is_some_and(|permit| {
-        permit.is_ok_and(|permit| {
+    let owner_fresh = io
+        .execution_permit(channel)
+        .and_then(Result::ok)
+        .filter(|permit| {
             matches!(
                 permit.session_ref,
                 crate::services::tui_o::ownership::execution::SessionRef::Fresh
             )
-        })
-    });
+        });
     if registered {
         if candidate.peek() == Adoption::Pending && !candidate.defer(channel) {
             return None;
@@ -90,7 +91,7 @@ pub(super) async fn start<I: HostIo>(
         if !unless_stopped(stopping, init).await? {
             return None;
         }
-    } else if owner_fresh {
+    } else if let Some(owner) = owner_fresh {
         if !Box::pin(activate_owner(
             io,
             (channel, provider),
@@ -98,6 +99,7 @@ pub(super) async fn start<I: HostIo>(
             candidate,
             &*log,
             (gate, stopping),
+            (claim, owner.project_run),
         ))
         .await?
         {
@@ -178,7 +180,7 @@ pub(super) async fn start<I: HostIo>(
             })
         }
         Ok(Recovered::Fresh(_)) => {
-            claim.record_startup_failure("init missing after activation");
+            claim.record_startup_failure("init missing after activation", None);
             hold(&alarms, channel, "init missing after activation");
             None
         }
@@ -280,14 +282,26 @@ async fn activate_owner<I: HostIo>(
     candidate: &Candidate,
     log: &I::Bindings,
     (gate, stopping): (&Arc<OwnershipGate>, &watch::Receiver<bool>),
+    (claim, project): (&ReadinessClaim, Option<uuid::Uuid>),
 ) -> Option<bool> {
+    let failed = |reason: &str, why: &'static str| {
+        hold(&io.alarms(), channel, reason);
+        if let Some(run) = project
+            && !*stopping.borrow()
+        {
+            claim.record_startup_failure(reason, Some((run, why)));
+        }
+        Some(false)
+    };
     unless_stopped(stopping, until_owned(gate)).await?;
     let fenced = unless_stopped(stopping, io.intake_fence(channel, provider)).await?;
     let fenced = match fenced {
         Ok(fenced) => fenced,
         Err(reason) => {
-            hold(&io.alarms(), channel, &reason);
-            return Some(false);
+            return failed(
+                &reason,
+                "스레드의 입력을 안전하게 인계할 수 없어 답변 게시 준비를 세 번 시도한 뒤 멈췄습니다.",
+            );
         }
     };
     let sources = || {
@@ -313,8 +327,10 @@ async fn activate_owner<I: HostIo>(
                 .map(|e| e.to_string())
                 .or_else(|| result.and_then(Result::err))
                 .unwrap_or_else(|| "execution gate closed before init".into());
-            hold(&io.alarms(), channel, &reason);
-            Some(false)
+            failed(
+                &reason,
+                "스레드의 답변 게시 기록을 초기화하지 못해 세 번 시도한 뒤 멈췄습니다.",
+            )
         }
     }
 }

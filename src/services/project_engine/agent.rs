@@ -21,7 +21,9 @@ use crate::services::routines::provider_choice::{
     AgentProviderChannels, ProviderChoice, channel_snowflake,
 };
 use crate::services::session_host::thread_host;
-use crate::services::tui_o::{cutover, ownership::execution};
+use crate::services::tui_o::{
+    channel_policy::Adoption, cutover, ownership::execution, writer::host,
+};
 
 pub const THREADS: &str = "threads";
 const START_MINUTES: i64 = 10;
@@ -678,10 +680,13 @@ impl Engine {
             .await?;
         }
         let generation = if remote {
-            anyhow::ensure!(
-                thread != parent && target.read_parent(thread).await == Ok(Some(parent)),
-                "이 스레드가 배정된 부모 채널에 속하는지 확인하지 못했습니다."
-            );
+            if thread == parent
+                || target.read_parent(thread).await != Ok(Some(parent))
+                || cutover::writer_policy_channel(thread) != parent
+            {
+                let why = "이 스레드가 배정된 부모 채널에 속하는지 확인하지 못했습니다.";
+                return end(&self.pool, config, &run, Outcome::Errored, why).await;
+            }
             let Some(generation) = claim_thread(
                 &self.pool,
                 &run,
@@ -702,6 +707,15 @@ impl Engine {
                 }
                 return Ok(());
             };
+            if let Some(why) = host::process_readiness().project_start_failure(thread, run.id) {
+                return end(&self.pool, config, &run, Outcome::Errored, why).await;
+            }
+            if cutover::with_boot_channels(|boot| boot?.child(thread)?.ok())
+                .is_some_and(|child| child.candidate.peek() == Adoption::Released)
+            {
+                let why = "스레드의 첫 답변 게시 기록을 만들지 못해 단계를 종료했습니다.";
+                return end(&self.pool, config, &run, Outcome::Errored, why).await;
+            }
             Some(generation)
         } else {
             None
