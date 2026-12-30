@@ -47,12 +47,12 @@ pub struct GhPullRequestReference {
     pub url: Option<String>,
 }
 
-pub fn fetch_issues(repo: &str) -> Result<Vec<GhIssue>, String> {
+pub async fn fetch_issues(repo: &str) -> Result<Vec<GhIssue>, String> {
     let cutoff = Utc::now().date_naive() - ChronoDuration::days(RECENTLY_CLOSED_LOOKBACK_DAYS);
     let search = format!("closed:>{} sort:updated-desc", cutoff.format("%Y-%m-%d"));
-    let mut issues = fetch_issue_batch(repo, "all", PRIMARY_FETCH_LIMIT, None)?;
+    let mut issues = fetch_issue_batch(repo, "all", PRIMARY_FETCH_LIMIT, None).await?;
     let recent_closed =
-        fetch_issue_batch(repo, "closed", RECENTLY_CLOSED_FETCH_LIMIT, Some(&search))?;
+        fetch_issue_batch(repo, "closed", RECENTLY_CLOSED_FETCH_LIMIT, Some(&search)).await?;
     let mut seen: HashSet<i64> = issues.iter().map(|issue| issue.number).collect();
     issues.extend(
         recent_closed
@@ -62,7 +62,7 @@ pub fn fetch_issues(repo: &str) -> Result<Vec<GhIssue>, String> {
     Ok(issues)
 }
 
-fn fetch_issue_batch(
+async fn fetch_issue_batch(
     repo: &str,
     state: &str,
     limit: u32,
@@ -85,7 +85,7 @@ fn fetch_issue_batch(
         args.extend(["--search", search]);
     }
 
-    let output = GH.run(&args)?;
+    let output = super::run_gh(&args, None).await?;
     serde_json::from_str::<Vec<GhIssue>>(&output)
         .map_err(|e| format!("failed to parse gh output: {e}"))
 }
@@ -161,7 +161,7 @@ async fn sync_github_issues_for_repo_pg_with_adapter_and_mainline<F>(
     mainline_scanner: F,
 ) -> Result<crate::db::campaigns::issue_sync::IssueSyncReport, String>
 where
-    F: FnOnce(&str) -> Vec<i64>,
+    F: FnOnce(&str) -> Vec<i64> + Send + 'static,
 {
     crate::services::issue_announcements::complete_open_issue_announcements_pg(
         pool,

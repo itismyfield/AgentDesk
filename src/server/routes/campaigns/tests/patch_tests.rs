@@ -727,14 +727,6 @@ struct OpenIssueList {
 }
 
 impl crate::github::GitHubAdapter for OpenIssueList {
-    fn is_available(&self) -> bool {
-        true
-    }
-
-    fn run(&self, args: &[&str]) -> Result<String, String> {
-        Err(format!("unscripted gh call: {args:?}"))
-    }
-
     fn run_async<'a>(
         &'a self,
         args: Vec<String>,

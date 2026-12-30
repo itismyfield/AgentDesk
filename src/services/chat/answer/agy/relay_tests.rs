@@ -348,40 +348,50 @@ async fn cancel_prompt(key: TurnKey, token: Arc<CancelToken>, source: &str) {
 
 #[tokio::test]
 async fn only_a_confirmed_process_exit_reports_an_interruption() {
-    let message =
-        "Internal error: The Claude Agent process exited unexpectedly. Please start a new session.";
-    let killed = "The Codex app-server was killed by SIGKILL.";
+    use crate::services::chat::finish::test_support::native_turn::assert_interrupted;
+    use Dialect::{Claude, Codex};
+    let exit = json!({"code":-32603,
+        "message":"Internal error: The Claude Agent process exited unexpectedly. Please start a new session."});
+    let codex = |data: Value| {
+        json!({"code":1001,
+        "message":"The Codex app-server was killed by SIGKILL.","data":data})
+    };
+    let mut with_data = exit.clone();
+    with_data["data"] = Value::Null;
+    let killed = json!({"restartable":true,"signal":"SIGKILL","exitCode":null});
+    let unconfirmed = json!({"restartable":false,"signal":"SIGKILL"});
     for (dialect, error, interrupted) in [
-        (
-            Dialect::Claude,
-            json!({"code":-32603,"message":message,"data":null}),
-            false,
-        ),
-        (
-            Dialect::Codex,
-            json!({"code":1001,"message":killed,"data":{"restartable":true}}),
-            false,
-        ),
-        (
-            Dialect::Codex,
-            json!({"code":1001,"message":killed,"data":{"restartable":false,"signal":"SIGKILL"}}),
-            false,
-        ),
-        (
-            Dialect::Codex,
-            json!({"code":1001,"message":killed,"data":{"restartable":true,"signal":"SIGKILL","exitCode":null}}),
-            true,
-        ),
+        (Claude, with_data, false),
+        (Claude, exit, true),
+        (Codex, codex(json!({"restartable":true})), false),
+        (Codex, codex(unconfirmed), false),
+        (Codex, codex(killed), true),
     ] {
-        let (outcome, journal, _) = streams::sealed(dialect, &[], error, None).await;
+        let claude = dialect == Claude;
+        let model = if claude {
+            "claude-sonnet-4-6"
+        } else {
+            "gpt-6.2-sol"
+        };
+        let mut updates = vec![
+            json!({"sessionUpdate":"config_option_update","configOptions":[
+                {"id":"model","type":"select","currentValue":model}]}),
+            json!({"sessionUpdate":"tool_call","toolCallId":"run","kind":"execute",
+                "rawInput":{"command":"sleep 90"},"status":"cancelled"}),
+        ];
+        if claude {
+            updates.push(json!({"sessionUpdate":"usage_update","used":28,"size":100}));
+        }
+        let (outcome, journal, _) = streams::sealed(dialect, &updates, error, Some(11)).await;
         assert_eq!(outcome, crate::db::turns::TerminalOutcome::Failed);
         let footer = streams::shown(&journal).1;
-        assert_eq!(
-            footer.contains("작업이 끝나 답변이 멈췄어요."),
-            interrupted,
-            "{footer}"
-        );
+        let stopped = footer.contains("작업이 끝나 답변이 멈췄어요.");
+        assert_eq!(stopped, interrupted, "{footer}");
         assert_eq!(footer.contains("답변 실행 실패"), !interrupted, "{footer}");
+        if interrupted {
+            let card = &journal["live"]["cards"][0]["pending"]["payload"];
+            assert_interrupted(claude, footer, card.as_str().unwrap());
+        }
     }
 }
 
