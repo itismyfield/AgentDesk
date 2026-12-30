@@ -323,10 +323,7 @@ fn channel_bot_post(body: &str, reply_to: Option<&str>, is_command: fn(&str) -> 
         || reply_to.is_some_and(is_command))
 }
 
-fn history_body(
-    message: &poise::serenity_prelude::Message,
-    is_command: fn(&str) -> bool,
-) -> Option<String> {
+fn history_body(message: &Message, is_command: fn(&str) -> bool) -> Option<String> {
     let bot = message.author.bot;
     let visible = |text: &str| {
         if !bot {
@@ -346,17 +343,15 @@ fn history_body(
         }
         body.into_owned()
     };
-    if bot
-        && !channel_bot_post(
-            &visible(crate::services::chat::http::message_text(message)),
-            message
-                .referenced_message
-                .as_ref()
-                .map(|r| r.content.as_str()),
-            is_command,
-        )
-    {
-        return None;
+    if bot {
+        let body = visible(crate::services::chat::http::message_text(message));
+        let target = message
+            .referenced_message
+            .as_ref()
+            .map(|r| r.content.as_str());
+        if !channel_bot_post(&body, target, is_command) {
+            return None;
+        }
     }
     let mut parts = vec![visible(&message.content)];
     for embed in &message.embeds {
@@ -381,23 +376,47 @@ impl HistoryFloor {
 
     async fn from_state(pool: &PgPool, channel: u64, state: &Value) -> anyhow::Result<Self> {
         let human = channel_clear_floor(pool, channel, state).await?;
-        let first = &state["floor_from_input"];
-        let bot = match first {
+        let bot = match &state["floor_from_input"] {
             Value::Bool(false) => u64::MAX,
-            _ => first.as_u64().unwrap_or(0),
+            high => high.as_u64().unwrap_or_default(),
         };
         Ok(Self { human, bot })
     }
 
-    pub fn allows(self, m: &Message) -> bool {
+    pub fn selected(self, m: &Message) -> bool {
         m.id.get() > self.human
-            && (!m.author.bot
-                || m.id.get() > self.bot
-                    && m.message_reference
-                        .as_ref()
-                        .and_then(|r| r.message_id)
-                        .or_else(|| m.referenced_message.as_ref().map(|r| r.id))
-                        .is_none_or(|id| id.get() > self.human))
+            && m.message_reference
+                .as_ref()
+                .and_then(|r| r.message_id)
+                .or_else(|| m.referenced_message.as_ref().map(|r| r.id))
+                .is_none_or(|id| id.get() > self.human)
+    }
+
+    pub fn allows(self, m: &Message) -> bool {
+        if m.author.bot {
+            m.id.get() > self.bot && self.selected(m)
+        } else {
+            m.id.get() > self.human
+        }
+    }
+
+    fn prepare(state: &mut Value, high: u64) {
+        if state["floor_from_input"] == false {
+            state["floor_from_input"] = high.into();
+        }
+    }
+
+    pub async fn prepare_without_message(pg: Option<&PgPool>, ch: u64) -> anyhow::Result<()> {
+        if let Some(pool) = pg
+            && channel_snapshot(pool, ch).await?["floor_from_input"] == false
+        {
+            update_channel(pool, ch, |s| {
+                let high = s["last"].as_u64().unwrap_or_default();
+                Self::prepare(s, high);
+            })
+            .await?;
+        }
+        Ok(())
     }
 }
 
@@ -550,7 +569,8 @@ impl ChannelRecentContextManifestInput {
                 after = next;
             }
         }
-        let pending = serde_json::json!({"id":id,"session":session,"revision":r["revision"],"high":high.max(id).max(seen)});
+        let through = high.max(id).max(seen);
+        let pending = serde_json::json!({"id":id, "session":session, "revision":r["revision"], "high":through});
         anyhow::ensure!(
             update_channel(pool, ch, |s| {
                 if s["floor"] != state["floor"]
@@ -568,6 +588,7 @@ impl ChannelRecentContextManifestInput {
                     s["read"][p]["revision"] =
                         (s["read"][p]["revision"].as_u64().unwrap_or_default() + 1).into();
                 }
+                HistoryFloor::prepare(s, through);
                 s["read"][p]["pending"] = pending;
                 true
             })

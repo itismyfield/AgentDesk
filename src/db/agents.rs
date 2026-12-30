@@ -582,9 +582,6 @@ pub async fn visible(pool: &PgPool, id: u64, p: &str, ids: &[u64], bot: Option<u
             if let Some(bot) = bot {
                 s["bots"][p] = bot.into();
             } else {
-                if s["floor_from_input"] == false {
-                    s["floor_from_input"] = m.into();
-                }
                 s["consumed"] = m.max(s["consumed"].as_u64().unwrap_or_default()).into();
                 let r = &mut s["read"][p];
                 if r["pending"]["id"] == m {

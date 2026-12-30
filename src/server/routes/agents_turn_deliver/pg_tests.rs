@@ -463,7 +463,7 @@ async fn first_turn_start_opens_after_input_restore_before_provider_reconcile_pg
         &host.pool,
         agent,
         Some(&channel.to_string()),
-        None,
+        "claude",
     )
     .await;
     let generation = crate::services::chat::runtime_store::generation_path().unwrap();

@@ -28,14 +28,12 @@ pub(in crate::services::chat) async fn build_reply_context(
         .referenced_message
         .as_deref()
         .filter(|m| m.id == target);
-    if target.get() <= floor.human || original.is_some_and(|m| !floor.allows(m)) {
+    if target.get() <= floor.human || original.is_some_and(|m| !floor.selected(m)) {
         return Some("[지운 대화의 글에 단 답글이라 내용을 싣지 않았다.]".into());
     }
     let ref_msg = original?;
     let history = Span::start(new_message.id.get(), "reply_history_http");
-    let page = serenity::builder::GetMessages::new()
-        .before(ref_msg.id)
-        .limit(4);
+    let page = serenity::GetMessages::new().before(ref_msg.id).limit(4);
     let preceding = admitted(ids::sdk_channel(channel_id).messages(http, page)).await;
     history.finish(if preceding.is_ok() {
         "read"
@@ -75,7 +73,7 @@ async fn thread_starter_context(
         return None;
     }
     let quote = |message: &serenity::Message| {
-        if message.kind == serenity::MessageType::ThreadCreated || !floor.allows(message) {
+        if message.kind == serenity::MessageType::ThreadCreated || !floor.selected(message) {
             return None;
         }
         message_context(message, &[])
@@ -109,11 +107,7 @@ fn message_context(
     message: &serenity::Message,
     preceding_newest_first: &[(&str, &str)],
 ) -> Option<String> {
-    let attachments = message
-        .attachments
-        .iter()
-        .map(AttachmentReplyItem::from)
-        .collect::<Vec<_>>();
+    let attachments: Vec<_> = message.attachments.iter().map(Into::into).collect();
     format_reply_context(
         &message.author.name,
         message.id.get(),
@@ -338,30 +332,31 @@ mod tests {
         state.seed_history_message(mock::history_message_json(new, "fresh-apricot", false));
         let (proxy, gateway, server) = mock::start(state).await;
         let ctx = mock::serenity_context(proxy, gateway).await;
-        let reply = |target| -> serde_json::Result<serenity::Message> {
+        let reply = |target, bot| -> serde_json::Result<serenity::Message> {
             let mut message = mock::history_message_json(new + 2, "current", false);
             message["message_reference"] = serde_json::json!({
                 "type":0, "channel_id":channel.to_string(), "message_id":format!("{target}")
             });
-            message["referenced_message"] = mock::history_message_json(target, "target", false);
+            message["referenced_message"] = mock::history_message_json(target, "target", bot);
             serde_json::from_value(message)
         };
-        let omitted = build_reply_context(&ctx.http, pg, channel, &reply(old)?)
-            .await
-            .unwrap();
+        let quote = |msg| build_reply_context(&ctx.http, pg, channel, msg);
+        let old_reply = reply(old, false)?;
+        let omitted = quote(&old_reply).await.unwrap();
         assert!(omitted.contains("지운 대화의 글에 단 답글"));
         assert!(!omitted.contains("target") && !omitted.contains("cleared-walnut"));
-        let text = build_reply_context(&ctx.http, pg, channel, &reply(new + 1)?)
-            .await
-            .unwrap();
-        assert!(text.contains("target") && text.contains("fresh-apricot"));
+        let card = reply(new + 1, true)?;
+        let text = quote(&card).await.unwrap();
+        assert!(
+            text.contains("target") && text.contains("fresh-apricot"),
+            "selected notification missing: {text}"
+        );
         assert!(!text.contains("cleared-walnut") && !text.contains("late-before"));
-        let mut bot = reply(new - 1)?;
-        bot.referenced_message.as_mut().unwrap().author.bot = true;
-        let omitted = build_reply_context(&ctx.http, pg, channel, &bot)
-            .await
-            .unwrap();
-        assert!(omitted.contains("지운 대화") && !omitted.contains("target"));
+        let mut stale = reply(new + 1, true)?;
+        stale.referenced_message.as_mut().unwrap().message_reference =
+            old_reply.message_reference.clone();
+        let omitted = quote(&stale).await.unwrap();
+        assert!(omitted.contains("지운 대화의 글에 단 답글"));
         server.abort();
         pool.close().await;
         db.drop().await;
@@ -380,7 +375,10 @@ mod tests {
         let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;
         ctx.cache.set_max_messages(8);
-        let floor = HistoryFloor::default();
+        let floor = HistoryFloor {
+            human: parent.get(),
+            bot: u64::MAX,
+        };
         let context =
             |id| thread_starter_context(&ctx.http, Some(&ctx.cache), parent, id, input, floor);
         assert_eq!(context(thread).await, None);

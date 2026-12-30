@@ -10,8 +10,9 @@ use crate::db::{
     turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt},
 };
 use crate::services::chat::{
-    actions::ClearCommand, mailbox_finish_turn, mailbox_try_start_turn_kinded,
-    prompt::ChannelRecentContextManifestInput as History, ready_gateway_for_test,
+    actions::ClearCommand, input::receive::build_reply_context, mailbox_finish_turn,
+    mailbox_try_start_turn_kinded, prompt::ChannelRecentContextManifestInput as History,
+    ready_gateway_for_test, shared_state::HistoryFloor, terminal::clears,
 };
 use crate::services::tui_prompt_dedupe::binding_events as events;
 use crate::services::turn_orchestrator::ActiveTurnKind;
@@ -19,6 +20,9 @@ use crate::services::turn_orchestrator::ActiveTurnKind;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Path {
     Slash,
+    Notice,
+    Scheduled,
+    Failed,
     Text,
     Http,
     NewSession,
@@ -96,25 +100,16 @@ async fn record_previous_turn(pool: &sqlx::PgPool, channel: ChannelId) -> anyhow
     assert!(persist_turn_db_with_clear_fence_for_test(pg, pair, Some(fence)).await?);
     let (pairs, _) = fetch_channel_prompt_since_clear(pool, &key, 3).await?;
     assert_eq!(pairs[0].user_message, "cleared-walnut");
-    History::unread(
-        pg,
-        "claude",
-        None,
-        channel,
-        Some("first"),
-        (id, &[]),
-        |_| false,
-    )
-    .await?;
+    let session = Some("first");
+    History::unread(pg, "claude", None, channel, session, (id, &[]), |_| false).await?;
     visible(pool, id, "claude", &[id], None).await?;
-    assert_eq!(
-        channel_snapshot(pool, id).await?["read"]["claude"]["session"],
-        "first"
-    );
+    let read = channel_snapshot(pool, id).await?;
+    assert_eq!(read["read"]["claude"]["session"], "first");
     Ok(())
 }
 
 async fn exercise(rig: &Rig, path: Path, id: u64, command: u64) -> anyhow::Result<()> {
+    use Path::*;
     let shared = rig.shared();
     let channel = ChannelId::new(id);
     let io = shared.turn_io().unwrap();
@@ -124,8 +119,8 @@ async fn exercise(rig: &Rig, path: Path, id: u64, command: u64) -> anyhow::Resul
     let run =
         |cmd: ClearCommand| cmd.run(&io, shared, &rig.data.provider, channel, OWNER, Vec::new());
     match path {
-        Path::Slash | Path::Text | Path::Background => {
-            if path == Path::Background {
+        Slash | Text | Background | Notice | Scheduled | Failed => {
+            if path == Background {
                 let token = Arc::new(CancelToken::new());
                 let user = UserId::new(OWNER);
                 let message = MessageId::new(command - 1);
@@ -135,33 +130,33 @@ async fn exercise(rig: &Rig, path: Path, id: u64, command: u64) -> anyhow::Resul
                         .await
                 );
             }
-            let cmd = if path == Path::Slash {
+            let cmd = if path == Slash {
                 ClearCommand::Slash(command)
             } else {
                 ClearCommand::Text(command)
             };
             assert!(clear(cmd).await?.selector_cleared());
         }
-        Path::Http | Path::NewSession => {
+        Http | NewSession => {
             let clear = run(ClearCommand::Http {
                 reason: "matrix".into(),
             });
-            let report = if path == Path::NewSession {
+            let report = if path == NewSession {
                 without_context_restore(id.to_string(), clear).await
             } else {
                 clear.await
             };
             assert!(report?.selector_cleared());
         }
-        Path::Terminal(provider) => terminal(id, provider, provider != "antigravity"),
-        Path::Native(present) => native(&rig.pool, id, present).await?,
-        Path::Forwarded => assert!(
+        Terminal(provider) => terminal(id, provider, provider != "antigravity"),
+        Native(present) => native(&rig.pool, id, present).await?,
+        Forwarded => assert!(
             at_clear_request(command, run(ClearCommand::Forwarded("/clear")))
                 .await?
                 .selector_cleared()
         ),
     }
-    if path == Path::Background {
+    if path == Background {
         mailbox_finish_turn(shared, &ProviderKind::Claude, channel).await;
         assert!(shared.ready_for_input(channel, true).await);
     }
@@ -171,7 +166,7 @@ async fn exercise(rig: &Rig, path: Path, id: u64, command: u64) -> anyhow::Resul
 #[tokio::test]
 async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
     use Path::*;
-    use ProviderKind::{Claude, Codex};
+    use ProviderKind::{Antigravity, Claude, Codex};
     use discord_mock::{BOT_ID, DiscordMockState, history_message_json};
     let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
     ready_gateway_for_test(rig.shared(), rig.ctx.clone());
@@ -188,6 +183,9 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
         Native(false),
         Native(true),
         Forwarded,
+        Notice,
+        Scheduled,
+        Failed,
     ];
     let mut failures = Vec::new();
     for (i, path) in paths.into_iter().enumerate() {
@@ -217,15 +215,77 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
             .await
             .unwrap();
         let floor = channel_snapshot(pool, id).await?["floor"].as_u64().unwrap();
-        let provider = if path == Terminal("claude") {
-            channel_ai(pool, id, id, &Claude, Some(&Codex)).await?;
-            finish_switch(pool, id, &Claude, &Codex).await?;
-            "codex"
-        } else {
-            "claude"
+        let switch = |old, new| async move {
+            channel_ai(pool, id, id, &old, Some(&new)).await?;
+            finish_switch(pool, id, &old, &new).await
         };
-
-        post(first - 1).await?;
+        let current = match path {
+            Terminal("claude" | "codex") => Codex,
+            Failed => Antigravity,
+            _ => Claude,
+        };
+        if current != Claude {
+            switch(Claude, current.clone()).await?;
+        }
+        let mut provider = current.as_str();
+        let pg = Some(pool);
+        let direct = matches!(path, Scheduled | Terminal("codex"));
+        let fresh = if direct { first - 1 } else { first + 2 };
+        let state = DiscordMockState::new();
+        state.allow_channel(id);
+        let message = |n, word| {
+            let mut msg = history_message_json(n, word, n != first);
+            msg["channel_id"] = key.clone().into();
+            msg
+        };
+        let reference =
+            |n: u64| serde_json::json!({"type":0, "channel_id":key, "message_id":n.to_string()});
+        let notice = message(first - 2, "notice-card");
+        let mut late = message(first + 3, "late-after");
+        late["message_reference"] = reference(id);
+        state.seed_history_message(late);
+        state.seed_history_message(notice.clone());
+        for (n, word) in [
+            (id + 1, "cleared-walnut"),
+            (first, "new-human"),
+            (fresh, "fresh-apricot"),
+        ] {
+            state.seed_history_message(message(n, word));
+        }
+        if !direct {
+            state.seed_history_message(message(first + 1, "late-before"));
+        }
+        let (proxy, gateway, server) = discord_mock::start(state).await;
+        let ctx = discord_mock::serenity_context(proxy, gateway).await;
+        let http = Some(ctx.http.as_ref());
+        let read = |p, n| History::unread(pg, p, http, channel, None, (n, &[]), |_| false);
+        post(first - 2).await?;
+        match path {
+            Notice => {
+                let mut msg = message(first, "reply");
+                msg["message_reference"] = reference(first - 2);
+                msg["referenced_message"] = notice;
+                let reply = serde_json::from_value(msg)?;
+                let quote = build_reply_context(&ctx.http, pg, channel, &reply)
+                    .await
+                    .unwrap();
+                assert!(quote.contains("notice-card"), "{quote}");
+            }
+            Scheduled => HistoryFloor::prepare_without_message(pg, id).await?,
+            Terminal("codex") => clears::prepare(pool, id).await?,
+            _ => {}
+        }
+        if direct {
+            visible(pool, id, provider, &[fresh], Some(BOT_ID)).await?;
+        } else {
+            post(first + 1).await?;
+        }
+        let initial = read(provider, first).await?;
+        if direct {
+            assert!(initial.unwrap().rendered_context.contains("fresh-apricot"));
+        } else {
+            visible(pool, id, provider, &[fresh], Some(BOT_ID)).await?;
+        }
         let receipt = TurnReceipt {
             turn_id: &discord_turn_id(id, first),
             channel_id: &key,
@@ -234,50 +294,30 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
             session_key: None,
             started_at: None,
             consumed_origin_ids: &[],
-            outcome: TerminalOutcome::Completed,
+            outcome: if path == Failed {
+                TerminalOutcome::Failed
+            } else {
+                TerminalOutcome::Completed
+            },
             confirmed_at: chrono::Utc::now(),
         };
         record_turn_receipt(pool, &receipt).await?;
-        visible(pool, id, provider, &[first], None).await?;
-        post(first + 1).await?;
-        post(first + 2).await?;
-        let state = DiscordMockState::new();
-        state.allow_channel(id);
-        for (n, word, reply) in [
-            (id + 1, "cleared-walnut", None),
-            (first - 1, "late-before", None),
-            (first, "new-human", None),
-            (first + 1, "late-after", Some(id)),
-            (first + 2, "fresh-apricot", Some(first)),
-        ] {
-            let mut msg = history_message_json(n, word, n != first);
-            msg["channel_id"] = key.clone().into();
-            if let Some(target) = reply {
-                msg["message_reference"] = serde_json::json!({"type":0, "channel_id":key, "message_id":target.to_string()});
-            }
-            state.seed_history_message(msg);
+        if path != Failed {
+            visible(pool, id, provider, &[first], None).await?;
         }
-        let (proxy, gateway, server) = discord_mock::start(state).await;
-        let ctx = discord_mock::serenity_context(proxy, gateway).await;
-        let next = first + 3;
-        let http = Some(ctx.http.as_ref());
-        let input = History::unread(
-            Some(pool),
-            provider,
-            http,
-            channel,
-            None,
-            (next, &[]),
-            |_| false,
-        )
-        .await?
-        .unwrap();
+        if matches!(path, Scheduled | Failed) {
+            switch(current.clone(), Codex).await?;
+            provider = "codex";
+        }
+        post(first + 3).await?;
+        let next = first + 4;
+        let input = read(provider, next).await?.unwrap();
         server.abort();
         if let Terminal(p) = path
             && p != "antigravity"
         {
             terminal(id, p, false);
-            crate::services::chat::terminal::clears::sync(pool, id).await?;
+            clears::sync(pool, id).await?;
         }
         let snapshot = channel_snapshot(pool, id).await?;
         visible(pool, id, provider, &[next], None).await?;
@@ -285,14 +325,16 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
         let (pairs, boundary) = fetch_channel_prompt_since_clear(pool, &key, 3).await?;
         let text = &input.rendered_context;
         let missing = ["new-human", "fresh-apricot"].map(|s| !text.contains(s));
-        let stale = ["cleared-walnut", "late-before", "late-after"].map(|s| text.contains(s));
+        let stale = ["cleared-walnut", "late-before", "late-after", "notice-card"]
+            .map(|s| text.contains(s));
         if stale.contains(&true)
             || missing.contains(&true)
             || !(command..first).contains(&floor)
             || snapshot["floor"] != floor
+            || snapshot["floor_from_input"] != if direct { first - 2 } else { first + 1 }
             || snapshot["read"][provider]["pending"]["id"] != next
             || read["read"][provider]["seen"] != next
-            || (matches!(path, Slash | Text | Background | Forwarded) && floor != command)
+            || (!matches!(path, Http | NewSession | Terminal(_) | Native(_)) && floor != command)
             || (path == NewSession && floor <= command + 1)
             || !pairs.is_empty()
             || boundary.is_none()

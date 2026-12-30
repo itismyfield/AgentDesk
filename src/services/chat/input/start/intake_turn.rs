@@ -993,10 +993,11 @@ impl TurnStart<'_> {
             .owner
             .as_ref()
             .is_some_and(|owner| owner.restart_operation().is_some());
+        let reset = session.expired || session.cleared;
         let codex_fallback = *provider == ProviderKind::Codex
             && (session.session_id.is_some() || restarts)
-            && !session.expired
-            && !session.cleared;
+            && !reset;
+        let resume = agy_resume.as_deref().or(session.session_id.as_deref());
         let skip_history = self.compact || self.opening;
         let history = if !skip_history
             && crate::domain::human_input::is_real_discord_message_id_value(message.get())
@@ -1006,17 +1007,15 @@ impl TurnStart<'_> {
                 provider.as_str(),
                 crate::services::chat::outbound::bot_http::bot(&shared.http).as_deref(),
                 channel,
-                if session.expired || session.cleared {
-                    None
-                } else {
-                    agy_resume.as_deref().or(session.session_id.as_deref())
-                },
+                if reset { None } else { resume },
                 (message.get(), &turn.source_message_ids),
                 crate::services::chat::actions::text_command_match::is_text_command,
             )
             .await
         } else {
-            Ok(None)
+            HistoryFloor::prepare_without_message(pool, channel.get())
+                .await
+                .map(|()| None)
         };
         let recent = match history {
             Err(e) => {
@@ -1029,7 +1028,7 @@ impl TurnStart<'_> {
                     pool,
                     channel,
                     provider.as_str(),
-                    agy_resume.as_deref().or(session.session_id.as_deref()),
+                    resume,
                     session.expired,
                     session.cleared,
                     false,
