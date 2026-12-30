@@ -7,7 +7,7 @@ use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::a2ui::{OPENUI, Phase, Surface};
 use crate::services::chat::watch::activity::choice_window::{
     CHOICE_WINDOWS, ChoiceWindow,
-    QuestionInput::{Direct, Number, NumberAndEnter, Text},
+    QuestionInput::{CursorAndEnter, Direct, NumberAndEnter, Text},
     TRUST, WindowQuestion, admitted_execution, channel_execution,
 };
 use adk_runtime::services::agy_acp::relay::launch::{recorded_channels, recorded_state};
@@ -816,7 +816,7 @@ impl Card {
                         .is_some_and(|id| prompt.request.as_ref().is_some_and(|r| r.1 == id))
                     || (self.prompt.reported_at.is_some()
                         && self.prompt.reported_at == prompt.reported_at
-                        && (!window.answers_with(Number) || self.prompt == *prompt)
+                        && (!window.reads_screen() || self.prompt == *prompt)
                         && (self.state == State::Sending
                             || self.result.as_deref() == Some(DELIVERY_UNKNOWN))));
         }
@@ -1156,7 +1156,7 @@ fn send<W: FnOnce()>(
         Answer::Option(_, label) if window.answers_with(Text) => Some(label.as_str()),
         _ => None,
     };
-    let menu = window.answers_with(Number);
+    let menu = window.reads_screen();
     let waiting = HostStatusObservation::Reported(record.clone());
     let pressed = try_with_composer_mutation_lock(&window.owner.logical_key, || {
         let execution = owner().ok_or(Sent::Unread)?;
@@ -1168,20 +1168,32 @@ fn send<W: FnOnce()>(
             return Err(Sent::Changed);
         }
         let core = CoreExecution::of(&execution).ok_or(Sent::Changed)?;
-        let key = choice.key().ok_or(Sent::Changed)?;
         let seen = core.host().observe_status(core.session());
         if matches!(seen, HostStatusObservation::Unavailable(_)) {
             return Err(Sent::Unread);
         }
-        if seen != waiting
-            || menu
-                && !window
-                    .current_question(card.channel, &core)
-                    .ok_or(Sent::Unread)?
-            || !claim()
-        {
+        if seen != waiting {
             return Err(Sent::Changed);
         }
+        let keys = || {
+            if menu && let Answer::Option(number, _) = choice {
+                return window.menu_keys(&core, *number);
+            }
+            let down = choice == &Answer::Trust && card.prompt.down;
+            let first = if down {
+                Some(HostKey::Down)
+            } else {
+                choice.key()
+            };
+            Ok(first.map(|first| {
+                let enter = down || window.answers_with(NumberAndEnter);
+                let mut keys = vec![first];
+                keys.extend(enter.then_some(HostKey::Enter));
+                keys
+            }))
+        };
+        let planned = keys().map_err(|_| Sent::Unread)?;
+        let planned = planned.filter(|_| claim()).ok_or(Sent::Changed)?;
         let current = || {
             let windows = CHOICE_WINDOWS.borrow();
             let same = windows.get(&card.channel).and_then(Option::as_ref) == Some(window);
@@ -1193,7 +1205,10 @@ fn send<W: FnOnce()>(
                         == Some(&card.prompt);
             }
             if menu {
-                return same && !hook_server::permission_open(&window.nonce);
+                return same
+                    && !hook_server::permission_open(&window.nonce)
+                    && (!window.answers_with(CursorAndEnter)
+                        || keys().is_ok_and(|now| now.as_ref() == Some(&planned)));
             }
             if !same || window.question.is_some() {
                 return same && window.current_question(card.channel, &core) == Some(true);
@@ -1202,10 +1217,6 @@ fn send<W: FnOnce()>(
                 .map(|(seq, id, ..)| (seq, id))
                 == card.prompt.request
         };
-        let down = choice == &Answer::Trust && card.prompt.down;
-        let keys = [if down { HostKey::Down } else { key }, HostKey::Enter];
-        let enter = window.answers_with(NumberAndEnter);
-        let keys = &keys[..1 + usize::from(down || enter)];
         use crate::services::tui_prompt_dedupe as inputs;
         let session = (card.provider.as_str(), window.owner.logical_key.as_str());
         let nonce = card.opened.to_string();
@@ -1213,7 +1224,7 @@ fn send<W: FnOnce()>(
         if text.is_some_and(|label| !inputs::register_discord_frame(session, at, &nonce, label)) {
             return Err(Sent::Refused);
         }
-        let sent = core.press_in(record.clone(), keys, text, current);
+        let sent = core.press_in(record.clone(), &planned, text, current);
         if text.is_some() && !matches!(sent, Some(Ok(HostMutation::Confirmed))) {
             inputs::withdraw_injected_steer(session.0, session.1, &nonce);
         }
@@ -1242,7 +1253,7 @@ fn send<W: FnOnce()>(
             {
                 let label = QuestionText.short(label).0;
                 return Sent::Confirmed(format!(
-                    "‘{number}. {label}’의 번호를 보냈고 앞 메뉴가 닫혔어요."
+                    "‘{number}. {label}’ 선택을 보냈고 앞 메뉴가 닫혔어요."
                 ));
             }
         } else if !released {

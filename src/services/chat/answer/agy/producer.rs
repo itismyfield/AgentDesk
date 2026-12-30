@@ -1230,36 +1230,68 @@ fn screen_of(
     if !placement.launch.screen() {
         return Ok(None);
     }
-    hosted_screen(record, gate)
+    hosted_screen(record, gate, None)
         .map(Some)
         .ok_or_else(|| "setup_incomplete".into())
 }
 
-pub(super) fn hosted_screen(record: &HostedExecution, gate: &Arc<OwnershipGate>) -> Option<Screen> {
+type ScreenWatch = (u64, tokio::sync::watch::Receiver<bool>);
+
+pub(super) fn hosted_screen(
+    record: &HostedExecution,
+    gate: &Arc<OwnershipGate>,
+    _watch: Option<ScreenWatch>,
+) -> Option<Screen> {
     let core = registry::CoreExecution::of(record)?;
-    Some(Screen(Arc::new(Hosted(core, gate.clone(), record.clone()))))
+    let host = Hosted(
+        core,
+        gate.clone(),
+        record.clone(),
+        #[cfg(unix)]
+        _watch,
+    );
+    Some(Screen(Arc::new(host)))
 }
 
-struct Hosted(registry::CoreExecution, Arc<OwnershipGate>, HostedExecution);
+struct Hosted(
+    registry::CoreExecution,
+    Arc<OwnershipGate>,
+    HostedExecution,
+    #[cfg(unix)] Option<ScreenWatch>,
+);
 
 impl ScreenHost for Hosted {
     fn status(&self) -> HostStatusObservation {
         let observed = self.0.observed_status(std::time::Instant::now());
         #[cfg(unix)]
         if let Ok(channel) = self.2.owner.channel_id.parse() {
-            let status = match &observed {
-                HostStatusObservation::Reported(r) => Some(r),
+            use crate::services::chat::watch::activity::choice_window;
+            let (status, question) = match &observed {
+                HostStatusObservation::Reported(r) => {
+                    let provider = &self.2.owner.provider;
+                    let Ok(menu) = choice_window::screen_question(provider, &self.0, r) else {
+                        return observed;
+                    };
+                    (Some(r), menu.filter(|_| self.2.external().is_none()))
+                }
                 HostStatusObservation::Unavailable(_) => return observed,
-                _ => None,
+                _ => (None, None),
             };
-            crate::services::chat::watch::activity::choice_window::observe(
+            let epoch = self.1.subscribe().borrow().epoch();
+            if epoch.is_none()
+                || matches!(&self.3, Some((e, open)) if Some(*e) != epoch || !*open.borrow())
+                || crate::services::session_host::execution_closing(&self.2.execution_nonce)
+            {
+                return observed;
+            }
+            choice_window::observe(
                 channel,
                 &self.2.owner,
                 &self.2.location,
                 &self.2.execution_nonce,
                 false,
                 status,
-                None,
+                question,
             );
         }
         observed

@@ -3786,7 +3786,17 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
         "7. GPT-6 Sol",
         "8. GPT-6 Luna",
     ][..];
+    let agy = &[
+        "1. Gemini Neon (current)",
+        "2. Gemini Carbon",
+        "3. Gemini Helium",
+        "4. Gemini Hydrogen",
+        "5. Orchestrator",
+        "6. Claude Opus 5.5",
+        "7. Claude Sonnet 5.5",
+    ][..];
     for (offset, (provider, screen, labels, description)) in [
+        (ProviderKind::Antigravity, AGY_MODELS, agy, "Switch Model"),
         (
             ProviderKind::Claude,
             CLAUDE_MODELS,
@@ -3838,6 +3848,17 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
                     assert!(card.to_string().contains(description), "{card}");
                     assert!(desk.keys().is_empty());
                     let last = labels.len() - 1;
+                    let mut keys = vec![labels.len().to_string()];
+                    if provider == ProviderKind::Antigravity {
+                        let moved = screen
+                            .replace("> Gemini Neon", "  Gemini Neon")
+                            .replace("  Gemini Hydrogen", "> Gemini Hydrogen");
+                        desk.core.world().sessions[0].screen = moved;
+                        desk.core.world().incomplete_screen = true;
+                        desk.tick().await;
+                        desk.tick().await;
+                        keys = ["down", "down", "down", "enter"].map(String::from).to_vec();
+                    }
                     let (a, b) =
                         tokio::join!(desk.press(1, &card, last), desk.press(1, &card, last));
                     assert_ne!(a, b);
@@ -3850,8 +3871,18 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
                     assert!(!desk.press(1, &card, 0).await);
                     desk.core.world().sessions[0].screen.clear();
                     desk.tick().await;
-                    assert_eq!(desk.keys(), [labels.len().to_string()]);
+                    assert_eq!(desk.keys(), keys);
                     assert_eq!(desk.posts(), 1);
+                    if provider == ProviderKind::Antigravity {
+                        desk.core.world().sessions[0].screen = screen.to_owned();
+                        desk.tick().await;
+                        let card = desk.shown(2).await;
+                        desk.core.world().sessions[0].screen =
+                            format!("{screen}\nSelect login method:\n> 1. Continue with Google");
+                        assert!(desk.press(2, &card, 2).await);
+                        desk.closed_with(2, "창이 바뀌어").await;
+                        assert_eq!(desk.keys(), keys);
+                    }
                 },
             );
         }
