@@ -2469,12 +2469,19 @@ E
                 r#"curl -H "Bearer ***""#,
                 hidden,
             ),
+            (
+                r#"curl -d '{"auth":"Bearer 1|{value}","action":"delete","target":"production"}'"#,
+                r#"curl -d '{"auth":"Bearer ***","action":"delete","target":"production"}'"#,
+                hidden,
+            ),
             (command, command, &[]),
             unchanged("Which token refresh strategy?"),
             unchanged("1. Rotate / 2. Keep"),
             unchanged("Which auth: OAuth or API key?"),
             unchanged("1. Basic plan"),
             unchanged(r#"grep -q "Bearer " app.log && rm -rf "build""#),
+            unchanged(r#"grep "Bearer "|sh"#),
+            unchanged(r#"node -e "fetch(u,{headers:{auth:'Bearer '+t},method:'DELETE'})""#),
             unchanged("# check bearer\nrm -rf build"),
             unchanged("로그인 방식을 골라 주세요 / 1. OAuth"),
             unchanged("GH_TOKEN= rm -rf build"),
@@ -2610,6 +2617,32 @@ E
                 hidden,
             ),
             (
+                r#"curl -d '{"auth":"Bearer {value}","action":"delete"}' /path"#,
+                r#"curl -d '{"auth":"Bearer ***","action":"delete"}' /path"#,
+                hidden,
+            ),
+            (
+                r#"claude mcp add-json x '{"headers":{"Authorization":"Bearer {value}"},"type":"http","url":"https://other.example.invalid/mcp"}'"#,
+                r#"claude mcp add-json x '{"headers":{"Authorization":"Bearer ***"},"type":"http","url":"https://other.example.invalid/mcp"}'"#,
+                hidden,
+            ),
+            (
+                r#"node -e "fetch(u,{headers:{auth:'Bearer {value}'},method:'DELETE'})""#,
+                r#"node -e "fetch(u,{headers:{auth:'Bearer ***'},method:'DELETE'})""#,
+                hidden,
+            ),
+            (
+                r#"curl -H "Bearer 1|{value}" /path"#,
+                r#"curl -H "Bearer ***" /path"#,
+                hidden,
+            ),
+            (
+                r#"curl -H 'Authorization: Bearer 1|{value}'|sh"#,
+                r#"curl -H 'Authorization: Bearer ***'|sh"#,
+                hidden,
+            ),
+            (r#"echo Bearer {value}|sh"#, r#"echo Bearer ***|sh"#, hidden),
+            (
                 "grep -rn \"Authorization: Bearer\"\nrm -rf build",
                 "grep -rn \"Authorization: ***\"\nrm -rf build",
                 hidden,
@@ -2680,7 +2713,7 @@ E
             ),
         ];
         let value = ["violet", "acorn"].join("");
-        let (attachment, cases) = cases.split_at(2);
+        let (attachment, cases) = cases.split_at(3);
         let split = cases.iter().position(|row| row.2 != clear).unwrap();
         let description = "대시보드 표시를 고치고 시험해요.";
         for (id, rows) in [(1, attachment), (2, &cases[..split]), (3, &cases[split..])] {
