@@ -155,10 +155,9 @@ export function listen<T>(owner: string, hooks: {
       if (!current()) return
       if (s.bytes > maxSpeechBytes - silenceBytes) await until(pauseMs)
       if (!current()) return
-      const speech = Buffer.concat(s.chunks.slice(1, s.voiced))
-      const tail = Buffer.concat(s.chunks.slice(s.voiced)).subarray(0, leadBytes)
-      const ending = s.bytes <= maxSpeechBytes ? local.end(speech, undefined, controller.signal).catch(() => null) : Promise.resolve(null)
-      const transcription = s.bytes <= maxSpeechBytes ? local.transcribe(Buffer.concat([s.chunks[0], speech, tail]), undefined, controller.signal).then(transcript => {
+      const pcm = Buffer.concat(s.chunks.slice(0, s.voiced))
+      const ending = s.bytes <= maxSpeechBytes ? local.end(pcm.subarray(s.chunks[0].length), undefined, controller.signal).catch(() => null) : Promise.resolve(null)
+      const transcription = s.bytes <= maxSpeechBytes ? local.transcribe(pcm, undefined, controller.signal).then(transcript => {
         if (!current() || !transcript.text.trim()) return
         const turn = { ...transcript, userId, generation: source, utterance, endMs: at, asrMs: Date.now() - at }
         const playing = hooks.playing()

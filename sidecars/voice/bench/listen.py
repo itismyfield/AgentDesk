@@ -50,11 +50,10 @@ def segment(audio, scores, cutoff=0.5):
     voiced = np.flatnonzero(scores >= cutoff)
     if len(voiced) < 2:
         return None
-    start, end = voiced[0] * 512, (voiced[-1] + 1) * 512
-    pcm = audio[start:end].tobytes()
+    start = voiced[0] * 512
+    pcm = audio[start:(voiced[-1] + 1) * 512].tobytes()
     ends = (voiced + 1 - voiced[0]) * 1024
-    return (pcm, ends[len(voiced) // 2 - 1], zip(ends, (np.diff(voiced) - 1) * 32),
-            audio[max(0, start - 3200):start].tobytes(), audio[end:end + 3200].tobytes())
+    return pcm, ends[len(voiced) // 2 - 1], zip(ends, (np.diff(voiced) - 1) * 32), audio[max(0, start - 3200):start].tobytes()
 
 
 def measure(recognize):
@@ -77,7 +76,7 @@ def measure(recognize):
         if parts is None:
             undetected += 1
             continue
-        pcm, mid, gaps, lead, tail = parts
+        pcm, mid, gaps, lead = parts
         if args.queue and len(pcm) > 160000:
             continue
         pauses.extend(complete(pcm[:end]) for end, gap in gaps if gap >= 1000)
@@ -86,7 +85,7 @@ def measure(recognize):
         incomplete = not complete(pcm)
         missed += incomplete
         turn.append(1000 + (perf_counter() - start) * 1000 + 1000 * incomplete)
-        pcm = lead + pcm + tail
+        pcm = lead + pcm
         start = perf_counter()
         text = recognize(pcm)["text"]
         asr.append((perf_counter() - start) * 1000)
