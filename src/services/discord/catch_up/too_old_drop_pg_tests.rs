@@ -128,7 +128,7 @@ async fn production_sweep_replies_only_to_unprocessed_expired_humans_pg() {
         }
         for expected in [first, second] {
             write_checkpoint(root.path(), &provider, channel, at(86_409).get());
-            let api = TestCatchUpApi::new(messages.clone()).with_phase2_messages(Vec::new());
+            let api = TestCatchUpApi::new(messages.clone());
             run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider).with_clock(&clock)).await;
             assert_eq!(
                 *api.expired.lock().unwrap(),
@@ -182,18 +182,17 @@ async fn production_sweep_replies_only_to_unprocessed_expired_humans_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn phase1_exhausted_recovery_hold_ttl_boundary_busy_and_cancel_pg() {
-    super::frontier_sweep_tests::exhausted_recovery_tests::assert_hold_ttl_and_cancel_pg(false)
-        .await;
+    super::frontier_sweep_tests::exhausted_recovery_tests::assert_hold_ttl_and_cancel_pg().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn phase2_exhausted_recovery_ttl_respects_sender_authorization_pg() {
-    super::frontier_sweep_tests::exhausted_recovery_tests::assert_exhausted_recovery_sender_authorization_pg(true).await;
+async fn exhausted_recovery_ttl_respects_sender_authorization_pg() {
+    super::frontier_sweep_tests::exhausted_recovery_tests::assert_exhausted_recovery_sender_authorization_pg().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn phase2_exhausted_recovery_expired_hold_does_not_authorize_fresh_dispatch_pg() {
-    super::frontier_sweep_tests::exhausted_recovery_tests::assert_exhausted_recovery_fresh_dispatch_ttl_pg(true).await;
+async fn exhausted_recovery_expired_hold_does_not_authorize_fresh_dispatch_pg() {
+    super::frontier_sweep_tests::exhausted_recovery_tests::assert_exhausted_recovery_fresh_dispatch_ttl_pg().await;
 }
 
 pub(super) async fn stored_dead_letters(pool: &sqlx::PgPool) -> Vec<StoredDeadLetter> {

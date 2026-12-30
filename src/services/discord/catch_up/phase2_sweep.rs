@@ -1,100 +1,32 @@
-use super::retry_state::{merge_catch_up_retry_state, rebase_retry_to_scan_progress};
 use super::*;
 
 pub(super) const RECENT_LIMIT: u8 = 20;
 
 pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     context: &SweepContext<'_, A>,
-    candidate: &CatchUpChannelCandidate,
-    state: &mut SweepState,
-    binding: &mut Option<RuntimeChannelBindingStatus>,
+    channel_id: ChannelId,
+    retained: &mut Option<RetainedBarrier>,
     bots: &SweepBotIds,
-    reusable_recent: Option<Vec<serenity::Message>>,
+    recent: Vec<serenity::Message>,
 ) -> usize {
     let CatchUpDeps {
-        api,
-        shared,
-        provider,
-        ..
+        shared, provider, ..
     } = context.deps;
-    let scan_instant = context.scan_instant;
     let current_bot_user_id = context.current_bot_user_id;
-    let SweepState {
-        consumed_retry_states_this_cycle,
-        unowned_channels,
-        incomplete_recent_channels,
-        ttl_retired_channels,
-        open_barriers,
-        phase1_read_through,
-        fully_read_channels,
-    } = state;
-    let channel_id = candidate.channel_id;
-    if unowned_channels.contains(&channel_id)
-        || incomplete_recent_channels.contains(&channel_id)
-        || ttl_retired_channels.contains(&channel_id)
-    {
-        return 0;
-    }
-
-    let Some(mut channel_scan) = try_channel_scan(shared, channel_id, None) else {
-        return 0;
-    };
-    match resolve_scan_binding(context, channel_id, binding).await {
-        RuntimeChannelBindingStatus::Owned => {}
-        RuntimeChannelBindingStatus::Unowned => {
-            state.retire(context, candidate, channel_scan);
-            return 0;
-        }
-        RuntimeChannelBindingStatus::Unknown => return 0,
-    }
-
-    let recent = match reusable_recent {
-        Some(messages) => messages,
-        None => match api
-            .fetch_messages(channel_id, CatchUpFetchRequest::new(RECENT_LIMIT))
-            .await
-        {
-            Ok(msgs) => msgs,
-            Err(error) if error.deleted => {
-                scan_progress::remove_deleted_channel(channel_id);
-                state.retire(context, candidate, channel_scan);
-                return 0;
-            }
-            Err(e) => {
-                fully_read_channels.remove(&channel_id);
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::warn!(target: "agentdesk::services::discord::catch_up",
-                    "  [{ts}] ⚠ catch-up phase2: failed to fetch recent messages for channel {channel_id}: {e}"
-                );
-                return 0;
-            }
-        },
-    };
-
-    let newest = recent.first().map(|message| message.id.get());
-    if newest > scan_progress::read(channel_id) {
-        fully_read_channels.remove(&channel_id);
-    }
     let Some(last_bot_idx) = recent.iter().position(|m| {
         Some(m.author.id.get()) == current_bot_user_id
             && !super::super::http::message_text(m).trim().is_empty()
     }) else {
         return 0;
     };
-    let live_checkpoint = shared.last_message_ids.get(&channel_id).map(|v| *v);
-    let phase1_read = phase1_read_through.get(&channel_id).copied();
-    let unrecorded = live_checkpoint.max(phase1_read).map_or(0, |floor| {
-        let past = recent.iter().take_while(|m| m.id.get() > floor).count();
-        (recent[..past].iter())
-            .rposition(|m| Some(m.author.id.get()) != current_bot_user_id)
-            .map_or(0, |oldest_input| oldest_input + 1)
-    });
-    let slice_end = last_bot_idx.max(unrecorded);
-    if slice_end == 0 {
+    if last_bot_idx == 0 {
         return 0;
     }
+    let Some(mut channel_scan) = try_channel_scan(shared, channel_id, None) else {
+        return 0;
+    };
     let last_bot_response_id = recent[last_bot_idx].id.get();
-    let unanswered_slice = &recent[..slice_end];
+    let unanswered_slice = &recent[..last_bot_idx];
     let scan_after = scan_progress::read(channel_id);
     let receipt_end =
         unanswered_slice.partition_point(|msg| scan_after.is_none_or(|after| msg.id.get() > after));
@@ -106,35 +38,15 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     )
     .await
     else {
-        channel_scan.rearm_after_receipt_failure(|progress| {
-            let read_through = progress.max(scan_after).max(phase1_read);
-            let first_unread = unanswered_slice[..receipt_end]
-                .iter()
-                .rev()
-                .map(|msg| msg.id.get())
-                .find(|&id| read_through.is_none_or(|read| id > read))?;
-            let mut retry = CatchUpRetryState::new_at(first_unread - 1, scan_instant);
-            retry.phase2_range = Some((first_unread, recent[0].id.get()));
-            let prior = consumed_retry_states_this_cycle
-                .get(&channel_id)
-                .copied()
-                .filter(|state| !state.is_exhausted_hold())
-                .map(|prior| {
-                    read_through.map_or(prior, |after| rebase_retry_to_scan_progress(prior, after))
-                });
-            Some(merge_catch_up_retry_state(prior, retry))
-        });
         return 0;
     };
-    let barrier = open_barriers.get(&channel_id).map(|r| r.barrier);
+    let barrier = retained.map(|r| r.barrier);
+    let live_checkpoint = shared.last_message_ids.get(&channel_id).map(|v| *v);
     let checkpoint =
         live_checkpoint.map(|checkpoint| settled_frontier::clamp_retry_cursor(checkpoint, barrier));
     let mut progress = recovery::Scan {
         scan_checkpoint: checkpoint.or(Some(last_bot_response_id)),
-        unanswered: Some(recovery::Unanswered {
-            checkpoint,
-            read_through: phase1_read,
-        }),
+        unanswered: Some(recovery::Unanswered { checkpoint }),
         frontier: SettledFrontier::behind(barrier),
         stats: CatchUpScanStats {
             returned: recent.len(),
@@ -150,7 +62,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         recovery::History {
             scanned: &recent,
             delivered: shared_delivered_ids,
-            consumed_retry: consumed_retry_states_this_cycle.get(&channel_id).copied(),
+            consumed_retry: None,
         },
         unanswered_slice.iter().rev(),
         &mut progress,
@@ -168,25 +80,18 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         advance_last_message_checkpoint(shared, provider, channel_id, MessageId::new(newest));
     }
     channel_scan.settled(durable);
-    if let Some(retained) = frontier.retained_barrier(scan_checkpoint, retry_exhausted) {
-        open_barriers
-            .entry(channel_id)
-            .and_modify(|open| {
-                if retained.barrier < open.barrier {
-                    open.barrier = retained.barrier;
-                    open.retry_after = open.retry_after.min(retained.retry_after);
-                }
-                open.exhausted |= retained.exhausted;
-            })
-            .or_insert(retained);
+    if let Some(next) = frontier.retained_barrier(scan_checkpoint, retry_exhausted) {
+        if let Some(open) = retained {
+            if next.barrier < open.barrier {
+                open.barrier = next.barrier;
+                open.retry_after = open.retry_after.min(next.retry_after);
+            }
+            open.exhausted |= next.exhausted;
+        } else {
+            *retained = Some(next);
+        }
     }
-    finish_hold_scan(
-        shared,
-        channel_id,
-        phase2_prior,
-        durable,
-        open_barriers.get(&channel_id).copied(),
-    );
+    finish_hold_scan(shared, channel_id, phase2_prior, durable, *retained);
 
     let ts = chrono::Local::now().format("%H:%M:%S");
     if stats.recovered > 0 {
