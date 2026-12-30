@@ -763,6 +763,10 @@ impl TurnOutput {
                     {
                         call.raw_output = exit;
                     }
+                    let launched = self.dialect.launched_input(call.raw_input);
+                    if let Some(input) = &launched {
+                        call.raw_input = input;
+                    }
                     tool.merge(call, data);
                     tool.merge_stream(&call, data);
                     if self.dialect == Dialect::Claude

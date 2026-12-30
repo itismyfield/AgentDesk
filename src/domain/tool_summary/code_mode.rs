@@ -42,12 +42,7 @@ pub(crate) fn is_script_command(id: &str) -> bool {
 }
 
 pub(super) fn command(raw: &str, cwd: Option<&str>) -> String {
-    static SHELL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:[\w./-]*/)?(?:sh|bash|zsh|dash) -l?c ([\w./-]+)$")
-            .expect("single command in a shell")
-    });
-    let command = SHELL.replace(raw, "$1");
-    first_call("Bash", shell_text(&command, cwd).as_deref())
+    first_call("Bash", shell_text(raw, cwd).as_deref())
 }
 
 fn calls(tokens: &[Token]) -> impl Iterator<Item = (&str, Value)> {
