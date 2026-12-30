@@ -330,6 +330,19 @@ pub enum RestartWork {
 }
 
 impl SharedData {
+    pub(in crate::services::chat) fn delivery_ready(&self, channel: ChannelId) -> bool {
+        !self.restart.shutting_down.load(Ordering::Acquire)
+            && !super::queue::input_owner::ingress::restart_held(self, channel)
+    }
+
+    pub(in crate::services::chat) fn live_input_ready(&self, channel: ChannelId) -> bool {
+        let ready = self.delivery_ready(channel);
+        if !ready {
+            self.note_live_history(channel);
+        }
+        ready
+    }
+
     pub fn channel_restart_recovery_pending(&self, channel: ChannelId) -> bool {
         self.restart.channel_recovery.get().map_or_else(
             || !self.restart.reconcile_done.load(Ordering::Acquire),
@@ -423,12 +436,6 @@ impl Drop for FinishingRestart<'_> {
 }
 
 impl RestartLifecycle {
-    pub(in crate::services::chat) fn delivery_ready(&self) -> bool {
-        self.reconcile_done.load(Ordering::Acquire)
-            && !self.restart_pending.load(Ordering::Acquire)
-            && !self.shutting_down.load(Ordering::Acquire)
-    }
-
     pub fn live_history_waiters(&self) -> MutexGuard<'_, VecDeque<ChannelId>> {
         self.boot_live_history
             .lock()

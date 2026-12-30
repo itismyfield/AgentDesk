@@ -10,10 +10,17 @@ use super::super::thread_turn::ThreadHost;
 impl HealthRegistry {
     pub(in crate::services::chat::status) fn live_delivery_runtime(
         shared: &super::SharedData,
+        channel: super::ChannelId,
     ) -> Result<(super::TurnIo, String), &'static str> {
-        if !shared.restart.delivery_ready() {
+        if !shared.live_input_ready(channel) {
             return Err("provider runtime is not ready");
         }
+        Self::delivery_io(shared)
+    }
+
+    pub(in crate::services::chat::status) fn delivery_io(
+        shared: &super::SharedData,
+    ) -> Result<(super::TurnIo, String), &'static str> {
         let ctx = shared.turn_io().ok_or("provider runtime is not ready")?;
         let token = shared
             .http
@@ -167,7 +174,7 @@ impl HealthRegistry {
             || super::agy_turn_recorded(&request.provider, channel)
         {
             let unavailable = |reason: &str| HumanInputError::RuntimeUnavailable(reason.to_owned());
-            if !shared.restart.delivery_ready() {
+            if !shared.live_input_ready(request.channel_id) {
                 return Err(unavailable("agy gateway not ready"));
             }
             if let Some(thread) = thread {
@@ -210,14 +217,7 @@ impl HealthRegistry {
         if let Some(thread) = thread {
             request.metadata = Some(thread.scope_metadata(request.metadata.take()));
         }
-        let runtime = Self::live_delivery_runtime(&shared).map_err(str::to_owned);
-        let ports = LivePorts {
-            shared,
-            runtime,
-            request,
-            reply,
-            prepared_hosted,
-        };
+        let ports = LivePorts::new(shared, request, reply, prepared_hosted)?;
         if let Err(error) = &ports.runtime
             && ports.external_hold().await.is_none()
         {
@@ -238,7 +238,7 @@ impl HealthRegistry {
         if request.provider != super::ProviderKind::Antigravity
             || request.text.trim().is_empty()
             || crate::services::chat::actions::is_text_command(&request.text)
-            || !shared.restart.delivery_ready()
+            || !shared.live_input_ready(request.channel_id)
         {
             return None;
         }

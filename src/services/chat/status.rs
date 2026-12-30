@@ -293,7 +293,7 @@ impl HealthRegistry {
                 )
                 .await
                 .ok_or("ACP channel owner is unconfirmed")?;
-                Self::live_delivery_runtime(&shared)?;
+                Self::delivery_io(&shared)?;
                 super::input::start::agy_recorded_input_readiness(&shared, channel)
             };
             (id, timeout_at(deadline, check).await.unwrap_or(expired))

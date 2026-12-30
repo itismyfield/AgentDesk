@@ -23,7 +23,7 @@ pub async fn start_headless_agent_turn(
         .await
         .map_err(input::HeadlessTurnStartError::Internal)?;
 
-    let runtime = HealthRegistry::live_delivery_runtime(&shared)
+    let runtime = HealthRegistry::live_delivery_runtime(&shared, channel_id)
         .map_err(|error| input::HeadlessTurnStartError::Internal(error.into()))?;
     HttpStart {
         shared,
@@ -92,7 +92,7 @@ impl HttpStart {
                 "provider runtime differs from channel binding".into(),
             ));
         }
-        let runtime = HealthRegistry::live_delivery_runtime(&shared)
+        let runtime = HealthRegistry::live_delivery_runtime(&shared, channel)
             .map_err(|error| Internal(error.into()))?;
         let reservation = input::reserve_headless_turn().http_start().for_input(
             channel,

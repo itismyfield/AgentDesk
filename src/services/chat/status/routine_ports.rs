@@ -1,4 +1,4 @@
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::Arc;
 
 use sqlx::PgPool;
 
@@ -31,11 +31,6 @@ use futures::future::BoxFuture;
 
 pub fn routine_bot_http_port(registry: Option<&HealthRegistry>) -> Option<&dyn RoutineBotHttpPort> {
     registry.map(|registry| registry as &dyn RoutineBotHttpPort)
-}
-
-fn owner_reconciled(restart: &crate::services::chat::shared_state::RestartLifecycle) -> bool {
-    restart.reconcile_done.load(Ordering::Acquire)
-        && !restart.restart_pending.load(Ordering::Acquire)
 }
 
 pub enum RoutineTarget {
@@ -104,14 +99,12 @@ async fn resolve_routine_target(
             return Ok(target);
         }
     }
-    let owner = super::runtime_resolve::resolve_direct_channel_shared(
-        registry,
-        crate::domain::ids::ChannelId::new(channel),
-        &route.provider,
-    )
-    .await;
+    let channel = ChannelId::new(channel);
+    let owner =
+        super::runtime_resolve::resolve_direct_channel_shared(registry, channel, &route.provider)
+            .await;
     Ok(match owner {
-        Ok(owner) if owner_reconciled(&owner.restart) => {
+        Ok(owner) if owner.live_input_ready(channel) => {
             RoutineTarget::Node(claimant.instance_id().to_owned())
         }
         Ok(_) => RoutineTarget::Unavailable("channel_owner_not_reconciled"),
@@ -199,7 +192,7 @@ impl RoutineBotHttpPort for HealthRegistry {
             let owner = super::runtime_resolve::resolve_direct_channel_shared(self, parent, &kind)
                 .await
                 .map_err(anyhow::Error::msg)?;
-            let (owner_bot, _) = ready_owner(&owner)?;
+            let (owner_bot, _) = ready_owner(&owner, parent)?;
             if crate::config::remote_agents::blocks_local(parent_channel_id, None) {
                 bail!(crate::config::remote_agents::LOCAL_BLOCKED);
             }
@@ -247,8 +240,8 @@ impl RoutineBotHttpPort for HealthRegistry {
     }
 }
 
-fn ready_owner(owner: &SharedData) -> Result<(RoutineOwner, &PgPool)> {
-    if !owner_reconciled(&owner.restart) {
+fn ready_owner(owner: &SharedData, channel: ChannelId) -> Result<(RoutineOwner, &PgPool)> {
+    if !owner.live_input_ready(channel) {
         bail!("routine channel owner is not reconciled");
     }
     let pool = owner
@@ -283,7 +276,7 @@ pub(super) async fn start_routine_turn(
         let thread = ThreadTurnRuntime::startable(registry, parent, &provider, channel)
             .await
             .map_err(anyhow::Error::msg)?;
-        if !ready_owner(&thread.shared)?.0.owns(target) {
+        if !ready_owner(&thread.shared, channel)?.0.owns(target) {
             bail!("routine thread ownership could not be verified");
         }
         Some(thread)
@@ -300,7 +293,7 @@ pub(super) async fn start_routine_turn(
         Some(request.metadata()),
     )
     .await?;
-    let (bot, pool) = ready_owner(start.shared())?;
+    let (bot, pool) = ready_owner(start.shared(), channel)?;
     if !bot.owns(target) {
         bail!("routine channel owner changed before start");
     }

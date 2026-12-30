@@ -289,6 +289,26 @@ impl DeliveryPorts for LivePorts {
 }
 
 impl LivePorts {
+    fn new(
+        shared: Arc<SharedData>,
+        request: HumanInputRequest,
+        reply: Option<ReplyObligation>,
+        prepared_hosted: bool,
+    ) -> Result<Self, HumanInputError> {
+        if !shared.live_input_ready(request.channel_id) {
+            return Err(HumanInputError::RuntimeUnavailable(
+                "provider runtime is not ready".into(),
+            ));
+        }
+        Ok(Self {
+            runtime: HealthRegistry::delivery_io(&shared).map_err(str::to_owned),
+            shared,
+            request,
+            reply,
+            prepared_hosted,
+        })
+    }
+
     async fn start_reserved(&self, reservation: input::HeadlessTurnReservation) -> StartAttempt {
         let request = &self.request;
         let metadata = match &self.reply {
@@ -452,14 +472,7 @@ async fn deliver_resolved(
         .map_err(HumanInputError::RuntimeUnavailable)?;
     authorize_on_shared(&shared, request.author_id).await?;
     let prepared_hosted = preflight::host(&shared, &request.provider, request.channel_id).await?;
-    let runtime = HealthRegistry::live_delivery_runtime(&shared).map_err(str::to_owned);
-    let ports = LivePorts {
-        shared,
-        runtime,
-        request,
-        reply,
-        prepared_hosted,
-    };
+    let ports = LivePorts::new(shared, request, reply, prepared_hosted)?;
     deliver_with_ports(&ports).await
 }
 
