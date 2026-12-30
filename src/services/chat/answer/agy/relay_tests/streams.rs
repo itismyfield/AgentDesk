@@ -229,6 +229,7 @@ impl Stream {
             model: None,
             effort: None,
             fast: None,
+            cswap_account: None,
             resume: Some(self.agent.session()),
             cancel: None,
             budget: WAIT_CAP,
