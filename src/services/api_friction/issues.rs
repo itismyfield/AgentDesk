@@ -17,23 +17,43 @@ pub async fn process_api_friction_patterns(pg_pool: Option<&PgPool>) -> Result<(
     let pool = pg_pool.ok_or(
         "postgres pool is required for API friction processing; sqlite fallback is unavailable",
     )?;
-    for pattern in load_pattern_candidates_pg(pool).await? {
-        process_pattern_issue_pg(pool, &pattern).await?;
-    }
-    Ok(())
+    process_candidates_pg(pool, |request| async move {
+        create_github_issue_with_side_effects(Some(pool), request)
+            .await
+            .map(|result| result.issue)
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
-async fn process_pattern_issue_pg(
+async fn process_candidates_pg<F>(
+    pool: &PgPool,
+    create: impl Fn(GitHubIssueCreateRequest) -> F,
+) -> Result<(), String>
+where
+    F: std::future::Future<Output = Result<CreatedIssue, String>>,
+{
+    let mut errors = Vec::new();
+    for pattern in load_pattern_candidates_pg(pool).await? {
+        if let Err(error) = process_pattern_issue_pg(pool, &pattern, &create).await {
+            errors.push(format!("{}: {error}", pattern.fingerprint));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join(", "))
+    }
+}
+
+async fn process_pattern_issue_pg<F>(
     pool: &PgPool,
     pattern: &ApiFrictionPattern,
-) -> Result<bool, String> {
-    if pattern
-        .issue_url
-        .as_deref()
-        .is_some_and(|url| !url.is_empty())
-    {
-        return Ok(false);
-    }
+    create: impl FnOnce(GitHubIssueCreateRequest) -> F,
+) -> Result<(), String>
+where
+    F: std::future::Future<Output = Result<CreatedIssue, String>>,
+{
     let evidence = load_pattern_evidence_pg(pool, &pattern.fingerprint).await?;
     let issue = prepare_issue(pattern, evidence)?;
     let request = GitHubIssueCreateRequest::github_only(
@@ -42,12 +62,9 @@ async fn process_pattern_issue_pg(
         issue.clone(),
         "API-friction issue processing persists issue_url in api_friction_issues and intentionally skips announcement sync",
     );
-    let created = create_github_issue_with_side_effects(Some(pool), request)
-        .await
-        .map(|result| result.issue)
-        .map_err(|error| error.to_string());
+    let created = create(request).await;
     upsert_issue_row_pg(pool, pattern, issue.title(), issue.body(), created.as_ref()).await?;
-    Ok(true)
+    created.map(|_| ())
 }
 
 async fn upsert_issue_row_pg(
@@ -113,7 +130,6 @@ struct ApiFrictionPattern {
     first_seen_at: String,
     last_seen_at: String,
     task_summary: Option<String>,
-    issue_url: Option<String>,
 }
 
 async fn load_pattern_candidates_pg(pool: &PgPool) -> Result<Vec<ApiFrictionPattern>, String> {
@@ -124,11 +140,11 @@ async fn load_pattern_candidates_pg(pool: &PgPool) -> Result<Vec<ApiFrictionPatt
              SELECT e.fingerprint,
                     COUNT(*)::BIGINT AS event_count,
                     MIN(e.created_at)::TEXT AS first_seen_at,
-                    MAX(e.created_at)::TEXT AS last_seen_at,
-                    i.issue_url
+                    MAX(e.created_at)::TEXT AS last_seen_at
              FROM api_friction_events e
              LEFT JOIN api_friction_issues i ON i.fingerprint = e.fingerprint
-             GROUP BY e.fingerprint, i.issue_url
+             WHERE NULLIF(btrim(i.issue_url), '') IS NULL
+             GROUP BY e.fingerprint
              HAVING COUNT(*) >= $1
              ORDER BY event_count DESC, last_seen_at DESC
              LIMIT $2
@@ -258,12 +274,42 @@ mod retention_pg_tests {
     }
 
     async fn issue_url_of(pool: &PgPool, fingerprint: &str) -> Option<String> {
-        load_pattern_candidates_pg(pool)
+        sqlx::query_scalar("SELECT issue_url FROM api_friction_issues WHERE fingerprint = $1")
+            .bind(fingerprint)
+            .fetch_optional(pool)
             .await
-            .expect("pattern candidates")
-            .into_iter()
-            .find(|pattern| pattern.fingerprint == fingerprint)
-            .and_then(|pattern| pattern.issue_url)
+            .unwrap()
+            .flatten()
+    }
+
+    #[tokio::test]
+    async fn issued_patterns_do_not_starve_new_reports_pg() {
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+            "friction_batch",
+            "pending issues",
+        )
+        .await;
+        let pool = db.connect_and_migrate().await;
+        exec(&pool, "INSERT INTO api_friction_issues (fingerprint, repo_id, endpoint, friction_type, title, body, issue_url)
+            SELECT 'old-'||n,'r','/x','t','t','b','url-'||n FROM generate_series(1,20) n;
+            INSERT INTO api_friction_events(id, fingerprint, endpoint, friction_type, summary, payload_json, created_at)
+            SELECT 'ev-'||n||'-'||i, CASE n WHEN 21 THEN 'bad' WHEN 22 THEN 'new' ELSE 'old-'||n END,
+                   '/test','docs-bypass','missing documentation','{}',now()
+            FROM generate_series(1,22) n, generate_series(1,4) i WHERE n<=20 OR i<=24-n;
+            ALTER TABLE api_friction_issues ADD CONSTRAINT fail_one CHECK (fingerprint <> 'bad')").await;
+        let error = process_candidates_pg(&pool, |_| async {
+            Ok(CreatedIssue {
+                number: 42,
+                url: "url-42".into(),
+            })
+        })
+        .await
+        .unwrap_err();
+        assert!(error.contains("fail_one"), "{error}");
+        assert_eq!(issue_url_of(&pool, "new").await.as_deref(), Some("url-42"));
+        assert_eq!(issue_url_of(&pool, "old-1").await.as_deref(), Some("url-1"));
+        pool.close().await;
+        db.drop().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -316,20 +362,15 @@ mod retention_pg_tests {
                 ),
             )
             .await;
-            let pattern = load_pattern_candidates_pg(&pool)
-                .await
-                .expect("pattern candidates")
-                .into_iter()
-                .find(|pattern| pattern.fingerprint == "fp-recurring")
-                .expect("recurring pattern");
+            assert_eq!(issue_url_of(&pool, "fp-recurring").await, before);
             assert!(
-                pattern.issue_url.is_some(),
-                "pass {round}: the dedupe record is still there"
+                !load_pattern_candidates_pg(&pool)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|p| p.fingerprint == "fp-recurring"),
+                "pass {round}"
             );
-            assert!(matches!(
-                process_pattern_issue_pg(&pool, &pattern).await,
-                Ok(false)
-            ));
         }
         let left: Vec<String> =
             sqlx::query_scalar("SELECT fingerprint FROM api_friction_issues ORDER BY 1")
@@ -378,7 +419,6 @@ mod tests {
             first_seen_at: "2026-05-07 00:00:00+00".to_string(),
             last_seen_at: "2026-05-07 00:03:00+00".to_string(),
             task_summary: Some("latest task".to_string()),
-            issue_url: None,
         }
     }
 

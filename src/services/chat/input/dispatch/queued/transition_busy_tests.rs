@@ -620,9 +620,24 @@ async fn missing_workspace_notifies_once_then_starts_the_next_message_pg() {
     f.http = api.http.clone();
     let _rest = chat::outbound::test_rest::install(api.http.clone());
     let mut starts = chat::input::boot_probe::observe_turn_starts();
+    let waiting = vec!["held-file".into()];
+    {
+        let mut core = f.shared.core.lock().await;
+        let session = core.session_entry(channel);
+        session.pending_uploads = waiting.clone();
+        session.cleared = true;
+    }
     f.enqueue(item(8_093_301)).await;
     drain_one(&f).await;
     assert!(starts.try_recv().is_err());
+    {
+        let core = f.shared.core.lock().await;
+        let session = &core.sessions[&channel];
+        assert_eq!(
+            (&session.pending_uploads, session.cleared),
+            (&waiting, true)
+        );
+    }
 
     std::fs::create_dir(&workspace).unwrap();
     let next = item(8_093_302);

@@ -17,7 +17,7 @@ pub struct Stored {
 pub async fn put(pool: &PgPool, new: &Stored) -> Result<Stored> {
     let stored = sqlx::query_as(
         "INSERT INTO artifacts (hash, node_id, bytes, media_type, name) VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (hash) DO UPDATE SET created_at = NOW()
+         ON CONFLICT (hash) DO UPDATE SET node_id = EXCLUDED.node_id, created_at = NOW()
          RETURNING hash, node_id, bytes, media_type, name",
     )
     .bind(&new.hash)

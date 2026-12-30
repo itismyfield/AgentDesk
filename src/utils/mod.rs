@@ -64,6 +64,7 @@ pub mod http_status {
             "404 Not Found" => StatusCode::NOT_FOUND,
             "409 Conflict" => StatusCode::CONFLICT,
             "422 Unprocessable Entity" => StatusCode::UNPROCESSABLE_ENTITY,
+            "429 Too Many Requests" => StatusCode::TOO_MANY_REQUESTS,
             "500 Internal Server Error" => StatusCode::INTERNAL_SERVER_ERROR,
             "502 Bad Gateway" => StatusCode::BAD_GATEWAY,
             "503 Service Unavailable" => StatusCode::SERVICE_UNAVAILABLE,

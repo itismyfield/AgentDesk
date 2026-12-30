@@ -547,6 +547,7 @@ impl CswapService {
             .await
             .map_err(|_| CswapError::SwitchInProgress)?;
         let _fetch_guard = self.list_fetch_lock.lock().await;
+        self.invalidate_list_cache().await;
         let stdout = self
             .adapter
             .run(
@@ -559,10 +560,7 @@ impl CswapService {
                 "switch",
             )
             .await?;
-        let result =
-            serde_json::from_str(&stdout).map_err(|err| CswapError::Json(err.to_string()))?;
-        self.invalidate_list_cache().await;
-        Ok(result)
+        serde_json::from_str(&stdout).map_err(|err| CswapError::Json(err.to_string()))
     }
 
     pub(crate) async fn invalidate_list_cache(&self) {
@@ -743,6 +741,45 @@ mod tests {
 
     fn switch_fixture() -> &'static str {
         r#"{"switched":true,"from":"old@example.com","to":"new@example.com","reason":"manual"}"#
+    }
+
+    #[tokio::test]
+    async fn overlapping_list_sees_switched_account_even_if_switch_output_is_invalid() {
+        struct Switch(AtomicUsize);
+        impl CswapAdapter for Switch {
+            fn run<'a>(
+                &'a self,
+                _: Vec<String>,
+                _: Duration,
+                op: &'static str,
+            ) -> CswapFuture<'a, Result<String, CswapError>> {
+                Box::pin(async move {
+                    if op == "switch" {
+                        self.0.store(3, Ordering::Release);
+                        tokio::task::yield_now().await;
+                        return Ok("truncated".into());
+                    }
+                    let active = self.0.load(Ordering::Acquire);
+                    Ok(serde_json::json!({"schemaVersion":1, "activeAccountNumber":active, "accounts":[{"number":active,"active":true}]}).to_string())
+                })
+            }
+        }
+        let service = CswapService::new(Arc::new(Switch(AtomicUsize::new(2))));
+        let list = || service.list_accounts("host".into(), None);
+        assert_eq!(list().await.unwrap().active_account_number, Some(2));
+        let (switched, listed) = tokio::join!(biased; service.switch_account("3"), async {
+            assert!(service.cached_accounts_for_summary().is_none());
+            list().await
+        });
+        assert!(matches!(switched, Err(CswapError::Json(_))));
+        assert_eq!(listed.unwrap().active_account_number, Some(3));
+        assert_eq!(
+            service
+                .cached_accounts_for_summary()
+                .unwrap()
+                .active_account_number,
+            Some(3)
+        );
     }
 
     #[tokio::test]
