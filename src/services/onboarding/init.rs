@@ -239,18 +239,33 @@ fn role_display_name(role: &str) -> String {
     }
 }
 
-pub(super) fn postgres_compose_yaml(database: &crate::config::DatabaseConfig) -> String {
+pub(super) fn write_postgres_compose(
+    root: &Path,
+    database: &crate::config::DatabaseConfig,
+) -> io::Result<()> {
+    use rand::distributions::{Alphanumeric, DistString};
+
+    if !database.enabled {
+        return Ok(());
+    }
+    let path = root.join("docker-compose.postgres.yml");
+    if path.is_file() {
+        audit_or_harden_secret_file(&path, "init-secret-artifact");
+        return Ok(());
+    }
     let password = database
         .password
-        .clone()
-        .unwrap_or_else(|| "agentdesk".to_string());
-    format!(
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| Alphanumeric.sample_string(&mut rand::rngs::OsRng, 32));
+    let yaml = format!(
         r#"services:
   postgres:
     image: postgres:17
     restart: unless-stopped
     ports:
-      - "{port}:5432"
+      - "127.0.0.1:{port}:5432"
     environment:
       POSTGRES_DB: {dbname}
       POSTGRES_USER: {user}
@@ -270,13 +285,13 @@ volumes:
         dbname = serde_json::json!(database.dbname.replace('$', "$$")),
         user = serde_json::json!(database.user.replace('$', "$$")),
         password = serde_json::json!(password.replace('$', "$$")),
-    )
+    );
+    write_secret_file_preserving_parent_mode(&path, yaml)
 }
 
 pub(super) enum Artifact {
     Plain,
     Secret,
-    Compose,
 }
 
 impl Artifact {
@@ -300,7 +315,6 @@ impl Artifact {
         match self {
             Self::Plain => fs::write(path, content),
             Self::Secret => replace_secret_file(path, content),
-            Self::Compose => write_secret_file_preserving_parent_mode(path, content),
         }
     }
 }
@@ -325,6 +339,44 @@ pub(super) fn load_onboarding_config(config_path: &Path) -> Result<crate::config
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn onboarding_creates_local_postgres_once_per_installation() {
+        let bot = super::super::fixture::PrimaryBot {
+            guild_id: "123",
+            token: "fixture",
+            provider: "claude",
+            owner_id: None,
+            engine: None,
+        };
+        let mut generated = std::collections::HashSet::new();
+        for input in [None, None, Some(""), Some("  "), Some("custom$input")] {
+            let root = tempfile::tempdir().unwrap();
+            let db = crate::config::DatabaseConfig {
+                enabled: true,
+                password: input.map(str::to_owned),
+                ..Default::default()
+            };
+            let save = |again| bot.write_config(root.path(), &[], &Default::default(), &db, again);
+            let config = save(false).unwrap();
+            let compose = root.path().join("docker-compose.postgres.yml");
+            let initial = fs::read(&compose).unwrap();
+            let document: serde_json::Value = serde_yaml::from_slice(&initial).unwrap();
+            let service = &document["services"]["postgres"];
+            let binding = format!("127.0.0.1:{}:5432", db.port);
+            assert!(service["ports"] == serde_json::json!([binding]));
+            let env = &service["environment"];
+            let password = env["POSTGRES_PASSWORD"].as_str().unwrap();
+            if input.is_some_and(|s| !s.trim().is_empty()) {
+                assert!(password == "custom$$input");
+            } else {
+                assert!(!password.trim().is_empty() && generated.insert(password.to_owned()));
+            }
+            save(true).unwrap();
+            assert!(fs::read(compose).unwrap() == initial);
+            assert!(crate::config::load_from_path(&config).unwrap().database == db);
+        }
+    }
 
     #[test]
     fn reconfigure_org_keeps_existing_binding_and_adds_new_role_definition() {
