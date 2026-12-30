@@ -907,7 +907,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
 cd "$(dirname "$0")" || exit 1
 case "$1 $2" in
 "status ") echo 'Status: Ready';;
-"url ") echo 'https://example.ts.net:7443';;
+"url ") echo 'https://node-a.tail1234.ts.net:7443';;
 "display add") touch virtual;;
 "display remove")
     test ! -f fail-remove || exit 1
@@ -986,6 +986,7 @@ esac
             test_fixtures::rest_for_test,
         };
         for case in ["local", "restart", "remote", "late", "mac"] {
+            let root = crate::config::TestRuntimeRootGuard::new();
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             let channel = 7_896_451;
@@ -996,7 +997,6 @@ esac
                 None,
             )
             .await;
-            let root = tempfile::tempdir().unwrap();
             let tool = root.path().join("tailremote");
             let install = |status: &str, url: &str| {
                 let script = format!(
@@ -1022,6 +1022,7 @@ esac
             .await;
             let _rest = rest_for_test(bot.http.clone());
             let runtime = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
+            assert!(queue_texts(&runtime, channel).await.is_empty(), "{case}");
             let busy = hold_busy_channel(&runtime, channel).await;
             let serve = |path: &std::path::Path, owner: &Arc<HealthRegistry>| {
                 handoff_app(
@@ -1051,10 +1052,10 @@ esac
                 for case in ["missing", "off", "url", "activation"] {
                     match case {
                         "missing" => {}
-                        "off" => install("Action required", "https://example.ts.net"),
-                        "url" => install("Ready", "http://example.ts.net"),
+                        "off" => install("Action required", "https://node-a.tail1234.ts.net"),
+                        "url" => install("Ready", "http://node-a.tail1234.ts.net"),
                         _ => {
-                            install("Ready", "https://example.ts.net");
+                            install("Ready", "https://node-a.tail1234.ts.net");
                             std::fs::write(root.path().join("bring_to_front.fail"), []).unwrap();
                         }
                     }
@@ -1075,7 +1076,7 @@ esac
                 mac_tool(root.path());
                 "00000000-0000-4000-8000-000000000001"
             } else {
-                install("Ready", "https://example.ts.net:7443");
+                install("Ready", "https://node-a.tail1234.ts.net:7443");
                 "DISPLAY1"
             };
             let created = create_link(&app).await;
@@ -1093,7 +1094,7 @@ esac
             let buttons = &card["components"][0]["components"];
             assert_eq!(
                 buttons[0]["url"],
-                format!("https://example.ts.net:7443/display/{display}")
+                format!("https://node-a.tail1234.ts.net:7443/display/{display}")
             );
             assert_eq!(root.path().join("virtual").exists(), case == "mac");
             assert_eq!(buttons[1]["label"], "다 했어요");

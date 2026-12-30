@@ -194,18 +194,18 @@ impl Desktop {
         match virtual_id(&list) {
             Some(d) if id.is_none_or(|id| d["id"] == id) => {
                 tail(&self.tailremote, "display remove").await.ok()?;
+                let frame = &info["frame"];
+                let key = frame["window_id"].to_string();
+                if let Some(target) = frame["window_id"].as_u64()
+                    && let Ok(now) = self.backend.layout(None, target)
+                    && now[&key]["pid"] == frame["pid"]
+                    && now[&key] != *frame
+                {
+                    let _ = call(&self.driver_bin, "set_window_frame", frame.clone()).await;
+                }
             }
             None if list.is_empty() || (id.is_none() && hash.is_some()) => return None,
-            _ => return fs::remove_file(path).ok(),
-        }
-        let frame = &info["frame"];
-        let key = frame["window_id"].to_string();
-        if let Some(target) = frame["window_id"].as_u64()
-            && let Ok(now) = self.backend.layout(None, target)
-            && now[&key]["pid"] == frame["pid"]
-            && now[&key] != *frame
-        {
-            let _ = call(&self.driver_bin, "set_window_frame", frame.clone()).await;
+            _ => {}
         }
         fs::remove_file(path).ok()
     }
