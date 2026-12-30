@@ -6,6 +6,7 @@ use super::{Arc, CancelToken, ChannelId, ProviderKind, SharedData, TmuxCleanupPo
 use super::{StopOutcome, StopTarget, stop_active_turn_on};
 #[cfg(unix)]
 use crate::services::agents::turn::AgentHostedStop;
+use crate::services::chat::shared_state::RuntimeHttpCache;
 use crate::services::provider::{CancelSource, cancel_token_claude_interrupt::StopCancel};
 use crate::services::turn_orchestrator::{
     CancelActiveTurnResult, ChannelMailboxHandle, fenced_execution,
@@ -196,6 +197,7 @@ fn unobserved(channel: ChannelId, error: String) -> StopUnobserved {
 pub enum CommandStop {
     NoActiveTurn,
     SubagentCardsClosed,
+    ContinuationWithdrawn,
     Observed(bool),
     HostRefused,
     ActiveTurnRefused,
@@ -282,6 +284,9 @@ impl ChannelStop {
         until: Option<Instant>,
     ) -> Option<CommandStop> {
         let judgement = Self::judge(shared, provider, channel, None).await;
+        if withdraw_continuation(&shared.http, shared.pg_pool.as_ref(), channel, &judgement).await {
+            return Some(CommandStop::ContinuationWithdrawn);
+        }
         let until = until.filter(|_| *provider == ProviderKind::Codex);
         #[cfg(unix)]
         if let Some(token) = hosted_turn(&judgement) {
@@ -292,6 +297,30 @@ impl ChannelStop {
         }
         None
     }
+}
+
+async fn withdraw_continuation(
+    cache: &RuntimeHttpCache,
+    pool: Option<&sqlx::PgPool>,
+    channel: ChannelId,
+    judgement: &ChannelJudgement,
+) -> bool {
+    if judgement.is_err() {
+        return false;
+    }
+    cache.claude_turns.remove(&channel);
+    let idle = matches!(judgement, Ok(None)) || finished(judgement);
+    let Some(pool) = pool.filter(|_| idle) else {
+        return false;
+    };
+    crate::db::chat_cards::withdraw_continuation(pool, channel.get())
+        .await
+        .inspect_err(|error| tracing::warn!(%channel, %error, "continuation not withdrawn"))
+        .unwrap_or(false)
+}
+
+fn finished(judgement: &ChannelJudgement) -> bool {
+    matches!(judgement, Ok(Some(stop)) if stop.token.is_completion_cleanup())
 }
 
 async fn restarted_stop(
@@ -376,7 +405,10 @@ async fn begin_judged_stop(
     judgement: ChannelJudgement,
     until: Option<Instant>,
 ) -> CommandStop {
-    if matches!(&judgement, Ok(Some(stop)) if stop.token.is_completion_cleanup()) {
+    if withdraw_continuation(&shared.http, shared.pg_pool.as_ref(), channel, &judgement).await {
+        return CommandStop::ContinuationWithdrawn;
+    }
+    if finished(&judgement) {
         return CommandStop::NoActiveTurn;
     }
     #[cfg(unix)]
