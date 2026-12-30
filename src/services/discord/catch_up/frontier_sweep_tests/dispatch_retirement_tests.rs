@@ -142,11 +142,11 @@ async fn phase2_pg_retries_preserve_retirement_and_recover_both_unread_pages_pg(
     let mut history = vec![own_reply(channel, before), human(channel, too_old)];
     fx.sweep(&StrictApi::new(&fx.shared).with_history(channel, history.clone()))
         .await;
-    assert_eq!(progress::read(&fx.provider, channel), Some(too_old.get()));
+    assert_eq!(progress::read(channel), Some(too_old.get()));
     history.push(human(channel, discarded));
     fx.queue(channel, discarded).await;
     clear_channel_discarding_catch_up_backlog(&fx.shared, &fx.provider, channel).await;
-    assert_eq!(progress::read(&fx.provider, channel), Some(discarded.get()));
+    assert_eq!(progress::read(channel), Some(discarded.get()));
 
     let held = scan_pool.acquire().await.unwrap();
     let unread = [id(4, 100), id(5, 80)];
@@ -248,7 +248,7 @@ async fn phase2_receipt_retry_keeps_phase1_retirement_and_discard_pg() {
     }));
     await_within(fx.retry_sweep(&interrupted, channel), WAIT_CAP).await;
     assert_eq!(accepted(&interrupted), [discarded.get()]);
-    assert_eq!(progress::read(&fx.provider, channel), Some(too_old.get()));
+    assert_eq!(progress::read(channel), Some(too_old.get()));
     drop(outage.lock().unwrap().take().unwrap());
 
     history.push(human(channel, late));
@@ -333,7 +333,7 @@ async fn phase1_receipt_retry_respects_concurrent_discard_pg() {
     )
     .await;
     assert!(accepted(&interrupted).is_empty());
-    assert_eq!(progress::read(&fx.provider, channel), Some(discarded.get()));
+    assert_eq!(progress::read(channel), Some(discarded.get()));
 
     let recovered = StrictApi::new(&fx.shared).with_history(channel, history);
     fx.retry_sweep(&recovered, channel).await;
@@ -406,7 +406,7 @@ async fn i7441a2_failed_dispatch_is_retired_without_settlement_pg() {
             completed_turn_ledger::settled_user_msg_ids(&fx.provider, channel.get()).is_empty(),
             "dispatch cannot prove a delivered body"
         );
-        assert!(progress::read(&fx.provider, channel).is_some_and(|after| after >= message.get()));
+        assert!(progress::read(channel).is_some_and(|after| after >= message.get()));
     }
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM relay_dead_letter")
         .fetch_one(&pool)
@@ -499,7 +499,7 @@ async fn agy_receipt_retry_without_progress_does_not_replay_old_input_pg() {
         "replayed historical input {:?}",
         accepted(&api)
     );
-    assert_eq!(progress::read(&fx.provider, channel), Some(old.get()));
+    assert_eq!(progress::read(channel), Some(old.get()));
     scan_pool.close().await;
     pool.close().await;
     db.drop().await;

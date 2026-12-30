@@ -334,7 +334,7 @@ async fn catch_up_frontier_passes_an_input_the_v2_file_settled() {
     let api = StrictApi::new(&fx.shared).with_history(channel_id, history);
     fx.sweep(&api).await;
     assert_eq!(api.enqueue_log(), Vec::<EnqueueRecord>::new());
-    let progress = crate::services::chat::catch_up::scan_progress::read(&fx.provider, channel_id);
+    let progress = crate::services::chat::catch_up::scan_progress::read(channel_id);
     assert_eq!(progress, Some(reply.get()), "the scanner cursor passes it");
     assert_eq!(
         fx.surfaces(channel_id),
@@ -398,7 +398,7 @@ async fn catch_up_does_not_reinject_told_retained_input_at_300_seconds() {
         api.enqueue_log().is_empty(),
         "no attempt to reinject the input"
     );
-    assert_eq!(scan_progress::read(&fx.provider, channel), Some(held.get()));
+    assert_eq!(scan_progress::read(channel), Some(held.get()));
     assert_eq!(std::fs::read(path).unwrap(), saved);
 }
 
@@ -670,7 +670,7 @@ async fn catch_up_frontier_keeps_owed_retained_input_open() {
 
         assert_phase1_read(&api, after(before), &[held, reply]);
         assert_eq!(
-            scan_progress::read(&fx.provider, channel),
+            scan_progress::read(channel),
             Some(frontier.get()),
             "{notice:?}"
         );
