@@ -100,10 +100,13 @@ hub's ID and validated Tailnet origin. The join command uses the hub's own
 PostgreSQL host and port when they are not loopback, unspecified or a socket.
 Otherwise it uses an explicit tailnet address in `listen_addresses`, with the
 server's port. If the database listens only on loopback, or on an IPv4 wildcard
-that names no address, the guide instead returns a tunnel target on
-`127.0.0.1:15433`. `postgres_tunnel` then holds the SSH command to open first and
-the Windows command that registers the tunnel and runner for automatic startup.
-Both forward to the loopback address the database actually listens on.
+that names no address, the hub suggests a loopback tunnel starting at port 15433.
+Before opening it, run the guide's PowerShell or Perl command **on the new device**.
+Enter the result in **Local port on the new device**. Leaving it blank uses 15433.
+The guide applies that port to SSH, `cluster join` and Windows automatic startup.
+The remote database address and port stay unchanged. The check does not reserve
+the port. Give Windows and WSL different local ports even if one is offline.
+If you reload the page while the tunnel is open, enter its existing port again.
 The SSH alias stays a placeholder for the operator. Without any of these it
 reports `postgres_target_unavailable`. Do not change a loopback-only database
 into a network listener.

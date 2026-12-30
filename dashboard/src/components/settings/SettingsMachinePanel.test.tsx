@@ -31,7 +31,10 @@ const listing = { cluster: { enabled: true, local_instance_id: "leader" }, nodes
 ] };
 const join = { status: "ready", hub_instance_id: "hub", hub_tailnet_origin: "https://node-a.tail1234.ts.net",
   postgres: { host: "127.0.0.1", port: 15433, database: "cluster_data" },
-  postgres_tunnel: { open_command: "open-tunnel <alias>", autostart_command: "register-autostart <alias>" },
+  postgres_tunnel: {
+    open_command: "ssh -N -L '127.0.0.1:15433:localhost:15433' <alias>",
+    autostart_command: "register -DatabaseLocalPort 15433 -DatabaseRemotePort 15433 <alias>",
+  },
   trusted_forward_origin: "https://node-a.tail1234.ts.net" };
 const privateValue = "fixture-do-not-render";
 
@@ -125,7 +128,7 @@ it("builds the join command only from a verified hub and a valid origin", async 
   const instructions = container.querySelector<HTMLElement>('[aria-label="Device join instructions"]')!;
   expect(instructions.textContent).toContain(join.hub_tailnet_origin);
   expect(instructions.textContent).toContain("DATABASE_URL");
-  const [id, origin] = [...instructions.querySelectorAll("input")];
+  const [id, origin, port] = [...instructions.querySelectorAll("input")];
   const type = (input: HTMLInputElement, value: string) => act(async () => {
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -138,6 +141,21 @@ it("builds the join command only from a verified hub and a valid origin", async 
   expect(commands.slice(0, 3)).toEqual([join.postgres_tunnel.open_command, "agentdesk cluster join '--hub-id=hub' '--hub-origin=https://node-a.tail1234.ts.net' '--runner-id=new-runner' '--runner-origin=https://100.64.0.11' '--pg-host=127.0.0.1' '--pg-port=15433' '--pg-database=cluster_data' --pg-tunnel", join.postgres_tunnel.autostart_command]);
   expect(instructions.textContent).toContain("trusted_forward_origin: https://100.64.0.11");
   expect(instructions.textContent).not.toContain(privateValue);
+  expect(port).toBeDefined();
+  await type(port, "65536");
+  expect(instructions.textContent).not.toContain("agentdesk cluster join");
+  await type(port, "15434");
+  joinReplies.push(join);
+  await act(async () => { await client.refetchQueries({ queryKey: ["cluster-join-instructions"] }); });
+  await until(() => instructions.textContent?.includes("agentdesk cluster join"));
+  expect(instructions.textContent).toContain("ssh -N -L '127.0.0.1:15434:localhost:15433' <alias>");
+  expect(instructions.textContent).toContain("'--pg-port=15434'");
+  expect(instructions.textContent).toContain("-DatabaseLocalPort 15434 -DatabaseRemotePort 15433");
+  await act(async () => { client.setQueryData(["cluster-join-instructions"], { ...join, postgres_tunnel: null,
+    postgres: { ...join.postgres, host: "shared-db", port: 5432 } }); });
+  await until(() => instructions.textContent?.includes("'--pg-port=5432'"));
+  expect(instructions.querySelectorAll("input")).toHaveLength(2);
+  expect(instructions.textContent).not.toContain("--pg-tunnel");
 });
 
 it("rechecks only the selected device, keeps newer evidence, and recovers after offline and timeout failures", async () => {
