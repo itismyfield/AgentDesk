@@ -6,6 +6,7 @@ use super::{Arc, CancelToken, ChannelId, ProviderKind, SharedData, TmuxCleanupPo
 use super::{StopOutcome, StopTarget, stop_active_turn_on};
 #[cfg(unix)]
 use crate::services::agents::turn::AgentHostedStop;
+use crate::services::chat::shared_state::RuntimeHttpCache;
 use crate::services::provider::{CancelSource, cancel_token_claude_interrupt::StopCancel};
 use crate::services::turn_orchestrator::{
     CancelActiveTurnResult, ChannelMailboxHandle, fenced_execution,
@@ -283,7 +284,7 @@ impl ChannelStop {
         until: Option<Instant>,
     ) -> Option<CommandStop> {
         let judgement = Self::judge(shared, provider, channel, None).await;
-        if withdraw_continuation(shared, provider, channel, &judgement).await {
+        if withdraw_continuation(&shared.http, shared.pg_pool.as_ref(), channel, &judgement).await {
             return Some(CommandStop::ContinuationWithdrawn);
         }
         let until = until.filter(|_| *provider == ProviderKind::Codex);
@@ -299,16 +300,16 @@ impl ChannelStop {
 }
 
 async fn withdraw_continuation(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
+    cache: &RuntimeHttpCache,
+    pool: Option<&sqlx::PgPool>,
     channel: ChannelId,
     judgement: &ChannelJudgement,
 ) -> bool {
-    if *provider != ProviderKind::Claude || judgement.is_err() {
+    if judgement.is_err() {
         return false;
     }
-    shared.http.claude_turns.remove(&channel);
-    let Some(pool) = &shared.pg_pool else {
+    cache.claude_turns.remove(&channel);
+    let Some(pool) = pool else {
         return false;
     };
     crate::db::chat_cards::withdraw_continuation(pool, channel.get())
@@ -403,7 +404,7 @@ async fn begin_judged_stop(
     judgement: ChannelJudgement,
     until: Option<Instant>,
 ) -> CommandStop {
-    if withdraw_continuation(shared, provider, channel, &judgement).await {
+    if withdraw_continuation(&shared.http, shared.pg_pool.as_ref(), channel, &judgement).await {
         return CommandStop::ContinuationWithdrawn;
     }
     if finished(&judgement) {
