@@ -32,16 +32,13 @@ fn check_delivery_options(
     Ok(())
 }
 
-fn can_steer(source: Option<&str>, metadata: Option<&serde_json::Value>) -> bool {
-    use crate::services::routines::discord_port::RoutineTurnStartRequest;
+pub(in crate::services::chat::input::start) fn can_steer(
+    source: Option<&str>,
+    metadata: Option<&serde_json::Value>,
+) -> bool {
     check_delivery_options(metadata).is_ok()
-        && source != Some(RoutineTurnStartRequest::SOURCE)
         && !InterruptPolicy::waits_for_turn(metadata)
-        && !metadata.is_some_and(|metadata| {
-            ["routine_id", "routine_run_id", "routine_run_mode"]
-                .iter()
-                .any(|key| metadata.get(*key).is_some())
-        })
+        && !crate::domain::agent_handoff::is_routine_input(source, metadata)
 }
 
 fn frame(

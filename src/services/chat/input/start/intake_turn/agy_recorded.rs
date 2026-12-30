@@ -12,7 +12,10 @@ use super::{
     ProviderKind, SharedData,
     intake_turn::replay_start::{OwnedEnd, SetupError, TRANSITION_BUSY, settle_owner_setup},
 };
-use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy, steering::owns_message};
+use crate::services::agy_acp::{
+    ProviderTurnRequest, ToolPolicy,
+    recorded_steering::{SteeringOffer, prior_offer},
+};
 pub use crate::services::chat::agy_delivery::projection::AgyProjection;
 use crate::services::chat::agy_delivery::{
     LatePort, projection::execution_of, recovery_ports::ChannelLeases,
@@ -279,11 +282,20 @@ impl Candidate {
             .pg_pool
             .as_ref()
             .ok_or("agy recorded PG is unavailable")?;
-        if owns_message(pool, channel, message.get())
-            .await
-            .map_err(|error| error.to_string())?
+        match prior_offer(
+            pool,
+            channel,
+            message.get(),
+            shared.provider.clone(),
+            crate::services::chat::runtime_store::dispatched::record_joined,
+        )
+        .await
         {
-            return Err(SetupError::AlreadySettled(SettledInput::Reported));
+            SteeringOffer::Joined => {
+                return Err(SetupError::AlreadySettled(SettledInput::Reported));
+            }
+            SteeringOffer::Held => return Err(SetupError::PreviousTurnOpen),
+            SteeringOffer::Queue => {}
         }
         let nonce = input
             .cancel

@@ -94,7 +94,7 @@ enum WakeResult {
     Accepted,
     Progress,
     Rejected,
-    InvalidReply(&'static str),
+    Failed(&'static str),
     Unknown,
     Busy,
 }

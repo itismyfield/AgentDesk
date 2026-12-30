@@ -87,6 +87,23 @@ fn is_front(a: &Front, b: &Front) -> bool {
 
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
+impl PendingQueueItem {
+    pub fn is_message(&self) -> bool {
+        self.queued_execution().is_none_or(|ctx| {
+            matches!(ctx["origin"].as_str(), Some("imessage" | "headless"))
+                && !crate::domain::agent_handoff::is_routine_input(
+                    ctx["source"].as_str(),
+                    ctx.get("metadata"),
+                )
+        })
+    }
+
+    pub fn queued_execution(&self) -> Option<&serde_json::Value> {
+        self.matching_queued_binds()
+            .find_map(AdmissionBind::execution)
+    }
+}
+
 impl ChannelMailboxHandle {
     pub fn person_input(context: Option<&serde_json::Value>) -> bool {
         context.is_none_or(|context| {
@@ -236,17 +253,25 @@ impl Owner {
     }
 
     pub fn prefer_person(&mut self, held: &Front) -> Result<bool, String> {
-        if self.effort_blocks(None)
-            || !self.front().is_some_and(|front| is_front(&front, held))
-            || self.person_at(0)
-            || self.seed_front()
-        {
+        if !self.front().is_some_and(|front| is_front(&front, held)) || self.person_at(0) {
             return Ok(false);
         }
         let Some(index) = (1..self.snapshot.items.len()).find(|index| self.person_at(*index))
         else {
             return Ok(false);
         };
+        self.promote(index)
+    }
+
+    pub fn promote(&mut self, index: usize) -> Result<bool, String> {
+        if index == 0
+            || index >= self.snapshot.items.len()
+            || self.front().is_none()
+            || self.effort_blocks(None)
+            || self.seed_front()
+        {
+            return Ok(false);
+        }
         let mut next = self.snapshot.clone();
         next.items[..=index].rotate_right(1);
         self.commit(next)?;

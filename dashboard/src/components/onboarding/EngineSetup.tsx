@@ -57,7 +57,7 @@ export function useEngineSetup(enabled: boolean, engine: string | null, setEngin
 
 function InstallAction({ install, id, setup, tr }: { install: EngineInstall; id: string; setup: EngineSetup; tr: Tr }) {
   return install.kind === "open" ? (
-    <a href={install.value} target="_blank" rel="noreferrer" className={`${btnSecondary} mt-2`}>{tr("공식 받는 곳 열기", "Open the official download page")}</a>
+    <a href={install.value} target="_blank" rel="noreferrer" className={`${btnSecondary} mt-2`}>{tr("공식 다운로드 페이지", "Open the official download page")}</a>
   ) : (
     <>
       <code className="mt-2 block text-xs [overflow-wrap:anywhere]">{install.value}</code>

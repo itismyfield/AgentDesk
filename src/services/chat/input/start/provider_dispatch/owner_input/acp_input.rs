@@ -54,6 +54,23 @@ pub(in crate::services::chat) async fn hold(
     Err(Failure::veto(busy))
 }
 
+pub(in crate::services::chat) fn steerable(item: &PendingQueueItem) -> bool {
+    let context = item.queued_execution();
+    let eligible = match (InputOrigin::from_context(context), context) {
+        (InputOrigin::Discord, None) => true,
+        (InputOrigin::HttpStart, Some(ctx)) => super::super::super::headless_turn::can_steer(
+            ctx["source"].as_str(),
+            ctx.get("metadata"),
+        ),
+        _ => false,
+    };
+    eligible
+        && item.pending_uploads.is_empty()
+        && !item.text.trim().is_empty()
+        && !crate::services::chat::actions::is_text_command(&item.text)
+        && !crate::services::agy_acp::plan::independent_task(&ProviderKind::Antigravity, &item.text)
+}
+
 pub(super) async fn wait_for_turn(
     shared: &Shared,
     mailbox: &ChannelMailboxHandle,
@@ -61,7 +78,8 @@ pub(super) async fn wait_for_turn(
     front: &Front,
     context: Option<&serde_json::Value>,
 ) -> Result<bool, Failure> {
-    use crate::services::agy_acp::{plan::independent_task, recorded_steering::SteeringOffer};
+    use crate::domain::ids::MessageId;
+    use crate::services::agy_acp::recorded_steering::SteeringOffer;
     use crate::services::chat::input::receive::busy_inject::acp_steer;
     let Some(pool) = shared.pg_pool.as_ref() else {
         return Ok(false);
@@ -71,24 +89,15 @@ pub(super) async fn wait_for_turn(
     if shared.provider == ProviderKind::Antigravity
         && let Some(seat) = active(channel)
         && !ingress::restart_held(shared, id)
-        && item.pending_uploads.is_empty()
-        && !item.text.trim().is_empty()
-        && !crate::services::chat::actions::is_text_command(&item.text)
-        && !independent_task(&shared.provider, &item.text)
+        && steerable(item)
         && acp_steer::steerable(&shared.provider, channel)
         && let Some(input) = queued_input(shared, id, item, context).await?
     {
         let claim = claim_turn(mailbox, item.message_id, front)
             .await?
             .ok_or("front changed")?;
-        let offer = Box::pin(acp_steer::submit(
-            shared,
-            (channel, &seat),
-            pool,
-            item.message_id,
-            input,
-        ))
-        .await;
+        let target = (channel, seat.as_ref());
+        let offer = acp_steer::submit(shared, target, pool, item.message_id, input).await;
         if offer == SteeringOffer::Joined {
             mailbox
                 .v2_request(move |slot| {
@@ -101,15 +110,23 @@ pub(super) async fn wait_for_turn(
                     .confirm_discord_injection(
                         &shared.provider,
                         id,
-                        crate::domain::ids::MessageId::new(item.message_id),
+                        MessageId::new(item.message_id),
                     )
                     .await;
             }
             return Ok(true);
         }
-        return hold(mailbox, front.clone(), Some(claim.number()), false)
-            .await
-            .map(|_| false);
+        let held = hold(mailbox, front.clone(), Some(claim.number()), false).await;
+        if offer == SteeringOffer::Held {
+            use crate::services::chat::input::receive::busy_inject::UNCONFIRMED_NOTICE;
+            use crate::services::chat::queue::input_owner::hold_once::{Episode, effects_repeated};
+            let error = Failure::from(UNCONFIRMED_NOTICE);
+            if !effects_repeated(channel, Episode::of(mailbox, channel, front, &error)) {
+                let _ = shared.say(id, UNCONFIRMED_NOTICE, true).await;
+            }
+            return Err(error);
+        }
+        return held.map(|_| false);
     }
     let open = match crate::config::runtime_root() {
         Some(root) => tokio::task::spawn_blocking(move || unfinished(&root, channel)).await,

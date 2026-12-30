@@ -25,6 +25,23 @@ fn holds(wait: &RetryWait, front: &Front) -> bool {
     wait.ticket == front.0 && wait.front == refused::refused_member(&front.1)
 }
 
+impl RetryWait {
+    fn supervised(&self) -> bool {
+        self.project_notice_at_ms.is_some() || matches!(self.cause, RetryCause::FirstScreen { .. })
+    }
+
+    fn due(&self) -> Option<u64> {
+        (self.armed && !self.supervised()).then_some(self.due_at_ms)
+    }
+
+    fn consume(&mut self) {
+        if self.cause != RetryCause::IdleUnobserved {
+            self.attempts = self.attempts.saturating_add(1);
+        }
+        self.armed = false;
+    }
+}
+
 impl Owner {
     pub fn retry_waiting(&self, front: &Front) -> bool {
         let wait = self.snapshot.retry_wait();
@@ -45,11 +62,30 @@ impl Owner {
     }
 
     pub fn first_screen(&self) -> Option<&str> {
+        self.snapshot
+            .retry_wait()
+            .filter(|wait| wait.armed && wait.supervised())?
+            .cause
+            .nonce()
+    }
+
+    pub fn missing_start(&self, now: u64) -> Option<&str> {
         let wait = self.snapshot.retry_wait()?;
-        match &wait.cause {
-            RetryCause::FirstScreen { nonce } if wait.armed => Some(nonce),
-            _ => None,
-        }
+        wait.project_notice_at_ms
+            .filter(|at| wait.armed && now >= *at)?;
+        wait.cause.nonce()
+    }
+
+    pub fn wait_for_project_start(
+        &mut self,
+        front: &Front,
+        cause: RetryCause,
+        now: u64,
+        started: u64,
+    ) -> Result<(), String> {
+        let notice_at = started.saturating_add(hold_notice::HOLD_NOTICE_MS[1]);
+        self.enter_retry_wait(front, cause, now, Some(notice_at))?;
+        self.hold_front(front)
     }
 
     pub fn observe_first_screen(&mut self, nonce: &str, screen: Screen) -> Result<bool, String> {
@@ -63,13 +99,26 @@ impl Owner {
         let now = origin::now_ms();
         match screen {
             Screen::Ready if !self.front_outstanding() => self.disarm(|wait| holds(wait, &front)),
+            Screen::Gone
+                if self
+                    .snapshot
+                    .retry_wait()
+                    .is_some_and(|wait| wait.project_notice_at_ms.is_some()) =>
+            {
+                let mut next = self.snapshot.clone();
+                next.retry_wait_mut().ok_or("missing start wait")?.consume();
+                self.commit(next)?;
+                Ok(true)
+            }
             Screen::Gone => {
                 self.retain_host_front(&front, now, "first_screen_closed")?;
                 Ok(true)
             }
             Screen::Blocked if waiting.is_none() => {
-                let nonce = nonce.to_owned();
-                self.enter_retry_wait(&front, RetryCause::FirstScreen { nonce }, now)?;
+                let cause = RetryCause::FirstScreen {
+                    nonce: nonce.to_owned(),
+                };
+                self.enter_retry_wait(&front, cause, now, None)?;
                 Ok(false)
             }
             _ => Ok(false),
@@ -103,7 +152,7 @@ impl Owner {
             },
         );
         if decision == Disposition::RetryWithCap {
-            self.enter_retry_wait(front, RetryCause::IdleUnobserved, now)?;
+            self.enter_retry_wait(front, RetryCause::IdleUnobserved, now, None)?;
             return Ok(true);
         }
         if staged {
@@ -128,7 +177,7 @@ impl Owner {
         if !granted {
             return Ok(None);
         }
-        self.enter_retry_wait(front, cause, now)
+        self.enter_retry_wait(front, cause, now, None)
     }
 
     pub fn enter_retry_wait_claimed(
@@ -140,7 +189,7 @@ impl Owner {
         if !self.owns_claim(front, number) {
             return Ok(None);
         }
-        self.enter_retry_wait(front, cause, now)
+        self.enter_retry_wait(front, cause, now, None)
     }
 
     fn enter_retry_wait(
@@ -148,6 +197,7 @@ impl Owner {
         front: &Front,
         cause: RetryCause,
         now: u64,
+        project_notice_at_ms: Option<u64>,
     ) -> Result<Option<u64>, String> {
         let member = refused::refused_member(&front.1);
         let matches_front = |ticket: &Option<String>, stored: &RefusedMember| {
@@ -175,7 +225,8 @@ impl Owner {
             previous.is_some_and(|wait| wait.cause == cause && unproven_at_max_delay(wait));
         let cap = HOST_RETRY_CAP + u32::from(same_at_max);
         let idle_observer = cause == RetryCause::IdleUnobserved;
-        let first_screen = matches!(cause, RetryCause::FirstScreen { .. });
+        let first_screen =
+            project_notice_at_ms.is_some() || matches!(cause, RetryCause::FirstScreen { .. });
         if !idle_observer
             && !first_screen
             && resolve(
@@ -227,6 +278,7 @@ impl Owner {
             wait_seq,
             cause,
             due_at_ms: now.saturating_add(backoff),
+            project_notice_at_ms,
             attempts,
             armed: true,
         });
@@ -299,9 +351,7 @@ impl Owner {
     }
 
     pub(super) fn retry_due(&self) -> Option<u64> {
-        let wait = self.snapshot.retry_wait();
-        wait.filter(|wait| wait.armed && self.first_screen().is_none())
-            .map(|wait| wait.due_at_ms)
+        self.snapshot.retry_wait().and_then(RetryWait::due)
     }
 }
 
@@ -317,16 +367,11 @@ impl SnapshotV2 {
     }
 
     pub(super) fn consume_retry_due(&mut self, now: u64) {
-        let due = self.retry_wait_mut();
-        if let Some(wait) = due.filter(|wait| {
-            wait.armed
-                && !matches!(wait.cause, RetryCause::FirstScreen { .. })
-                && now >= wait.due_at_ms
-        }) {
-            if wait.cause != RetryCause::IdleUnobserved {
-                wait.attempts = wait.attempts.saturating_add(1);
-            }
-            wait.armed = false;
+        if let Some(wait) = self
+            .retry_wait_mut()
+            .filter(|wait| wait.due().is_some_and(|due| due <= now))
+        {
+            wait.consume();
         }
     }
 

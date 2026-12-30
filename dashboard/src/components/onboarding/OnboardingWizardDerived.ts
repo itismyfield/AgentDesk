@@ -224,15 +224,15 @@ export function buildOnboardingWizardDerived({
       detail: hasSelectedGuild
         ? newChannelCount > 0
           ? tr(
-              `에이전트 ${channelAssignments.length}개를 채널에 잇고 새 채널 ${newChannelCount}개를 만들어요.`,
+              `에이전트 ${channelAssignments.length}개를 채널에 연결하고 새 채널 ${newChannelCount}개를 만들어요.`,
               `Agents linked to channels: ${channelAssignments.length}. New channels created: ${newChannelCount}.`,
             )
           : tr(
-              `에이전트 ${channelAssignments.length}개를 고른 채널에 이어요.`,
+              `에이전트 ${channelAssignments.length}개를 고른 채널에 연결해요.`,
               `Agents linked to the channels you chose: ${channelAssignments.length}.`,
             )
         : tr(
-            "서버를 골라야 채널을 만들거나 이을 수 있어요.",
+            "서버를 고르면 채널을 만들거나 연결할 수 있어요.",
             "Choose a server to create or link channels.",
           ),
     },

@@ -27,8 +27,10 @@ use super::{Data, Error, SharedData, formatting::text_reply, pg_wakeup};
 use crate::config::session_hosts::local_node;
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::db::postgres::shared_config;
+use crate::domain::message_split::{byte_index_at_discord_message_units, discord_message_units};
 use crate::domain::provider::ProviderKind;
 use crate::domain::tool_summary::{choice_text, permission_text};
+use crate::domain::tool_text::CardChanges;
 use crate::services::channel_roles::config_projection::{binding_provider, find_channel_binding};
 use crate::services::claude_tui::composer_lock::try_with_composer_mutation_lock;
 use crate::services::claude_tui::hook_server::{
@@ -39,6 +41,7 @@ use crate::services::session_host::model::BlockedKind;
 use crate::services::session_host::registry::CoreExecution;
 use crate::services::session_host::{HostKey, HostMutation, HostStatusObservation};
 
+const ATTACHMENT_FAILED: &str = "전체 명령을 첨부하지 못해 거절만 가능해요.";
 const COMMAND: &str = "command.txt";
 const PREFIX: &str = "sc:";
 const CHOICE: &str = "session_choice";
@@ -86,6 +89,8 @@ impl Answer {
 struct Prompt {
     #[serde(default)]
     first_screen: bool,
+    #[serde(default)]
+    missing_start: bool,
     title: String,
     text: String,
     note: Option<String>,
@@ -100,11 +105,61 @@ struct Prompt {
 }
 
 impl Prompt {
-    fn withhold(&mut self) {
+    fn attachment_failed(&mut self) {
         self.file = None;
-        self.text = "요청을 모두 보여 드릴 수 없어 내용을 가렸어요.".into();
-        self.note = Some("전체 요청을 확인할 수 없어 거절만 가능해요.".into());
         self.choices.retain(|a| *a == Answer::Deny);
+        self.note = Some(ATTACHMENT_FAILED.into());
+    }
+
+    fn previously_failed(&self, stored: &Self) -> bool {
+        self.file.is_some()
+            && stored.note.as_deref() == Some(ATTACHMENT_FAILED)
+            && self.text == stored.text
+            && self
+                .request
+                .as_ref()
+                .zip(stored.request.as_ref())
+                .is_some_and(|(new, old)| new.1 == old.1)
+    }
+
+    fn show_permission(&mut self, intro: String, detail: String) {
+        let result = released_answer(u64::MAX, "이번 한 번 허용");
+        let reserved = format!("### {}\n{intro}\n```\n\n```\n{result}", self.title);
+        let room = super::a2ui::TEXT_LIMIT.saturating_sub(discord_message_units(&reserved));
+        let display = if discord_message_units(&detail) > room {
+            let preview = preview(&detail, room.saturating_sub(64).min(900));
+            self.file = Some(detail);
+            preview
+        } else {
+            detail
+        };
+        self.text = format!("{intro}\n```\n{display}\n```");
+    }
+}
+
+fn preview(text: &str, limit: usize) -> String {
+    let end = byte_index_at_discord_message_units(text, limit);
+    if end == text.len() {
+        text.to_owned()
+    } else {
+        format!("{}…", &text[..end])
+    }
+}
+
+fn reason_text(reason: Option<&str>, private: bool, changes: &mut CardChanges) -> String {
+    let Some(reason) = reason.filter(|s| !s.trim().is_empty()) else {
+        return "요청에 이유가 없어요.".into();
+    };
+    let lower = reason.to_ascii_lowercase();
+    if lower.contains("shell")
+        && (lower.contains("pars") || lower.contains("interpret"))
+        && (lower.contains("delet") || lower.contains("remov") || lower.contains("rm "))
+    {
+        "셸이 명령을 어떻게 읽을지 확실하지 않아 위험한 삭제가 있는지 확인할 수 없어요.".into()
+    } else if private {
+        "실행 컴퓨터의 창에서 이유를 확인해 주세요.".into()
+    } else {
+        preview(&collapsed(&permission_text(reason, changes)), 400)
     }
 }
 
@@ -208,8 +263,7 @@ fn repository_scope(dir: &Path) -> Option<String> {
         return None;
     }
     let path = common.parent()?.to_str()?;
-    (choice_text(path).1 && !path.chars().any(char::is_control))
-        .then(|| format!("신뢰하면 이 저장소 전체를 믿어요.\n```\n{path}\n```\n"))
+    (!path.chars().any(char::is_control)).then(|| path.to_owned())
 }
 
 fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool) -> Option<Prompt> {
@@ -228,32 +282,61 @@ fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool)
     let node = &window.owner.owner_node;
     if !dir.is_absolute()
         || node.is_empty()
-        || !choice_text(path).1
         || !choice_text(node).1
         || path.chars().chain(node.chars()).any(char::is_control)
     {
         return None;
     }
-    let scope = if claude {
-        repository_scope(&dir)
-            .unwrap_or_else(|| "저장소와 홈 폴더가 함께 포함될 수 있어요. ".into())
+    let mut changes = CardChanges::default();
+    let path = permission_text(path, &mut changes);
+    let scope = if claude && let Some(repo) = repository_scope(&dir) {
+        let repo = permission_text(&repo, &mut changes);
+        format!("신뢰 범위는 이 저장소 전체예요.\n```\n{repo}\n```\n")
+    } else if claude {
+        "저장소와 홈 폴더가 함께 포함될 수 있어요. ".into()
     } else {
         String::new()
     };
     prompt.text = format!(
-        "{TRUST}\n컴퓨터 {node}\n```\n{path}\n```\n{scope}신뢰하면 폴더 설정과 훅이 명령을 실행할 수 있어요. 터미널 목록에서 직접 확인할 수도 있어요."
+        "{TRUST} 폴더 설정과 훅이 명령을 실행할 수 있어요.\n컴퓨터 {node}\n```\n{path}\n```\n{scope}{}\n터미널 목록에서 직접 확인할 수도 있어요.",
+        changes.summary()
     );
-    prompt.text = prompt
-        .text
-        .replace('@', "@\u{200b}")
-        .replace("://", ":/\u{200b}/");
+    if !changes.unchanged_except_home() || discord_message_units(&prompt.text) > 3800 {
+        return None;
+    }
     prompt.down = claude;
     prompt.choices = vec![Answer::Trust, Answer::Deny];
     Some(prompt)
 }
 
+pub(super) async fn active_project_thread(
+    pool: &PgPool,
+    channel: u64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
+             WHERE r.state <> 'settled' AND r.revoked_at IS NULL AND r.evidence->>'thread_id' = $1
+               AND i.status NOT IN ('cancelled', 'done', 'failed')
+               AND r.evidence->>'cancel' IS DISTINCT FROM 'true')",
+    )
+    .bind(channel.to_string())
+    .fetch_one(pool)
+    .await
+}
+
 fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     use BlockedKind::*;
+    if window.first_screen && window.record.is_none() {
+        let text = "시작하지 못함 · Claude에서 시작 신호가 오지 않았어요. 작업을 실행한 컴퓨터에서 Claude 창을 열고 로그인, 폴더 신뢰, 첫 안내 중 화면에 나온 절차를 마쳐 주세요. 시작 신호가 오면 작업을 이어 가요.";
+        return project.then(|| Prompt {
+            first_screen: true,
+            missing_start: true,
+            title: "Claude 시작 대기".into(),
+            text: text.into(),
+            waiting: Some(text.into()),
+            ..Default::default()
+        });
+    }
     let record = window.record.as_ref();
     let message = record.map_or("", |r| r.message());
     let choice = window.question.as_ref().map(|q| &q.request);
@@ -263,18 +346,30 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         None => record.and_then(|r| r.kind),
     };
     let claude = window.owner.provider == "claude";
-    let (kind_name, action) = match kind {
+    let (kind_name, why, action) = match kind {
         _ if !claude && !project && choice.is_none() && kind != Some(Permission) => return None,
-        Some(Question) => ("질문", "질문에 답해 주세요."),
-        Some(Permission) if window.folder_trust() => ("권한 요청", TRUST),
-        Some(Permission) if choice.is_none() => (
+        Some(Question) => ("질문", "선택지를 확인하지 못했어요.", "답해 주세요."),
+        Some(Permission) if window.folder_trust() => (
             "권한 요청",
-            "권한을 직접 선택해 주세요. 진행 중인 본 작업은 `!stop`으로 멈출 수 있어요.",
+            "폴더 설정과 훅이 명령을 실행할 수 있어요.",
+            TRUST,
         ),
-        Some(Permission) => ("권한 요청", "권한을 허용할지 직접 선택해 주세요."),
+        Some(Permission) => (
+            "권한 요청",
+            "요청 이유와 선택지를 확인하지 못했어요.",
+            "허용하거나 거절해 주세요. 진행 중인 작업은 `!stop`으로 멈출 수 있어요.",
+        ),
         _ if !project && !window.first_screen => return None,
-        Some(Auth) => ("로그인 요청", "로그인해 주세요."),
-        None => ("확인 요청", "초기 설정을 확인해 주세요."),
+        Some(Auth) => ("로그인 요청", "계정 확인이 필요해요.", "로그인해 주세요."),
+        None => (
+            if window.first_screen {
+                "초기 설정"
+            } else {
+                "확인 요청"
+            },
+            "어떤 확인이 필요한지 전달받지 못했어요.",
+            "안내를 확인해 주세요.",
+        ),
     };
     let provider = match window.owner.provider.as_str() {
         "claude" => "Claude",
@@ -289,25 +384,34 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             .and_then(|r| r.window_stamp()),
         ..Default::default()
     };
-    if window.first_screen || (kind == Some(Permission) && choice.is_none()) {
-        prompt.text = format!(
-            "{kind_name} 단계에서 멈췄어요. 터미널 목록에서 이 대화의 {provider} 창을 열고 {action}"
-        );
-        prompt.waiting = project.then(|| prompt.text.clone());
-        return Some(prompt);
-    }
-    prompt.waiting = match kind {
-        Some(Permission) if project => Some(format!("{kind_name} · {action}")),
-        _ if project && choice.is_none() => Some(format!(
-            "{kind_name} · {} 터미널 목록에서 이 스레드의 {provider} 세션을 열어 답해 주세요.",
-            choice_text(message).0
-        )),
-        _ => None,
-    };
-    prompt.text = "터미널에서 답해 주세요. 어떤 요청인지 확인되면 여기에 버튼이 생겨요.".into();
     let request = choice.cloned().map(|(seq, id, ask)| (seq, id, ask, None));
     let hook = || choice_request(&window.nonce, |asked| claude && asked_in(window, asked));
-    let Some((seq, id, asked, agent)) = request.or_else(hook) else {
+    let Some((seq, id, asked, agent)) = request.or_else(hook).filter(|_| !window.first_screen)
+    else {
+        let mut changes = CardChanges::default();
+        let terminal = if window.first_screen {
+            format!("터미널 목록에서 이 대화의 {provider} 창을 열고")
+        } else {
+            "터미널에서".into()
+        };
+        let detail = if kind == Some(Auth) || window.folder_trust() || message.trim().is_empty() {
+            String::new()
+        } else {
+            let status = match message
+                .strip_prefix("approve ")
+                .and_then(|m| m.split_once(": "))
+            {
+                Some(("Bash" | "execute", _)) | None => message,
+                Some((tool, _)) => tool,
+            };
+            let shown = permission_text(status, &mut changes);
+            format!("\n```\n{}\n```", preview(&shown, 2400))
+        };
+        prompt.text = format!(
+            "{kind_name} 단계에서 멈췄어요. {why}{detail}\n{}\n{terminal} {action}",
+            changes.summary()
+        );
+        prompt.waiting = project.then(|| prompt.text.clone());
         return Some(prompt);
     };
     if let Some(agent) = agent {
@@ -320,52 +424,44 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         ChoiceRequest::Permission(..) => return None,
         ChoiceRequest::Approval {
             detail,
+            description,
+            reason,
+            directory,
             private,
             allow,
             ..
         } => {
-            prompt.choices.push(Answer::Deny);
-            let Some((text, masked)) = permission_text(&detail) else {
-                prompt.withhold();
-                return Some(prompt);
-            };
+            let mut changes = CardChanges::default();
+            let detail = permission_text(&detail, &mut changes);
+            let mut intro = String::new();
+            if let Some(what) = description.filter(|s| !s.trim().is_empty()) {
+                let what = preview(&collapsed(&permission_text(&what, &mut changes)), 300);
+                intro.push_str(&format!("하려던 일 · {what}\n"));
+            }
+            if let Some(dir) = directory.filter(|s| !s.trim().is_empty()) {
+                let dir = preview(&permission_text(&dir, &mut changes), 300);
+                intro.push_str(&format!("작업 폴더 · {dir}\n"));
+            }
+            let why = reason_text(reason.as_deref(), private, &mut changes);
+            intro.push_str(&format!("묻는 이유 · {why}\n{}", changes.summary()));
             if allow.is_some() {
-                prompt.choices.insert(0, Answer::AllowOnce);
+                prompt.choices.push(Answer::AllowOnce);
                 if private {
-                    prompt.note = Some("내용은 실행 컴퓨터의 창에서 볼 수 있어요.".into());
+                    prompt.note = Some("세부 내용은 실행 컴퓨터의 창에서 볼 수 있어요.".into());
                 }
             } else {
                 prompt.note = Some(
                     "전체 명령이나 한 번만 허용할 선택지를 확인할 수 없어 거절만 가능해요.".into(),
                 );
             }
-            let notice = if masked {
-                " 홈 폴더 이름을 가렸어요."
-            } else {
-                ""
-            };
-            prompt.text = format!("실행 전에 확인이 필요해요.{notice}\n```\n{text}\n```");
-            let heading = format!(
-                "### {}{}\n",
-                prompt.title,
-                prompt.waiting.as_deref().unwrap_or_default()
-            );
-            let units = crate::domain::message_split::discord_message_units;
-            let result = released_answer(u64::MAX, "이번 한 번 허용");
-            if units(&heading) + units(&prompt.text) + units(&result) > super::a2ui::TEXT_LIMIT {
-                prompt.text = format!("첨부 파일에서 전체 요청을 확인해 주세요.{notice}");
-                prompt.file = Some(text.replace('\u{200b}', ""));
-            }
+            prompt.choices.push(Answer::Deny);
+            prompt.show_permission(intro, detail);
         }
         ChoiceRequest::Question {
             title,
             options,
             multiple,
         } => {
-            if multiple && record.is_some() {
-                prompt.text = "여러 항목을 고르는 질문이에요. 터미널에서 답해 주세요.".into();
-                return Some(prompt);
-            }
             let mut labels = Vec::new();
             let mut text = format!("{title}\n");
             for (at, (label, about)) in options.into_iter().enumerate() {
@@ -381,14 +477,29 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             if multiple {
                 prompt.choices.push(Answer::Select(labels));
             }
-            let (shown, complete) = choice_text(&text);
-            prompt.text = shown;
-            if complete {
-                prompt.kept = keep_choice_request(&window.nonce, &id);
+            let mut changes = CardChanges::default();
+            let shown = permission_text(&text, &mut changes);
+            let incomplete = text.chars().count() > 900 || discord_message_units(&shown) > 2400;
+            let instruction = if multiple && record.is_some() {
+                "이 창의 여러 선택지를 여기서 보낼 수 없어요. 터미널에서 답해 주세요."
+            } else if incomplete {
+                "질문을 그대로 표시할 수 없어 터미널에서만 답할 수 있어요."
             } else {
+                prompt.kept = keep_choice_request(&window.nonce, &id);
+                if multiple {
+                    "계속하려면 메뉴에서 해당하는 항목을 모두 골라 주세요."
+                } else {
+                    "계속하려면 아래 버튼에서 하나를 골라 주세요."
+                }
+            };
+            if multiple && record.is_some() || incomplete {
                 prompt.choices.clear();
-                prompt.note = Some("질문이 다 보이지 않아 터미널에서만 답할 수 있어요.".into());
             }
+            prompt.text = format!(
+                "{}\n{}\n{instruction}",
+                preview(&shown, 2400),
+                changes.summary()
+            );
         }
     }
     Some(prompt)
@@ -472,11 +583,10 @@ impl Card {
     fn body(&self) -> Result<Value, Error> {
         let text = |id: &str, text: &str| json!({"id":id,"component":"Text","text":text});
         let mut children = vec![json!("text")];
-        let body = match (&self.prompt.waiting, &self.prompt.request) {
-            (Some(why), Some(_)) => format!("{why}\n{}", self.prompt.text),
-            (Some(why), None) => why.clone(),
-            _ => self.prompt.text.clone(),
-        };
+        let mut body = self.prompt.text.clone();
+        if self.prompt.file.is_some() {
+            body.push_str("\n명령 앞부분만 보여요. 전체 명령은 첨부 파일에서 확인해 주세요.");
+        }
         let mut nodes = vec![text("text", &body)];
         let line = if self.message == 0 && !self.prompt.choices.is_empty() {
             Some("카드를 저장하고 있어요. 버튼이 켜지지 않으면 터미널에서 답해 주세요.")
@@ -498,7 +608,7 @@ impl Card {
                     Answer::Select(labels) => {
                         let mut options = Vec::new();
                         for (i, label) in labels.iter().enumerate() {
-                            let title = format!("{}. {label}", i + 1);
+                            let title = format!("{}. {}", i + 1, choice_text(label).0);
                             let label: String = title.chars().take(45).collect();
                             options.push(json!({"value":i.to_string(),"label":label}));
                         }
@@ -510,7 +620,7 @@ impl Card {
                         continue;
                     }
                     Answer::Option(number, label) => {
-                        let label = format!("{number}. {label}");
+                        let label = format!("{number}. {}", choice_text(label).0);
                         (label.chars().take(40).collect(), "primary")
                     }
                 };
@@ -850,7 +960,8 @@ fn send<W: FnOnce()>(
     else {
         return Sent::Changed;
     };
-    let accepted = |label: &str| Sent::Confirmed(format!("‘{label}’ 답을 접수했어요."));
+    let accepted =
+        |label: &str| Sent::Confirmed(format!("‘{}’ 답을 접수했어요.", choice_text(label).0));
     let Some(record) = &window.record else {
         let (label, message) = match choice {
             Answer::Option(_, label) => (json!(label), accepted(label)),
@@ -964,7 +1075,7 @@ fn send<W: FnOnce()>(
                 Answer::Trust | Answer::AllowOnce => return Sent::DeliveryUnknown,
                 Answer::Deny => return Sent::Elsewhere,
                 Answer::Option(number, label) if answer.as_str() == Some(label.as_str()) => {
-                    return Sent::Confirmed(format!("{number}. {label}"));
+                    return Sent::Confirmed(format!("{number}. {}", choice_text(label).0));
                 }
                 Answer::Option(..) if answer.is_string() => return Sent::Elsewhere,
                 _ => {}
@@ -1058,9 +1169,7 @@ impl Worker {
         }
         let mut row = Row::load(&self.pool, nonce).await?;
         self.preferred = row.as_ref().and_then(|r| r.card.hook().map(str::to_owned));
-        let project = window.is_some() && sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM stage_runs WHERE state <> 'settled' AND revoked_at IS NULL AND evidence->>'thread_id' = $1)"
-        ).bind(self.channel.to_string()).fetch_one(&self.pool).await?;
+        let project = window.is_some() && active_project_thread(&self.pool, self.channel).await?;
         if self.seen().await != seen {
             return Ok(Some(Duration::ZERO));
         }
@@ -1073,7 +1182,10 @@ impl Worker {
             let question = window.as_ref().and_then(|w| w.question.as_ref());
             let missing = match card.hook() {
                 Some(id) => old && question.is_none_or(|q| q.request.1 != id),
-                None => old && (seen.is_none() || card.recorded() && window.is_none()),
+                None => {
+                    old && (seen.is_none()
+                        || (card.recorded() || card.prompt.missing_start) && window.is_none())
+                }
             };
             if missing
                 && let Some(left) = SEEN_AGAIN_WITHIN
@@ -1089,21 +1201,23 @@ impl Worker {
             }
         }
         self.lost = None;
-        let mut prompt = self.prompt(window.as_ref(), project).await?;
-        if let (Some(row), Some(p)) = (&row, &mut prompt)
-            && p.file.is_some()
-            && row.card.prompt.file.is_none()
-            && row.card.prompt.request == p.request
-        {
-            p.withhold();
-        }
+        let prompt = self.prompt(window.as_ref(), project).await?;
         let now = window.zip(prompt);
         let http = crate::services::chat::outbound::bot_http::bot(&self.shared.http);
         let http = http.ok_or("discord client unavailable")?;
         if let Some(mut row) = row {
             self.nonce = Some(row.card.nonce.clone());
-            let same = now
+            let failed = now
                 .as_ref()
+                .filter(|(_, p)| p.previously_failed(&row.card.prompt))
+                .cloned()
+                .map(|(w, mut p)| {
+                    p.attachment_failed();
+                    (w, p)
+                });
+            let same = failed
+                .as_ref()
+                .or(now.as_ref())
                 .filter(|(w, p)| row.card.shows(self.boot, w, p));
             if let Some((w, _)) = same
                 && row.card.hook().is_some()
@@ -1247,6 +1361,9 @@ impl Worker {
         if !live {
             prompt.reported_at = card.prompt.reported_at;
         }
+        if prompt.previously_failed(&card.prompt) {
+            prompt.attachment_failed();
+        }
         let request = std::mem::replace(&mut prompt.request, card.prompt.request.clone());
         let same = match (hook, live) {
             (Some(id), _) => request.as_ref().is_some_and(|r| r.1 == id),
@@ -1313,7 +1430,7 @@ impl Worker {
                 .await
                 .ok();
             if sent.as_ref().is_none_or(|m| !card.attached(m)) {
-                card.prompt.withhold();
+                card.prompt.attachment_failed();
             }
             sent
         } else {
@@ -1369,6 +1486,7 @@ impl Worker {
                 let recorded = row.card.recorded();
                 let seen = ours && CHOICE_WINDOWS.borrow().contains_key(&self.channel);
                 let why = match (ours, recorded || seen, row.card.state) {
+                    _ if row.card.prompt.missing_start => "시작 대기가 끝났어요.",
                     _ if recorded && !ours => self.recorded_end(&row.card.nonce).await?,
                     (.., State::Sending) => DELIVERY_UNKNOWN,
                     _ if row.card.hook().is_some() => DISCONNECTED,
@@ -1427,8 +1545,15 @@ impl Worker {
         let closed = row
             .change(&self.pool, |card| {
                 card.state = State::Closed;
+                if card.prompt.missing_start {
+                    card.prompt.title = "Claude 시작 대기 종료".into();
+                    card.prompt.waiting = None;
+                    card.prompt.text = result;
+                    card.result = None;
+                } else {
+                    card.result = Some(result);
+                }
                 card.revision += 1;
-                card.result = Some(result);
             })
             .await?;
         if closed && blocking && abandoned && waiting(&self.shared, self.channel).await?.is_none() {

@@ -207,10 +207,28 @@ impl HttpStart {
             }
             None => {}
         }
-        if crate::services::session_host::surface_policy::uses_relay(provider, channel.get())
-            && crate::services::agy_acp::steering::owns_message(pool, channel.get(), message.get())
-                .await
-                .map_err(|error| error.to_string())?
+        if !crate::services::session_host::surface_policy::uses_relay(provider, channel.get()) {
+            return Ok(None);
+        }
+        if *provider == ProviderKind::Antigravity {
+            use crate::services::agy_acp::recorded_steering::{SteeringOffer, prior_offer};
+            return match prior_offer(
+                pool,
+                channel.get(),
+                message.get(),
+                provider.clone(),
+                |_, _, _| Ok(()),
+            )
+            .await
+            {
+                SteeringOffer::Joined => Ok(Some((turn, "injected"))),
+                SteeringOffer::Held => Err("input delivery unconfirmed".into()),
+                SteeringOffer::Queue => Ok(None),
+            };
+        }
+        if crate::services::agy_acp::steering::owns_message(pool, channel.get(), message.get())
+            .await
+            .map_err(|error| error.to_string())?
         {
             return Ok(Some((turn, "injected")));
         }

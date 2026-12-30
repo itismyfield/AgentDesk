@@ -171,6 +171,7 @@ pub(super) async fn channel_entries<'s>(
             channel_id: channel.get(),
             has_cancel_token: relay_health.mailbox_has_cancel_token,
             queue_depth: relay_health.queue_depth,
+            queued_message: snapshot.queued_message,
             front_wait,
             queue_holds_input: queue_holds_input(held.as_ref(), channel),
             recovery_started: snapshot.recovery_started_at.is_some(),

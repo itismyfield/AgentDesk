@@ -66,7 +66,7 @@ async fn a_threads_settings_owner_follows_its_own_execution_pg() {
     seed(Some(serde_json::to_value(&bound).unwrap())).await;
     let unavailable = check().await.unwrap_err().to_string();
     assert!(
-        unavailable.starts_with("실행 호스트를 확인하지 못해 설정 변경을 거절합니다("),
+        unavailable.starts_with("실행 호스트를 확인하지 못해 설정을 바꾸지 않았어요("),
         "{unavailable}"
     );
 

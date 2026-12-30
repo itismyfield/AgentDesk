@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import time
 import unittest
+import urllib.error
 import uuid
 from unittest import mock
 
@@ -316,6 +317,56 @@ class DriverTests(unittest.TestCase):
         with mock.patch.object(driver,'load_assertions') as imported:
             self.assertEqual(self.execute(rest_factory=factory)['status'],'UNEVALUABLE(identity)')
         factory.assert_not_called();imported.assert_not_called();self.assertEqual(self.reads,[])
+
+    def drive_after_ready(self, *responses):
+        driver, _, _ = self.modules()
+        pending = [200, *responses]
+        witness = {key: self.record[key] for key in ('instance_id', 'nonce', 'pid')}
+        now = 0.0
+
+        def advance(delay):
+            nonlocal now
+            now += delay
+
+        def serve(request, **kwargs):
+            reply = pending.pop(0) if len(pending) > 1 else pending[0]
+            if reply == 200:
+                body = io.BytesIO(json.dumps({'test_instance': witness}).encode())
+                body.status = 200
+                return body
+            data = {'test_instance': {**witness, **reply},
+                    'degraded_reasons': ['provider:claude:reconcile_in_progress', 'db_slow']}
+            raise urllib.error.HTTPError(request.full_url, 503, 'busy', {}, io.BytesIO(json.dumps(data).encode()))
+
+        def request(url, end, token=None):
+            return self.request(url, end, token) if token else identity.request_json(url, end)
+
+        opener = mock.Mock()
+        opener.open.side_effect = serve
+        with mock.patch.object(identity, '_transport', return_value=contextlib.nullcontext(opener)), \
+                mock.patch.object(time, 'monotonic', lambda: now), mock.patch.object(time, 'sleep', advance), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            identity.wait_health(self.manifest, witness['nonce'], witness['pid'], self.record['binary_sha256'],
+                                 self.observed, 10)
+            result = driver.run(self.fixture.base, self.root.name, 'claude', 10,
+                                identity_request=request, rest_factory=self.client)
+        return result, errors.getvalue(), now
+
+    def test_driver_enters_when_ready_health_recovers(self):
+        result, errors, _ = self.drive_after_ready({}, 200)
+        self.assertEqual(result['status'], 'OBSERVED', errors)
+
+    def test_driver_reports_persistent_503_at_deadline(self):
+        result, errors, elapsed = self.drive_after_ready({})
+        self.assertEqual((result['status'], result['transmissions'], elapsed), ('UNEVALUABLE(identity)', 0, 10))
+        self.assertRegex(errors, '503.*provider:claude:reconcile_in_progress.*db_slow')
+
+    def test_driver_rejects_foreign_witness_even_on_503(self):
+        for field, value in [('nonce', str(uuid.uuid4())), ('instance_id', 'foreign'), ('pid', 43211)]:
+            with self.subTest(field=field):
+                result, errors, elapsed = self.drive_after_ready({field: value}, 200)
+                self.assertEqual((result['status'], result['transmissions'], elapsed), ('UNEVALUABLE(identity)', 0, 0))
+                self.assertRegex(errors, 'identity mismatch.*503.*db_slow')
 
     def test_current_health_nonce_mismatch_cannot_send(self):
         driver,_,_=self.modules();factory=mock.Mock();request=self.request

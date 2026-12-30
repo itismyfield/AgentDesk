@@ -9,7 +9,7 @@ use crate::services::chat::runtime_store::dispatched;
 
 const DISCORD_INJECT_ENV: &str = "ADK_BUSY_INJECT_DISCORD_CHANNELS";
 
-const UNCONFIRMED_NOTICE: &str =
+pub(in crate::services::chat::input) const UNCONFIRMED_NOTICE: &str =
     "❓ 보낸 글이 전달됐는지 확인하지 못했습니다. 중복이면 무시하세요.";
 
 pub use live::{BusyOffer, LiveText};

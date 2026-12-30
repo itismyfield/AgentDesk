@@ -81,6 +81,12 @@ impl Owner {
     }
 
     fn accept_published(&mut self, bytes: String, snapshot: SnapshotV2) {
+        if snapshot.items.is_empty()
+            && snapshot.head_injection.is_none()
+            && let Some(channel) = self.snapshot.items.first().and_then(|item| item.channel_id)
+        {
+            adk_runtime::services::observability::ops_alerts::released_input(channel);
+        }
         self.bytes = Some(bytes);
         self.snapshot = snapshot;
         self.drive_changes.send_replace(());

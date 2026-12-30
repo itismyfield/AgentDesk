@@ -5,6 +5,7 @@ use crate::services::agy_acp::recorded_steering;
 use crate::services::chat::queue::input_owner::restart_gate::inflight;
 use crate::services::chat::{Data, SharedData};
 use crate::services::session_host::surface_policy::uses_relay;
+use std::sync::Arc;
 
 pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<BusyOffer> {
     use recorded_steering::SteeringOffer::{Held, Joined, Queue};
@@ -36,22 +37,20 @@ pub(in crate::services::chat::input) fn steerable(provider: &ProviderKind, chann
 }
 
 pub async fn offer_seat(
-    shared: &SharedData,
+    shared: &Arc<SharedData>,
     (channel, seat): (u64, &recorded_steering::Active),
     pool: &sqlx::PgPool,
     message: u64,
     input: String,
 ) -> recorded_steering::SteeringOffer {
     use crate::domain::ids::ChannelId;
-    use crate::services::chat::queue::input_owner::ingress;
+    use crate::services::chat::input::start::provider_dispatch::owner_input::drive;
+    use crate::services::chat::queue::input_owner::{drive::steer_waiting, ingress};
     let id = ChannelId::new(channel);
     if shared.provider == ProviderKind::Antigravity
+        && message != seat.primary_message()
         && (ingress::adopt(shared, &shared.provider, id).await != Ok(true)
-            || !shared
-                .mailbox(id)
-                .try_snapshot()
-                .await
-                .is_ok_and(|snapshot| matches!(snapshot.v2_queue, Some((0, _)))))
+            || !Box::pin(steer_waiting(drive(shared, id))).await)
     {
         return recorded_steering::prior_offer(
             pool,
@@ -66,7 +65,7 @@ pub async fn offer_seat(
 }
 
 pub(in crate::services::chat::input) async fn submit(
-    shared: &SharedData,
+    shared: &Arc<SharedData>,
     (channel, seat): (u64, &recorded_steering::Active),
     pool: &sqlx::PgPool,
     message: u64,
@@ -94,7 +93,7 @@ pub(in crate::services::chat::input) async fn submit(
 }
 
 pub async fn offer_body(
-    shared: &SharedData,
+    shared: &Arc<SharedData>,
     channel: u64,
     message: u64,
     text: &str,

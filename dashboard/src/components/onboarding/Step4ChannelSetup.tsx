@@ -156,7 +156,7 @@ export function Step4ChannelSetup({
           <Cap className="block pt-2.5 leading-[18px] break-keep">
             {guild
               ? tr("‘새 채널’은 설정을 마칠 때 커맨드 봇이 만들어요.", "The command bot creates \"New\" channels when you finish setup.")
-              : tr("서버를 고르면 있는 채널에 이을 수 있어요.", "Choose a server to link existing channels.")}
+              : tr("서버를 고른 뒤 기존 채널을 연결할 수 있어요.", "Choose a server to link existing channels.")}
           </Cap>
         </div>
       ) : null}

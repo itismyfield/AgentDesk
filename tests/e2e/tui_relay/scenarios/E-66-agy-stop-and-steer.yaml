@@ -19,10 +19,13 @@ notes: |
   Let the original window work silently for over 30 seconds before the reply.
   Schedule a wake-up, then send A just after the turn ends and B during the
   scheduled work. Check that A and B reach the agent once each in that order.
-  Repeat when the scheduled work interrupts the start of A. With an attachment
-  or a pending reset on A, check that B waits too. With workspace alerts enabled,
-  check for one alert after five minutes of undelivered input during background
-  work, none at 299 seconds and none for background work alone.
+  Repeat when the scheduled work interrupts the start of A. Queue a silent
+  request, a routine and a DISPATCH before A. Check that all three stay queued
+  in order while A and B reach the running turn. If acceptance cannot be
+  confirmed, check for a notice and keep the input pending without resending.
+  Enable workspace alerts and check for one alert after five minutes of a
+  person or agent waiting during agy background work. Check for no alert at
+  299 seconds or when only a routine is waiting.
   In the original window press Esc while writing, then during a tool call.
   Check for the partial reply and one stopped footer within ten seconds of each
   stop, without a provider error. Repeat with an immediate next prompt.

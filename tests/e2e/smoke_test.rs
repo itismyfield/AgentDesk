@@ -2552,8 +2552,7 @@ mod fake_discord {
                     .await;
                 let notice = saved["content"].as_str().unwrap();
                 assert!(
-                    notice.contains("sonnet")
-                        && notice.contains("다음 글부터 적용됩니다. 대화는 그대로 이어집니다."),
+                    notice.contains("모델을 `sonnet`로 저장했어요. 다음 글부터 적용돼요. 대화는 그대로 이어져요."),
                     "{notice}"
                 );
                 for marker in &markers[1..] {

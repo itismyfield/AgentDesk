@@ -4102,7 +4102,7 @@
       },
       "response": {
         "channel_id": "1311000000000000002",
-        "notice": "effort 설정을 저장했습니다: `ultra`. 다음 Claude TUI 기동부터 적용합니다.",
+        "notice": "추론 강도를 `ultra`로 저장했어요. 다음에 Claude TUI를 시작할 때 적용돼요.",
         "outcome": "deferred",
         "provider": "claude"
       },

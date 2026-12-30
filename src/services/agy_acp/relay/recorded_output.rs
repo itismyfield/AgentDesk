@@ -35,8 +35,8 @@ fn reply_notice(method: &str, params: &Value, raw: &[u8], session: &str) -> Opti
             let message = params["message"]
                 .as_str()
                 .filter(|s| s.chars().count() <= 900)
-                .and_then(crate::domain::tool_summary::permission_text)
-                .map(|(text, _)| format!("\n{text}"))
+                .map(super::notice_text)
+                .map(|text| format!("\n{text}"))
                 .unwrap_or_default();
             Some(format!(
                 "\n이 질문은 카드로 답할 수 없어 양식을 취소했어요. 대화에서 다시 물어보도록 요청해 주세요.{message}\n"

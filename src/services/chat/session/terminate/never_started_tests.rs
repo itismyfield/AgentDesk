@@ -53,7 +53,7 @@ async fn claim(node: &Node) -> FrontClaim {
     claimed.unwrap().expect("the granted front is claimed")
 }
 
-async fn waited(node: &Node) {
+async fn prepare_start(node: &Node) {
     let context = binding_context::BindingContext {
         schema: 1,
         provider: "claude".into(),
@@ -74,6 +74,10 @@ async fn waited(node: &Node) {
     std::fs::create_dir_all(own.parent().unwrap()).unwrap();
     std::fs::write(&own, serde_json::to_vec(&context).unwrap()).unwrap();
     queue_original(node).await;
+}
+
+async fn waited(node: &Node) {
+    prepare_start(node).await;
     consume_wait(
         node,
         RetryWaitCause::PendingUnstarted {
@@ -267,7 +271,40 @@ fn start_idle_retires_the_dead_pending_before_the_launch_takes_the_original() {
     let name = "start_idle_retires_the_dead_pending_before_the_launch_takes_the_original";
     let path = format!("never_started_tests::{name}");
     with_node(&path, Stored::NeverAttached, async |rig, node| {
-        waited(node).await;
+        use crate::services::chat::input::start::test_support::start_failure::Failure;
+        use crate::services::chat::watch::supervisor::tests::LiveSupervisor;
+        use crate::services::claude::hosted_turn::retry_probe;
+        prepare_start(node).await;
+        let _supervisor = LiveSupervisor::new(node.shared.clone(), ProviderKind::Claude, CHANNEL);
+        let mailbox = node.shared.mailbox(channel());
+        let first = claim(node).await;
+        let owner = rig
+            .record_as((&node.shared.token_hash, &node.key), Pending, "claude")
+            .owner;
+        let cause = RetryWaitCause::OwnLaunchTimeout {
+            nonce: hosted::EXECUTION.into(),
+        };
+        let read = retry_probe::read(
+            node.pool.clone(),
+            owner,
+            CHANNEL,
+            Some(SESSION.into()),
+            cause.clone(),
+        );
+        let failure = Failure::claimed(&mailbox, &first);
+        rig.end();
+        tokio::task::spawn_blocking(move || {
+            failure.wait_for_retry(CHANNEL, &ProviderKind::Claude, cause, read)
+        })
+        .await
+        .unwrap();
+        mailbox
+            .v2_request(|slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                owner.tick(owner.deadline_due().ok_or("missing relaunch deadline")?)
+            })
+            .await
+            .unwrap();
         let (proxy, gateway, _discord) =
             discord_mock::start(discord_mock::DiscordMockState::new()).await;
         let context = discord_mock::serenity_context(proxy, gateway).await;
@@ -283,7 +320,6 @@ fn start_idle_retires_the_dead_pending_before_the_launch_takes_the_original() {
             Err("NotSent(\"fixture_stop\")".to_string())
         });
         let _launch = install_root_recovery_launch(channel(), stop);
-        rig.end();
         let front = grant(node).await;
         let started = start_idle_for_test(node.shared.clone(), channel(), front.clone()).await;
         assert_eq!(started.unwrap_err().as_str(), "NotSent(\"fixture_stop\")");

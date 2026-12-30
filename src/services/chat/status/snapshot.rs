@@ -124,9 +124,10 @@ impl DiscordHealthSnapshot {
                     | "stale_thread_proof"
                     | "orphan_pending_token"
                     | "unpaired_active_token"
-                    | "queue_blocked"
-            ) || (mailbox.queue_depth > 0
-                && mailbox.relay_stall_state == RelayStallState::ExplicitBackgroundWork);
+            ) || (mailbox.queued_message
+                && (mailbox.relay_stall_state.as_str() == "queue_blocked"
+                    || (mailbox.provider == ProviderKind::Antigravity.as_str()
+                        && mailbox.relay_stall_state == RelayStallState::ExplicitBackgroundWork)));
             if id == recipient {
                 sample.recipient_busy |= stalled
                     || mailbox.relay_health.active_turn.is_active()
