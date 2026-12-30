@@ -100,7 +100,7 @@ pub(super) fn idle_cleanup_preserved_summary(
         None => "알 수 없음".to_string(),
     };
     format!(
-        "idle 자동 정리 보류: 채널 `{channel}` 사유 `{preserved_reason}` — 마지막 heartbeat 이후 {duration}, tmux 유지."
+        "idle 자동 정리 보류: 채널 `{channel}` 사유 `{preserved_reason}` — 마지막 heartbeat 이후 {duration}, 세션 유지."
     )
 }
 
