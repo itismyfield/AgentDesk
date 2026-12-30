@@ -193,6 +193,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_first_input_floor_can_move_back_to_a_clear_request() {
+        for (state, expected) in [
+            (serde_json::json!({"floor": 200}), 200),
+            (
+                serde_json::json!({"floor": 200, "floor_from_input": false}),
+                200,
+            ),
+            (
+                serde_json::json!({"floor": 200, "floor_from_input": true}),
+                100,
+            ),
+        ] {
+            assert_eq!(preserve_stored_floor(&state, 100), expected);
+        }
+    }
+
+    #[test]
     fn one_address_accepts_supported_providers_only() {
         let bindings = AgentChannelBindings {
             provider: Some("codex".into()),
@@ -421,11 +438,15 @@ pub async fn quote_floor(pool: Option<&PgPool>, channel: u64) -> Result<u64> {
     let Some(pool) = pool else { return Ok(0) };
     let state = channel_snapshot(pool, channel).await?;
     let cleared = channel_clear_floor(pool, channel, &state).await?;
-    Ok(if state["floor_from_input"] == true {
-        cleared
+    Ok(preserve_stored_floor(&state, cleared))
+}
+
+pub(crate) fn preserve_stored_floor(state: &Value, requested: u64) -> u64 {
+    if state["floor_from_input"] == true {
+        requested
     } else {
-        cleared.max(channel_history_floor(&state).unwrap_or_default())
-    })
+        requested.max(channel_history_floor(state).unwrap_or_default())
+    }
 }
 
 pub fn record_initial_message(state: &mut Value, id: u64) -> bool {

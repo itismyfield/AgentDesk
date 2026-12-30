@@ -192,7 +192,8 @@ async fn persist_context_boundary_tx(
             }
             Origin::Request => floor,
         };
-        state["floor"] = prior.max(requested).into();
+        state["floor"] =
+            crate::db::agents::preserve_stored_floor(&state, prior.max(requested)).into();
         state["floor_from_input"] = false.into();
         state["read"] = serde_json::Value::Null;
         address.put(&mut **tx, &state.to_string(), true).await?;
