@@ -38,12 +38,12 @@ function worker<T>(name: string, limit = 12) {
   }
   child.on('error', close).on('close', close)
   child.stdin.on('error', () => child.kill())
-  createInterface({ input: child.stderr }).on('line', line => { reason = line.replace(/^RuntimeError: /, '') || reason })
+  createInterface({ input: child.stderr }).on('error', close).on('line', line => { reason = line.replace(/^RuntimeError: /, '') || reason })
   createInterface({ input: child.stdout }).on('error', close).on('line', line => {
     try {
       const value = JSON.parse(line)
       if (value === null) running!.reject(new Error('voice request failed'))
-      else running!.resolve(value)
+      else { reason = ''; running!.resolve(value) }
       next()
     } catch { close() }
   })

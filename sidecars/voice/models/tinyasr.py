@@ -7,6 +7,8 @@ import numpy as np
 
 def load_tinyasr():
     home, vad = os.environ.get("VOICE_TINYASR", ""), os.environ.get("VOICE_SILERO", "")
+    if not os.path.isabs(home):
+        raise RuntimeError("VOICE_TINYASR에 TinyASR 폴더의 절대 경로를 적어 주세요")
     library, weights = os.path.join(home, "libtinyasr.dylib"), os.path.join(home, "ko.tzf")
     for path in (library, weights, vad):
         if not os.path.isfile(path):

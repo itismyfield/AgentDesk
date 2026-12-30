@@ -184,7 +184,7 @@ def fake_worker():
 
 
 class VoiceTranscription(unittest.TestCase):
-    def env(self, root, model=MODEL, mode="normal", mps=False):
+    def env(self, root, model=MODEL, mode="normal", mps=False, home=None):
         env = {
             "PATH": os.environ.get("PATH", ""),
             "HOME": str(root), "TMPDIR": str(root), "PYTHONPATH": str(VOICE),
@@ -194,7 +194,7 @@ class VoiceTranscription(unittest.TestCase):
         if model is not None:
             env["VOICE_TRANSCRIBE_MODEL"] = model
         if model == "TinyASR":
-            env.update(VOICE_TINYASR=str(root), VOICE_SILERO=os.path.join(root, "silero.onnx"))
+            env.update(VOICE_TINYASR=str(root) if home is None else home, VOICE_SILERO=os.path.join(root, "silero.onnx"))
         return env
 
     def run_worker(self, root, data, **kwargs):
@@ -241,6 +241,12 @@ class VoiceTranscription(unittest.TestCase):
                 self.assertEqual(result.stdout, b"")
                 reason = result.stderr.decode().splitlines()[-1]
                 self.assertIn(os.path.join(root, absent) if absent else "bad header", reason)
+
+        for home in ("", "models"):
+            with self.subTest(home=home), tempfile.TemporaryDirectory() as root:
+                result = self.run_worker(root, request(PCM), model="TinyASR", home=home)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("VOICE_TINYASR", result.stderr.decode().splitlines()[-1])
 
     def test_voice_audio_never_persisted(self):
         with tempfile.TemporaryDirectory() as root:
