@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { closed, keys, reply, requestHandoff, sharingEnded, windowClosed, type End, type Frame, type Input } from "./handoffApi";
 import "./HandoffPage.css";
 
@@ -13,6 +13,7 @@ type Marker = { left: number; top: number };
 type Touch = { x: number; y: number; onImage: boolean };
 const whole: View = { scale: 1, x: 0, y: 0 };
 const maxScale = 5;
+const noFrame: Size = { width: 0, height: 0 };
 const encoder = new TextEncoder();
 
 const clamp = (value: number, low: number, high: number) => Math.min(Math.max(value, low), high);
@@ -39,14 +40,18 @@ function tapPoint(event: PointerEvent, image: HTMLImageElement, frame: Size, rel
   };
 }
 
-function keepInside(image: HTMLImageElement, frame: Size, { scale, x, y }: View): View {
+function keepInside(image: HTMLImageElement, frame: Size, view: View): View {
+  const { scale, x, y } = view;
   if (scale === 1) return whole;
-  const share = pictureShare(image, frame, image.parentElement!.getBoundingClientRect());
+  const box = image.parentElement!.getBoundingClientRect();
+  if (!box.width || !box.height) return view;
+  const share = pictureShare(image, frame, box);
   const limit = (offset: number, length: number) => {
     const room = Math.max(0, (length * scale - 1) / 2);
     return clamp(offset, -room, room);
   };
-  return { scale, x: limit(x, share.width), y: limit(y, share.height) };
+  const inside = { scale, x: limit(x, share.width), y: limit(y, share.height) };
+  return inside.x === x && inside.y === y ? view : inside;
 }
 
 function Status({ title, message }: End) {
@@ -88,7 +93,8 @@ export function HandoffPage({ id }: { id?: string }) {
   return <main className="handoff"><Bar />{end && <Status {...end} />}</main>;
 }
 
-function useZoom(frame: Size | undefined) {
+function useZoom({ width, height }: Size) {
+  const size = useMemo(() => ({ width, height }), [width, height]);
   const image = useRef<HTMLImageElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const touches = useRef(new Map<number, Touch>());
@@ -96,8 +102,8 @@ function useZoom(frame: Size | undefined) {
   const [view, setView] = useState(whole);
 
   const settle = useCallback(() => setView((current) => (
-    image.current && frame ? keepInside(image.current, frame, current) : current
-  )), [frame]);
+    image.current ? keepInside(image.current, size, current) : current
+  )), [size]);
   useEffect(() => {
     const observer = new ResizeObserver(settle);
     if (box.current) observer.observe(box.current);
@@ -108,6 +114,7 @@ function useZoom(frame: Size | undefined) {
     const [a, b] = touches.current.values();
     if (!b || !box.current || !(a.onImage || b.onImage)) return;
     const rect = box.current.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
     return {
       x: ((a.x + b.x) / 2 - rect.left) / rect.width - 0.5,
       y: ((a.y + b.y) / 2 - rect.top) / rect.height - 0.5,
@@ -137,10 +144,10 @@ function useZoom(frame: Size | undefined) {
       touch.y = event.clientY;
       const from = pinch.current;
       const to = span();
-      if (!from || !to || !frame || !image.current) return;
+      if (!from || !to || !image.current) return;
       const scale = clamp(from.view.scale * to.distance / from.distance, 1, maxScale);
       const ratio = scale / from.view.scale;
-      setView(keepInside(image.current, frame, {
+      setView(keepInside(image.current, size, {
         scale,
         x: to.x - (from.x - from.view.x) * ratio,
         y: to.y - (from.y - from.view.y) * ratio,
@@ -340,7 +347,7 @@ function useHandoff(id: string, finish: (end: End) => void) {
 
 function Viewer({ id, finish }: { id: string; finish: (end: End) => void }) {
   const { frame, windowStop, notice, latency, text, setText, sending, submit } = useHandoff(id, finish);
-  const zoom = useZoom(frame);
+  const zoom = useZoom(frame ?? noFrame);
   const { image, box, view } = zoom;
   const [marker, setMarker] = useState<Marker>();
   const start = useRef<ReturnType<typeof tapPoint>>(undefined);
