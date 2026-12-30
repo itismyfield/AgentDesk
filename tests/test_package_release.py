@@ -17,6 +17,8 @@ import unittest
 import zipfile
 from unittest import mock
 
+import yaml
+
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -31,6 +33,8 @@ class ReleasePackagingTests(unittest.TestCase):
     def test_release_dispatch_platforms_and_publish_boundary(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         validation = textwrap.dedent(workflow.split("python - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+        jobs = yaml.safe_load(workflow)["jobs"]
+        builds = [jobs[name] for name in jobs["publish"]["needs"] if "strategy" in jobs[name]]
         output = Path(self.temp.name) / "outputs"
 
         def dispatch(**inputs):
@@ -46,7 +50,14 @@ class ReleasePackagingTests(unittest.TestCase):
             result, data = dispatch(**inputs)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(data["publish"], "false")
-            self.assertCountEqual([job["target"] for job in json.loads(data["matrix"])["include"]], expected)
+            enabled = {None: True, "${{ !inputs.linux_only }}": inputs.get("REQUEST_LINUX_ONLY") != "true"}
+            targets = []
+            for job in builds:
+                if enabled[job.get("if")]:
+                    matrix = job["strategy"]["matrix"]
+                    self.assertIsInstance(matrix, dict, "release runners must be known before dispatch")
+                    targets.extend(row["target"] for row in matrix["include"])
+            self.assertCountEqual(targets, expected)
         result, data = dispatch(REQUEST_LINUX_ONLY="true", REQUEST_PUBLISH="true")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("linux_only", result.stderr)
