@@ -185,10 +185,7 @@ fn waiting_message(channel: u64, parent: Option<u64>) {
                 desk.folder().await;
                 None
             } else {
-                Some(desk.permission(
-                    "Bash",
-                    json!({"tool_input":{"command":"pwd"},"permission_reason":"작업 경로 확인"}),
-                ))
+                Some(desk.permission("Bash", json!({"tool_input":{"command":"pwd"}})))
             };
             let mut card = desk.shown(1).await;
             let drive = Arc::new(Drive {

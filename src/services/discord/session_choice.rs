@@ -46,7 +46,7 @@ use crate::services::session_host::registry::CoreExecution;
 use crate::services::session_host::{HostKey, HostMutation, HostStatusObservation};
 
 const ATTACHMENT_FAILED: &str = "전체 명령을 첨부하지 못해 거절만 가능해요.";
-const INCOMPLETE: &str = "전달된 명령과 이유를 확인할 수 없어 거절만 가능해요.";
+const INCOMPLETE: &str = "카드가 보낸 내용과 일치하는지 확인할 수 없어 거절만 가능해요.";
 const COMMAND: &str = "command.txt";
 const PREFIX: &str = "sc:";
 const CHOICE: &str = "session_choice";
@@ -169,7 +169,7 @@ fn reason_text(reason: &str, private: bool, changes: &mut CardChanges) -> String
     } else if private {
         "실행 컴퓨터의 창에서 이유를 확인해 주세요.".into()
     } else {
-        collapsed(&PermissionText.render(reason, changes))
+        preview(&collapsed(&PermissionText.render(reason, changes)), 400)
     }
 }
 
@@ -193,8 +193,6 @@ struct Card {
     selected: Vec<String>,
     #[serde(default)]
     upload: Option<u64>,
-    #[serde(default)]
-    selector: Option<u64>,
     result: Option<String>,
     prompt: Prompt,
 }
@@ -471,24 +469,19 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 let dir = preview(&PermissionText.render(&dir, &mut changes), 300);
                 intro.push_str(&format!("작업 폴더 · {dir}\n"));
             }
-            let why = reason
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| reason_text(s, private, &mut changes));
-            if let Some(reason) = &why {
-                intro.push_str(&format!("묻는 이유 · {}\n", preview(reason, 400)));
+            if let Some(reason) = reason.as_deref().filter(|s| !s.trim().is_empty()) {
+                let why = reason_text(reason, private, &mut changes);
+                intro.push_str(&format!("묻는 이유 · {why}\n"));
             }
             intro.push_str(&changes.summary());
-            if allow.is_some() && (private || why.is_some_and(|s| discord_message_units(&s) <= 400))
-            {
+            if allow.is_some() {
                 prompt.choices.push(Answer::AllowOnce);
                 if private {
                     prompt.note = Some("세부 내용은 실행 컴퓨터의 창에서 볼 수 있어요.".into());
                 }
             } else {
                 prompt.note = Some(
-                    "전체 명령, 이유 또는 한 번만 허용할 선택지를 확인할 수 없어 거절만 가능해요."
-                        .into(),
+                    "전체 명령이나 한 번만 허용할 선택지를 확인할 수 없어 거절만 가능해요.".into(),
                 );
             }
             prompt.choices.push(Answer::Deny);
@@ -534,7 +527,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             } else {
                 prompt.kept = keep_choice_request(&window.nonce, &id);
                 if multiple {
-                    "메뉴에서 항목을 고른 뒤 ‘선택 확정’을 눌러 주세요. 확정 전에는 바꿀 수 있어요."
+                    "계속하려면 메뉴에서 해당하는 항목을 모두 골라 주세요."
                 } else {
                     "계속하려면 아래 버튼에서 하나를 골라 주세요."
                 }
@@ -680,7 +673,6 @@ impl Card {
             children.push(json!("line"));
             nodes.push(text("line", line));
         }
-        let mut selected = Vec::new();
         for (row, choices) in self.prompt.choices.chunks(5).enumerate() {
             let mut buttons = Vec::new();
             for (at, choice) in choices.iter().enumerate() {
@@ -692,9 +684,6 @@ impl Card {
                     Answer::Select(labels) => {
                         let mut options = Vec::new();
                         for (i, label) in labels.iter().enumerate() {
-                            if self.selected.contains(label) {
-                                selected.push(i.to_string());
-                            }
                             let title = format!(
                                 "{}. {}",
                                 i + 1,
@@ -704,14 +693,11 @@ impl Card {
                             options.push(json!({"value":i.to_string(),"label":label}));
                         }
                         nodes.push(
-                            json!({"id":"pick","component":"Select","variant":"multipleSelection","submitOnSelect":false,
+                            json!({"id":"0","component":"Select","variant":"multipleSelection",
                             "options":options,"value":{"@path":"/selected"}}),
                         );
-                        children.push(json!("pick"));
-                        if selected.is_empty() {
-                            continue;
-                        }
-                        ("선택 확정".to_owned(), "primary")
+                        children.push(json!("0"));
+                        continue;
                     }
                     Answer::Option(number, label) => {
                         let label = format!(
@@ -738,7 +724,7 @@ impl Card {
             json!({"id":"root","component":"Card","title":self.prompt.title,"children":children}),
         );
         let surface = Surface::publication(&json!({"version":"1.0","createSurface":{
-            "surfaceId":"session-choice","catalogId":OPENUI,"components":nodes,"dataModel":{"selected":selected}}}))?;
+            "surfaceId":"session-choice","catalogId":OPENUI,"components":nodes,"dataModel":{"selected":[]}}}))?;
         let opened = self.opened.simple();
         let id = |index: &str| format!("{PREFIX}{}:{opened}:{}:{index}", self.nonce, self.revision);
         let closed = self.message == 0 || self.state != State::Open;
@@ -976,15 +962,10 @@ pub(super) async fn click(
     let ["sc", nonce, opened, revision, index] = fields.as_slice() else {
         return Ok(false);
     };
-    let picking = *index == "pick";
     let (Ok(opened), Ok(revision), Ok(index)) = (
         opened.parse::<Uuid>(),
         revision.parse::<u64>(),
-        if picking {
-            Ok(0)
-        } else {
-            index.parse::<usize>()
-        },
+        index.parse::<usize>(),
     ) else {
         return Ok(false);
     };
@@ -1022,9 +1003,6 @@ pub(super) async fn click(
     {
         return Ok(false);
     }
-    if picking != matches!(&i.data.kind, Kind::StringSelect { .. }) {
-        return Ok(false);
-    }
     if card.prompt.choices[index] == Answer::AllowOnce && matches!(&i.data.kind, Kind::Button) {
         let http = super::outbound::bot_http::owner_bot(&access.shared.http)?;
         let message =
@@ -1050,19 +1028,7 @@ pub(super) async fn click(
                 }
                 labels.push(label.clone());
             }
-            return row
-                .change(pool, |card| {
-                    card.selected = labels;
-                    card.selector = Some(i.user.id.get());
-                    card.result = None;
-                    card.revision += 1;
-                })
-                .await;
-        }
-        (Answer::Select(_), Kind::Button)
-            if card.selector == Some(i.user.id.get()) && !card.selected.is_empty() =>
-        {
-            card.selected.clone()
+            labels
         }
         (Answer::Select(_), _) => return Ok(false),
         (_, Kind::Button) => Vec::new(),
@@ -1089,9 +1055,6 @@ pub(super) async fn component(
         None => Err("postgres unavailable".into()),
     };
     let answer = match taken {
-        Ok(true) if matches!(&i.data.kind, Kind::StringSelect { .. }) => {
-            "선택을 반영했어요. 카드에서 ‘선택 확정’을 누르면 답을 보내요."
-        }
         Ok(true) => "답을 전달하는 중이에요. 결과는 카드에 표시할게요.",
         Ok(false) => "이미 답했거나 닫힌 선택이에요.",
         Err(error) => {
@@ -1635,7 +1598,6 @@ impl Worker {
             picked: None,
             selected: Vec::new(),
             upload: None,
-            selector: None,
             result: None,
             prompt,
         };
@@ -1737,8 +1699,6 @@ impl Worker {
                 let prompt = prompt.clone();
                 row.change(&self.pool, |card| {
                     (card.prompt, card.result) = (prompt, None);
-                    card.selector = None;
-                    card.selected.clear();
                     card.revision += 1;
                 })
                 .await?;
@@ -2094,7 +2054,6 @@ pub(super) mod tests {
             picked: None,
             selected: vec![],
             upload: None,
-            selector: None,
             result: None,
             prompt: describe(&window, false).unwrap(),
         };

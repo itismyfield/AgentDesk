@@ -619,14 +619,6 @@ mod desk {
 
         pub async fn press(&self, id: u64, card: &Value, index: usize) -> bool {
             assert!(!buttons(card)[index].2);
-            self.interact(
-                id,
-                json!({"custom_id":buttons(card)[index].1,"component_type":2}),
-            )
-            .await
-        }
-
-        pub async fn interact(&self, id: u64, data: Value) -> bool {
             let mut shown = message();
             shown["id"] = json!(id.to_string());
             let channel = self.rig.channel.to_string();
@@ -640,7 +632,7 @@ mod desk {
             }
             let click: ComponentInteraction = serde_json::from_value(json!({
                 "id":"9001","application_id":"99","type":3,"guild_id":"12",
-                "data":data,
+                "data":{"custom_id":buttons(card)[index].1,"component_type":2},
                 "channel_id":channel,"user":{"id":"77","username":"anyone","discriminator":null},
                 "token":"t","version":1,"locale":"ko","entitlements":[],
                 "authorizing_integration_owners":{},"attachment_size_limit":1,"message":shown

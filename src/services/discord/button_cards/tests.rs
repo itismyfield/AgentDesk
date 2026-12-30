@@ -1699,10 +1699,7 @@ fn check_discord_pick() {
         let ctx = discord_mock::serenity_context(format!("http://127.0.0.1:{port}"), url).await;
         ctx.http.set_application_id(99.into());
         let command = "rm -- /tmp/fixture";
-        let hook = desk.permission(
-            "Bash",
-            json!({"tool_input":{"command":command},"permission_reason":"명령 실행 확인"}),
-        );
+        let hook = desk.permission("Bash", json!({"tool_input":{"command":command}}));
         let card = desk.shown(1).await;
         let _active = crate::services::chat::status::claim_kinded(
             &data.shared,
@@ -1873,7 +1870,7 @@ fn a_card_reports_one_pick_and_distinguishes_a_window_close_pg() {
             .finish();
         crate::logging::test_capture::pin_callsite_interest();
         let _capture = tracing::subscriber::set_default(subscriber);
-        let hook = desk.permission("Bash", json!({"tool_input":{"command":"rm private-name"},"permission_reason":"명령 실행 확인"}));
+        let hook = desk.permission("Bash", json!({"tool_input":{"command":"rm private-name"}}));
         let card = desk.shown(1).await;
         assert!(desk.press(1, &card, 1).await);
         await_within(hook, WAIT_CAP).await.unwrap();
@@ -2132,7 +2129,8 @@ fn permission_reconnect(forged: bool) {
             } else {
                 "printf x".to_owned()
             };
-            let request = json!({"prompt_id":"turn","tool_name":"Bash","tool_input":{"command":command},"permission_reason":"명령 실행 확인"});
+            let request =
+                json!({"prompt_id":"turn","tool_name":"Bash","tool_input":{"command":command}});
             hook.stdin
                 .take()
                 .unwrap()
@@ -2221,7 +2219,7 @@ fn answered_hook_leaves_one_card_until_the_next_permission_pg() {
         (HostKind::Rex, 86_030_078, Some(86_030_079), 1),
     ] {
         on_desk(kind, (id, parent), async |desk| {
-            let input = json!({"tool_input":{"command":"rm build.out"},"permission_reason":"출력 파일 정리"});
+            let input = json!({"tool_input":{"command":"rm build.out"}});
             let hook = desk.permission("Bash", input);
             let card = desk.shown(1).await;
             desk.ask("permission", "approve Bash: rm build.out").await;
@@ -2502,64 +2500,6 @@ fn codex_thread_question_after_done_accepts_one_click_and_retires_on_text_pg() {
 
 #[cfg(unix)]
 #[test]
-fn multiple_hook_selections_are_sent_once_on_confirmation_pg() {
-    let host = crate::services::session_host::HostKind::HerdrCore;
-    on_desk(host, (86_032_790, Some(86_032_791)), async |desk| {
-        let question = json!({"tool_input":{"questions":[{"question":"Colors?", "multiSelect":true,
-            "options":[{"label":"Red"},{"label":"Blue"},{"label":"Gold"}]}]}});
-        let request = desk.permission("AskUserQuestion", question);
-        let initial = desk.shown(1).await;
-        {
-            let mut world = desk.core.world();
-            world.sessions[0].report("idle");
-            world.sessions[0].screen = CLAUDE_DEFAULT.to_owned();
-        }
-        desk.tick().await;
-        assert_eq!(desk.posts(), 1);
-        desk.core.world().sessions[0].screen.clear();
-        let picker = |card: &Value| {
-            card["components"][0]["components"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find_map(|row| {
-                    let control = &row["components"][0];
-                    (control["type"] == 3).then(|| control.clone())
-                })
-                .unwrap()
-        };
-        let choose = |card: &Value, values: &[&str]| {
-            json!({
-                "component_type":3,"custom_id":picker(card)["custom_id"],"values":values
-            })
-        };
-        assert!(buttons(&initial).is_empty());
-        assert!(!desk.interact(1, choose(&initial, &["0", "0"])).await);
-        assert!(!desk.interact(1, choose(&initial, &["3"])).await);
-        assert!(desk.interact(1, choose(&initial, &["0", "1"])).await);
-        let first = desk.renewed(1, &initial).await;
-        assert_eq!(buttons(&first)[0].0, "선택 확정");
-        assert_eq!(picker(&first)["options"][0]["default"], true);
-        assert!(desk.interact(1, choose(&first, &["1", "2"])).await);
-        let final_pick = desk.renewed(1, &first).await;
-        assert_eq!(picker(&final_pick)["options"][0]["default"], false);
-        assert!(!desk.press(1, &first, 0).await);
-        assert!(!request.is_finished());
-        let (a, b) = tokio::join!(desk.press(1, &final_pick, 0), desk.press(1, &final_pick, 0));
-        assert_ne!(a, b);
-        let result = await_within(request, WAIT_CAP).await.unwrap();
-        assert_eq!(
-            result["hookSpecificOutput"]["decision"]["updatedInput"]["answers"]["Colors?"],
-            "Blue, Gold"
-        );
-        desk.card(Method::PATCH, 1, "Blue, Gold").await;
-        assert!(desk.keys().is_empty());
-        assert_eq!(desk.posts(), 1);
-    });
-}
-
-#[cfg(unix)]
-#[test]
 fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
     let kind = crate::services::session_host::HostKind::Rex;
     on_desk(kind, (86_030_003, None), async |desk| {
@@ -2615,7 +2555,7 @@ fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
 fn background_subagent_choices_keep_names_and_exact_calls_after_root_stop_pg() {
     let kind = crate::services::session_host::HostKind::HerdrCore;
     on_desk(kind, (86_030_025, Some(86_030_026)), async |desk| {
-        let bash = json!({"agent_id":"child-a","permission_reason":"빌드 실행","agent_type":"Explore\u{200b}","tool_input":{"command":"make"}});
+        let bash = json!({"agent_id":"child-a","agent_type":"Explore\u{200b}","tool_input":{"command":"make"}});
         desk.hook("PreToolUse", "Bash", Some("a1"), bash.clone())
             .await;
         let hook = desk.permission("Bash", bash);
@@ -3055,7 +2995,7 @@ E
             let expected = rows.iter().map(|row| row.1).collect::<Vec<_>>().join("\n");
             let pending = desk.permission(
                 "Bash",
-                json!({"tool_input":{"command":command,"description":description},"permission_reason":"실행 범위 확인"}),
+                json!({"tool_input":{"command":command,"description":description}}),
             );
             let card = desk.shown(id).await;
             let shown = card.to_string();
@@ -3078,7 +3018,7 @@ E
                     assert!(!detail.contains(*word) && !shown.contains(*word), "{word}");
                 }
             }
-            assert!(shown.contains(description) && shown.contains("묻는 이유 · 실행 범위 확인"));
+            assert!(shown.contains(description) && !shown.contains("묻는 이유"));
             let count = expected.matches("***").count();
             if count == 0 {
                 assert!(shown.contains("가린 내용 없음"));
@@ -3098,50 +3038,65 @@ E
 
 #[cfg(unix)]
 #[test]
-fn an_incomplete_command_or_reason_leaves_only_refusal_pg() {
-    let host = crate::services::session_host::HostKind::HerdrCore;
-    on_desk(host, (86_032_770, None), async |desk| {
-        for id in 1..=11 {
+fn an_incomplete_command_leaves_only_refusal_pg() {
+    use crate::services::session_host::HostKind::HerdrCore;
+    use Fault::*;
+    enum Fault {
+        ShortBodyOnEdit,
+        ShortBodyOnRead,
+        ShortUpload,
+        FailedUpload,
+        MissingFile,
+        BadFile(&'static str, Value),
+    }
+    on_desk(HerdrCore, (86_032_770, None), async |desk| {
+        let cases = [
+            ShortBodyOnEdit,
+            ShortBodyOnRead,
+            ShortUpload,
+            FailedUpload,
+            MissingFile,
+            BadFile("/file/attachment_id", Value::Null),
+            BadFile("/file/attachment_id", json!("502")),
+            BadFile("/name", json!("wrong.txt")),
+            BadFile("/size", json!(1)),
+        ];
+        for (index, fault) in cases.into_iter().enumerate() {
+            let id = index as u64 + 1;
+            let inline = matches!(fault, ShortBodyOnEdit | ShortBodyOnRead);
             let command = format!(
                 "printf '%s' {}",
-                "a".repeat(if (4..=10).contains(&id) { 4300 } else { 901 })
+                "a".repeat(if inline { 901 } else { 4300 })
             );
-            let mut input = json!({"tool_input":{"command":command}});
-            if id != 1 {
-                input["permission_reason"] = if id == 2 {
-                    json!("검사".repeat(401))
-                } else {
-                    json!("출력 길이 확인")
-                };
-            }
             {
                 let mut http = desk.discord.lock().unwrap();
-                http.cut_body = id == 11;
-                http.cut_upload = id == 4;
-                http.refuse_upload = id == 5;
+                http.cut_body = matches!(fault, ShortBodyOnEdit);
+                http.cut_upload = matches!(fault, ShortUpload);
+                http.refuse_upload = matches!(fault, FailedUpload);
             }
-            let request = desk.permission("Bash", input);
+            let request = desk.permission("Bash", json!({"tool_input":{"command":command}}));
             let mut card = desk.shown(id).await;
-            if id == 3 || (6..=10).contains(&id) {
-                assert!(card.to_string().contains("출력 길이 확인"));
-                {
-                    let mut http = desk.discord.lock().unwrap();
-                    if id == 3 {
+            let changed_after_post = {
+                let mut http = desk.discord.lock().unwrap();
+                match fault {
+                    ShortBodyOnEdit | ShortUpload | FailedUpload => false,
+                    ShortBodyOnRead => {
                         assert!(card.to_string().contains(&command));
                         http.cut_body = true;
-                    } else if id == 6 {
+                        true
+                    }
+                    MissingFile => {
                         http.upload = None;
-                    } else {
-                        let (_, text, parts) = http.upload.as_mut().unwrap();
-                        let file = &mut parts[0]["components"][2];
-                        match id {
-                            7 => file["file"]["attachment_id"] = Value::Null,
-                            8 => file["file"]["attachment_id"] = json!("502"),
-                            9 => file["name"] = json!("wrong.txt"),
-                            _ => file["size"] = json!(text.len() - 1),
-                        }
+                        true
+                    }
+                    BadFile(path, value) => {
+                        let (_, _, parts) = http.upload.as_mut().unwrap();
+                        *parts[0]["components"][2].pointer_mut(path).unwrap() = value;
+                        true
                     }
                 }
+            };
+            if changed_after_post {
                 assert!(!desk.press(id, &card, 0).await);
                 desk.discord.lock().unwrap().cut_body = false;
                 desk.card(Method::PATCH, id, "거절만").await;
@@ -3169,10 +3124,7 @@ fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
     let kind = crate::services::session_host::HostKind::HerdrCore;
     on_desk(kind, (86_030_004, None), async |desk| {
         let command = format!("echo {}", "a".repeat(1200));
-        let first = desk.permission(
-            "Bash",
-            json!({"tool_input":{"command":command},"permission_reason":"명령 실행 확인"}),
-        );
+        let first = desk.permission("Bash", json!({"tool_input":{"command":command}}));
         let card = desk.shown(1).await;
         assert!(card.to_string().contains(&command));
         assert!(desk.press(1, &card, 0).await);
@@ -3220,10 +3172,7 @@ fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
                 "echo '***' && echo ok",
             ),
         ] {
-            let pending = desk.permission(
-                "Bash",
-                json!({"tool_input":{"command":command},"permission_reason":"명령 실행 확인"}),
-            );
+            let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
             let card = desk.shown(id).await;
             let shown = card.to_string();
             assert!(!shown.contains("violet") && !shown.contains("acorn"));
@@ -3243,10 +3192,7 @@ fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
             "echo before TOKEN={split} \u{202e}```{}끝",
             "가".repeat(4100)
         );
-        let pending = desk.permission(
-            "Bash",
-            json!({"tool_input":{"command":command},"permission_reason":"명령 실행 확인"}),
-        );
+        let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
         let card = desk.shown(8).await;
         assert!(card.to_string().contains("attachment://command.txt"));
         let upload = desk.discord.lock().unwrap().upload.take().unwrap();
@@ -3270,10 +3216,7 @@ fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
         );
         desk.closed_with(8, "attachment://command.txt").await;
         desk.discord.lock().unwrap().refuse_upload = true;
-        let pending = desk.permission(
-            "Bash",
-            json!({"tool_input":{"command":command},"permission_reason":"명령 실행 확인"}),
-        );
+        let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
         let card = desk.shown(9).await;
         let shown = card.to_string();
         assert!(shown.contains("echo before TOKEN=***") && shown.contains("첨부하지 못해 거절만"));
@@ -3289,10 +3232,7 @@ fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
         );
         desk.disabled(9).await;
         let command = format!("echo begin\ncat <<EOF\n-----BEGIN PRIVATE KEY-----\n{secret}");
-        let pending = desk.permission(
-            "Bash",
-            json!({"tool_input":{"command":command},"permission_reason":"명령 실행 확인"}),
-        );
+        let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
         let card = desk.shown(10).await;
         let shown = card.to_string();
         assert!(shown.contains("echo begin") && shown.contains("비밀값 1곳"));
@@ -4003,7 +3943,7 @@ fn a_stopped_channel_retires_its_choices_pg() {
 fn a_failed_command_can_be_asked_again_pg() {
     let kind = crate::services::session_host::HostKind::HerdrCore;
     on_desk(kind, (86_030_017, None), async |desk| {
-        let input = json!({"tool_input":{"command":"make"},"permission_reason":"빌드 실행"});
+        let input = json!({"tool_input":{"command":"make"}});
         let first = desk.permission("Bash", input.clone());
         let old = desk.shown(1).await;
         assert!(desk.press(1, &old, 0).await);
