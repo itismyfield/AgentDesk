@@ -7,24 +7,33 @@ use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 use super::super::ThreadTurnRuntime;
 use super::super::thread_turn::ThreadHost;
 
-impl HealthRegistry {
+impl super::SharedData {
     pub(in crate::services::chat::status) fn live_delivery_runtime(
-        shared: &super::SharedData,
+        &self,
+        channel: super::ChannelId,
     ) -> Result<(super::TurnIo, String), &'static str> {
-        if !shared.restart.delivery_ready() {
+        if !self.live_input_ready(channel) {
             return Err("provider runtime is not ready");
         }
-        let ctx = shared.turn_io().ok_or("provider runtime is not ready")?;
-        let token = shared
+        self.delivery_io()
+    }
+
+    pub(in crate::services::chat::status) fn delivery_io(
+        &self,
+    ) -> Result<(super::TurnIo, String), &'static str> {
+        let ctx = self.turn_io().ok_or("provider runtime is not ready")?;
+        let token = self
             .http
             .cached_bot_token
             .get()
             .cloned()
-            .or_else(|| crate::services::chat::resolve_discord_token_by_hash(&shared.token_hash))
+            .or_else(|| crate::services::chat::resolve_discord_token_by_hash(&self.token_hash))
             .ok_or("provider token unavailable")?;
         Ok((ctx, token))
     }
+}
 
+impl HealthRegistry {
     pub async fn admit_imessage(
         &self,
         request: HumanInputRequest,
@@ -162,7 +171,7 @@ impl HealthRegistry {
             || super::agy_turn_recorded(&request.provider, channel)
         {
             let unavailable = |reason: &str| HumanInputError::RuntimeUnavailable(reason.to_owned());
-            if !shared.restart.delivery_ready() {
+            if !shared.live_input_ready(request.channel_id) {
                 return Err(unavailable("agy gateway not ready"));
             }
             if let Some(thread) = thread {
@@ -205,13 +214,7 @@ impl HealthRegistry {
         if let Some(thread) = thread {
             request.metadata = Some(thread.scope_metadata(request.metadata.take()));
         }
-        let runtime = Self::live_delivery_runtime(&shared).map_err(str::to_owned);
-        let ports = LivePorts {
-            shared,
-            runtime,
-            request,
-            prepared_hosted,
-        };
+        let ports = LivePorts::new(shared, request, prepared_hosted)?;
         if let Err(error) = &ports.runtime
             && ports.external_hold().await.is_none()
         {
@@ -232,7 +235,7 @@ impl HealthRegistry {
         if request.provider != super::ProviderKind::Antigravity
             || request.text.trim().is_empty()
             || crate::services::chat::actions::is_text_command(&request.text)
-            || !shared.restart.delivery_ready()
+            || !shared.live_input_ready(request.channel_id)
         {
             return None;
         }
