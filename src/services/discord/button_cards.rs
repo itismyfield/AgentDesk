@@ -18,7 +18,8 @@ use super::{
     Data, Error, SharedData,
     formatting::text_reply,
     http::{RESEND_ID, dispatch_channel_card, dispatch_channel_edit, dispatch_channel_files},
-    session_runtime,
+    pg_wakeup, session_runtime,
+    shared_state::RuntimeHttpCache,
     status::HealthRegistry,
 };
 use crate::domain::provider::ProviderKind;
@@ -684,7 +685,12 @@ struct Card {
     refused: Option<String>,
 }
 
-async fn resume(pool: &PgPool, http: &Http, token: &str) -> Result<bool, Error> {
+async fn resume(
+    pool: &PgPool,
+    http: &Http,
+    token: &str,
+    cache: &RuntimeHttpCache,
+) -> Result<bool, Error> {
     let read = || {
         sqlx::query_as::<_, Card>("SELECT agent_id,channel_id,card_message_id,revision,snapshot,
         status='closed' AS closed,CASE WHEN delivery_state='pending' THEN pending_payload END AS pending,
@@ -697,7 +703,7 @@ async fn resume(pool: &PgPool, http: &Http, token: &str) -> Result<bool, Error> 
         return Ok(true);
     };
     let edit = async |card: &Card| {
-        if let Err(error) = project(pool, http, token, card).await {
+        if let Err(error) = project(pool, http, token, card, cache).await {
             tracing::warn!(%error,"card edit deferred");
         }
     };
@@ -753,7 +759,22 @@ pub async fn settle(
     Ok(())
 }
 
-async fn project(pool: &PgPool, http: &Http, token: &str, card: &Card) -> Result<(), Error> {
+async fn project(
+    pool: &PgPool,
+    http: &Http,
+    token: &str,
+    card: &Card,
+    cache: &RuntimeHttpCache,
+) -> Result<(), Error> {
+    let paused = &cache.archived_cards;
+    paused.remove_if(token, |_, activity| activity.signaled());
+    if paused.contains_key(token) {
+        if card.closed {
+            cards::displayed(pool, token, card.revision, true).await?;
+            paused.remove(token);
+        }
+        return Ok(());
+    }
     let surface = Surface::publication(&card.snapshot)?;
     let done = card.delivery_state != "pending";
     let phase = match (card.delivery_state.as_str(), &card.refused) {
@@ -776,8 +797,16 @@ async fn project(pool: &PgPool, http: &Http, token: &str, card: &Card) -> Result
     }
     let id = ChannelId::new(card.channel_id as u64);
     let message = MessageId::new(card.card_message_id as u64);
+    let activity = pg_wakeup::subscribe_thread(pool, id.get());
     let gone = match dispatch_channel_edit(http, id, message, body).await {
         Ok(_) => false,
+        Err(e) if super::http::is_archived_thread(&e) => {
+            if !card.closed {
+                paused.insert(token.to_owned(), activity);
+                return Ok(());
+            }
+            true
+        }
         Err(e) if done && matches!(super::decision_forums::status(&e), Some(403 | 404)) => true,
         Err(e) => return Err(e.into()),
     };
@@ -812,13 +841,20 @@ pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<HealthRegistry>) 
                 tracing::warn!("card recovery query failed");
                 continue;
             };
+            if !s.http.archived_cards.is_empty() {
+                let pending: std::collections::HashSet<_> =
+                    rows.iter().map(|(token, _)| token).collect();
+                s.http
+                    .archived_cards
+                    .retain(|token, _| pending.contains(token));
+            }
             for (token, parent) in rows {
                 let id = ChannelId::new(parent as u64);
                 if channel_has_agent_binding(id, None)
                     && r.shared_for_provider_on_channel(&s.provider, id)
                         .await
                         .is_some_and(|bot| Arc::ptr_eq(&s, &bot))
-                    && let Err(error) = resume(pool, &ctx.http, &token).await
+                    && let Err(error) = resume(pool, &ctx.http, &token, &s.http).await
                 {
                     tracing::warn!(%error,"card recovery deferred");
                 }
@@ -980,7 +1016,7 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
     else {
         return Ok(false);
     };
-    resume(pool, http, token).await
+    resume(pool, http, token, &data.shared.http).await
 }
 
 pub(super) async fn modal_submit(
@@ -1018,7 +1054,7 @@ async fn select(http: &Arc<Http>, i: &ComponentInteraction, data: &Data) -> Resu
     else {
         return Ok(false);
     };
-    resume(pool, http, &token).await
+    resume(pool, http, &token, &data.shared.http).await
 }
 
 pub(super) async fn component(

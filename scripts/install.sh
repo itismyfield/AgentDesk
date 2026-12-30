@@ -32,25 +32,6 @@ INSTALL_SUPPORT_HELPER_SHA256="e9fd618c9739c2065554bba1bb833e7b54e919d6064ce857e
 INSTALL_SUPPORT_CONTRACT_SHA256="e777d3aeb6004234ca4478603116b060b888580ba32a129ccc681900526bfe44"
 READINESS_TIMEOUT_SECONDS=60
 
-# Read defaults from defaults.json if available (single source of truth)
-_read_default() {
-  local key="$1" fallback="$2" src="$3"
-  if [ -f "$src" ]; then
-    local val
-    val=$(sed -n "s/.*\"$key\"[[:space:]]*:[[:space:]]*\"\{0,1\}\([^,\"]*\)\"\{0,1\}.*/\1/p" "$src" | head -1)
-    [ -n "$val" ] && echo "$val" && return
-  fi
-  echo "$fallback"
-}
-# During install, defaults.json may exist in the extracted tarball or cloned repo
-_DEFAULTS_SRC="${TMPDIR_BUILD:-${TMPDIR_DL:-}}/defaults.json"
-DEFAULT_PORT=$(_read_default port 8791 "$_DEFAULTS_SRC")
-DEFAULT_HOST=$(_read_default host "127.0.0.1" "$_DEFAULTS_SRC")
-DEFAULT_LOOPBACK=$(_read_default loopback "127.0.0.1" "$_DEFAULTS_SRC")
-if [ "$DEFAULT_HOST" = "0.0.0.0" ]; then
-  DEFAULT_HOST="$DEFAULT_LOOPBACK"
-fi
-
 # ── Colors ────────────────────────────────────────────────────────────────────
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -531,9 +512,33 @@ else:
 PY_RECORD
 }
 
+load_install_settings() {
+  read -r DEFAULT_PORT DEFAULT_HOST DEFAULT_LOOPBACK < <(python3 -I -B - "$1/defaults.json" <<'PY_DEFAULTS'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+defaults = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+loopback = defaults.get("loopback") or "127.0.0.1"
+host = defaults.get("host") or "127.0.0.1"
+print(defaults.get("port") or 8791, loopback if host == "0.0.0.0" else host, loopback)
+PY_DEFAULTS
+  )
+  if [ -f "$CONFIG_PATH" ]; then
+    command -v ruby >/dev/null || fail "Ruby is required to read the saved server settings."
+    INSTALL_PORT=$(ruby -ryaml -e '
+      config = YAML.safe_load(File.read(ARGV[0]), aliases: true)
+      port = config.is_a?(Hash) && config.dig("server", "port")
+      puts Integer(port || ARGV[1])
+    ' "$CONFIG_PATH" "$DEFAULT_PORT" 2>/dev/null) || fail "Cannot read server.port from $CONFIG_PATH"
+  fi
+}
+
 install_runtime() {
   local source="$1" binary="$2" target="$INSTALL_DIR/bin/agentdesk" flags witness=""
   local source_record="$2.source.json" input="${3:-release}"
+  load_install_settings "$source"
   mkdir -p "$INSTALL_DIR"/{bin,config,data,logs}
   INSTALL_STAGE=$(mktemp -d "$INSTALL_DIR/bin/.agentdesk-install.XXXXXX")
   if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target" ]; }; then
@@ -702,7 +707,6 @@ if [ "$OS" = darwin ]; then
   DEFAULT_INSTALL_DIR="$(normalize_install_dir "$DEFAULT_INSTALL_DIR")"
   CONFIG_PATH="$INSTALL_DIR/config/agentdesk.yaml"
   LAUNCHD_LABEL="${LAUNCHD_LABEL:-$(default_launchd_label)}"
-  INSTALL_PORT="${INSTALL_PORT:-$(default_install_port)}"
   INSTALL_SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-install.XXXXXX")
   prepare_install_support
 else
@@ -837,8 +841,8 @@ if [ "$OS" = "darwin" ]; then
   fi
 fi
 
-# ── Create default config if not exists ───────────────────────────────────────
 if [ ! -f "$CONFIG_PATH" ]; then
+  INSTALL_PORT="${INSTALL_PORT:-$(default_install_port)}"
   mkdir -p "$(dirname "$CONFIG_PATH")"
   (
     umask 077

@@ -6,8 +6,8 @@ use super::delivery::deliver_outbound;
 use super::message::DiscordOutboundMessage;
 use super::raw_output::certainly_unsent;
 use crate::services::chat::http::{
-    delete_channel_message, dispatch_channel_edit, is_unknown_message, link_preview_flags,
-    outbound_text, post_embedded, post_message, with_embed,
+    delete_channel_message, dispatch_channel_edit, is_archived_thread, is_unknown_message,
+    link_preview_flags, outbound_text, post_embedded, post_message, with_embed,
 };
 use adk_runtime::services::discord_http::HttpOutbound;
 use futures::future::BoxFuture;
@@ -162,7 +162,7 @@ impl SerenityOutboundClient {
         let unsent = certainly_unsent(&error);
         if is_unknown_message(&error) {
             DeliveryResult::ConfirmedMissing { reason }
-        } else if channel_unavailable(&error) {
+        } else if channel_unavailable(&error) || is_archived_thread(&error) {
             DeliveryResult::PermanentFailure { reason, unsent }
         } else {
             DeliveryResult::TransientFailure { reason, unsent }
