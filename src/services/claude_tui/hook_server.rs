@@ -324,7 +324,7 @@ async fn receive_hook(
             || payload["agent_id"].is_string()
             || payload["agent_transcript_path"].is_string());
     let context = hook_event::original_context(&headers);
-    if unusable_failure || context.is_some_and(adoption_retry::released) {
+    if unusable_failure || context.as_ref().is_some_and(adoption_retry::released) {
         let body = json!({ "ok": true, "provider": provider, "event": event, "detached": true });
         return finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true);
     }
@@ -393,7 +393,7 @@ async fn receive_hook(
         .is_some_and(registered);
     let (session_id, alias_session_id) = hook_routing_session_ids(
         command_session_id,
-        observed_payload_session_id,
+        observed_payload_session_id.clone(),
         command_is_registered,
         payload_is_registered,
     );
@@ -411,9 +411,14 @@ async fn receive_hook(
         && matches!(hook_kind, HookEventKind::Stop | HookEventKind::SubagentStop)
         && !crate::services::claude_tui::memento_feedback::stop_hook_active(&payload)
     {
-        match crate::services::claude_tui::hook_output_guard::inspect_claude_hook_output(
+        match observation_ingress::inspect_claude_output(
             &payload,
             state.claude_projects_root.as_deref(),
+            context.as_ref(),
+            &session_id,
+            observed_payload_session_id
+                .as_deref()
+                .unwrap_or(&session_id),
         ) {
             Ok(inspection) => match inspection.verdict {
                 crate::services::provider_output_guard::ProviderOutputVerdict::Clean => {}
@@ -434,7 +439,7 @@ async fn receive_hook(
                         &hook_kind,
                         &session_id,
                         &payload,
-                        hook_event::original_context(&headers).as_ref(),
+                        context.as_ref(),
                         activity_published_at(&headers),
                         true,
                     );
@@ -468,7 +473,7 @@ async fn receive_hook(
         session_id: session_id.clone(),
         kind: hook_kind,
         received_at: Utc::now(),
-        original_context: hook_event::original_context(&headers),
+        original_context: context,
         payload,
         fanout: None,
     };

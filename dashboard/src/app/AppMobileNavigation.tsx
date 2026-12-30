@@ -1,6 +1,5 @@
 import { MoreHorizontal, Moon, Palette, Sun, X, type LucideIcon } from "lucide-react";
 import type { CSSProperties, Dispatch, RefObject, SetStateAction } from "react";
-import type { AgentManagerTab } from "../components/agent-manager/useAgentManagerController";
 import { Desc, RowButton } from "../components/common/KitPrimitives";
 import { WorkspaceSwitcher } from "../components/projects/WorkspaceSwitcher";
 import { IconButton } from "../kit/free/icon-button-clean";
@@ -19,7 +18,7 @@ interface AppMobileNavigationProps {
   moreMenuRef: RefObject<HTMLDivElement | null>;
   moreOpen: boolean;
   moreRoutes: AppRouteEntry[];
-  navigateToRoute: (path: string, options?: { agentsTab?: AgentManagerTab }) => void;
+  navigateToRoute: (path: string) => void;
   primaryRoutes: AppRouteEntry[];
   resolvedTheme: Exclude<ThemePreference, "auto">;
   setMoreOpen: Dispatch<SetStateAction<boolean>>;
@@ -94,7 +93,7 @@ export function AppMobileNavigation({
               data-active={isActive || undefined}
               aria-label={label}
               aria-current={isActive ? "page" : undefined}
-              onClick={() => navigateToRoute(route.path, route.id === "agents" ? { agentsTab: "agents" } : undefined)}
+              onClick={() => navigateToRoute(route.path)}
               className={TAB_CLASS}
             >
               <Icon size={20} aria-hidden />
@@ -169,7 +168,7 @@ export function AppMobileNavigation({
                     selected={isCurrent}
                     aria-current={isCurrent ? "page" : undefined}
                     onClick={() =>
-                      navigateToRoute(route.path, route.id === "agents" ? { agentsTab: "agents" } : undefined)
+                      navigateToRoute(route.path)
                     }
                     className="border-t border-[var(--line-soft)] px-4 first:border-t-0"
                   >

@@ -1,1 +1,0 @@
-agentdesk server::routes::dispatched_sessions::tests::stale_reconcile_with_no_terminal_witness_preserves_locked_dispatch_row_pg | removed | #12865: 멈춘 응답 정리 요청을 삭제해 세션 키와 별칭으로 조회해도 잠긴 행을 바꾸지 않는다는 전용 응답 계약이 사라졌다.

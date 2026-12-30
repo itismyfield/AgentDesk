@@ -1,4 +1,5 @@
 use super::pressure::{ProviderPressureSnapshot, pressure_snapshot_from_payloads};
+use crate::services::analytics::build_rate_limit_pressure_payloads_pg;
 use std::collections::HashMap;
 use std::sync::{LazyLock, PoisonError, RwLock};
 
@@ -64,6 +65,7 @@ pub fn is_deferring_snapshot(
 pub async fn refresh_provider_pressure_from_db(pg_pool: &sqlx::PgPool) {
     static REFRESH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = REFRESH_LOCK.lock().await;
-    let payloads = crate::services::analytics::build_rate_limit_pressure_payloads_pg(pg_pool).await;
-    set_provider_pressure_snapshot(pressure_snapshot_from_payloads(&payloads));
+    if let Ok(payloads) = build_rate_limit_pressure_payloads_pg(pg_pool).await {
+        set_provider_pressure_snapshot(pressure_snapshot_from_payloads(&payloads));
+    }
 }

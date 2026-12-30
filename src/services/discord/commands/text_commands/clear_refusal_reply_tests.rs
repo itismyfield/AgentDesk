@@ -189,7 +189,6 @@ async fn a_text_clear_of_an_unsettled_hosted_channel_runs_and_warns_pg() {
     seeded.set_binding_checkpoint(3).unwrap();
     let _owned = crate::services::tui_o::cutover::test_override::force_channels(&[(id, ClaudeTui)]);
     let _writer = crate::services::hosted_launch::force_writer_accepts(Some(true));
-    let _unsettled = crate::services::tui_o::writer::host::force_unsettled_for_test(Some(59));
 
     let (handled, replies) = rig.text_clear(&channel).await;
     assert!(

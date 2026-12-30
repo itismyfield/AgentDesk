@@ -52,18 +52,11 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
         post(routines::routine_hook).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
     )));
     if crate::services::chat::e2e_control::enabled() {
-        crate::services::chat::e2e_control::sweep_expired();
         router.merge(protected_api_domain(
-            Router::new()
-                .route(
-                    "/e2e/discord/channels/{channel_id}/messages/{message_id}",
-                    delete(e2e_control::delete_discord_message),
-                )
-                .route(
-                    "/e2e/discord/failures",
-                    post(e2e_control::inject_discord_failure)
-                        .delete(e2e_control::clear_discord_failure),
-                ),
+            Router::new().route(
+                "/e2e/discord/channels/{channel_id}/messages/{message_id}",
+                delete(e2e_control::delete_discord_message),
+            ),
             state,
         ))
     } else {

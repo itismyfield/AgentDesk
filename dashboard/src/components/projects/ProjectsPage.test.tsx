@@ -12,6 +12,7 @@ import ProjectsPage from "./ProjectsPage";
 import { projectFixture, projectItemFixture } from "./projectFixtures";
 import { useProjectLive } from "./projectLive";
 import { projectKey } from "./projectQueries";
+import { findItems } from "./projectView";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 vi.mock("../../contexts/WorkspaceContext", () => ({ useWorkspaceAgents: () => [] }));
@@ -270,6 +271,22 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
   expect(Object.keys(columns())).toEqual(["만들기"]);
   await click(button("빈 단계 3개 보기"));
   expect(Object.keys(columns())).toEqual(["시작 전", "만들기", "리뷰", "끝남"]);
+});
+
+it("closes the stage settings with Escape right after picking a stage", async () => {
+  await openGraph();
+  await click(card("implement"));
+  const settings = () => container.querySelector('aside[aria-label="단계 설정"]');
+  expect(settings()).not.toBeNull();
+  await act(async () => { card("implement").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(settings()).toBeNull();
+});
+
+it("finds an item by the assignee name on the card", () => {
+  const item = projectItemFixture({ agent: { id: "adk-dashboard" } } as Partial<ProjectItem>);
+  const agents = [{ id: "adk-dashboard", name: "Dashboard", name_ko: "대시보드 담당" }];
+  expect(findItems([item], "담당", agents)).toEqual([item]);
+  expect(findItems([item], "담당")).toEqual([]);
 });
 
 it("adds a registered tool and saves a connection chosen from the stage list", async () => {

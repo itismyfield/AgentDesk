@@ -65,8 +65,9 @@ pub fn resume_session_params(
     session: &str,
     cwd: &str,
     system_append: Option<&str>,
+    mode: Option<&str>,
 ) -> Value {
-    let mut params = wire::open_params(dialect, cwd, system_append);
+    let mut params = wire::open_params(dialect, cwd, system_append, mode);
     params["sessionId"] = json!(session);
     params
 }

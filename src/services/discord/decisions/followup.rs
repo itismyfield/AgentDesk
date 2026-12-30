@@ -14,8 +14,9 @@ use crate::services::chat::outbound::bot_http::BotHandles;
 use crate::services::chat::{Error, decision_forums};
 const BODY_LIMIT: usize = 1_800;
 const UNANSWERED: (&str, &str) = ("notice", "unanswered-1");
-const UNANSWERED_BODY: &str = "아직 답이 없는 질문입니다 · 위 선택지에서 골라 주세요";
-const FILES_DROPPED_BODY: &str = "파일은 전달되지 않습니다";
+pub const UNANSWERED_BODY: &str = "아직 답이 없어요. 위 선택지에서 골라 주세요.";
+pub const FILES_DROPPED_BODY: &str = "파일은 전달되지 않아요.";
+pub const OPINION_DELIVERED: &str = "의견 전달됨";
 const UNANSWERED_AFTER_MINUTES: i32 = 60;
 const UNANSWERED_WITHIN_MINUTES: i32 = 24 * 60;
 
@@ -161,8 +162,8 @@ pub async fn notify_settled(pool: &PgPool, id: Uuid) -> Result<(), Error> {
     .await?;
     for (key, message, state) in settled {
         let body = match state.as_str() {
-            "delivered" => "의견 전달됨",
-            "failed" => "의견을 전달하지 못함 · 다시 남겨 주세요",
+            "delivered" => OPINION_DELIVERED,
+            "failed" => "의견 전달 실패 · 다시 남겨 주세요",
             _ => "의견 전달 여부 확인 불가",
         };
         let mut tx = pool.begin().await?;
@@ -235,7 +236,7 @@ pub async fn remind_result(pool: &PgPool, id: Uuid) -> Result<bool, Error> {
     if !discussion::lock_result_due(&mut tx, id).await? {
         return Ok(false);
     }
-    let body = format!("결정 #{id}의 결과가 하루째 올라오지 않았어요. 논의 글을 확인해 주세요.");
+    let body = format!("결정 #{id} 결과가 하루째 없어요. 논의 글을 확인해 주세요.");
     let created = queue(&mut tx, id, RESULT_DUE, &body, None)
         .await
         .map_err(|error| format!("decision result reminder: {error:?}"))?;
