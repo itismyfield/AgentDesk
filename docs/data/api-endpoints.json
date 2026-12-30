@@ -5139,21 +5139,6 @@
   },
   {
     "category": "dispatches",
-    "description": "Look up a stale session without changing it. Until execution end can be verified by the terminal host, returns reconciled=false and reason=no_terminal_host_witness.",
-    "method": "POST",
-    "params": {
-      "session_key": {
-        "description": "Dispatched session key to reconcile",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/sessions/{session_key}/reconcile-stale-turn",
-    "subcategory": "sessions"
-  },
-  {
-    "category": "dispatches",
     "description": "Create a private link to one macOS window from a direct, non-browser loopback client. Supply exactly one of resume_prompt or routine_wait. Returns 201 with url and expires_at. A prompt link lasts ten minutes. A routine link uses the wait deadline. During deployment or restart, retry after the server restarts.",
     "method": "POST",
     "params": {

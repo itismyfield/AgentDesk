@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../src/api";
-import { ApiRequestError, request } from "../src/api/httpClient";
+import { ApiRequestError } from "../src/api/httpClient";
 import { getAgentAnchors, getPromptAudit } from "../src/api/promptAudit";
 import AgentFormModal from "../src/components/agent-manager/AgentFormModal";
 import { AgentDetailBody } from "../src/components/agent-manager/AgentInfoCard";
@@ -16,11 +16,6 @@ import { useDiscordChannels } from "../src/components/agent-manager/useAgentDeta
 import { AnchorAuditDetail } from "../src/components/audit/AnchorAuditPanel";
 import { PromptAuditDetail } from "../src/components/audit/PromptAuditPanel";
 import type { Agent, DispatchedSession } from "../src/types";
-
-vi.mock("../src/api/httpClient", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../src/api/httpClient")>();
-  return { ...actual, request: vi.fn(actual.request) };
-});
 
 vi.mock("../src/api", () => ({
   getSkillRanking: vi.fn(async () => ({
@@ -120,13 +115,12 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   document.body.innerHTML = "";
-  vi.mocked(request).mockReset();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe("Slice 2 — Unlinked sessions, live turn control, prompt editor & audit kit", () => {
-  it("shows honest outer unlinked-session counts without re-flagging reconciled idle notes, opens a session card, and reconciles stale turns", async () => {
+  it("shows honest outer unlinked-session counts without re-flagging reconciled idle notes and opens a session card", async () => {
     const baseKey = "claude/discord_1/mac-mini:AgentDesk-claude-adk-cc-t9000000000000008476";
     const sessions = [
       {
@@ -183,14 +177,6 @@ describe("Slice 2 — Unlinked sessions, live turn control, prompt editor & audi
       },
     ] as DispatchedSession[];
 
-    vi.mocked(request).mockImplementation(async (url: string) => {
-      if (url.includes("/reconcile-stale-turn")) {
-        return { ok: true, reconciled: true, status: "idle" };
-      }
-      throw new Error(`Unexpected request: ${url}`);
-    });
-
-    const onSessionsChange = vi.fn();
     act(() => {
       root.render(
         <AgentsUnlinkedSessions
@@ -198,7 +184,6 @@ describe("Slice 2 — Unlinked sessions, live turn control, prompt editor & audi
           locale="ko"
           tr={ko}
           isKo
-          onSessionsChange={onSessionsChange}
         />,
       );
     });
@@ -216,9 +201,6 @@ describe("Slice 2 — Unlinked sessions, live turn control, prompt editor & audi
     expect(sheet.textContent).not.toContain("#8373");
     expect(sheet.textContent).toContain("#adk-cc-t9000000000000008476 · toolu_01Alpha");
     expect(sheet.textContent).toContain("7일 넘게 안 씀");
-    // Already-reconciled row 103 and 9d-idle row 104 must NOT show a reconcile button (only stale active turns do)
-    expect(sheet.querySelector('[data-testid="reconcile-session-103"]')).toBeNull();
-    expect(sheet.querySelector('[data-testid="reconcile-session-104"]')).toBeNull();
 
     act(() => {
       sheet.querySelector<HTMLButtonElement>('[data-session-row="101"]')!.click();
@@ -226,22 +208,6 @@ describe("Slice 2 — Unlinked sessions, live turn control, prompt editor & audi
     await flush();
     await flush();
     expect(sheet.textContent).toContain(`${baseKey}:child:toolu_01Alpha`);
-
-    // Reconcile genuinely stuck active turn row 102 (turn_active, 7h without heartbeat)
-    const reconcileBtn = sheet.querySelector<HTMLButtonElement>('[data-testid="reconcile-session-102"]')!;
-    expect(reconcileBtn).not.toBeNull();
-    await act(async () => {
-      reconcileBtn.click();
-    });
-    await flush();
-    expect(vi.mocked(request)).toHaveBeenCalledWith(
-      `/api/sessions/${encodeURIComponent(sessions[1].session_key)}/reconcile-stale-turn`,
-      expect.objectContaining({ method: "POST" }),
-      expect.anything(),
-    );
-    expect(onSessionsChange).toHaveBeenCalledTimes(1);
-    expect(sheet.textContent).toContain("정리됨");
-    expect(sheet.querySelector('[data-testid="reconcile-session-102"]')).toBeNull();
   });
 
   it("confirms before stopping a turn, wires skill drilldown onSelect, recovers 401 channel lookups, and retries failed open sections", async () => {
