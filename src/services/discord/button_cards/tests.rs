@@ -751,8 +751,35 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
             .unwrap()
             .is_none()
     );
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    f.mock.lock().unwrap().hold = Some((entered.clone(), release.clone()));
+    let accepted = async {
+        entered.notified().await;
+        let body: Value = sqlx::query_scalar(
+            "SELECT pending_payload FROM discord_chat_cards WHERE card_token=$1",
+        )
+        .bind(&f.token)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        let claimed = claim_pending(&f.pool, "", &body).await;
+        let stopped = stop().await;
+        release.notify_one();
+        assert!(claimed);
+        assert_eq!(stopped, NO_ACTIVE_TURN_RESPONSE);
+    };
+    let (resumed, ()) = await_within(async { tokio::join!(f.recover(), accepted) }, WAIT_CAP).await;
+    resumed.unwrap();
     f.recover().await.unwrap();
-    f.recover().await.unwrap();
+    let closed: bool = sqlx::query_scalar(
+        "SELECT status='closed' AND delivery_state='confirmed' FROM discord_chat_cards WHERE card_token=$1",
+    )
+    .bind(&f.token)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert!(closed);
+    shared.http.claude_turns.insert(channel, turn.clone());
     {
         let m = f.mock.lock().unwrap();
         assert_eq!(m.inputs.len(), 2);
@@ -842,7 +869,7 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
         let post = failed(input).await;
         f.token = continuation_token(post);
         f.recover().await.unwrap();
-        assert_eq!(f.mock.lock().unwrap().inputs.len(), 4);
+        assert_eq!(f.mock.lock().unwrap().inputs.len(), 3);
     }
     shared.http.claude_turns.remove(&channel);
     f.finish().await;

@@ -815,7 +815,9 @@ async fn resume(
             let status = response.status().as_u16();
             let result: Value = response.json().await?;
             if result["remote"] != true {
-                settle(pool, &body, status, &result, "pending").await?;
+                for previous in ["pending", "unknown"] {
+                    settle(pool, &body, status, &result, previous).await?;
+                }
             }
         }
         let Some(current) = read().await?.filter(|c| c.revision == card.revision) else {

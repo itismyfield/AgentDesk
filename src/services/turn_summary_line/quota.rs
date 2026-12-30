@@ -271,19 +271,14 @@ struct Selection {
 static CACHE: LazyLock<RwLock<Cache>> = LazyLock::new(RwLock::default);
 
 pub async fn claude_account_changed(channel: u64) -> Option<bool> {
-    let launch = CACHE
+    let launched = CACHE
         .read()
         .ok()?
         .profiles
-        .get(&("claude".into(), channel))
-        .map(|launch| (launch.profile == "default", launch.launched_account.clone()));
-    let launched = match launch {
-        Some((false, _)) => return Some(false),
-        Some((true, Some(read))) => read.await,
-        _ => None,
-    };
-    let current = CswapService::global().active_account().await?;
-    Some(launched != Some(current))
+        .get(&("claude".into(), channel))?
+        .launched_account
+        .clone()?;
+    Some(launched.await? != CswapService::global().active_account().await?)
 }
 
 pub fn profile_quota_provider(provider: &str) -> Option<&str> {

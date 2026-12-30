@@ -309,13 +309,14 @@ async fn withdraw_continuation(
         return false;
     }
     cache.claude_turns.remove(&channel);
-    let Some(pool) = pool else {
+    let idle = matches!(judgement, Ok(None)) || finished(judgement);
+    let Some(pool) = pool.filter(|_| idle) else {
         return false;
     };
     crate::db::chat_cards::withdraw_continuation(pool, channel.get())
         .await
         .inspect_err(|error| tracing::warn!(%channel, %error, "continuation not withdrawn"))
-        .is_ok_and(|withdrawn| withdrawn && (matches!(judgement, Ok(None)) || finished(judgement)))
+        .unwrap_or(false)
 }
 
 fn finished(judgement: &ChannelJudgement) -> bool {

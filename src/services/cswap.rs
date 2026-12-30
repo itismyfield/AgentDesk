@@ -512,12 +512,18 @@ impl CswapService {
     }
 
     pub(crate) fn start_account_read() -> Option<AccountRead> {
-        cswap_path()?;
+        static SEARCHED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+        let account = async {
+            let search = || async { drop(resolve_cswap_path().await) };
+            SEARCHED.get_or_init(search).await;
+            cswap_path()?;
+            Self::global().active_account().await
+        };
         let (sent, read) = tokio::sync::oneshot::channel();
         let run = move || {
             let mut runtime = tokio::runtime::Builder::new_current_thread();
             if let Ok(runtime) = runtime.enable_all().build() {
-                let _ = sent.send(runtime.block_on(Self::global().active_account()));
+                let _ = sent.send(runtime.block_on(account));
             }
         };
         std::thread::Builder::new().spawn(run).ok()?;
