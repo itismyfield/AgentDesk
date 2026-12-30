@@ -23,6 +23,5 @@ export function WorkflowSettings({ node, narrow, onClose, children }: {
   </>;
   return narrow ? <dialog ref={box} className="aui-workflow-builder-settings" data-sheet aria-label="단계 설정"
     onCancel={onClose} onClick={e => { if (e.target === box.current) onClose(); }}>{panel}</dialog>
-    : <aside className="aui-workflow-builder-settings" aria-label="단계 설정"
-      onKeyDown={e => { if (e.key === 'Escape' && !e.defaultPrevented) onClose(); }}>{panel}</aside>;
+    : <aside className="aui-workflow-builder-settings" aria-label="단계 설정">{panel}</aside>;
 }

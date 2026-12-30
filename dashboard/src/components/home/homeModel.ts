@@ -424,6 +424,7 @@ export interface TriageAlert {
   detail: string;
   to: string;
   reasons?: string[];
+  detailed?: boolean;
 }
 
 function formatTodoIssueTitle(rawTitle: string, issueNumber?: string | number | null): string {
@@ -595,6 +596,7 @@ export function buildTriageAlerts({
       detail: reasons[0] ?? tr("원인 보기에서 상세 상태를 확인해요", "Inspect detailed health reasons"),
       to: "/settings?category=connections",
       reasons,
+      detailed: !health.publicOnly,
     });
   }
 

@@ -37,15 +37,12 @@ function openWithDetail<S extends { pending?: DetailPending }>(agent: Agent, ope
   );
 }
 
-export type AgentManagerTab = "agents" | "skills" | "dispatch";
-
 interface UseAgentManagerControllerParams {
   agents: Agent[];
   language: UiLanguage;
   onAgentsChange: () => void;
   sessions: DispatchedSession[];
   sessionsFailed: boolean;
-  onTabChange?: (tab: AgentManagerTab) => void;
 }
 
 export function useAgentManagerController({
@@ -54,7 +51,6 @@ export function useAgentManagerController({
   onAgentsChange,
   sessions,
   sessionsFailed,
-  onTabChange,
 }: UseAgentManagerControllerParams) {
   const locale = language;
   const isKo = locale.startsWith("ko");
@@ -79,10 +75,6 @@ export function useAgentManagerController({
     sourceAgent: Agent | null;
     pending?: DetailPending;
   }>({ open: false, mode: "create", sourceAgent: null });
-
-  const handleTabChange = useCallback((nextTab: AgentManagerTab) => {
-    onTabChange?.(nextTab);
-  }, [onTabChange]);
 
   const entries = useMemo(() => classifyRoster(agents, sessions, sessionsFailed), [agents, sessions, sessionsFailed]);
   const sortedEntries = useMemo(() => {
@@ -142,7 +134,6 @@ export function useAgentManagerController({
     agentModal,
     handleDeleteAgent,
     handleSaveAgent,
-    handleTabChange,
     isKo,
     locale,
     entries,
