@@ -1244,13 +1244,22 @@ async fn a_codex_session_that_waits_for_sign_in_is_kept_and_its_first_prompt_arr
     use crate::services::claude_tui::busy_inject::Screen;
     use crate::services::session_host::hosted_run;
 
-    for (kind, channel) in CORES.into_iter().zip(7_583_991..) {
+    let cases = CORES
+        .into_iter()
+        .map(|kind| (kind, false))
+        .chain([(HostKind::HerdrCore, true)]);
+    for ((kind, trust), channel) in cases.zip(7_583_991..) {
         let rig = Rig::start(kind, ProviderKind::Codex, channel).await;
         rig.answers();
         let starts = Program::of(&rig);
+        rig.core(kind).world().startup_trust = trust;
         rig.core(kind).world().on_create = Some(Box::new(move |session| {
             starts.start(session);
-            session.ask("auth", "sign in");
+            if trust {
+                session.ask("permission", "");
+            } else {
+                session.ask("auth", "sign in");
+            }
         }));
         for attempt in 0..3 {
             assert!(rig.turn().is_err(), "{kind:?} {attempt}");

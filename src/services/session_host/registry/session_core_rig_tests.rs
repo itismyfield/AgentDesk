@@ -839,7 +839,7 @@ fn answer_hc(mut stream: &UnixStream, world: &Mutex<World>, stop: &AtomicBool) -
             return None;
         }
         let answer = world.hc(method, &request["params"]);
-        if matches!(method, "terminal.run" | "terminal.send")
+        if matches!(method, "terminal.run" | "terminal.send" | "terminal.keys")
             && std::mem::take(&mut world.lose_reply)
         {
             return None;

@@ -13,6 +13,7 @@ use tower::ServiceExt;
 use super::super::{AppState, domains};
 
 fn router_with(config: crate::config::Config, pg_pool: Option<sqlx::PgPool>) -> Router {
+    let cluster_instance_id = config.cluster.instance_id.clone();
     let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
     let state = AppState {
@@ -21,7 +22,7 @@ fn router_with(config: crate::config::Config, pg_pool: Option<sqlx::PgPool>) -> 
         broadcast_tx,
         batch_buffer,
         health_registry: None,
-        cluster_instance_id: None,
+        cluster_instance_id,
     };
     domains::runtime::router(state.clone())
         .merge(domains::ops::router(state.clone()))
@@ -196,6 +197,144 @@ pub(in crate::server::routes) fn hold_recorded(channel: u64, message: u64, origi
     let recorded = (uuid::Uuid::new_v4(), origins.as_slice(), None);
     let root = crate::config::runtime_root().unwrap();
     LiveReplay::reserve_for_test(&root, &gate, epoch, lease, recorded);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn input_result_follows_the_live_owner_until_terminal_pg() {
+    use crate::db::agents::insert_agent_channels_for_tests as bind;
+    use crate::domain::provider::ProviderKind::Codex;
+    use crate::services::agents::delegation::{DelegationTerms, handoff_origin, record_target};
+    use crate::services::cluster::{intake_router_hook::owner_record::*, node_registry};
+    use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let gateway_root = tempfile::tempdir().unwrap();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 7340823;
+    let raw = channel.to_string();
+    bind(&pool, "work", None, Some(&raw)).await;
+    bind(&pool, "other", Some("7340824"), None).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let _allowed = allow_loopback_for_test(address);
+    let url = format!("http://{address}");
+    let mut config = crate::config::Config::default();
+    config.server.auth_token = Some("server-token".into());
+    config.cluster.enabled = true;
+    config.cluster.instance_id = Some("executor".into());
+    config.cluster.api_base_url = Some(url.clone());
+    config.cluster.nodes.insert(
+        "executor".into(),
+        crate::config::ClusterNodeConfig {
+            trusted_forward_origin: Some(url),
+            allow_private_forwarding: true,
+            allow_insecure_http_forwarding: true,
+        },
+    );
+    node_registry::register_boot_for_tests(&pool, &config, config.cluster.role)
+        .await
+        .unwrap();
+    let identity = OwnerIdentity::new("codex", &raw);
+    let mut tx = pool.begin().await.unwrap();
+    let acquired = acquire_owner_in_tx(&mut tx, &identity, "executor")
+        .await
+        .unwrap();
+    assert!(matches!(acquired, AcquireOutcome::AcquiredLocal { .. }));
+    tx.commit().await.unwrap();
+    let peer = Router::new().nest("/api", router_with(config.clone(), Some(pool.clone())));
+    let server = tokio::spawn(async move { axum::serve(listener, peer).await.unwrap() });
+    config.cluster.instance_id = Some("gateway".into());
+    let gateway = router_with(config, Some(pool.clone()));
+    let ask = async |uri: &str| {
+        let headers = [("authorization", "Bearer server-token")];
+        let mut get = std::pin::pin!(get_from(&gateway, uri, None, &headers));
+        let request = std::future::poll_fn(|cx| {
+            let _gateway = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_ROOT_DIR",
+                gateway_root.path(),
+            );
+            get.as_mut().poll(cx)
+        });
+        await_within(request, WAIT_CAP).await
+    };
+    let origin = "G+remote";
+    let uri = "/agents/work/input-result?origin_id=G%2Bremote";
+    let mut request = handoff_origin(&pool, "other", "work", true, Some(origin), None, None)
+        .await
+        .unwrap();
+    let terms = DelegationTerms::from_request(true, "other", None, None, None).unwrap();
+    record_target(
+        &pool,
+        request.metadata.as_ref(),
+        channel,
+        &terms,
+        request.route.as_mut(),
+    )
+    .await
+    .unwrap();
+    request.route.unwrap().commit().await.unwrap();
+    let (status, unstarted) = ask(uri).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{unstarted}");
+    assert_eq!(unstarted["error"], "origin_not_found");
+    let (_queue, handle) = hold_inputs(Codex, channel, &[(77, origin)]).await;
+    let (status, accepted) = ask(uri).await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    assert_eq!(accepted["consumption"], "accepted");
+    hold_recorded(channel, 77, origin);
+    handle
+        .v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let front = owner.front().ok_or("no front")?;
+            owner.grant_front(&front)?;
+            let claim = owner.claim_turn(77, &front).ok_or("no claim")?;
+            owner
+                .hand_off_claimed((&claim, owner.claim_number()), 0)
+                .unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (status, running) = ask("/agents/auto/input-result?origin_id=G%2Bremote").await;
+    assert_eq!(status, StatusCode::OK, "{running}");
+    assert_eq!(running["agent_id"], "work");
+    assert_eq!(running["origin_id"], origin);
+    assert_eq!(running["channel_id"].as_str(), Some(raw.as_str()));
+    assert_eq!(running["consumption"], "consumed");
+    let turn = format!("discord:{channel}:77");
+    assert_eq!(running["execution_id"], turn);
+    assert_eq!(running.get("terminal"), Some(&Value::Null));
+    for path in [
+        "/agents/work/input-result?origin_id=missing",
+        "/agents/other/input-result?origin_id=G%2Bremote",
+    ] {
+        let (status, absent) = ask(path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{absent}");
+        assert_eq!(absent["error"], "origin_not_found");
+    }
+    server.abort();
+    let _ = await_within(server, WAIT_CAP).await;
+    let (status, unknown) = ask(uri).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{unknown}");
+    assert_eq!(unknown["error"], "input_result_unavailable");
+    assert_eq!(unknown["reason"], "owner_unavailable");
+    commit_receipt(
+        &pool,
+        &turn,
+        &raw,
+        "codex",
+        origin,
+        crate::db::turns::TerminalOutcome::Cancelled,
+        Some("work"),
+    )
+    .await;
+    let (status, done) = ask(uri).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["terminal"]["outcome"], "cancelled");
+    pool.close().await;
+    db.drop().await;
 }
 
 #[cfg(unix)]
