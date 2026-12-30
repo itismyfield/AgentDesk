@@ -15,7 +15,7 @@ fn held_and_partial_hosted_clear_reports_keep_input_discard_and_execution_separa
         };
         let reply = report.reply();
         assert!(
-            reply.starts_with("대화는 초기화했어요.\n대기 메시지 1건을 비웠어요.\n"),
+            reply.starts_with("대화는 초기화했어요.\n대기 중인 글 1개를 비웠어요.\n"),
             "{reply}"
         );
         assert!(!reply.contains(SESSION_CLEARED_RESPONSE), "{reply}");

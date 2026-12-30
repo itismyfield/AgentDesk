@@ -72,10 +72,10 @@ async fn autocomplete_skill<'a>(
             return Vec::new();
         }
         let builtins = [
-            ("health", "서버 상태 보기"),
-            ("status", "채널 상태 보기"),
-            ("stop", "진행 중인 작업 중지"),
-            ("help", "명령 안내 보기"),
+            ("health", "서버 상태"),
+            ("status", "채널 상태"),
+            ("stop", "작업 중지 (진행 중인 작업)"),
+            ("help", "명령 안내"),
         ];
         let skills = ctx.data().shared.skills_cache.read().await;
         builtins
@@ -110,7 +110,7 @@ async fn run_skill_slash_command(
 
     match skill.as_str() {
         "clear" => {
-            text_reply::say(ctx, "`/clear` 슬래시 명령을 사용해 주세요.").await?;
+            text_reply::say(ctx, "`/clear` 명령을 써 주세요.").await?;
             return Ok(());
         }
         "stop" => return super::text_commands::run_authorized_stop(ctx).await,

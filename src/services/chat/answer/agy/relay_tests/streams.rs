@@ -1218,8 +1218,7 @@ async fn stop_during_an_autonomous_turn_ends_the_execution_and_resumes() {
         until(|| stream.sealed().is_some()).await;
         let (body, footer, _) = stream.sealed().unwrap();
         assert_eq!(body, "partial answer");
-        assert!(footer.starts_with(STOPPED), "{footer}");
-        assert!(footer.contains("뒤에서 진행하던 작업도"), "{footer}");
+        assert_eq!(footer, format!("{STOPPED}\n-# 백그라운드 작업도 끝났어요."));
         assert_eq!(contents(&wire), [body, footer]);
         until(|| !autonomous::watched(CHANNEL, stream.execution())).await;
 

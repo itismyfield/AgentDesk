@@ -1345,7 +1345,7 @@ async fn recovered_question_and_identical_reply_keep_their_own_titles() {
     let mut live =
         LiveReplay::open_recorded(root.path(), &gate, epoch, lease, execution, None).unwrap();
     live.drain_all(&port, &Delivery).await.unwrap();
-    assert_eq!(*port.titles.lock().unwrap(), [None, Some("응답 대기")]);
+    assert_eq!(*port.titles.lock().unwrap(), [None, Some("답변 대기")]);
 }
 
 #[tokio::test]

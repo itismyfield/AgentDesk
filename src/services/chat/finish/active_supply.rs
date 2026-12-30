@@ -229,7 +229,7 @@ pub async fn recover_head(
         && (!attr.followers.is_empty()
             || !super::native_effects::ops_episode(attr.owning_episode.as_ref()))
     {
-        let body = "글을 전달했는지 확인하지 못했어요. 전달되지 않았다면 다시 보내 주세요.";
+        let body = "보낸 글이 전달됐는지 확인하지 못했어요. 안 갔다면 다시 보내 주세요.";
         let provider = shared.provider.as_str();
         for msg in attr.originals() {
             enqueue(pool, provider, channel, msg.into(), msg, body).await?;

@@ -18,12 +18,14 @@ pub enum HoldReason {
 impl std::fmt::Display for HoldReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::RelationUnresolved => f.write_str("스레드 부모 미확인"),
-            Self::ProviderUnknown => f.write_str("provider 미확인"),
+            Self::RelationUnresolved => f.write_str("스레드의 부모 채널을 확인하지 못했어요."),
+            Self::ProviderUnknown => f.write_str("AI를 확인하지 못했어요."),
             Self::Execution(detail) => f.write_str(match detail.as_str() {
-                "no database" => "현재 실행 미확인: 데이터베이스 연결 없음",
-                "no token" => "현재 실행 미확인: 봇 인증 정보 없음",
-                _ => "현재 세션의 실행 기록을 확인하지 못했어요",
+                "no database" => {
+                    "채널의 현재 실행을 확인하지 못했어요. 데이터베이스 연결이 없어요."
+                }
+                "no token" => "채널의 현재 실행을 확인하지 못했어요. 봇 인증 정보가 없어요.",
+                _ => "현재 세션의 실행 기록을 확인하지 못했어요.",
             }),
         }
     }

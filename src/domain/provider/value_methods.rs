@@ -42,8 +42,7 @@ impl ProviderKind {
     }
 
     pub fn descriptor(&self) -> Feature<&'static ProviderDescriptor> {
-        self.catalog_entry()
-            .ok_or("등록되지 않은 provider 채널입니다.")
+        self.catalog_entry().ok_or("등록되지 않은 AI 채널이에요.")
     }
 
     pub fn require(&self, input: ProviderInput) -> Feature<()> {

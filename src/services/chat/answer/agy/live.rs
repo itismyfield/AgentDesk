@@ -647,7 +647,7 @@ impl<'a> LiveReplay<'a> {
             } else {
                 "agy"
             };
-            body.push_str(&format!("\n\n({name} 응답이 길이 한도에서 잘렸습니다.)"));
+            body.push_str(&format!("\n\n({name} 답이 길이 한도에서 잘렸어요.)"));
         }
         if prompt.compact
             && !prompt.context_lost
@@ -727,7 +727,7 @@ impl<'a> LiveReplay<'a> {
                 failure.and_then(|failure| failure.resets()),
             ));
         } else if cancelled && background {
-            footer.push_str("\n-# 뒤에서 진행하던 작업도 끝났어요.");
+            footer.push_str("\n-# 백그라운드 작업도 끝났어요.");
         }
         let terminal = if silent || answered {
             Terminal::Done {
@@ -1134,7 +1134,7 @@ impl<'a> LiveReplay<'a> {
             self.origin,
         );
         piece.title =
-            (card.speech() && card.activity_end == Some(card.ordinal)).then_some("응답 대기");
+            (card.speech() && card.activity_end == Some(card.ordinal)).then_some("답변 대기");
         piece
     }
 

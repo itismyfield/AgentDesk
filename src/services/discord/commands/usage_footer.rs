@@ -23,11 +23,11 @@ pub(in crate::services::chat) async fn cmd_usage_footer(
     let requested = action.map(|action| matches!(action, UsageFooterAction::On));
     let saved = usage_footer::update(ctx.data().shared.pg_pool.as_ref(), channel, requested).await;
     let notice = match saved {
-        Ok(true) => "이 채널의 턴 푸터 쿼터 표시를 켰어요.",
-        Ok(false) => "이 채널의 턴 푸터 쿼터 표시를 껐어요.",
+        Ok(true) => "이 채널의 턴 끝 한도 표시를 켰어요.",
+        Ok(false) => "이 채널의 턴 끝 한도 표시를 껐어요.",
         Err(error) => {
             tracing::warn!(channel, %error, "usage footer preference write failed");
-            "공유 저장소에 설정을 저장하지 못했어요. 턴 푸터에 적용됐는지 확인할 수 없어요."
+            "공유 저장소에 설정을 저장하지 못했어요. 턴 끝 한도 표시 적용 여부를 확인하지 못했어요."
         }
     };
     text_reply::send(ctx, CreateReply::default().content(notice).ephemeral(true)).await?;

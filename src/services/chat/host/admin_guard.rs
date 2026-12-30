@@ -80,12 +80,13 @@ pub async fn managed_reset_refusal(
         }
         HostDecision::Hold(reason) => {
             return Some(format!(
-                "실행 호스트를 확인하지 못해 초기화하지 않았어요({reason})"
+                "{} 초기화하지 않았어요. {reason}",
+                super::actions::channel_settings::notices::NO_HOST
             ));
         }
     }
     if super::host_defer_gate::nameless_channel_deferred(shared, provider, channel_id.get()).await {
-        return Some("이 채널의 실행 상태를 확인하지 못했어요.".into());
+        return Some("채널의 현재 실행을 확인하지 못했어요.".into());
     }
     None
 }

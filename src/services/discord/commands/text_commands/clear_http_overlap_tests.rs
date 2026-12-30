@@ -177,8 +177,8 @@ impl Text {
 fn discarded_count(replies: &[String]) -> Option<usize> {
     let reply = replies
         .iter()
-        .find(|reply| reply.contains("대기 메시지 "))?;
-    let count = reply.split("대기 메시지 ").nth(1)?.split('건').next()?;
+        .find(|reply| reply.contains("대기 중인 글 "))?;
+    let count = reply.split("대기 중인 글 ").nth(1)?.split('개').next()?;
     count.parse().ok()
 }
 
@@ -265,7 +265,7 @@ fn overlap(path: &str, orders: &[&str]) {
             assert!(handled, "{order}: the command is consumed");
             let notices = replies
                 .iter()
-                .filter(|reply| reply.contains("대기 메시지 "));
+                .filter(|reply| reply.contains("대기 중인 글 "));
             assert_eq!(notices.count(), 1, "{order}: one clear notice: {replies:?}");
 
             let waiting: BTreeSet<u64> = [61].into_iter().chain(late.then_some(62)).collect();

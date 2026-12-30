@@ -544,7 +544,7 @@ fn provider_command_errors_show_their_cause_and_guidance() {
                 panicking_command,
                 "fixture-panic",
                 None,
-                "내부 오류로 명령이 중단됐어요. 잠시 뒤 다시 실행",
+                "내부 오류로 명령이 중단됐어요. 잠시 뒤 다시 시도",
             ),
         ];
         let mut missing = Vec::new();
@@ -1080,7 +1080,7 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
         let said = rig.effort(&data, "ultra").await;
         assert_eq!(
             said,
-            "추론 강도를 바꾸지 않았어요. 이 채널의 모델에서는 `ultra`로 설정할 수 없어요. 모델은 그대로 둬요."
+            "추론 강도를 바꾸지 않았어요. 이 채널에서는 추론 강도 `ultra`를 지원하지 않아요. 모델은 그대로 둬요."
         );
         assert_eq!(effort_state(&data).await, (None, None));
         let model = data
@@ -1096,7 +1096,10 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
         effort_model(&data, "gpt-6-astra");
         let said = rig.effort(&data, "ultra").await;
         assert!(said.contains("추론 강도를 `ultra`로 저장했어요."), "{said}");
-        assert!(said.contains("다음에 TUI를 시작할 때 적용돼요."), "{said}");
+        assert!(
+            said.contains("다음에 Codex TUI를 시작할 때 적용돼요."),
+            "{said}"
+        );
         let ultra = Some("ultra".to_string());
         assert_eq!(effort_state(&data).await, (ultra.clone(), ultra));
         let read = crate::services::chat::actions::channel_model_and_effort;
@@ -1693,7 +1696,7 @@ fn command_bot_answers_once_even_when_the_owner_cannot_receive_pg() {
             let silent = json!({"replies": [], "messages": []});
             if both {
                 assert!(
-                    status.contains("작업 중 · ")
+                    status.contains("작업 진행 중 · ")
                         && status.contains("초**")
                         && status.contains("대기 중인 글 1개"),
                     "{status}"

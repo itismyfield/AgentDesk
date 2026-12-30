@@ -148,7 +148,7 @@ async fn system_prompt_idle_channel_uses_latest_scoped_snapshot_read_only_pg() {
     assert_eq!(inspection.prompt, saved.system_prompt);
     let messages = inspection.messages(&session, historical);
     assert!(messages[0].contains("원본"));
-    assert!(messages[0].contains("현재 세션 없음 · 최근 저장본"));
+    assert!(messages[0].contains("현재 세션이 없어요. · 최근 저장본"));
     assert!(messages[0].contains(&saved.started_at.format("%Y-%m-%d %H:%M:%S UTC").to_string()));
     assert!(messages[1].contains("saved before restart"));
     assert!(

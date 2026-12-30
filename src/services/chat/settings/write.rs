@@ -252,7 +252,7 @@ fn try_save_bot_settings(
     let json_snapshot = capture_file_snapshot(&json_path)?;
 
     if !persist_bot_auth_to_yaml_checked(token, settings)? && require_auth {
-        return Err(std::io::Error::other("저장할 봇 설정을 찾을 수 없습니다"));
+        return Err(std::io::Error::other("저장할 봇 설정을 찾지 못했어요."));
     }
 
     if let Err(err) = save_runtime_bot_settings_checked(&json_path, &json_snapshot, token, settings)

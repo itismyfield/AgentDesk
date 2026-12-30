@@ -143,7 +143,7 @@ fn input(id: MessageId) -> Intervention {
     }
 }
 
-const WAITING: &str = "대기 메시지 1건을 비웠어요.";
+const WAITING: &str = "대기 중인 글 1개를 비웠어요.";
 
 async fn assert_cleared(
     rig: &Rig,
@@ -226,7 +226,7 @@ async fn a_text_clear_of_an_unconfigured_channel_runs_and_warns_pg() {
 
     let cleared = rig.text_clear(&channel).await;
 
-    let unconfirmed = "이전 세션 프로세스의 종료를 확인하지 못했어요.";
+    let unconfirmed = "이전 세션 프로세스 종료를 확인하지 못했어요.";
     assert_cleared(&rig, &channel, cleared, Some(unconfirmed)).await;
     assert!(
         channel.core.untouched(),
