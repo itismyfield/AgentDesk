@@ -7,12 +7,12 @@
 | 전이 | 조건과 결과 | 코드 위치 |
 |---|---|---|
 | T1 | CLI가 상속받은 실행 식별자를 붙여 신고를 보낸다. | `src/cli/client/transport.rs:79`, `src/server/routes/domains/runtime.rs:95` |
-| T2 | 잘못된 JSON, 누락되거나 빈 필수 값, 허용하지 않은 칸은 이유와 함께 거절한다. | `src/server/routes/api_friction.rs:36`, `src/services/api_friction/mod.rs:21,38` |
+| T2 | 잘못된 JSON, 누락되거나 빈 필수 값, 허용하지 않은 칸은 이유와 함께 거절한다. | `src/server/routes/api_friction.rs:38`, `src/services/api_friction/mod.rs:21,38` |
 | T3 | 경로·유형·요약을 확인하고 긴 값을 줄인다. | `src/services/api_friction/mod.rs:31,52` |
-| T4 | 현재 실행과 일치하는 열린 세션과 진행 중인 대화 턴이 있어야 한다. | `src/server/routes/api_friction.rs:39,46,82,114` |
-| T5 | 실제 채널과 현재 Discord 입력으로 턴을 식별한다. | `src/server/routes/api_friction.rs:111,123` |
-| T6 | 세션과 채널에서 에이전트를 확인할 수 없으면 거절한다. | `src/server/routes/api_friction.rs:58,68` |
-| T7 | 부모 채널은 에이전트를 찾을 때 쓰고, 스레드에서 받은 신고에는 그 스레드를 기록한다. | `src/server/routes/api_friction.rs:57,69` |
+| T4 | 현재 실행과 일치하는 열린 세션과 진행 중인 대화 턴이 있어야 한다. | `src/server/routes/api_friction.rs:41,48,85,119` |
+| T5 | 실제 채널과 현재 Discord 입력으로 턴을 식별한다. | `src/server/routes/api_friction.rs:116,128` |
+| T6 | 세션과 채널에서 에이전트를 확인할 수 없으면 거절한다. | `src/server/routes/api_friction.rs:61,71` |
+| T7 | 부모 채널은 에이전트를 찾을 때 쓰고, 스레드에서 받은 신고에는 그 스레드를 기록한다. | `src/server/routes/api_friction.rs:60,72` |
 | T8 | 턴과 정규화한 경로·유형으로 이벤트를 넣는다. 커밋할 때 PostgreSQL이 알린다. | `src/services/api_friction/mod.rs:80,87,96,117` |
 | T9 | 같은 이벤트 키가 있으면 다시 저장하거나 알리지 않는다. | `src/services/api_friction/mod.rs:95,112` |
 | T10 | 주소가 있으면 다시 발행하지 않는다. 결정 시각까지의 과거 신고를 기존 이슈에 연결한다. | `src/services/api_friction/issues.rs:137`, `migrations/postgres/20261230203000_reported_api_friction.sql:1` |
