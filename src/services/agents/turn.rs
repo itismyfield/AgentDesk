@@ -183,7 +183,7 @@ async fn load_agent_turn_rows_pg(
     sqlx::query(
         "SELECT COALESCE(s.session_key, '') AS session_key,
                 s.id, s.active_turn_nonce, s.hosted_execution, s.claude_session_id, s.raw_provider_session_id,
-                s.provider, s.identity_kind, s.discord_token_hash, s.channel_id, s.instance_id,
+                s.provider, s.identity_kind, s.discord_token_hash, s.channel_id,
                 s.status,
                 s.last_heartbeat,
                 s.created_at,
@@ -221,25 +221,7 @@ pub async fn load_agent_turn_status_pg(
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
     let session = select_agent_turn_session(&sessions);
-    let mut status = build_agent_turn_status(agent_id, session, &sessions);
-    if let Some((session, row)) = sessions
-        .iter()
-        .zip(&raw)
-        .find(|(session, _)| session.is_working)
-    {
-        let channel = session
-            .thread_channel_id
-            .clone()
-            .filter(|s| !s.is_empty())
-            .or(row.try_get("channel_id")?);
-        if let (Some(channel), Some(provider)) = (channel, &session.provider) {
-            status.live_target = Some(LiveTarget {
-                channel,
-                provider: provider.clone(),
-                owner: row.try_get("instance_id")?,
-            });
-        }
-    }
+    let status = build_agent_turn_status(agent_id, session, &sessions);
     tracing::debug!(
         agent_id,
         session_rows = raw.len(),
@@ -252,9 +234,6 @@ pub async fn load_agent_turn_status_pg(
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 pub struct AgentTurnStatus {
-    #[serde(skip)]
-    #[cfg_attr(feature = "dashboard-ts", ts(skip))]
-    pub live_target: Option<LiveTarget>,
     agent_id: String,
     status: &'static str,
     started_at: Option<String>,
@@ -286,104 +265,12 @@ struct ActiveAgentSession {
     last_heartbeat: Option<String>,
 }
 
-#[derive(Debug)]
-pub struct LiveTarget {
-    pub channel: String,
-    pub provider: String,
-    pub owner: Option<String>,
-}
-
-impl AgentTurnStatus {
-    pub fn apply_live_turns(&mut self, turns: &[serde_json::Value]) {
-        let (Some(target), Some(key)) = (&self.live_target, &self.session_key) else {
-            return;
-        };
-        let Some(turn) = turns
-            .iter()
-            .filter(|turn| {
-                turn["status"] == "running"
-                    && turn["agent_id"] == self.agent_id
-                    && turn["session_key"] == *key
-                    && turn["channel_id"] == target.channel
-                    && turn["provider"] == target.provider
-            })
-            .max_by_key(|turn| turn["created_at"].as_str())
-        else {
-            return;
-        };
-        let Some(events) = turn["events"].as_array() else {
-            return;
-        };
-        let start = turn["created_at"].as_str().and_then(|value| {
-            chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S")
-                .ok()
-                .map(|v| v.and_utc())
-                .or_else(|| value.parse::<chrono::DateTime<chrono::Utc>>().ok())
-        });
-        if let Some(start) = start {
-            self.started_at = Some(start.to_rfc3339());
-            let elapsed = events
-                .iter()
-                .filter_map(|event| {
-                    let offset = event["offset_ms"].as_i64()?;
-                    offset.checked_add(event["exec_ms"].as_i64().unwrap_or_default())
-                })
-                .max();
-            if let Some(updated) = elapsed
-                .filter(|ms| *ms >= 0)
-                .and_then(chrono::TimeDelta::try_milliseconds)
-                .and_then(|dt| start.checked_add_signed(dt))
-            {
-                self.updated_at = Some(updated.to_rfc3339());
-            }
-        }
-        self.tool_events = events
-            .iter()
-            .filter_map(|event| {
-                if !event["parent_span_id"].is_null()
-                    || !matches!(event["kind"].as_str(), Some("tool_use" | "task"))
-                {
-                    return None;
-                }
-                let name = crate::domain::tool_summary::class(event["tool_name"].as_str()?);
-                let status = match event["status"].as_str() {
-                    _ if event["is_error"] == true => "error",
-                    Some("failed" | "error" | "cancelled" | "interrupted") => "error",
-                    Some("running" | "in_progress" | "pending") => "running",
-                    _ => "success",
-                };
-                Some(TurnToolEvent {
-                    kind: "tool",
-                    status,
-                    tool_name: Some(name.clone()),
-                    summary: name.clone(),
-                    line: name,
-                })
-            })
-            .collect();
-        self.tool_count = self.tool_events.len();
-        self.current_tool_line = self
-            .tool_events
-            .iter()
-            .rev()
-            .find(|e| e.status == "running")
-            .map(|e| e.line.clone());
-        self.prev_tool_status = self
-            .tool_events
-            .iter()
-            .rev()
-            .find(|e| e.status != "running")
-            .map(|e| e.status.to_owned());
-    }
-}
-
 fn build_agent_turn_status(
     agent_id: &str,
     session: Option<AgentTurnSession>,
     sessions: &[AgentTurnSession],
 ) -> AgentTurnStatus {
     let mut payload = AgentTurnStatus {
-        live_target: None,
         agent_id: agent_id.to_string(),
         status: "idle",
         started_at: None,
@@ -426,7 +313,6 @@ fn build_agent_turn_status(
     }
 
     payload.status = session.effective_status;
-    payload.updated_at.clone_from(&payload.last_heartbeat);
     payload.started_at = session.created_at;
     payload
 }
@@ -456,40 +342,6 @@ mod tests {
             #[cfg(unix)]
             hosted_stop: None,
         }
-    }
-
-    #[test]
-    fn active_turn_reports_only_public_tools_from_the_selected_live_session() {
-        use serde_json::json;
-        let mut row = session_row("remote:work", "turn_active");
-        row.last_heartbeat = Some(chrono::Utc::now().to_rfc3339());
-        let session = row.resolve(&mut SessionActivityResolver::new(), Some(true));
-        let mut status = build_agent_turn_status("a", Some(session), &[]);
-        status.live_target = Some(LiveTarget {
-            channel: "thread-1".into(),
-            provider: "codex".into(),
-            owner: None,
-        });
-        let live = json!({"agent_id":"a","channel_id":"thread-1","provider":"codex","status":"running",
-        "session_key":"remote:work","created_at":"2026-05-06 03:46:00",
-        "events":[
-          {"kind":"tool_use","tool_name":"Read","status":"completed","offset_ms":10,"exec_ms":100},
-          {"kind":"tool_use","tool_name":"exec_command","status":"running","summary":"private-command","offset_ms":1000},
-          {"kind":"tool_use","tool_name":"Write","parent_span_id":"agent","status":"running"}
-        ]});
-        let mut other = live.clone();
-        other["session_key"] = json!("other");
-        other["created_at"] = json!("2026-05-06 03:47:00");
-        other["events"] = json!([]);
-        status.apply_live_turns(&[live, other]);
-        let body = serde_json::to_value(status).unwrap();
-        assert_ne!(body["status"], "idle");
-        assert_eq!(body["tool_count"], 2);
-        assert_eq!(body["current_tool_line"], "Bash");
-        assert_eq!(body["prev_tool_status"], "success");
-        assert_eq!(body["tool_events"][0]["tool_name"], "Read");
-        assert_eq!(body["updated_at"], "2026-05-06T03:46:01+00:00");
-        assert!(!body.to_string().contains("private-command"));
     }
 
     #[test]

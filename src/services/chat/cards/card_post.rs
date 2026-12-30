@@ -98,8 +98,5 @@ pub(super) async fn deliver_card_post_claim<T: TaskCardTransport>(
             }
         }
     };
-    store::mark_posted(pool, claimed, message_id, content, hash)
-        .await
-        .map_err(CardEnsureError::Store)?;
     Ok(message_id)
 }

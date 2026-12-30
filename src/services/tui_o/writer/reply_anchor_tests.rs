@@ -437,16 +437,47 @@ fn retried_anchor_survives_an_interrupted_append() {
     assert!(interrupted.is_err());
 }
 
+fn tool_image(mut work: PieceWork) -> Derived {
+    use crate::services::tui_o::{shadow::UnitKind, writer::pieces::ImageAttachment};
+    let bytes = b"photo".to_vec();
+    let sha256 = hex::encode(sha2::Sha256::digest(&bytes));
+    work.unit_key.kind = UnitKind::ToolImage;
+    work.unit_key.native_key = format!("image:{sha256}");
+    Derived::Image(
+        work,
+        Arc::new(ImageAttachment {
+            sha256,
+            bytes,
+            filename: "photo.png".into(),
+        }),
+    )
+}
+
+#[tokio::test]
+async fn body_after_a_tool_image_still_replies_to_its_input() {
+    let f = Fixture::new();
+    f.register("a", "prompt");
+    let photo = append(&f, &[user("u", "prompt"), answer("photo")]);
+    let body = append(&f, &[answer("done")]);
+    let anchors = Anchors::default();
+    settle(&f, &anchors, &registrations(&f, &[("a", A)]));
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let mut writer = harness.writer();
+    writer.attach_reply_anchors(anchors);
+    let Derived::Piece(work) = piece(&f, "photo", photo) else {
+        unreachable!()
+    };
+    assert_eq!(writer.deliver(&tool_image(work)).await, Step::Done);
+    assert_eq!(writer.deliver(&piece(&f, "done", body)).await, Step::Done);
+    assert_eq!(*harness.port.reply_to.lock().unwrap(), [Some(A), Some(A)]);
+}
+
 #[tokio::test]
 async fn queued_image_replies_to_its_input_after_source_refresh() {
     use crate::services::tui_o::{
-        shadow::{ShadowProvider, UnitKind},
-        writer::{
-            actor::Actor,
-            binding::BindingLog,
-            pieces::{ImageAttachment, UnitDeriver},
-            rotation::Sources,
-        },
+        shadow::ShadowProvider,
+        writer::{actor::Actor, binding::BindingLog, pieces::UnitDeriver, rotation::Sources},
     };
     let f = Fixture::new();
     f.register("a", "prompt");
@@ -474,18 +505,7 @@ async fn queued_image_replies_to_its_input_after_source_refresh() {
         unreachable!()
     };
     work.reply = Some(ReplyRef::At(Coord { source: old, range }));
-    let bytes = b"photo".to_vec();
-    let sha256 = hex::encode(sha2::Sha256::digest(&bytes));
-    work.unit_key.kind = UnitKind::ToolImage;
-    work.unit_key.native_key = format!("image:{sha256}");
-    let image = Derived::Image(
-        work,
-        Arc::new(ImageAttachment {
-            sha256,
-            bytes,
-            filename: "photo.png".into(),
-        }),
-    );
+    let image = tool_image(work);
     actor.owed_mut_for_test().push_back(image);
     actor.persist_notice_evidence_for_test();
     let image = actor.owed_mut_for_test().pop_front().unwrap();

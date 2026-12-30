@@ -54,27 +54,11 @@ pub async fn handle_send_with_caller<'a>(
         .and_then(|v| v.as_str())
         .unwrap_or(UtilityBotRole::Command.alias());
     let summary = json.get("summary").and_then(|v| v.as_str());
-    let key = |field: &str| {
-        json.get(field)
-            .map(|value| {
-                value
-                    .as_str()
-                    .ok_or("correlation_id and semantic_event_id must be strings")
-            })
-            .transpose()
-    };
-    let parsed = key("correlation_id").and_then(|correlation| {
-        ManualOutboundDeliveryId::parse_optional(correlation, key("semantic_event_id")?)
-    });
-    let delivery_id = match parsed {
-        Ok(id) => id,
-        Err(error) => {
-            return (
-                "400 Bad Request",
-                serde_json::json!({"ok":false,"error":error}).to_string(),
-            );
-        }
-    };
+    let delivery_id = ManualOutboundDeliveryId::parse_optional(
+        json.get("correlation_id").and_then(|v| v.as_str()),
+        json.get("semantic_event_id").and_then(|v| v.as_str()),
+    )
+    .unwrap_or_default();
     let transcript_options = parse_transcript_options(&json);
 
     send_manual_message(
@@ -112,29 +96,6 @@ fn parse_transcript_options(json: &serde_json::Value) -> ManualOutboundOptions {
 #[cfg(test)]
 mod handle_send_contract_tests {
     use super::parse_transcript_options;
-
-    #[tokio::test]
-    async fn direct_send_rejects_invalid_delivery_keys_before_dispatch() {
-        use serde_json::{Value, json};
-        let registry = crate::services::chat::outbound::registry::new_registry();
-        for invalid in [
-            json!({"semantic_event_id":"x"}),
-            json!({"correlation_id":"x"}),
-            json!({"correlation_id":"  ","semantic_event_id":"y"}),
-            json!({"correlation_id":2,"semantic_event_id":false}),
-            json!({"correlation_id":null}),
-        ] {
-            let (status, body) = super::handle_send(&registry, None, &invalid.to_string()).await;
-            assert_eq!(status, "400 Bad Request");
-            let response: Value = serde_json::from_str(&body).unwrap();
-            assert!(
-                response["error"]
-                    .as_str()
-                    .unwrap()
-                    .contains("correlation_id")
-            );
-        }
-    }
 
     #[test]
     fn transcript_recording_is_opt_in_and_accepts_both_json_spellings() {

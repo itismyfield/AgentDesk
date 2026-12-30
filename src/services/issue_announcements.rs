@@ -418,51 +418,38 @@ pub async fn send_issue_announcement_message(
         .parse::<u64>()
         .map_err(|error| format!("invalid issue announcement channel id {channel_id}: {error}"))?;
     let content = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(content);
-    let mut first = None;
-    for (index, part) in crate::domain::message_split::inline_parts(&content)
-        .into_iter()
-        .enumerate()
-    {
-        let event = if index == 0 {
-            event_id.to_owned()
-        } else {
-            format!("{event_id}:part:{index}")
-        };
-        let mut message = OutboundIntent::new(
-            correlation_id,
-            event,
-            part,
-            OutboundTargetKey::channel(channel_id_num),
-            DiscordOutboundPolicy::preserve_inline_content(),
-        );
-        if let Some(message_id) = edit_message_id.filter(|_| index == 0) {
-            let message_id = crate::domain::outbound::result::parse_message_id(message_id.trim())?;
-            message.operation = crate::domain::outbound::OutboundOperationKey::Edit { message_id };
-            message.policy = DiscordOutboundPolicy::preserve_inline_content().without_idempotency();
-        }
-        let id = match client
-            .deliver(message.notice(if edit_message_id.is_some() {
-                "일감 완료"
-            } else {
-                "새 일감"
-            }))
-            .await
-        {
-            DeliveryResult::Sent { messages, .. }
-            | DeliveryResult::Fallback { messages, .. }
-            | DeliveryResult::Duplicate {
-                existing_messages: messages,
-                ..
-            } => first_raw_message_id(&messages)
-                .ok_or_else(|| "issue announcement delivery returned no message id".to_string()),
-            DeliveryResult::Skip { reason }
-            | DeliveryResult::TransientFailure { reason, .. }
-            | DeliveryResult::PermanentFailure { reason, .. }
-            | DeliveryResult::ConfirmedMissing { reason } => Err(reason),
-        }?;
-        first.get_or_insert(id);
+    let mut message = OutboundIntent::new(
+        correlation_id,
+        event_id,
+        content,
+        OutboundTargetKey::channel(channel_id_num),
+        DiscordOutboundPolicy::review_notification(),
+    );
+    if let Some(message_id) = edit_message_id {
+        let message_id = crate::domain::outbound::result::parse_message_id(message_id.trim())?;
+        message.operation = crate::domain::outbound::OutboundOperationKey::Edit { message_id };
+        message.policy = DiscordOutboundPolicy::preserve_inline_content().without_idempotency();
     }
-    first.ok_or_else(|| "empty issue announcement".to_owned())
+    match client
+        .deliver(message.notice(if edit_message_id.is_some() {
+            "일감 완료"
+        } else {
+            "새 일감"
+        }))
+        .await
+    {
+        DeliveryResult::Sent { messages, .. }
+        | DeliveryResult::Fallback { messages, .. }
+        | DeliveryResult::Duplicate {
+            existing_messages: messages,
+            ..
+        } => first_raw_message_id(&messages)
+            .ok_or_else(|| "issue announcement delivery returned no message id".to_string()),
+        DeliveryResult::Skip { reason }
+        | DeliveryResult::TransientFailure { reason, .. }
+        | DeliveryResult::PermanentFailure { reason, .. }
+        | DeliveryResult::ConfirmedMissing { reason } => Err(reason),
+    }
 }
 
 fn normalize_channel_id(channel_id: &str) -> String {

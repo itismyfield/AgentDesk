@@ -46,11 +46,14 @@ async fn deliver_marked(
         Ok(notice) => notice,
         Err(error) => return unavailable(format!("invalid session notice: {error}")),
     };
-    let inline = crate::services::chat::session_notice::is_inline;
-    let long_notice = crate::domain::message_split::needs_multiple_messages(&notice.content)
-        && notice.content.split('\n').all(inline);
-    if notice.version != 1 || !(inline(&notice.content) || long_notice) {
-        return unavailable("session notice requires version 1 and inline subtext");
+    if notice.version != 1
+        || !notice.content.starts_with("-# ")
+        || notice
+            .content
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+    {
+        return unavailable("session notice requires version 1 and one inline subtext line");
     }
     let channel = match row
         .target
