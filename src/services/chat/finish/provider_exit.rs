@@ -38,7 +38,8 @@ impl Exited<'_> {
             .filter(|(_, record)| record.state != HostedState::Retired);
         let (hosted_event, _transition) = match (live, self.current) {
             (Some((_, record)), _) => {
-                let Ok(transition) = SessionTransitionLease::try_acquire(shared, channel) else {
+                let Ok(transition) = SessionTransitionLease::try_acquire(shared.as_ref(), channel)
+                else {
                     return Ok(Vec::new());
                 };
                 let Ok(event) = ended_as(record).await else {
