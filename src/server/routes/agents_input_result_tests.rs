@@ -861,7 +861,11 @@ async fn remote_delegation(stop: bool) {
                 |axum::extract::State(state): axum::extract::State<AppState>,
                  axum::extract::Path(agent): axum::extract::Path<String>,
                  headers: axum::http::HeaderMap,
-                 axum::Json(work): axum::Json<Value>| async move {
+                 axum::Json(mut work): axum::Json<Value>| async move {
+                    work["body"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("routing_prompt");
                     let submit = async |payload: Value| {
                         Box::pin(super::super::agents::agent_handoff(
                             axum::extract::State(state.clone()),
@@ -890,7 +894,7 @@ async fn remote_delegation(stop: bool) {
         let body = serde_json::from_value(json!({
             "from_agent_id":"work", "requester_channel_id":from, "delegation":origin.is_some(),
             "parent_turn_id":format!("discord:{from}:123"), "prompt":prompt, "origin_id":origin,
-            "requester_key":origin.map(|_| "caller key")
+            "requester_key":origin.map(|_| "caller key"), "routing_prompt":"choose a worker"
         }))
         .unwrap();
         let (status, axum::Json(response)) = Box::pin(super::super::agents::agent_handoff(

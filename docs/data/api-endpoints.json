@@ -1374,7 +1374,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents/adk-dashboard/handoff -H 'Content-Type: application/json' -d '{\"from_agent_id\":\"project-agentdesk\",\"prompt\":\"리뷰 반영해줘\",\"channel_kind\":\"cc\",\"expect_reply\":true}'",
-    "description": "Assign work with agentdesk send-to-agent --start-turn or this endpoint. Use agentdesk send-to-agent --to auto or POST /api/agents/auto/handoff for automatic assignment. Explicit IDs and retries of an assigned origin_id skip selection. A match above 0.6 selects a peer, otherwise the requester works in a new thread. Check ok even on HTTP 200. With ok=false no work started. For reason=unlisted ask which agent was meant. For reason=undecided (disabled, timeout, error or sensitive input) select from candidates (id, name, peer_keywords) or use your own ID and resend once with that explicit ID. Accepted work gets a delegation record and a progress card in the requesting channel or thread. The server can return 409 when the mailbox is busy. Use /api/agents/{id}/message for ordinary messages and requests for replies.",
+    "description": "Assign work with agentdesk send-to-agent --start-turn or this endpoint. Use agentdesk send-to-agent --to auto or POST /api/agents/auto/handoff for automatic assignment. Explicit IDs and retries of an assigned origin_id skip selection. Only peers with a mailbox are eligible. A match above 0.6 selects a peer, otherwise the requester works in a new thread. Check ok even on HTTP 200. The CLI prints the response and exits with status 1 for ok=false. With ok=false no work started. For reason=unlisted ask which agent was meant. For reason=undecided (disabled, timeout, error or sensitive input) select from candidates (id, name, peer_keywords) or use your own ID and resend once with that explicit ID. Accepted work gets a delegation record and a progress card in the requesting channel or thread. The server can return 409 when the mailbox is busy. Use /api/agents/{id}/message for ordinary messages and requests for replies.",
     "error_example": {
       "request": {
         "body": {
@@ -1519,9 +1519,9 @@
         "type": "boolean"
       },
       "prompt": {
-        "description": "Instruction to execute in the handoff turn",
+        "description": "Instruction to execute in the handoff turn. Required unless select_only is true.",
         "location": "body",
-        "required": true,
+        "required": false,
         "type": "string"
       },
       "requester_channel_id": {
@@ -1541,6 +1541,13 @@
         "location": "body",
         "required": false,
         "type": "string"
+      },
+      "select_only": {
+        "default": false,
+        "description": "For auto, supply routing_prompt and omit prompt and origin_id to ask for the worker before approval. Success returns ok=true and to_agent_id without accepting or starting work. After approval, send the full prompt to that explicit ID.",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
       },
       "source": {
         "description": "Optional trigger source label",

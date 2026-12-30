@@ -4,7 +4,7 @@ macro_rules! agent_rows_query {
     ($clause:literal) => {
         concat!(
             "
-        SELECT a.id, a.name, a.name_ko, a.provider, a.avatar_emoji,
+        SELECT a.id, a.name, a.name_ko, a.provider, a.provider_channels, a.avatar_emoji,
                a.discord_channel_id, a.discord_channel_alt, a.discord_channel_cc, a.discord_channel_cdx,
                a.status, a.sprite_number, a.created_at::text AS created_at,
                (SELECT COUNT(DISTINCT kc.id)::BIGINT FROM kanban_cards kc WHERE kc.assigned_agent_id = a.id AND kc.status = 'done') AS tasks_done,

@@ -93,7 +93,8 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     if (path === '/api/agents' && state.agentsDown) return new Response(null, { status: 503 })
     if (path === '/api/agents') return Response.json({ agents: state.agents })
     if (path.endsWith('/handoff')) {
-      await state.posting
+      const selecting = body.select_only && body.prompt === undefined && body.origin_id === undefined
+      if (!selecting) await state.posting
       init.signal?.throwIfAborted()
       const turn_id = `discord:${parent}:${snow(50 + state.handoffs.length)}`
       const key = body.requester_key, down = state.handoffStatus !== 200
@@ -103,8 +104,9 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
         state.routed.push(body.routing_prompt)
         if (['undecided', 'unlisted'].includes(state.route)) return Response.json({ ok: false, reason: state.route })
         to = state.route
+        if (selecting) return Response.json({ ok: true, to_agent_id: to })
       }
-      state.handoffs.push({ to, turn_id, refused, ...body })
+      if (!selecting) state.handoffs.push({ to, turn_id, refused, ...body })
       if (refused) return Response.json({ error: 'delegation_worker_cannot_delegate' }, { status: down ? state.handoffStatus : 403 })
       if (to === 'agent') state.workerRuns = true
       if (key && !state.foreground) state.known.add(key)
@@ -1161,9 +1163,11 @@ test('voice_handoff_quotes_recent_call_and_preserves_the_approved_request', asyn
   f.state.decisionFailure = true
   f.state.reply = '분류를 못한 내용이야?'
   await f.say('분류를 못한 내용')
-  Object.assign(f.state, { decisionFailure: false, answer: 'work' })
+  Object.assign(f.state, { decisionFailure: false, answer: 'work', route: 'undecided' })
   await f.say('그 둘을 합쳐')
   const d = f.state.decision
+  assert.equal(d.title, '이 음성 요청을 실행할까요?')
+  f.state.route = 'helper'
   assert.match(String(d.context), /첫째 후보.*둘째 후보.*어느 쪽이야.*그 둘을 합쳐/s)
   assert.doesNotMatch(String(d.context), /오래된 내용|분류를 못한 내용/)
   f.state.answer = 'chat'
@@ -1343,7 +1347,8 @@ test('voice_named_agent_gets_the_request_and_its_progress_and_result_come_back_t
   assert.deepEqual([task()!.state, task()!.result], ['done', '회의록은 두 개야.'])
   await f.drain()
   f.state.answer = 'research'
-  await f.say('오비서한테 날씨도 물어봐 줘')
+  await f.say('오비서 시켜서 회의록 정리해 줘')
+  assert.equal(f.state.routed.length, 0)
   await f.drain()
   f.settle(f.state.handoffs[1], '', 'failed')
   await f.poll()
@@ -1405,6 +1410,37 @@ test('voice_unclear_agent_name_is_asked_once_and_nothing_is_sent_until_it_is_res
   await f.say('김서고지기한테 온 글 찾아줘')
   assert.deepEqual(f.state.handoffs.map(job => job.to), ['archive', 'agent'])
   assert.match(f.played.at(-1)!, /^김서고지기한테 온 글 찾아줘, 하는 건 내가 직접/)
+})
+
+test('voice_change_request_picks_the_worker_before_asking_for_approval', async t => {
+  const f = await room(t)
+  Object.assign(f.state, { answer: 'work', route: 'unlisted' })
+  await f.say('홍길동한테 초안을 지우라고 해 줘')
+  await f.drain()
+  assert.equal(f.state.approvals, 0)
+  assert.match(f.played.at(-1)!, /누구한테 맡길까\?/)
+  f.state.answer = 'chat'
+  await f.say('오비서')
+  assert.equal(f.state.approvals, 1)
+  assert.equal(f.state.handoffs.length, 0)
+  const d = f.state.decision
+  assert.match(String(d.title), /오비서에게 맡길까요\?/)
+  Object.assign(d, { lifecycle: 'closed', selected_option: 1, selected_options: [1] })
+  await f.poll()
+  assert.deepEqual(f.state.handoffs.map(h => [h.to, h.origin_id, h.prompt]), [['helper', d.ref, d.context]])
+})
+
+test('voice_approval_names_the_picked_worker', async t => {
+  const f = await room(t)
+  Object.assign(f.state, { answer: 'work', route: 'helper' })
+  await f.say('회의록 초안을 고쳐 줘')
+  assert.match(String(f.state.decision.title), /오비서에게 맡길까요\?/)
+  assert.equal(f.state.handoffs.length, 0)
+  f.state.route = 'archive'
+  Object.assign(f.state.decision, { lifecycle: 'closed', selected_option: 1, selected_options: [1] })
+  await f.poll()
+  assert.deepEqual(f.state.handoffs.map(h => h.to), ['helper'])
+  assert.deepEqual(f.state.routed, ['회의록 초안을 고쳐 줘'])
 })
 
 test('voice_nameless_request_goes_to_a_sure_specialist_and_otherwise_stays_with_the_bound_agent', async t => {

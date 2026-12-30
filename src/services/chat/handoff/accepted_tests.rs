@@ -21,6 +21,7 @@ async fn decision_server() -> tokio::task::JoinHandle<()> {
             "thread-start-agent",
             "expert",
             "secretary",
+            "call key",
             "7336",
             "7337",
             "ghp_",
@@ -94,14 +95,17 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
     config.agents = serde_json::from_value(json!([
         {"id":"secretary","name":"Secretary","kind":"secretary","channels":{"claude":{"id":desk.to_string()}}},
         {"id":"expert","name":"Expert","peer_keywords":["회의록"],"channels":{"claude":{"id":worker.to_string()}}},
+        {"id":"no-inbox","name":"No Inbox","peer_keywords":["회의록"]},
         {"id":"hidden","name":"Hidden","peer_directory":false},
         {"id":"other","name":"Other","kind":"secretary"}
     ])).unwrap();
-    for (agent, channel) in config
-        .agents
-        .iter()
-        .zip([Some(desk), Some(worker), None, None])
-    {
+    for (agent, channel) in config.agents.iter().zip([
+        Some(desk),
+        Some(worker),
+        None,
+        Some(ChannelId::new(7_337_004)),
+        Some(ChannelId::new(7_337_005)),
+    ]) {
         let id = channel.map(|id| id.to_string());
         crate::db::agents::insert_agent_channels_for_tests(
             &host.pool,
@@ -171,6 +175,19 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
     };
     let off = fallback("off", task, 0).await;
     let server = decision_server().await;
+    let query = json!({
+        "from_agent_id":"secretary","requester_channel_id":desk.to_string(),
+        "select_only":true,"routing_prompt":task,"requester_key":"call key","expect_reply":false
+    });
+    let (status, Json(picked)) = Box::pin(agent_handoff(
+        State(state.clone()),
+        Path("auto".into()),
+        Default::default(),
+        Json(serde_json::from_value(query).unwrap()),
+    ))
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(picked, json!({"ok":true,"to_agent_id":"expert"}));
     let retry = submit("auto", "off", task, 0).await;
     assert_eq!(retry["turn_id"], off["turn_id"]);
     assert_eq!(retry["to_agent_id"], "expert");
@@ -318,6 +335,13 @@ async fn check_self_dispatch(task: &str) {
     let bound = parent.to_string();
     crate::db::agents::insert_agent_channels_for_tests(&host.pool, AGENT, Some(&bound), None).await;
     crate::db::agents::insert_agent_channels_for_tests(&host.pool, "expert", None, None).await;
+    crate::db::agents::insert_agent_channels_for_tests(
+        &host.pool,
+        "candidate",
+        Some("7336004"),
+        None,
+    )
+    .await;
     let outbox = tokio::spawn(crate::server::outbox_worker::message_outbox_loop(
         Arc::new(host.pool.clone()),
         Some(host.registry.clone()),
@@ -363,7 +387,7 @@ async fn check_self_dispatch(task: &str) {
     let has_peer = !task.is_empty();
     config.agents.push(
         serde_json::from_value(serde_json::json!({
-            "id":"expert","name":"Expert","peer_directory":has_peer,"peer_keywords":["회의록"]
+            "id":"candidate","name":"Candidate","peer_directory":has_peer,"peer_keywords":["회의록"]
         }))
         .unwrap(),
     );

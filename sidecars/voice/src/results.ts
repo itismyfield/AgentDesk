@@ -102,7 +102,7 @@ export function called(text: string, agents: Agent[], answering = false) {
   const heard = text.normalize('NFKC').toLowerCase()
   const hits = agents.flatMap(agent => [agent.name_ko, agent.name, agent.id].flatMap(name => {
     const key = letters(name ?? ''), spoken = `(?<![\\p{L}\\p{N}])${[...key].join('[\\s_-]*')}`
-    const address = new RegExp(answering ? spoken : `${spoken}\\s*(?:님|씨)?(?:한테|에게|께|더러|보고(?!서))|^\\s*${spoken}(?:님|씨|야|아)?\\s*[.,!?]`, 'u')
+    const address = new RegExp(answering ? spoken : `${spoken}\\s*(?:님|씨)?(?:한테|에게|께|더러|보고(?!서)|\\s*시켜(?:서)?(?![\\p{L}\\p{N}]))|^\\s*${spoken}(?:님|씨|야|아)?\\s*[.,!?]`, 'u')
     return key.length > 1 && address.test(heard) ? [{ agent, key }] : []
   }))
   const longest = hits.filter(hit => !hits.some(other => other.key !== hit.key && other.key.includes(hit.key)))

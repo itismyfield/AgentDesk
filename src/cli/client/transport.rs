@@ -206,6 +206,12 @@ pub(crate) fn post_full(path: &str, body: Value, action: &str) -> Result<(), Str
         return Err(crate::cli::utils::reply_error(&reply, action, status));
     }
     print_json(&reply);
+    if action == "send-to-agent" && reply["ok"] == false {
+        return Err(reply["reason"]
+            .as_str()
+            .unwrap_or("handoff rejected")
+            .into());
+    }
     Ok(())
 }
 

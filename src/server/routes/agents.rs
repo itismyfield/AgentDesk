@@ -534,6 +534,19 @@ async fn submit_handoff(
             (body, Some(requester))
         }
     };
+    let routing_prompt = body.routing_prompt.take();
+    if body.select_only {
+        if to_agent_id.trim() != "auto"
+            || approved.is_some()
+            || body.origin_id.is_some()
+            || !body.prompt.is_empty()
+            || respond::trimmed_nonempty(routing_prompt.as_deref()).is_none()
+        {
+            return Err(bad_request("invalid_selection"));
+        }
+    } else if body.prompt.is_empty() {
+        return Err(fail(StatusCode::UNPROCESSABLE_ENTITY, "prompt_required"));
+    }
     if let Some(refused) = refuse_decision_source(body.source.as_deref(), body.metadata.as_ref()) {
         return Err(refused);
     }
@@ -629,11 +642,11 @@ async fn submit_handoff(
                 .await
                 .map_err(refuse)?;
             requester = Some(target);
-            let text = body
-                .routing_prompt
-                .take()
-                .unwrap_or_else(|| body.prompt.clone());
+            let text = routing_prompt.unwrap_or_else(|| body.prompt.clone());
             to_agent_id = handoff::pick_agent(pool, from, text).await?;
+            if body.select_only {
+                return Ok(ok(json!({"ok":true,"to_agent_id":to_agent_id})));
+            }
         }
         let mut prepared = handoff_origin(
             pool,

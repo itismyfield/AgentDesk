@@ -19,7 +19,10 @@ type Reply = (StatusCode, Json<Value>);
 pub struct AgentHandoffBody {
     pub from_channel_id: Option<u64>,
     pub from_agent_id: String,
+    #[serde(default)]
     pub prompt: String,
+    #[serde(default, skip_serializing)]
+    pub select_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub routing_prompt: Option<String>,
     pub channel_kind: Option<String>,
@@ -79,6 +82,9 @@ pub(super) async fn pick_agent(
         .iter()
         .filter_map(|row| {
             let (id, keywords) = crate::db::agent_read::directory_entry(row, config.as_ref())?;
+            crate::db::agents::AgentChannelBindings::from_row(row)
+                .ok()?
+                .primary_channel()?;
             (id != from).then_some((id, keywords, row))
         })
         .collect();

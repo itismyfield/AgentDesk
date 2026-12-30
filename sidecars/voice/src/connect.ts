@@ -285,16 +285,28 @@ export function connectVoice(input: Binding, ports: Ports) {
     }
     if (!valid()) return
     const found = asking ? called(u.text, asking.choices ?? agents, true) : called(u.text, agents)
+    let worker = found[0]?.id ?? (direct ? 'auto' : agentId)
+    let unlisted = false
+    if (!direct && !found.length && before === stops) {
+      const pick = await read<{ ok: boolean; reason?: string; to_agent_id?: string }>('/api/agents/auto/handoff', {
+        from_agent_id: agentId, requester_channel_id: channelId, requester_key: db.prepare('SELECT key FROM voice_key').get()!.key,
+        select_only: true, routing_prompt: u.text, expect_reply: false,
+      }).catch(() => undefined)
+      if (!valid()) return
+      unlisted = pick?.reason === 'unlisted'
+      if (pick?.ok && pick.to_agent_id) worker = pick.to_agent_id
+    }
     if (before !== stops) return say(dropped, 'reply')
     const job: Job = asking ?? work.add({ ref: reference(u), origin: reference(u), agent: '', to: '', name: u.text, content: '', state: 'asking', told: 'full' })
     job.direct = direct
+    if (unlisted) return say('목록에 없는 이름이야. 누구한테 맡길까?', 'reply')
     if (found.length > 1) {
       job.choices = found
       const names = found.map(agent => label(agents, agent.id)), same = new Set(names).size < names.length
       return say(names.map((name, i) => same ? `${name}(${found[i].id})` : name).join(', ') + ' 중에 누구한테 맡길까?', 'reply')
     }
     const { ref } = job
-    assign(job, found[0]?.id ?? 'auto')
+    assign(job, !direct && worker.trim() === 'auto' ? agentId : worker)
     job.content = handoff(log.read().filter(l => l.ref !== ref && l.ref !== reference(u)), direct ? draft.note : '음성에서 온 요청, 잘못 들었을 수 있음.', draft.request)
     if (job.content.length > 1200) {
       work.fail(job, '요청이 너무 길어서 보내지 않았어.', 'refused')
