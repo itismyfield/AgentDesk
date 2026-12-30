@@ -502,24 +502,25 @@ impl CoreExecution {
         self.submit_checked(text, false)
     }
 
+    pub(super) fn choice_pending(&self, claude_followup: bool) -> bool {
+        matches!(self.host.observe_status(self.session()), HostStatusObservation::Reported(r)
+            if r.kind == Some(super::model::BlockedKind::Permission)
+                && !(claude_followup && self.expected.binding_provider == "claude"
+                    && r.reported_at.is_some() && r.unlabelled()))
+            || crate::services::agent_protocol::choice::permission_open(&self.nonce)
+    }
+
     pub(super) fn submit_checked(
         &self,
         text: &str,
         claude_followup: bool,
     ) -> Result<SubmitAck, HostError> {
         let kind = self.host.kind().as_str();
+        let mut waiting = false;
         let send = || {
-            if let HostStatusObservation::Reported(r) = self.host.observe_status(self.session())
-                && r.kind == Some(super::model::BlockedKind::Permission)
-                && !(claude_followup
-                    && self.expected.binding_provider == "claude"
-                    && r.reported_at.is_some()
-                    && r.unlabelled())
-            {
+            waiting = self.choice_pending(claude_followup);
+            if waiting {
                 return Err("waiting for a choice".into());
-            }
-            if crate::services::agent_protocol::choice::permission_open(&self.nonce) {
-                return Err("waiting for permission".into());
             }
             Ok(self.host.submit_input(self.session(), text))
         };
@@ -531,6 +532,7 @@ impl CoreExecution {
         };
         match self.admitted(self.permit(Mutation::Input), owned) {
             Ok(Ok(sent)) => sent,
+            Ok(Err(_)) if waiting => Ok(refused(HostRefusal::WaitingForChoice)),
             Ok(Err(why)) => Ok(refused(HostRefusal::Precondition(why))),
             Err(why) => Ok(refused(why)),
         }

@@ -38,14 +38,12 @@ pub(super) async fn stop_the_turn_with(
         token.cancelled.load(Ordering::SeqCst),
         "the command must interrupt the active turn"
     );
-    assert!(
-        !harness
-            .messages()
-            .iter()
-            .any(|(reply_to, _)| *reply_to == Some(stop)),
-        "an interrupting stop answers nothing: {:?}",
-        harness.messages()
-    );
+    let replies: Vec<_> = harness
+        .messages()
+        .into_iter()
+        .filter_map(|(id, text)| (id == Some(stop)).then_some(text))
+        .collect();
+    assert_eq!(replies, [crate::services::chat::stop::STOPPING_RESPONSE]);
 }
 
 pub(super) fn assert_no_unhandled(harness: &RelayE2eHarness) {

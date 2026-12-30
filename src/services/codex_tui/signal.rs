@@ -18,7 +18,12 @@ pub trait CodexPane: HostedPane {
         self.alive().then_some(()).ok_or(Veto::PaneUnavailable)?;
         match self.blocked_on() {
             Err(_) => Err(Veto::PaneUnavailable),
-            Ok(_) if permission_asked(rollout, self.nonce()) => Err(Veto::Modal),
+            Ok(_)
+                if crate::services::agent_protocol::choice::permission_open(self.nonce())
+                    || permission_asked(rollout, self.nonce()) =>
+            {
+                Err(Veto::Modal)
+            }
             Ok(None) => Ok(()),
             Ok(Some(report))
                 if report.kind == Some(BlockedKind::Question) && skips_approvals(self.nonce()) =>

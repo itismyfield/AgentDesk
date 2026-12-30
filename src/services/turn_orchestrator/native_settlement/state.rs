@@ -1155,6 +1155,8 @@ pub(super) struct Floor {
         with = "super::store::pairs"
     )]
     pub(super) routes: BTreeMap<SourceId, super::SourceRoute>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) notices: Vec<(Source, BTreeMap<String, u64>)>,
     closed: BTreeSet<u64>,
     through: u64,
 }
@@ -1220,7 +1222,8 @@ pub(super) fn obligation(floor: &Floor, attempt: &Attempt) -> Obligation {
                 .source()
                 .is_none_or(|source| floor.covers(source.ordinal))
                 && live.is_none_or(|live| {
-                    live.receipts.is_empty() && live.absorbed_membership.is_none()
+                    live.absorbed_membership.is_none()
+                        && (live.receipts.is_empty() || live.source.is_some())
                 }) =>
         {
             Obligation::Compressible
@@ -1400,7 +1403,22 @@ impl Budget {
             }
             count -= 1;
             bytes -= held;
-            state.attempts.remove(&id);
+            if let Some(live) = state.attempts.remove(&id).and_then(|a| a.attribution)
+                && !live.receipts.is_empty()
+                && let Some(source) = live.source
+            {
+                let offset = source.offset;
+                let notices = &mut state.floor.notices;
+                let rows = live.receipts.into_iter().map(|(uuid, _)| (uuid, offset));
+                if let Some((_, saved)) = notices
+                    .iter_mut()
+                    .find(|(old, _)| old.origin == source.origin && old.file == source.file)
+                {
+                    saved.extend(rows);
+                } else {
+                    notices.push((source, rows.collect()));
+                }
+            }
             state.rows.retain(|_, owner| *owner != id);
         }
         let live: BTreeSet<u64> = state

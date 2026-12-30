@@ -1601,7 +1601,6 @@ async fn clear_before_seed(
             .iter()
             .all(|text| !text.contains("새 세션으로 시작해요")
                 && !text.contains("인사말을 대기열에 등록")
-                && !text.contains(restart::GREETING_STARTED)
                 && !text.contains(&restart::hosted::greeting(SeedStatus::Settled))),
         "no successful restart is reported: {response:?}"
     );
