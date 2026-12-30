@@ -669,19 +669,22 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn owner_channel_deliver_is_admitted_pg() {
-    use crate::services::chat::button_cards::fixtures::pressed;
-    use crate::services::chat::status::{register_inject_runtime, test_support};
+    use crate::services::chat::button_cards::fixtures::pending_continuation;
+    use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use crate::services::chat::status::{queue_texts, register_inject_runtime, test_support};
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     use crate::test_support::wait::{WAIT_CAP, await_within};
-    use adk_chat::services::chat::stop::{CommandStop, begin_user_stop};
+    use adk_chat::services::chat::actions::stop::{NO_ACTIVE_TURN_RESPONSE, command_text};
+    use adk_chat::services::chat::stop::begin_user_stop;
     use tokio::sync::Notify;
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_896_402;
+    let agent = "owner-deliver-agent";
     let _hosted = crate::services::chat::status::HostedReadyChannel::claude(channel);
     crate::db::agents::insert_agent_channels_for_tests(
         &pool,
-        "owner-deliver-agent",
+        agent,
         Some(&channel.to_string()),
         None,
     )
@@ -695,11 +698,8 @@ async fn owner_channel_deliver_is_admitted_pg() {
     let id = crate::domain::ids::ChannelId::new(channel);
     crate::services::chat::host_defer_gate::tests::map_channel(&shared, id, "owner-deliver").await;
     crate::services::chat::status::end_turn(&shared, channel).await;
-    assert!(
-        crate::services::chat::status::queue_texts(&shared, channel)
-            .await
-            .is_empty()
-    );
+    assert!(queue_texts(&shared, channel).await.is_empty());
+    let previous = set_owner_wake_for_tests(id, Some(Arc::new(|| {})));
     let mailbox =
         crate::services::turn_orchestrator::ChannelMailboxRegistry::global_handle(id).unwrap();
     let hashes = registry
@@ -709,10 +709,12 @@ async fn owner_channel_deliver_is_admitted_pg() {
     let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, &hashes[0], None);
     mailbox.v2_ensure_channel(&persistence, id).await.unwrap();
     let app = router(Some(pool.clone()), Some(registry));
+    let continuation = |message| pending_continuation(&pool, agent, channel, message);
+    let pending = continuation(10).await;
     let input = json!({"text":"지금 턴에 합류해 줘", "author_discord_user_id":"200",
         "source":"imessage", "origin_id":"owner-deliver-origin"});
     let body = input.to_string();
-    let admitted = || deliver(&app, "owner-deliver-agent", &body);
+    let admitted = || deliver(&app, agent, &body);
     let first = admitted().await;
     assert_eq!(first.0, StatusCode::OK, "{}", first.1);
     assert_eq!(first.1["delivery"], "queued", "{}", first.1);
@@ -752,55 +754,52 @@ async fn owner_channel_deliver_is_admitted_pg() {
         .unwrap();
     assert_eq!(obligation.source, "external");
     assert!(state["items"][0]["reply_context"].is_null());
-    for accepted in [false, true] {
-        let mut card = pressed(&pool, "claude", channel, channel).await;
-        card["auto_continue"] = json!(format!("accepted-{accepted}"));
-        sqlx::query(
-            "UPDATE discord_chat_cards SET agent_id='owner-deliver-agent',card_message_id=card_message_id+$2,
-                pending_payload=$1::jsonb
-             WHERE pending_origin=$1::jsonb->>'origin_id'",
-        )
-        .bind(&card)
-        .bind(1_i64 + i64::from(accepted))
-        .execute(&pool)
-        .await
-        .unwrap();
-        let stop = || begin_user_stop(&shared, &ProviderKind::Claude, id, "!stop");
-        let body = card.to_string();
-        let send = deliver(&app, "owner-deliver-agent", &body);
-        let (stopped, reply) = if accepted {
-            let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-            let probe = super::DeliveryProbe {
-                entered: Some(entered.clone()),
-                release: Some(release.clone()),
-                ..Default::default()
-            };
-            let late = async {
-                entered.notified().await;
-                let stopped = stop().await;
-                release.notify_one();
-                stopped
-            };
-            let send = super::DELIVERY_PROBE_FOR_TEST.scope(probe, send);
-            let raced = async { tokio::join!(late, send) };
-            await_within(raced, WAIT_CAP).await
-        } else {
-            (stop().await, send.await)
-        };
-        let withdrawn = matches!(stopped, CommandStop::ContinuationWithdrawn);
-        assert_eq!(withdrawn, !accepted);
-        assert_eq!(reply.0 == StatusCode::OK, accepted, "{}", reply.1);
-        let row: (String, bool) = sqlx::query_as(
-            "SELECT delivery_state,pending_payload ? 'auto_continue' FROM discord_chat_cards
-             WHERE pending_origin=$1",
-        )
-        .bind(card["origin_id"].as_str())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let state = if accepted { "unknown" } else { "idle" };
-        assert_eq!(row, (state.to_owned(), accepted));
-    }
+    let stop =
+        async || command_text(&begin_user_stop(&shared, &ProviderKind::Claude, id, "!stop").await);
+    let withdrawn = async |card: Value| {
+        let (status, reply) = deliver(&app, agent, &card.to_string()).await;
+        assert_eq!(
+            (status, reply["error"].as_str()),
+            (StatusCode::FORBIDDEN, Some("invalid_card_input"))
+        );
+        assert!(queue_texts(&shared, channel).await.is_empty());
+    };
+    let stopped = "시작하기 전에 멈췄어요.";
+    assert_eq!(stop().await, stopped);
+    withdrawn(pending).await;
+
+    let pending = continuation(20).await;
+    assert_eq!(stop().await, "이어가지 않을게요.");
+    withdrawn(pending).await;
+
+    let card = continuation(30).await;
+    let body = card.to_string();
+    let send = || deliver(&app, agent, &body);
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let probe = super::DeliveryProbe {
+        entered: Some(entered.clone()),
+        release: Some(release.clone()),
+        ..Default::default()
+    };
+    let late = async {
+        entered.notified().await;
+        let answer = stop().await;
+        release.notify_one();
+        answer
+    };
+    let claimed = super::DELIVERY_PROBE_FOR_TEST.scope(probe, send());
+    let (answer, reply) = await_within(async { tokio::join!(late, claimed) }, WAIT_CAP).await;
+    assert_eq!(answer, NO_ACTIVE_TURN_RESPONSE);
+    assert_eq!(reply.0, StatusCode::OK, "{}", reply.1);
+    assert_eq!(reply.1["delivery"], "queued", "{}", reply.1);
+    assert_eq!(send().await, reply);
+    assert_eq!(
+        queue_texts(&shared, channel).await,
+        [card["text"].as_str().unwrap()]
+    );
+    assert_eq!(stop().await, stopped);
+    assert!(queue_texts(&shared, channel).await.is_empty());
+    set_owner_wake_for_tests(id, previous);
     drop(app);
     pool.close().await;
     db.drop().await;

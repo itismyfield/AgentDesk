@@ -1,11 +1,13 @@
 use super::*;
 use crate::db::turns::TerminalOutcome;
 use crate::domain::ids::MessageId;
+use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::{
     CancelQueuedMessageResult, ChannelMailboxMsg as M, ChannelMailboxState, QueueExitEvent,
     QueueExitKind, QueuedCancelTarget, RestartDrainResult,
     pending_queue_persistence::pending_queue_item_to_intervention,
 };
+use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 const AMBIGUOUS_ID: &str = "같은 ID로 취소할 수 있는 원본이 여러 개라 하나만 취소할 수 없어요.";
@@ -41,6 +43,32 @@ pub(super) fn attempted(owner: &Owner) -> usize {
     match head.is_some_and(|head| head.phase == HeadPhase::Reserved) && owner.pending.is_none() {
         true => 0,
         false => untried(owner),
+    }
+}
+
+impl ChannelMailboxHandle {
+    pub async fn user_stop_target(
+        &self,
+        source: (u64, u64),
+    ) -> Result<(Option<Arc<CancelToken>>, Vec<QueueExitEvent>), String> {
+        self.own_turn(move |state| {
+            if state.cancel_token.is_none()
+                && let Some(owner) = state.queued_head.v2.as_mut()
+                && let Some(id) = owner.stoppable_front(source)
+            {
+                let result = cancel(owner, QueuedCancelTarget::SingleSelection(id));
+                if let Some(error) = result.persistence_error {
+                    return Err(error);
+                }
+                if let Some(reason) = result.refused {
+                    return Err(reason.into());
+                }
+                return Ok((None, result.queue_exit_events));
+            }
+            let current = state.active_user_message_id.map(MessageId::get) == Some(source.0);
+            Ok((state.cancel_token.clone().filter(|_| current), Vec::new()))
+        })
+        .await
     }
 }
 
@@ -151,6 +179,23 @@ pub struct ClearedWaiting {
 }
 
 impl Owner {
+    fn stoppable_front(&self, source: (u64, u64)) -> Option<MessageId> {
+        let front = self.front()?;
+        let item = &front.1;
+        let held = self.front_claim.as_ref().or(self.front_grant.as_ref());
+        if (item.message_id, item.queued_generation) != source
+            || !self.person_at(0)
+            || !item.is_message()
+            || item
+                .queued_execution()
+                .is_some_and(|ctx| ctx["source"] == "handoff")
+            || held.is_some_and(|held| !is_front(held, &front))
+        {
+            return None;
+        }
+        Some(MessageId::new(item.message_id))
+    }
+
     #[cfg(unix)]
     pub(crate) fn native_cancel_reservation(
         &mut self,

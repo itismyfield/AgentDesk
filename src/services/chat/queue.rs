@@ -76,7 +76,7 @@ async fn release_waiting_front(
         .map_err(|error| format!("{error:?}"))
 }
 
-async fn settle_cancelled(
+pub(super) async fn settle_cancelled(
     shared: &SharedData,
     mailbox: &ChannelMailboxHandle,
     provider: &ProviderKind,
