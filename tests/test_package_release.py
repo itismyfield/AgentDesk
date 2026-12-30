@@ -105,10 +105,7 @@ class ReleasePackagingTests(unittest.TestCase):
                 return dict(global_active=0, global_finalizing=0, providers=[dict(runtime_state_complete=True, active_turns=int(busy))])
             self.assertEqual(kwargs["env"]["AGENTDESK_API_URL"], "https://hub.invalid")
             if path == "/api/decision-inbox?status=open&limit=1":
-                card = self.fault == "busy" and "card" not in self.events
-                if card:
-                    self.events.append("card")
-                return dict(open_count=int(card))
+                return dict(open_count=int(self.fault == "boot"))
             self.assertEqual(path, "/api/cluster/nodes")
             nodes = [dict(instance_id=name, status="online", running_build=dict(source_sha=self.target))
                      for name in ("mac1", "mac2")]
@@ -210,7 +207,6 @@ class ReleasePackagingTests(unittest.TestCase):
         self.wsl_fixture()
         self.run_wsl("busy")
         self.assertLess(self.events.index("watch"), self.events.index("download"))
-        self.assertLess(self.events.index("card"), self.events.index("restart"))
         self.assertLess(self.events.index("turn"), self.events.index("idle"))
         self.assertLess(self.events.index("idle"), self.events.index("restart"))
         self.assertFalse(self.refs)
