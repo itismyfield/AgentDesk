@@ -1186,7 +1186,10 @@ mod postgres_tests {
         use crate::services::cluster::intake_router_hook::owner_record::{
             TransferOutcome, transfer_owner_in_tx,
         };
-        use crate::services::session_host::thread_host::{Mode, note_live};
+        use crate::services::session_host::{
+            terminal_choice::restored,
+            thread_host::{Mode, note_live},
+        };
         use crate::services::tui_o::{
             channel_policy, cutover,
             ownership::execution,
@@ -1198,6 +1201,12 @@ mod postgres_tests {
             },
         };
 
+        if !cutover::test_override::isolated_binding_case(concat!(
+            module_path!(),
+            "::transferred_writer_does_not_announce_a_stall_but_the_new_owner_can_pg"
+        )) {
+            return;
+        }
         let _root = crate::config::TestRuntimeRootGuard::new();
         let _channels = cutover::test_override::force_channels(&[(CHANNEL, CodexTui)]);
         let boot = cutover::boot_snapshot().unwrap();
@@ -1249,6 +1258,9 @@ mod postgres_tests {
         };
         note_live(CHANNEL, Some((HostKind::HerdrCore, Mode::Stream)));
         let _ = start();
+        restored(Err("mode read failed".into())).unwrap_err();
+        let _ = start();
+        restored(Ok(())).unwrap();
         let after_move = io.alarms.0.lock().unwrap().clone();
         note_live(CHANNEL, Some((HostKind::HerdrCore, Mode::Tui)));
         let _ = start();

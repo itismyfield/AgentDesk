@@ -61,6 +61,7 @@ impl ReadinessClaim {
         locked(&readiness.live).remove(&self.channel);
         if release {
             hosted.remove(&self.channel);
+            crate::services::tui_o::store::wake_writer(self.channel);
         } else {
             slot.boot = None;
             if !self.settled.load(Ordering::SeqCst) {

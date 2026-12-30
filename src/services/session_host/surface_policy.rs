@@ -9,7 +9,7 @@ pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
     resolve_mode(channel, *provider == ProviderKind::Antigravity)
 }
 
-fn resolve_mode(channel: u64, agy: bool) -> Result<Mode, String> {
+pub(crate) fn resolve_mode(channel: u64, agy: bool) -> Result<Mode, String> {
     let relation = relation(channel);
     let policy = match relation {
         Relation::Child { parent } if !has_core_assignment(channel, None) => parent,

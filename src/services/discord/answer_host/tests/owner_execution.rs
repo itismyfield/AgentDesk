@@ -264,6 +264,79 @@ async fn owner_http_symmetric_real_rest_uses_execution_scope_without_gateway_con
     pool.close().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn switching_a_stream_owner_to_screen_admits_the_opening_turn_pg() {
+    use crate::domain::{host_observation::HostKind::HerdrCore, ids::ChannelId};
+    use crate::services::chat::{Data, actions::admit_mode_for_tests, outbound::test_rest};
+    use adk_runtime::services::turn_host::{ExecutionMode, refusal_before_turn};
+    use session_host::{
+        registry::session_core_rig_tests::{FakeCore, boot_config},
+        surface_policy::mode,
+        thread_host::{Mode, saved_mode_for_test},
+    };
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::switching_a_stream_owner_to_screen_admits_the_opening_turn_pg"
+    )) {
+        return;
+    }
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (id, provider) = (73_369_451, ProviderKind::Claude);
+    let core = FakeCore::start(HerdrCore);
+    let config = boot_config(("mac-b", &id.to_string(), &provider), HerdrCore, &[&core]);
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    crate::config_live_reload::install(config);
+    let _selected = select(&provider, id, "mac-b", "mac-a");
+    execution::tests::admission(&pool, "claude", id, "mac-b").await;
+    let permit = execution::read(&pool, "claude", id, "mac-b")
+        .await
+        .unwrap()
+        .unwrap();
+    cutover::boot_snapshot()
+        .unwrap()
+        .install_execution(id, Some(Ok(permit)));
+    let discord = Discord::new().await;
+    let _rest = test_rest::install(discord.http.clone());
+    let (_registry, shared) = runtime(&pool, provider.clone(), id, "standby").await;
+    saved_mode_for_test(id, Some(Mode::Stream));
+    host::start(ShadowProvider::Claude, false, || {
+        parts(&shared, &provider, None)
+    });
+    let data = Data {
+        provider: provider.clone(),
+        shared,
+        token: "test-token".into(),
+    };
+    let opening = pool.clone();
+    let (admitted, mut result) = tokio::sync::oneshot::channel();
+    let start = async move {
+        let refusal = refusal_before_turn(
+            Some(&opening),
+            &ProviderKind::Claude,
+            id,
+            || async { None },
+            ExecutionMode::Interactive,
+        )
+        .await;
+        admitted.send(refusal.clone()).unwrap();
+        refusal.map_or(Ok(()), |why| Err(why.to_string()))
+    };
+    let switch = admit_mode_for_tests(&data, ChannelId::new(id), (Mode::Tui, false), start)
+        .await
+        .unwrap()
+        .unwrap();
+    switch.begin(None).await.unwrap().settle(true).await;
+    let selected = mode(&provider, id);
+    host::process_readiness().retire(id).await;
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(result.try_recv(), Ok(None));
+    assert_eq!(selected, Ok(Mode::Tui));
+}
+
 #[tokio::test]
 async fn owner_host_fresh_claude_starts_without_gateway_and_restarts_same_pg_generation_pg() {
     if !cutover::test_override::isolated_binding_case(concat!(

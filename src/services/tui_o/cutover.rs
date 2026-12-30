@@ -2,7 +2,7 @@ use super::channel_policy::{self, BootChannels, Candidate, Site};
 use crate::domain::channel::{ChannelInfo, ChannelKind};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::{
-    surface_policy::{Relation, mode, relayed},
+    surface_policy::{Relation, mode, relayed, resolve_mode},
     terminal_choice::Mode,
 };
 
@@ -41,7 +41,7 @@ pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidat
                 hosted
                     && !blocked
                     && !snapshot.child_dormant(channel)
-                    && (!relayed(channel) || candidate.peek().owned())
+                    && (candidate.peek().owned() || resolve_mode(channel, false) == Ok(Mode::Tui))
             });
             (channel, kind, candidate)
         };
