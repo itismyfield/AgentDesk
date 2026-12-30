@@ -31,7 +31,11 @@ const show = async () => {
   await loaded();
 };
 const pointer = (type: string, x: number, id = 1, y = 100, height = 200) => act(async () => {
-  image().getBoundingClientRect = () => new DOMRect(0, 0, 400, height);
+  image().parentElement!.getBoundingClientRect = () => new DOMRect(0, 0, 400, height);
+  image().getBoundingClientRect = () => {
+    const [left, top, zoom] = image().style.transform.match(/-?[\d.]+/g)?.map(Number) ?? [0, 0, 1];
+    return new DOMRect(200 + left * 4 - 200 * zoom, (0.5 + top / 100 - zoom / 2) * height, 400 * zoom, height * zoom);
+  };
   image().setPointerCapture = vi.fn();
   image().dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: id, clientX: x, clientY: y }));
 });
@@ -104,6 +108,38 @@ it("ignores cancelled gestures and other pointers", async () => {
   await pointer("pointercancel", 100);
   await pointer("pointerup", 200);
   expect(inputs()).toEqual([]);
+});
+
+it("sends nothing from a two-finger gesture until every finger is lifted", async () => {
+  await pointer("pointerdown", 150);
+  await pointer("pointermove", 180);
+  await pointer("pointerdown", 250, 2);
+  await pointer("pointermove", 100);
+  await pointer("pointermove", 300, 2);
+  await pointer("pointerup", 300, 2);
+  await pointer("pointermove", 60);
+  await pointer("pointerup", 60);
+  expect(inputs()).toEqual([]);
+  await tap(200);
+  expect(inputs()).toHaveLength(1);
+});
+
+it("maps taps and drags on a 3x zoomed image within 2 window pixels", async () => {
+  await pointer("pointerdown", 90);
+  await pointer("pointerdown", 110, 2);
+  await pointer("pointermove", 70);
+  await pointer("pointermove", 130, 2);
+  await pointer("pointerup", 70);
+  await pointer("pointerup", 130, 2);
+  expect(image().getBoundingClientRect().width).toBeCloseTo(1200);
+  await tap(160);
+  await ack();
+  await pointer("pointerdown", 160);
+  await pointer("pointerup", 40);
+  const [tapped, dragged] = inputs();
+  for (const [sent, expected] of [[tapped.u, 240], [dragged.start_x, 240], [dragged.end_x, 160]]) {
+    expect(Math.abs(sent * 800 - expected)).toBeLessThan(2);
+  }
 });
 
 it("updates from binary JPEG, keeps only the newest pending frame and allows taps during decode", async () => {
