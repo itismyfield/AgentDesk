@@ -223,7 +223,7 @@ async fn antigravity_switch_prepares_unread_channel_history_pg() {
         memory_scope: channel,
         parent: None,
         allowed_tools: vec![],
-        uploads: &[],
+        channel_input: ChannelInput::new(&shared, channel, Vec::new(), false),
         session,
         cancel: Arc::new(CancelToken::new()),
         owner: None,

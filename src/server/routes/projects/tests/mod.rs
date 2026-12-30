@@ -850,11 +850,9 @@ async fn a_pipeline_preview_and_a_save_pass_the_same_revision_check_pg() {
 
 #[tokio::test]
 async fn an_artifact_comes_back_from_the_node_that_holds_it_pg() {
-    let site = Site::open().await;
-    let body = Body::from("bytes");
-    let stored = site
-        .raw(Method::PUT, "/project-artifacts?name=a.html", true, body)
-        .await;
+    let mut site = Site::open().await;
+    let put = "/project-artifacts?name=a.html";
+    let stored = site.raw(Method::PUT, put, true, Body::from("bytes")).await;
     let stored = stored.json();
     let hash = "sha256:277089d91c0bdf4f2e6862ba7e4a07605119431f5d13f726dd352b06f1b206a9";
     assert_eq!(stored["artifact"]["hash"], hash);
@@ -863,10 +861,13 @@ async fn an_artifact_comes_back_from_the_node_that_holds_it_pg() {
     assert_eq!(found.bytes, b"bytes");
     assert_eq!(found.headers[header::CONTENT_DISPOSITION], "attachment");
     assert_eq!(found.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
-    sqlx::query("UPDATE artifacts SET node_id = 'there'")
-        .execute(&site.pool)
-        .await
-        .unwrap();
+    let mut state = site.state.clone();
+    state.cluster_instance_id = Some("there".into());
+    let there = domains::runtime::project_runs(state.clone()).with_state(state);
+    let here = std::mem::replace(&mut site.app, there);
+    let moved = site.raw(Method::PUT, put, true, Body::from("bytes")).await;
+    assert_eq!(moved.json()["artifact"]["node_id"], "there");
+    site.app = here;
     let lost = site.raw(Method::GET, &path, false, Body::empty()).await;
     lost.refused(409, "artifact_node_unknown");
     sqlx::query(

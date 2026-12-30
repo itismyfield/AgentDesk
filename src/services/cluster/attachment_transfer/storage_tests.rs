@@ -112,7 +112,7 @@ async fn attachment_bundle_store_restart_identity_integrity_expiry_and_cleanup_p
     );
     assert!(matches!(
         materialize::prepare(&restored, Some(&pool)).await,
-        Err(super::store::ReadError::Rejected(reason)) if reason.contains("HashMismatch")
+        Err(store::ReadError::Rejected(reason)) if reason.contains("HashMismatch")
     ));
     sqlx::query(
         "UPDATE intake_attachment_bundles SET expires_at=NOW()-INTERVAL '1 second' WHERE id=$1",
@@ -128,6 +128,10 @@ async fn attachment_bundle_store_restart_identity_integrity_expiry_and_cleanup_p
             .to_string()
             .contains("expired")
     );
+    assert!(matches!(
+        materialize::prepare(&restored, Some(&pool)).await,
+        Err(store::ReadError::Rejected(reason)) if reason.contains("expired")
+    ));
     assert_eq!(store::cleanup(&pool).await.unwrap(), 1);
     assert!(materialize::prepare(&restored, Some(&pool)).await.is_err());
     pool.close().await;

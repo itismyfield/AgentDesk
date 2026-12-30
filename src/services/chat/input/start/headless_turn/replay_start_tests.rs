@@ -394,6 +394,10 @@ fn agy_start_failure_before_launch_frees_the_channel_pg() {
         let mailbox = host.shared.mailbox(channel);
         let queue = host.shared.queue_persistence_context(&provider);
         mailbox.v2_ensure_channel(&queue, channel).await.unwrap();
+        {
+            let mut core = host.shared.core.lock().await;
+            core.sessions.get_mut(&channel).unwrap().cleared = true;
+        }
         for (message, stage, path, uploads) in [
             (9_307_511, "workspace", None, Vec::new()),
             (9_307_512, "uploads", workspace.clone(), vec![missing]),
@@ -403,7 +407,7 @@ fn agy_start_failure_before_launch_frees_the_channel_pg() {
                 let mut core = host.shared.core.lock().await;
                 let session = core.sessions.get_mut(&channel).unwrap();
                 session.current_path = path;
-                session.pending_uploads = uploads;
+                session.pending_uploads.extend(uploads);
             }
             let input: crate::services::turn_orchestrator::PendingQueueItem =
                 serde_json::from_value(serde_json::json!({
@@ -421,6 +425,12 @@ fn agy_start_failure_before_launch_frees_the_channel_pg() {
             let at = (&io, &host.shared, "test-token");
             let result =
                 start_owner_headless(at, channel, ("headless", &context), &mut Some(owner)).await;
+            assert_eq!(
+                matches!(&result, Err(HeadlessTurnStartError::SetupFailed(reason))
+                    if reason.contains("첨부") && reason.contains("다시 보내")),
+                stage == "uploads",
+                "{stage}: {result:?}"
+            );
             assert!(
                 matches!(
                     &result,
@@ -430,6 +440,12 @@ fn agy_start_failure_before_launch_frees_the_channel_pg() {
                 ),
                 "{stage}: {result:?}"
             );
+            {
+                let core = host.shared.core.lock().await;
+                let session = &core.sessions[&channel];
+                assert!(session.pending_uploads.is_empty(), "{stage}: {result:?}");
+                assert!(session.cleared, "{stage}");
+            }
             let after = crate::services::chat::mailbox_snapshot(&host.shared, channel).await;
             assert!(after.cancel_token.is_none(), "{stage}: {result:?}");
             let active = &host.shared.restart.global_active;

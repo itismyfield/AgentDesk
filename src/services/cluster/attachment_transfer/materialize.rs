@@ -1,3 +1,4 @@
+use super::store::ReadError;
 use super::uploads::Upload;
 
 #[derive(Debug)]
@@ -90,8 +91,8 @@ pub(crate) fn is_channel_upload(channel: u64, path: &std::path::Path) -> bool {
 pub async fn prepare(
     uploads: &[Upload],
     pool: Option<&sqlx::PgPool>,
-) -> Result<MaterializedUploads, super::store::ReadError> {
-    use super::store::ReadError::{Rejected, Temporary};
+) -> Result<MaterializedUploads, ReadError> {
+    use ReadError::{Rejected, Temporary};
     if uploads.len() > super::store::MAX_FILES {
         return Err(Rejected("too many upload references".into()));
     }
@@ -101,11 +102,9 @@ pub async fn prepare(
         let bundle = match upload {
             Upload::Local(_) => continue,
             Upload::Bundle(reference) => {
-                super::store::load(
-                    pool.ok_or_else(|| Temporary("attachment storage unavailable".into()))?,
-                    reference,
-                )
-                .await?
+                let pool =
+                    pool.ok_or_else(|| Temporary("attachment storage unavailable".into()))?;
+                super::store::load(pool, reference).await?
             }
             Upload::Staged(reference) => super::staged::load(reference.clone()).await?,
         };
@@ -120,7 +119,7 @@ pub async fn prepare(
         let directory = if bundles.is_empty() {
             None
         } else {
-            Some(super::temporary::Directory::new().map_err(|e| e.to_string())?)
+            Some(super::temporary::Directory::new().map_err(|e| Temporary(e.to_string()))?)
         };
         let mut records = Vec::new();
         let mut files = Vec::new();
@@ -129,17 +128,19 @@ pub async fn prepare(
             match upload {
                 Upload::Local(record) => records.push(record),
                 Upload::Bundle(_) | Upload::Staged(_) => {
-                    let bundle = bundles.next().ok_or("attachment preparation mismatch")?;
+                    let bundle = bundles
+                        .next()
+                        .ok_or_else(|| Rejected("attachment preparation mismatch".into()))?;
                     let root = directory
                         .as_ref()
-                        .ok_or("attachment directory missing")?
+                        .ok_or_else(|| Temporary("attachment directory missing".into()))?
                         .path();
                     let bundle = bundle.as_bundle();
                     let channel = bundle
                         .identity
                         .channel_id
                         .parse::<u64>()
-                        .map_err(|_| "invalid attachment channel")?;
+                        .map_err(|_| Rejected("invalid attachment channel".into()))?;
                     for entry in &bundle.entries {
                         let extension = entry
                             .filename
@@ -153,7 +154,8 @@ pub async fn prepare(
                         let ordinal = files.len();
                         let dest =
                             root.join(format!("{channel}-{ordinal}-{}{extension}", entry.sha256));
-                        std::fs::write(&dest, &entry.bytes).map_err(|e| e.to_string())?;
+                        std::fs::write(&dest, &entry.bytes)
+                            .map_err(|e| Temporary(e.to_string()))?;
                         let file = MaterializedFile {
                             record: records.len(),
                             path: dest,
@@ -174,7 +176,6 @@ pub async fn prepare(
     })
     .await
     .map_err(|e| Temporary(e.to_string()))?
-    .map_err(Temporary)
 }
 
 #[cfg(test)]

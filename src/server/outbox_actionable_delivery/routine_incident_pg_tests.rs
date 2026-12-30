@@ -273,9 +273,19 @@ async fn a_lost_lease_never_posts_and_only_an_aged_posting_row_is_swept_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_refused_incident_fails_and_frees_its_key_for_the_next_one_pg() {
     let (db, pool) = setup().await;
-    let row = incident(&pool, "refused").await;
+    let _events = crate::services::observability::async_test_runtime_lock();
+    let session = "refused";
+    let missing = incident(&pool, session).await;
     assert_eq!(
         drain(&pool, "404 Not Found", "unknown target", false).await,
+        posting()
+    );
+    assert_eq!(state(&pool, missing).await, ("failed".into(), None, None));
+
+    let row = incident(&pool, session).await;
+    assert_ne!(row, missing);
+    assert_eq!(
+        drain(&pool, "429 Too Many Requests", "rate limited", false).await,
         posting()
     );
     let retries: i64 = sqlx::query_scalar("SELECT retry_count FROM message_outbox WHERE id = $1")
@@ -292,7 +302,6 @@ async fn a_refused_incident_fails_and_frees_its_key_for_the_next_one_pg() {
         .execute(&pool)
         .await
         .unwrap();
-    let _events = crate::services::observability::async_test_runtime_lock();
     assert_eq!(
         drain(&pool, "403 Forbidden", "not in role map", false).await,
         posting()
@@ -308,21 +317,7 @@ async fn a_refused_incident_fails_and_frees_its_key_for_the_next_one_pg() {
             )
     );
 
-    let target = "agent:boot-agent";
-    let session = "refused";
-    let again = message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe(
-        &pool,
-        OutboxMessage {
-            target,
-            content: "again",
-            bot: "announce",
-            source: "routine-runtime",
-            reason_code: Some(INCIDENT),
-            session_key: Some(session),
-        },
-    )
-    .await
-    .unwrap();
+    let again = incident(&pool, session).await;
     assert_ne!(again, row);
     let ack = r#"{"ok":true,"message_id":"1900"}"#;
     assert_eq!(drain(&pool, "200 OK", ack, false).await, posting());
