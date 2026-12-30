@@ -18,8 +18,8 @@ use crate::services::tui_prompt_dedupe::{
     binding_context::verified_codex_execution_root, binding_events as p5,
 };
 use crate::services::turn_summary_line::{
-    Footer, Model, Outcome, claude_model_name, codex_terminal_notice, context_pct, model_name,
-    quota, recovery, render, reset_notice,
+    Footer, Model, Outcome, claude_model_name, codex_terminal_notice, model_name, quota, recovery,
+    render, reset_notice,
 };
 
 use super::translate::Thoughts;
@@ -556,7 +556,7 @@ impl TurnInfo {
     ) -> String {
         let started = self.started;
         let snapshot = self.claude_channel.map(|channel| {
-            let needs_quota = matches!(outcome, Outcome::Completed | Outcome::AccountLimited);
+            let needs_quota = outcome == Outcome::Completed || outcome == Outcome::AccountLimited;
             let logical = (needs_quota && self.session_id.is_some())
                 .then(logical_session)
                 .flatten();
@@ -577,7 +577,7 @@ impl TurnInfo {
         let context_pct = self
             .used
             .zip(self.context_window)
-            .and_then(|(used, window)| context_pct(used, window));
+            .and_then(|(used, window)| Footer::context_pct(used, window));
         let mut model = Model {
             name: self.model.as_deref(),
             effort: self.effort.as_deref(),

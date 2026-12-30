@@ -644,7 +644,7 @@ impl TurnOutput {
         let context_pct = self
             .usage
             .as_ref()
-            .and_then(|usage| turn_summary_line::context_pct(usage.used.into(), usage.size));
+            .and_then(|usage| Footer::context_pct(usage.used.into(), usage.size));
         turn_summary_line::render(
             outcome,
             Footer {
