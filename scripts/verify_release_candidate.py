@@ -43,6 +43,27 @@ class VerificationError(ValueError):
     pass
 
 
+class ApiError(Exception):
+    def __init__(self, status, payload):
+        self.status = status
+        body = payload if isinstance(payload, dict) else {}
+        code = body.get("code")
+        reason = body.get("reason")
+        if reason is None and isinstance(body.get("context"), dict):
+            reason = body["context"].get("reason")
+        if reason is None and body.get("error") == "provider runtime is not ready":
+            reason = "provider_runtime_not_ready"
+        detail = f"HTTP {status}"
+        if code in ("config", "conflict", "database", "dispatch", "discord", "internal", "not_found",
+                    "policy", "queue", "settings", "validation"):
+            detail += f" code={code}"
+        if reason in ("provider_runtime_not_ready", "database_unavailable", "runtime_unavailable",
+                      "agent_not_found", "transcript_not_found", "invalid_body", "invalid_query",
+                      "invalid_events", "invalid_cursor", "after_requires_channel"):
+            detail += f" reason={reason}"
+        super().__init__(detail)
+
+
 def require(ok, reason):
     if not ok:
         raise VerificationError(reason)
@@ -55,7 +76,9 @@ def failure(error, phase="cleanup"):
     elif isinstance(error, OSError) and error.errno is not None:
         detail += f" errno={error.errno} {errno.errorcode.get(error.errno, '')}"
     else:
-        if type(getattr(error, "status", None)) is int:
+        if isinstance(error, ApiError):
+            detail += f" {error}"
+        elif type(getattr(error, "status", None)) is int:
             detail += f" HTTP {error.status}"
         where = [f"{frame.f_code.co_name}:{line}" for frame, line in traceback.walk_tb(error.__traceback__)
                  if frame.f_code.co_filename == __file__]
@@ -434,8 +457,11 @@ class Trial:
         headers = {"Origin": self.origin, "X-Agent-Id": AGENT}
         async with self.client.request(method or ("POST" if body else "GET"), self.origin + "/api" + path,
                                        json=body, headers=headers, allow_redirects=False) as reply:
-            if path != "/health/detail" or reply.status != 503:
-                reply.raise_for_status()
+            if reply.status >= 400:
+                payload = None
+                with suppress(ValueError, LookupError, RecursionError):
+                    payload = await reply.json(content_type=None)
+                raise ApiError(reply.status, payload)
             return await reply.json()
 
     @asynccontextmanager
@@ -460,13 +486,19 @@ class Trial:
                     detail = await self.api("/health/detail")
                 except ClientConnectionError:
                     return False
+                except ApiError as error:
+                    if error.status != 503:
+                        raise
+                    state = str(error)
+                    return False
                 require(version == f"agentdesk {detail['version']}", "server version")
+                recovered = detail.get("fully_recovered") is True
                 connected = any(p["name"] == self.kind and p["connected"] for p in detail["providers"])
                 accepts = any(
                     row["provider"] == self.kind and row["channel_id"] == CHANNEL and row["accepts"]
                     for row in detail["tui_o_writer_readiness"])
-                state = f"db={bool(detail['db'])} connected={connected} accepts={accepts}"
-                return detail["db"] and connected and accepts
+                state = f"db={bool(detail['db'])} recovered={recovered} connected={connected} accepts={accepts}"
+                return detail["db"] and recovered and connected and accepts
             try:
                 await until(ready)
             except TimeoutError as error:
