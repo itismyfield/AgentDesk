@@ -714,6 +714,26 @@ mod tests {
                 && prompt.contains("transcripts?channel_id=5")
         );
         assert!(prompt.find("끝105").unwrap() < prompt.find("마지막 답").unwrap());
+
+        let rows = History::from([
+            (1, (false, "이전 작업".into())),
+            (
+                2,
+                (
+                    false,
+                    "목록 TSV, archive 수정 금지, 승인 전 전송 금지".into(),
+                ),
+            ),
+            (3, (false, "서부로 정정".into())),
+            (4, (true, "긴 진행 글".repeat(3000))),
+            (5, (false, "계속".into())),
+            (6, (true, "마지막 답".into())),
+        ]);
+        let prompt = quoted(&rows, 5, "4", false);
+        assert!(prompt.len() <= 16000);
+        for n in [1, 2, 3, 5, 6] {
+            assert_eq!(prompt.matches(rows[&n].1.as_str()).count(), 1);
+        }
     }
 
     fn pair(user: impl Into<String>, assistant: impl Into<String>) -> ChannelTranscriptPair {

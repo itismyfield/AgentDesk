@@ -175,6 +175,136 @@ async fn antigravity_switch_prepares_unread_channel_history_pg() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn returning_claude_and_codex_receive_the_other_ais_recorded_requests_pg()
+-> anyhow::Result<()> {
+    use crate::db::{
+        agents::{channel_ai, finish_switch, resolve_channel_ai, visible},
+        turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt},
+    };
+    use crate::domain::provider::ProviderKind::{Claude, Codex};
+    use crate::services::chat::{
+        actions::text_command_match::is_text_command,
+        prompt::ChannelRecentContextManifestInput as History,
+        terminal::relay_e2e::discord_mock as mock,
+    };
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let id = mock::CHANNEL_ID;
+    let state = mock::DiscordMockState::new();
+    let (proxy, gateway, server) = mock::start(state.clone()).await;
+    let ctx = mock::serenity_context(proxy, gateway).await;
+    let post = |n, author: u64, text| {
+        let mut msg = mock::history_message_json(n, text, true);
+        msg["author"]["id"] = author.to_string().into();
+        state.seed_history_message(msg);
+    };
+    let turns = [
+        (Claude, "remember amber", "amber"),
+        (Codex, "add jade", "amber jade"),
+        (Claude, "recite jade", "jade"),
+        (
+            Claude,
+            "parcel A 배송 예외 TSV-A\narchive/a 금지\n검수자 A 대조 전 전송 금지",
+            "SA",
+        ),
+        (
+            Claude,
+            "parcel A 정정 서부만. 검수 원장 채택",
+            "원장 A, 실패 A, 다음 A",
+        ),
+        (Codex, "recall parcel A", "원장 A, 실패 A, 다음 A"),
+        (
+            Codex,
+            "parcel B 배송 예외 TSV-B\narchive/b 금지\n검수자 B 대조 전 전송 금지",
+            "SB",
+        ),
+        (
+            Codex,
+            "parcel B 정정 동부만. 배송 원장 채택",
+            "원장 B, 실패 B, 다음 B",
+        ),
+        (Claude, "recall parcel B", "done"),
+    ];
+    let mut prompts = Vec::new();
+    for (i, (ai, request, answer)) in turns.iter().enumerate() {
+        let n = id + 3 * i as u64;
+        if i == 0 {
+            resolve_channel_ai(&pool, id, id, ai, None, Some(n)).await?;
+        } else if turns[i - 1].0 != *ai {
+            let old = &turns[i - 1].0;
+            channel_ai(&pool, id, id, old, Some(ai)).await?;
+            finish_switch(&pool, id, old, ai).await?;
+        }
+        let p = ai.as_str();
+        let session = turns[..i].iter().any(|t| &t.0 == ai).then_some(p);
+        let (_, history) = History::unread(
+            Some(&pool),
+            p,
+            Some(ctx.http.as_ref()),
+            ChannelId::new(id),
+            session,
+            (n, &[]),
+            is_text_command,
+        )
+        .await?;
+        prompts.push(
+            TurnContext {
+                uploads: &[],
+                trigger: None,
+                reply: None,
+                recent: history.as_ref(),
+                knowledge: None,
+                author_name: "driver",
+                author_id: mock::USER_ID.into(),
+                user_input: (*request).into(),
+            }
+            .build(),
+        );
+        post(n, mock::USER_ID, request);
+        post(n + 1, mock::USER_ID, "unrecorded bot post");
+        let receipt = TurnReceipt {
+            turn_id: &discord_turn_id(id, n),
+            channel_id: &id.to_string(),
+            provider: p,
+            agent_id: None,
+            session_key: None,
+            started_at: None,
+            consumed_origin_ids: &[],
+            outcome: TerminalOutcome::Completed,
+            confirmed_at: chrono::Utc::now(),
+        };
+        record_turn_receipt(&pool, &receipt).await?;
+        visible(&pool, id, p, &[n], None).await?;
+        let bot = if ai == &Claude {
+            mock::BOT_ID
+        } else {
+            mock::BOT_ID + 1
+        };
+        post(n + 2, bot, answer);
+        visible(&pool, id, p, &[n + 2], Some(bot)).await?;
+    }
+    server.abort();
+    pool.close().await;
+    db.drop().await;
+    for i in [5, 8] {
+        let prompt = &prompts[i];
+        let (ai, initial, _) = &turns[i - 2];
+        for line in initial.lines().chain(turns[i - 1].1.lines()) {
+            assert_eq!(prompt.matches(line).count(), 1, "{prompt}");
+        }
+        assert!(prompt.contains(&format!("> AI({}) ", ai.as_str())));
+        assert!(prompt.contains("> 사용자 입력(봇 경유) "));
+        assert!(prompt.contains(turns[i - 1].2));
+        assert!(prompt.ends_with(turns[i].1));
+        assert!(!prompt.contains("unrecorded bot post"));
+    }
+    assert!(prompts[8].contains(turns[5].2));
+    assert!(!prompts[6].contains("TSV-A") && !prompts[8].contains("TSV-A"));
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_clear_takes_precedence_over_a_cached_selector() {
     let shared = make_shared_data_for_tests_with_storage(None);
