@@ -95,7 +95,7 @@ pub async fn check_provider(
             login: if first_run {
                 "Claude 첫 설정이 끝났는지 확인하지 못했어요. 터미널에서 claude 명령을 한 번 실행해 첫 설정을 마친 뒤 다시 확인해 주세요."
             } else if status == ProgramState::Unavailable {
-                "CLI 상태를 확인할 수 없어요. 실행 경로와 권한을 확인한 뒤 다시 검사해 주세요."
+                "CLI 상태를 확인하지 못했어요. 실행 경로와 권한을 확인한 뒤 다시 검사해 주세요."
             } else {
                 setup.manual
             },
@@ -141,7 +141,7 @@ pub(super) async fn diagnose(check: &str) -> Result<(), String> {
         }
     }
     Err(format!(
-        "AI 서비스 준비 단계에서 하나 이상 로그인한 뒤 다시 확인하세요. {}",
+        "AI 서비스 확인 단계에서 하나 이상 로그인하고 다시 확인해 주세요. {}",
         actions.join(" / ")
     ))
 }
@@ -160,16 +160,14 @@ pub async fn require_provider(provider: &str) -> Result<(), String> {
             failure_kind: Some(reason),
             login,
             ..
-        } if reason != "not_found" => Err(format!(
-            "{provider}: CLI 확인 불가. 실행 경로와 권한을 확인하세요. {login}"
-        )),
+        } if reason != "not_found" => Err(format!("{provider} · {login}")),
         Checked {
             installed: true,
             login,
             ..
-        } => Err(format!("{provider}: 로그인 필요. {login}")),
+        } => Err(format!("{provider} · 로그인해 주세요. {login}")),
         Checked { install, login, .. } => Err(format!(
-            "{provider}: CLI 설치가 필요합니다. {} / {login}",
+            "{provider} · CLI를 설치하고 로그인해 주세요. {} / {login}",
             super::dependencies::install_hint(install)
         )),
         Error { error } => Err(error),

@@ -70,7 +70,7 @@ pub(super) fn build_model_picker_summary_lines(
             if override_model.is_some_and(|current| current.eq_ignore_ascii_case(value)) =>
         {
             if replaces_own_effort {
-                "저장하면 기존 effort를 지우고 모델 이름의 등급을 써요".to_string()
+                "저장하면 기존 추론 강도를 지우고 모델 이름의 등급을 써요".to_string()
             } else {
                 "현재 오버라이드 유지".to_string()
             }

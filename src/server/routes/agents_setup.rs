@@ -214,13 +214,13 @@ pub(super) async fn setup_agent(
         };
         (status, Json(report))
     };
-    let begun = match state.pg_pool_ref() {
-        Some(pool) => agents::begin_definition_edit_pg(pool)
-            .await
-            .map_err(|error| error.to_string()),
-        None => Err(respond::POOL_UNAVAILABLE.to_string()),
+    let Some(pool) = state.pg_pool_ref() else {
+        return refused(
+            StatusCode::SERVICE_UNAVAILABLE,
+            vec![setup_error(DB, respond::POOL_UNAVAILABLE, "db")],
+        );
     };
-    let mut tx = match begun {
+    let mut tx = match agents::begin_definition_edit_pg(pool).await {
         Ok(tx) => tx,
         Err(error) => {
             let errors = vec![setup_error(DB, error, "db")];
@@ -239,7 +239,7 @@ pub(super) async fn setup_agent(
     } else if !report.errors.is_empty() {
         StatusCode::CONFLICT
     } else {
-        report = execute_setup(tx, ctx, report).await;
+        report = execute_setup(pool, tx, ctx, report).await;
         if !report.errors.is_empty() {
             StatusCode::INTERNAL_SERVER_ERROR
         } else if report.created.is_empty() {
@@ -472,6 +472,7 @@ fn skill_planned_statuses(ctx: &SetupContext) -> Vec<(&str, PlannedStatus)> {
 }
 
 async fn execute_setup(
+    pool: &sqlx::PgPool,
     mut tx: Transaction<'_, Postgres>,
     ctx: SetupContext,
     mut report: AgentSetupResponse,
@@ -488,23 +489,43 @@ async fn execute_setup(
             }
         }
     }
-    match applied.and_then(|()| save_config(&ctx, &config)) {
+    match applied.and_then(|()| {
+        if let Some(entry) = rollback
+            .iter_mut()
+            .find(|e| e.records.iter().any(|r| r.step == CONFIG))
+        {
+            entry.action = Some(save_config(&ctx, &config)?);
+        }
+        Ok(())
+    }) {
         Ok(()) => {
             if let Err(error) = tx.commit().await {
-                report.errors.push(setup_error(DB, error, "db"));
+                let check = async {
+                    let mut verify = agents::begin_definition_edit_pg(pool).await?;
+                    let row =
+                        agents::load_agent_channel_bindings_on(&mut *verify, &ctx.agent_id).await?;
+                    Ok::<_, sqlx::Error>((verify, row))
+                }
+                .await;
+                match check {
+                    Ok((_guard, None)) => {
+                        report.errors.push(setup_error(DB, error, "db"));
+                        report.roll_back(rollback);
+                    }
+                    Ok((_, Some(_))) => {}
+                    Err(check_error) => report.errors.push(setup_error(
+                        DB,
+                        format!(
+                            "{error}; commit outcome unknown: {check_error}; files left in place"
+                        ),
+                        "db",
+                    )),
+                }
             }
         }
         Err(error) => {
             report.errors.push(error);
-            for entry in rollback.into_iter().rev() {
-                if entry.action.is_none_or(RollbackAction::apply) {
-                    for mut record in entry.records.into_iter().rev() {
-                        record.status = "rolled_back".into();
-                        record.validation = "rollback applied".into();
-                        report.rolled_back.push(record);
-                    }
-                }
-            }
+            report.roll_back(rollback);
         }
     }
     match write_audit_log(&ctx, &report) {
@@ -512,6 +533,28 @@ async fn execute_setup(
         Err(error) => report.errors.push(setup_error("audit_log", error, "audit")),
     }
     report
+}
+
+impl AgentSetupResponse {
+    fn roll_back(&mut self, rollback: Vec<Rollback>) {
+        for entry in rollback.into_iter().rev() {
+            if entry.action.is_none_or(RollbackAction::apply) {
+                for mut record in entry.records.into_iter().rev() {
+                    record.status = "rolled_back".into();
+                    record.validation = "rollback applied".into();
+                    self.rolled_back.push(record);
+                }
+            } else {
+                for record in entry.records {
+                    self.errors.push(setup_error(
+                        &record.step,
+                        format!("rollback failed for {}", record.target),
+                        "rollback",
+                    ));
+                }
+            }
+        }
+    }
 }
 
 impl StepSpec {
@@ -590,13 +633,16 @@ fn create_parent(path: &Path, step: &str, action: &str) -> Result<(), SetupError
     Ok(())
 }
 
-fn save_config(ctx: &SetupContext, config: &Config) -> Result<(), SetupError> {
-    if *config == ctx.config {
-        return Ok(());
-    }
+fn save_config(ctx: &SetupContext, config: &Config) -> Result<RollbackAction, SetupError> {
     let path = &ctx.config_path;
+    let original = match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(io_error(CONFIG, "read", path, error)),
+    };
     crate::config::save_to_path(path, config)
-        .map_err(|error| io_error(CONFIG, "write", path, error))
+        .map_err(|error| io_error(CONFIG, "write", path, error))?;
+    Ok(RollbackAction::Restore(path.clone(), original))
 }
 
 fn apply_skills(
@@ -664,18 +710,28 @@ async fn db_planned_status(
     else {
         return Ok(PlannedStatus::Planned);
     };
-    let provider_matches = bindings.provider.as_deref().unwrap_or("claude") == ctx.provider;
-    let channel = bindings.channel_for_provider(Some(&ctx.provider));
-    Ok(
-        if provider_matches && channel.as_deref() == Some(ctx.channel_id.as_str()) {
-            PlannedStatus::Skipped
-        } else {
-            PlannedStatus::Conflict(format!(
-                "agent '{}' already exists in DB with different setup data",
-                ctx.agent_id
-            ))
-        },
-    )
+    let matches = if bindings
+        .provider_channels
+        .values()
+        .any(|id| id == &ctx.channel_id)
+    {
+        bindings.provider_for_channel(|id| id == ctx.channel_id)
+            == ProviderKind::from_str(&ctx.provider)
+    } else {
+        bindings.provider.as_deref().unwrap_or("claude") == ctx.provider
+            && bindings
+                .channel_for_provider(Some(&ctx.provider))
+                .as_deref()
+                == Some(ctx.channel_id.as_str())
+    };
+    Ok(if matches {
+        PlannedStatus::Skipped
+    } else {
+        PlannedStatus::Conflict(format!(
+            "agent '{}' already exists in DB with different setup data",
+            ctx.agent_id
+        ))
+    })
 }
 
 async fn insert_db_agent(

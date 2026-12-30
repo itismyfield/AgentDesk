@@ -43,11 +43,20 @@ pub struct RemoteBinding {
 #[serde(deny_unknown_fields)]
 pub struct Mailbox {
     pub home_node: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub grokbot_node: String,
     pub register: SocketAddr,
     pub replies: SocketAddr,
 }
 
 impl Mailbox {
+    pub(crate) fn node(&self, service: &str) -> &str {
+        match self.grokbot_node.trim() {
+            node if service == "grokbot" && !node.is_empty() => node,
+            _ => &self.home_node,
+        }
+    }
+
     pub(crate) fn local_only(&self) -> bool {
         self.register != self.replies
             && [self.register, self.replies]
@@ -168,9 +177,11 @@ pub fn mailbox() -> Option<&'static Mailbox> {
     BOOT.get()?.config.mailbox.as_ref()
 }
 
-pub(crate) fn local_mailbox() -> Option<&'static Mailbox> {
-    let boot = BOOT.get()?;
-    mailbox().filter(|m| m.home_node == boot.node)
+pub(crate) fn local_mailbox() -> Option<(&'static Mailbox, &'static str)> {
+    let node = BOOT.get()?.node.as_str();
+    let mailbox = mailbox()?;
+    (mailbox.local_only() && (mailbox.home_node == node || mailbox.node("grokbot") == node))
+        .then_some((mailbox, node))
 }
 
 pub fn blocks_local(channel: u64, parent: Option<u64>) -> bool {

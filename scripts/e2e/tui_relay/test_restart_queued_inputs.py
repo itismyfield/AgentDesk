@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tui_relay.test_driver_health import ROOT, _OutcomeFixture, driver, _idle_mailbox
 from tui_relay import assertions  # noqa: E402
 from tui_relay.discord import DiscordClient  # noqa: E402
+from tui_relay.mailbox_evidence import observed_queued_inputs
 from tui_relay.test_discord_client import _Response  # noqa: E402
 
 TARGET, OTHER = "99", 199
@@ -33,6 +34,20 @@ def box(channel, depth, provider="claude"):
     row = _idle_mailbox(str(channel), provider)
     row["queue_depth"] = row["relay_health"]["queue_depth"] = depth
     return row
+
+
+class QueuedInputsEvidence(unittest.TestCase):
+    def test_unowned_queue_is_empty_but_cannot_witness_a_waiting_message(self):
+        empty = dict(channel_id=TARGET, provider=None, count=0, inputs=[])
+        waiting = dict(empty, count=1, inputs=[{"message_id": "42", "source": "queued"}])
+        self.assertEqual(observed_queued_inputs(empty, TARGET, "claude"), [])
+        owned = dict(waiting, provider="claude")
+        self.assertEqual(observed_queued_inputs(owned, TARGET, "claude"), waiting["inputs"])
+        for invalid in (
+            waiting, dict(waiting, provider="codex"), dict(empty, channel_id=str(OTHER)), dict(empty, count=1)
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(assertions.AssertionError):
+                observed_queued_inputs(invalid, TARGET, "claude")
 
 
 class RestartQueuedInputs(_OutcomeFixture, unittest.TestCase):

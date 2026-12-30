@@ -438,23 +438,11 @@ fn session_started<T: Seat>(
     (session_id, nonce, resume): (&str, &str, bool),
     ports: &dyn HostedTurnPorts,
 ) -> Result<(), String> {
-    let deadline = Instant::now() + SESSION_START_WAIT;
+    let wait =
+        retry_probe::StartWait::new((turn.pool, &turn.owner, turn.channel_id), session_id, nonce);
     let mut execution = None;
-    let timed_out = |detail: &str| {
-        let cause = crate::domain::retry_wait::RetryCause::OwnLaunchTimeout {
-            nonce: nonce.to_owned(),
-        };
-        let at = (turn.pool, &turn.owner, turn.channel_id);
-        retry_probe::refused(at, Some(session_id), cause, detail)
-    };
     loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        check_session_start_wait(turn.cancel.as_deref(), left, || {
-            timed_out(&format!(
-                "hosted turn: Claude sent no SessionStart in {}. Open Claude in that folder, finish its sign-in, folder trust or first-run window, then retry.",
-                turn.working_dir
-            ))
-        })?;
+        let left = wait.remaining(turn.cancel.as_deref(), turn.working_dir)?;
         let poll = left.min(Duration::from_millis(200));
         match runtime.block_on(tokio::time::timeout(poll, hooks.recv())) {
             Ok(Ok(event))
@@ -478,7 +466,7 @@ fn session_started<T: Seat>(
         if let Some(record) = &execution
             && ports.provider_exited(&|| T::of(record).is_ok_and(|seat| seat.gone()))
         {
-            return Err(timed_out(&format!(
+            return Err(wait.timed_out(&format!(
                 "hosted turn: provider exited before SessionStart of {session_id}"
             )));
         }

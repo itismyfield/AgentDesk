@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use crate::domain::ids::ChannelId;
 
+use super::super::channel_settings::{EFFORT_REFUSED, SettingOutcome::*, SettingResult};
 use super::super::config::provider_settings::{inherited_launch_role, resume_channel_labels};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedRecord, HostedState,
@@ -72,7 +73,7 @@ async fn identity(
         let core = shared.core.lock().await;
         if let Some(session) = core.sessions.get(&channel) {
             if wait_for_id && session.cleared {
-                return Err("초기화된 세션입니다".into());
+                return Err("초기화된 세션이에요".into());
             }
             let id = &session.session_id;
             if id.is_some() || session.current_path.is_some() {
@@ -230,12 +231,12 @@ impl Command {
         token: &str,
         (setting, model): (LiveSetting, Option<String>),
         save: impl FnOnce(LiveSetting, &mut crate::services::chat::DiscordBotSettings),
-    ) -> Result<SettingApplied, SettingError> {
+    ) -> Result<SettingApplied, SettingResult> {
         let (shared, channel) = (&self.shared, self.channel);
         let transition = shared.session_transition_locks.lock(channel);
         let reader = shared.clone();
         let timeout = command_wait();
-        let (applied, _transition) = tokio::task::spawn_blocking(move || {
+        let result = tokio::task::spawn_blocking(move || {
             let handle = tokio::runtime::Handle::current();
             let target =
                 || handle.block_on(target_at(&reader, &ProviderKind::Claude, channel, None));
@@ -268,27 +269,23 @@ impl Command {
             Ok::<_, SettingError>((applied, held))
         })
         .await
-        .map_err(|e| SettingError::Unconfirmed(e.to_string()))??;
+        .unwrap_or_else(|e| Err(SettingError::Unconfirmed(e.to_string())));
+        let (applied, _transition) = result.map_err(|e| with_next_step(setting, e))?;
         if applied.relaunch.is_some() {
             return Ok(applied);
         }
         let mut settings = shared.settings.write().await;
         let mut candidate = settings.clone();
         save(applied.setting, &mut candidate);
-        candidate
-            .try_save_bot_settings(token)
-            .map_err(|e| {
-                format!(
-                    "세션에 적용했지만 채널 설정 저장 실패로 다음 실행에 반영되지 않아요. {}",
-                    command_reason(e)
-                )
-            })
-            .map_err(SettingError::Unconfirmed)?;
+        candidate.try_save_bot_settings(token).map_err(|e| {
+            let why = command_reason(e);
+            (Failed, format!("지금 세션에 적용했지만 채널 설정을 저장하지 못했어요. 다음 실행에는 반영되지 않아요. {why}"))
+        })?;
         *settings = candidate;
         Ok(applied)
     }
 
-    pub async fn effort(&self, token: &str, level: &'static str) -> Result<String, SettingError> {
+    pub async fn effort(&self, token: &str, level: &'static str) -> Result<String, SettingResult> {
         let key = self.channel.get().to_string();
         let setting = LiveSetting::Effort(level);
         let applied = self.apply(token, (setting, None), |_, settings| {
@@ -314,15 +311,25 @@ impl Command {
                 .channel_fast_modes
                 .insert(store.get().to_string(), enabled);
         });
-        let unconfirmed = |e| format!("적용 미확인: {}", with_next_step(e));
-        let applied = applied.await.map_err(unconfirmed)?;
+        let applied = applied.await.map_err(|(_, reason)| reason)?;
         Ok((enabled, applied))
     }
 }
 
-pub fn with_next_step(error: SettingError) -> String {
-    let error = command_reason(error);
-    format!(
-        "설정 변경을 확인하지 못했어요. {error}. 채널의 Claude 화면에 뜬 안내를 확인하고 입력을 받을 수 있게 되면 같은 명령을 다시 실행해 주세요."
+fn with_next_step(setting: LiveSetting, error: SettingError) -> SettingResult {
+    let (outcome, told) = match (setting, &error) {
+        (LiveSetting::Effort(_), SettingError::NotSent(_)) => (Refused, EFFORT_REFUSED),
+        (LiveSetting::Fast(_), SettingError::NotSent(_)) => {
+            (Refused, "빠른 모드를 바꾸지 않았어요.")
+        }
+        (LiveSetting::Effort(_), _) => (Failed, "추론 강도가 적용됐는지 확인하지 못했어요."),
+        (LiveSetting::Fast(_), _) => (Failed, "빠른 모드가 적용됐는지 확인하지 못했어요."),
+    };
+    let reason = command_reason(error);
+    (
+        outcome,
+        format!(
+            "{told} {reason}. 채널의 Claude 화면을 확인하고 입력할 수 있을 때 같은 명령을 다시 실행해 주세요."
+        ),
     )
 }
