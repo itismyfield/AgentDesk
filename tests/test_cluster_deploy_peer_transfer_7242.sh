@@ -453,7 +453,7 @@ run_case() (
         cat >"$WORK/helper/deploy-release.sh" <<'PROBE'
 #!/usr/bin/env bash
 printf '%s\n' "${AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR:-}" "${AGENTDESK_DEPLOY_ALL_NODES:-}" \
-    "${AGENTDESK_DEPLOY_BUILD_ANYWHERE:-}" "${AGENTDESK_DEPLOY_TARGET_SHA:-} ${AGENTDESK_DEPLOY_URGENT_PR:-}" >"$WORK/helper-result"
+    "${AGENTDESK_DEPLOY_BUILD_ANYWHERE:-}" >"$WORK/helper-result"
 PROBE
         chmod +x "$WORK/helper/deploy-release.sh"
         # shellcheck disable=SC2329
@@ -467,16 +467,14 @@ PROBE
         AGENTDESK_DEPLOY_BUILD_ANYWHERE=1
         AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR="$PEER_ROOT/bin/.peer-transfer.123456"
         AGENTDESK_DEPLOY_SHARED_CONFIG="$PEER_ROOT/runtime/shared-config.yaml"
-        AGENTDESK_DEPLOY_TARGET_SHA="$EXPECTED_SHA" AGENTDESK_DEPLOY_URGENT_PR=501 \
-            _spawn_detached_helper >"$WORK/$scenario.log" 2>&1
+        _spawn_detached_helper >"$WORK/$scenario.log" 2>&1
         grep -qFx "export AGENTDESK_DEPLOY_SHARED_CONFIG=$(printf '%q' "$AGENTDESK_DEPLOY_SHARED_CONFIG")" \
             "$(cat "$WORK/helper-path")" || fail "detached helper lost the shared config"
         env -u AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR -u AGENTDESK_DEPLOY_ALL_NODES -u AGENTDESK_DEPLOY_BUILD_ANYWHERE \
-            AGENTDESK_DEPLOY_URGENT_PR=502 bash "$(cat "$WORK/helper-path")"
+            bash "$(cat "$WORK/helper-path")"
         [ "$(sed -n '1p' "$WORK/helper-result")" = "$AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR" ] || fail "detached helper lost peer artifact"
         [ "$(sed -n '2p' "$WORK/helper-result")" = 1 ] || fail "detached helper lost cluster deployment scope"
         [ "$(sed -n '3p' "$WORK/helper-result")" = 1 ] || fail "detached helper lost build host override"
-        [ "$(sed -n '4p' "$WORK/helper-result")" = "$EXPECTED_SHA 501" ] || fail "detached helper lost the urgent PR or target"
         echo "PASS $scenario"
         exit 0
     fi

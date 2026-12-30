@@ -220,24 +220,10 @@ _verify_deploy_target_sha() {
 }
 
 _verify_deploy_target_ci_green() {
-    local conclusions query='.[].conclusion' urgent_pr="${AGENTDESK_DEPLOY_URGENT_PR:-}"
-    if [ -n "$urgent_pr" ]; then
-        if (cd "$REPO" && python3 scripts/ci/reuse_pr_sweep.py deploy "$DEPLOY_TARGET_SHA" "$urgent_pr"); then
-            return 0
-        elif [ "$?" -ne 2 ]; then
-            echo "CI_MAIN_NOT_GREEN $DEPLOY_TARGET_SHA urgent CI Main verification failed"
-            exit 1
-        fi
-        query='if length > 0 and length < 20 and all(.[]; .conclusion == "success") then "success" else "unconfirmed" end'
-    fi
+    local conclusions
     if ! conclusions="$(cd "$REPO" && gh run list --workflow ci-main.yml --commit "$DEPLOY_TARGET_SHA" \
-        --limit 20 --json conclusion --jq "$query" 2>&1)"; then
-        [ -z "$urgent_pr" ] || echo "CI_MAIN_NOT_GREEN $DEPLOY_TARGET_SHA query failed"
+        --limit 20 --json conclusion --jq '.[].conclusion' 2>&1)"; then
         echo "✗ Refusing release deploy: could not query CI Main for ${DEPLOY_TARGET_SHA}: ${conclusions}"
-        exit 1
-    fi
-    if [ -n "$urgent_pr" ] && [ "$conclusions" != success ]; then
-        echo "CI_MAIN_NOT_GREEN $DEPLOY_TARGET_SHA no confirmed success"
         exit 1
     fi
     if ! grep -qx 'success' <<<"$conclusions"; then

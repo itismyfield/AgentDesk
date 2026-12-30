@@ -69,6 +69,7 @@ fi
 #   AGENTDESK_DEPLOY_ALLOW_NON_MAIN=1  allow deploying a HEAD that is not
 #                                      exactly origin/main.
 #   AGENTDESK_DEPLOY_ALLOW_DIRTY=1     allow deploying with local changes.
+#   AGENTDESK_DEPLOY_TARGET_SHA=<sha>  deploy this CI-Main-green origin/main ancestor, not the tip.
 # Cluster schema order: Postgres is shared and an old binary cannot boot on a
 # schema newer than it embeds. Cluster peers install the signed binary for the
 # pinned source. A deploy that advances the schema deploys its
