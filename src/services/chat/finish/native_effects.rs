@@ -447,6 +447,30 @@ impl NativeEffectPorts<'_> {
                 use crate::db::turns::{
                     TurnReceipt, discord_delivery_origin, record_native_turn_receipt,
                 };
+                if matches!(
+                    claim.outcome().disposition,
+                    Disposition::Cancelled | Disposition::Failed
+                ) && claim.capture().reason == EffectReason::Outcome
+                    && claim.capture().proof.is_some()
+                {
+                    use super::active_supply::{notify_unanswered, untold_inputs};
+                    let channel = ChannelId::new(claim.channel());
+                    let key = claim.attempt().key.clone();
+                    for (_, items) in untold_inputs(self.shared, channel, Some(key)).await? {
+                        let ids = original
+                            .1
+                            .iter()
+                            .flat_map(|m| &m.sources)
+                            .map(|s| s.message_id)
+                            .filter(|&id| {
+                                crate::domain::human_input::is_real_discord_message_id_value(id)
+                            });
+                        notify_unanswered(ids, &items, |message, item| {
+                            self.shared.unanswered_input_notice(channel, message, item)
+                        })
+                        .await?;
+                    }
+                }
                 if claim.outcome().disposition.ran()
                     && let Some(delivery) = claim.delivery()
                 {

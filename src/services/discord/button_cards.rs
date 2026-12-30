@@ -162,15 +162,30 @@ impl ResendAttachments {
     }
 }
 
-#[cfg(unix)]
 impl SharedData {
+    #[cfg(unix)]
     pub(crate) async fn unanswered_input_notice(
         &self,
         channel: ChannelId,
         message: u64,
         original: Option<crate::services::turn_orchestrator::PendingQueueItem>,
     ) -> Result<(), String> {
-        use crate::services::chat::{input::input_payload, queue::retained_notice};
+        use crate::services::chat::queue::retained_notice;
+        let (excerpt, item) = original
+            .map(|item| retained_notice::original(item, channel, message))
+            .unwrap_or_default();
+        self.unanswered_notice(channel, message, excerpt, item)
+            .await
+    }
+
+    pub(crate) async fn unanswered_notice(
+        &self,
+        channel: ChannelId,
+        message: u64,
+        excerpt: String,
+        item: Option<crate::services::turn_orchestrator::PendingQueueItem>,
+    ) -> Result<(), String> {
+        use crate::services::chat::input::input_payload;
         use crate::services::tui_input::input_key::is_real_discord_message_id_value;
         let pool = self.pg_pool.as_ref().ok_or("missing card storage")?;
         let token = resend_token(message);
@@ -206,10 +221,7 @@ impl SharedData {
             .or_else(|| session_runtime::known_thread_parent(channel).map(ChannelId::new))
             .unwrap_or(channel);
         let reference = is_real_discord_message_id_value(message).then_some(message);
-        let (excerpt, item) = original
-            .map(|item| retained_notice::original(item, channel, message))
-            .unwrap_or_default();
-        let mut notice = "대화를 옮기느라 답을 받지 못했어요.".to_owned();
+        let mut notice = "이 글에 대한 답을 마치지 못했어요.".to_owned();
         if !excerpt.is_empty() {
             notice.push_str(&format!("\n> {excerpt}"));
         }

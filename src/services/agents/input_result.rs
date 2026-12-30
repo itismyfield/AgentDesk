@@ -292,19 +292,93 @@ pub(super) async fn transcript_events(
     })
 }
 
+fn split_answer(text: &str) -> (String, Vec<Value>) {
+    let mut plain = String::new();
+    let mut values = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(['{', '[']) {
+        let before = &rest[..start];
+        plain.push_str(before);
+        rest = &rest[start..];
+        let mut json = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+        let Some(Ok(value)) = json.next() else {
+            if rest.starts_with('{') {
+                values.clear();
+                break;
+            }
+            plain.push('[');
+            rest = &rest[1..];
+            continue;
+        };
+        rest = &rest[json.byte_offset()..];
+        let lead = before
+            .trim_end()
+            .rsplit('\n')
+            .find(|s| !s.trim().starts_with("```"))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !lead.split(|c: char| !c.is_alphanumeric()).any(|word| {
+            word.starts_with("예시")
+                || word.starts_with("예제")
+                || matches!(word, "예" | "예를" | "example" | "examples")
+        }) && !lead.contains("e.g.")
+        {
+            values.push(value);
+        }
+    }
+    plain.push_str(rest);
+    if plain.len() != text.len() {
+        plain = plain
+            .lines()
+            .filter(|line| !matches!(line.trim(), "```" | "```json" | "```JSON"))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    (plain, values)
+}
+
 fn declaration(text: &str) -> Option<Value> {
-    const FIELDS: [&str; 7] = [
-        "status",
-        "summary",
-        "artifacts",
-        "unresolved_items",
-        "blocked",
-        "next_human_action",
-        "attempted_methods",
-    ];
-    serde_json::from_str::<Value>(text)
-        .ok()
-        .filter(|value| FIELDS.iter().any(|key| value.get(*key).is_some()))
+    let mut report = None;
+    'reports: for value in split_answer(text).1 {
+        let Some(object) = value.as_object().filter(|obj| !obj.is_empty()) else {
+            continue;
+        };
+        for (key, field) in object {
+            let valid = match key.as_str() {
+                "status" => matches!(
+                    field.as_str(),
+                    Some("success" | "partial" | "blocked" | "failed" | "cancelled")
+                ),
+                "blocked" => field.is_boolean() || field.is_null(),
+                "summary" | "next_human_action" => field.is_string() || field.is_null(),
+                "artifacts" => field
+                    .as_array()?
+                    .iter()
+                    .all(|v| v.is_object() || v.is_string()),
+                "unresolved_items" | "attempted_methods" => {
+                    field.as_array()?.iter().all(Value::is_string)
+                }
+                _ => continue 'reports,
+            };
+            if !valid {
+                return None;
+            }
+        }
+        if report.replace(value).is_some() {
+            return None;
+        }
+    }
+    report
+}
+
+impl TerminalDetails {
+    pub(super) fn card_text(&self) -> String {
+        self.summary
+            .as_deref()
+            .or_else(|| self.answer.as_ref().map(|a| a.text.as_str()))
+            .map(|s| split_answer(s).0)
+            .unwrap_or_default()
+    }
 }
 
 fn last_declaration(events: &Value) -> Option<Value> {

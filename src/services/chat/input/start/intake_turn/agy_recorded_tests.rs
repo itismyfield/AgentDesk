@@ -76,8 +76,9 @@ fn assert_steering_input(input: &str, name: &str, author: u64, body: &str) {
     let (who, nonce) = crate::services::tui_input::human_frame::untagged(header);
     assert_eq!(who, format!("{name} (ID: {author})"));
     assert!(!nonce.is_empty());
-    let gap = if body.contains('\n') { "\n" } else { " " };
-    assert_eq!(content, format!("{gap}{body}"));
+    assert!(content.starts_with("\n앞서 받은 요청과 아래 글에 모두 답해 주세요.\n"));
+    let (_, original) = crate::services::tui_input::human_frame::author_and_body(input).unwrap();
+    assert_eq!(original, body);
 }
 
 async fn owned_inputs(shared: &Arc<SharedData>, channel: ChannelId) -> Vec<u64> {
@@ -3563,6 +3564,10 @@ async fn clear_active_prompt(
     .await
     .unwrap();
     drop(controller);
+    let discord =
+        crate::services::chat::test_fixtures::discord_http::MockDiscord::channel(channel.get())
+            .await;
+    let _http = crate::services::chat::outbound::test_rest::install(discord.http.clone());
     let http = offline_http();
     shared
         .turn_view_reconciler
@@ -3698,7 +3703,22 @@ async fn clear_active_prompt(
         )) if reason == if normal_first { output::StopReason::EndTurn } else { output::StopReason::Cancelled }
     ));
     {
+        let sent = discord.successful_requests_for(channel.get());
+        if complete_joined || normal_first {
+            assert_eq!(
+                sent.iter()
+                    .filter(|r| r.starts_with("POST ") && r.contains("joined input"))
+                    .count(),
+                usize::from(!normal_first),
+                "{sent:?}"
+            );
+        }
         let posted = wire.0.lock().unwrap();
+        assert!(
+            posted
+                .iter()
+                .all(|body| !body.contains("따로 하실 일은 없어요."))
+        );
         assert_eq!(
             posted
                 .iter()

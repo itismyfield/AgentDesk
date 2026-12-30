@@ -66,7 +66,7 @@ steps:
       prompt_sends: [1]
       marker_absent: "[E2E:E66:{run_id}:STOP_DONE]"
   - send_discord_prompt: "!stop"
-  - wait_for_raw_discord_text: "답변을 멈췄어요. 따로 하실 일은 없어요."
+  - wait_for_raw_discord_text: "답변을 멈췄어요."
     timeout_s: 30
   - send_discord_prompt: "응답에 정확히 한 줄로 [E2E:E66:{run_id}:AFTER_STOP] 만 출력해줘."
   - wait_for_discord_text: "[E2E:E66:{run_id}:AFTER_STOP]"

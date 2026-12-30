@@ -390,6 +390,24 @@ impl Projection for AgyProjection {
                 return Err("agy completion transcript was not stored".into());
             }
         }
+        if !steered.is_empty() && (stopped || outcome == crate::db::turns::TerminalOutcome::Failed)
+        {
+            use crate::domain::human_input::is_real_discord_message_id_value;
+            use crate::services::chat::queue::retained_notice::excerpt;
+            use crate::services::tui_input::human_frame::author_and_body;
+            let originals = steering::screen_inputs(pool, lease.key, execution)
+                .await
+                .map_err(|error| error.to_string())?;
+            for (message, original) in originals {
+                if steered.contains(&message) && is_real_discord_message_id_value(message) {
+                    let body =
+                        author_and_body(&original).map_or(original.as_str(), |(_, body)| body);
+                    self.0
+                        .unanswered_notice(ChannelId::new(channel), message, excerpt(body), None)
+                        .await?;
+                }
+            }
+        }
         let messages = std::iter::once(id)
             .chain(steered.iter().copied())
             .filter(|id| {

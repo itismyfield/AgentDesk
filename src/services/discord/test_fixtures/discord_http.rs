@@ -52,6 +52,25 @@ pub struct MockDiscord {
 }
 
 impl MockDiscord {
+    pub async fn channel(channel: u64) -> Self {
+        let next = std::sync::atomic::AtomicU64::new(channel + 10);
+        Self::start_with(Arc::new(move |method, _| {
+            let body = if method == Method::GET {
+                serde_json::json!({"id":channel.to_string(),"type":0,"name":"desk","guild_id":"12"})
+            } else {
+                message_json(
+                    next.fetch_add(1, Ordering::SeqCst),
+                    channel,
+                    99,
+                    "",
+                    "2026-10-02T00:00:00+00:00",
+                )
+            };
+            Some((200, body))
+        }))
+        .await
+    }
+
     pub async fn start() -> Self {
         Self::start_with(Arc::new(|_: &Method, _: &str| None)).await
     }

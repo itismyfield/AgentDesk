@@ -1415,9 +1415,9 @@ async fn finish(
     };
     let hidden = work.mixed || work.partial || missing;
     let text = if hidden {
-        ""
+        String::new()
     } else {
-        result.summary.as_deref().unwrap_or_default()
+        result.card_text()
     };
     let phase = if hidden { "partial" } else { result.status };
     let body = masked_text(text.trim());

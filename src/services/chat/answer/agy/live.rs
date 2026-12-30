@@ -585,9 +585,9 @@ impl<'a> LiveReplay<'a> {
         };
         let dialect = prompt.output.dialect;
         let unconfirmed = dialect.streams() && prompt.unconfirmed;
-        let with_notice = |mut footer: String, restored: bool| {
+        let with_notice = |mut footer: String, restored: bool, cancelled: bool| {
             let lost = prompt.context_lost.then(|| LOST_NOTICE.to_owned());
-            let restored = restored.then(|| recovery::notice(prompt.recovery_pairs));
+            let restored = restored.then(|| recovery::notice(prompt.recovery_pairs, cancelled));
             for (mark, notice) in ["\n-# ", " "]
                 .into_iter()
                 .zip(lost.into_iter().chain(restored))
@@ -724,7 +724,7 @@ impl<'a> LiveReplay<'a> {
                 failure.and_then(|failure| failure.resets()),
             ));
         } else if cancelled && background {
-            footer.push_str("\n-# 뒤에서 진행하던 작업도 끝났어요. 따로 하실 일은 없어요.");
+            footer.push_str("\n-# 뒤에서 진행하던 작업도 끝났어요.");
         }
         let terminal = if silent || answered {
             Terminal::Done {
@@ -749,7 +749,7 @@ impl<'a> LiveReplay<'a> {
             if silent {
                 String::new()
             } else {
-                with_notice(footer, restored)
+                with_notice(footer, restored, cancelled)
             },
             members.into_iter().collect(),
             Some(&prompt.output),

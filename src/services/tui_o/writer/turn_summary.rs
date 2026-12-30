@@ -616,7 +616,7 @@ impl TurnSummaryRun {
                 },
             );
         if let Some(pairs) = restored_pairs {
-            payload.push_str(&format!("\n-# {}", recovery::notice(pairs)));
+            payload.push_str(&format!("\n-# {}", recovery::notice(pairs, cancelled)));
         }
         work.push(piece(key, payload, summary));
         work

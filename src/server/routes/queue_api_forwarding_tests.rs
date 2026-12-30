@@ -626,7 +626,7 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
         None,
     );
     assert!(
-        footer.starts_with("답변을 멈췄어요. 따로 하실 일은 없어요.\n-# 작업 정보 · 11초"),
+        footer.starts_with("답변을 멈췄어요.\n-# 작업 정보 · 11초"),
         "{footer}"
     );
     let kept: Value = serde_json::from_slice(&std::fs::read(&journal_path).unwrap()).unwrap();

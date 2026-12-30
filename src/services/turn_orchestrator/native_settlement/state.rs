@@ -1968,8 +1968,11 @@ impl ChannelStore {
         let input = state.attempt(id)?;
         let attr = input.live()?;
         let pending = attr.queue_refusal == Some(NoKeyQueueDebt::Restart);
-        (attr.owning_episode.is_none()
-            && attr.key.attempt.target.execution_nonce == nonce
+        (attr.key.attempt.target.execution_nonce == nonce
+            && (attr.owning_episode.is_none()
+                || attr
+                    .originals()
+                    .any(crate::domain::human_input::is_real_discord_message_id_value))
             && (pending || matches!(input.phase, Keyed { .. } | Receipted { .. }))
             && !state.control_holds_input(id, input))
         .then_some((attr, pending))

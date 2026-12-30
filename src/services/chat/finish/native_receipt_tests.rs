@@ -2600,44 +2600,104 @@ async fn restart_with_a_torn_transcript_replies_once_without_replay_pg() {
 
 #[test]
 fn a_switch_offers_each_unanswered_post_for_resend_once_pg() {
+    unanswered_posts(false, false);
+}
+
+#[test]
+fn a_stop_identifies_the_unanswered_joined_post_once_pg() {
+    unanswered_posts(true, false);
+}
+
+#[test]
+fn codex_stop_after_an_answer_identifies_only_the_two_new_posts_pg() {
+    unanswered_posts(true, true);
+}
+
+fn unanswered_posts(stopped: bool, codex: bool) {
     crate::config::snapshot_reader_support::isolated(|| {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
-            .block_on(switch_notices());
+            .block_on(switch_notices(stopped, codex));
     });
 }
 
-async fn switch_notices() {
+async fn switch_notices(stopped: bool, codex: bool) {
     use crate::services::chat::finish::active_supply::restart_ended;
-    use crate::services::chat::test_fixtures::discord_http::{MockDiscord, message_json};
+    use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
-    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let provider = if codex {
+        ProviderKind::Codex
+    } else {
+        ProviderKind::Claude
+    };
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 940_000_000_027_583;
+    let name = provider.as_str();
     let mut config = crate::config::Config::default();
     config.agents = serde_yaml::from_str(&format!(
-        "[{{id: relay, name: Relay, provider: claude, channels: {{claude: '{channel}'}}}}]"
+        "[{{id: relay, name: Relay, provider: {name}, channels: {{{name}: '{channel}'}}}}]"
     ))
     .unwrap();
     crate::config_live_reload::install(config);
-    let shared = r3_boot(&root, &authority, &pool, 1);
+    let shared = receipt_boot(&pool, &root, provider, 1, channel).await;
     let (f, _, _owner) = registered_primary(&shared, &root, channel, "dlg:switch").await;
     let _active = b2b_active(&f, &shared).await;
     shared
         .turn_view_reconciler
         .record_test_reactions(test_outbound(Arc::new(Http::new(""))));
-    let mut file = primary_rows(&f, false);
     let mut source = f.ticket.source.clone().unwrap();
+    let mut file = if codex {
+        let mut file = File::create(&source.transcript).unwrap();
+        codex_prompt(&mut file, &source.session_id, 1_796_439_600_250);
+        for row in codex_reply("one", "first answer", "final_answer") {
+            writeln!(file, "{row}").unwrap();
+        }
+        file
+    } else {
+        primary_rows(&f, false)
+    };
     source.offset = file.metadata().unwrap().len();
+    let discord = MockDiscord::channel(channel).await;
+    let _http = crate::services::chat::outbound::test_rest::install(discord.http.clone());
     let posts = [(2, "먼저 물어본 글"), (3, "나중에 보낸 글")];
-    for (n, body) in posts {
+    let pending = &posts[..if stopped && !codex { 1 } else { 2 }];
+    for &(n, body) in pending {
         let (id, key) = reserve_receipt(&shared, channel, channel + n, &source, body, false).await;
         r3_keyed(&shared, channel, &id, &key).await;
-        busy_rows(&mut file, false, n, body);
+        busy_rows(&mut file, codex, n, body);
+    }
+    if stopped {
+        let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+        native_poll(&mut capture, &shared).await;
+        let interrupt = if codex {
+            codex_event("turn_aborted", "one")
+        } else {
+            user("interrupt", "[Request interrupted by user]")
+        };
+        writeln!(file, "{interrupt}").unwrap();
+        for _ in 0..2 {
+            native_poll(&mut capture, &shared).await;
+        }
+        let sent = discord.successful_requests_for(channel);
+        for &(_, body) in pending {
+            let notices = sent
+                .iter()
+                .filter(|r| r.starts_with("POST ") && r.contains(body));
+            assert_eq!(notices.count(), 1, "{sent:?}");
+        }
+        assert!(
+            !sent
+                .iter()
+                .any(|r| r.starts_with("POST ") && r.contains(FRAME)),
+            "{sent:?}"
+        );
+        pool.close().await;
+        db.drop().await;
+        return;
     }
     let merged = [(4, "묶인 질문 하나"), (5, "묶인 질문 둘")];
     let ids = merged.map(|(n, _)| channel + n);
@@ -2657,23 +2717,6 @@ async fn switch_notices() {
         .unwrap();
     r3_keyed(&shared, channel, &id, &key).await;
     file.write_all(b"{").unwrap();
-    let next = std::sync::atomic::AtomicU64::new(channel + 10);
-    let discord = MockDiscord::start_with(Arc::new(move |method, _| {
-        let body = if method == axum::http::Method::GET {
-            json!({"id":channel.to_string(),"type":0,"name":"desk","guild_id":"12"})
-        } else {
-            message_json(
-                next.fetch_add(1, Ordering::SeqCst),
-                channel,
-                99,
-                "",
-                "2026-10-02T00:00:00+00:00",
-            )
-        };
-        Some((200, body))
-    }))
-    .await;
-    let _http = crate::services::chat::outbound::test_rest::install(discord.http.clone());
     let nonce = source.target["execution_nonce"].as_str().unwrap();
     for _ in 0..2 {
         await_within(
@@ -2685,7 +2728,11 @@ async fn switch_notices() {
     }
     let sent = discord.successful_requests_for(channel);
     let cards: Vec<_> = sent.iter().filter(|r| r.starts_with("POST ")).collect();
-    let expected = posts.into_iter().chain(merged).collect::<Vec<_>>();
+    let expected = [(1, FRAME)]
+        .into_iter()
+        .chain(posts)
+        .chain(merged)
+        .collect::<Vec<_>>();
     assert_eq!(cards.len(), expected.len(), "{sent:?}");
     for &(n, body) in &expected {
         let original = (channel + n).to_string();
@@ -2813,7 +2860,7 @@ async fn switch_after_the_turn_ended(codex: bool, end: &str, received: bool) {
                 .any(|op| op.add && op.emoji == '✅' && op.target.message_id.get() == message)
         };
         assert!(done(joined), "{case}");
-        assert_eq!(done(channel + 1), end == "answered", "{case}");
+        assert!(done(channel + 1), "{case}");
     }
     if end == "answered" {
         retired(&owner, &primary, ResultKind::Executed).await;
@@ -3060,7 +3107,7 @@ async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
     let (expected_queue, expected_notices) = if torn {
         (
             vec![(operation.seed_identity().0, PROMPT)],
-            vec![channel + 2, channel + 3, channel + 4],
+            vec![channel + 1, channel + 2, channel + 3, channel + 4],
         )
     } else {
         (
@@ -3069,7 +3116,7 @@ async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
                 (channel + 3, "later"),
                 (channel + 4, "last"),
             ],
-            vec![channel + 2],
+            vec![channel + 1, channel + 2],
         )
     };
     let mut replied = notices.into_inner().unwrap();

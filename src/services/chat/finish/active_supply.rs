@@ -274,6 +274,46 @@ pub async fn settle_switched(shared: &Arc<SharedData>, channel: ChannelId) -> Re
     }
 }
 
+pub(super) async fn untold_inputs(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    only: Option<String>,
+) -> Result<Vec<(String, Vec<PendingQueueItem>)>, String> {
+    let mailbox = shared.mailbox(channel);
+    let persistence = shared.queue_persistence_context(&shared.provider);
+    mailbox.v2_ensure_channel(&persistence, channel).await?;
+    mailbox
+        .v2_request(move |slot| {
+            let queue = slot.as_mut().ok_or("native queue unavailable")?;
+            queue.recover()?;
+            let held = queue.snapshot.retained_inputs.iter().rev();
+            Ok(held
+                .filter_map(|entry| {
+                    let key = entry.untold_native()?;
+                    if only.as_ref().is_some_and(|wanted| wanted != &key) {
+                        return None;
+                    }
+                    Some((key, entry.input.members().cloned().collect::<Vec<_>>()))
+                })
+                .collect())
+        })
+        .await
+}
+
+pub(super) async fn notify_unanswered<R: Future<Output = Result<(), String>>>(
+    originals: impl Iterator<Item = u64>,
+    items: &[PendingQueueItem],
+    reply: impl Fn(u64, Option<PendingQueueItem>) -> R,
+) -> Result<(), String> {
+    for message in originals {
+        let original = items
+            .iter()
+            .find(|item| item.message_id == message || item.source_message_ids.contains(&message));
+        reply(message, original.cloned()).await?;
+    }
+    Ok(())
+}
+
 pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
     shared: &Arc<SharedData>,
     channel: ChannelId,
@@ -288,21 +328,7 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
         return Ok(());
     };
     let mailbox = shared.mailbox(channel);
-    let persistence = shared.queue_persistence_context(&shared.provider);
-    mailbox.v2_ensure_channel(&persistence, channel).await?;
-    let inputs: Vec<_> = mailbox
-        .v2_request(|slot| {
-            let queue = slot.as_mut().ok_or("native queue unavailable")?;
-            queue.recover()?;
-            let held = queue.snapshot.retained_inputs.iter().rev();
-            Ok(held
-                .filter_map(|entry| {
-                    let key = entry.untold_native()?;
-                    Some((key, entry.input.members().cloned().collect::<Vec<_>>()))
-                })
-                .collect())
-        })
-        .await?;
+    let inputs = untold_inputs(shared, channel, None).await?;
     let view = &shared.turn_view_reconciler;
     let queued = |msg: u64| view.native_marker(shared, channel, msg.into(), Queued);
     let mut markers = Vec::new();
@@ -320,12 +346,13 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
             let ticket = store.native_ticket(&id).ok_or("missing restart input")?;
             let (hash, source) = (attr.frame_class_hash.clone(), ticket.source.clone());
             if pending
-                || matches!(
-                    store
-                        .effect_io(move || input_seen(source, &hash, true))
-                        .await,
-                    Ok(Some(false))
-                )
+                || ticket.owning_episode.is_none()
+                    && matches!(
+                        store
+                            .effect_io(move || input_seen(source, &hash, true))
+                            .await,
+                        Ok(Some(false))
+                    )
             {
                 store
                     .return_ended(&mailbox, id)
@@ -340,12 +367,7 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
                     .await;
                 let mut store = owner.lock().await;
                 if store.restart_group(&id, nonce).is_some() {
-                    for message in originals {
-                        let original = items.iter().find(|item| {
-                            item.message_id == message || item.source_message_ids.contains(&message)
-                        });
-                        reply(message, original.cloned()).await?;
-                    }
+                    notify_unanswered(originals.into_iter(), &items, &reply).await?;
                     super::native_control::cancel_attempt(&mut store, &id).await?;
                 }
                 drop(store);
@@ -671,7 +693,8 @@ impl Port {
         let Some(own) = position(&|it| {
             it.ticket == ticket
                 && (it.disposition == Executed
-                    || live.is_some() && matches!(it.disposition, Cancelled | Failed))
+                    || (live.is_some() || run == Run::Ended && ticket.owning_episode.is_some())
+                        && matches!(it.disposition, Cancelled | Failed))
         }) else {
             if let Some(id) = live
                 && let Some(idle @ Idle::Codex { .. }) = rows.idle_proof()

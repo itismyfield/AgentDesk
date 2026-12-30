@@ -1855,7 +1855,7 @@ async fn agy_compact_posts_confirmation_after_empty_end_turn() {
     .await;
 }
 
-const STOPPED: &str = "답변을 멈췄어요. 따로 하실 일은 없어요.";
+const STOPPED: &str = "답변을 멈췄어요.";
 const UNKNOWN: &str = "-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요.";
 const LIMIT: &str = "-# 답변 실행 실패\n계정 사용량 한도에 도달했어요.\n\
     한도가 재설정될 때까지 기다리거나, 사용 가능한 다른 계정으로 전환해 주세요.";
