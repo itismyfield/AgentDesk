@@ -260,7 +260,7 @@ async fn claim_thread(
         .context(CHECK_OWNER)?
         .filter(|p| p.project_run == Some(run.id) && p.generation == generation)
         .context(CHECK_OWNER)?;
-    boot.observe_for(provider, thread, Ok(Some(permit)));
+    boot.install_execution(thread, Some(Ok(permit)));
     Ok(Some(generation))
 }
 

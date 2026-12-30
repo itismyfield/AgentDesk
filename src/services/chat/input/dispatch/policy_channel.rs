@@ -155,12 +155,13 @@ mod tests {
                 let mut config = crate::config::Config::default();
                 config.agents = serde_json::from_value(serde_json::json!([{
                     "id": "inherit-parent", "name": "Parent", "provider": "claude",
-                    "channel":channel
+                    "channels": {"claude": channel}
                 }]))
                 .unwrap();
                 let mut yaml = serde_yaml::to_value(&config).unwrap();
                 if let Some(value) = configured {
-                    yaml["agents"][0]["channel"]["thread_inherit"] = serde_yaml::Value::Bool(value);
+                    yaml["agents"][0]["channels"]["claude"]["thread_inherit"] =
+                        serde_yaml::Value::Bool(value);
                 }
                 std::fs::write(&path, serde_yaml::to_string(&yaml).unwrap()).unwrap();
                 std::fs::write(

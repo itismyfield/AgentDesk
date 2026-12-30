@@ -76,13 +76,8 @@ pub(crate) async fn for_channel(
     pool: &sqlx::PgPool,
     channel: &str,
 ) -> Result<ExecutionRequirements, String> {
-    let value: Option<Value> = sqlx::query_scalar(
-        "SELECT execution_requirements FROM agents WHERE discord_channel_id=$1 LIMIT 1",
-    )
-    .bind(channel)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+    let value: Option<Value> = sqlx::query_scalar("SELECT execution_requirements FROM agents WHERE discord_channel_id=$1 OR discord_channel_alt=$1 OR discord_channel_cc=$1 OR discord_channel_cdx=$1 LIMIT 1")
+        .bind(channel).fetch_optional(pool).await.map_err(|e| e.to_string())?;
     ExecutionRequirements::parse(value.unwrap_or_else(|| serde_json::json!({})))
 }
 

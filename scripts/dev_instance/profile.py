@@ -53,6 +53,10 @@ def resolve_profile(profile, features):
     return {**profile, "features": features}
 
 
+def channel_agent(profile, provider):
+    return "claude" if profile["features"].get("project_goals") else provider
+
+
 def validate_profile(profile):
     required = {"schema_version", "name", "bots", "channels", "category_id"}
     human = isinstance(profile, dict) and "human_user" in profile
@@ -104,7 +108,7 @@ def validate_profile(profile):
         if key in features and type(features[key]) is not bool:
             raise InstanceError("feature switches must be explicit booleans")
     if features.get("project_goals") and features.get("peer_agents"):
-        raise InstanceError("project goals do not support peer agents")
+        raise InstanceError("project goals require one agent with both provider channels")
     if features["preferred_node"] != "local":
         raise InstanceError("invalid test node preference")
     return applied

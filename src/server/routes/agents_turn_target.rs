@@ -24,12 +24,24 @@ mod binding {
         (status, Json(json!({"ok": false, "error": error.as_ref()})))
     }
 
-    use crate::config::channel_snowflake as resolve_channel_identifier;
+    fn resolve_channel_identifier(value: &str) -> Option<u64> {
+        crate::config::resolve_channel_alias(value).or_else(|| value.trim().parse::<u64>().ok())
+    }
 
     pub fn channel_identifier_matches(left: &str, right: &str) -> bool {
-        left.trim().eq_ignore_ascii_case(right.trim())
-            || resolve_channel_identifier(left)
-                .is_some_and(|id| Some(id) == resolve_channel_identifier(right))
+        let left_trimmed = left.trim();
+        let right_trimmed = right.trim();
+        if left_trimmed.eq_ignore_ascii_case(right_trimmed) {
+            return true;
+        }
+
+        match (
+            resolve_channel_identifier(left_trimmed),
+            resolve_channel_identifier(right_trimmed),
+        ) {
+            (Some(left_id), Some(right_id)) => left_id == right_id,
+            _ => false,
+        }
     }
 
     pub fn channel_override_is_allowed(
@@ -37,8 +49,9 @@ mod binding {
         bindings: &crate::db::agents::AgentChannelBindings,
     ) -> bool {
         bindings
-            .bound_channel()
-            .is_some_and(|channel| channel_identifier_matches(channel, override_channel))
+            .all_channels()
+            .into_iter()
+            .any(|channel| channel_identifier_matches(&channel, override_channel))
     }
 
     pub struct AgentTurnTarget {
@@ -64,33 +77,61 @@ mod binding {
         }
         let requested = provider_override
             .map(|raw| {
-                ProviderKind::from_str(raw)
-                    .filter(ProviderKind::is_supported)
-                    .ok_or_else(|| {
-                        target_error(
-                            StatusCode::BAD_REQUEST,
-                            format!("unsupported provider override: {raw}"),
-                        )
-                    })
+                ProviderKind::from_str(raw).ok_or_else(|| {
+                    target_error(
+                        StatusCode::BAD_REQUEST,
+                        format!("unsupported provider override: {raw}"),
+                    )
+                })
             })
             .transpose()?;
-        let provider = requested
-            .or_else(|| bindings.resolved_primary_provider_kind())
+        if requested.is_none()
+            && channel_override.is_none()
+            && bindings.resolved_primary_provider_kind().is_none()
+        {
+            return Err(target_error(
+                StatusCode::CONFLICT,
+                "agent primary provider is not configured",
+            ));
+        }
+        let primary_channel = channel_override
+            .map(str::to_owned)
+            .or_else(|| {
+                if provider_override.is_some() {
+                    bindings.channel_for_provider(provider_override)
+                } else {
+                    bindings.primary_channel()
+                }
+            })
             .ok_or_else(|| {
                 target_error(
                     StatusCode::CONFLICT,
-                    "agent primary provider is not configured",
+                    "agent channel is not configured for the requested provider",
                 )
             })?;
-        let primary_channel = bindings
-            .primary_channel()
-            .ok_or_else(|| target_error(StatusCode::CONFLICT, "agent channel is not configured"))?;
-        let channel_id = resolve_channel_identifier(&primary_channel).ok_or_else(|| {
-            target_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("agent primary channel is invalid: {primary_channel}"),
-            )
-        })?;
+        let provider = bindings
+            .provider_for_channel(|channel| channel_identifier_matches(channel, &primary_channel))
+            .ok_or_else(|| {
+                target_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "channel provider is missing or ambiguous",
+                )
+            })?;
+        if requested.is_some_and(|requested| requested != provider) {
+            return Err(target_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "provider override does not match channel binding",
+            ));
+        }
+        let channel_id = crate::config::resolve_channel_alias(&primary_channel)
+            .or_else(|| primary_channel.parse::<u64>().ok())
+            .filter(|channel| *channel != 0)
+            .ok_or_else(|| {
+                target_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("agent primary channel is invalid: {primary_channel}"),
+                )
+            })?;
         Ok(AgentTurnTarget {
             provider,
             primary_channel,
@@ -530,17 +571,23 @@ mod tests {
     use crate::domain::provider::ProviderKind;
 
     #[test]
-    fn agent_turn_uses_one_channel_and_rejects_unbound_addresses() {
+    fn agent_turn_channel_override_selects_its_provider_and_rejects_mismatch() {
         let bindings = crate::db::agents::AgentChannelBindings {
             provider: Some("codex".into()),
             discord_channel_id: Some("101".into()),
+            discord_channel_cc: Some("101".into()),
+            discord_channel_cdx: Some("102".into()),
+            discord_channel_alt: Some("103".into()),
+            ..Default::default()
         };
         for (channel, explicit, expected) in [
             (None, None, ProviderKind::Codex),
-            (Some("101"), None, ProviderKind::Codex),
-            (Some("00101"), None, ProviderKind::Codex),
+            (Some("101"), None, ProviderKind::Claude),
+            (Some("00101"), None, ProviderKind::Claude),
+            (Some("102"), None, ProviderKind::Codex),
+            (Some("103"), None, ProviderKind::Codex),
             (Some("101"), Some("claude"), ProviderKind::Claude),
-            (None, Some("antigravity"), ProviderKind::Antigravity),
+            (None, Some("claude"), ProviderKind::Claude),
         ] {
             let target = resolve_direct_bound_target(&bindings, "dual", explicit, channel)
                 .ok()
@@ -553,10 +600,10 @@ mod tests {
                 assert_eq!(target.channel_id, channel.parse::<u64>().unwrap());
             }
         }
-        let err = resolve_direct_bound_target(&bindings, "dual", Some("invalid"), Some("101"))
+        let err = resolve_direct_bound_target(&bindings, "dual", Some("codex"), Some("101"))
             .err()
             .unwrap();
-        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+        assert_eq!(err.0, StatusCode::UNPROCESSABLE_ENTITY);
         let err = resolve_direct_bound_target(&bindings, "dual", None, Some("999"))
             .err()
             .unwrap();
@@ -567,10 +614,20 @@ mod tests {
             .unwrap();
         assert_eq!(err.0, StatusCode::CONFLICT);
         assert_eq!(err.1.0["error"], "agent primary provider is not configured");
+        let mut ambiguous = bindings.clone();
+        ambiguous.discord_channel_cdx = Some("101".into());
+        assert_eq!(
+            resolve_direct_bound_target(&ambiguous, "dual", None, Some("101"))
+                .err()
+                .unwrap()
+                .0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
         for provider in ["claude", "codex", "antigravity"] {
             let single = crate::db::agents::AgentChannelBindings {
                 provider: Some(provider.into()),
                 discord_channel_id: Some("201".into()),
+                ..Default::default()
             };
             let target = resolve_direct_bound_target(&single, "single", None, Some("201"))
                 .ok()

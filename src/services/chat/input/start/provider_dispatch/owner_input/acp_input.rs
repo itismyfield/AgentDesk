@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::retry_wait::RetryCause;
-use crate::services::agy_acp::recorded_steering::active_for;
-use crate::services::chat::agy_delivery::pending_for;
+use crate::services::agy_acp::recorded_steering::active;
+use crate::services::chat::agy_delivery::unfinished;
 use crate::services::chat::input::start::intake_turn::replay_start::OwnedEnd;
 use crate::services::imsg_reply::agy_input::{
     ClaimedInput, RestoreError, bound_row, restore_bound,
@@ -70,11 +70,10 @@ pub(super) async fn wait_for_turn(
     let item = &front.1;
     let id = ChannelId::new(channel);
     if shared.provider == ProviderKind::Antigravity
-        && let Some(seat) = active_for(channel, shared.provider.as_str())
+        && let Some(seat) = active(channel)
         && !ingress::restart_held(shared, id)
         && crate::services::chat::queue::input_owner::origin::steerable(item)
         && acp_steer::steerable(&shared.provider, channel)
-        && crate::db::agents::can_join_turn(pool, channel, shared.provider.as_str()).await
         && let Some(input) = queued_input(shared, id, item, context).await?
     {
         let claim = claim_turn(mailbox, item.message_id, front)
@@ -91,7 +90,11 @@ pub(super) async fn wait_for_turn(
                 .await??;
             if context.is_none() {
                 shared
-                    .confirm_discord_injection(None, id, MessageId::new(item.message_id))
+                    .confirm_discord_injection(
+                        &shared.provider,
+                        id,
+                        MessageId::new(item.message_id),
+                    )
                     .await;
             }
             return Ok(true);
@@ -108,18 +111,12 @@ pub(super) async fn wait_for_turn(
         }
         return held.map(|_| false);
     }
-    let provider = shared.provider.clone();
     let open = match crate::config::runtime_root() {
-        Some(root) => {
-            tokio::task::spawn_blocking(move || {
-                pending_for(&root, channel, provider.as_str(), false)
-            })
-            .await
-        }
+        Some(root) => tokio::task::spawn_blocking(move || unfinished(&root, channel)).await,
         None => Ok(Ok(Vec::new())),
     };
     if matches!(open, Ok(Ok(turns)) if turns.is_empty())
-        && active_for(channel, shared.provider.as_str()).is_none()
+        && active(channel).is_none()
         && mailbox.has_active_turn().await == Ok(false)
     {
         return Ok(false);

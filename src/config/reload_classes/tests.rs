@@ -79,11 +79,7 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
         ("mcp_servers.*", fields_of::<McpServerConfig>()),
         ("agents.*", fields_of::<AgentDef>()),
         ("agents.*.claude", fields_of::<AgentClaudeConfig>()),
-        ("agents.*.channel", fields_of::<AgentChannelConfig>()),
-        (
-            "agents.*.channel.providers.*",
-            fields_of::<ChannelExecution>(),
-        ),
+        ("agents.*.channels.*", fields_of::<AgentChannelConfig>()),
         ("integrations", fields_of::<IntegrationsConfig>()),
         ("github", fields_of::<GitHubConfig>()),
         ("data", fields_of::<DataConfig>()),
@@ -125,7 +121,7 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
     ]
 }
 
-const ALIASES: &[&str] = &["agents.*.channel.channel_name"];
+const ALIASES: &[&str] = &["agents.*.channels.*.channel_name"];
 
 fn expanded(prefixes: &BTreeSet<&str>, path: &str) -> bool {
     prefixes

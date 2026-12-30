@@ -129,8 +129,9 @@ def load_channel_ids(config_path: Path, cells=None) -> dict[str, str]:
         )
         if not isinstance(agent, dict):
             raise ValueError(f"agent {agent_id!r} not found in {config_path}")
-        channel = agent.get("channel")
-        channel_id = channel.get("id") if isinstance(channel, dict) else channel
+        channels = agent.get("channels")
+        channel = channels.get(provider) if isinstance(channels, dict) else None
+        channel_id = channel.get("id") if isinstance(channel, dict) else None
         if not channel_id:
             raise ValueError(f"agent {agent_id!r} has no {provider} channel id")
         resolved[cell] = str(channel_id)
@@ -358,6 +359,10 @@ def resolve_cross_channel_participants(
                 "provider": cell_driver.cell_provider(cell),
                 "runtime": cell_driver.cell_runtime(cell),
                 "channel_id": str(channel_id),
+                "channel_kind": str(
+                    raw_participant.get("channel_kind")
+                    or cell_driver.cell_channel_kind(cell)
+                ),
                 "handoff_to_agent": cell_driver.cell_default_agent(cell),
                 "provider_identity": cell_driver.provider_identity(cell, str(channel_id)),
                 "workspace_substring": cell_driver.cell_workspace_substring(cell),
@@ -868,7 +873,7 @@ def run_cross_channel_scenario(
             response = clients[key].send_prompt(
                 participant["channel_id"],
                 participant["prompt"],
-                provider=participant["provider"],
+                channel_kind=participant["channel_kind"],
             )
             return {
                 "cell": participant["cell"],
@@ -1115,6 +1120,9 @@ def resolve_restart_guard_roles(
             "provider": cell_driver.cell_provider(cell),
             "runtime": cell_driver.cell_runtime(cell),
             "channel_id": str(channel_id),
+            "channel_kind": str(
+                raw.get("channel_kind") or cell_driver.cell_channel_kind(cell)
+            ),
             "handoff_to_agent": cell_driver.cell_default_agent(cell),
             "workspace_substring": cell_driver.cell_workspace_substring(cell),
             "provider_identity": cell_driver.provider_identity(cell, str(channel_id)),
@@ -1424,7 +1432,7 @@ def run_foreign_active_restart_guard_scenario(
         send_response = foreign_client.send_prompt(
             foreign["channel_id"],
             hold_prompt,
-            provider=foreign["provider"],
+            channel_kind=foreign["channel_kind"],
         )
         cell_driver._mark_real_provider_contacted(  # noqa: SLF001
             result,

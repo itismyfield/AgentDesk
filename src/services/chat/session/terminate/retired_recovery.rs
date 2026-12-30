@@ -181,9 +181,9 @@ async fn recover_inner(
         Ok(lease) => lease,
         Err(why) => return held(why),
     };
-    use crate::services::session_host::thread_host::{PolicyHost, parent_policy_for};
+    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
     if matches!(
-        parent_policy_for(channel.get(), provider.as_str()),
+        parent_policy(channel.get()),
         PolicyHost::Hosted {
             via_parent: Some(_),
             ..

@@ -16,7 +16,6 @@ use sqlx::PgPool;
 type Reply = (StatusCode, Json<Value>);
 
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct AgentHandoffBody {
     pub from_channel_id: Option<u64>,
     pub from_agent_id: String,
@@ -26,6 +25,7 @@ pub struct AgentHandoffBody {
     pub select_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub routing_prompt: Option<String>,
+    pub channel_kind: Option<String>,
     pub prefix: Option<bool>,
     pub expect_reply: Option<bool>,
     pub source: Option<String>,

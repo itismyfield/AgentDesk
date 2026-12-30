@@ -56,7 +56,7 @@ fn workspace_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
     let config = crate::runtime_layout::config_file_path(root.path());
     std::fs::create_dir_all(config.parent().unwrap()).expect("config dir");
     let yaml = format!(
-        "server: {{}}\nagents:\n  - id: resume-fixture\n    name: Resume Fixture\n    provider: claude\n    channel:\n        id: '{}'\n        workspace: {}\n",
+        "server: {{}}\nagents:\n  - id: resume-fixture\n    name: Resume Fixture\n    provider: claude\n    channels:\n      claude:\n        id: '{}'\n        workspace: {}\n",
         discord_mock::CHANNEL_ID,
         serde_json::to_string(&workspace).unwrap(),
     );

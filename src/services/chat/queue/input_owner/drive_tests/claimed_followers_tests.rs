@@ -1,6 +1,5 @@
 use super::*;
 use crate::config::TestRuntimeRootGuard;
-use std::sync::OnceLock;
 
 fn original(channel: u64, n: u64) -> PendingQueueItem {
     let mut item = super::original(channel, n);
@@ -174,13 +173,8 @@ async fn watched_queue(channel: u64) -> ((std::path::PathBuf, String), u64) {
     test_clock::pin(channel, 10_000);
     let id = ChannelId::new(channel);
     let mut shared = make_shared_data_for_tests();
-    Arc::get_mut(&mut shared).unwrap().owner_wake = |shared, id| {
-        let drive = lane(id.get(), &shared.mailbox(id))
-            .request()
-            .as_ref()
-            .unwrap()
-            .drive
-            .clone();
+    Arc::get_mut(&mut shared).unwrap().owner_wake = |_, id| {
+        let drive = lane(id.get()).request().as_ref().unwrap().drive.clone();
         wake(drive);
     };
     let generation = crate::services::chat::runtime_store::generation_path().unwrap();

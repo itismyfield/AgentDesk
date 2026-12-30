@@ -24,7 +24,7 @@ def read_anchor(client, channel_id: str) -> str | None:
 def handoff_args(ctx, body, expect_reply, *, start=False):
     argv = [
         "send-to-agent", "--from", ctx.from_agent, "--to", ctx.to_agent,
-        "--message", body, "--expect-reply",
+        "--channel-kind", ctx.channel_kind, "--message", body, "--expect-reply",
         str(expect_reply).lower(),
     ]
     return [*argv, "--start-turn"] if start else argv

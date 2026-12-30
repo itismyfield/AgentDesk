@@ -24,7 +24,7 @@ fn config(channel: u64, hosted: bool) -> Config {
     } else {
         String::new()
     };
-    serde_yaml::from_str(&format!("server: {{}}\ncluster: {{instance_id: test-node}}\nagents:\n  - id: fixture\n    name: fixture\n    channel: {{id: '{channel}', runtime: tui}}\n{extra}")).unwrap()
+    serde_yaml::from_str(&format!("server: {{}}\ncluster: {{instance_id: test-node}}\nagents:\n  - id: fixture\n    name: fixture\n    channels:\n      claude: {{id: '{channel}', runtime: tui}}\n{extra}")).unwrap()
 }
 fn scope(
     config: &Config,

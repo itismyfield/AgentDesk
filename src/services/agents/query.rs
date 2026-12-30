@@ -90,8 +90,11 @@ pub async fn find_diag_session_pg(
              OR channel_agents.id IS NOT NULL
           ORDER BY CASE
                        WHEN s.thread_channel_id::TEXT = $1 THEN 0
-                       WHEN s.channel_id = $1 AND s.provider = channel_agents.channel_provider THEN 1
-                       WHEN a.discord_channel_id = $1 THEN 2
+                       WHEN s.provider = 'claude' AND a.discord_channel_cc = $1 THEN 1
+                       WHEN s.provider = 'codex' AND a.discord_channel_cdx = $1 THEN 1
+                       WHEN s.provider = channel_agents.mapped_provider THEN 1
+                       WHEN a.discord_channel_id = $1 OR a.discord_channel_alt = $1 THEN 2
+                       WHEN a.discord_channel_cc = $1 OR a.discord_channel_cdx = $1 THEN 3
                        ELSE 4
                    END,
                    CASE

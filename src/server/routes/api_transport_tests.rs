@@ -878,9 +878,11 @@ mod agent_telemetry {
         };
 
         sqlx::query(
-            "INSERT INTO agents (id, name, provider, discord_channel_id)
-             VALUES ($1, 'shared', 'claude', $2),
-                    ('i8555-blank', 'blank', 'claude', NULL)",
+            "INSERT INTO agents (id, name, provider, discord_channel_cc, discord_channel_cdx,
+                                 provider_channels)
+             VALUES ($1, 'split', 'claude', '855500000000000001', '855500000000000002',
+                     jsonb_build_object('antigravity', $2::text)),
+                    ('i8555-blank', 'blank', 'claude', NULL, NULL, NULL)",
         )
         .bind(AGENT)
         .bind(AGY_CHANNEL)

@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 
 from .files import InstanceError, _open_dir, hc_socket, safe_absolute
-from .profile import PROVIDERS
+from .profile import PROVIDERS, channel_agent
 
 CODEX_SLOTS = '.adk/dev/codex-login'
 CLAUDE_SLOTS = '.adk/dev/claude-login'
@@ -310,7 +310,7 @@ def build_org(root: Path, profile: dict, claude_login=None) -> dict:
             for provider in PROVIDERS
         },
         "channels": {"by_id": {
-            channel: {"agent": provider, "provider": provider, "peer_agents": peers,
+            channel: {"agent": channel_agent(profile, provider), "provider": provider, "peer_agents": peers,
                       "workspace": str(root / "home/workspaces" / provider), "auth_profile": f"test-{provider}"}
             for provider, channel in zip(PROVIDERS, profile["channels"])
         }},
@@ -338,32 +338,33 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
     hc = declared_hosts(root, instance_id)["hc"]
     project_dir = str(root / "home/workspaces/claude")
     project_repo = "adk-test-local/session-check"
-    agents = []
+    agents = {}
     bots = {}
     for provider, channel in zip(PROVIDERS, channels):
         agent = features.get("claude_agent", {}) if provider == "claude" else {}
-        models = {provider: dict(CHANNEL_MODELS[provider])}
-        if "model" in agent:
-            models[provider]["model"] = agent["model"]
-        if features.get("project_goals") and provider == "claude":
-            models["codex"] = dict(CHANNEL_MODELS["codex"])
-        agents.append({
-            "id": provider,
+        agent_id = channel_agent(profile, provider)
+        owner = agents.setdefault(agent_id, {
+            "id": agent_id,
             "name": f"Test {provider.title()}",
             "provider": provider,
+            "auth_profile": f"test-{provider}",
             **({"kind": "secretary"} if agent.get("kind") == "secretary" else {}),
             "peer_directory": peers,
             "peer_keywords": [],
             "preferred_intake_node_labels": [],
-            "channel": {
-                "id": channel,
-                "runtime": "tui",
-                "peer_agents": peers,
-                "workspace": str(root / "home/workspaces" / provider),
-                "providers": models,
-                "prompt_file": str(root / "config" / "agents" / f"{provider}.md"),
-            },
+            "channels": {},
         })
+        owner["channels"][provider] = {
+            "id": channel,
+            "provider": provider,
+            "auth_profile": f"test-{provider}",
+            "runtime": "tui",
+            "peer_agents": peers,
+            "workspace": str(root / "home/workspaces" / provider),
+            **CHANNEL_MODELS[provider],
+            **({"model": agent["model"]} if "model" in agent else {}),
+            "prompt_file": str(root / "config" / "agents" / f"{provider}.md"),
+        }
         bots[provider] = {
             "provider": provider,
             "auth": {
@@ -408,7 +409,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "bots": bots, "decisions": {"quiet_categories": [profile["category_id"]]},
             **({"owner_id": int(profile["human_user"])} if "human_user" in profile else {}),
         },
-        "agents": agents,
+        "agents": list(agents.values()),
         "workspaces": workspaces,
         "providers": {
             provider: {"runtime": "tui", "transcript_homes": []}

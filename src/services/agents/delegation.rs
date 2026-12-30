@@ -113,9 +113,10 @@ async fn sole_agent_on(pool: &PgPool, channel: u64) -> Result<Option<String>, St
     let agents = crate::db::agents::load_all_agent_channel_bindings_pg(pool)
         .await
         .map_err(|error| format!("read delegation requester failed: {error}"))?;
-    let mut owners = agents
-        .into_iter()
-        .filter(|(_, b)| b.bound_channel().and_then(resolve_channel) == Some(channel));
+    let mut owners = agents.into_iter().filter(|(_, bindings)| {
+        let bound = bindings.all_channels();
+        bound.iter().any(|id| resolve_channel(id) == Some(channel))
+    });
     let owner = owners.next();
     Ok(owner.filter(|_| owners.next().is_none()).map(|(id, _)| id))
 }

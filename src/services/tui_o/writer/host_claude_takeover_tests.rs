@@ -30,7 +30,7 @@ fn boot_for(selected: u64) -> BootChannels {
     let config: Config = serde_json::from_value(serde_json::json!({
         "server": {},
         "agents": [{"id": "c", "name": "C",
-            "channel":{"id": selected.to_string(), "runtime": "tui"}}],
+            "channels": {"claude": {"id": selected.to_string(), "runtime": "tui"}}}],
         "tui_o": {"writer": {"channels": [selected], "late_adopt": true},
             "turn": {"channels": [selected]}}
     }))

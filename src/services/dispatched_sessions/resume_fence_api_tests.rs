@@ -240,7 +240,7 @@ async fn o_home_move_starts_fresh_instead_of_resuming_the_previous_node_pg() {
             "server": {},
             "cluster": {"enabled": true, "instance_id": home, "gateway_preferred_instance_id": "gateway"},
             "agents": [{"id": "one", "name": "One", "o_home": home,
-                "provider":"codex","channel":{"id": "42", "runtime": "tui"}}],
+                "channels": {"codex": {"id": "42", "runtime": "tui"}}}],
             "tui_o": {"writer": {"channels": [42]}}
         })).unwrap();
         let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());

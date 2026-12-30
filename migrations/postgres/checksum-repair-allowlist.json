@@ -1,4 +1,14 @@
 {
-  "repairs": [],
+  "repairs": [
+    {
+      "path": "migrations/postgres/20261230020517_one_agent_channel.sql",
+      "old_sha256": "d706af09d9e9e89b3ca6ed17ff9fe164bc3f2aa5493ab656e298025fedfe1a97",
+      "new_sha256": "b4e0497804e46e0a0b0b8c31975b062152d551bac49c3c2e80932567b4085dcd",
+      "issue": "#12551",
+      "reason": "No live database applied the original version; it refuses agents that still have one channel per AI, so the merge is reverted and the file is emptied. The cutover ships as a new migration.",
+      "covered_by_migration": "none (the emptied file changes no schema)",
+      "repair_doc": "docs/postgres-migration-checksum-repair.md"
+    }
+  ],
   "version": 1
 }

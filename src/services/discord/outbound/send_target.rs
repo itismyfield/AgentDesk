@@ -147,8 +147,8 @@ mod send_target_parse_tests {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         sqlx::raw_sql(
-            "INSERT INTO agents (id, name, provider, discord_channel_id)
-                 VALUES ('split-agent', 'split agent', 'claude', '6551002');
+            "INSERT INTO agents (id, name, provider, discord_channel_cc, discord_channel_cdx)
+                 VALUES ('split-agent', 'split agent', 'claude', '6551001', '6551002');
              INSERT INTO routines (id, script_ref, name, agent_id, provider, discord_thread_id, status)
                  VALUES ('codex-routine', 'r.js', 'codex routine', 'split-agent', 'codex', '6551009', 'enabled'),
                         ('gone-routine', 'r.js', 'gone routine', 'split-agent', 'codex', '6551010', 'detached');",

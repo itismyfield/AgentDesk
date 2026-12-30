@@ -25,8 +25,7 @@ pub(in crate::services::tui_o::writer) fn configured_deriver(
         turn_marks: ledger.summary_turn_marks(),
         disposed: ledger.summary_text_and_piece_hashes().collect(),
         context_window: (provider == ShadowProvider::Claude)
-            .then(|| crate::domain::provider::ProviderKind::Claude.resolve_context_window(None))
-            .flatten(),
+            .then(|| crate::domain::provider::ProviderKind::Claude.resolve_context_window(None)),
     };
     UnitDeriver::new(channel, provider)
         .with_input_notices(super::super::input_notices::Projection::for_provider(

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::{Result, ensure};
 
-use super::{Config, tui_binding_ids};
+use super::{Config, channel_effective_tui_request, tui_binding_ids};
 use crate::domain::host_observation::HostKind;
 
 macro_rules! define_default_key {
@@ -292,14 +292,25 @@ fn configured_assignments(hosts: &SessionHostsConfig) -> Result<HostAssignments>
 }
 
 fn bound_as_tui(config: &Config, key: &str, channel: u64) -> Result<()> {
-    ensure!(
-        config.agent_bindings().any(|(id, ..)| id == channel),
-        "{key}: channel {channel} is not registered"
-    );
-    ensure!(
-        tui_binding_ids(config, true).any(|id| id == Some(channel)),
-        "{key}: channel {channel} cannot use this session host"
-    );
+    let bindings = config.agents.iter().flat_map(|agent| agent.channels.iter());
+    let mut found = false;
+    for (provider_key, binding) in bindings {
+        if binding.channel_id().and_then(|id| id.parse::<u64>().ok()) != Some(channel) {
+            continue;
+        }
+        found = true;
+        let provider = binding
+            .provider()
+            .unwrap_or_else(|| provider_key.to_owned());
+        let provider = provider.trim().to_ascii_lowercase();
+        let tui = channel_effective_tui_request(config, binding, &provider);
+        ensure!(
+            matches!(provider.as_str(), "claude" | "codex") && tui
+                || cfg!(unix) && provider == "antigravity",
+            "{key}: channel {channel} cannot use this session host"
+        );
+    }
+    ensure!(found, "{key}: channel {channel} is not registered");
     Ok(())
 }
 

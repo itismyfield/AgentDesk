@@ -54,7 +54,7 @@ async fn configured_o_home_admission_waits_for_matching_execution_writer_pg() {
             "server": {},
             "cluster": {"enabled":true,"instance_id":local,"gateway_preferred_instance_id":"mac-a"},
             "agents":[{"id":"custody-agent","name":"fixture",
-                "channel":{"id":f.channel,"runtime":"tui","o_home":"mac-b"}}],
+                "channels":{"claude":{"id":f.channel,"runtime":"tui","o_home":"mac-b"}}}],
             "tui_o":{"writer":{"all_tui":true}}
         }))
         .unwrap();

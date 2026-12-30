@@ -138,7 +138,7 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
                 .execute(&pool).await.unwrap();
         }
         HandoffOwner::Reassigned => {
-            crate::db::agents::insert_agent_channels_for_tests(&pool, "old-agent", None, "claude")
+            crate::db::agents::insert_agent_channels_for_tests(&pool, "old-agent", None, None)
                 .await;
             sqlx::query(
                 "INSERT INTO sessions(session_key,provider,status,channel_id,instance_id,agent_id)
@@ -439,13 +439,8 @@ fn turn_requests_cannot_answer_a_permission_card_pg() {
         let shared = &desk.rig.shared;
         let channel = id.to_string();
         let pool = desk.rig.pool();
-        crate::db::agents::insert_agent_channels_for_tests(
-            pool,
-            "fixture",
-            Some(&channel),
-            "claude",
-        )
-        .await;
+        crate::db::agents::insert_agent_channels_for_tests(pool, "fixture", Some(&channel), None)
+            .await;
         let registry = shared.health_registry().unwrap();
         let mut config = desk.rig.config.clone();
         config.session_hosts = session_hosts::with_boot(|boot| boot.unwrap().config().clone());

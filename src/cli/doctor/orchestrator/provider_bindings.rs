@@ -30,39 +30,68 @@ pub(super) fn check_provider_bindings(cfg: &config::Config, snapshot: &HealthSna
         .map(|(name, count)| format!("{name}x{count}"))
         .collect();
 
-    let has_bot = |id: &str, p: &str| {
-        cfg.discord.bots.values().any(|b| {
-            b.agent.as_deref().map(str::trim) == Some(id)
-                || b.provider.as_deref().map(str::trim) == Some(p)
-        })
-    };
+    let mut bot_bound_agents = BTreeSet::new();
+    let mut bot_bound_providers = BTreeSet::new();
+    for bot in cfg.discord.bots.values() {
+        if let Some(agent) = bot
+            .agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            bot_bound_agents.insert(agent.to_string());
+        }
+        if let Some(provider) = bot
+            .provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            bot_bound_providers.insert(provider.to_string());
+        }
+    }
+
     let mut bindings = Vec::new();
     let mut missing_channels = Vec::new();
     let mut missing_runtime_providers = Vec::new();
     let mut missing_auth_hints = Vec::new();
     for agent in &cfg.agents {
-        let provider = &agent.provider;
-        let Some((channel, target)) = agent.channel.as_ref().and_then(|c| Some((c, c.target()?)))
-        else {
-            missing_channels.push(format!("{}:{provider}", agent.id));
-            continue;
-        };
-        let target_kind = match (&channel.id, channel.channel_name()) {
-            (Some(_), _) => "id",
-            (_, Some(_)) => "name",
-            _ => "alias",
-        };
-        if !health_counts.contains_key(provider) {
-            missing_runtime_providers.push(format!("{}:{provider}", agent.id));
+        let mut agent_has_channel = false;
+        for (slot_provider, channel) in agent.channels.iter() {
+            let Some(target) = channel.target() else {
+                continue;
+            };
+            agent_has_channel = true;
+            let provider = channel
+                .provider()
+                .unwrap_or_else(|| slot_provider.to_string());
+            let target_kind = if channel.channel_id().is_some() {
+                "id"
+            } else if channel.channel_name().is_some() {
+                "name"
+            } else {
+                "alias"
+            };
+            if !health_counts.contains_key(&provider) {
+                missing_runtime_providers.push(format!("{}:{provider}", agent.id));
+            }
+            let has_auth_hint =
+                bot_bound_agents.contains(&agent.id) || bot_bound_providers.contains(&provider);
+            if !has_auth_hint {
+                missing_auth_hints.push(format!("{}:{provider}", agent.id));
+            }
+            bindings.push(json!({
+                "agent_id": agent.id,
+                "agent_provider": agent.provider,
+                "channel_provider": provider,
+                "target_kind": target_kind,
+                "target": target,
+                "has_bot_binding": has_auth_hint
+            }));
         }
-        let has_auth_hint = has_bot(&agent.id, provider);
-        if !has_auth_hint {
-            missing_auth_hints.push(format!("{}:{provider}", agent.id));
+        if !agent_has_channel {
+            missing_channels.push(format!("{}:{}", agent.id, agent.provider));
         }
-        bindings.push(json!({
-            "agent_id": agent.id,"agent_provider": provider,"channel_provider": provider,
-            "target_kind":target_kind,"target":target,"has_bot_binding":has_auth_hint
-        }));
     }
 
     missing_runtime_providers.sort();
