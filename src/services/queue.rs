@@ -315,6 +315,7 @@ impl QueueService {
                     pool,
                     session_key,
                     stored_provider: provider_name.as_deref(),
+                    project_token_hash: None,
                 });
                 force_kill_turn_without_cancel_event(
                     health_registry.map(Arc::as_ref),

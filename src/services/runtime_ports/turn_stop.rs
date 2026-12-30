@@ -138,6 +138,7 @@ pub trait TurnStopPort: Send + Sync {
         &'a self,
         provider: &'a ProviderKind,
         channel_id: ChannelId,
+        project_token_hash: Option<&'a str>,
     ) -> BoxFuture<'a, Option<Arc<Self::Shared>>>;
 
     fn runtime_target_holds<'a>(

@@ -40,10 +40,26 @@ pub async fn idle_runtime(
     registry: &HealthRegistry,
     provider: &ProviderKind,
     channel_id: ChannelId,
+    project_token_hash: Option<&str>,
 ) -> Option<Arc<SharedData>> {
-    let shared = registry
-        .shared_for_provider_on_channel(provider, channel_id)
-        .await?;
+    let shared = match project_token_hash {
+        Some(hash) => {
+            let runtimes = registry.all_shared_for_provider(provider).await;
+            let mut matches = runtimes
+                .into_iter()
+                .filter(|shared| shared.token_hash == hash);
+            let owner = matches.next()?;
+            if matches.next().is_some() {
+                return None;
+            }
+            owner
+        }
+        None => {
+            registry
+                .shared_for_provider_on_channel(provider, channel_id)
+                .await?
+        }
+    };
     let idle = match shared.mailbox_peek(channel_id) {
         Some(actor) => matches!(actor.cancel_token().await, Ok(None)),
         None => true,

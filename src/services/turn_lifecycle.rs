@@ -59,6 +59,7 @@ pub struct ForceKillRow<'a> {
     pub pool: &'a sqlx::PgPool,
     pub session_key: &'a str,
     pub stored_provider: Option<&'a str>,
+    pub project_token_hash: Option<&'a str>,
 }
 
 pub(crate) async fn force_kill_turn_without_cancel_event<R: TurnStopPort>(
@@ -98,6 +99,10 @@ pub struct ForceKillVerdict<S> {
 }
 
 impl<S> ForceKillVerdict<S> {
+    pub(crate) fn idle(&self) -> bool {
+        self.idle
+    }
+
     pub(crate) fn bind_execution(&mut self, execution: &KillExecution) -> bool {
         !self.kept() && self.execution.as_ref() == Some(execution)
     }
@@ -156,7 +161,10 @@ pub async fn force_kill_verdict<R: TurnStopPort>(
             return None;
         };
         let registry = registry?;
-        if let Some(runtime) = registry.idle_runtime(provider, channel).await {
+        if let Some(runtime) = registry
+            .idle_runtime(provider, channel, row.and_then(|r| r.project_token_hash))
+            .await
+        {
             return Some((Some(runtime), None, true));
         }
         if execution.as_ref().is_some_and(|row| !row.active()) {

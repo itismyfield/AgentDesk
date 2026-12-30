@@ -44,10 +44,13 @@ pub(super) fn boot_ownership_with(
                 .execution(channel)
                 .is_some_and(|view| view.permit.is_err());
             let candidate = snapshot.output_candidate(channel).filter(|candidate| {
+                let adoption = candidate.peek();
                 hosted
                     && !blocked
                     && !snapshot.child_dormant(channel)
-                    && (dir_fsync_flushes || candidate.peek().owned())
+                    && (adoption != channel_policy::Adoption::Released
+                        || snapshot.channels().contains(&channel))
+                    && (dir_fsync_flushes || adoption.owned())
             });
             (channel, kind, candidate)
         };

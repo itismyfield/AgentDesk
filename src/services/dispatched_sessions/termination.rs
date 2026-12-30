@@ -41,7 +41,10 @@ async fn hosted_reply<R: CancelRegistry + 'static>(
     use crate::services::turn_orchestrator::Expected;
     use futures::FutureExt;
 
-    let hosted = prepared.hosted.as_ref()?;
+    if !prepared.hosted_enabled {
+        return None;
+    }
+    let hosted = &prepared.record;
     let record = placed_execution(hosted.hosted.as_ref(), &hosted.identity)?;
     let provider = ProviderKind::from_str(&record.owner.provider)?;
     let key = prepared.requested_key;
@@ -122,8 +125,38 @@ pub(super) struct Prepared<'a> {
     pub(super) pool: &'a sqlx::PgPool,
     pub(super) runtime_channel_id: Option<String>,
     execution: Option<termination_db::KillExecution>,
+    record: termination_db::ForceKillHosted,
+    project_close: bool,
     #[cfg(unix)]
-    pub(super) hosted: Option<termination_db::ForceKillHosted>,
+    hosted_enabled: bool,
+}
+
+async fn close_ended_project_session(
+    pool: &sqlx::PgPool,
+    record: &termination_db::ForceKillHosted,
+) -> Option<(Reply, AuditOutcome)> {
+    match record.disconnect_ended_project_session(pool).await {
+        Ok(false) => None,
+        Err(_) => Some((
+            error_reply(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "could not close project session",
+            ),
+            None,
+        )),
+        Ok(true) => {
+            let body = json!(ForceKillResponse {
+                ok: true,
+                tmux_killed: false,
+                inflight_cleared: false,
+                lifecycle_path: "already-absent",
+                queued_remaining: None,
+                queue_preserved: Some(true),
+                termination: None,
+            });
+            Some(((StatusCode::OK, Json(body)), Some("completed")))
+        }
+    }
 }
 
 pub async fn force_kill_cli<R: CancelRegistry + 'static>(
@@ -200,6 +233,12 @@ async fn execute_local<R: CancelRegistry + 'static>(
     prepared: Prepared<'_>,
     reason: &str,
 ) -> (Reply, AuditOutcome) {
+    if prepared.project_close
+        && prepared.record.hosted.is_some()
+        && let Some(reply) = close_ended_project_session(prepared.pool, &prepared.record).await
+    {
+        return reply;
+    }
     #[cfg(unix)]
     if let Some(reply) = hosted_reply(state, &prepared, reason).await {
         return reply;
@@ -257,8 +296,14 @@ async fn prepare<'a, R>(
         (None, _) => !state.config.cluster.enabled,
         _ => false,
     };
-    let execution = (record.hosted.is_none() && local && record.execution.active())
-        .then(|| record.execution.clone());
+    let project_close = local
+        && permit.is_none()
+        && permit_forward
+        && requested_key == session_key
+        && reason == crate::services::project_engine::planner::PROJECT_STOP;
+    let execution =
+        (record.hosted.is_none() && local && (record.execution.active() || project_close))
+            .then(|| record.execution.clone());
     Ok(Prepared {
         session_key,
         requested_key,
@@ -266,10 +311,11 @@ async fn prepare<'a, R>(
         pool,
         runtime_channel_id,
         execution,
+        record,
+        project_close,
         #[cfg(unix)]
-        hosted: (permit.is_none()
-            && crate::services::session_host::operation_policy::terminate_enabled())
-        .then_some(record),
+        hosted_enabled: permit.is_none()
+            && crate::services::session_host::operation_policy::terminate_enabled(),
     })
 }
 
@@ -306,6 +352,8 @@ async fn force_kill_process<R: CancelRegistry>(
         pool,
         runtime_channel_id,
         execution,
+        record,
+        project_close,
         ..
     } = prepared;
     let refused = |outcome: AuditOutcome| {
@@ -331,9 +379,18 @@ async fn force_kill_process<R: CancelRegistry>(
         pool,
         session_key: &session_key,
         stored_provider: Some(provider.as_str()),
+        project_token_hash: record.identity[2]
+            .as_deref()
+            .filter(|hash| project_close && !hash.is_empty()),
     };
     let mut verdict =
         force_kill_verdict(state.health_registry.as_deref(), &target, Some(row)).await;
+    if project_close
+        && verdict.idle()
+        && let Some(reply) = close_ended_project_session(pool, &record).await
+    {
+        return reply;
+    }
     if !verdict.bind_execution(&execution) {
         return refused(None);
     }

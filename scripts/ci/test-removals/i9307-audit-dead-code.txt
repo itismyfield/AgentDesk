@@ -1,7 +1,0 @@
-adk-chat services::chat::e2e_control::tests::disabled_surface_cannot_arm_or_consume | removed | #9307 장애 주입 경로를 삭제했다. 비활성 시 글 삭제 경로가 노출되지 않는지는 disabled_surface_is_uniformly_unmounted_for_methods_bodies_and_subpaths가 확인한다.
-adk-chat services::chat::e2e_control::tests::injection_is_scoped_persisted_and_clearable | removed | #9307 사용처 없는 장애 주입 파일의 저장과 해제 기능을 삭제했다. 허용 채널 제한은 allowlist_rejects_unconfigured_channels에 남겼다.
-adk-chat services::chat::e2e_control::tests::arm_sweeps_expired_files_and_empty_directories | removed | #9307 장애 주입 파일을 생성하거나 만료 처리하는 기능이 사라졌다.
-adk-chat services::chat::connect::owner_execution::tests::owner_bootstrap_pg_snapshot_precedes_restore_for_all_runtime_roles | removed | #9307 역할 입력 없이 반복하던 복원 검사를 owner_bootstrap_pg_exposes_execution_permit_until_pool_closes로 바꿨다.
-agentdesk services::chat::dl_turn_finalizer_unix_test_host::cancel_backstop_tests::waiting_input_cancel::http_cancel_matches_the_slash_command_on_both_hosts | removed | #9307 호스트를 선택하지 않아 중복되던 대기 글 취소 비교를 http_cancel_matches_the_slash_command_while_a_turn_runs로 바꿨다.
-agentdesk krx_config_unix_tests::environment_tests::login_admission_tests::slot_recheck_protects_created_existing_pending_first_input | removed | #9307 공통 첫 입력 직전 슬롯 검사를 first_input_requires_the_declared_slot_to_still_be_active로 바꿨다.
-# Python scripts.e2e.tui_relay.test_driver_health.DiscordE2eControlClient.test_delete_and_inject_use_e2e_control_endpoints | removed | #9307 장애 주입을 삭제하고 글 삭제 요청 계약을 test_delete_uses_e2e_control_endpoint로 유지했다.

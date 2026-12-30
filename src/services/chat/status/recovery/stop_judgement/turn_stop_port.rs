@@ -116,8 +116,14 @@ impl TurnStopPort for HealthRegistry {
         &'a self,
         provider: &'a ProviderKind,
         channel_id: ChannelId,
+        project_token_hash: Option<&'a str>,
     ) -> BoxFuture<'a, Option<Arc<SharedData>>> {
-        Box::pin(host_teardown_gate::idle_runtime(self, provider, channel_id))
+        Box::pin(host_teardown_gate::idle_runtime(
+            self,
+            provider,
+            channel_id,
+            project_token_hash,
+        ))
     }
 
     fn runtime_target_holds<'a>(
