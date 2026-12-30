@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { TokenAnalyticsDailyPoint, TokenAnalyticsResponse } from "../../types";
 import { DailyTokenCompositionCard } from "./StatsTokenCards";
 import { StatsSummaryGrid } from "./StatsSummaryCards";
-import { dailySeries, msg } from "./statsModel";
+import { buildSkillRows, dailySeries, msg } from "./statsModel";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -54,6 +54,11 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+});
+
+it("keeps underscores inside names when it strips markdown from a skill description", () => {
+  const row = { skill_name: "s", skill_desc_ko: "__중요__ `AGENT_ID`와 _agent_id_ 값", calls: 1, last_used_at: 0, disk_present: true };
+  expect(buildSkillRows({ window: "7d", include_stale: false, overall: [row], byAgent: [] }, [], "ko")[0].description).toBe("중요 AGENT_ID와 agent_id 값");
 });
 
 describe("DailyTokenCompositionCard", () => {

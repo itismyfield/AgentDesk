@@ -269,10 +269,6 @@ export function RunningNow({ tasks: rawTasks, open: openProp, defaultOpen = fals
       const which = event.key === "ArrowDown" ? "first" : "last";
       if (open) focusRow(which);
       else { pendingFocus.current = which; request(true); }
-    } else if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      if (open) request(false);
-      else { pendingFocus.current = "first"; request(true); }
     } else if (event.key === "Escape" && open) {
       event.preventDefault();
       request(false);
@@ -338,7 +334,10 @@ export function RunningNow({ tasks: rawTasks, open: openProp, defaultOpen = fals
       aria-expanded={open}
       aria-controls={`${uid}-panel`}
       aria-label={`${labels.title}: ${summaryText}`}
-      onClick={(event) => { if (event.detail !== 0) request(!open); }}
+      onClick={(event) => {
+        if (!open && event.detail === 0) pendingFocus.current = "first";
+        request(!open);
+      }}
       onKeyDown={onTriggerKey}
     >
       {running > 0 || waiting > 0 ? <>

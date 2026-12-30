@@ -77,15 +77,19 @@ export function pairTranscriptToolEvents(events: api.SessionTranscriptEvent[]): 
   const pairedResultForUse = new Int32Array(n).fill(-1);
   const usedResult = new Uint8Array(n);
   const openByName = new Map<string | null | undefined, number>();
+  const openBySpan = new Map<string, number>();
   let oldest = 0;
 
   for (let i = 0; i < n; i += 1) {
     const event = events[i];
     if (event.kind === "tool_use") {
       openByName.set(event.tool_name, i);
+      if (event.span_id) openBySpan.set(event.span_id, i);
     } else if (event.kind === "tool_result") {
-      let matchedIdx = -1;
-      if (!event.tool_name) {
+      let matchedIdx = openBySpan.get(event.span_id ?? "") ?? -1;
+      if (matchedIdx !== -1) {
+        openBySpan.delete(event.span_id!);
+      } else if (!event.tool_name) {
         while (oldest < i && openByName.get(events[oldest].tool_name) !== oldest) oldest += 1;
         if (oldest < i) matchedIdx = oldest;
       } else {
@@ -102,7 +106,8 @@ export function pairTranscriptToolEvents(events: api.SessionTranscriptEvent[]): 
       if (matchedIdx !== -1) {
         pairedResultForUse[matchedIdx] = i;
         usedResult[i] = 1;
-        openByName.delete(events[matchedIdx].tool_name);
+        const { tool_name } = events[matchedIdx];
+        if (openByName.get(tool_name) === matchedIdx) openByName.delete(tool_name);
       }
     }
   }

@@ -1,6 +1,7 @@
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
@@ -19,6 +20,7 @@ enum_labels!(
         InvalidProjectsRoot => "invalid_projects_root",
         InvalidTranscriptPath => "invalid_transcript_path",
         OutsideProjectsRoot => "outside_projects_root",
+        ExecutionMismatch => "execution_mismatch",
         NotRegularFile => "not_regular_file",
         ReadFailed => "read_failed",
         OversizedTailRecord => "oversized_tail_record",
@@ -47,8 +49,8 @@ pub fn configured_claude_projects_root() -> Option<PathBuf> {
 pub(crate) fn inspect_claude_hook_output(
     payload: &Value,
     projects_root: Option<&Path>,
+    native: Option<&str>,
 ) -> Result<HookOutputInspection, HookOutputGuardError> {
-    let projects_root = projects_root.ok_or(HookOutputGuardError::MissingProjectsRoot)?;
     let transcript_path = payload
         .get("transcript_path")
         .or_else(|| payload.get("transcriptPath"))
@@ -56,12 +58,26 @@ pub(crate) fn inspect_claude_hook_output(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or(HookOutputGuardError::MissingTranscriptPath)?;
-    inspect_claude_transcript(Path::new(transcript_path), projects_root)
+    let path = Path::new(transcript_path);
+    let root = projects_root.ok_or(HookOutputGuardError::MissingProjectsRoot)?;
+    inspect_claude_transcript(path, root, native)
+}
+
+pub fn is_top_level_transcript(root: &Path, path: &Path, session_id: &str) -> bool {
+    let file_name = format!("{session_id}.jsonl");
+    let Ok(rest) = path.strip_prefix(root) else {
+        return false;
+    };
+    let parts: Vec<Component<'_>> = rest.components().collect();
+    path.is_absolute()
+        && matches!(parts.as_slice(), [Component::Normal(_), Component::Normal(name)]
+            if *name == OsStr::new(&file_name))
 }
 
 pub(crate) fn inspect_claude_transcript(
     transcript_path: &Path,
     projects_root: &Path,
+    native: Option<&str>,
 ) -> Result<HookOutputInspection, HookOutputGuardError> {
     let canonical_root = projects_root
         .canonicalize()
@@ -71,6 +87,11 @@ pub(crate) fn inspect_claude_transcript(
         .map_err(|_| HookOutputGuardError::InvalidTranscriptPath)?;
     if !canonical_transcript.starts_with(&canonical_root) {
         return Err(HookOutputGuardError::OutsideProjectsRoot);
+    }
+    if let Some(native) = native
+        && !is_top_level_transcript(&canonical_root, &canonical_transcript, native)
+    {
+        return Err(HookOutputGuardError::ExecutionMismatch);
     }
 
     let mut file =

@@ -101,19 +101,6 @@ pub(crate) async fn run(
         anyhow::bail!("PostgreSQL is required for AgentDesk server runtime");
     };
     crate::logging::pg_census::register_runtime_pool(runtime_pool);
-    let startup_pg_pool = if pg_pool.is_some() {
-        match crate::services::settings::startup::connect_for_startup(&config).await {
-            Ok(pool) => pool,
-            Err(error) => {
-                tracing::warn!(
-                    "[startup] postgres warmup pool unavailable for boot reconcile; falling back to runtime pool: {error}"
-                );
-                None
-            }
-        }
-    } else {
-        None
-    };
     crate::services::observability::init_observability(pg_pool.clone());
     let _claude_tui_hook_endpoint =
         if crate::services::provider_hosting::any_requested_tui_hosting_driver_available(&config) {
@@ -137,7 +124,6 @@ pub(crate) async fn run(
         ));
     }
     let cluster_instance_id = cluster_runtime.instance_id().to_string();
-    drop(startup_pg_pool);
 
     let mut worker_registry = worker_registry::SupervisedWorkerRegistry::new(
         config.clone(),

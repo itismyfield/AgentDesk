@@ -1,6 +1,7 @@
 import { Search } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import type { ProjectItem } from "../../api/projects";
+import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { TextField } from "../../kit/free/text-field-clean";
 import { StatusDot } from "../common/KitPrimitives";
 import { findItems, needsAttention, type Tr } from "./projectView";
@@ -8,7 +9,8 @@ import { findItems, needsAttention, type Tr } from "./projectView";
 export function useTaskFilter(items: ProjectItem[]) {
   const [query, setQuery] = useState("");
   const [attention, setAttention] = useState(false);
-  const matching = useMemo(() => findItems(items, query).filter((item) => !attention || needsAttention(item)), [items, query, attention]);
+  const agents = useWorkspaceAgents();
+  const matching = useMemo(() => findItems(items, query, agents).filter((item) => !attention || needsAttention(item)), [items, query, agents, attention]);
   const waiting = useMemo(() => items.filter(needsAttention).length, [items]);
   return { query, setQuery, attention, setAttention, matching, waiting, filtered: Boolean(query.trim() || attention), key: JSON.stringify([query, attention]) };
 }

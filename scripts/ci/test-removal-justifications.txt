@@ -36,4 +36,3 @@ adk-runtime services::tui_o::writer::tool_cards::known_tests::posted_tool_card_r
 agentdesk server::routes::agents_input_result::tests::owner_records_alone_answer_for_every_bound_channel_pg | removed | [platform=windows] #7651: 입력 주인과 agy 전달 기록이 unix 전용이라 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 agentdesk server::routes::agents_input_result::tests::thread_worker_live_origin_lookup_and_stop_pg | removed | [platform=windows] #7651: 입력 주인과 agy 전달 기록이 unix 전용이라 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
 agentdesk server::routes::agents_turn_deliver::pg_tests::different_origin_ids_accept_equal_text_inside_the_dedup_window_pg | removed | [platform=windows] #7651: 입력 주인과 agy 전달 기록이 unix 전용이라 이 시험도 unix에서만 돈다. Linux와 macOS에서는 그대로 실행한다.
-agentdesk server::routes::dispatched_sessions::tests::stale_reconcile_with_no_terminal_witness_preserves_locked_dispatch_row_pg | removed | #12865: 멈춘 응답 정리 요청을 삭제해 세션 키와 별칭으로 조회해도 잠긴 행을 바꾸지 않는다는 전용 응답 계약이 사라졌다.

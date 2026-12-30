@@ -48,7 +48,6 @@ import { RouteErrorBoundary } from "./RouteErrorBoundary";
 import { ShellFocusContext, ShellWindowFocusContext, type ShellFocus } from "./shellFocus";
 import { MOBILE_PRIMARY_ROUTE_IDS, SIDEBAR_SECTION_ORDER } from "./shellNavigationConfig";
 import { iconForRoute } from "./shellRouteIcons";
-import type { AgentManagerTab } from "../components/agent-manager/useAgentManagerController";
 
 type StopTaskPrompt = { agentId: string; label: string };
 
@@ -160,7 +159,6 @@ export default function AppShell({
   }, []);
 
   const mobileMoreMenuRef = useFocusTrap(showMobileMoreMenu);
-  const [agentsPageTab, setAgentsPageTab] = useState<AgentManagerTab>("agents");
   const hadStoredThemeAtBootRef = useRef(
     typeof window !== "undefined" &&
       typeof window.localStorage?.getItem === "function" &&
@@ -308,11 +306,8 @@ export default function AppShell({
   );
 
   const navigateToRoute = useCallback(
-    (path: string, options?: { agentsTab?: AgentManagerTab }) => {
+    (path: string) => {
       setShowMobileMoreMenu(false);
-      if (options?.agentsTab) {
-        setAgentsPageTab(options.agentsTab);
-      }
       navigate(path);
     },
     [navigate],
@@ -355,7 +350,7 @@ export default function AppShell({
         return;
       }
     }
-    navigateToRoute("/agents", { agentsTab: "agents" });
+    navigateToRoute("/agents");
   }, [agents, agentsWithDispatched, navigateToRoute, openDefaultAgentInfo]);
 
   const [stopTaskPrompt, setStopTaskPrompt] = useState<StopTaskPrompt | null>(null);
@@ -521,7 +516,6 @@ export default function AppShell({
             isKo={isKo}
             routes={PRIMARY_ROUTES}
             sections={SIDEBAR_SECTION_ORDER}
-            setAgentsPageTab={setAgentsPageTab}
             wsConnected={wsConnected}
           />
         )}
@@ -575,7 +569,6 @@ export default function AppShell({
                     <AppShellRoutes
                       ctx={{
                         agents,
-                        agentsPageTab,
                         agentsWithDispatched,
                         handleSettingsSave,
                         isKo,
@@ -583,7 +576,6 @@ export default function AppShell({
                         navigateToRoute,
                         openDefaultAgentInfo,
                         pushNotification,
-                        setAgentsPageTab,
                         settings,
                         visibleDispatchedSessions,
                         wsConnected,

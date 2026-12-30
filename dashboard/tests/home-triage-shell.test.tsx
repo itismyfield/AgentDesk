@@ -289,7 +289,6 @@ describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats t
           isKo={true}
           routes={PRIMARY_ROUTES}
           sections={SIDEBAR_SECTION_ORDER}
-          setAgentsPageTab={() => {}}
           wsConnected={true}
         />
         <PageFrame testId="test-frame" title="프로젝트" actions={<button type="button">탭</button>}>
