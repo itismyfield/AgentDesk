@@ -76,7 +76,7 @@ fn o_ready_at(runtime_root: Option<&Path>, channel: u64, kind: RuntimeHandoffKin
     o_owns_seeded(runtime_root, channel, kind, || writer_accepts(channel))
 }
 
-pub(crate) fn o_bootstrap_base(channel: u64, kind: RuntimeHandoffKind) -> bool {
+pub fn o_bootstrap_base(channel: u64, kind: RuntimeHandoffKind) -> bool {
     o_owns_seeded(runtime_root().as_deref(), channel, kind, || true)
 }
 

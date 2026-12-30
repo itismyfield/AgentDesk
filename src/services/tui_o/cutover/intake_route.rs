@@ -388,40 +388,24 @@ fn initial_child_host_is_local(provider: &str, channel: u64) -> bool {
 #[cfg(unix)]
 pub async fn prepare_screen(
     channel: u64,
-    provider: &crate::domain::provider::ProviderKind,
     refresh: impl Future<Output = ()>,
+    can_bootstrap: impl Fn() -> bool,
 ) -> Result<(), String> {
-    use crate::services::hosted_launch::{o_bootstrap_base, o_writer_ready};
-    use crate::services::session_host::terminal_switch::SETTLE_WAIT;
     use crate::services::tui_o::store::wake::Listener;
 
-    let Some(kind) = provider_kind(provider.as_str()) else {
-        return Ok(());
-    };
-    if o_writer_ready(channel, kind) {
-        return Ok(());
-    }
     let wake = Listener::new(channel);
-    let ready = async {
-        refresh.await;
-        while !o_writer_ready(channel, kind) {
-            if host::channel_startup_failure(channel).is_some() {
-                return Err("화면 기록기를 시작하지 못했어요".into());
-            }
-            if !host::process_readiness().is_hosted(channel)
-                || (host::has_claude_missing_claim(channel)
-                    || crate::services::turn_host::bootstrap_watched(provider, channel))
-                    && o_bootstrap_base(channel, kind)
+    refresh.await;
+    loop {
+        match writer_seen(channel) {
+            WriterState::Failed => return Err("화면 기록기를 시작하지 못했어요".into()),
+            WriterState::Starting
+                if !host::has_claude_missing_claim(channel) && !can_bootstrap() =>
             {
-                break;
+                wake.notified().await;
             }
-            wake.notified().await;
+            _ => return Ok(()),
         }
-        Ok(())
-    };
-    tokio::time::timeout(SETTLE_WAIT, ready)
-        .await
-        .map_err(|_| "화면 기록기 준비 시간이 초과됐어요")?
+    }
 }
 
 #[cfg(unix)]

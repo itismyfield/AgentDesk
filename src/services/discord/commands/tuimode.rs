@@ -262,9 +262,23 @@ pub(in crate::services::chat) mod native {
                 let before = official_range::conversation(selected().await, id).await;
                 use futures::FutureExt;
                 let open = async {
-                    if wanted == Mode::Tui {
-                        use crate::services::tui_o::cutover::intake_route::prepare_screen;
-                        prepare_screen(id, &shared.provider, refresh).await?;
+                    use crate::services::hosted_launch::{o_bootstrap_base, o_writer_ready};
+                    use crate::services::session_host::terminal_switch::SETTLE_WAIT;
+                    use crate::services::tui_o::cutover::intake_route::{
+                        prepare_screen, provider_kind,
+                    };
+                    use crate::services::turn_host::bootstrap_watched;
+
+                    if wanted == Mode::Tui
+                        && let Some(kind) = provider_kind(shared.provider.as_str())
+                        && !o_writer_ready(id, kind)
+                    {
+                        let bootstrap = || {
+                            bootstrap_watched(&shared.provider, id) && o_bootstrap_base(id, kind)
+                        };
+                        tokio::time::timeout(SETTLE_WAIT, prepare_screen(id, refresh, bootstrap))
+                            .await
+                            .map_err(|_| "화면 기록기 준비 시간이 초과됐어요")??;
                     }
                     start.await
                 };
