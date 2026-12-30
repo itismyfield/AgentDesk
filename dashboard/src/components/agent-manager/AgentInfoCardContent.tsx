@@ -17,12 +17,12 @@ import { useAgentTurns } from "../home/useHomeData";
 import type { Translator } from "./types";
 
 export function resolveActiveAgentProvider(
-  agent: Pick<Agent, "cli_provider" | "discord_channel_cc"> & { provider?: string | null },
+  agent: Pick<Agent, "cli_provider" | "discord_channel_id"> & { provider?: string | null },
   workingSessions: readonly Pick<DispatchedSession, "provider">[],
   turnProvider?: string | null,
 ): string | null {
   const configured = (agent.cli_provider || agent.provider)?.trim().toLowerCase() || null;
-  const allowClaudeOverride = !configured || configured === "claude" || Boolean(agent.discord_channel_cc);
+  const allowClaudeOverride = !configured || configured === "claude" || Boolean(agent.discord_channel_id);
   const fromSession = workingSessions
     .map((session) => session.provider?.trim().toLowerCase())
     .find((provider) => provider && (provider !== "claude" || allowClaudeOverride));
@@ -233,7 +233,7 @@ export function AgentInfoCardContent({
   const connectionChannelIds =
     connections.open && shared.bindings !== undefined && sessions !== undefined
       ? [
-          ...bindings.flatMap((binding) => [binding.channelId, binding.counterModelChannelId]),
+          ...bindings.map((binding) => binding.channelId),
           ...live.map(sessionChannelId),
         ]
       : [];
@@ -259,10 +259,10 @@ export function AgentInfoCardContent({
   const confirmStopTurn = async () => {
     setStoppingTurn(true);
     setStopFeedback(null);
-    const res = await stopAgentTurn(agent.id);
+    const res = await stopAgentTurn(agent.id, tr);
     setStoppingTurn(false);
     if (res.ok) {
-      setStopFeedback({ ok: true, text: tr("응답 중단을 요청했어요.", "Turn stop requested.") });
+      setStopFeedback({ ok: true, text: tr("응답 중단을 요청했어요.", "Turn stop requested.") + res.message });
       retrySessions();
       onAgentUpdated?.();
     } else {

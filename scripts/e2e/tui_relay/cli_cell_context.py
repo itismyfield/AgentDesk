@@ -23,8 +23,6 @@ from .message_text import visible_messages
 
 
 SCENARIO = "cli-cell-smoke"
-BINDINGS = ("discord_channel_id", "discord_channel_alt", "discord_channel_cc",
-            "discord_channel_cdx", "discord_channel_id_codex")
 HEALTH_IDENTITY = ("instance_id", "nonce", "head", "pid", "port", "binary_sha256", "identities")
 
 
@@ -40,7 +38,6 @@ class Context:
     from_channel_id: str
     from_agent: str
     to_agent: str
-    channel_kind: str
     command_bot_id: str
     provider_bot_id: str
     notify_bot_id: str
@@ -86,11 +83,10 @@ def _binary_receipt(binary, digest):
     return initial
 
 
-def _binding_matches(row, provider, kind, channel):
+def _binding_matches(row, provider, channel):
     return (
         row.get("id") == provider and row.get("provider") == provider
-        and row.get(f"discord_channel_{kind}") == channel
-        and all(row.get(key) in (None, channel) for key in BINDINGS)
+        and row.get("discord_channel_id") == channel
     )
 
 
@@ -112,7 +108,7 @@ def _read_instance_api(base, path, deadline):
             return result
 
 
-def admit_cli_cell(args, *, provider, kind, admission=admit,
+def admit_cli_cell(args, *, provider, admission=admit,
                    request=_read_instance_api):
     if (not args.dev_instance_base or not args.dev_instance_id
             or args.handoff_to_agent != provider
@@ -161,12 +157,12 @@ def admit_cli_cell(args, *, provider, kind, admission=admit,
         agents = get("/api/agents").get("agents")
         if type(agents) is not list or any(type(row) is not dict for row in agents):
             raise InstanceError("live CLI agent/channel binding is unavailable")
-        for agent, binding, expected in (
-            (provider, kind, channel), (from_agent, "cc" if from_agent == "claude" else "cdx", from_channel)
+        for agent, expected in (
+            (provider, channel), (from_agent, from_channel)
         ):
             matches = [row for row in agents if row.get("id") == agent
-                       or any(row.get(key) == expected for key in BINDINGS)]
-            if len(matches) != 1 or not _binding_matches(matches[0], agent, binding, expected):
+                       or row.get("discord_channel_id") == expected]
+            if len(matches) != 1 or not _binding_matches(matches[0], agent, expected):
                 raise InstanceError("live CLI agent/channel binding differs from declaration")
 
     verify()
@@ -177,6 +173,6 @@ def admit_cli_cell(args, *, provider, kind, admission=admit,
             raise InstanceError("declared CLI smoke channel is not a Discord guild text channel")
         snowflake(row.get("guild_id"))
     return Context(args.dev_instance_id, args.cell, root, binary, environment, args.base_url, channel, from_channel,
-                   from_agent, provider, kind, authors["command_bot_token"], authors[provider + "_bot_token"],
+                   from_agent, provider, authors["command_bot_token"], authors[provider + "_bot_token"],
                    authors["notify_bot_token"], CellMessages(admitted, channels.values()),
                    get, verify)

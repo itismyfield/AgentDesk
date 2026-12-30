@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 pub mod cancel_token_claude_interrupt;
 pub mod cancel_token_cleanup;
-mod cancel_watchdog;
 pub(crate) mod channel_rules;
 pub mod hosted_before_start;
 pub mod native_stop;
@@ -158,29 +157,6 @@ impl CancelToken {
         self.child_pid.lock().ok().and_then(|guard| guard.clone())
     }
 
-    pub(crate) fn try_reap_child(
-        &self,
-        child: &mut std::process::Child,
-        generation: u64,
-    ) -> std::io::Result<Option<std::process::ExitStatus>> {
-        let mut published = match self.child_pid.try_lock() {
-            Ok(guard) => guard,
-            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
-        };
-        let status = child.try_wait()?;
-        if status.is_some()
-            && self.child_pid_generation.load(Ordering::Relaxed) == generation
-            && published
-                .as_ref()
-                .is_some_and(|target| target.pid == child.id())
-        {
-            *published = None;
-            self.note_child_exit(generation);
-        }
-        Ok(status)
-    }
-
     pub(crate) fn child_reap_generation(&self) -> u64 {
         self.child_pid_generation.load(Ordering::Relaxed)
     }
@@ -229,6 +205,11 @@ impl CancelToken {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn clear_child_pid(&self) {
         *self.child_pid.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn note_child_exit_for_test(&self) {
+        self.note_child_exit(self.child_reap_generation());
     }
 
     pub fn cancel_with_tmux_cleanup(&self) {
@@ -464,17 +445,18 @@ mod codex_context_window_tests {
     fn resolve_falls_back_to_documented_constant_when_cache_unusable() {
         assert_eq!(
             runtime::resolve_context_window_with(&ProviderKind::Codex, None),
-            CODEX_FALLBACK_CONTEXT_WINDOW
+            Some(CODEX_FALLBACK_CONTEXT_WINDOW)
         );
 
         assert_eq!(
             ProviderKind::Codex.default_context_window(),
-            CODEX_FALLBACK_CONTEXT_WINDOW
+            Some(CODEX_FALLBACK_CONTEXT_WINDOW)
         );
         assert_eq!(
             runtime::resolve_context_window_with(&ProviderKind::Codex, Some(123_456)),
-            123_456
+            Some(123_456)
         );
+        assert_eq!(ProviderKind::Antigravity.resolve_context_window(None), None);
     }
 
     #[test]
@@ -483,7 +465,7 @@ mod codex_context_window_tests {
         let empty_resolved = ProviderKind::Codex.resolve_context_window(Some(""));
         assert_eq!(none_resolved, empty_resolved);
 
-        assert!(none_resolved > 0);
+        assert!(none_resolved.is_some_and(|v| v > 0));
     }
 }
 

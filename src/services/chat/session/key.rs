@@ -111,11 +111,7 @@ pub fn derive_adk_session_info(
 
     let base = current_path
         .and_then(path_label)
-        .or_else(|| {
-            channel_name
-                .and_then(clean_nonempty)
-                .map(trim_channel_suffix)
-        })
+        .or_else(|| channel_name.and_then(clean_nonempty))
         .unwrap_or("AgentDesk");
     match user_text.and_then(infer_generic_task_action) {
         Some(action) => format!("{base} {action} 작업 진행 중"),
@@ -326,14 +322,6 @@ fn infer_generic_task_action(input: &str) -> Option<&'static str> {
     })
 }
 
-fn trim_channel_suffix(input: &str) -> &str {
-    input
-        .strip_suffix("-cc")
-        .or_else(|| input.strip_suffix("-cdx"))
-        .or_else(|| input.strip_suffix("-ag"))
-        .unwrap_or(input)
-}
-
 fn path_label(path: &str) -> Option<&str> {
     clean_nonempty(Path::new(path.trim()).file_name()?.to_str()?)
 }
@@ -451,7 +439,7 @@ pub async fn codex_compact_token_limit(
     }
     let percent = compact_percent(pg_pool).await.value;
     provider
-        .compact_cli_config(percent, provider.resolve_context_window(model))
+        .compact_cli_config(percent, provider.resolve_context_window(model)?)
         .first()
         .map(|(_, value)| value.parse::<u64>().unwrap_or(0))
 }

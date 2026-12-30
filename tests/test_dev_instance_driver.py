@@ -5,6 +5,8 @@ import importlib
 import io
 import json
 from pathlib import Path
+import re
+from threading import Event
 import time
 import unittest
 import urllib.error
@@ -47,6 +49,170 @@ def lifecycle_fixture(channel, mid, provider, ids, prompt):
                   session_key=f'{provider}/fixture/node:' + ('fresh' if mid == '900017' else 'thread'),
                   user_message=marker, assistant_message=marker)
     return sent, reply, record
+
+
+class SwitchTests(unittest.TestCase):
+    def test_switch_prepare_seeds_claude_only_if_needed_for_standalone_stages(self):
+        from tests import dev_instance_switch as switch
+        for stage, warm, seed in [('idle', False, False), ('busy', False, True), ('busy', True, False),
+                                  ('restart', False, True), ('clear', True, True)]:
+            with self.subTest(stage=stage, warm=warm):
+                probe = mock.Mock()
+                probe.bound_session.return_value = ('previous', 'key') if warm else None
+                probe.session.return_value = ('session', 'key')
+                switch.Switch.prepare(probe, stage)
+                prompts = [call.args[0] for call in probe.ask.call_args_list]
+                expected = ['prepare-c'] if seed else []
+                self.assertEqual(prompts, expected + ([] if stage == 'idle' else ['prepare-x']))
+                if stage != 'idle':
+                    self.assertEqual(probe.session.call_args_list, [mock.call('codex'), mock.call('claude')])
+
+    def test_switch_retries_only_unobserved_stages_and_reports_failures(self):
+        from tests import dev_instance_switch as switch
+        cases = [(0, 'idle'), (2, 'setup'), (2, 'stage=busy reason=not-busy'),
+                 (1, 'stage=restart reason=duplicate-reboot-b'), (0, 'clear')]
+        with mock.patch.object(switch, 'one', side_effect=cases) as one, \
+                mock.patch.object(switch.sys, 'argv', ['switch', 'fixture']), \
+                mock.patch.object(switch.signal, 'signal'), contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(switch.main(), 1)
+        self.assertEqual([call.args[1] for call in one.call_args_list],
+                         ['idle', 'busy', 'busy', 'restart', 'clear'])
+        self.assertEqual(out.getvalue().splitlines(), [
+            'FAIL switch stage=busy reason=not-busy | stage=restart reason=duplicate-reboot-b passed=2/4'])
+
+    def test_busy_switch_transfers_a_post_visible_before_its_receipt(self):
+        self.busy_switch(False)
+
+    def test_busy_switch_keeps_native_consumption_in_previous_answer(self):
+        self.busy_switch(True)
+
+    def test_busy_switch_rejects_missing_and_repeated_joined_content(self):
+        from tests import dev_instance_switch as switch
+        for copies, reason in [(0, 'missing-batch-a'), (2, 'duplicate-batch-a')]:
+            with self.subTest(copies=copies), self.assertRaisesRegex(switch.Failure, reason):
+                self.busy_switch(True, copies)
+
+    def test_busy_switch_distinguishes_repeated_output_from_a_separate_turn(self):
+        from tests import dev_instance_switch as switch
+        for copies, separate, source in [(2, False, 'scan'), (1, True, 'proof')]:
+            with self.subTest(source=source), contextlib.redirect_stdout(io.StringIO()) as output:
+                with self.assertRaisesRegex(switch.Failure, '^duplicate-batch-a$'):
+                    self.busy_switch(True, copies, separate=separate)
+                detail = output.getvalue()
+                self.assertIn(f'batch-a source={source} ', detail)
+                self.assertIn('reply=21 bot=claude ref=20 edited=0 H=1 D=0 S=0', detail)
+                self.assertIn(f'reply=40 bot=claude ref=20 edited=0 H=0 D=1 S={copies}', detail)
+                self.assertIn(f'turn=batch-a input=25 rows={int(separate)} H=0 D=0 S=0', detail)
+                self.assertNotRegex(detail, r'[HDS][a-f0-9]{16}|private text')
+
+    def test_busy_switch_rejects_repetition_in_a_task_completion_and_short_holds(self):
+        from tests import dev_instance_switch as switch
+        for repeated, reason, d in [('S', 'duplicate-batch-a', 0), ('DS', 'duplicate-batch-end', 1)]:
+            with self.subTest(repeated=repeated), contextlib.redirect_stdout(io.StringIO()) as output:
+                with self.assertRaisesRegex(switch.Failure, f'^{reason}$'):
+                    self.busy_switch(True, completion=repeated)
+                detail = output.getvalue()
+                self.assertIn('source=scan first=40', detail)
+                self.assertIn('reply=40 bot=claude ref=20 edited=0 H=0 D=1 S=1', detail)
+                self.assertIn(f'reply=41 bot=claude ref=0 edited=0 H=0 D={d} S=1', detail)
+                self.assertIn(f'turn=claude-run H=0 D={d} S=1', detail)
+        with self.assertRaisesRegex(switch.Failure, '^short-foreground-task$'):
+            self.busy_switch(True, short=True)
+
+    def busy_switch(self, joined, copies=1, *, separate=False, completion=None, short=False):
+        from tests import dev_instance_switch as switch
+
+        with mock.patch.object(switch.Switch, 'connect'), mock.patch.object(switch.driver, 'safe_absolute'):
+            probe = switch.Switch('fixture')
+        probe.channel, probe.bots = '10', {'driver': '11', 'claude': '12', 'codex': '13'}
+        transferred = Event()
+        waiting = {'claude': [], 'codex': []}
+        messages = []
+        turns = []
+        done = None
+
+        def reply(owner, mid, ref, text):
+            messages.append(dict(channel_id='10', id=mid, author=dict(id=probe.bots[owner], bot=True),
+                                 content=text, message_reference=dict(message_id=ref),
+                                 timestamp=f'2026-01-01T00:00:{mid}Z'))
+            if text.startswith(('D', 'S')):
+                turns.append(dict(turn_id=f'discord:10:{ref}', channel_id='10', provider=owner,
+                                  assistant_message=text))
+
+        def post(channel, text):
+            nonlocal done
+            self.assertEqual(channel, '10')
+            if not messages:
+                self.assertEqual(re.findall(r"'sleep (\d+)'", text), ['6', '6', '7'])
+                hold, done = re.findall(r"'([a-f0-9]{16})'", text)
+                reply('claude', '21', '20', 'H' + hold)
+                return '20'
+            if text == '!model codex':
+                if joined:
+                    token = re.search(r"'([a-f0-9]{16})'", waiting['claude'][0]['text'])[1]
+                    done += (' S' + token) * copies
+                else:
+                    waiting['codex'].extend(waiting['claude'])
+                waiting['claude'].clear()
+                reply('claude', '31', '30', '다음 답변 AI로 codex를 선택했어요.')
+                transferred.set()
+                return '30'
+            if text == '!model claude':
+                reply('codex', '51', '50', '다음 답변 AI로 claude를 선택했어요.')
+                return '50'
+            owner, mid = ('codex', '35') if transferred.is_set() else ('claude', '25')
+            waiting[owner].append(dict(message_id=mid, author_id='11', text=text))
+            if owner == 'claude' and not transferred.wait(1):
+                waiting['claude'].clear()
+            return mid
+
+        def get(route):
+            nonlocal done
+            if route == 'health/detail':
+                active = done is not None
+                if len(waiting['codex']) == (1 if joined else 2):
+                    reply('claude', '39' if short else '40', '20', 'D' + done)
+                    if completion:
+                        reply('claude', '41', None, 'D' + done if completion == 'DS' else done.split()[-1])
+                        turns[-1]['turn_id'] = 'claude-run:10:completion'
+                    if separate:
+                        turns.append(dict(turn_id='discord:10:25', channel_id='10', provider='claude',
+                                          assistant_message='private text'))
+                    done = None
+                    for i, row in enumerate(waiting['codex'], 42):
+                        token = re.search(r"'([a-f0-9]{16})'", row['text'])[1]
+                        reply('codex', str(i), row['message_id'], 'S' + token)
+                    waiting['codex'].clear()
+                return dict(mailboxes=[dict(channel_id='10', provider='codex'),
+                                       dict(channel_id='10', provider='claude', has_cancel_token=active,
+                                            active_user_message_id='20' if active else None)])
+            if '/transcripts?' in route:
+                return dict(transcripts=turns)
+            if route.endswith('/session-evidence'):
+                return dict(channel_id='10', agent_id='claude', provider='codex',
+                            raw_provider_session_id='session', session_key='key')
+            owner = route.split('=')[-1]
+            items = waiting[owner].copy()
+            return dict(channel_id='10', provider=owner, inputs=items, count=len(items))
+
+        probe.client = mock.Mock(send_prompt=post, messages=lambda *_: messages.copy())
+        probe.get = get
+        probe.joined_before_transfer = lambda mid: joined and mid == "25"
+        with mock.patch.object(switch, 'last_message', None), switch.driver.load_assertions(probe.bots) as probe.relay:
+            if not copies:
+                wait = probe.wait_answer
+
+                def immediate(name):
+                    if name != 'batch-a':
+                        return wait(name)
+                    probe.scan()
+                    switch.require(name in probe.answers, 'missing-' + name)
+                probe.wait_answer = immediate
+            probe.busy(False)
+            probe.audit()
+        self.assertEqual([r['turn_id'] for r in turns if r['provider'] == 'codex'],
+                         ['discord:10:35'] if joined else ['discord:10:25', 'discord:10:35'])
 
 
 class DriverTests(unittest.TestCase):

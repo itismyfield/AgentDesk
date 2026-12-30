@@ -19,7 +19,7 @@ use crate::services::session_forwarding::{
     ForwardCallerContext, forward_remote_cancel_if_needed, revalidate_local_cancel_owner,
 };
 use std::sync::Arc;
-use stop::{ChannelStop, CommandStop};
+use stop::{ChannelStop, CommandStop, HostedDelivery, HostedStop};
 
 pub const FORWARD_FAILED: &str =
     "중지 요청을 담당 컴퓨터에 전달하지 못했어요. 잠시 후 다시 시도해 주세요.";
@@ -45,7 +45,7 @@ pub(super) async fn discord_stop(
         &forward,
         &axum::http::HeaderMap::new(),
         &id,
-        &serde_json::json!({"force": false}),
+        &serde_json::json!({"force": false, "discord_stop": true}),
     )
     .await;
     match answer {
@@ -101,7 +101,7 @@ pub(super) async fn discord_stop(
     {
         return (answer, None);
     }
-    (local.text().into(), Some(local))
+    (local.text(), Some(local))
 }
 
 async fn forward_stop(
@@ -155,11 +155,19 @@ pub struct StopReply {
     cancelled_hosted: Option<Arc<CancelToken>>,
 }
 
-pub fn command_text(stop: &CommandStop) -> &'static str {
+fn stopped_commands(n: u64) -> String {
+    format!("{STOPPING_RESPONSE} 이 대화에서 돌던 명령 {n}개도 함께 멈췄어요.")
+}
+
+pub fn command_text(stop: &CommandStop) -> String {
     match stop {
         CommandStop::Observed(sent) => stop::observed_stop_text(*sent),
         CommandStop::SubagentCardsClosed => SUBAGENT_CARDS_CLOSED,
         CommandStop::Stop(_) => STOPPING_RESPONSE,
+        #[cfg(unix)]
+        CommandStop::Hosted(HostedStop::Requested(HostedDelivery::CommandsStopped(n))) => {
+            return stopped_commands(*n as u64);
+        }
         #[cfg(unix)]
         CommandStop::Hosted(stop) => stop.reply(),
         CommandStop::AlreadyStopping => ALREADY_STOPPING_RESPONSE,
@@ -169,10 +177,11 @@ pub fn command_text(stop: &CommandStop) -> &'static str {
         }
         CommandStop::NoActiveTurn => NO_ACTIVE_TURN_RESPONSE,
     }
+    .to_owned()
 }
 
 impl StopReply {
-    pub fn text(&self) -> &'static str {
+    pub fn text(&self) -> String {
         command_text(&self.stop)
     }
 
@@ -190,9 +199,13 @@ impl StopReply {
             #[cfg(unix)]
             CommandStop::Hosted(stop) => {
                 let seen = stop.observation();
-                serde_json::json!({"outcome": "herdr", "intent": seen.intent,
+                let mut answer = serde_json::json!({"outcome": "herdr", "intent": seen.intent,
                     "delivery": seen.delivery, "reason": seen.reason,
-                    "settlement": seen.settlement, "effect_started": seen.delivery != "not_sent"})
+                    "settlement": seen.settlement, "effect_started": seen.delivery != "not_sent"});
+                if let HostedStop::Requested(HostedDelivery::CommandsStopped(n)) = stop {
+                    answer["stopped_commands"] = (*n).into();
+                }
+                answer
             }
             CommandStop::AlreadyStopping => outcome("already_stopping"),
             CommandStop::SubagentCardsClosed => outcome("subagent_cards_closed"),
@@ -240,12 +253,13 @@ pub async fn run_hosted_cancel(
     registry: &crate::services::chat::status::HealthRegistry,
     provider: &ProviderKind,
     channel: u64,
+    until: Option<std::time::Instant>,
 ) -> Option<serde_json::Value> {
     let channel = ChannelId::new(channel);
     let shared = registry
         .shared_for_provider_on_channel(provider, channel)
         .await?;
-    let stop = ChannelStop::hosted_user_stop(&shared, provider, channel).await?;
+    let stop = ChannelStop::hosted_user_stop(&shared, provider, channel, until).await?;
     let reply = StopReply {
         stop,
         cancelled_hosted: None,
@@ -289,10 +303,13 @@ fn holder_reply(answer: &serde_json::Value) -> String {
     if answer["outcome"] == "unconfirmed" && answer["notice"] == false {
         return "같은 중지 요청의 결과를 이미 안내했어요.".into();
     }
-    use stop::{HostedDelivery, HostedStop};
     let field = |key: &str| answer[key].as_str().unwrap_or_default();
     let fixed = match (field("outcome"), field("delivery")) {
-        ("herdr", "sent") | ("native_pending" | "stopping", _) => STOPPING_RESPONSE,
+        ("herdr", "sent") => match answer["stopped_commands"].as_u64() {
+            Some(n @ 1..) => return stopped_commands(n),
+            _ => STOPPING_RESPONSE,
+        },
+        ("native_pending" | "stopping", _) => STOPPING_RESPONSE,
         ("herdr", "not_sent") => {
             let verdict = if field("settlement") == "settled" {
                 HostedStop::Settled
@@ -377,7 +394,7 @@ async fn finish_native_stop(
 mod tests {
     use super::*;
     use crate::domain::ids::{MessageId, UserId};
-    use crate::services::chat::finish::test_support::register_running_process;
+    use crate::services::chat::finish::test_support::{end_process, register_running_process};
     use crate::services::chat::{
         self,
         actions::cancel_backstop_tests::{ActionTransport, invoke_real_stop_action},
@@ -417,6 +434,7 @@ mod tests {
             duplicate
         );
         check(HostedStop::Settled);
+        assert!(check(HostedStop::Requested(HostedDelivery::CommandsStopped(2))).contains("2개"));
         use HostedNotSent::*;
         for reason in [
             Idle,
@@ -660,8 +678,7 @@ mod tests {
             admit_v2_fixture(&mailbox, channel, waiting, &persistence)
                 .await
                 .unwrap();
-            let mut child = register_running_process(&token);
-            child.track_cancel_token(Some(&token));
+            let child = register_running_process(&token);
             let finished = shared.mailboxes.turn_finished(channel);
             let mut child = Some(child);
             let CommandStop::Stop(stop) =
@@ -672,7 +689,8 @@ mod tests {
             assert!(Arc::ptr_eq(stop.token(), &token));
             if reaped {
                 let (generation, mut exited) = token.child_exit_watch().unwrap();
-                drop(child.take());
+                end_process(child.take().unwrap());
+                token.note_child_exit_for_test();
                 tokio::time::timeout(
                     Duration::from_secs(5),
                     exited.wait_for(|seen| *seen == generation),
@@ -705,7 +723,8 @@ mod tests {
                         .cancel_token
                         .is_some_and(|held| Arc::ptr_eq(&held, &token))
                 );
-                drop(child);
+                end_process(child);
+                token.note_child_exit_for_test();
             }
             tokio::time::timeout(Duration::from_secs(5), finished.wait())
                 .await

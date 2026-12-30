@@ -704,7 +704,7 @@ async fn custody_authority(
     if intake_route::unread_writer(provider, channel).is_some() {
         return Ok(Custody::Foreign);
     }
-    let view = snapshot.execution(channel);
+    let view = snapshot.execution_for(channel, provider);
     let permit = view.as_ref().and_then(|view| view.verified());
     if let Some(permit) = &permit {
         if permit.identity != id

@@ -891,12 +891,10 @@ impl Effects for LiveEffects {
         let config = crate::config_live_reload::current()?;
         config.agents.iter().find_map(|agent| {
             agent
-                .channels
-                .iter()
-                .any(|(provider, binding)| {
+                .channel
+                .as_ref()
+                .is_some_and(|binding| {
                     binding.channel_id().and_then(|id| id.parse::<u64>().ok()) == Some(channel)
-                        && binding.provider().as_deref().unwrap_or(provider)
-                            == self.provider.as_str()
                 })
                 .then(|| agent.id.clone())
         })

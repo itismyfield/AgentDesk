@@ -83,6 +83,7 @@ if ($DatabaseSshAlias) {
     $legacy = New-ScheduledTaskAction -Execute $ssh -Argument $arguments -WorkingDirectory $env:USERPROFILE
     $tunnel = {
         param($tailscale, $ssh, $options)
+        $env:TAILSCALE_BE_CLI = '1'
         $sshArgs = $options.Split(' ')
         while ($true) {
             try {

@@ -64,17 +64,16 @@ pub(super) fn document(config: &Config, org: &Path) -> Result<String, String> {
         if !workspaces.values().any(|w| w.decision_agent == a.id) {
             continue;
         }
-        let mut channels = json!({});
-        for (key, c) in a.channels.iter() {
-            channels[key] = json!({
-                "id":c.id, "name":c.name, "aliases":c.aliases, "provider":c.provider,
-                "workspace":c.workspace, "runtime":c.runtime, "model":c.model,
-                "reasoning_effort":c.reasoning_effort, "tui_hosting":c.tui_hosting,
-                "thread_inherit":c.thread_inherit, "e2e_cell":c.e2e_cell,
-            });
-        }
+        let channel = a.channel.as_ref().map(|c| {
+            json!({
+                "id": c.id, "name": c.name, "aliases": c.aliases,
+                "workspace": c.workspace, "providers": c.providers,
+                "runtime": c.runtime, "tui_hosting": c.tui_hosting,
+                "thread_inherit": c.thread_inherit, "e2e_cell": c.e2e_cell,
+            })
+        });
         agents.push(json!({
-            "id": a.id, "name": a.name, "provider": a.provider, "channels": channels,
+            "id": a.id, "name": a.name, "provider": a.provider, "channel": channel,
         }));
     }
     let data = json!({
@@ -101,7 +100,11 @@ pub async fn read(pool: &PgPool, node: &str) -> Result<JoinSettings, &'static st
         .await
         .map_err(|_| "could not read runner settings")?
         .ok_or("허브 설정 게시 경고를 확인하고 해당 항목을 고친 뒤 허브 설정을 다시 불러오세요.")?;
-    let mut data: JoinSettings = serde_json::from_str(&text)
+    for_node(&text, node)
+}
+
+pub(super) fn for_node(text: &str, node: &str) -> Result<JoinSettings, &'static str> {
+    let mut data: JoinSettings = serde_json::from_str(text)
         .map_err(|_| "invalid hub settings, check hub and runner versions")?;
     data.workspaces
         .retain(|_, w| w.nodes.iter().any(|n| n == node));
@@ -166,8 +169,7 @@ impl JoinSettings {
     pub(super) fn missing_dirs(&self) -> impl Iterator<Item = String> {
         self.agents
             .iter()
-            .flat_map(|a| a.channels.iter())
-            .filter_map(|(_, c)| c.workspace())
+            .filter_map(|a| a.channel.as_ref()?.workspace())
             .filter(|d| !expand_tilde_path(d).is_dir())
     }
 

@@ -59,14 +59,9 @@ pub(super) async fn portable_uploads(
             Upload::Local(_) => {}
         }
     }
-    store::validate_refs(
-        pool,
-        &attachment_refs,
-        submission.provider.as_str(),
-        channel_id,
-    )
-    .await
-    .map_err(attachment_failure)?;
+    store::validate_refs(pool, &attachment_refs, channel_id)
+        .await
+        .map_err(attachment_failure)?;
     Ok((prepared_uploads, attachment_refs))
 }
 

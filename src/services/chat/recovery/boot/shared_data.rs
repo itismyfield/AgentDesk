@@ -139,6 +139,7 @@ pub fn run_bot_build_shared_data(
         last_message_ids: dashmap::DashMap::new(),
         catch_up_retry_pending: dashmap::DashMap::new(),
         catch_up_scan_in_progress: dashmap::DashMap::new(),
+        receiver_gate: crate::services::tui_o::ownership::gate(provider.as_str()),
         tenure_gate: Default::default(),
         channel_rosters: dashmap::DashMap::new(),
         http: RuntimeHttpCache::default(),

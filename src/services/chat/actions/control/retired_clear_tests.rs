@@ -431,6 +431,7 @@ mod retired_selector {
                     &data.provider,
                     seeded.channel,
                     actor,
+                    Vec::new(),
                 )
                 .await
                 .unwrap()

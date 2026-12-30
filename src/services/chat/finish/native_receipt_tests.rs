@@ -2313,7 +2313,7 @@ async fn records_owned_metadata_once_after_restart(cases: &[(u64, ProviderKind, 
         let mut config = crate::config::Config::default();
         config.agents = serde_json::from_value(json!([{
             "id": bound, "name": "Bound", "provider": provider.as_str(),
-            "channels": {(provider.as_str()): {"id": bound_channel.to_string()}}
+            "channel":{"id": bound_channel.to_string()}
         }]))
         .unwrap();
         crate::config_live_reload::install(config);
@@ -2678,7 +2678,7 @@ async fn switch_notices(case: NoticeCase) {
     let name = provider.as_str();
     let mut config = crate::config::Config::default();
     config.agents = serde_yaml::from_str(&format!(
-        "[{{id: relay, name: Relay, provider: {name}, channels: {{{name}: '{channel}'}}}}]"
+        "[{{id: relay, name: Relay, provider: {name}, channel: '{channel}'}}]"
     ))
     .unwrap();
     crate::config_live_reload::install(config);

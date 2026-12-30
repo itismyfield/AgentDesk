@@ -152,11 +152,17 @@ impl HealthRegistry {
     ) -> ChannelClearOutcome {
         let provider = &shared.provider;
         let command = forwarded.map_or(ClearCommand::Http { reason }, ClearCommand::Forwarded);
-        let result = command.run(io, shared, provider, channel_id, actor).await;
+        let result = command
+            .run(io, shared, provider, channel_id, actor, Vec::new())
+            .await;
         let (cleared, refused, turn_stopped, discarded_count, failed, notice, reason) = match result
         {
             Ok(report) => {
-                let cleared = report.confirmed();
+                let cleared = if forwarded.is_some() {
+                    report.selector_cleared()
+                } else {
+                    report.confirmed()
+                };
                 let reason = report
                     .warning()
                     .or_else(|| (!cleared).then(|| report.reply()));

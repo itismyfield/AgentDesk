@@ -19,7 +19,7 @@ import type { Notification } from "../components/NotificationCenter";
 import { useFocusTrap } from "../components/common/overlay";
 import { AlertDialog } from "../kit/free/dialog-clean";
 import { agentName, buildRunningNowTasks, classifyAgents } from "../components/home/homeModel";
-import { AgentTurnsProvider, stopAgentTurn, useAgentTurns } from "../components/home/useHomeData";
+import { AgentTurnsProvider, stopAgentTurn, stoppedCommands, useAgentTurns } from "../components/home/useHomeData";
 import { useProjectLive } from "../components/projects/projectLive";
 import { ProjectScopeProvider } from "../components/projects/workspaces";
 import { useOfflineRecheck } from "../lib/liveChanges";
@@ -380,7 +380,7 @@ export default function AppShell({
         );
       }
       refreshAgents();
-      pushNotification(tr(`${label}의 응답을 중단했어요.`, `Stopped ${label}'s turn.`), "success");
+      pushNotification(tr(`${label}의 응답을 중단했어요.`, `Stopped ${label}'s turn.`) + stoppedCommands(res, tr), "success");
     } catch (error) {
       pushNotification(
         error instanceof Error ? error.message : tr("응답을 중단하지 못했어요.", "Failed to stop turn."),

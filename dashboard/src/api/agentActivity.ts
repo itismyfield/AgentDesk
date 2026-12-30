@@ -7,6 +7,13 @@ import { request, type RequestOptions, type WireInput } from "./httpClient";
 
 export type { AgentTurnStopResponse as StopAgentTurnResponse };
 
+export function stoppedCommands(response: AgentTurnStopResponse, tr: (ko: string, en: string) => string): string {
+  const n = response && "stopped_commands" in response ? response.stopped_commands : 0;
+  return typeof n === "number" && Number.isSafeInteger(n) && n > 0
+    ? tr(` 이 대화에서 돌던 명령 ${n}개도 함께 멈췄어요.`, ` Also stopped ${n} running command${n === 1 ? "" : "s"} in this conversation.`)
+    : "";
+}
+
 export function stopAgentTurn(agentId: string): Promise<AgentTurnStopResponse> {
   return request(
     `/api/agents/${encodeURIComponent(agentId)}/turn/stop`,

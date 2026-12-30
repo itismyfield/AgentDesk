@@ -78,6 +78,7 @@ impl DiscordBotSettings {
 
 #[derive(Clone)]
 pub struct ModelPickerPendingState {
+    pub provider: ProviderKind,
     pub owner_user_id: UserId,
     pub target_channel_id: ChannelId,
     pub pending_model: Option<String>,

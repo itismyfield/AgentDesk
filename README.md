@@ -472,7 +472,7 @@ Add `--start-turn` to assign new work through `/api/agents/{id}/handoff`.
 The server tracks the work on a single card in the requesting channel or thread.
 With `--expect-reply true`, it also wakes the requesting session with the task summary,
 worker and result. With `--expect-reply false`, only the card updates.
-Both modes honor `--channel-kind` and `--no-prefix`.
+Both modes honor `--no-prefix`.
 
 To stop a session, use the dashboard or the authenticated `POST /api/sessions/{key}/force-kill` operation. Confirm the target first: the server enforces host-specific termination policy and may stop a verified terminal execution.
 

@@ -7,6 +7,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::time::Instant;
 
 use super::AppState;
 use super::respond::{POOL_UNAVAILABLE, Reply, ok};
@@ -39,6 +40,14 @@ fn names_home_stop_envelope(body: &Value) -> bool {
     FIELDS.iter().any(|key| body.get(*key).is_some())
 }
 
+fn forwarded_discord_stop(headers: &HeaderMap, body: &Value, targeted: bool) -> Option<Instant> {
+    (body["discord_stop"] == true
+        && crate::services::session_forwarding::is_forwarded_request(headers)
+        && !targeted
+        && body.get("expected_message_id").is_none())
+    .then(adk_engine::services::queue::codex_stop_deadline)
+}
+
 pub async fn cancel_turn(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -57,6 +66,7 @@ pub async fn cancel_turn(
     CANCEL_SERVICE_ENTRIES.with(|count| count.set(count.get() + 1));
     let force = resolve_cancel_force(query.force, &body);
     let fence = StopFence::from_body(&body).map_err(AppError::bad_request)?;
+    let until = forwarded_discord_stop(&headers, &parsed, force || fence.is_some());
     let expected = expected_message(parsed)?;
     if force && (fence.is_some() || expected.is_some()) {
         return Err(AppError::bad_request("delegation_stop_cannot_force"));
@@ -71,7 +81,7 @@ pub async fn cancel_turn(
     let cancel = service.cancel_turn(
         state.health_registry.as_ref(),
         &channel_id,
-        force,
+        (force, until),
         &headers,
         &forward_context,
         fence.as_ref(),
@@ -184,7 +194,6 @@ pub async fn get_watcher_state(
 
 #[cfg(test)]
 mod cancel_queue_preserve_pg_tests {
-
     use std::sync::Arc;
 
     use crate::domain::ids::ChannelId;
@@ -204,6 +213,28 @@ mod cancel_queue_preserve_pg_tests {
 
     const AUTH_TOKEN: &str = "cancel-queue-preserve-test-token";
     const QUEUED_TEXT: &str = "the instruction #5176 threw away";
+
+    #[test]
+    fn only_forwarded_discord_stops_start_a_local_command_deadline() {
+        use super::{HeaderMap, forwarded_discord_stop};
+        use serde_json::json;
+        let mut headers = HeaderMap::new();
+        let stop = json!({"discord_stop": true});
+        assert!(forwarded_discord_stop(&headers, &stop, false).is_none());
+        headers.insert("x-agentdesk-forwarded-by", "sender".parse().unwrap());
+        let now = std::time::Instant::now();
+        let end = forwarded_discord_stop(&headers, &stop, false).unwrap();
+        assert!(end >= now + std::time::Duration::from_secs(4));
+        assert!(forwarded_discord_stop(&headers, &stop, true).is_none());
+        for other in [
+            json!({}),
+            json!({"discord_stop": false}),
+            json!({"discord_stop_ms": i64::MAX}),
+            json!({"discord_stop": true, "expected_message_id": "7"}),
+        ] {
+            assert!(forwarded_discord_stop(&headers, &other, false).is_none());
+        }
+    }
 
     async fn registered_app(
         pool: &sqlx::PgPool,
@@ -292,8 +323,8 @@ mod cancel_queue_preserve_pg_tests {
         let pool = db.connect_and_migrate().await;
         let channel = ChannelId::new(7_340_941);
         let seed = crate::db::agents::insert_agent_channels_for_tests;
-        seed(&pool, "requester", Some("7340940"), None).await;
-        seed(&pool, "worker", Some(&channel.get().to_string()), None).await;
+        seed(&pool, "requester", Some("7340940"), "claude").await;
+        seed(&pool, "worker", Some(&channel.get().to_string()), "claude").await;
         let handoff = handoff_origin(&pool, "requester", "worker", true, None, None, None);
         let handoff = handoff.await.unwrap();
         let origin = handoff.delegation.unwrap().origin.id();
@@ -394,7 +425,7 @@ mod cancel_queue_preserve_pg_tests {
 
     async fn seed_cancel_target(pool: &sqlx::PgPool, channel_id: u64) {
         let channel = channel_id.to_string();
-        sqlx::query("INSERT INTO agents (id, name, discord_channel_cc) VALUES ($1, $1, $2)")
+        sqlx::query("INSERT INTO agents (id, name, discord_channel_id) VALUES ($1, $1, $2)")
             .bind(format!("agent-{channel_id}"))
             .bind(&channel)
             .execute(pool)
@@ -554,7 +585,7 @@ mod cancel_queue_preserve_pg_tests {
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let channel = ChannelId::new(6_813_760);
-        sqlx::query("INSERT INTO agents (id, name, discord_channel_cc) VALUES ($1, $1, $2)")
+        sqlx::query("INSERT INTO agents (id, name, discord_channel_id) VALUES ($1, $1, $2)")
             .bind("agent-sessionless")
             .bind(channel.get().to_string())
             .execute(&pool)
@@ -614,10 +645,9 @@ mod cancel_queue_preserve_pg_tests {
         let agy = ProviderKind::Antigravity;
         let channel = ChannelId::new(9_307_202);
         sqlx::query(
-            "INSERT INTO agents (id, name, provider, discord_channel_cc, provider_channels)
-             VALUES ('two-ai', 'two-ai', 'claude', '9307201', $1)",
+            "INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('two-ai', 'two-ai', 'antigravity', $1)",
         )
-        .bind(serde_json::json!({"claude": "9307201", "antigravity": channel.to_string()}))
+        .bind(channel.to_string())
         .execute(&pool)
         .await
         .unwrap();

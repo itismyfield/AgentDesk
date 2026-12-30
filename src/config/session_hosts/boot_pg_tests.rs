@@ -9,9 +9,7 @@ fn config(root: &std::path::Path, socket: &str) -> crate::config::Config {
     serde_json::from_value(serde_json::json!({
         "server": {}, "data": {"dir": root.join("data")},
         "cluster": {"instance_id": "test-node"},
-        "agents": [{"id": "fixture", "name": "fixture", "channels": {
-            "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "42", "runtime": "tui"}
-        }}], "session_hosts": {"herdr_core": {
+        "agents": [{"id": "fixture", "name": "fixture", "channel":{"id": "41", "runtime": "tui"}}, {"id":"fixture-1","name":"fixture-1","provider":"codex","channel":{"id": "42", "runtime": "tui"}}], "session_hosts": {"herdr_core": {
             "endpoints": {"core": {"execution_node": "test-node", "socket_path": root.join(socket)}},
             "channels": {"41": "core", "42": "core"}
         }}
@@ -204,9 +202,7 @@ fn boot_entries_install_configured_hosts_pg() {
             if scenario == "first" {
                 hc.channels.clear();
                 hc.default_endpoint = Some("core".into());
-                let claude = old_config.agents[0].channels.get("claude").unwrap().clone();
-                old_config.agents[0].channels =
-                    crate::config::AgentChannels::new().with("claude", claude);
+                old_config.agents.truncate(1);
             } else {
                 for (raw, padded) in [("41", " 41"), ("42", "42 ")] {
                     let endpoint = hc.channels.remove(raw).unwrap();

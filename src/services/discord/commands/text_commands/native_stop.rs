@@ -18,7 +18,7 @@ pub(super) async fn handle(
             stop::discord_stop(data, channel_id, actor, msg.id.get(), Some(local)).await;
         (reply, None)
     } else {
-        (stop::command_text(&local).to_owned(), Some(local))
+        (stop::command_text(&local), Some(local))
     };
     let send = crate::services::chat::http::send_channel_message_reply(&ctx.http, msg, reply);
     stop::reply_to_text_stop(shared, provider, channel_id, local, send).await;

@@ -14,6 +14,7 @@ const MAX_CACHED_ROOTS: usize = 32;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RolloutSessionMeta {
     pub id: Option<String>,
+    pub cli_version: Option<String>,
     pub cwd: PathBuf,
     pub source: Option<Value>,
     pub parent_thread_id: Option<String>,
@@ -189,6 +190,7 @@ fn header_line_meta(line: &[u8]) -> Option<Option<RolloutSessionMeta>> {
     }
     Some(Some(RolloutSessionMeta {
         id,
+        cli_version: payload["cli_version"].as_str().map(str::to_owned),
         cwd: PathBuf::from(cwd),
         source: payload.get("source").cloned(),
         parent_thread_id: payload
