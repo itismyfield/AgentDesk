@@ -68,6 +68,8 @@ unless evidence == [["scripts_guards", {"name" => "Upload giant-file progress ev
 end
 clippy_upload = {"name" => "Upload Clippy observation", "uses" => upload_action, "with" => {"name" => "clippy-observation-${{ github.sha }}", "path" => "target/clippy-observation/", "if-no-files-found" => "error"}}
 generated_uploads = expected_shards.transform_values { |shard| GeneratedArtifactSteps.tail(shard, "main", upload_action) }
+generated_uploads["red_tests"] = [{"name" => "Publish RED verdict", "if" => "always() && steps.red.outcome != 'skipped'", "uses" => upload_action,
+  "with" => {"name" => "red-result", "path" => "${{ runner.temp }}/red-result.json", "if-no-files-found" => "error", "retention-days" => 1}}]
 nextest_upload = ->(job_id, step) { %w[rust_build rust_tests].include?(job_id) && step["uses"] == upload_action && step["with"].to_h["name"].to_s.start_with?("nextest-") }
 errors << "artifact uploads must stay in their approved jobs" unless uploads.all? { |job_id, step| job_id == "reuse_pr_sweep" || evidence.include?([job_id, step]) || (job_id == "lint" && step == clippy_upload) || generated_uploads.fetch(job_id, []).include?(step) || nextest_upload.(job_id, step) || (job_id == "test_evidence" && step == PrNextestWiring.proof_upload(upload_action)) || (%w[rust_build lint scripts].include?(job_id) && step == memory_specs.fetch("Upload runner memory")) || (job_id == "lint" && step == memory_specs.fetch("Upload runner memory checkpoint")) }
 errors.each { |message| warn "#{path}: #{message}" }

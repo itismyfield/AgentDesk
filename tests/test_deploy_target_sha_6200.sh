@@ -93,14 +93,14 @@ DEPLOY_SSH_CONNECT_TIMEOUT=1
 DEPLOY_PEER_INVOCATION=0
 
 # gh stub: accepts only the exact CI Main query for DEPLOY_TARGET_SHA and answers it
-# from GH_STUB_CONCLUSIONS (all runs of that commit); GH_STUB_FAIL=1 simulates a gh failure.
+# from GH_STUB_CONCLUSIONS (main runs of that commit); GH_STUB_FAIL=1 simulates a gh failure.
 GH_CALLS_FILE="$TMP_ROOT/gh-calls"
 GH_STUB_CONCLUSIONS="success"
 GH_STUB_FAIL=0
 # shellcheck disable=SC2329  # Invoked by the production function loaded through eval.
 gh() {
     printf '%s\n' "$*" >>"$GH_CALLS_FILE"
-    local expected=(run list --workflow ci-main.yml --commit "$DEPLOY_TARGET_SHA"
+    local expected=(run list --workflow ci-main.yml --commit "$DEPLOY_TARGET_SHA" --branch main
         --limit 20 --json conclusion --jq '.[].conclusion')
     if [ "$*" != "${expected[*]}" ]; then
         echo "gh stub: unexpected argv: $*" >&2
@@ -166,24 +166,27 @@ for conclusions in "cancelled" "failure" "" "$(printf 'cancelled\nfailure')"; do
 done
 GH_STUB_RUNS="$TMP_ROOT/gh-runs"
 cat >"$GH_STUB_RUNS" <<EOF
-ci-main-build.yml $SHA_A success
-ci-main-build.yml $SHA_B success
-ci-main.yml $SHA_B failure
-ci-main-build.yml $SHA_C success
-ci-main.yml $SHA_C success
+ci-main-build.yml $SHA_A main success
+ci-main-build.yml $SHA_B main success
+ci-main.yml $SHA_B main failure
+ci-main.yml $SHA_B red/test success
+ci-main-build.yml $SHA_C main success
+ci-main.yml $SHA_C main success
 EOF
 candidate_gate() {
     # shellcheck disable=SC2329
     gh() {
-        local workflow="" commit=""
+        local workflow="" commit="" branch=""
         while [ "$#" -gt 0 ]; do
             case "$1" in
                 --workflow) workflow="$2" ;;
                 --commit) commit="$2" ;;
+                --branch) branch="$2" ;;
             esac
             shift
         done
-        awk -v w="$workflow" -v c="$commit" '(w == "" || $1 == w) && $2 == c { print $3 }' "$GH_STUB_RUNS"
+        awk -v w="$workflow" -v c="$commit" -v b="$branch" \
+            '(w == "" || $1 == w) && $2 == c && (b == "" || $3 == b) { print $4 }' "$GH_STUB_RUNS"
     }
     _check_repo_remote_freshness
 }
