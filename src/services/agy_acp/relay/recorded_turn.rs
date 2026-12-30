@@ -48,6 +48,7 @@ pub struct RecordedRequest<'a> {
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
     pub fast: Option<bool>,
+    pub cswap_account: Option<&'a str>,
     pub resume: Option<&'a str>,
     pub cancel: Option<&'a CancelToken>,
     pub budget: Duration,
@@ -1462,10 +1463,12 @@ async fn drive(
     let mut resident = session.map(|id| (id, setup.system_hash, setup.models, false));
     let mut recovery_intent = None;
     let mut setup_done = Some(setup_done);
+    let mode = dialect.permission_mode(request.cswap_account);
     for recover in [false, true] {
         let mut fallback = None;
         let mut system = request.system.filter(|system| !system.is_empty());
         let mut fresh = false;
+        let reusing = resident.is_some();
         let (id, applied, mut models, context_lost) = if let Some(existing) = resident.take() {
             existing
         } else {
@@ -1492,6 +1495,7 @@ async fn drive(
                             selector,
                             cwd,
                             system.filter(|_| capabilities.system_prompt_append),
+                            mode,
                         ),
                     )
                     .await?;
@@ -1534,7 +1538,7 @@ async fn drive(
                 (id, result, false)
             } else {
                 let result = driver
-                    .call("session/new", wire::open_params(dialect, cwd, append))
+                    .call("session/new", wire::open_params(dialect, cwd, append, mode))
                     .await?;
                 let id = wire::parse_session_id(&result)?;
                 if resume == Some(id.as_str()) {
@@ -1544,13 +1548,16 @@ async fn drive(
                 (id, result, !recover && resume.is_some())
             };
             initialized = Some(init);
-            if !dialect.has_full_access(&result) {
-                return Err("agy did not open the conversation with full access".into());
-            }
             let mut models = ModelOptions::default();
             models.update(&result);
             (id, append.map(wire::system_hash), models, context_lost)
         };
+        if let Some(mode) = mode
+            && (!reusing || request.cswap_account.is_some())
+            && !models.has_mode(mode)
+        {
+            return Err("agy did not confirm the requested permission mode".into());
+        }
         if !dialect.is_session_id(&id) {
             return Err("agy returned no durable native selector".into());
         }

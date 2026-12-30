@@ -531,13 +531,10 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
             )
             .await;
             assert!(
-                crate::services::chat::mailbox_ops::mailbox_has_pending_soft_queue(
-                    &shared,
-                    &ProviderKind::Claude,
-                    channel
-                )
-                .await
-                .has_pending,
+                mailbox_snapshot(&shared, channel)
+                    .await
+                    .v2_queue
+                    .is_some_and(|(count, _)| count > 0),
                 "fixture retains the idle Soft backlog"
             );
         }

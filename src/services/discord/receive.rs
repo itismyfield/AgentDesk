@@ -6,8 +6,8 @@ use super::queue_commit::{
 };
 use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::logging::intake_stage::{self, Span};
-use crate::services::chat::discord_io::rate_limit_wait;
 use crate::services::chat::outbound::channel::turn_io;
+use crate::services::turn_summary_line::UNCONFIRMED_TITLE;
 use poise::serenity_prelude as serenity;
 
 #[path = "../chat/input/busy_send.rs"]
@@ -59,12 +59,12 @@ async fn report_queue_save_failure(
     if !commit.failed() {
         return Ok(());
     }
-    rate_limit_wait(&data.shared.api_timestamps, commit.channel_id).await;
-    let _ = crate::services::chat::http::send_notice(
+    super::super::discord_io::rate_limit_wait(&data.shared.api_timestamps, commit.channel_id).await;
+    let _ = super::super::http::send_notice(
         &ctx.http,
         commit.channel_id,
         "접수 여부를 확인하지 못했어요. 잠시 뒤에도 답이 없으면 다시 보내 주세요.",
-        "접수 확인",
+        UNCONFIRMED_TITLE,
         None,
     )
     .await;

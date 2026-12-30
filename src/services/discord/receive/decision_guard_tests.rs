@@ -339,10 +339,12 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         input::handle_event(&peer, &event, &codex).await.unwrap();
         assert!(notices.lock().unwrap().is_empty());
         assert!(input::handle_event(&ctx, &event, &data).await.is_err());
+        let unconfirmed_title = "접수 여부 미확인";
         {
             let replies = notices.lock().unwrap();
             assert_eq!(replies.len(), 1, "a failed acceptance needs one ingress reply");
             assert_eq!(replies[0]["message_reference"]["message_id"], id.to_string());
+            assert_eq!(replies[0]["embeds"][0]["title"], unconfirmed_title);
             assert_eq!(replies[0]["embeds"][0]["description"], "접수를 확인하지 못했어요. 잠시 뒤 다시 보내 주세요.");
         }
         assert!(!mailbox::historical_message(Some(&pool), id).await.unwrap());
@@ -364,6 +366,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             let replies = notices.lock().unwrap();
             assert_eq!(replies.len(), 2, "channel lookup failure needs one more reply: {result:?}");
             assert_eq!(replies[1]["message_reference"]["message_id"], (id + 14).to_string());
+            assert_eq!(replies[1]["embeds"][0]["title"], unconfirmed_title);
             assert_eq!(replies[1]["embeds"][0]["description"], "접수를 확인하지 못했어요. 잠시 뒤 다시 보내 주세요.");
         }
         assert!(!mailbox::historical_message(Some(&pool), id + 14).await.unwrap());
@@ -488,7 +491,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
                 assert_eq!(post["allowed_mentions"]["parse"],json!([]));
                 assert_eq!(post["allowed_mentions"]["replied_user"],json!(false));
                 let expected = if content.contains("다시 보내지 않아요") {
-                    Some("접수 확인")
+                    Some(unconfirmed_title)
                 } else if content.contains("요청을 전달하지 못했어요") {
                     Some("접수 실패")
                 } else {

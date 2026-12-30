@@ -499,7 +499,7 @@ assertions: []
 
 
 class DiscordE2eControlClient(unittest.TestCase):
-    def test_delete_and_inject_use_e2e_control_endpoints(self):
+    def test_delete_uses_e2e_control_endpoint(self):
         captured: list[tuple[str, str, dict]] = []
 
         def fake_urlopen(request, timeout=0):  # noqa: ANN001, ARG001
@@ -517,16 +517,10 @@ class DiscordE2eControlClient(unittest.TestCase):
         client = DiscordClient("http://agentdesk.test")
         with patch("tui_relay.discord.urllib.request.urlopen", fake_urlopen):
             client.delete_message("42", "99", provider="claude")
-            client.inject_failure("42", provider="claude", operation="send", count=2)
-            client.clear_failure("42", provider="claude", operation="send")
 
         self.assertEqual(captured[0][0], "DELETE")
         self.assertTrue(captured[0][1].endswith("/api/e2e/discord/channels/42/messages/99"))
         self.assertEqual(captured[0][2], {"provider": "claude"})
-        self.assertEqual(captured[1][0], "POST")
-        self.assertTrue(captured[1][1].endswith("/api/e2e/discord/failures"))
-        self.assertEqual(captured[1][2]["count"], 2)
-        self.assertEqual(captured[2][0], "DELETE")
 
 
 class HealthWait(unittest.TestCase):

@@ -59,15 +59,12 @@ pub(super) async fn exchange(
         None => answer(pool, agent, body.request_id).await,
     };
     match found {
-        Ok(call) => ok(json!({
-            "ok": true,
-            "request_id": call.request_id,
-            "service": call.service,
-            "state": call.state,
-            "deadline_at": call.deadline_at,
-            "notice": NOTICE,
-            "reply": call.reply,
-        })),
+        Ok(call) => {
+            let mut body = json!(call);
+            body["ok"] = true.into();
+            body["notice"] = NOTICE.into();
+            ok(body)
+        }
         Err(error) => refused(error),
     }
 }

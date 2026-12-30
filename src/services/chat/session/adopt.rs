@@ -32,10 +32,11 @@ use crate::services::tui_prompt_dedupe::{binding_events, withhold_hosted_executi
 
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 const DRAIN_WAIT: Duration = Duration::from_secs(20);
-const UNBOUND: &str = "이 스레드와 외부 세션의 연결을 해제했습니다. 세션은 그대로 실행 중이며, 이 스레드의 입력은 더 이상 전달되지 않습니다. 다시 연결하려면 `agentdesk bind`를 실행하세요.";
-const MOVED: &str = "외부 세션이 다른 대화로 바뀌어 이 스레드와의 연결을 해제했습니다. 세션은 그대로 실행 중입니다. 계속 쓰려면 `agentdesk bind`를 실행하세요.";
+const UNBOUND: &str = "외부 세션은 계속 실행되지만 이 스레드의 새 글은 전달되지 않아요.";
+const MOVED: &str = "외부 세션의 대화가 바뀌었어요. 세션은 계속 실행돼요.";
+const BIND: &str = "`agentdesk bind`를 실행해 주세요.";
 
-pub const EXTERNAL_OWNED_NOTICE: &str = "이 스레드는 외부 세션에 연결되어 있어 AgentDesk가 초기화·재시작·종료하지 않습니다. 연결을 끊으려면 운영자가 `agentdesk unbind <스레드 번호>`를 실행하세요.";
+pub const EXTERNAL_OWNED_NOTICE: &str = "AgentDesk는 이 스레드에 연결된 외부 세션을 초기화·재시작·종료하지 않아요. 운영자가 `agentdesk unbind <스레드 번호>`로 연결을 끊을 수 있어요.";
 
 pub async fn external_owned(shared: &SharedData, channel: ChannelId) -> Result<bool, sqlx::Error> {
     let Some(pool) = shared.pg_pool.as_ref() else {
@@ -70,7 +71,8 @@ pub async fn external_refusal(shared: &SharedData, channel: ChannelId) -> Option
     }
 }
 
-const OWNERSHIP_UNREAD_NOTICE: &str = "이 채널이 외부 세션에 연결되어 있는지 확인하지 못해 아무것도 바꾸지 않았습니다. 잠시 후 다시 시도하세요.";
+const OWNERSHIP_UNREAD_NOTICE: &str =
+    "이 채널의 외부 세션 연결 여부를 알 수 없어 변경하지 않았어요. 잠시 후 다시 시도해 주세요.";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]

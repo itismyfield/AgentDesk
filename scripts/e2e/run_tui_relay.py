@@ -85,8 +85,6 @@ CONTROLLED_HARNESS_STEP_KEYS: tuple[str, ...] = (
     "restart_dcserver",
     "cancel_turn",
     "delete_status_panel",
-    "inject_discord_failure",
-    "clear_discord_failure",
     "assert_health",
 )
 # Orchestration kinds owned by run_multi_provider_matrix.py that contact a real
@@ -136,8 +134,6 @@ REPORT_RECORD_KEYS: tuple[str, ...] = (
     "health_assertions",
     "local_control",
     "deleted_status_panels",
-    "discord_failure_injections",
-    "discord_failure_clears",
     "post_scenario_idle",
     "agent_mode",
     "agent_mode_actual",
@@ -1054,7 +1050,6 @@ def is_destructive(scenario: dict[str, Any]) -> bool:
             "restart_dcserver",
             "cancel_turn",
             "delete_status_panel",
-            "inject_discord_failure",
         ):
             if key in step:
                 return True
@@ -3151,33 +3146,6 @@ def run_one_cell(
             record.setdefault("deleted_status_panels", []).append(
                 {"message_id": message_id, "response": response}
             )
-        elif "inject_discord_failure" in step:
-            params = step["inject_discord_failure"] or {}
-            operation = str(params.get("operation") or "").strip().lower()
-            if operation not in {"send", "delete"}:
-                raise assertions.AssertionError(
-                    "inject_discord_failure operation must be send or delete"
-                )
-            response = client.inject_failure(
-                channel_id,
-                provider=cell_provider(cell),
-                operation=operation,
-                count=int(params.get("count", 1)),
-            )
-            record.setdefault("discord_failure_injections", []).append(response)
-        elif "clear_discord_failure" in step:
-            params = step["clear_discord_failure"] or {}
-            operation = str(params.get("operation") or "").strip().lower()
-            if operation not in {"send", "delete"}:
-                raise assertions.AssertionError(
-                    "clear_discord_failure operation must be send or delete"
-                )
-            response = client.clear_failure(
-                channel_id,
-                provider=cell_provider(cell),
-                operation=operation,
-            )
-            record.setdefault("discord_failure_clears", []).append(response)
         elif "assert_health" in step:
             params = step["assert_health"] or {}
             record.setdefault("health_assertions", []).append(

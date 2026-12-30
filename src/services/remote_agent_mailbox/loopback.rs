@@ -152,7 +152,7 @@ pub(super) async fn pump(pool: &PgPool, mailbox: &Mailbox) -> Result<bool, Error
         .retry(reqwest::retry::never())
         .build()
         .map_err(|_| Error::Storage)?;
-    let attempts = store::begin_wake(pool, mailbox).await?;
+    let attempts = store::begin_wake(pool, mailbox, false).await?;
     let claimed = !attempts.is_empty();
     let client = &client;
     let results = futures::future::join_all(attempts.into_iter().map(|wake| async move {
@@ -176,8 +176,10 @@ async fn poll(
     mailbox: &Mailbox,
     wakeups: &mut (impl Stream<Item = ()> + Unpin),
     fallback: Duration,
+    reads: &tokio::sync::Notify,
 ) {
     loop {
+        reads.notify_one();
         let delay = match pump(pool, mailbox).await {
             Ok(true) => continue,
             Ok(false) => fallback,
@@ -229,9 +231,12 @@ pub async fn run(pool: Arc<PgPool>, wakeups: impl Stream<Item = ()>, fallback: D
     loop {
         match TcpListener::bind(mailbox.replies).await {
             Ok(listener) => {
+                let reads = tokio::sync::Notify::new();
                 tokio::select! {
                     _ = serve(pool.as_ref().clone(), mailbox.clone(), listener) => (),
-                    _ = poll(&pool, mailbox, &mut wakeups, fallback) => (),
+                    _ = poll(&pool, mailbox, &mut wakeups, fallback, &reads) => (),
+                    _ = grokbot::poll(&pool, mailbox, &reads, fallback) => (),
+                    _ = grokbot::late_replies(&pool, mailbox, fallback) => (),
                 }
             }
             Err(_) => tracing::warn!("remote mailbox reply listener unavailable"),

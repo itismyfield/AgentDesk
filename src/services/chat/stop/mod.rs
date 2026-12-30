@@ -15,8 +15,6 @@ pub mod codex_stop_delivery_test_support;
 #[cfg(unix)]
 mod codex_stop_verdict;
 pub mod judged_stop;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub mod judged_stop_test_support;
 pub mod stop_host;
 
 use stop_host::{StopOutcome, StopTarget};
