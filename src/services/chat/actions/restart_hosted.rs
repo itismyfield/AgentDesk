@@ -22,7 +22,7 @@ use crate::services::chat::queue::input_owner::restart_seed::{
 use crate::services::chat::queue::waiting_inputs::list_waiting_inputs;
 use crate::services::chat::session_termination::http_force::{self, Released};
 use crate::services::chat::session_termination::restart_recovery::{
-    Applied, REFUSED, apply_restart, end_exact, terminate_restart,
+    Applied, NO_GREETING, REFUSED, apply_restart, end_exact, terminate_restart, unconfirmed,
 };
 pub use crate::services::chat::session_termination::restart_recovery::{Selected, Target, select};
 use crate::services::chat::session_termination::{self, OperatorTerminate, TerminationResult};
@@ -33,12 +33,7 @@ use crate::services::session_host::terminal_switch::Switch;
 use crate::services::session_host::thread_host::order;
 use crate::services::turn_orchestrator::restart_operation::Operation;
 
-const NO_GREETING: &str = "인사말은 시작하지 못했어요.";
 const PROCESSED: &str = "이미 처리한 재시작 요청이에요.";
-
-fn unconfirmed() -> String {
-    format!("기존 세션의 종료를 확인하지 못했어요.\n{NO_GREETING}")
-}
 const UNMOVED: &str = "이어 갈 대화를 확인하지 못해 현재 세션을 그대로 둬요.";
 const UNSAVED: &str = "전환 기록을 저장하지 못해 현재 세션을 그대로 둬요.";
 

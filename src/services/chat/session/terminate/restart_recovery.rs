@@ -135,6 +135,12 @@ pub async fn recover_ended_with_transition(
     )))
 }
 
+pub const NO_GREETING: &str = "인사말은 시작하지 못했어요.";
+
+pub fn unconfirmed() -> String {
+    format!("기존 세션의 종료를 확인하지 못했어요.\n{NO_GREETING}")
+}
+
 pub const REFUSED: &str = "세션을 재시작하지 않았어요. 현재 세션을 안전하게 확인할 수 없어요.";
 
 pub enum Selected {
