@@ -114,6 +114,9 @@ function Start-Runtime {
     Enable-ScheduledTask -TaskName $task | Out-Null
     Start-ScheduledTask -TaskName $task
 }
+function Install-Assets {
+    Check python @('scripts\install_runtime_assets.py', $repo, $root)
+}
 function Install {
     $digest = (Get-FileHash $built).Hash
     $source = Get-Content "$built.source.json" -Raw | ConvertFrom-Json
@@ -126,7 +129,10 @@ function Install {
         $stale = $files | Where-Object {
             !(Test-Path "$adapters\$_") -or (Get-FileHash "$adapters\$_").Hash -ne (Get-FileHash "sidecars\acp-agents\$_").Hash
         }
-        if (!$stale -and (Test-Path "$adapters\node_modules")) { return Show-Intake $current }
+        if (!$stale -and (Test-Path "$adapters\node_modules")) {
+            Install-Assets
+            return Show-Intake $current
+        }
     }
     $cache = "$adapters.cache"
     $store = if (Test-Path $cache) { $cache } else { $adapters }
@@ -175,7 +181,7 @@ function Install {
         }
         New-Item -ItemType Junction -Path "$next\node_modules" -Target "$cache\sets\$hash\node_modules" | Out-Null
         [IO.Directory]::Move($next, $adapters)
-        Check python @('scripts\install_runtime_assets.py', $repo, $root)
+        Install-Assets
         Start-Runtime
         $deadline = (Get-Date).AddSeconds(120)
         do {

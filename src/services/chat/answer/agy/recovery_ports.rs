@@ -372,12 +372,8 @@ impl RecoveryTurn {
         let channel = key.destination.get();
         let settle = async {
             let snapshot = crate::services::tui_o::cutover::boot_snapshot()?;
-            if *scope.provider == ProviderKind::Antigravity
-                && !boot_recovery::selected_destination(&snapshot, channel).await
-            {
-                return None;
-            }
-            let (gate, epoch) = boot_recovery::fence(&snapshot, scope.provider, channel)?;
+            let (gate, epoch) =
+                boot_recovery::recovery_fence(&snapshot, scope.provider, channel).await?;
             let (pool, hash) = (scope.pool, scope.token_hash);
             let apply = async {
                 let owned = boot_recovery::check_owner(pool, &record, &raw, None);

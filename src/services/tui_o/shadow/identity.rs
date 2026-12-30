@@ -247,6 +247,17 @@ fn claude_tool_result(item: &Value) -> Option<RecordFact> {
     Some(RecordFact::Unit(id.into(), UnitKind::ToolResult, content))
 }
 
+pub(crate) fn claude_tool_failed(record: &Value, content: &UnitContent) -> Option<bool> {
+    let failed = matches!(content, UnitContent::Payload(_));
+    let stopped = failed
+        && record["toolDenialKind"] == "user-rejected"
+        && record["toolUseResult"] == "User rejected tool use"
+        && record["message"]["content"]
+            .as_array()
+            .is_some_and(|items| items.len() == 1);
+    (!stopped).then_some(failed)
+}
+
 fn codex(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     if envelope_is_turn_end_terminator(&CodexKind, record) {
         return vec![RecordFact::Idle(None)];

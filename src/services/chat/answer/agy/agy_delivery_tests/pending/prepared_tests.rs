@@ -974,6 +974,10 @@ fn claude_relay_hangup_keeps_the_partial_answer_and_reports_an_external_stop_pg(
 async fn restarted(rig: &mut Rig) {
     rig.gate.lost();
     rig.epoch = rig.gate.acquired();
+    settle_restarted(rig).await;
+}
+
+async fn settle_restarted(rig: &Rig) {
     let settled = async {
         while !unfinished(&rig.root, rig.channel).unwrap().is_empty() {
             rig.recover().await;
@@ -1037,6 +1041,56 @@ fn an_answer_without_a_terminal_continues_once_after_a_server_restart_pg() {
 }
 
 #[test]
+fn non_home_thread_resumes_one_reply_after_restart_pg() {
+    use crate::domain::channel::ChannelInfo;
+    use crate::services::chat::connect::owner_execution;
+    use crate::services::tui_o::cutover;
+
+    direct_turns(async |rig: &mut Rig, log: Log| {
+        let channel = rig.channel;
+        let parent = channel - 1;
+        let provider = rig.dialect.provider();
+        let node = &rig.owner.owner_node;
+        ownership::execution::tests::admission(&rig.pool, provider.as_str(), channel, node).await;
+        let bound = stored(&rig.pool, &rig.owner).await;
+        let hold = interrupted(rig, &log).await;
+        rig.gate.lost();
+
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "cluster": {"enabled": true, "instance_id": node, "gateway_preferred_instance_id": "gateway"},
+            "agents": [{"id": "custody-agent", "name": "owner", "provider": provider.as_str(),
+                "channel": {"id": parent.to_string(), "runtime": "tui"}
+            }],
+            "agy_acp": {"enabled": true},
+            "tui_o": {"writer": {"channels": [parent]}}
+        })).unwrap();
+        let boot = BootChannels::reboot_from_store_for_test(&config, &rig.root).unwrap();
+        let _boot = test_override::force_boot(boot);
+        let _lookups = test_override::force_channel_lookups();
+        owner_execution::prepare(&provider, Some(&rig.pool)).await;
+        cutover::install_channel_lookup(
+            provider.as_str(),
+            Arc::new(move |id| {
+                Box::pin(async move {
+                    Ok((id == channel).then(|| ChannelInfo::thread_for_test(id, parent)))
+                })
+            }),
+        );
+        rig.recover().await;
+        owner_execution::refresh(&provider, Some(&rig.pool)).await;
+        std::fs::remove_file(hold).unwrap();
+        settle_restarted(rig).await;
+        rig.recover().await;
+        kill_direct(&bound).await;
+        for text in ["before the pause", "after the pause"] {
+            assert_eq!(posts_of(rig, text), 1, "{provider:?} {text}");
+        }
+        assert_eq!(log.sent().1, 2);
+    });
+}
+
+#[test]
 fn resident_turn_and_next_input_survive_an_unresponsive_host_across_restart_pg() {
     for dialect in [Dialect::Claude, Dialect::Codex] {
         settled_turn(dialect, "one", async |rig: &mut Rig, log: Log| {
@@ -1091,6 +1145,15 @@ fn an_input_lost_with_its_relay_is_not_sent_again_and_the_next_one_runs_pg() {
             "답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."
         };
         assert_eq!(posts_of(rig, expected), 1);
+        assert!(rig.wire.titles.lock().unwrap().contains(&Some("답변 확인")));
+        assert!(
+            rig.wire
+                .replies
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(text, id)| { *id == rig.channel + 11 && text.contains(expected) })
+        );
         assert_eq!(log.sent().1, 2);
         assert_eq!(posts_of(rig, "after the pause"), 0);
         let settled = settled_input(&rig.root, rig.channel, id(rig.channel + 11)).unwrap();
