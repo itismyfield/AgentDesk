@@ -467,8 +467,9 @@ test('voice_result_after_the_call_becomes_one_card_in_the_voice_room', async t =
     let origin = '', finished = false
     const run = async () => {
       const f = lab(dir.path)
-      const voice = await startAssistant({ ...settings, VOICE_RESEARCH_AGENT: 'helper' }, f.gateway, async (url, init) => {
+      const voice = await startAssistant({ ...settings, VOICE_ROUTE_EXCLUDE: '' }, f.gateway, async (url, init) => {
         const { pathname, searchParams } = new URL(url), body = init.body ? JSON.parse(String(init.body)) : {}
+        if (body.options?.some(([key]: string[]) => key === 'none')) return Response.json({ answer: 'helper', confidence: 0.95, probabilities: { helper: 0.95, none: 0.05 } })
         if (pathname === '/api/agents') return Response.json({ agents: [{ id: 'helper', name: '오비서' }] })
         if (pathname.endsWith('/handoff')) return Response.json({ ok: true, origin_id: origin = body.origin_id })
         if (pathname.endsWith('/input-result')) {

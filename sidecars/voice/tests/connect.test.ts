@@ -36,12 +36,17 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const state = {
     allowed: true, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
     decision: {} as Record<string, unknown>, probabilities: {}, failedSend: '', pending: false, approvals: 0, watcherWait: Promise.resolve(),
-    reply: '테스트 대답.', compose: undefined as ((tasks: Task[]) => string) | undefined, replyWait: Promise.resolve(), agents: [{ id: 'agent', name: '비서방' }, { id: 'helper', name: '오비서' }, { id: 'archive', name: '서고지기' }], researcher: 'agent', handoffs: [] as { to: string; origin_id: string; prompt: string; from_agent_id: string; requester_channel_id: string }[], handoffStatus: 200, chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', classificationWait: Promise.resolve(), asrMs: 0, classifyMs: 0, scenes: [] as { recent: { role: string; text: string }[] }[], classificationSignals: [] as (AbortSignal | null | undefined)[], askedAt: [] as number[], results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
+    reply: '테스트 대답.', compose: undefined as ((tasks: Task[]) => string) | undefined, replyWait: Promise.resolve(), agents: [{ id: 'agent', name: '비서방' }, { id: 'helper', name: '오비서', peer_keywords: ['회의록', '일정'] }, { id: 'archive', name: '서고지기' }], excluded: undefined as string[] | undefined, route: { answer: 'none', p: 1 }, routed: [] as [string, string][][], handoffs: [] as { to: string; origin_id: string; prompt: string; from_agent_id: string; requester_channel_id: string }[], handoffStatus: 200, chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', classificationWait: Promise.resolve(), asrMs: 0, classifyMs: 0, scenes: [] as { recent: { role: string; text: string }[] }[], classificationSignals: [] as (AbortSignal | null | undefined)[], askedAt: [] as number[], results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
   let key = '', playing: number | undefined
   async function api(path: string, init: RequestInit) {
     const body = init.body && JSON.parse(String(init.body))
     const url = new URL(path, 'http://localhost')
+    if (url.pathname === '/api/decision' && body.options.some(([key]: string[]) => key === 'none')) {
+      state.routed.push(body.options)
+      const { answer, p } = state.route
+      return Response.json({ answer, confidence: p, probabilities: { [answer]: p } })
+    }
     if (url.pathname === '/api/decision') {
       classified.push(body.state.utterance)
       state.scenes.push(body.state)
@@ -109,7 +114,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     const chat = roomChat(db, discord.http, 'test', assert.fail).open(callId, settings.VOICE_CHANNEL_ID, 'bot', assert.fail)
     const session: ReturnType<typeof connectVoice> = connectVoice({ callId, ownerId: owner, generation: 1, channelId: channel,
       parentId: parent, guildId: snow(6), agentId: 'agent', ownerVerified: true, externalConsent: true }, {
-      api, config: modelConfig(), jobs, researcher: state.researcher, budget: new VoiceBudget(db), authorized: () => state.allowed,
+      api, config: modelConfig(), jobs, excluded: state.excluded, budget: new VoiceBudget(db), authorized: () => state.allowed,
       changed: chat.changed, failed() { state.failures++ },
       call: { leave() {}, stopPlayback() {
         if (playing !== undefined) { playing = undefined; void session.receive({ type: 'playbackStopped', generation: 1, userId: owner, reason: 'interrupted' }) }
@@ -1135,7 +1140,7 @@ test('voice_handoff_is_claimed_only_after_the_receipt', async t => {
   posted.resolve()
   await setImmediate()
   await f.drain()
-  assert.deepEqual(f.played, ['비서방한테 조사해 줘, 하고 맡겼어.'])
+  assert.deepEqual(f.played, ['조사해 줘, 하는 건 내가 직접 찾아볼게.'])
 })
 
 test('voice_latency_starts_at_last_voiced_frame_and_ends_at_answer_send', async t => {
@@ -1264,7 +1269,7 @@ test('voice_call_remembers_what_it_started_from_handoff_to_the_question_after_th
   await f.drain()
   assert.deepEqual({
     deniedTheWork: f.played.includes(nothing),
-    saidWhatWasHandedOff: f.played.some(text => text.includes(work) && text.includes('맡겼어')),
+    saidWhatWasHandedOff: f.played.some(text => text.includes(work) && text.includes('내가 직접')),
     knowsTheResult: f.played.at(-1),
   }, { deniedTheWork: false, saidWhatWasHandedOff: true, knowsTheResult: '그 일은 끝났어. ' + result })
 })
@@ -1324,16 +1329,31 @@ test('voice_unclear_agent_name_is_asked_once_and_nothing_is_sent_until_it_is_res
   Object.assign(f.state, { answer: 'research' })
   await f.say('김서고지기한테 온 글 찾아줘')
   assert.equal(f.state.handoffs.length, 1)
-  assert.match(f.played.at(-1)!, /김서고지기한테 온 글 찾아줘, 하고 맡겼어/)
+  assert.match(f.played.at(-1)!, /^김서고지기한테 온 글 찾아줘, 하는 건 내가 직접/)
 })
 
-test('voice_general_research_goes_to_the_configured_agent_and_a_change_still_needs_the_decision', async t => {
+test('voice_nameless_request_goes_to_a_sure_specialist_and_otherwise_stays_with_the_bound_agent', async t => {
   const f = await room(t)
   await f.leave()
-  f.state.researcher = 'helper'
+  f.state.excluded = ['archive']
   await f.restart()
-  await f.say('내일 비가 오는지 조사해 줘')
+  f.state.route = { answer: 'helper', p: 0.81 }
+  await f.say('지난주 회의록을 찾아 줘')
   assert.deepEqual([f.state.handoffs.map(job => job.to), f.commands()], [['helper'], []])
+  await f.drain()
+  assert.match(f.played.at(-1)!, /^오비서한테 .*맡겼어\.$/)
+  assert.deepEqual(f.state.routed[0].map(([key]) => key), ['agent', 'helper', 'none'])
+  assert.match(f.state.routed[0][1][1], /오비서.*회의록/)
+  for (const route of [{ answer: 'helper', p: 0.8 }, { answer: 'none', p: 0.99 }, { answer: 'archive', p: 0.99 }]) {
+    f.state.route = route
+    await f.say('내일 비가 오는지 조사해 줘')
+    await f.drain()
+    assert.equal(f.played.at(-1), '내일 비가 오는지 조사해 줘, 하는 건 내가 직접 찾아볼게.')
+  }
+  assert.deepEqual([f.state.handoffs.length, f.commands().map(post => post.channel_id)], [1, [channel, channel, channel]])
+  f.state.answer = 'chat'
+  await f.say('누가 맡았어?')
+  assert.deepEqual(f.state.contexts.at(-1)!.tasks.map(task => task.to), ['오비서', '나', '나', '나'])
   f.state.answer = 'work'
   await f.say('서고지기한테 초안을 지우라고 해 줘')
   assert.deepEqual([f.state.handoffs.length, f.state.approvals], [1, 1])
