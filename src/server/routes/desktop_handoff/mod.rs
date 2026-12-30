@@ -30,6 +30,7 @@ use super::{ApiRouter, AppState, protected_api_domain};
 use crate::db::postgres::shared_config;
 use crate::server::web_surface::host_allowlist::{interface_ips, matching_origin};
 use crate::services::chat::outbound::bot_http;
+use crate::services::chat::pg_wakeup::{Topic, subscribe};
 use crate::services::cluster::session_routing::resolve_worker_api_base_url;
 use crate::services::routines::store::ScreenWaitRef;
 use error::HandoffError::{self, BadRequest, Closed, Forbidden, NodeNotServing, Unavailable};
@@ -75,11 +76,10 @@ fn router_with_capture(
         cards: Default::default(),
     });
     let mut recovery = tokio::task::JoinSet::new();
-    if let Some(pool) = state.pg_pool_ref() {
-        use crate::services::chat::pg_wakeup::{Topic, subscribe};
-        let wake = subscribe(pool, Topic::Handoff);
-        recovery.spawn(card::recover(state.clone(), desktop.clone(), wake));
-    }
+    let wake = state
+        .pg_pool_ref()
+        .map(|pool| subscribe(pool, Topic::Handoff));
+    recovery.spawn(card::recover(state.clone(), desktop.clone(), wake));
     let sessions = Sessions {
         desktop,
         deploy_lock,

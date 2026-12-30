@@ -226,7 +226,7 @@ impl Card {
     }
 }
 
-pub(super) async fn recover(state: AppState, s: Arc<Desktop>, mut wake: Subscription) {
+pub(super) async fn recover(state: AppState, s: Arc<Desktop>, mut wake: Option<Subscription>) {
     let Ok(dir) = s.path(CARDS) else { return };
 
     loop {
@@ -247,6 +247,7 @@ pub(super) async fn recover(state: AppState, s: Arc<Desktop>, mut wake: Subscrip
             }
         }
         drop(guard);
+        let Some(wake) = &mut wake else { break };
         wake.changed().await;
     }
 }
