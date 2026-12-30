@@ -6,11 +6,12 @@ use crate::domain::outbound::intent::direct_intent;
 use crate::services::chat::mailbox_finish::release_unstarted_turn;
 use crate::services::chat::previous_provider_session::{self, ExpiryTarget};
 use crate::services::chat::{adk_session, e2e_channels, models, session_identity, session_locator};
-use crate::services::cluster::attachment_transfer::{materialize, uploads::Upload};
+use crate::services::cluster::attachment_transfer::materialize;
 use crate::services::provider::session_prompt;
 use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::turn_host::{ExecutionMode, TurnHost};
 use crate::services::turn_orchestrator::ResetStart;
+use race_loss::ChannelInput;
 
 mod adk_thread;
 use super::agy_recorded;
@@ -126,18 +127,12 @@ pub(super) async fn handle_text_message(
             let mut data = shared.core.lock().await;
             load_session_runtime_state(&mut data.sessions, channel_id).filter(|s| thread.accepts(&s.2))
         };
-        let mut pending_uploads = preloaded_uploads;
-        let taken = if !pre_admission_control::may_complete_locally(user_text) {
-            let (taken_uploads, cleared) =
-                pre_admission_control::take_channel_input_state(shared, channel_id).await;
-            let count = taken_uploads.len();
-            pending_uploads.splice(0..0, taken_uploads);
+        let mut channel_input = ChannelInput::new(shared, channel_id, preloaded_uploads, owner.is_some());
+        if !pre_admission_control::may_complete_locally(user_text) {
+            channel_input.take().await;
             #[cfg(any(test, feature = "test-support"))]
             super::super::dispatch::after_upload_take(channel_id).await;
-            Some((count, cleared))
-        } else {
-            None
-        };
+        }
         let provider = settings_provider;
         let (session_id, memento_context_loaded, current_path, auto_start_provider_isolated) =
             match session_info {
@@ -289,6 +284,7 @@ pub(super) async fn handle_text_message(
                             (id, loaded, eff_path, provider_isolation_applied)
                         }
                     } else {
+                        channel_input.restore().await?;
                         #[cfg(unix)]
                         if (thread.cwd.is_some() || early_thread_parent.is_some()) && let Some(owner) = owner.as_ref() {
                             owner.missing_workspace();
@@ -308,7 +304,7 @@ pub(super) async fn handle_text_message(
         let final_thread_parent = super::super::super::resolve_thread_parent(io, channel_id).await;
         let resolved_role_binding = match adk_thread::turn_binding(
             deps, (channel_id, route), final_thread_parent.as_ref(),
-            (&mut pending_uploads, taken),
+            &mut channel_input,
         ).await {
             Ok(binding) => binding,
             Err(adk_thread::Mismatch::RejectFront) => {
@@ -328,7 +324,7 @@ pub(super) async fn handle_text_message(
         let intake_runtime_transition = match transition {
             Ok(transition) => transition,
             Err(_) => {
-                race_loss::restore_uploads(shared, channel_id, &mut pending_uploads, taken, owner.is_some()).await?;
+                channel_input.restore().await?;
                 if let Some(owner) = owner {
                     owner.hold_before_submit("intake_session_transition_busy").await;
                     crate::services::chat::queue::kick_after_transition(
@@ -370,7 +366,7 @@ pub(super) async fn handle_text_message(
         .await;
         let pre_admission_control::PreAdmission::Continue =
             pre_admission_control::resolve(
-                (shared, &provider, !pending_uploads.is_empty()),
+                (shared, &provider, !channel_input.uploads.is_empty()),
                 (channel_id, user_msg_id),
                 user_text,
             )
@@ -378,26 +374,16 @@ pub(super) async fn handle_text_message(
         else {
             return pre_admission_control::handled_locally(owner).await;
         };
-        let (taken_upload_count, taken_cleared) = if let Some(taken) = taken {
-            taken
-        } else {
-            let (taken_uploads, cleared) =
-                pre_admission_control::take_channel_input_state(shared, channel_id).await;
-            let count = taken_uploads.len();
-            pending_uploads.splice(0..0, taken_uploads);
-            (count, cleared)
-        };
-        session.cleared = taken_cleared;
-        let taken = Some((taken_upload_count, taken_cleared));
+        session.cleared = channel_input.take().await;
         if owner.is_none() {
-            race_loss::restore_uploads(shared, channel_id, &mut pending_uploads, taken, false).await?;
+            channel_input.restore().await?;
             return Err("input owner unavailable".into());
         }
         let resumed = session
             .resume((shared, &provider, channel_id), intake_runtime_transition.guard(), None)
             .await;
         if let Err(reason) = resumed {
-            race_loss::restore_uploads(shared, channel_id, &mut pending_uploads, taken, true).await?;
+            channel_input.restore().await?;
             drop(intake_runtime_transition);
             if let Some(owner) = owner {
                 owner.hold_before_submit(reason).await;
@@ -413,7 +399,7 @@ pub(super) async fn handle_text_message(
         ).await {
             Ok(owner) => owner,
             Err(()) => {
-                race_loss::restore_uploads(shared, channel_id, &mut pending_uploads, taken, true).await?;
+                channel_input.restore().await?;
                 return Ok(IntakeExecution::Executed);
             }
         };
@@ -457,7 +443,7 @@ pub(super) async fn handle_text_message(
         .await;
 
         if !started {
-            race_loss::restore_uploads(shared, channel_id, &mut pending_uploads, taken, owner.is_some()).await?;
+            channel_input.restore().await?;
             if let Some(owner) = owner {
                 owner.hold_before_submit("turn_claim_lost").await;
                 return Ok(IntakeExecution::Deferred);
@@ -514,7 +500,7 @@ pub(super) async fn handle_text_message(
             memory_scope: memory_scope_channel_id,
             parent: final_thread_parent.as_ref(),
             allowed_tools,
-            uploads: &pending_uploads,
+            channel_input,
             session,
             cancel: cancel_token.clone(),
             owner,
@@ -539,7 +525,7 @@ pub(super) async fn handle_text_message(
                 });
             }
         };
-        if let Err(stopped) = replay_start::check(shared, &provider, &prepared.turn, &cancel_token, &mut start.owner).await {
+        if let Err(stopped) = replay_start::check(shared, &provider, &prepared.turn, &cancel_token, &mut start.owner, &mut start.channel_input).await {
             if recorded_selected {
                 clear_view("replay_start").await;
             }
@@ -838,7 +824,7 @@ pub(super) struct TurnStart<'a> {
     pub memory_scope: ChannelId,
     pub parent: Option<&'a (ChannelId, Option<String>)>,
     pub allowed_tools: Vec<String>,
-    pub uploads: &'a [Upload],
+    pub channel_input: ChannelInput,
     pub session: Selection,
     pub cancel: Arc<CancelToken>,
     pub owner: Option<OwnerTurn>,
@@ -884,6 +870,7 @@ pub(super) struct SetupRefused {
 pub(super) struct RecordedTurn {
     channel: ChannelId,
     handoff: agy_recorded::Handoff<RecordedPort>,
+    channel_input: ChannelInput,
     owner: Option<OwnerTurn>,
     uploads: materialize::MaterializedUploads,
     shared: Arc<SharedData>,
@@ -895,7 +882,11 @@ impl RecordedTurn {
         entry: agy_recorded::Start,
     ) -> Result<IntakeExecution, HeadlessTurnStartError> {
         let _uploads = self.uploads;
-        let result = Box::pin(self.handoff.run(self.shared, entry, self.owner)).await;
+        let result = Box::pin(
+            self.handoff
+                .run(self.shared, entry, self.owner, self.channel_input),
+        )
+        .await;
         if let Err(error) = &result {
             tracing::warn!(channel_id = self.channel.get(), %error, "agy recorded turn did not settle");
         }
@@ -990,9 +981,11 @@ impl TurnStart<'_> {
             session.reason,
             recent.as_ref(),
         );
-        let uploads = super::input_payload::prepare_uploads(self.uploads, pool)
+        let uploads = self
+            .channel_input
+            .prepare_uploads(pool, &self.cancel)
             .await
-            .map_err(Unprepared::Uploads)?;
+            .map_err(|error| Unprepared::Uploads(error.to_string()))?;
         let (mut prompt, system) = if self.compact {
             ("/compact".to_owned(), String::new())
         } else {
@@ -1159,6 +1152,7 @@ impl TurnStart<'_> {
             session,
             cancel,
             owner,
+            mut channel_input,
             allowed_tools,
             ..
         } = self;
@@ -1245,6 +1239,7 @@ impl TurnStart<'_> {
                 Ok((handoff, host)) => (Some(handoff), host),
                 Err(error) => {
                     tracing::warn!(channel_id = channel.get(), %error, "agy recorded handoff refused before start");
+                    channel_input.deferred(&cancel, Some(&error)).await;
                     return Err(SetupRefused { turn, error, owner });
                 }
             }
@@ -1282,6 +1277,7 @@ impl TurnStart<'_> {
                 channel,
                 handoff,
                 owner,
+                channel_input,
                 uploads,
                 shared: shared.clone(),
             })));
