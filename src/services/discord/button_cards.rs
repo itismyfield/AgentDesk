@@ -6,7 +6,7 @@ use crate::services::chat::a2ui::{Control, Phase, Surface, SurfaceError};
 use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::channel::turn_io;
 use crate::services::chat::queue::retained_notice::ResendInput;
-use crate::services::{provider::CancelToken, turn_summary_line::quota::claude_account_changed};
+use crate::services::turn_summary_line::quota::claude_account_changed;
 use axum::http::StatusCode as Code;
 use poise::serenity_prelude::{
     ActionRowComponent, ComponentInteraction, ComponentInteractionDataKind as Kind, Context, Http,
@@ -14,14 +14,14 @@ use poise::serenity_prelude::{
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::sync::{Arc, LazyLock, Weak, atomic::Ordering};
+use std::sync::{Arc, atomic::Ordering};
 
 use super::{
     Data, Error, SharedData,
     formatting::text_reply,
     http::{RESEND_ID, dispatch_channel_card, dispatch_channel_edit, dispatch_channel_files},
     pg_wakeup, session_runtime,
-    shared_state::RuntimeHttpCache,
+    shared_state::{ClaudeTurn, RuntimeHttpCache},
     status::HealthRegistry,
 };
 use crate::domain::provider::ProviderKind;
@@ -399,21 +399,8 @@ async fn publish_card(
     Ok(json!({"ok":true,"message_ids":ids,"fallback":fallback}))
 }
 
-#[derive(Clone)]
-pub(super) struct Candidate {
-    pub shared: Weak<SharedData>,
-    pub input: u64,
-    pub user: u64,
-    pub cancel: Arc<CancelToken>,
-    pub model: Option<String>,
-    pub session: String,
-}
-
-pub(super) static CLAUDE_TURNS: LazyLock<dashmap::DashMap<ChannelId, Candidate>> =
-    LazyLock::new(Default::default);
-
-async fn eligible(channel: ChannelId, input: u64) -> Option<(Arc<SharedData>, Candidate)> {
-    let turn = CLAUDE_TURNS.get(&channel)?.value().clone();
+async fn eligible(cache: &RuntimeHttpCache, channel: ChannelId, input: u64) -> Option<ClaudeTurn> {
+    let turn = cache.claude_turns.get(&channel)?.value().clone();
     let shared = turn.shared.upgrade()?;
     let mailbox = shared.observed_mailbox(channel).await.ok()?;
     let queue = mailbox.unwrap_or_default();
@@ -432,11 +419,15 @@ async fn eligible(channel: ChannelId, input: u64) -> Option<(Arc<SharedData>, Ca
     {
         return None;
     }
-    Some((shared, turn))
+    Some(turn)
 }
 
-pub(super) async fn auto_continue(channel: ChannelId, input: u64, message: u64) -> Option<()> {
-    let (shared, turn) = eligible(channel, input).await?;
+pub(super) async fn auto_continue(
+    cache: &RuntimeHttpCache,
+    (channel, input, message): (ChannelId, u64, u64),
+) -> Option<()> {
+    let turn = eligible(cache, channel, input).await?;
+    let shared = turn.shared.upgrade()?;
     let t = Trigger {
         id: "a2c:continue",
         channel,
@@ -447,14 +438,12 @@ pub(super) async fn auto_continue(channel: ChannelId, input: u64, message: u64) 
     };
     let enabled = bound(&ProviderKind::Claude);
     let pool = shared.pg_pool.clone()?;
-    match accept(&pool, t, "claude", None, enabled).await {
-        Ok(Some(token)) => {
-            let http = bot_http::bot(&shared.http)?;
-            tokio::spawn(async move { resume(&pool, &http, &token, &shared.http).await });
-        }
-        Err(error) => tracing::warn!(%error, "automatic continuation unavailable"),
-        Ok(None) => return None,
-    }
+    let token = accept(&pool, t, "claude", None, enabled)
+        .await
+        .inspect_err(|error| tracing::warn!(%error, "automatic continuation unavailable"))
+        .ok()??;
+    let http = bot_http::bot(&shared.http)?;
+    tokio::spawn(async move { resume(&pool, &http, &token, &shared.http).await });
     Some(())
 }
 
@@ -760,7 +749,7 @@ async fn resume(
     if let Some(body) = card.pending.take() {
         let channel = ChannelId::new(card.channel_id as u64);
         if let Some(id) = body["input_id"].as_u64()
-            && eligible(channel, id).await.is_none()
+            && eligible(cache, channel, id).await.is_none()
         {
             let origin = body["origin_id"].as_str();
             cards::settle(pool, origin, "pending", "idle", false, Some(json!({}))).await?;

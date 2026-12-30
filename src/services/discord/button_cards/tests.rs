@@ -592,11 +592,15 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
     assert_eq!(inputs.len(), 1);
     assert_eq!(inputs[0]["text"], "이어서 진행해 주세요.");
 
+    use crate::services::provider::CancelToken;
     use crate::services::turn_summary_line::quota::TEST_CLAUDE_ACCOUNTS;
     let shared = super::super::make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
+    f.cache.claude_turns = shared.http.claude_turns.clone();
+    let mut port = port;
+    port.runtime = Arc::downgrade(&shared);
     let channel = ChannelId::new(42);
     let input = 1_350_000_000_000_001_234;
-    let turn = Candidate {
+    let turn = ClaudeTurn {
         shared: Arc::downgrade(&shared),
         input,
         user: 200,
@@ -622,7 +626,7 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
         post.id
     };
     let switched = (Some(1), Some(2));
-    CLAUDE_TURNS.insert(channel, turn.clone());
+    shared.http.claude_turns.insert(channel, turn.clone());
     let first = TEST_CLAUDE_ACCOUNTS.scope(switched, failed(input)).await;
     f.token = continuation_token(first);
     turn.cancel.mark_completion_cleanup();
@@ -673,7 +677,7 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
     assert_eq!(f.mock.lock().unwrap().inputs.len(), 3);
 
     for case in ["same", "invalid", "next", "stop", "restart"] {
-        let mut candidate = Candidate {
+        let mut candidate = ClaudeTurn {
             session: case.into(),
             cancel: Arc::new(CancelToken::new()),
             ..turn.clone()
@@ -682,7 +686,7 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
             candidate.model = Some("no-such-claude-model".into());
         }
         let cancel = candidate.cancel.clone();
-        CLAUDE_TURNS.insert(channel, candidate);
+        shared.http.claude_turns.insert(channel, candidate);
         let accounts = if case == "same" {
             (Some(2), Some(2))
         } else {
@@ -696,7 +700,7 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
             }
             "stop" => cancel.publish_cancel("user"),
             "restart" => {
-                CLAUDE_TURNS.remove(&channel);
+                shared.http.claude_turns.remove(&channel);
             }
             _ => {}
         }
@@ -717,9 +721,9 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
         assert_eq!(live["label"], "이어서 하기", "{case}");
         assert_ne!(live["disabled"], true, "{case}");
     }
-    CLAUDE_TURNS.insert(
+    shared.http.claude_turns.insert(
         channel,
-        Candidate {
+        ClaudeTurn {
             session: "unknown".into(),
             ..turn
         },
@@ -734,7 +738,7 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
             .unwrap();
         assert_eq!(f.mock.lock().unwrap().inputs.len(), 4);
     }
-    CLAUDE_TURNS.remove(&channel);
+    shared.http.claude_turns.remove(&channel);
     f.finish().await;
 }
 

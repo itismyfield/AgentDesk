@@ -533,8 +533,7 @@ pub(super) async fn handle_text_message(
         }
         let verified_alarm_input = (verified_human_origin && single_input).then_some((channel_id.get(), user_msg_id.get()));
         if provider == ProviderKind::Claude && verified_alarm_input.is_some() {
-            use crate::services::chat::button_cards::{CLAUDE_TURNS, Candidate};
-            CLAUDE_TURNS.insert(channel_id, Candidate {
+            shared.http.claude_turns.insert(channel_id, crate::services::chat::shared_state::ClaudeTurn {
                 shared: Arc::downgrade(shared),
                 input: user_msg_id.get(),
                 user: request_owner.get(),
@@ -1238,7 +1237,8 @@ impl TurnStart<'_> {
                         cancel: &cancel,
                         context: &execution,
                     };
-                    let connect = |scope| (io.recorded)(scope, verified_alarm_input);
+                    let connect =
+                        |scope| (io.recorded)(scope, verified_alarm_input, Arc::downgrade(shared));
                     candidate
                         .prepare((connect, io.replay.clone()), shared, &turn, input)
                         .await

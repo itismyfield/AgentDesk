@@ -162,13 +162,13 @@ pub fn turn_io(http: &Arc<serenity::Http>) -> TurnIo {
             })
         }),
         replay: GatewayPort::replay_io(http),
-        recorded: Arc::new(move |scope, verified_alarm_input| {
+        recorded: Arc::new(move |scope, verified_alarm_input, runtime| {
             let http = recorded.clone();
             Box::pin(async move {
-                let port = GatewayPort::for_recorded_turn(&http, scope).await?;
-                Ok(RecordedPort::bind(
-                    port.with_verified_alarm_input(verified_alarm_input),
-                ))
+                let mut port = GatewayPort::for_recorded_turn(&http, scope).await?;
+                port.verified_alarm_input = verified_alarm_input;
+                port.runtime = runtime;
+                Ok(RecordedPort::bind(port))
             })
         }),
         archive: Arc::new(move |shared, provider, channel, previous| {
