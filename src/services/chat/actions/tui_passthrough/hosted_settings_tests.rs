@@ -71,6 +71,16 @@ impl Fixture {
         provider: ProviderKind,
     ) -> Self {
         let cached = (state == HostedState::Bound).then(native);
+        Self::with_session(rig, state, provider, cached, "/work").await
+    }
+
+    async fn with_session(
+        rig: &SessionFixture,
+        state: HostedState,
+        provider: ProviderKind,
+        cached: Option<&str>,
+        cwd: &str,
+    ) -> Self {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared =
@@ -80,7 +90,7 @@ impl Fixture {
             let mut core = shared.core.lock().await;
             let session = core.sessions.get_mut(&ChannelId::new(CHANNEL)).unwrap();
             session.session_id = cached.map(String::from);
-            session.current_path = Some("/work".into());
+            session.current_path = Some(cwd.into());
         }
         shared.settings.write().await.agent = Some("settings-agent".into());
         let logical = provider.build_tmux_session_name("hosted-effort");
@@ -153,8 +163,8 @@ impl Fixture {
             &provider,
             &logical,
         );
-        sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,cwd,agent_id,claude_session_id,hosted_execution) VALUES ($1,$6,'idle','discord_channel',$2,$3,'/work','settings-agent',$4,$5)")
-            .bind(key).bind(&shared.token_hash).bind(CHANNEL.to_string()).bind(cached).bind(serde_json::to_value(&execution).unwrap()).bind(provider.as_str()).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,cwd,agent_id,claude_session_id,hosted_execution) VALUES ($1,$6,'idle','discord_channel',$2,$3,$7,'settings-agent',$4,$5)")
+            .bind(key).bind(&shared.token_hash).bind(CHANNEL.to_string()).bind(cached).bind(serde_json::to_value(&execution).unwrap()).bind(provider.as_str()).bind(cwd).execute(&pool).await.unwrap();
         let record = statusline::record_path(&statusline::record_dir(), native());
         let _ = std::fs::remove_file(&record);
         let source = source_root.path().join(format!("{}.jsonl", native()));
@@ -703,6 +713,78 @@ fn compact_waits_for_the_claude_thread_binding_without_a_cached_id_pg() {
         assert_eq!(core.world().sessions[0].typed, ["/compact"]);
         fx.finish().await;
     });
+}
+
+#[test]
+fn codex_compact_before_first_message_after_restart_pg() {
+    let (notice, typed, keys) = compact_after_restart(Some(native()));
+    assert_eq!(notice, "압축을 시작했어요.");
+    assert_eq!(typed, ["/compact"]);
+    assert_eq!(keys, ["enter"]);
+}
+
+#[test]
+fn codex_compact_without_saved_number_after_restart_pg() {
+    let (notice, typed, keys) = compact_after_restart(None);
+    assert_eq!(
+        notice,
+        "/compact를 전달하지 않았어요. 실행 중인 세션의 번호를 찾지 못했어요."
+    );
+    assert!(typed.is_empty() && keys.is_empty());
+}
+
+fn compact_after_restart(saved: Option<&str>) -> (String, Vec<String>, Vec<String>) {
+    use crate::services::chat::{
+        input::test_fixture::StoredRuntime, session_runtime::auto_restore_session_force,
+        test_fixtures::recorder::Recorder,
+    };
+
+    let settings = SettingsFixture::new(false);
+    let _hosting = crate::services::chat::status::test_support::HostingConfig::tui(&["codex"]);
+    let workspace = tempfile::tempdir_in(settings._root.path()).unwrap();
+    let cwd = workspace.path().to_str().unwrap();
+    let rig = SessionFixture::start();
+    let core = FakeCore::start(HostKind::HerdrCore);
+    let (provider, channel) = (ProviderKind::Codex, ChannelId::new(CHANNEL));
+    let threads = core.thread_installer((NODE, &CHANNEL.to_string(), &provider), &[]);
+    runtime_with(&rig, threads).block_on(async {
+        let mut fx =
+            Fixture::with_session(&rig, HostedState::Bound, provider.clone(), saved, cwd).await;
+        let pool = fx.shared.pg_pool.as_ref().unwrap();
+        let _hosts = core.take_over_stored(pool, &mut fx.execution, &[]).await;
+        {
+            let session = &mut core.world().sessions[0];
+            session.cwd = json!(cwd);
+            session.report("idle");
+        }
+        let stored = StoredRuntime::at(settings._root.path());
+        Arc::get_mut(&mut fx.shared).unwrap().provider = provider.clone();
+        stored.attach(&fx.shared);
+        fx.shared = stored.restart(fx.shared).await;
+        {
+            let mut settings = fx.shared.settings.write().await;
+            settings.provider = provider.clone();
+            settings.agent = Some("settings-agent".into());
+        }
+        let discord = Recorder::start_with(Arc::new(|_, path| {
+            path.ends_with(&format!("/channels/{CHANNEL}")).then(|| {
+                json!({
+                    "id": CHANNEL.to_string(), "type": 0, "name": "hosted-effort",
+                    "guild_id": "1", "position": 0, "permission_overwrites": []
+                })
+            })
+        }))
+        .await;
+        auto_restore_session_force(&fx.shared, channel, &turn_io(&discord.http)).await;
+        let (_, name) =
+            super::super::config::channel::channel_target(&fx.shared, channel, &provider, None)
+                .await;
+        let logical = provider.build_tmux_session_name(&name.expect("restored channel"));
+        let notice = compact::notice(&fx.shared, &provider, channel, &logical).await;
+        fx.finish().await;
+        let session = &core.world().sessions[0];
+        (notice, session.typed.clone(), session.keys.clone())
+    })
 }
 
 #[test]
