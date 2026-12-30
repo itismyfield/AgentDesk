@@ -125,7 +125,7 @@ pub async fn prepare(provider: &ProviderKind, pool: Option<&sqlx::PgPool>) {
 }
 
 pub(super) async fn prepare_queued(
-    shared: &SharedData,
+    pool: Option<&sqlx::PgPool>,
     provider: &ProviderKind,
     queued: &std::collections::HashSet<ChannelId>,
 ) {
@@ -142,7 +142,7 @@ pub(super) async fn prepare_queued(
                     .is_none_or(|kind| Some(kind) == tui_kind(provider))
         })
         .collect();
-    prepare_channels(snapshot, provider, shared.pg_pool.as_ref(), channels).await;
+    prepare_channels(snapshot, provider, pool, channels).await;
 }
 
 async fn prepare_channels(

@@ -297,14 +297,26 @@ pub fn writer_policy_channel(channel: u64) -> u64 {
 }
 
 pub(crate) fn project_execution(id: u64) -> bool {
-    with_boot_channels(|boot| boot?.execution(id)?.permit.ok())
-        .is_some_and(|p| p.project_run.is_some() && p.gate().current().epoch().is_some())
+    project_status(id) == Some(true)
+}
+
+fn project_status(id: u64) -> Option<bool> {
+    let Some(view) = with_boot_channels(|boot| boot?.execution(id)) else {
+        return Some(false);
+    };
+    if view.temporary {
+        return None;
+    }
+    Some(
+        view.permit
+            .is_ok_and(|p| p.project_run.is_some() && p.gate().current().epoch().is_some()),
+    )
 }
 
 pub(crate) fn install_relation() {
     use crate::services::session_host::surface_policy::{AGY, EXECUTOR, HOME, PROJECT, RELATION};
     let _ = EXECUTOR.set(intake_route::current_executor);
-    let _ = PROJECT.set(project_execution);
+    let _ = PROJECT.set(project_status);
     let _ = AGY.set(|id| with_boot_channels(|b| b.is_some_and(|b| b.agy_target(id).is_some())));
     let _ = HOME.set(|id| {
         with_boot_channels(|boot| {
