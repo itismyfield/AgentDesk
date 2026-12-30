@@ -156,9 +156,7 @@ async fn a_project_stop_waits_for_an_unreachable_worker_pg() {
 
 async fn stop_with_session(started: bool, owner: &str) {
     use crate::domain::{ids::ChannelId, provider::ProviderKind};
-    use crate::services::chat::{
-        host_teardown_gate::test_support as host, local_api, mailbox_finish_turn,
-    };
+    use crate::services::chat::{host_teardown_gate::test_support as host, mailbox_finish_turn};
     let world = World::with_sessions().await;
     world.held.send_replace(true);
     world.project("code", thread()).await;
@@ -207,32 +205,30 @@ async fn stop_with_session(started: bool, owner: &str) {
     world
         .until(&path_run, "run", |run| run["outcome"] == "cancelled")
         .await;
-    drop(server);
-    let engine = tick_engine(&world, Some(world.bots()));
-    let tick = async || {
-        local_api::with_scoped_for_tests(world.port, None, engine.tick(&site.config))
-            .await
-            .unwrap();
-        site.get(path).await["project"].take()
-    };
     if owner != world.node {
-        for _ in 0..2 {
-            let waiting = tick().await;
+        let still_waiting = async || {
+            let waiting = site.get(path).await["project"].take();
             assert_eq!(waiting["control"], "stopping");
             assert_eq!(waiting["controls"]["sessions"], 1);
             assert_eq!(waiting["controls"]["edit_denied"], "project_stopping");
-        }
+        };
+        still_waiting().await;
+        world.project("other", headless()).await;
+        world.add("other", "probe", "초안").await;
+        assert_eq!(world.steps("other", "probe").await, PASSED);
+        still_waiting().await;
         hook["instance_id"] = json!(world.node);
         site.done("POST", webhook, hook).await;
     }
-    let stopped = tick().await;
-    assert_eq!(stopped["control"], "stopped");
+    let stopped = world
+        .until(path, "project", |project| project["control"] == "stopped")
+        .await;
     assert_eq!(stopped["controls"]["sessions"], 0);
     assert_eq!(stopped["controls"]["can_resume"], true);
     assert!(stopped["controls"]["edit_denied"].is_null());
     site.done("POST", "/projects/code/resume", json!({"reason":"재개"}))
         .await;
-    world.site.close().await;
+    world.close(server).await;
 }
 
 #[tokio::test]
