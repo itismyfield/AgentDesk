@@ -30,7 +30,7 @@ use crate::db::postgres::connect_test_pool_with_max_connections;
 use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_turn_receipt};
 use crate::github::GitHubAdapter;
 use crate::github::sync::sync_projects_with_adapter;
-use crate::server::routes::queue_api;
+use crate::server::routes::{dispatched_sessions, queue_api};
 use crate::services::chat::decisions::followup;
 use crate::services::chat::local_api::with_scoped_for_tests;
 use crate::services::chat::pg_wakeup::{Topic, subscribe};
@@ -449,6 +449,18 @@ impl World {
     }
 
     pub async fn with_lock(lock: SharedTestEnvLockGuard, edit: impl FnOnce(&mut Value)) -> Self {
+        Self::setup(lock, edit, false).await
+    }
+
+    pub async fn with_sessions() -> Self {
+        Self::setup(acquire_shared_test_env_lock(), |_| (), true).await
+    }
+
+    async fn setup(
+        lock: SharedTestEnvLockGuard,
+        edit: impl FnOnce(&mut Value),
+        sessions: bool,
+    ) -> Self {
         let live = test_live_guard(lock);
         let tools = tempfile::tempdir().unwrap();
         let root = "AGENTDESK_ROOT_DIR";
@@ -464,17 +476,39 @@ impl World {
         let port = listener.local_addr().unwrap().port();
         source["server"] = json!({"port": port});
         edit(&mut source);
-        let site = Site::of(&source).await;
+        let mut site = Site::of(&source).await;
+        let threads = if sessions {
+            let (shared, registry) =
+                crate::services::chat::host_teardown_fixture_test_host::runtime(&site.pool).await;
+            crate::services::chat::host_teardown_gate::test_support::allow_channels(
+                &shared,
+                &[4242],
+            )
+            .await;
+            site.state.health_registry = Some(registry);
+            AtomicU64::new(1_479_671_299_669_000_000)
+        } else {
+            AtomicU64::new(5000)
+        };
         install((*site.config).clone());
+        let close = if sessions {
+            post(dispatched_sessions::force_kill_session)
+        } else {
+            post(close_session)
+        };
         let sessions = Router::new()
             .route("/turns/{channel_id}/cancel", post(queue_api::cancel_turn))
-            .route("/sessions/{key}/force-kill", post(close_session))
+            .route(
+                "/dispatched-sessions/webhook",
+                post(dispatched_sessions::hook_session),
+            )
+            .route("/sessions/{session_key}/force-kill", close)
             .with_state(site.state.clone());
+        site.app = site.app.merge(sessions);
         let api = Router::new()
-            .nest("/api", site.app.clone().merge(sessions))
+            .nest("/api", site.app.clone())
             .into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
-        let threads = AtomicU64::new(5000);
         let parents = std::sync::Mutex::new(std::collections::HashMap::<String, String>::new());
         let deleted: Arc<AtomicU64> = Arc::default();
         let gone = deleted.clone();

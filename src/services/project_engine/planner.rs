@@ -26,6 +26,8 @@ use crate::services::org_schema::project_accounts_enabled;
 use crate::services::provider_usage::{policy, snapshots::refresh_provider_pressure_from_db};
 
 const TEND_LIMIT: Duration = Duration::from_secs(60);
+pub(crate) const PROJECT_STOP: &str = "project stopped";
+type CloseRefusals = BTreeMap<(String, i64, String), String>;
 pub(super) const FINISHED: &str = "SELECT e.seq, i.title FROM project_events e
      JOIN project_items i ON i.uid = e.item_uid AND i.project_id = $1 AND i.eval IS NULL
      WHERE e.kind = 'item_status' AND e.payload->>'status' = 'done'
@@ -51,8 +53,8 @@ struct Room {
 
 pub async fn planner_loop(engine: Engine, wakeups: impl Stream<Item = ()> + Send, most: Duration) {
     refresh_provider_pressure_from_db(&engine.pool).await;
-    let engine = &engine;
-    let tick = |config: Arc<Config>| async move { engine.tick(&config).await };
+    let mut refusals = CloseRefusals::new();
+    let tick = async |config: Arc<Config>| engine.plan_tick(&config, &mut refusals).await;
     each_wakeup(wakeups, most, tick).await;
 }
 
@@ -73,10 +75,10 @@ pub async fn runner_loop(
     );
 }
 
-async fn each_wakeup<F: Future<Output = Result<Option<DateTime<Utc>>>>>(
+async fn each_wakeup(
     wakeups: impl Stream<Item = ()> + Send,
     most: Duration,
-    act: impl Fn(Arc<Config>) -> F,
+    mut act: impl AsyncFnMut(Arc<Config>) -> Result<Option<DateTime<Utc>>>,
 ) {
     let wakeups = wakeups.fuse();
     tokio::pin!(wakeups);
@@ -301,6 +303,14 @@ impl Engine {
     }
 
     pub async fn tick(&self, config: &Config) -> Result<Option<DateTime<Utc>>> {
+        self.plan_tick(config, &mut CloseRefusals::new()).await
+    }
+
+    async fn plan_tick(
+        &self,
+        config: &Config,
+        refusals: &mut CloseRefusals,
+    ) -> Result<Option<DateTime<Utc>>> {
         if crate::db::global_stop::current(&self.pool).await?.is_some() {
             return Ok(None);
         }
@@ -361,7 +371,7 @@ impl Engine {
                 tracing::warn!(project=%project.id,%error,"rule review deferred");
             }
         }
-        self.close_sessions(&opened, &projects).await?;
+        self.close_sessions(&opened, &projects, refusals).await?;
         Ok(next)
     }
 
@@ -654,7 +664,13 @@ impl Engine {
             .any(|run| run.item_uid == open.item.uid && room.active(run))
     }
 
-    async fn close_sessions(&self, opened: &[Open], projects: &[Project]) -> Result<()> {
+    async fn close_sessions(
+        &self,
+        opened: &[Open],
+        projects: &[Project],
+        refusals: &mut CloseRefusals,
+    ) -> Result<()> {
+        let mut current = CloseRefusals::new();
         for project in projects.iter().filter(|by| by.control == Control::Stopping) {
             let busy = |open: &Open| open.project.id == project.id;
             if opened.iter().any(busy) {
@@ -664,14 +680,17 @@ impl Engine {
             let sessions = projects::sessions(&mut conn, &project.id).await?;
             drop(conn);
             for session in sessions {
-                if let Err(error) =
-                    (self.agent_ports.close_session)(&session, "project stopped").await
-                {
-                    tracing::warn!(project = %project.id, %error, "project session not closed");
+                if let Err(error) = (self.agent_ports.close_session)(&session, PROJECT_STOP).await {
+                    let key = (project.id.clone(), project.control_epoch, session);
+                    if refusals.get(&key) != Some(&error) {
+                        tracing::warn!(project = %project.id, %error, "project session not closed");
+                    }
+                    current.insert(key, error);
                 }
             }
             runs::close_down(&self.pool, &project.id).await?;
         }
+        *refusals = current;
         Ok(())
     }
 }

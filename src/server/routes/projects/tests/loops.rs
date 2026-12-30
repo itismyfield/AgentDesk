@@ -140,6 +140,102 @@ async fn a_turn_that_cannot_start_follows_changes_and_fails_after_ten_minutes_pg
 }
 
 #[tokio::test]
+async fn a_project_stop_disconnects_a_session_that_never_started_pg() {
+    stop_with_session(false, "here").await;
+}
+
+#[tokio::test]
+async fn a_project_stop_disconnects_a_turn_confirmed_gone_on_its_worker_pg() {
+    stop_with_session(true, "here").await;
+}
+
+#[tokio::test]
+async fn a_project_stop_waits_for_an_unreachable_worker_pg() {
+    stop_with_session(true, "unreachable").await;
+}
+
+async fn stop_with_session(started: bool, owner: &str) {
+    use crate::domain::{ids::ChannelId, provider::ProviderKind};
+    use crate::services::chat::{
+        host_teardown_gate::test_support as host, local_api, mailbox_finish_turn,
+    };
+    let world = World::with_sessions().await;
+    world.held.send_replace(true);
+    world.project("code", thread()).await;
+    world.add("code", "fix", "초안").await;
+    let server = world.serve(SOON);
+    let run = world
+        .until("/project-runs", "runs", |runs| {
+            runs[0]["state"] == "consumed" && runs[0]["evidence"]["thread_id"].is_string()
+        })
+        .await[0]
+        .take();
+    let thread = run["evidence"]["thread_id"].as_str().unwrap();
+    let channel = ChannelId::new(thread.parse().unwrap());
+    let site = &world.site;
+    let registry = site.state.health_registry.as_ref().unwrap();
+    let provider = ProviderKind::Claude;
+    let shared = registry
+        .shared_for_provider_on_channel(&provider, ChannelId::new(4242))
+        .await
+        .unwrap();
+    let key = host::channel_key(&shared, &format!("AgentDesk-claude-4242-t{thread}"));
+    let mut hook = json!({"session_key":key, "instance_id":owner, "name":"4242",
+        "provider":"claude", "channel_id":thread, "thread_channel_id":thread,
+        "identity_kind":"discord_channel", "discord_token_hash":shared.token_hash, "status":"idle"});
+    if started {
+        let token = host::nameless_turn(&shared, channel).await;
+        hook["status"] = json!("turn_active");
+        hook["turn_start_nonce"] = json!(token.turn_nonce().unwrap());
+    }
+    let webhook = "/dispatched-sessions/webhook";
+    site.done("POST", webhook, hook.clone()).await;
+    let path = "/projects/code";
+    assert_eq!(site.get(path).await["project"]["controls"]["sessions"], 1);
+    if started {
+        mailbox_finish_turn(&shared, &provider, channel).await;
+        assert!(!host::mailbox_turn_active(&shared, channel).await);
+    }
+    site.done(
+        "POST",
+        "/projects/code/stop",
+        json!({"mode":"immediate","reason":"점검"}),
+    )
+    .await;
+    world.held.send_replace(false);
+    let path_run = format!("/project-runs/{}", run["id"].as_str().unwrap());
+    world
+        .until(&path_run, "run", |run| run["outcome"] == "cancelled")
+        .await;
+    drop(server);
+    let engine = tick_engine(&world, Some(world.bots()));
+    let tick = async || {
+        local_api::with_scoped_for_tests(world.port, None, engine.tick(&site.config))
+            .await
+            .unwrap();
+        site.get(path).await["project"].take()
+    };
+    if owner != world.node {
+        for _ in 0..2 {
+            let waiting = tick().await;
+            assert_eq!(waiting["control"], "stopping");
+            assert_eq!(waiting["controls"]["sessions"], 1);
+            assert_eq!(waiting["controls"]["edit_denied"], "project_stopping");
+        }
+        hook["instance_id"] = json!(world.node);
+        site.done("POST", webhook, hook).await;
+    }
+    let stopped = tick().await;
+    assert_eq!(stopped["control"], "stopped");
+    assert_eq!(stopped["controls"]["sessions"], 0);
+    assert_eq!(stopped["controls"]["can_resume"], true);
+    assert!(stopped["controls"]["edit_denied"].is_null());
+    site.done("POST", "/projects/code/resume", json!({"reason":"재개"}))
+        .await;
+    world.site.close().await;
+}
+
+#[tokio::test]
 async fn a_project_stopped_before_a_turn_begins_starts_it_once_after_resuming_pg() {
     let mut world = World::open().await;
     world.held.send_replace(true);
