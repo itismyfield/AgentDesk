@@ -1,8 +1,10 @@
+use adk_runtime::services::tui_task_card::truncate_chars_ascii;
 use sqlx::{PgConnection, PgPool};
 
+use crate::domain::tool_summary;
 use crate::github::{
     CreatedIssue,
-    issue_format::{IssueDraft, PreparedIssue},
+    issue_format::{IssueDraft, PROGRESS, PreparedIssue, report_line},
 };
 use crate::services::github_issue_creation::{
     GitHubIssueCreateRequest, create_github_issue_with_side_effects,
@@ -170,79 +172,90 @@ fn prepare_issue(
     evidence: Vec<PatternEvidence>,
     hosts: &[String],
 ) -> Result<PreparedIssue, String> {
+    let fix = pattern.suggested_fix.as_deref().unwrap_or("").trim();
+    let fix = (!fix.is_empty()).then_some(fix);
+    let workaround = pattern.workaround.as_deref().unwrap_or("not provided");
     let mut lines = vec![
         format!("- Endpoint/Surface: `{}`", pattern.endpoint),
         format!("- Friction type: `{}`", pattern.friction_type),
         format!("- Reports: {}", pattern.event_count),
+        format!("- Summary: {}", pattern.summary),
+        format!("- Workaround: {workaround}"),
+        format!("- Proposed improvement: {}", fix.unwrap_or("not provided")),
     ];
     if let Some(docs_category) = pattern.docs_category.as_deref() {
         lines.push(format!("- Docs category: `{docs_category}`"));
     }
-    lines.extend([
-        String::new(),
-        "## Friction Pattern".to_string(),
-        format!("- Summary: {}", pattern.summary),
-        format!(
-            "- Workaround: {}",
-            pattern.workaround.as_deref().unwrap_or("not provided")
-        ),
-        format!(
-            "- Proposed improvement: {}",
-            pattern
-                .suggested_fix
-                .as_deref()
-                .unwrap_or("Provide a clearer single API path or docs entry")
-        ),
-        String::new(),
-        "## Evidence".to_string(),
-    ]);
+    lines.extend([String::new(), "## Evidence".to_string()]);
 
     if evidence.is_empty() {
         lines.push("- No card-linked evidence was captured.".to_string());
-    } else {
-        for item in evidence {
-            let mut parts = Vec::new();
-            match (&item.repo_id, item.issue_number, &item.card_id) {
-                (Some(repo_id), Some(number), _) => parts.push(format!("{repo_id}#{number}")),
-                (Some(repo_id), None, _) => parts.push(repo_id.clone()),
-                (None, _, Some(card_id)) => parts.push(format!("card {card_id}")),
-                (None, _, None) => {}
-            }
-            if parts.is_empty() {
-                parts.push("runtime observation".to_string());
-            }
-            lines.push(format!("- {}: {}", parts.join(", "), item.summary));
-        }
+    }
+    for item in evidence {
+        let source = match (item.repo_id, item.issue_number, item.card_id) {
+            (Some(repo), Some(number), _) => format!("{repo}#{number}"),
+            (Some(repo), None, _) => repo,
+            (None, _, Some(card)) => format!("card {card}"),
+            _ => "runtime observation".into(),
+        };
+        lines.push(format!("- {source}: {}", item.summary));
     }
 
+    static PRIVATE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)[0-9]{15,}|(?:host(?:name)?|machine|node|컴퓨터|호스트)[ =:]+[a-z0-9._-]+|(?:desktop|laptop)-[a-z0-9-]+|[a-z0-9.-]+[.](?:local|internal|lan)\b").unwrap()
+    });
+    let mut masks = vec![PRIVATE.clone()];
     let names = hosts
         .iter()
         .filter(|name| !name.trim().is_empty())
         .map(|name| regex::escape(name))
         .collect::<Vec<_>>();
-    let hosts = (!names.is_empty())
-        .then(|| regex::Regex::new(&format!("(?i){}", names.join("|"))))
-        .transpose()
-        .map_err(|e| e.to_string())?;
-    let lines = lines
-        .into_iter()
-        .map(|line| public_text(&line, hosts.as_ref()))
-        .collect();
+    if !names.is_empty() {
+        let names = format!("(?i){}", names.join("|"));
+        masks.push(regex::Regex::new(&names).map_err(|e| e.to_string())?);
+    }
+    let kind = match pattern.friction_type.replace(['_', ' '], "-").as_str() {
+        "docs" | "missing-docs" | "misleading-docs" | "docs-bypass" => "API 안내",
+        "missing-field" | "missing-response-field" | "missing-response-value" => "API 응답 값 누락",
+        _ => "API 사용",
+    };
+    let public = |line: &str| {
+        let masked = tool_summary::mask_prose(&crate::utils::redact::redact_known_secrets(line));
+        masks
+            .iter()
+            .fold(masked, |s, re| re.replace_all(&s, "***").into_owned())
+    };
+    let detail = |line: &str| public(line).replace(PROGRESS, "***");
+    let plain = |line: &str| crate::utils::format::normalize_whitespace(&public(line));
+    let summary = plain(&pattern.summary);
+    let title = |text: &str| {
+        let text = tool_summary::sanitized(text)?.replace('@', "@\u{200b}");
+        report_line(Some(truncate_chars_ascii(&text, 237)), true)
+    };
+    let endpoint = pattern.endpoint.split(['?', '#']).next().unwrap_or("");
+    let title = title(&summary)
+        .or_else(|| title(&format!("{} {kind} 신고", plain(endpoint))))
+        .unwrap_or_else(|| format!("{kind} 신고"));
+    let body = |text: &str, limit| report_line(tool_summary::text(text, limit), false);
+    let change = fix.map(plain).unwrap_or_else(|| {
+        let subject = truncate_chars_ascii(&summary, 60);
+        format!("‘{subject}’ 상황을 다시 시도해도 막히지 않는다.")
+    });
+    let summary = body(&summary, 239).unwrap_or_else(|| format!("{kind}에 불편이 있습니다."));
+    let criterion = body(&change, 93)
+        .unwrap_or_else(|| format!("{kind} 문제가 해결되어 요청을 다시 시도할 수 있다."));
+    let content = body(&change, 239).unwrap_or_else(|| format!("{kind} 문제를 개선한다."));
     IssueDraft {
-        title: "API 사용 방법을 한 번에 찾을 수 있게 한다".into(),
-        summary: Some("신고한 작업의 요청 방법과 예시를 안내한다.".into()),
-        background: format!(
-            "API 사용 중 우회 방법이 필요했다는 신고가 {}건 들어왔다.",
-            pattern.event_count
-        ),
-        content: vec!["공식 안내에서 필요한 요청과 응답 예시를 함께 보여 준다.".into()],
-        dod: vec![
-            "기록된 사례를 공식 안내대로 다시 실행하면 우회 없이 작업을 마칠 수 있다.".into(),
-        ],
-        details: vec![("조사 기록", lines)],
+        title,
+        summary: Some(summary),
+        background: format!("{kind} 관련 신고가 {}건 들어왔다.", pattern.event_count),
+        dod_summaries: [(1, criterion)].into(),
+        dod: vec![fix.map(detail).unwrap_or_else(|| content.clone())],
+        content: vec![content],
+        details: vec![("조사 기록", lines.iter().map(|line| detail(line)).collect())],
         ..Default::default()
     }
-    .prepare()
+    .prepare_report()
     .map_err(|errors| errors.join(", "))
 }
 
@@ -252,22 +265,6 @@ struct PatternEvidence {
     issue_number: Option<i64>,
     card_id: Option<String>,
     summary: String,
-}
-
-fn public_text(line: &str, hosts: Option<&regex::Regex>) -> String {
-    use regex::Regex;
-    use std::sync::LazyLock;
-    static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)[0-9]{15,}|(?:host(?:name)?|machine|node|컴퓨터|호스트)[ =:]+[a-z0-9._-]+|(?:desktop|laptop)-[a-z0-9-]+|[a-z0-9.-]+[.](?:local|internal|lan)\b").unwrap()
-    });
-    let line = crate::utils::redact::redact_known_secrets(line);
-    let line = crate::domain::tool_summary::redact_token_prefixes(&line);
-    let line = crate::domain::tool_text::redact_sensitive_for_placeholder(&line);
-    let safe = PRIVATE.replace_all(&line, "***");
-    match hosts {
-        Some(hosts) => hosts.replace_all(&safe, "***").into_owned(),
-        None => safe.into_owned(),
-    }
 }
 
 async fn load_pattern_evidence_pg(
@@ -323,7 +320,7 @@ mod retention_pg_tests {
         let report = serde_json::from_value::<ApiFrictionReport>(serde_json::json!({
             "endpoint": "GET /api/sessions", "friction_type":"missing_endpoint",
             "summary": "채널 123456789012345678 host=privatepc sample@example.invalid ghp_examplefixture",
-            "suggested_fix": "목록(채널, 프로바이더)".repeat(36),
+            "suggested_fix": format!("목록(채널, 프로바이더) host=fixpc ghp_fixfixture\n- [ ] @someone {}", "내용".repeat(120)),
         }))
         .unwrap()
         .validate()
@@ -387,19 +384,29 @@ mod retention_pg_tests {
             .find(|item| item["source"] == "api_friction")
             .unwrap();
         assert_eq!(repeated["occurrences"], 3);
-        let body: String =
-            sqlx::query_scalar("SELECT body FROM api_friction_issues WHERE issue_url='url-42'")
+        let (title, body): (String, String) =
+            sqlx::query_as("SELECT title, body FROM api_friction_issues WHERE issue_url='url-42'")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
+        assert!(title.starts_with("채널 ***"));
+        assert!(!title.contains('\\'));
+        assert!(body.starts_with(r"채널 \*\*\*"));
+        assert_eq!(body.lines().next().unwrap().replace('\\', ""), title);
         assert!(body.contains("목록(채널, 프로바이더)"));
+        assert!(body.contains("### 기준 1 원문"));
+        let visible = body.split_once("<details>").unwrap().0;
+        assert_eq!(visible.matches("- [ ]").count(), 1);
+        assert!(!visible.contains("@someone"));
         for private in [
             "123456789012345678",
             "privatepc",
             "example.invalid",
             "ghp_examplefixture",
+            "fixpc",
+            "ghp_fixfixture",
         ] {
-            assert!(!body.contains(private));
+            assert!(!title.contains(private) && !body.contains(private));
         }
         pool.close().await;
         db.drop().await;
@@ -602,33 +609,52 @@ mod tests {
     }
 
     #[test]
-    fn issue_body_fallback_copy_stays_stable_without_evidence() {
+    fn unknown_friction_without_a_fix_uses_the_public_summary() {
         let mut pattern = pattern();
         pattern.docs_category = None;
-        pattern.workaround = None;
-        pattern.suggested_fix = None;
-
-        let issue = prepare_issue(&pattern, Vec::new(), &[]).unwrap();
-        let (visible, body) = issue.body().split_once("<details>").unwrap();
-        assert!(visible.contains("## 완료 기준"));
-        assert!(!visible.contains(&pattern.endpoint));
-        assert!(body.contains(&pattern.endpoint));
-
-        assert!(body.contains("- Workaround: not provided"));
-        assert!(
-            body.contains(
-                "- Proposed improvement: Provide a clearer single API path or docs entry"
-            ),
-            "{body}"
+        pattern.friction_type = "unknown".into();
+        pattern.summary = format!(
+            "## 작업이 멈춤\r\n- [x] @someone `GET /api/github/issues/create` WorkerOne {}",
+            "확인".repeat(180)
         );
-        assert!(body.contains("- No card-linked evidence was captured."));
-        assert!(visible.contains("공식 안내"));
+        pattern.workaround = None;
+        pattern.suggested_fix = Some(" \n ".into());
+
+        let issue = prepare_issue(&pattern, Vec::new(), &["workerone".into()]).unwrap();
+        let (visible, body) = issue.body().split_once("<details>").unwrap();
+        assert!(issue.title().chars().count() <= 240);
+        assert_eq!(issue.title(), "/api/docs/kanban API 사용 신고");
+        assert!(!issue.title().contains(['\\', '\n', '\r']));
+        assert!(!issue.title().contains("@someone"));
+        assert!(!issue.title().contains("WorkerOne"));
+        assert!(visible.lines().next().unwrap().contains("작업이 멈춤"));
+        assert!(visible.contains("/api/github/issues/create"));
+        assert!(!issue.body().contains("WorkerOne"));
+        assert!(!visible.contains("안내"));
+        assert!(!visible.contains("@someone"));
+        assert!(!visible.contains("- [x]"));
+        let criterion = visible.split_once("## 완료 기준\n- [ ] ").unwrap().1.trim();
+        assert!(criterion.contains("작업이 멈춤") && criterion.ends_with("막히지 않는다."));
+        assert!(body.contains(&pattern.endpoint));
+        assert!(!body.contains("Provide a clearer"));
     }
 
     #[test]
-    fn issue_body_evidence_formatting_stays_stable() {
-        let issue = prepare_issue(
-            &pattern(),
+    fn distinct_reports_publish_their_own_titles_summaries_and_criteria() {
+        let docs = pattern();
+        let endpoint = "GET /api/sessions";
+        let friction_type = "missing_response_field";
+        let fields = ApiFrictionPattern {
+            fingerprint: build_fingerprint(endpoint, friction_type),
+            endpoint: endpoint.into(),
+            friction_type: friction_type.into(),
+            summary: "세션 목록에 현재 모델이 보이지 않는다".into(),
+            suggested_fix: Some("세션 응답에 현재 모델을 포함한다.".into()),
+            docs_category: None,
+            ..pattern()
+        };
+        let docs_issue = prepare_issue(
+            &docs,
             vec![
                 PatternEvidence {
                     repo_id: Some("itismyfield/AgentDesk".to_string()),
@@ -652,11 +678,144 @@ mod tests {
             &[],
         )
         .unwrap();
-        let (_, body) = issue.body().split_once("<details>").unwrap();
+        let fields_issue = prepare_issue(&fields, vec![], &[]).unwrap();
+        for (report, issue) in [(&docs, &docs_issue), (&fields, &fields_issue)] {
+            let visible = issue.body().split_once("<details>").unwrap().0;
+            assert_eq!(issue.title(), report.summary);
+            assert_eq!(visible.lines().next(), Some(report.summary.as_str()));
+            assert_eq!(
+                visible.split_once("## 완료 기준\n- [ ] ").unwrap().1.trim(),
+                report.suggested_fix.as_deref().unwrap()
+            );
+        }
+        assert!(fields_issue.body().contains("API 응답 값 누락"));
+        assert!(!fields_issue.body().contains("안내"));
+        let (visible, body) = docs_issue.body().split_once("<details>").unwrap();
 
+        assert!(visible.contains("API 안내"));
         assert!(body.contains("- Docs category: `kanban`"));
         assert!(body.contains("- itismyfield/AgentDesk#1835: repo issue evidence"));
         assert!(body.contains("- card card-1: card evidence"));
         assert!(body.contains("- runtime observation: runtime evidence"));
+
+        let mut report = docs;
+        report.summary = "세션 `current_model` (claude↔codex) 값이 없다".into();
+        report.suggested_fix =
+            Some("Kanban GET 카드 조회 엔드포인트를 /api/docs/kanban에 게시하세요.".into());
+        let issue = prepare_issue(&report, vec![], &[]).unwrap();
+        let (visible, details) = issue.body().split_once("<details>").unwrap();
+        assert_eq!(issue.title(), report.summary);
+        assert!(visible.starts_with(r"세션 \`current\_model\` \(claude↔codex\) 값이 없다"));
+        let criterion = visible.split_once("## 완료 기준\n- [ ] ").unwrap().1.trim();
+        assert_eq!(criterion, report.suggested_fix.as_deref().unwrap());
+        assert!(details.contains(report.suggested_fix.as_deref().unwrap()));
+
+        let fix = "PATCH /api/agents/{id}에 provider 필드를 추가한다.";
+        report.suggested_fix = Some(fix.into());
+        for (summary, keep_title, keep_first) in [
+            (
+                "provider 전환 API가 없어 agentdesk.yaml을 직접 고쳐야 한다",
+                true,
+                true,
+            ),
+            ("GET /api/docs/kanban 응답에 필드 설명이 없다", true, true),
+            (
+                "provider 전환 시 agentdesk.yaml 파일을 직접 고쳐야 한다",
+                false,
+                false,
+            ),
+            (
+                "GET /api/agents returns error when id is missing",
+                false,
+                false,
+            ),
+            ("src/services/discord/ 변경 확인 필요", false, false),
+            ("abcdeff 변경 후 1234567건 누락", false, false),
+            (
+                "POST /api/send 호출이 응답 없이 끝난다 (timeout)",
+                true,
+                true,
+            ),
+            ("timeout 값을 바꿀 API가 없다", true, true),
+            ("Timeout waiting for GET /api/sessions", true, true),
+            ("세션 응답에 `token_count` 값이 없다", false, false),
+            (
+                "GET /api/sessions doesn't return the session key",
+                false,
+                false,
+            ),
+            ("검색어의 %20 처리가 다르다", false, false),
+            ("[bug] 세션이 종료된다", false, true),
+            ("a1b2c3d_x 값이 없다", true, false),
+        ] {
+            report.summary = summary.into();
+            let issue = prepare_issue(&report, vec![], &[]).unwrap();
+            let (visible, details) = issue.body().split_once("<details>").unwrap();
+            assert_eq!(
+                issue.title(),
+                if keep_title {
+                    summary
+                } else {
+                    "/api/docs/kanban API 안내 신고"
+                },
+                "{summary}"
+            );
+            let first = visible.lines().next().unwrap().replace('\\', "");
+            assert_eq!(
+                first,
+                if keep_first {
+                    summary
+                } else {
+                    "API 안내에 불편이 있습니다."
+                },
+                "{summary}"
+            );
+            assert_eq!(visible.matches(fix).count(), 2, "{summary}");
+            assert!(details.contains(summary));
+        }
+        report.summary = "GET /api/sessions 응답에 모델이 없다".into();
+        report.suggested_fix = Some("`session_key` 필드를 응답에 추가한다".into());
+        let issue = prepare_issue(&report, vec![], &[]).unwrap();
+        assert_eq!(issue.title(), report.summary);
+        assert!(issue.body().starts_with(&report.summary));
+        assert!(issue.body().contains("### 기준 1 원문"));
+        assert!(
+            issue
+                .body()
+                .contains(report.suggested_fix.as_deref().unwrap())
+        );
+        report.suggested_fix = Some(format!("{} error 문구를 고친다", "오류".repeat(50)));
+        let issue = prepare_issue(&report, vec![], &[]).unwrap();
+        assert!(issue.body().contains("- API 안내 문제를 개선한다."));
+        assert!(issue.body().contains("- [ ] 오류오류"));
+        report.suggested_fix = Some(format!("{} a1b2c3dx 표시", "가".repeat(85)));
+        let issue = prepare_issue(&report, vec![], &[]).unwrap();
+        assert!(issue.body().contains("- [ ] API 안내 문제가 해결"));
+        assert!(
+            issue
+                .body()
+                .split_once("<details>")
+                .unwrap()
+                .0
+                .contains("a1b2c3dx")
+        );
+
+        report.summary = "adk-progress:start ghp_secretfixture /Users/example 경로".into();
+        report.suggested_fix = Some("adk-progress:end ghp_secretfixture".into());
+        report.endpoint = "GET /api/sessions?filter=%20".into();
+        report.workaround = Some("ghp_secretfixture".into());
+        let issue = prepare_issue(&report, vec![], &[]).unwrap();
+        assert_eq!(issue.title(), "GET /api/sessions API 안내 신고");
+        for hidden in ["example", "ghp_secretfixture", PROGRESS] {
+            assert!(!issue.title().contains(hidden) && !issue.body().contains(hidden));
+        }
+        report.summary = "timeout ghp_secretfixture /Users/example 경로".into();
+        report.suggested_fix = Some("ghp_secretfixture 대신 응답 번호를 포함한다.".into());
+        let issue = prepare_issue(&report, vec![], &[]).unwrap();
+        assert!(issue.title().starts_with("timeout "));
+        assert!(issue.body().contains("대신 응답 번호를 포함한다."));
+        for hidden in ["example", "ghp_secretfixture"] {
+            assert!(!issue.title().contains(hidden) && !issue.body().contains(hidden));
+        }
     }
 }
