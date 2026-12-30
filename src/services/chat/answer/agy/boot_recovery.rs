@@ -13,7 +13,10 @@ use crate::services::session_host::{
     thread_launch::placed_elsewhere,
 };
 use crate::services::tui_o::channel_policy::BootChannels;
-use crate::services::tui_o::cutover::{self, intake_route::relay_gate};
+use crate::services::tui_o::cutover::{
+    self,
+    intake_route::{provider_kind, relay_gate},
+};
 use crate::services::tui_o::ownership::OwnershipGate;
 use serde_json::Value;
 use std::future::Future;
@@ -166,19 +169,43 @@ pub struct RecoveryTurn {
     pub waiting: bool,
 }
 
-pub(super) async fn selected_destination(snapshot: &BootChannels, channel: u64) -> bool {
-    if snapshot.agy_target(channel).is_some() {
-        return true;
+pub(super) async fn recovery_fence(
+    snapshot: &BootChannels,
+    provider: &ProviderKind,
+    channel: u64,
+) -> Option<(Arc<OwnershipGate>, u64)> {
+    let agy = *provider == ProviderKind::Antigravity;
+    if agy {
+        if snapshot.agy_target(channel).is_some() {
+            return fence(snapshot, provider, channel);
+        }
+    } else if let Some(kind) = snapshot.kind(channel) {
+        if kind != provider_kind(provider.as_str())? {
+            return None;
+        }
+        return fence(snapshot, provider, channel);
+    } else if let Some(current) = fence(snapshot, provider, channel) {
+        return Some(current);
     }
     if channel == 0 || snapshot.configured_binding(channel) {
-        return false;
+        return None;
     }
-    let Some(lookup) =
-        crate::services::tui_o::cutover::channel_lookup(ProviderKind::Antigravity.as_str())
-    else {
-        return false;
-    };
-    matches!(lookup(channel).await, Ok(Some(read)) if read.id.get()==channel && snapshot.record_agy_thread(&read))
+    let lookup = cutover::channel_lookup(provider.as_str())?;
+    let read = lookup(channel).await.ok()??;
+    if read.id.get() != channel {
+        return None;
+    }
+    if agy {
+        snapshot.record_agy_thread(&read).then_some(())?;
+    } else {
+        let parent =
+            crate::services::session_host::surface_policy::VerifiedSurface::checked_parent(&read)?;
+        if snapshot.kind(parent)? != provider_kind(provider.as_str())? {
+            return None;
+        }
+        cutover::record_thread_child(&read).then_some(())?;
+    }
+    fence(snapshot, provider, channel)
 }
 
 pub(super) async fn check_owner(
@@ -270,10 +297,7 @@ where
         let Ok(nonce) = uuid::Uuid::parse_str(&record.execution_nonce) else {
             continue;
         };
-        if !streams && !selected_destination(&snapshot, channel).await {
-            continue;
-        }
-        let Some((gate, epoch)) = fence(&snapshot, provider, channel) else {
+        let Some((gate, epoch)) = recovery_fence(&snapshot, provider, channel).await else {
             continue;
         };
         let still_owned = async |record: &HostedExecution, timer| {
@@ -481,12 +505,10 @@ where
         }
     }
     for channel in journals {
-        let selected = if streams {
-            owned.contains(&channel)
-        } else {
-            selected_destination(&snapshot, channel).await
-        };
-        let Some((gate, epoch)) = fence(&snapshot, provider, channel).filter(|_| selected) else {
+        if streams && !owned.contains(&channel) {
+            continue;
+        }
+        let Some((gate, epoch)) = recovery_fence(&snapshot, provider, channel).await else {
             continue;
         };
         if let Err(error) =
@@ -572,11 +594,9 @@ async fn take_over_pending<M>(
         let Some((channel, ..)) = relay_source(&record) else {
             continue;
         };
-        if *scope.provider == ProviderKind::Antigravity
-            && !selected_destination(snapshot, channel).await
-        {
+        let Some((gate, epoch)) = recovery_fence(snapshot, scope.provider, channel).await else {
             continue;
-        }
+        };
         let displaced = moved(snapshot, channel, &record);
         if !displaced {
             let pending = record.clone();
@@ -587,9 +607,6 @@ async fn take_over_pending<M>(
                 continue;
             }
         }
-        let Some((gate, epoch)) = fence(snapshot, scope.provider, channel) else {
-            continue;
-        };
         let Ok(Some(host)) = permit(channel) else {
             continue;
         };
@@ -865,12 +882,7 @@ where
     if cancel.is_some_and(|expected| !expected.same(&turn)) {
         return Ok(false);
     }
-    if *scope.provider == ProviderKind::Antigravity
-        && !selected_destination(snapshot, channel).await
-    {
-        return Ok(false);
-    }
-    let Some((gate, epoch)) = fence(snapshot, scope.provider, channel) else {
+    let Some((gate, epoch)) = recovery_fence(snapshot, scope.provider, channel).await else {
         return Ok(false);
     };
     let mut resolved_source = None;

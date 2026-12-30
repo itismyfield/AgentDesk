@@ -37,8 +37,7 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
         let dest = id.parse::<NonZeroU64>().ok()?;
         let conversation = Uuid::parse_str(&raw).ok()?;
         let channel = dest.get();
-        selected_destination(&boot, channel).await.then_some(())?;
-        let (gate, epoch) = fence(&boot, scope.provider, channel)?;
+        let (gate, epoch) = recovery_fence(&boot, scope.provider, channel).await?;
         let registered = || registration(channel).is_some_and(|r| r.native_session == raw);
         let (execution, host, mut window) = match HostedRecord::decode(record.as_ref()) {
             HostedRecord::Known(r)
