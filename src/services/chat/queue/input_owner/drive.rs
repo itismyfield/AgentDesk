@@ -879,8 +879,6 @@ async fn next_grant<'a>(
         && let Some(seat) =
             crate::services::agy_acp::recorded_steering::active_for(channel, Antigravity.as_str())
     {
-        // A wake can already be delivering the older input when a live offer
-        // drains the queue. Wait for that handoff before checking the front.
         order = Some(lane.steering.lock().await);
         crate::db::agents::can_join_turn(pool, channel, Antigravity.as_str())
             .await

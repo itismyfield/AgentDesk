@@ -185,7 +185,6 @@ pub(super) async fn check_refs(
     }
     let mut total = 0;
     for reference in refs {
-        // A waiting message can change providers. Its bundle keeps the original identity.
         if reference.identity.channel_id != channel {
             return Err(ReadError::Rejected(
                 "attachment reference belongs to another channel".into(),

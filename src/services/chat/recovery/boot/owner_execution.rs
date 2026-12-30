@@ -326,7 +326,6 @@ fn local_channels(
         .proactive_channels()
         .into_iter()
         .chain(snapshot.agy_destinations())
-        // A remote thread needs its execution permit restored before it can host output.
         .filter(|&channel| snapshot.pane(channel, provider.as_str()).is_some())
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
