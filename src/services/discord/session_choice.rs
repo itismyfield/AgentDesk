@@ -327,11 +327,13 @@ pub(super) async fn active_project_thread(
 fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     use BlockedKind::*;
     if window.first_screen && window.record.is_none() {
+        let text = "시작하지 못함 · Claude에서 시작 신호가 오지 않았어요. 작업을 실행한 컴퓨터에서 Claude 창을 열고 로그인, 폴더 신뢰, 첫 안내 중 화면에 나온 절차를 마쳐 주세요. 시작 신호가 오면 작업을 이어 가요.";
         return project.then(|| Prompt {
             first_screen: true,
             missing_start: true,
             title: "Claude 시작 대기".into(),
-            waiting: Some("시작하지 못함 · Claude에서 시작 신호가 오지 않았어요. 작업을 실행한 컴퓨터에서 Claude 창을 열고 로그인, 폴더 신뢰, 첫 안내 중 화면에 나온 절차를 마쳐 주세요. 시작 신호가 오면 작업을 이어 가요.".into()),
+            text: text.into(),
+            waiting: Some(text.into()),
             ..Default::default()
         });
     }
