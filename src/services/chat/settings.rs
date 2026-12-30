@@ -47,6 +47,7 @@ pub use validation::{
     validate_bot_channel_routing_with_provider_channel,
 };
 pub use validation::{direct_role_binding, resolve_role_binding};
+pub(super) use write::lock_bot_settings;
 pub use write::save_bot_settings;
 
 fn find_bot_settings_entry<'a>(

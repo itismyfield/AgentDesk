@@ -241,17 +241,22 @@ fn save_runtime_bot_settings_checked(
     write_bytes_atomically(path, &rendered)
 }
 
-fn try_save_bot_settings(
-    token: &str,
-    settings: &DiscordBotSettings,
-    require_auth: bool,
-) -> std::io::Result<()> {
+pub(in crate::services::chat) fn lock_bot_settings() -> std::io::Result<(PathBuf, ConfigLock)> {
     let json_path = bot_settings_path()
         .ok_or_else(|| std::io::Error::other("settings runtime 경로를 찾을 수 없습니다"))?;
     if let Some(parent) = json_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let _saving = ConfigLock::acquire(&json_path, SETTINGS_LOCK_WAIT)?;
+    let saving = ConfigLock::acquire(&json_path, SETTINGS_LOCK_WAIT)?;
+    Ok((json_path, saving))
+}
+
+fn try_save_bot_settings(
+    token: &str,
+    settings: &DiscordBotSettings,
+    require_auth: bool,
+) -> std::io::Result<()> {
+    let (json_path, _saving) = lock_bot_settings()?;
     let yaml_path = super::config_path_for_write();
     let yaml_snapshot = yaml_path
         .as_ref()
@@ -499,7 +504,8 @@ mod yaml_write_back_secret_tests {
     #[test]
     fn settings_save_keeps_channel_added_by_agent_setup() {
         use crate::services::chat::agentdesk_config::{
-            AgentSetupConfigInput, AgentSetupConfigMutation, ensure_agent_setup_config,
+            AgentDefinitionEdit, AgentSetupConfigInput, AgentSetupConfigMutation,
+            ensure_agent_setup_config,
         };
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let path = crate::runtime_layout::config_file_path(root.path());
@@ -525,9 +531,13 @@ mod yaml_write_back_secret_tests {
             AgentSetupConfigMutation::Created
         );
         crate::config::save_to_path(&path, &config).unwrap();
+        let mut edit = AgentDefinitionEdit::existing("developer").unwrap().unwrap();
+        edit.agent().name = "Developer".into();
         settings.require_mention_channel_ids.push(101);
         settings.try_save_bot_settings(BOT_TOKEN).unwrap();
+        edit.save().unwrap();
         let saved = crate::config::load_from_path(&path).unwrap();
+        assert_eq!(saved.agents[0].name, "Developer");
         let auth = &saved.discord.bots["main"].auth;
         assert_eq!(auth.require_mention_channel_ids, Some(vec![101]));
         assert_eq!(auth.allowed_channel_ids, Some(vec![101, 202]));
