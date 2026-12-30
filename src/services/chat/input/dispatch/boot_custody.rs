@@ -414,13 +414,13 @@ mod retry {
                     true
                 })
                 .await?;
-                let text = match reason {
-                    Some(TransientIntake::WriterStarting) => STARTING_NOTICE_TEXT,
-                    _ => NOTICE_TEXT,
+                let (title, text) = match reason {
+                    Some(TransientIntake::WriterStarting) => ("대화 준비", STARTING_NOTICE_TEXT),
+                    _ => ("연결 대기", NOTICE_TEXT),
                 };
                 let mut message = direct_intent(channel, text, false);
                 message.nonce = Some(marker.clone());
-                let mut embed = crate::domain::outbound::intent::notice_embed("연결 준비");
+                let mut embed = crate::domain::outbound::intent::notice_embed(title);
                 embed["footer"] = serde_json::json!({"text":marker});
                 message.embed = Some(embed);
                 match shared.outbound()?.deliver(message).await {

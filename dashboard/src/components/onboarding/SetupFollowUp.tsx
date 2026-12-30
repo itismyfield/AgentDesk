@@ -32,7 +32,7 @@ type Health = "ok" | "part" | "broken" | "off";
 const HEALTH: Record<Health, [DotTone, string, string]> = {
   ok: ["ok", "정상", "OK"],
   part: ["warn", "일부", "Partial"],
-  broken: ["err", "고장", "Broken"],
+  broken: ["err", "오류", "Broken"],
   off: ["neutral", "꺼짐", "Off"],
 };
 
@@ -263,8 +263,8 @@ export function SetupFollowUp({ channel, tr }: { channel?: string; tr: Tr }) {
           {memory.first_message ? (
             <>
               <ol className="m-0 pl-5 text-[13px] leading-6">
-                <li>{tr("서버를 재시작하세요: ", "Restart the server: ")}<code>agentdesk restart-dcserver</code></li>
-                <li>{tr(`${channel ? `#${channel}` : "에이전트"} 채널에 아래 글을 붙여 넣으세요.`, `Paste the text below into ${channel ? `#${channel}` : "the agent's channel"}.`)}</li>
+                <li>{tr("다음 명령으로 서버를 다시 시작해 주세요. ", "Restart the server: ")}<code>agentdesk restart-dcserver</code></li>
+                <li>{tr(`${channel ? `#${channel}` : "에이전트"} 채널에 아래 글을 붙여 넣어 주세요.`, `Paste the text below into ${channel ? `#${channel}` : "the agent's channel"}.`)}</li>
               </ol>
               <CopyWell title={tr("첫 메시지", "First message")} value={memory.first_message} tr={tr} />
             </>

@@ -113,11 +113,11 @@ async fn autocomplete_effort(
     .add_string_choice(DEFAULT_EFFORT, DEFAULT_EFFORT)
 }
 
-#[doc = "이 채널의 추론 강도(effort)를 저장하거나 기본값으로 되돌립니다"]
+#[doc = "이 채널의 추론 강도를 저장하거나 기본값으로 되돌려요"]
 #[poise::command(slash_command, rename = "effort")]
 pub(in crate::services::chat) async fn cmd_effort(
     ctx: Context<'_>,
-    #[description = "채널의 effort 단계 또는 기본값(채널 설정 해제)"]
+    #[description = "채널의 추론 강도 또는 기본값(채널 설정 해제)"]
     #[autocomplete = "autocomplete_effort"]
     level: String,
 ) -> Result<(), Error> {
