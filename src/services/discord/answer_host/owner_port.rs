@@ -75,11 +75,12 @@ pub(super) async fn open(
     #[cfg(any(test, feature = "test-support"))]
     let http = host.rest.clone().unwrap_or(http);
     let bot = identity(permit.identity.provider(), &http).await?;
-    let port = GatewayPort::new(http, bot).with_owner_scope(Scope {
+    let mut port = GatewayPort::new(http, bot).with_owner_scope(Scope {
         pool: permit.pool.clone(),
         provider: permit.identity.provider().into(),
         execution: Some((permit.executor.clone(), permit.generation)),
     });
+    port.runtime = Arc::downgrade(&host.shared);
     Ok(Arc::new(port))
 }
 

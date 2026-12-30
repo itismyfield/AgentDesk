@@ -93,7 +93,7 @@ async fn call(
     probe: DeliveryProbe,
     body: &Value,
 ) -> (StatusCode, Value) {
-    deliver_with_probe(app, agent, false, probe, body).await
+    deliver_with_probe(app, agent, probe, body).await
 }
 
 fn input(origin: Option<&str>) -> Value {
@@ -205,7 +205,6 @@ async fn legacy_http_unconfirmed_delivery_stays_200_and_never_retries_pg() {
         admission::deliver_once(
             &f.pool,
             &input,
-            "external",
             || async { Ok(()) },
             || async {
                 f.calls.fetch_add(1, Ordering::SeqCst);

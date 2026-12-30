@@ -82,8 +82,7 @@ pub use turn_deliver::inject_tests::{
     queue_texts, register_inject_runtime, register_inject_runtime_for_provider,
     start_without_gateway,
 };
-pub use turn_deliver::{HumanInputRequest, deliver_human_input};
-pub use turn_deliver::{deliver_with_reply, preflight_human_input};
+pub use turn_deliver::{HumanInputRequest, deliver_human_input, preflight_human_input};
 #[cfg(any(test, feature = "test-support"))]
 pub use turn_deliver::{register_bot_auth_for_tests, set_human_input_auth_for_tests};
 pub mod routine_ports;
@@ -293,7 +292,7 @@ impl HealthRegistry {
                 )
                 .await
                 .ok_or("ACP channel owner is unconfirmed")?;
-                Self::live_delivery_runtime(&shared)?;
+                shared.delivery_io()?;
                 super::input::start::agy_recorded_input_readiness(&shared, channel)
             };
             (id, timeout_at(deadline, check).await.unwrap_or(expired))

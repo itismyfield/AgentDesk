@@ -2496,6 +2496,31 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         }
     }
 
+    #[tokio::test]
+    async fn decision_ask_returns_a_chat_reply_only_for_a_confirmed_post_pg() {
+        let rig = Rig::new().await;
+        for expected in [StatusCode::CREATED, StatusCode::ACCEPTED] {
+            let (status, reply) = rig.post_ask(json!({})).await;
+            assert_eq!(status, expected, "{reply}");
+            assert_eq!(
+                reply["chat_reply"],
+                "[결정 포럼](<https://discord.com/channels/500/800>)에 올렸어요. 답을 기다릴게요."
+            );
+            assert_eq!(
+                reply["chat_instruction"],
+                "채팅에는 chat_reply 문장만 그대로 쓴다."
+            );
+        }
+
+        rig.mock.lock().unwrap().forbid_post = true;
+        let (status, refused) = rig.post_ask(json!({"ref": "refused"})).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{refused}");
+        assert_eq!(refused["publication"], "post_failed");
+        assert!(refused.get("chat_reply").is_none());
+        assert!(refused.get("chat_instruction").is_none());
+        rig.close().await;
+    }
+
     #[test]
     fn unreadable_decision_can_be_reworded_before_publication_pg() {
         crate::config::snapshot_reader_support::isolated(check_reworded_decision);

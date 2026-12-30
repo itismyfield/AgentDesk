@@ -354,7 +354,7 @@ async fn register_boot_catch_up_candidates(
         .map(|candidate| {
             let channel = candidate.channel_id;
             let has_history = candidate.disk_checkpoint.is_some()
-                || scan_progress::has_file(provider, channel)
+                || scan_progress::read(channel).is_some()
                 || shared.catch_up_retry_pending.contains_key(&channel)
                 || shared
                     .catch_up_scan_in_progress
@@ -471,6 +471,7 @@ pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     marked_message: ports::marked_message,
     thread_starter: super::input::receive::thread_starter,
     user_name: ports::user_name,
+    auto_continue: |cache, at| Box::pin(super::button_cards::auto_continue(cache, at)),
     safety_refused: ports::safety_refused,
     archive_threads: ports::archive_threads,
     safety_reset: ports::safety_reset,
@@ -606,7 +607,6 @@ fn retire_unowned_candidate(
     let channel_id = candidate.channel_id;
     shared.last_message_ids.remove(&channel_id);
     shared.catch_up_retry_pending.remove(&channel_id);
-    super::shared_state::catch_up_retry::scan::remove(provider, channel_id);
     let canonical_path = runtime_store::last_message_root().map(|root| {
         root.join(provider.as_str())
             .join(format!("{channel_id}.txt"))
@@ -659,7 +659,7 @@ async fn prioritize_candidates<A: CatchUpDiscordApi + ?Sized>(
                 false
             };
             let announced = deps.announced(channel);
-            let read_through = scan_progress::read(deps.provider, channel);
+            let read_through = scan_progress::read(channel);
             let unread = boot_scan::holds_unread(announced, read_through, channel);
             let recent = [
                 announced,
@@ -885,7 +885,7 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
             && boot.is_some()
             && boot_scans.skips(
                 announced,
-                scan_progress::read(provider, channel),
+                scan_progress::read(channel),
                 context.deps.retry_owed(channel),
             )
         {

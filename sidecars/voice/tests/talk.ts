@@ -53,7 +53,7 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
       return Response.json({ mailbox_active_user_msg_id: job, relay_health: { channel_id: channel, active_turn: 'foreground' } })
     return new Response(null, { status: 404 })
   }
-  const session: ReturnType<typeof connectVoice> = connectVoice({ callId: 'call', ownerId: owner, generation: 1, channelId: channel, guildId: snow(6), agentId: 'agent',
+  const session: ReturnType<typeof connectVoice> = connectVoice({ callId: 'call', ownerId: owner, generation: 1, channelId: channel, roomId: snow(7), guildId: snow(6), agentId: 'agent',
     ownerVerified: true, externalConsent: true }, {
     api, budget: new VoiceBudget(db), authorized: () => true, failed() {},
     call: { leave() {}, stopPlayback() {

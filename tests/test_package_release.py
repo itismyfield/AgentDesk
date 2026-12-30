@@ -1,6 +1,7 @@
 """Exercise real zip/tar artifacts, not copies of packaging implementation."""
 from __future__ import annotations
 
+import asyncio
 from contextlib import nullcontext
 import hashlib
 import io
@@ -377,6 +378,22 @@ class ReleasePackagingTests(unittest.TestCase):
                 self.assertEqual(verification.verify_archive(
                     archive, manifest["repo_head"], "1.2.3", allow_dirty=True), target)
         self.assertEqual(len((self.output / "checksums.txt").read_text().splitlines()), 3)
+
+    @unittest.skipUnless(os.name == "posix", "Unix process groups")
+    def test_candidate_waits_for_native_server_writer_before_cleanup(self):
+        home = Path(self.temp.name)
+        (home / "dcserver").write_text("(sleep 0.5 && touch finished) &\ntouch ready\nwait\n")
+
+        def health():
+            if not (home / "ready").exists():
+                raise ConnectionRefusedError
+            return io.BytesIO(b'{"server_up":true,"db":true,"version":"1.2.3"}')
+
+        with (mock.patch.dict(os.environ, PGBIN="/usr/bin"), mock.patch.object(candidate, "provision"),
+              mock.patch.object(candidate, "run"), mock.patch.object(candidate, "HTTPConnection") as http):
+            http.return_value.getresponse.side_effect = health
+            asyncio.run(candidate.native_start(Path("/bin/sh"), home, candidate.isolated(home)))
+        self.assertTrue((home / "finished").exists())
 
     def test_candidate_failure_reports_command_and_exit_without_child_output(self):
         self.ignore_private_files()

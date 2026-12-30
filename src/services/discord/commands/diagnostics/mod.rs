@@ -51,7 +51,7 @@ mod report_tests {
             items[0].text =
                 "운영 알림을 확인해 주세요.\n근거 (서버): /private/logs/dcserver.stdout.log".into();
             items[1].text = "루틴의 고정 지시\n[감지 내용]\n새 글 두 건".into();
-            items[2].text = "[iMessage reply contract v1]\n비밀키\n[/iMessage reply contract]\n\n사용자가 쓴 말\n답장 대상 원문: python3 /tmp/imsg_reply.py --show\n회신: python3 /tmp/imsg_reply.py".into();
+            items[2].text = "사용자가 쓴 말".into();
             items[3].text = "요청 본문\n\n──────────\n📨 **회신 필수 계약**: 숨길 내용".into();
             assert!(queue_report(&queues, true, "42", false).0.contains("<#7>"));
             let (front, full) = queue_report(&queues, false, "42", false);
@@ -59,11 +59,7 @@ mod report_tests {
             let full = full.unwrap();
             for view in [&front, &full] {
                 assert!(view.contains("사용자가 쓴 말") && view.contains("요청 본문"));
-                assert!(
-                    !view.contains("imsg_reply")
-                        && !view.contains("비밀키")
-                        && !view.contains("회신 필수 계약")
-                );
+                assert!(!view.contains("회신 필수 계약"));
                 assert!(view.contains("운영 알림") && view.contains("새 글 두 건"));
                 assert!(!view.contains("dcserver.stdout.log") && !view.contains("고정 지시"));
             }

@@ -65,36 +65,15 @@ pub async fn started_ultra(shared: &SharedData, channel: ChannelId) -> bool {
         if record.launch.as_ref().is_some_and(|launch| launch.starts_ultra()))
 }
 
-async fn identity(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    wait_for_id: bool,
-) -> Result<(Option<String>, Option<String>, String), String> {
-    {
-        let core = shared.core.lock().await;
-        if let Some(session) = core.sessions.get(&channel) {
-            if wait_for_id && session.cleared {
-                return Err("초기화된 세션이에요".into());
-            }
-            let id = &session.session_id;
-            if id.is_some() || session.current_path.is_some() {
-                if !wait_for_id && id.is_none() {
-                    return Err(notices::NO_NUMBER.into());
-                }
-                let cwd = session
-                    .current_path
-                    .as_ref()
-                    .ok_or("채널 작업 폴더를 찾지 못했어요")?;
-                let name = session
-                    .channel_name
-                    .as_ref()
-                    .ok_or("세션에 연결된 채널을 찾지 못했어요")?;
-                return Ok((id.clone(), Some(cwd.clone()), name.clone()));
-            }
-        }
-    }
-    let HostedLookup::Found(row) = recorded(shared, provider, channel).await else {
+struct CachedSession {
+    name: String,
+    id: Option<String>,
+    cwd: String,
+    generation: u64,
+}
+
+fn recorded_name(lookup: HostedLookup) -> Result<String, String> {
+    let HostedLookup::Found(row) = lookup else {
         return Err(notices::NO_SESSION.into());
     };
     let HostedRecord::Known(record) = row.record else {
@@ -102,7 +81,7 @@ async fn identity(
     };
     let parse = crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
     let (_, name) = parse(&record.owner.logical_key).ok_or("세션에 연결된 채널을 찾지 못했어요")?;
-    Ok((None, None, name))
+    Ok(name)
 }
 
 pub async fn target_at(
@@ -116,7 +95,62 @@ pub async fn target_at(
         .await
         .map_err(|e| e.to_string())?;
     let wait_for_id = endpoint.is_some() && *provider == ProviderKind::Claude;
-    let (cached_id, cached_cwd, name) = identity(shared, provider, channel, wait_for_id).await?;
+    let snapshot = {
+        let core = shared.core.lock().await;
+        match core.sessions.get(&channel) {
+            Some(s) if s.cleared && wait_for_id => return Err("초기화된 세션이에요".into()),
+            Some(s) if s.cleared => return Err(notices::NO_NUMBER.into()),
+            Some(s) if s.session_id.is_some() || s.current_path.is_some() => Some(CachedSession {
+                cwd: s
+                    .current_path
+                    .clone()
+                    .ok_or("채널 작업 폴더를 찾지 못했어요")?,
+                name: s
+                    .channel_name
+                    .clone()
+                    .ok_or("세션에 연결된 채널을 찾지 못했어요")?,
+                id: s.session_id.clone(),
+                generation: s.selector_generation,
+            }),
+            _ => None,
+        }
+    };
+    let cached = snapshot.as_ref();
+    let target = verified_target(shared, provider, channel, endpoint, wait_for_id, cached).await;
+    let Some(cached) = cached.filter(|s| !wait_for_id && s.id.is_none()) else {
+        return target;
+    };
+    let Ok((_, _, Some(id))) = &target else {
+        return Err(notices::NO_NUMBER.into());
+    };
+    let mut core = shared.core.lock().await;
+    let session = core.sessions.get_mut(&channel).ok_or(notices::NO_NUMBER)?;
+    if session.cleared
+        || session.selector_generation != cached.generation
+        || session.current_path.as_ref() != Some(&cached.cwd)
+        || session.channel_name.as_ref() != Some(&cached.name)
+        || session.session_id.as_ref().is_some_and(|now| now != id)
+    {
+        return Err(notices::NO_NUMBER.into());
+    }
+    if session.session_id.is_none() {
+        session.restore_provider_session(Some(id.clone()));
+    }
+    target
+}
+
+async fn verified_target(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    endpoint: Option<(&str, &str)>,
+    wait_for_id: bool,
+    cached: Option<&CachedSession>,
+) -> Result<Target, String> {
+    let name = match cached {
+        Some(s) => s.name.clone(),
+        None => recorded_name(recorded(shared, provider, channel).await)?,
+    };
     let logical = provider.build_tmux_session_name(&name);
     let pool = shared
         .pg_pool
@@ -176,12 +210,13 @@ pub async fn target_at(
     .map_err(|e| format!("세션 정보를 읽지 못했어요. {}",command_reason(e)))?;
     let (cwd, recorded_agent, native) = metadata;
     let cwd = cwd.ok_or("채널 작업 폴더를 찾지 못했어요")?;
-    if !wait_for_id && native.is_none() {
+    if !wait_for_id && native.as_ref().is_none_or(|id| id.is_empty()) {
         return Err(notices::NO_NUMBER.into());
     }
+    let cached_id = cached.and_then(|s| s.id.as_ref());
     if recorded_agent != agent
-        || cached_cwd.is_some_and(|path| path != cwd)
-        || cached_id.is_some() && cached_id != native
+        || cached.is_some_and(|s| s.cwd != cwd)
+        || cached_id.is_some() && cached_id != native.as_ref()
     {
         return Err("작업 폴더, 에이전트 또는 세션이 채널 설정과 달라요".into());
     }
@@ -190,7 +225,7 @@ pub async fn target_at(
         if pane.presence() != Some(HostPresence::Present) {
             return Err("세션 실행 여부를 확인하지 못했어요".into());
         }
-        return Ok(((**record).clone(), logical, cached_id));
+        return Ok(((**record).clone(), logical, cached_id.cloned()));
     }
     if pane.working_dir().as_deref() != Some(std::path::Path::new(&cwd)) {
         return Err("세션 작업 폴더가 채널 설정과 달라요".into());

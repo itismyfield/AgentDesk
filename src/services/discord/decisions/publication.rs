@@ -201,6 +201,18 @@ async fn post_images(
     sent.json().await.map_err(refused)
 }
 
+pub fn chat_reply(post: &requests::Publication) -> Option<Value> {
+    let thread = post.forum_thread_id.as_deref()?;
+    let forum = match &post.guild_id {
+        Some(guild) => format!("[결정 포럼](<https://discord.com/channels/{guild}/{thread}>)"),
+        None => format!("결정 포럼 <#{thread}>"),
+    };
+    Some(json!({
+        "chat_reply": format!("{forum}에 올렸어요. 답을 기다릴게요."),
+        "chat_instruction": "채팅에는 chat_reply 문장만 그대로 쓴다."
+    }))
+}
+
 fn receipt(thread: discord::ChannelId) -> PublicationOutcome<'static> {
     PublicationOutcome::Disabled {
         thread_id: thread.get(),

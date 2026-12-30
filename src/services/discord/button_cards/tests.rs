@@ -215,7 +215,8 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
                         m.sent.push(body);
                         m.sent_paths.push(path.to_owned());
                     }
-                    (Method::PATCH, "/api/v10/channels/42/messages/8" | "/api/v10/channels/42/messages/9" | "/api/v10/channels/42/messages/10" | "/api/v10/channels/42/messages/11") => {
+                    (Method::PATCH, path) if path.strip_prefix("/api/v10/channels/42/messages/")
+                        .and_then(|id| id.parse::<usize>().ok()).is_some_and(|id| (8..=11.max(7 + m.sent.len())).contains(&id)) => {
                         m.edits.push(body);
                         status = m.patch.unwrap_or(Code::OK);
                     }
@@ -643,6 +644,154 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
     let inputs = f.mock.lock().unwrap().inputs.clone();
     assert_eq!(inputs.len(), 1);
     assert_eq!(inputs[0]["text"], "이어서 진행해 주세요.");
+
+    use crate::services::provider::CancelToken;
+    use crate::services::turn_summary_line::quota::TEST_CLAUDE_ACCOUNTS;
+    let shared = super::super::make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
+    f.cache.claude_turns = shared.http.claude_turns.clone();
+    let mut port = port;
+    port.runtime = Arc::downgrade(&shared);
+    let channel = ChannelId::new(42);
+    let input = 1_350_000_000_000_001_234;
+    let turn = ClaudeTurn {
+        shared: Arc::downgrade(&shared),
+        input,
+        user: 200,
+        cancel: Arc::new(CancelToken::new()),
+        model: Some("sonnet".into()),
+        session: "first".into(),
+    };
+    let failed = async |id| {
+        let notice = render(Outcome::ModelUnavailable, Footer::default());
+        let outcome = port
+            .post_origin_reply(
+                42,
+                notice,
+                None,
+                None,
+                None,
+                (false, Some("모델 확인"), Some(id)),
+            )
+            .await;
+        let PostOutcome::Created(post) = outcome else {
+            panic!("missing model notice")
+        };
+        post.id
+    };
+    let switched = (Some(1), Some(2));
+    shared.http.claude_turns.insert(channel, turn.clone());
+    let first = TEST_CLAUDE_ACCOUNTS.scope(switched, failed(input)).await;
+    f.token = continuation_token(first);
+    turn.cancel.mark_completion_cleanup();
+    turn.cancel.cancelled.store(true, Ordering::Release);
+    button.message.id = first.into();
+    assert!(
+        accept(&f.pool, &button, "claude", None, enabled)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    TEST_CLAUDE_ACCOUNTS
+        .scope(switched, f.recover())
+        .await
+        .unwrap();
+    f.recover().await.unwrap();
+    {
+        let m = f.mock.lock().unwrap();
+        assert_eq!(m.inputs.len(), 2);
+        assert_eq!(m.inputs[1]["text"], "이어서 진행해 주세요.");
+        assert_eq!(m.inputs[1]["author_discord_user_id"], "200");
+        assert_eq!(m.inputs[1]["channel_id"], "42");
+        assert_eq!(m.inputs[1]["origin_id"], format!("a2ui:{}:r1:0", f.token));
+        let edit = m.edits.last().unwrap();
+        assert_eq!(edit["content"], "계정이 바뀌어 자동으로 이어 가요");
+        assert_eq!(edit["embeds"], json!([]));
+        assert_eq!(edit["components"], json!([]));
+    }
+    let second = TEST_CLAUDE_ACCOUNTS.scope(switched, failed(input)).await;
+    f.token = continuation_token(second);
+    TEST_CLAUDE_ACCOUNTS
+        .scope(switched, f.recover())
+        .await
+        .unwrap();
+    assert_eq!(f.mock.lock().unwrap().inputs.len(), 2);
+    assert_eq!(
+        f.mock.lock().unwrap().sent.last().unwrap()["components"][0]["components"][0]["label"],
+        "이어서 하기"
+    );
+    button.message.id = second.into();
+    assert!(
+        accept(&f.pool, &button, "claude", None, enabled)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    f.recover().await.unwrap();
+    assert_eq!(f.mock.lock().unwrap().inputs.len(), 3);
+
+    for case in ["same", "invalid", "next", "stop", "restart"] {
+        let mut candidate = ClaudeTurn {
+            session: case.into(),
+            cancel: Arc::new(CancelToken::new()),
+            ..turn.clone()
+        };
+        if case == "invalid" {
+            candidate.model = Some("no-such-claude-model".into());
+        }
+        let cancel = candidate.cancel.clone();
+        shared.http.claude_turns.insert(channel, candidate);
+        let accounts = if case == "same" {
+            (Some(2), Some(2))
+        } else {
+            switched
+        };
+        let post = TEST_CLAUDE_ACCOUNTS.scope(accounts, failed(input)).await;
+        f.token = continuation_token(post);
+        match case {
+            "next" => {
+                shared.last_message_ids.insert(channel, input + 1);
+            }
+            "stop" => cancel.publish_cancel("user"),
+            "restart" => {
+                shared.http.claude_turns.remove(&channel);
+            }
+            _ => {}
+        }
+        TEST_CLAUDE_ACCOUNTS
+            .scope(accounts, f.recover())
+            .await
+            .unwrap();
+        shared.last_message_ids.remove(&channel);
+        let m = f.mock.lock().unwrap();
+        assert_eq!(m.inputs.len(), 3, "{case}");
+        let card = if matches!(case, "next" | "stop" | "restart") {
+            m.edits.last()
+        } else {
+            m.sent.last()
+        }
+        .unwrap();
+        let live = &card["components"][0]["components"][0];
+        assert_eq!(live["label"], "이어서 하기", "{case}");
+        assert_ne!(live["disabled"], true, "{case}");
+    }
+    shared.http.claude_turns.insert(
+        channel,
+        ClaudeTurn {
+            session: "unknown".into(),
+            ..turn
+        },
+    );
+    for _ in 0..2 {
+        let unknown = (None, Some(2));
+        let post = TEST_CLAUDE_ACCOUNTS.scope(unknown, failed(input)).await;
+        f.token = continuation_token(post);
+        TEST_CLAUDE_ACCOUNTS
+            .scope(unknown, f.recover())
+            .await
+            .unwrap();
+        assert_eq!(f.mock.lock().unwrap().inputs.len(), 4);
+    }
+    shared.http.claude_turns.remove(&channel);
     f.finish().await;
 }
 

@@ -259,7 +259,7 @@ impl From<MessageId> for QueuedCancelTarget {
 pub struct CancelQueuedMessageResult {
     pub removed: Option<Intervention>,
     pub queue_exit_events: Vec<QueueExitEvent>,
-    #[allow(dead_code)]
+    pub refused: Option<&'static str>,
     pub persistence_error: Option<String>,
 }
 
@@ -435,9 +435,8 @@ impl ChannelMailboxHandle {
         })
         .await
         .unwrap_or(CancelQueuedMessageResult {
-            removed: None,
-            queue_exit_events: Vec::new(),
             persistence_error: Some("mailbox unreachable".into()),
+            ..Default::default()
         })
     }
 

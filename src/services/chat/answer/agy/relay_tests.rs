@@ -404,6 +404,11 @@ async fn only_claude_model_not_found_offers_continuation() {
         assert_eq!(outcome, crate::db::turns::TerminalOutcome::Failed);
         let offered = streams::shown(&journal).1.contains("모델을 찾지 못했어요.");
         assert_eq!(offered, dialect == Dialect::Claude);
+        if offered {
+            let state = serde_json::from_value(journal).unwrap();
+            let plan = super::Plan::restore(&state).unwrap();
+            assert_eq!(plan.footer.reply_to, Some(plan.key.id.get()));
+        }
     }
 }
 

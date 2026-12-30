@@ -96,6 +96,8 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     let (status, first) = call(&app, post, Some(&mine), &ask_body("질문")).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{first}");
     assert_eq!(first["publication"], "pending", "nothing is posted yet");
+    assert!(first.get("chat_reply").is_none());
+    assert!(first.get("chat_instruction").is_none());
     assert_eq!(first["created"], true);
     let id = first["request_id"].as_str().unwrap().to_string();
 
@@ -236,6 +238,15 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
         ] {
             let (status, response) = call(&app, method, Some(owner), payload).await;
             assert_eq!(status, expected_status, "{response}");
+            if method == post && expected[0] == "disabled" {
+                assert_eq!(
+                    response["chat_reply"],
+                    "결정 포럼 <#14>에 올렸어요. 답을 기다릴게요."
+                );
+            } else {
+                assert!(response.get("chat_reply").is_none());
+                assert!(response.get("chat_instruction").is_none());
+            }
             for (field, value) in [
                 "publication",
                 "forum_id",

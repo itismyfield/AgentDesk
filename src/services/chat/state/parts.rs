@@ -127,8 +127,19 @@ use crate::services::cluster::attachment_transfer::{
     AttachmentMessageIdentity, store::ReadError, uploads::PendingUploads,
 };
 
+#[derive(Clone)]
+pub(super) struct ClaudeTurn {
+    pub shared: std::sync::Weak<SharedData>,
+    pub input: u64,
+    pub user: u64,
+    pub cancel: Arc<crate::services::provider::CancelToken>,
+    pub model: Option<String>,
+    pub session: String,
+}
+
 #[derive(Default)]
 pub struct RuntimeHttpCache {
+    pub(super) claude_turns: Arc<dashmap::DashMap<ChannelId, ClaudeTurn>>,
     pub(in crate::services::chat) routine_identity: Arc<()>,
     pub(super) archived_cards: dashmap::DashMap<String, super::pg_wakeup::Subscription>,
     pub gateway: tokio::sync::OnceCell<Connection>,
@@ -210,6 +221,7 @@ pub struct RuntimePorts {
     pub marked_message: BotPort<MarkedMessage, Result<Option<MessageId>, (String, bool)>>,
     pub thread_starter: BotPort<(ChannelId, ChannelId, MessageId), Option<String>>,
     pub user_name: BotPort<UserId, Option<String>>,
+    pub auto_continue: BotPort<(ChannelId, u64, u64), Option<()>>,
     pub safety_refused: fn(&RuntimeHttpCache, u64, &str),
     pub archive_threads: fn(&RuntimeHttpCache, ChannelId),
     pub safety_reset: fn(u64) -> Option<PortFuture<'static, ()>>,
@@ -330,6 +342,24 @@ pub enum RestartWork {
 }
 
 impl SharedData {
+    pub(in crate::services::chat) fn restart_held(&self, channel: ChannelId) -> bool {
+        self.restart.restoring_inputs.load(Ordering::Acquire)
+            || self.channel_restart_recovery_pending(channel)
+            || self.restart.restart_pending.load(Ordering::Acquire)
+    }
+
+    pub(in crate::services::chat) fn delivery_ready(&self, channel: ChannelId) -> bool {
+        !self.restart.shutting_down.load(Ordering::Acquire) && !self.restart_held(channel)
+    }
+
+    pub(in crate::services::chat) fn live_input_ready(&self, channel: ChannelId) -> bool {
+        let ready = self.delivery_ready(channel);
+        if !ready {
+            self.note_live_history(channel);
+        }
+        ready
+    }
+
     pub fn channel_restart_recovery_pending(&self, channel: ChannelId) -> bool {
         self.restart.channel_recovery.get().map_or_else(
             || !self.restart.reconcile_done.load(Ordering::Acquire),
@@ -423,12 +453,6 @@ impl Drop for FinishingRestart<'_> {
 }
 
 impl RestartLifecycle {
-    pub(in crate::services::chat) fn delivery_ready(&self) -> bool {
-        self.reconcile_done.load(Ordering::Acquire)
-            && !self.restart_pending.load(Ordering::Acquire)
-            && !self.shutting_down.load(Ordering::Acquire)
-    }
-
     pub fn live_history_waiters(&self) -> MutexGuard<'_, VecDeque<ChannelId>> {
         self.boot_live_history
             .lock()
