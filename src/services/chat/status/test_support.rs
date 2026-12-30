@@ -393,10 +393,9 @@ pub mod observation {
             );
             assert_eq!(mailbox["relay_stall_state"] == "queue_blocked", !busy);
             let ops = snapshot.ops_sample(&crate::config::runtime_config(), 0, Vec::new());
-            assert_eq!(
+            assert!(
                 ops.blocked
-                    .contains_key(&(provider.into(), channel.to_string())),
-                !busy
+                    .contains_key(&(provider.into(), channel.to_string()))
             );
         }
     }

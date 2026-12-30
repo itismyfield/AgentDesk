@@ -3,7 +3,6 @@ use std::collections::HashSet;
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::Data;
-#[cfg(unix)]
 use crate::services::chat::SharedData;
 use crate::services::chat::marks::{TurnViewIdentity, TurnViewTarget};
 use crate::services::chat::runtime_store::dispatched;
@@ -190,15 +189,26 @@ pub async fn settle(data: &Data, live: &LiveText<'_>, offer: BusyOffer) {
             let _ = shared.say(channel, UNCONFIRMED_NOTICE, true).await;
         }
         BusyOffer::Joined => {
-            let advance = crate::services::chat::advance_last_message_checkpoint;
-            advance(shared, &data.provider, channel, message);
-            let target = TurnViewTarget::intake_user_message(channel, message);
-            let identity = TurnViewIdentity::IntakeShared;
             shared
-                .turn_view_reconciler
-                .note_confirmed_injection(shared, &data.provider, target, identity)
+                .confirm_discord_injection(&data.provider, channel, message)
                 .await;
         }
+    }
+}
+
+impl SharedData {
+    pub(in crate::services::chat::input) async fn confirm_discord_injection(
+        &self,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        message: MessageId,
+    ) {
+        crate::services::chat::advance_last_message_checkpoint(self, provider, channel, message);
+        let target = TurnViewTarget::intake_user_message(channel, message);
+        let identity = TurnViewIdentity::IntakeShared;
+        self.turn_view_reconciler
+            .note_confirmed_injection(self, provider, target, identity)
+            .await;
     }
 }
 

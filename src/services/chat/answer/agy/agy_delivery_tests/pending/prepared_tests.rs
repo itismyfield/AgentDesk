@@ -2176,7 +2176,9 @@ fn typed_screen(case: TypedCase) {
                 poll_within(released, Duration::from_secs(5), "recover remote unbind")
                     .await
                     .unwrap_or_else(|e| panic!("{e}: {:?}", mock.calls_for(channel)));
-                let posted = mock.successful_requests_for(channel).join("\n");
+                let mut delivered = contents(&rig.wire);
+                delivered.extend(mock.successful_requests_for(channel));
+                let posted = delivered.join("\n");
                 assert!(!posted.contains("private"), "{posted}");
                 for text in ["from terminal", "terminal answer"] {
                     assert_eq!(posted.matches(text).count(), 1, "{posted}");

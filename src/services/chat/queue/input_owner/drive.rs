@@ -851,6 +851,9 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
                 .iter()
                 .any(|provider| owner.is_for(provider) && uses_relay(provider, channel));
             if running
+                && !(owner.is_for(&Antigravity)
+                    && !owner.waits_for_turn(0)
+                    && crate::services::agy_acp::recorded_steering::active(channel).is_some())
                 && let Some(waiting) = (front.as_ref()).filter(|_| acp || owner.waits_for_turn(0))
             {
                 if acp || !owner.prefer_person(waiting)? {

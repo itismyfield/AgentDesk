@@ -276,8 +276,12 @@ pub fn owner_drive(
             let relayed = uses_relay(&provider, channel);
             let shared = runtime.as_ref();
             let handed = async |front| {
-                if relayed && let Some(shared) = shared {
-                    acp_input::wait_for_turn(shared, &mailbox, channel, &front).await?;
+                if relayed
+                    && let Some(shared) = shared
+                    && acp_input::wait_for_turn(shared, &mailbox, channel, &front, kept.as_ref())
+                        .await?
+                {
+                    return Ok(());
                 }
                 prefer_idle_imessage(&mailbox, &front).await?;
                 decision_drain::hand_front(pool.as_ref(), &mailbox, kept.as_ref(), front, &*idle)

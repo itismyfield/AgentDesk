@@ -1,5 +1,6 @@
 use super::dispatched::record_joined;
 use super::live::{BusyOffer, LiveText, body, offerable, readiness};
+use crate::domain::provider::ProviderKind;
 use crate::services::agy_acp::recorded_steering;
 use crate::services::chat::queue::input_owner::restart_gate::inflight;
 use crate::services::chat::{Data, SharedData};
@@ -30,12 +31,41 @@ pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<BusyOffer>
     }
 }
 
-pub(in crate::services::chat::input) fn steerable(shared: &SharedData, channel: u64) -> bool {
-    uses_relay(&shared.provider, channel)
-        && crate::services::chat::agy_delivery::custody_open(channel)
+pub(in crate::services::chat::input) fn steerable(provider: &ProviderKind, channel: u64) -> bool {
+    uses_relay(provider, channel) && crate::services::chat::agy_delivery::custody_open(channel)
 }
 
 pub async fn offer_seat(
+    shared: &SharedData,
+    (channel, seat): (u64, &recorded_steering::Active),
+    pool: &sqlx::PgPool,
+    message: u64,
+    input: String,
+) -> recorded_steering::SteeringOffer {
+    use crate::domain::ids::ChannelId;
+    use crate::services::chat::queue::input_owner::ingress;
+    let id = ChannelId::new(channel);
+    if shared.provider == ProviderKind::Antigravity
+        && (ingress::adopt(shared, &shared.provider, id).await != Ok(true)
+            || !shared
+                .mailbox(id)
+                .try_snapshot()
+                .await
+                .is_ok_and(|snapshot| matches!(snapshot.v2_queue, Some((0, _)))))
+    {
+        return recorded_steering::prior_offer(
+            pool,
+            channel,
+            message,
+            shared.provider.clone(),
+            record_joined,
+        )
+        .await;
+    }
+    submit(shared, (channel, seat), pool, message, input).await
+}
+
+pub(in crate::services::chat::input) async fn submit(
     shared: &SharedData,
     (channel, seat): (u64, &recorded_steering::Active),
     pool: &sqlx::PgPool,
@@ -71,7 +101,7 @@ pub async fn offer_body(
     content: impl Future<Output = Option<String>>,
 ) -> Option<recorded_steering::SteeringOffer> {
     use recorded_steering::SteeringOffer::{Held, Queue};
-    if !steerable(shared, channel) {
+    if !steerable(&shared.provider, channel) {
         return None;
     }
     if crate::services::agy_acp::plan::independent_task(&shared.provider, text) {

@@ -32,6 +32,19 @@ async fn registered_bot_steers_active_acp_turn_without_queue_or_duplicate_delive
     }
 }
 
+const FIFO: u64 = 100_000_833_900_051;
+const WOKEN: u64 = FIFO + 1;
+
+#[tokio::test(flavor = "current_thread")]
+async fn queued_agy_input_joins_timer_in_order_once_pg() {
+    Box::pin(recorded_sealed_exit(false, Some(FIFO), None, None)).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn timer_woken_agy_input_joins_once_pg() {
+    Box::pin(recorded_sealed_exit(false, Some(WOKEN), None, None)).await;
+}
+
 const STOP_JOIN_PROBE: u64 = 100_000_833_900_050;
 const STOPPED_INPUTS: [&str; 3] = ["stopped discord", "stopped http", "stopped imessage"];
 
@@ -55,7 +68,7 @@ fn http_id(origin: &str) -> u64 {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn busy_http_start_with_source_steers_once_past_two_queued_inputs_pg() {
+async fn busy_http_start_with_source_waits_behind_queued_inputs_then_steers_once_pg() {
     for origin in ["acp-with-source", "acp-source-only"] {
         Box::pin(recorded_sealed_exit(
             true,
@@ -165,12 +178,22 @@ async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
                 "origin_id":"acp-waiting-0","metadata":{"routine_id":"fixture","event":"ready"}}),
         serde_json::json!({"prompt":"DISPATCH: task","source":"wake-watch",
                 "origin_id":"acp-waiting-1","metadata":{"event":"ready"}}),
+        serde_json::json!({"prompt":"ordinary update","origin_id":"acp-next"}),
     ];
     for input in &waiting {
         taken(send(&input.to_string()).await.unwrap(), "accepted").await;
     }
-    let pending = ["acp-silent", "acp-waiting-0", "acp-waiting-1"].map(http_id);
+    let pending = ["acp-silent", "acp-waiting-0", "acp-waiting-1", "acp-next"].map(http_id);
     assert_eq!(owned_inputs(shared, channel).await, pending);
+    for message in pending.into_iter().rev() {
+        let cancelled = crate::services::chat::queue::mailbox_cancel_queued_primary_message(
+            shared,
+            &ProviderKind::Antigravity,
+            channel,
+            MessageId::new(message),
+        );
+        assert!(cancelled.await.removed.is_some());
+    }
     let (first, second) = tokio::join!(send(&body), send(&body));
     for response in [first, second] {
         let answer = taken(response.unwrap(), "injected").await;
@@ -199,16 +222,7 @@ async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
         "system"
     };
     assert_steering_input(&inputs[0], name, 1, &expected);
-    assert_eq!(owned_inputs(shared, channel).await, pending);
-    for message in pending {
-        let cancelled = crate::services::chat::queue::mailbox_cancel_queued_primary_message(
-            shared,
-            &ProviderKind::Antigravity,
-            channel,
-            MessageId::new(message),
-        );
-        assert!(cancelled.await.removed.is_some());
-    }
+    assert!(owned_inputs(shared, channel).await.is_empty());
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -945,6 +959,7 @@ async fn recorded_sealed_exit(
     use uuid::Uuid;
 
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let fifo = bot.filter(|id| matches!(*id, FIFO | WOKEN));
     let stop_probe = bot == Some(STOP_JOIN_PROBE);
     let booted = restart || stop_probe;
     let _outgoing = booted.then(|| boot(true));
@@ -953,7 +968,11 @@ async fn recorded_sealed_exit(
     let provider = ProviderKind::Antigravity;
     let channel = ChannelId::new(833_900_001);
     let (completion_key, said) = completion.unzip();
-    let original = MessageId::new(completion_key.unwrap_or(100_000_833_900_002));
+    let original = MessageId::new(if fifo.is_some() {
+        http_id("timer-wake")
+    } else {
+        completion_key.unwrap_or(100_000_833_900_002)
+    });
     let answered = restart || completion_key.is_some();
     let said = said.unwrap_or(if answered { &["recovered answer"] } else { &[] });
     let user = UserId::new(833_900_003);
@@ -1067,8 +1086,42 @@ async fn recorded_sealed_exit(
         assert_eq!(adopted.await, Ok(true));
     };
     own(&shared).await;
-    assert!(mailbox_try_start_turn(&shared, channel, cancel.clone(), user, original).await);
-    increment_global_active(&shared, "recorded AGY fixture");
+    if let Some(id) = fifo {
+        let first = MessageId::new(id);
+        if id == WOKEN {
+            let (state, token, owner) = claimed_queued(&shared, channel, &[first]).await;
+            let replay = ReplayIo {
+                send: Arc::new(|_, _| panic!("timer wake must keep the input")),
+                wake: Arc::new(|_, _| {}),
+            };
+            settle_owner_setup(
+                &replay,
+                &shared,
+                &state,
+                &token,
+                owner,
+                SetupError::TimerWoken,
+            )
+            .await;
+        } else {
+            admit_fixture(&shared, channel, first, &format!("input {id}")).await;
+            assert!(
+                crate::services::chat::mailbox_try_start_turn_kinded(
+                    &shared,
+                    channel,
+                    cancel.clone(),
+                    user,
+                    original,
+                    crate::services::turn_orchestrator::ActiveTurnKind::Background,
+                )
+                .await
+            );
+        }
+        assert_eq!(owned_inputs(&shared, channel).await, [id]);
+    } else {
+        assert!(mailbox_try_start_turn(&shared, channel, cancel.clone(), user, original).await);
+        increment_global_active(&shared, "recorded AGY fixture");
+    }
     let delivery_dir = root
         .path()
         .join(format!("o_store/{channel_name}/agy-delivery"));
@@ -1115,6 +1168,7 @@ async fn recorded_sealed_exit(
             steering_person.metadata.as_ref(),
         )
         .unwrap();
+    let person_message = fifo.map_or(person_message, |id| id + 10);
     let mut steered_bot = None;
     let mut stopped_inputs = Vec::new();
     let mut stopped_server = None;
@@ -1148,7 +1202,18 @@ async fn recorded_sealed_exit(
             } else {
                 Some(steering_tests::seat(completion.as_mut().unwrap(), &relay_dir, &header, turn, gateway).await)
             };
-            if stop_probe {
+            if fifo.is_some() {
+                use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
+                let seat = active(channel.get()).unwrap();
+                let offer = async |message| offer_seat(&shared, (channel.get(), &seat), &pool, message, "later input".into()).await;
+                assert_eq!(offer(person_message).await, SteeringOffer::Queue);
+                admit_fixture(&shared, channel, MessageId::new(person_message), "later input").await;
+                shared.wake_owner_drive(channel);
+                while !owned_inputs(&shared, channel).await.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+                assert_eq!(offer(id).await, SteeringOffer::Joined);
+            } else if stop_probe {
                 let (inputs, server) = Box::pin(stopped_join_inputs(&shared, channel, user, steering_person)).await;
                 stopped_inputs = inputs;
                 stopped_server = Some(server);
@@ -1231,6 +1296,14 @@ async fn recorded_sealed_exit(
         }
     }), WAIT_CAP).await;
 
+    if let Some(id) = fifo {
+        let frames = std::fs::read_to_string(root.path().join("acp-received")).unwrap();
+        let first = format!("input {id}");
+        assert_eq!(frames.matches(&first).count(), 1);
+        assert_eq!(frames.matches("later input").count(), 1);
+        assert!(frames.find(&first).unwrap() < frames.find("later input").unwrap());
+        return;
+    }
     if restart && replacement.is_none() {
         replacement = Some(boot(true));
         assert!(shared.restart.current_generation < process_generation());

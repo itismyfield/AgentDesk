@@ -4,6 +4,30 @@
 
 카드 선택과 넘겨받기 완료가 사람 입력 판정에서 빠져 대기열의 작성자가 합성 입력 기본값 1로 남았다. 대기열 소유자가 입력을 받는 채널에서는 일반 대기 함수보다 먼저 시작 예약을 거친다. 이때 원래 요청자의 번호를 보존해야 다시 읽은 원문과 접수 기록을 대조할 수 있다.
 
+## 맨 앞에 글이 있을 때
+
+아래 두 표의 기준 경로는 `src/services/`다. `입력/`은 `chat/input/`, `소유자/`는 `chat/input/start/provider_dispatch/owner_input/`을 뜻한다.
+
+| 선두가 기다리는 동안 | 다음 동작 | 구현 |
+|---|---|---|
+| 쉬는 것처럼 보임 | 진행 중인 기록과 활성 턴이 없으면 기존 시작 절차를 밟는다. 시작 직전 예약 작업이 깨면 `timer_woken`으로 같은 글을 돌려놓는다. | `소유자/acp_input.rs:114`, `입력/start/provider_dispatch/owner_input.rs:286`, `입력/start/intake_turn/replay_start.rs:178` |
+| 예약으로 도는 중 | 기존 재확인 때 활성 ACP가 있으면 선두를 맡아 실행 중인 턴에 보낸다. 인수 확인 후 그 글만 지운다. | `chat/queue/input_owner/drive.rs:477,612,853`, `소유자/acp_input.rs:71,81,96` |
+| 사람 글로 도는 중 | 같은 절차를 쓴다. 첨부, 초기화 표시, 별도 작업, 전용 턴 등으로 선두를 보낼 수 없으면 뒤 글도 기다린다. | `소유자/acp_input.rs:74,129`, `입력/start/headless_turn/replay_start.rs:35`, `입력/busy_send/acp_steer.rs:48,76` |
+| 멈춤 | 새 인계를 막는다. 보내기 직전에도 정지 여부를 확인한다. 재개 시 남은 선두부터 처리한다. | `chat/queue/input_owner/drive.rs:446,831,900`, `입력/busy_send/acp_steer.rs:83`, `agy_acp/steering.rs:55` |
+
+## 같은 함수를 쓰는 입력의 순서
+
+| 호출 위치 | agy | Claude | Codex |
+|---|---|---|---|
+| Discord `discord/receive.rs:563,708` → `입력/busy_send.rs:176` → `입력/busy_send/acp_steer.rs:26` | 앞선 접수 완료 후 즉시 전달을 검토한다. | 기존대로 일반 글은 즉시 전달 검토 후 앞 접수를 기다린다. 첨부가 있으면 먼저 기다린다. | Claude와 같다. |
+| HTTP `입력/start/headless_turn.rs:284` → `입력/start/headless_turn/replay_start.rs:79,87` | 출처와 옵션을 확인한 뒤 앞 글이 있으면 대기열로 보낸다. | 기존대로 출처와 옵션 확인 후 즉시 전달을 우선 검토한다. | Claude와 같다. |
+| iMessage `chat/status/turn_deliver/prepared.rs:230,270,288` | 검증한 원문도 같은 순서 검사를 거친다. | 해당 분기에 들어가지 않는다. | 해당 분기에 들어가지 않는다. |
+| 위 세 곳의 `입력/busy_send/acp_steer.rs:38,68,114` → `agy_acp/actor/recorded_steering.rs:245` | 이미 기록된 글은 기존 결과를 돌려준다. 새 글은 대기열이 비어 있어야 바로 보낸다. | 기존처럼 활성 턴에 먼저 제안한다. | Claude와 같다. |
+| 대기열 `chat/queue/input_owner/drive.rs:612,853` → Unix `입력/start/provider_dispatch/owner_input.rs:279,298` 또는 Windows `입력/start/provider_dispatch/owner_input.rs:158`, `소유자/acp_input.rs:189` | 이미 맡은 선두만 같은 ACP 전달 함수를 호출한다. | 릴레이 실행 중에는 선두를 보류한다. 기존 일반 TUI 순서도 유지한다. | Claude와 같다. |
+| 인수 후 `입력/busy_send.rs:191,200`, `소유자/acp_input.rs:100` | Discord 즉시 전달과 선두 전달 모두 확인 표시를 갱신한다. | 기존 즉시 전달 확인 순서를 유지한다. | Claude와 같다. |
+
+운영 알림은 세 제공자 모두 `chat/status/snapshot.rs:121`에서 배경 작업 중 대기열이 비어 있는지 확인한다. 미전달 상태가 계속되면 `observability/ops_alerts.rs:543,570`에서 기존 5분 기준으로 한 번 알린다. 이 표는 실행 코드의 분기를 정리했다. 아래 TLC 검사 결과의 범위는 기존 모델에 한정한다.
+
 ## 진입점 전수표
 
 경로 기준은 `src/`다. 아래에서 D는 `services/discord/`, Q는 D 아래 `queue_io/input_owner/`, P는 D 아래 `router/message_handler/provider_dispatch/`, V는 `services/turn_orchestrator/queued_head/v2/`를 가리킨다.
@@ -17,7 +41,7 @@
 | 넘겨받기 완료 | `server/routes/desktop_handoff/mod.rs:321,653,658`, `server/routes/agents_turn_deliver.rs:201` | 서버의 완료 호출과 소유자 번호가 필요하다. |
 | 원격 채널 소유자에게 보낸 카드 및 넘겨받기 | `server/routes/domains/runtime.rs:31`, `server/routes/agents_turn_deliver/card.rs:110,153` | 승인 기록을 찾아 같은 전달 함수로 합류한다. |
 | 즉시 시작 및 답변 중 보관 | `server/routes/agents_turn_deliver/agy_input.rs:51,65,93`, D `health/turn_deliver.rs:143,202,230,320`, D `router/message_handler/headless_turn.rs:276` | 시작 예약에 원본을 연결한다. 소유자가 받는 경로는 일반 `enqueue`의 `queue_entry`(D `health/turn_deliver.rs:257`)에 이르기 전에 처리한다. |
-| 앞선 턴 종료, 대기열 깨우기 및 재시도 | Q `drive.rs:326,574,759`, P `owner_input.rs:126,245,842,939` | agy는 릴레이에서 앞선 턴이 끝나면 맨 앞을 시작한다. Windows의 기록 입력은 P `owner_input/acp_input.rs:55,82`에서 별도 소유권과 기처리 여부를 확인한다. |
+| 앞선 턴 종료, 대기열 깨우기 및 재시도 | Q `drive.rs:326,574,759`, P `owner_input.rs:126,245,842,939` | agy의 선두 처리는 위 상태 표를 따른다. Windows의 기록 입력은 P `owner_input/acp_input.rs:55,82`에서 별도 소유권과 기처리 여부를 확인한다. |
 | 재시작 및 미완료 실패 기록 회수 | P `owner_input.rs:917`, P `owner_input/native_input.rs:232,291,307`, D `queue_io/waiting_inputs.rs:75`, Q `recovery.rs:29` | 보존 파일을 읽는다. 실패 기록이 남아 있으면 기존 정산 경로가 처리한다. |
 
 ## 모델의 전이와 구현
