@@ -200,6 +200,8 @@ async fn resume_thread(fail_activation: bool) {
         world.site.close().await;
         return;
     }
+    crate::services::cluster::node_registry::bootstrap(&config, Some(world.site.pool.clone()))
+        .await;
     let worker = Box::pin(wake_engine(
         &world,
         tick_engine(&world, Some(registry.clone())),

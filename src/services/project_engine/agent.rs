@@ -556,15 +556,23 @@ impl Engine {
     }
 
     async fn hush(&self, config: &Config, run: &Run, by: &Candidate) -> Result<()> {
-        let over = match thread_of(run) {
-            None => true,
-            Some(_) if self.over(run, by).await? => true,
-            Some(thread) => (self.agent_ports.end_turn)(thread).await == Ok(false),
-        };
-        match over {
-            true => end(&self.pool, config, run, Outcome::Cancelled, "중단했습니다.").await,
-            false => Ok(()),
+        if let Some(thread) = thread_of(run)
+            && !self.over(run, by).await?
+        {
+            let accepted = if run.evidence["turn_id"].is_null() {
+                let bot = self
+                    .bots
+                    .as_deref()
+                    .context("실행 봇이 준비되지 않았어요")?;
+                local_receipt(&self.pool, run, bot).await?
+            } else {
+                true
+            };
+            if accepted && (self.agent_ports.end_turn)(thread).await != Ok(false) {
+                return Ok(());
+            }
         }
+        end(&self.pool, config, run, Outcome::Cancelled, "중단했습니다.").await
     }
 
     async fn speak(
