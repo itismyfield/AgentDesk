@@ -2492,6 +2492,18 @@ fn recover_receipted_join(name: &str, clear: bool) {
         assert_eq!(kept["disposition"], "native_held");
         assert_eq!(kept["reason"]["kind"], "unconfirmed");
         let (discord, server) = refusing_gateway(&node).await;
+        if !clear {
+            writer_check(&node).await;
+            assert_notices(&discord, 0);
+            assert!(
+                retained(&node)
+                    .await
+                    .iter()
+                    .any(|(text, _)| text == "second")
+            );
+            assert!(items(&node).await.is_empty());
+        }
+        discord.allow_channel(CHANNEL);
         if clear {
             let report = clear_channel_session_state(
                 turn_io(&http),

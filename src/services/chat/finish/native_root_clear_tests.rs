@@ -286,7 +286,18 @@ async fn restarted_unresolved_clear(
         delete_session().await;
     }
     let recover_previous = async || {
+        let discord = chat::test_fixtures::discord_http::MockDiscord::channel(channel).await;
+        let _rest = chat::outbound::test_rest::install(discord.http.clone());
         retry(&shared).await;
+        let sent = discord.successful_requests_for(channel);
+        let notices: Vec<_> = sent
+            .iter()
+            .filter(|r| r.starts_with("POST ") && r.contains("이 글에 대한 답을 마치지 못했어요"))
+            .collect();
+        assert_eq!(notices.len(), 1, "variant {variant}: {sent:?}");
+        assert!(
+            notices[0].contains(&recent.to_string()) && notices[0].contains("already submitted")
+        );
         let sources = v2_held_sources(
             &shared.provider,
             &shared.token_hash,
