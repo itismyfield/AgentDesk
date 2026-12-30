@@ -67,6 +67,8 @@ Both calls use `Content-Type: application/json` and `Authorization: Pickle <key>
 | `/pickle/pull` | `{}` | 204 if empty, otherwise 200 with one `request_id` and `text`. The same unfinished request can be read again. |
 | `/pickle/reply` | `{"request_id":"<uuid>","text":"<answer>"}` | 204 on home acceptance, 202 while durably queued. Either closes pickup. Identical retries are safe. A different final gets 409, an unknown or uncollected ID gets 404 and a late first answer gets 410. |
 
+Pickle has 40 minutes to reply after the server accepts a request, so the app can miss requests if it waits 40 minutes or more between checks. If you set the app to check once an hour, change the interval to 10 minutes.
+
 ### 피클 앱에 붙여 넣을 글
 
 ```text
