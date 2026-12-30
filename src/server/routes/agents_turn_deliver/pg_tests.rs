@@ -670,7 +670,8 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn owner_channel_deliver_is_admitted_pg() {
     use crate::services::chat::button_cards::fixtures::pressed;
-    use crate::services::chat::status::{register_inject_runtime, test_support};
+    use crate::services::chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use crate::services::chat::status::{queue_texts, register_inject_runtime, test_support};
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use adk_chat::services::chat::stop::{CommandStop, begin_user_stop};
@@ -695,11 +696,8 @@ async fn owner_channel_deliver_is_admitted_pg() {
     let id = crate::domain::ids::ChannelId::new(channel);
     crate::services::chat::host_defer_gate::tests::map_channel(&shared, id, "owner-deliver").await;
     crate::services::chat::status::end_turn(&shared, channel).await;
-    assert!(
-        crate::services::chat::status::queue_texts(&shared, channel)
-            .await
-            .is_empty()
-    );
+    assert!(queue_texts(&shared, channel).await.is_empty());
+    let previous = set_owner_wake_for_tests(id, Some(Arc::new(|| {})));
     let mailbox =
         crate::services::turn_orchestrator::ChannelMailboxRegistry::global_handle(id).unwrap();
     let hashes = registry
@@ -787,9 +785,23 @@ async fn owner_channel_deliver_is_admitted_pg() {
         } else {
             (stop().await, send.await)
         };
+        if accepted {
+            assert_eq!(reply.0, StatusCode::OK, "{}", reply.1);
+            assert_eq!(reply.1["delivery"], "queued", "{}", reply.1);
+            assert_eq!(deliver(&app, "owner-deliver-agent", &body).await, reply);
+            assert_eq!(
+                queue_texts(&shared, channel).await,
+                [card["text"].as_str().unwrap()]
+            );
+        } else {
+            assert_eq!(
+                (reply.0, reply.1["error"].as_str()),
+                (StatusCode::FORBIDDEN, Some("invalid_card_input"))
+            );
+            assert!(queue_texts(&shared, channel).await.is_empty());
+        }
         let withdrawn = matches!(stopped, CommandStop::ContinuationWithdrawn);
         assert_eq!(withdrawn, !accepted);
-        assert_eq!(reply.0 == StatusCode::OK, accepted, "{}", reply.1);
         let row: (String, bool) = sqlx::query_as(
             "SELECT delivery_state,pending_payload ? 'auto_continue' FROM discord_chat_cards
              WHERE pending_origin=$1",
@@ -801,6 +813,7 @@ async fn owner_channel_deliver_is_admitted_pg() {
         let state = if accepted { "unknown" } else { "idle" };
         assert_eq!(row, (state.to_owned(), accepted));
     }
+    set_owner_wake_for_tests(id, previous);
     drop(app);
     pool.close().await;
     db.drop().await;

@@ -446,7 +446,10 @@ fn pending(author: UserId, id: MessageId) -> Intervention {
 async fn both_stop_commands_reply_once_and_clear_only_the_stopped_input_pg() {
     use crate::db::chat_cards;
     use crate::services::chat::{self, marks::TurnViewTarget, outbound::bot_http};
-    use chat::queue::{cancel_backstop_test_support as wake, input_owner::ingress};
+    use chat::queue::{
+        cancel_backstop_test_support as wake, input_owner::ingress,
+        waiting_inputs::list_waiting_inputs,
+    };
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "stop_before_start",
@@ -531,6 +534,16 @@ async fn both_stop_commands_reply_once_and_clear_only_the_stopped_input_pg() {
     );
     assert!(!visible(first, '⏳') && visible(second, '📬'));
     assert!(!chat_cards::claim_pending(&pool, "local", &payload).await);
+    let mailbox = shared.mailbox(channel);
+    let waiting = list_waiting_inputs(&mailbox).await.unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].message_id, second);
+    let stopped = "시작하기 전에 멈췄어요.";
+    let post = (channel.get(), stopped.to_owned());
+    assert_eq!(
+        mock.channel_posts.lock().unwrap().as_slice(),
+        std::slice::from_ref(&post)
+    );
     assert!(
         invoke_real_stop_action(ctx, &data, channel, author, false)
             .await
@@ -538,7 +551,7 @@ async fn both_stop_commands_reply_once_and_clear_only_the_stopped_input_pg() {
     );
     wake::set_owner_wake_for_tests(channel, previous);
     assert!(!visible(second, '📬'));
-    let stopped = "시작하기 전에 멈췄어요.";
+    assert!(list_waiting_inputs(&mailbox).await.unwrap().is_empty());
     assert_eq!(
         *mock.channel_posts.lock().unwrap(),
         [(channel.get(), stopped.to_owned())]
