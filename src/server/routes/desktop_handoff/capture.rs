@@ -68,7 +68,7 @@ pub(super) trait CaptureBackend: Send + Sync {
     }
     fn layout(&self, _id: Option<&str>, _window: u64) -> Result<Value, HandoffError> {
         #[cfg(target_os = "macos")]
-        return super::window_list(false, false, _id, _window).ok_or(HandoffError::Unavailable);
+        return window_list(false, false, _id, _window).ok_or(HandoffError::Unavailable);
         #[cfg(not(target_os = "macos"))]
         Err(HandoffError::Unavailable)
     }
@@ -291,4 +291,30 @@ mod mac {
             Ok(capture)
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn window_list(
+    terminal: bool,
+    titles: bool,
+    display: Option<&str>,
+    target: u64,
+) -> Option<Value> {
+    unsafe extern "C" {
+        fn adk_window_list(
+            terminal: bool,
+            titles: bool,
+            display: *const libc::c_char,
+            target: u64,
+        ) -> *mut libc::c_char;
+    }
+    let id = display.map(std::ffi::CString::new).transpose().ok()?;
+    let ptr = id.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+    let raw = unsafe { adk_window_list(terminal, titles, ptr, target) };
+    if raw.is_null() {
+        return None;
+    }
+    let result = serde_json::from_slice(unsafe { std::ffi::CStr::from_ptr(raw) }.to_bytes());
+    unsafe { libc::free(raw.cast()) };
+    result.ok()
 }
