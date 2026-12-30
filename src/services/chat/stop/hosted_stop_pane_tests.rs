@@ -406,9 +406,9 @@ fn claude_stop_waits_for_its_submitted_turn_and_never_escapes_a_successor_pg() {
                     .unwrap();
                 });
             }
-            assert_eq!(case.escapes(), keys);
+            assert_eq!(case.escapes(), keys, "case {n} after activity");
             let _ = text_stop(&case, runtime);
-            assert_eq!(case.escapes(), keys);
+            assert_eq!(case.escapes(), keys, "case {n} after repeated stop");
         }
     });
 }
