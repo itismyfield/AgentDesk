@@ -903,6 +903,7 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
                 load_channel_recent_context(
                     Some(&pool),
                     channel,
+                    provider.as_str(),
                     None,
                     true,
                     false,

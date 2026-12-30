@@ -453,13 +453,25 @@ class Switch:
         ack = self.command(C, "!clear", driver.is_clear_success)
         self.cleared = time.time()
         require(int(self.wait_answer("complete")) > int(ack), "task-before-clear")
+        fresh = {}
         for p, old in [(C, old_c), (X, self.old_x)]:
             if p == X:
                 self.choose(C, X)
             self.ask("fresh-" + p, p,
                      "' EMPTY' if no AMBER or JADE values are known in this conversation. "
                      "Otherwise append all known values instead.", " EMPTY")
-            self.session(p, old)
+            fresh[p], _ = self.session(p, old)
+
+        # A single post-clear answer would hide a leak from recent transcripts.
+        self.choose(X, C)
+        walnut = word()
+        self.ask("before-clear", C, f"' WALNUT {walnut}'. Remember WALNUT.", " WALNUT " + walnut)
+        self.command(C, "!clear", driver.is_clear_success)
+        self.choose(C, X)
+        self.ask("first-after-clear", X,
+                 "' EMPTY' if no WALNUT value is known in this conversation. "
+                 "Otherwise append the WALNUT value instead.", " EMPTY")
+        self.session(X, fresh[X])
 
     def switch_once(self, source, target):
         code = secrets.token_hex(12)

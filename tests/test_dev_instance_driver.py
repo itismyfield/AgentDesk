@@ -67,6 +67,23 @@ class SwitchTests(unittest.TestCase):
                 if stage != 'idle':
                     self.assertEqual(probe.session.call_args_list, [mock.call('codex'), mock.call('claude')])
 
+    def test_clear_switches_before_the_first_new_answer(self):
+        from tests import dev_instance_switch as switch
+        probe = mock.Mock(old_x='old-x', sent={'armed': '1'}, expected={})
+        probe.session.side_effect = [(sid, 'key') for sid in ('old-c', 'fresh-c', 'fresh-x', 'new-x')]
+        probe.command.side_effect = ['2', '4']
+        probe.wait_answer.side_effect = ['1', '3']
+        switch.Switch.clear(probe)
+        before, clear, choose, after, session = probe.method_calls[-5:]
+        self.assertEqual(before.args[:2], ('before-clear', 'claude'))
+        walnut = before.args[3].split()[-1]
+        self.assertIn(walnut, before.args[2])
+        self.assertEqual(clear, mock.call.command('claude', '!clear', switch.driver.is_clear_success))
+        self.assertEqual(choose, mock.call.choose('claude', 'codex'))
+        self.assertEqual(after, mock.call.ask('first-after-clear', 'codex', mock.ANY, ' EMPTY'))
+        self.assertNotIn(walnut, after.args[2])
+        self.assertEqual(session, mock.call.session('codex', 'fresh-x'))
+
     def test_switch_retries_only_unobserved_stages_and_reports_failures(self):
         from tests import dev_instance_switch as switch
         cases = [(0, 'idle'), (2, 'setup'), (2, 'stage=busy reason=not-busy'),

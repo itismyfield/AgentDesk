@@ -391,6 +391,19 @@ pub fn channel_history_floor(state: &Value) -> Option<u64> {
     state["floor"].as_u64().filter(|&floor| floor > 0)
 }
 
+pub fn record_initial_message(state: &mut Value, id: u64) -> bool {
+    // Only a floor derived from incoming messages can move. An unmarked
+    // persisted floor may be a clear boundary written by an older version.
+    if let Some(floor) = channel_history_floor(state)
+        && (state["floor_from_input"] != true || id > floor)
+    {
+        return false;
+    }
+    state["floor"] = id.saturating_sub(1).into();
+    state["floor_from_input"] = true.into();
+    true
+}
+
 pub async fn resolve_channel_ai(
     pool: &PgPool,
     id: u64,
@@ -428,11 +441,8 @@ pub async fn resolve_channel_ai(
     if remember_parent {
         state["parent"] = parent.into();
     }
-    let first = message_id.filter(|_| channel_history_floor(&state).is_none());
-    if let Some(id) = first {
-        state["floor"] = id.saturating_sub(1).into();
-    }
-    if change.is_some() || missing || remember_parent || first.is_some() {
+    let earlier = message_id.is_some_and(|id| record_initial_message(&mut state, id));
+    if change.is_some() || missing || remember_parent || earlier {
         address.put(&mut *tx, &state.to_string(), true).await?;
     }
     tx.commit().await?;

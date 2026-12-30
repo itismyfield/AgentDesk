@@ -61,6 +61,18 @@ async fn check_shared_delivery_frontier(phase2: bool) {
     record_turn_receipt(&pool, &receipt).await.unwrap();
 
     let visible_from = usize::from(phase2);
+    if phase2 {
+        // Live intake won the race with the sweep for the older, unproven input.
+        use crate::db::agents::{channel_snapshot, resolve_channel_ai};
+        let ch = channel.get();
+        resolve_channel_ai(&pool, ch, ch, &fx.provider, None, Some(merged.get()))
+            .await
+            .unwrap();
+        assert_eq!(
+            channel_snapshot(&pool, ch).await.unwrap()["floor"],
+            merged.get() - 1
+        );
+    }
     fx.seed_checkpoint(channel, checkpoint);
     let mut api =
         StrictApi::new(&fx.shared).with_history(channel, vec![own_reply(channel, checkpoint)]);

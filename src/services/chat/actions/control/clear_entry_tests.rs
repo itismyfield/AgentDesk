@@ -433,7 +433,7 @@ async fn slash_clear_commits_and_warns_once_whatever_fails_pg() {
 
 #[tokio::test]
 async fn one_channel_clear_skips_only_reset_offline_sessions_pg() {
-    use crate::db::agents::{answering, background, channel_snapshot, visible};
+    use crate::db::agents::{answering, background, channel_snapshot, resolve_channel_ai, visible};
     let rig = Rig::start_with_api(Recorder::start().await, ProviderKind::Claude).await;
     let channel = ChannelId::new(900_000_000_125_510_001);
     let id = channel.get();
@@ -465,7 +465,24 @@ async fn one_channel_clear_skips_only_reset_offline_sessions_pg() {
     assert!(!background(&rig.pool, id, "codex").await.unwrap());
     assert!(answering(&rig.pool, id + 2, "codex").await.unwrap());
     assert!(!answering(&rig.pool, id, "codex").await.unwrap());
+    resolve_channel_ai(
+        &rig.pool,
+        id,
+        id,
+        &ProviderKind::Claude,
+        None,
+        Some(id + 10),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        channel_snapshot(&rig.pool, id).await.unwrap()["floor"],
+        id + 9
+    );
     rig.clear(Entry::Slash, channel).await;
+    resolve_channel_ai(&rig.pool, id, id, &ProviderKind::Claude, None, Some(id + 5))
+        .await
+        .unwrap();
     assert_eq!(
         channel_snapshot(&rig.pool, id).await.unwrap()["floor"],
         id + 10

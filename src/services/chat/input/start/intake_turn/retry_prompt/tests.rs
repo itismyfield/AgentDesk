@@ -206,6 +206,10 @@ async fn unread_after_switch(config_change: bool) {
         .unwrap();
     if config_change {
         channel_ai(&pool, id, id, &Claude, None).await.unwrap();
+        resolve_channel_ai(&pool, id, id, &Claude, None, Some(id + 5))
+            .await
+            .unwrap();
+        assert_eq!(channel_snapshot(&pool, id).await.unwrap()["floor"], id + 4);
     }
     resolve_channel_ai(&pool, id, id, &Claude, None, Some(id))
         .await

@@ -994,6 +994,7 @@ impl TurnStart<'_> {
                 load_channel_recent_context(
                     pool,
                     channel,
+                    provider.as_str(),
                     agy_resume.as_deref().or(session.session_id.as_deref()),
                     session.expired,
                     session.cleared,

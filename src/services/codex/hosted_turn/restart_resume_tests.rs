@@ -639,6 +639,7 @@ mod greeting {
             let recent = load_channel_recent_context(
                 Some(&pool),
                 channel,
+                "codex",
                 session_id,
                 false,
                 false,

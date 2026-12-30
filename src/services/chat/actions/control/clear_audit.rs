@@ -308,6 +308,7 @@ mod command {
                 let floor = s["floor"].as_u64().unwrap_or_default();
                 let last = s["last"].as_u64().unwrap_or_default();
                 s["floor"] = self.history_floor(floor, last).into();
+                s["floor_from_input"] = false.into();
                 s["read"] = serde_json::Value::Null;
                 !s["previous"].is_null()
             })

@@ -187,12 +187,12 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
     use crate::db::agents::{
         channel_history_floor, channel_snapshot, resolve_channel_ai, selection_from,
     };
-    let mut needs_floor = false;
+    let mut floor = None;
     let select = async {
         if let Some(pool) = &shared.pg_pool {
             let id = channel_id.get();
             let state = channel_snapshot(pool, id).await?;
-            needs_floor = channel_history_floor(&state).is_none();
+            floor = channel_history_floor(&state);
             let (p, prior) = match selection_from(&state)? {
                 Some(pair) => pair,
                 None => {
@@ -505,14 +505,16 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
             }
             continue;
         }
-        if needs_floor && let Some(pool) = &shared.pg_pool {
+        if floor.is_none_or(|f| mid <= f)
+            && let Some(pool) = &shared.pg_pool
+        {
             let current =
                 resolve_channel_ai(pool, channel_id.get(), parent, provider, None, Some(mid)).await;
             if !current.is_ok_and(|p| &p == target.as_ref().map_or(provider, |t| &t.provider)) {
                 pass.defer(context, channel_id, mid, &history, Block::Deferred);
                 break;
             }
-            needs_floor = false;
+            floor = Some(mid.saturating_sub(1));
         }
         let enqueue = o_threads::enqueue_recovered_message(
             context,

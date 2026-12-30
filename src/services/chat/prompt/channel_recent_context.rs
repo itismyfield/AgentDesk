@@ -95,6 +95,7 @@ impl ChannelRecentContextManifestInput {
 pub async fn load_channel_recent_context(
     pg_pool: Option<&PgPool>,
     channel_id: ChannelId,
+    provider: &str,
     session_id: Option<&str>,
     force_fresh_provider_session: bool,
     session_was_cleared: bool,
@@ -139,6 +140,11 @@ pub async fn load_channel_recent_context(
     };
     let kind = boundary.as_ref().map(|boundary| boundary.kind);
     let previous = boundary.as_ref().and_then(|b| b.previous_session.as_ref());
+    if matches!(kind, Some(RecentContextBoundaryKind::Cleared))
+        && previous.is_none_or(|session| session.provider != provider)
+    {
+        return Some(ChannelRecentContextManifestInput::disabled("cleared"));
+    }
     let reason = match (kind, force_fresh_provider_session, session_was_cleared) {
         (Some(RecentContextBoundaryKind::ContextSevered), _, _) | (None, true, _) => {
             "context_severed"
@@ -517,7 +523,9 @@ impl ChannelRecentContextManifestInput {
                 if s["floor"] != state["floor"] || s["provider"] != p || !s["previous"].is_null() {
                     return false;
                 }
-                s["floor"] = floor.into();
+                if channel_history_floor(s).is_none() {
+                    crate::db::agents::record_initial_message(s, id);
+                }
                 if s["last"] != state["last"] && s["read"][p]["from"].is_null() {
                     s["read"][p]["from"] = high.into();
                     s["read"][p]["revision"] =
@@ -749,6 +757,7 @@ mod tests {
             let planned = load_channel_recent_context(
                 None,
                 ChannelId::new(8452),
+                "claude",
                 Some("native-id"),
                 false,
                 false,
@@ -849,6 +858,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_clear_stays_cleared_for_the_next_ai_pg() -> anyhow::Result<()> {
+        use crate::db::agents::{channel_ai, finish_switch, resolve_channel_ai};
+        use crate::db::session_transcripts::{
+            RecentContextBoundary, clear_fence_pg_tests::entry, persist_turn_db,
+            record_recent_context_boundary,
+        };
+        use crate::domain::provider::ProviderKind::{Claude, Codex};
+
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let pg = Some(&pool);
+        let channel = ChannelId::new(8452);
+        let mut pair = entry("old", "8452", 0);
+        pair.user_message = "cleared-walnut";
+        assert!(persist_turn_db(pg, pair).await?);
+        let mut boundary = RecentContextBoundary {
+            kind: RecentContextBoundaryKind::Cleared,
+            previous_session: None,
+        };
+        let load = |provider| {
+            load_channel_recent_context(
+                pg,
+                channel,
+                provider,
+                None,
+                false,
+                true,
+                false,
+                DispatchProfile::Full,
+                false,
+            )
+        };
+        let empty = ChannelRecentContextManifestInput::disabled("cleared");
+        record_recent_context_boundary(pg, "8452", &boundary).await?;
+        assert_eq!(load("codex").await.unwrap(), empty);
+
+        boundary.previous_session = Some(PreviousProviderSession {
+            provider: "claude".into(),
+            session_id: "cleared-claude".into(),
+            path: None,
+        });
+        record_recent_context_boundary(pg, "8452", &boundary).await?;
+        let same = load("claude").await.unwrap();
+        assert!(same.rendered_context.contains("cleared-walnut"));
+        assert!(same.rendered_context.contains("cleared-claude"));
+
+        channel_ai(&pool, 8452, 8452, &Claude, Some(&Codex)).await?;
+        finish_switch(&pool, 8452, &Claude, &Codex).await?;
+        let selected = resolve_channel_ai(&pool, 8452, 8452, &Claude, None, Some(9002)).await?;
+        assert_eq!(selected, Codex);
+        let unread = ChannelRecentContextManifestInput::unread(
+            pg,
+            selected.as_str(),
+            None,
+            channel,
+            None,
+            (9002, &[]),
+            |_| false,
+        )
+        .await?;
+        assert!(unread.is_none());
+        assert_eq!(load(selected.as_str()).await.unwrap(), empty);
+        pool.close().await;
+        db.drop().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_failed_session_is_named_until_the_next_transcript_pg() -> anyhow::Result<()> {
         use crate::db::session_transcripts::{
             RecentContextBoundary, capture_channel_clear_fence_for_test,
@@ -859,8 +937,9 @@ mod tests {
             let pg = Some(pool);
             let id = ChannelId::new(8452);
             let profile = DispatchProfile::Full;
-            let input =
-                load_channel_recent_context(pg, id, None, false, false, false, profile, false);
+            let input = load_channel_recent_context(
+                pg, id, "codex", None, false, false, false, profile, false,
+            );
             input.await.unwrap()
         }
 
@@ -885,6 +964,7 @@ mod tests {
             let planned = load_channel_recent_context(
                 Some(&pool),
                 ChannelId::new(8452),
+                "antigravity",
                 Some("01234567-1234-4123-8123-0123456789ab"),
                 false,
                 false,
