@@ -187,7 +187,7 @@ export function voicePlayer(call: VoiceCall, cached: (text: string) => Buffer | 
       }
       const enqueue = (clip: SpokenClip, done = false) => { if (!closed && !signal.aborted) say({ ...clip, ...meta }, source, userId, id, done) }
       return Object.assign((clip: SpokenClip) => enqueue(clip), {
-        signal, texted: () => { holdFiller(id) }, title(text?: string) { meta.title = text }, cut: () => { drop(id); pump() },
+        signal, texted: () => { holdFiller(id) }, cut: () => { drop(id); pump() },
         close() { enqueue({ text: '', pcm16: Buffer.alloc(0) }, true); closed = true },
       })
     },
