@@ -669,8 +669,12 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn owner_channel_deliver_is_admitted_pg() {
+    use crate::services::chat::button_cards::fixtures::pressed;
     use crate::services::chat::status::{register_inject_runtime, test_support};
     use crate::services::turn_orchestrator::QueuePersistenceContext;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use adk_chat::services::chat::stop::{CommandStop, begin_user_stop};
+    use tokio::sync::Notify;
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_896_402;
@@ -748,6 +752,55 @@ async fn owner_channel_deliver_is_admitted_pg() {
         .unwrap();
     assert_eq!(obligation.source, "external");
     assert!(state["items"][0]["reply_context"].is_null());
+    for accepted in [false, true] {
+        let mut card = pressed(&pool, "claude", channel, channel).await;
+        card["auto_continue"] = json!(format!("accepted-{accepted}"));
+        sqlx::query(
+            "UPDATE discord_chat_cards SET agent_id='owner-deliver-agent',card_message_id=card_message_id+$2,
+                pending_payload=$1::jsonb
+             WHERE pending_origin=$1::jsonb->>'origin_id'",
+        )
+        .bind(&card)
+        .bind(1_i64 + i64::from(accepted))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let stop = || begin_user_stop(&shared, &ProviderKind::Claude, id, "!stop");
+        let body = card.to_string();
+        let send = deliver(&app, "owner-deliver-agent", &body);
+        let (stopped, reply) = if accepted {
+            let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+            let probe = super::DeliveryProbe {
+                entered: Some(entered.clone()),
+                release: Some(release.clone()),
+                ..Default::default()
+            };
+            let late = async {
+                entered.notified().await;
+                let stopped = stop().await;
+                release.notify_one();
+                stopped
+            };
+            let send = super::DELIVERY_PROBE_FOR_TEST.scope(probe, send);
+            let raced = async { tokio::join!(late, send) };
+            await_within(raced, WAIT_CAP).await
+        } else {
+            (stop().await, send.await)
+        };
+        let withdrawn = matches!(stopped, CommandStop::ContinuationWithdrawn);
+        assert_eq!(withdrawn, !accepted);
+        assert_eq!(reply.0 == StatusCode::OK, accepted, "{}", reply.1);
+        let row: (String, bool) = sqlx::query_as(
+            "SELECT delivery_state,pending_payload ? 'auto_continue' FROM discord_chat_cards
+             WHERE pending_origin=$1",
+        )
+        .bind(card["origin_id"].as_str())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let state = if accepted { "unknown" } else { "idle" };
+        assert_eq!(row, (state.to_owned(), accepted));
+    }
     drop(app);
     pool.close().await;
     db.drop().await;

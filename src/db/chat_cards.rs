@@ -52,8 +52,8 @@ pub async fn press(
 pub async fn claim_pending(pool: &PgPool, local: &str, body: &Value) -> bool {
     let claim = sqlx::query("UPDATE discord_chat_cards SET delivery_state='unknown'
           WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND pending_payload=$3 AND delivery_state='pending' AND status='active'
-          AND expires_at>clock_timestamp() AND EXISTS (SELECT FROM intake_session_owners o WHERE o.provider=discord_chat_cards.provider
-          AND o.raw_channel_id=discord_chat_cards.channel_id::text AND o.status='active' AND o.owner_instance_id=$2)")
+          AND expires_at>clock_timestamp() AND NOT EXISTS (SELECT FROM intake_session_owners o WHERE o.provider=discord_chat_cards.provider
+          AND o.raw_channel_id=discord_chat_cards.channel_id::text AND o.status='active' AND o.owner_instance_id<>$2)")
         .bind(body["origin_id"].as_str()).bind(local).bind(body);
     let updated = claim.execute(pool).await;
     updated.is_ok_and(|r| r.rows_affected() == 1)
@@ -83,6 +83,19 @@ pub async fn settle(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+pub async fn withdraw_continuation(pool: &PgPool, channel: u64) -> Result<bool, Error> {
+    let withdrawn = sqlx::query(
+        "UPDATE discord_chat_cards SET delivery_state='idle',pending_payload='{}',
+            displayed_revision=LEAST(displayed_revision,revision-1)
+            WHERE channel_id=$1 AND delivery_state='pending' AND pending_payload ? 'auto_continue'
+            AND status='active' AND expires_at>clock_timestamp()",
+    )
+    .bind(channel as i64)
+    .execute(pool)
+    .await?;
+    Ok(withdrawn.rows_affected() > 0)
 }
 
 pub async fn displayed(pool: &PgPool, token: &str, shown: i64, gone: bool) -> Result<(), Error> {

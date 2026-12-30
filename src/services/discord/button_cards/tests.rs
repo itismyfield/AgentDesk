@@ -584,6 +584,7 @@ async fn reusable_card_second_action_uses_new_revision() {
     f.finish().await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn claude_continue_button_delivers_once_across_restart_pg() {
     use crate::services::chat::outbound::answer_port::GatewayPort;
@@ -646,8 +647,63 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
     assert_eq!(inputs.len(), 1);
     assert_eq!(inputs[0]["text"], "이어서 진행해 주세요.");
 
+    use crate::services::chat::actions::stop::{NO_ACTIVE_TURN_RESPONSE, command_text};
+    use crate::services::chat::stop::begin_user_stop;
     use crate::services::provider::CancelToken;
-    use crate::services::turn_summary_line::quota::TEST_CLAUDE_ACCOUNTS;
+    use crate::services::provider_auth_profile::ProviderAuthOverlay;
+    use crate::services::turn_summary_line::quota::record_launch;
+    use adk_runtime::services::cswap::CswapService;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let cswap = dir.path().join("cswap");
+    let (list, reads) = (cswap.with_extension("json"), cswap.with_extension("reads"));
+    std::fs::write(
+        &cswap,
+        "#!/bin/sh\ncat \"$0.json\" && echo read >> \"$0.reads\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&cswap, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _cswap = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_CSWAP_PATH",
+        &cswap,
+    );
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        dir.path(),
+    );
+    let login = |number: Option<u64>| {
+        let now = chrono::Utc::now();
+        let reset = (now + chrono::Duration::hours(5)).to_rfc3339();
+        let usage = json!({"fiveHour":{"pct":15,"resetsAt":reset}});
+        let row = json!({"number":number,"active":true,"usageStatus":"ok",
+            "usageFetchedAt":now.to_rfc3339(),"usage":usage});
+        let body = number.map(|_| json!({"activeAccountNumber":number,"accounts":[row]}));
+        std::fs::write(
+            &list,
+            body.map_or_else(String::new, |body| body.to_string()),
+        )
+        .unwrap();
+    };
+    let launch = async |number| {
+        login(number);
+        let _ = std::fs::remove_file(&reads);
+        record_launch(
+            Some(42),
+            ProviderAuthOverlay::default_for(ProviderKind::Claude),
+        )
+        .unwrap();
+        for _ in 0..500 {
+            if reads.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    login(Some(1));
+    CswapService::global()
+        .list_accounts("fixture".into(), None)
+        .await
+        .unwrap();
     let shared = super::super::make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
     f.cache.claude_turns = shared.http.claude_turns.clone();
     let mut port = port;
@@ -679,9 +735,13 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
         };
         post.id
     };
-    let switched = (Some(1), Some(2));
+    let stop = async || {
+        command_text(&begin_user_stop(&shared, &ProviderKind::Claude, channel, "!stop").await)
+    };
+    launch(Some(1)).await;
+    login(Some(2));
     shared.http.claude_turns.insert(channel, turn.clone());
-    let first = TEST_CLAUDE_ACCOUNTS.scope(switched, failed(input)).await;
+    let first = failed(input).await;
     f.token = continuation_token(first);
     turn.cancel.mark_completion_cleanup();
     turn.cancel.cancelled.store(true, Ordering::Release);
@@ -692,11 +752,35 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
             .unwrap()
             .is_none()
     );
-    TEST_CLAUDE_ACCOUNTS
-        .scope(switched, f.recover())
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    f.mock.lock().unwrap().hold = Some((entered.clone(), release.clone()));
+    let accepted = async {
+        entered.notified().await;
+        let body: Value = sqlx::query_scalar(
+            "SELECT pending_payload FROM discord_chat_cards WHERE card_token=$1",
+        )
+        .bind(&f.token)
+        .fetch_one(&f.pool)
         .await
         .unwrap();
+        let claimed = claim_pending(&f.pool, "", &body).await;
+        let stopped = stop().await;
+        release.notify_one();
+        assert!(claimed);
+        assert_eq!(stopped, NO_ACTIVE_TURN_RESPONSE);
+    };
+    let (resumed, ()) = await_within(async { tokio::join!(f.recover(), accepted) }, WAIT_CAP).await;
+    resumed.unwrap();
     f.recover().await.unwrap();
+    let closed: bool = sqlx::query_scalar(
+        "SELECT status='closed' AND delivery_state='confirmed' FROM discord_chat_cards WHERE card_token=$1",
+    )
+    .bind(&f.token)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert!(closed);
+    shared.http.claude_turns.insert(channel, turn.clone());
     {
         let m = f.mock.lock().unwrap();
         assert_eq!(m.inputs.len(), 2);
@@ -709,12 +793,9 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
         assert_eq!(edit["embeds"], json!([]));
         assert_eq!(edit["components"], json!([]));
     }
-    let second = TEST_CLAUDE_ACCOUNTS.scope(switched, failed(input)).await;
+    let second = failed(input).await;
     f.token = continuation_token(second);
-    TEST_CLAUDE_ACCOUNTS
-        .scope(switched, f.recover())
-        .await
-        .unwrap();
+    f.recover().await.unwrap();
     assert_eq!(f.mock.lock().unwrap().inputs.len(), 2);
     assert_eq!(
         f.mock.lock().unwrap().sent.last().unwrap()["components"][0]["components"][0]["label"],
@@ -730,7 +811,11 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
     f.recover().await.unwrap();
     assert_eq!(f.mock.lock().unwrap().inputs.len(), 3);
 
-    for case in ["same", "invalid", "next", "stop", "restart"] {
+    for case in [
+        "same", "unread", "invalid", "ended", "next", "stop", "restart",
+    ] {
+        launch(Some(if case == "same" { 2 } else { 1 })).await;
+        login((case != "unread").then_some(2));
         let mut candidate = ClaudeTurn {
             session: case.into(),
             cancel: Arc::new(CancelToken::new()),
@@ -739,29 +824,26 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
         if case == "invalid" {
             candidate.model = Some("no-such-claude-model".into());
         }
-        let cancel = candidate.cancel.clone();
         shared.http.claude_turns.insert(channel, candidate);
-        let accounts = if case == "same" {
-            (Some(2), Some(2))
-        } else {
-            switched
-        };
-        let post = TEST_CLAUDE_ACCOUNTS.scope(accounts, failed(input)).await;
+        if case == "ended" {
+            assert_eq!(stop().await, NO_ACTIVE_TURN_RESPONSE);
+        }
+        let post = failed(input).await;
         f.token = continuation_token(post);
         match case {
             "next" => {
                 shared.last_message_ids.insert(channel, input + 1);
             }
-            "stop" => cancel.publish_cancel("user"),
+            "stop" => {
+                assert_eq!(stop().await, "이어가지 않을게요.");
+                assert_eq!(stop().await, NO_ACTIVE_TURN_RESPONSE);
+            }
             "restart" => {
                 shared.http.claude_turns.remove(&channel);
             }
             _ => {}
         }
-        TEST_CLAUDE_ACCOUNTS
-            .scope(accounts, f.recover())
-            .await
-            .unwrap();
+        f.recover().await.unwrap();
         shared.last_message_ids.remove(&channel);
         let m = f.mock.lock().unwrap();
         assert_eq!(m.inputs.len(), 3, "{case}");
@@ -782,15 +864,13 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
             ..turn
         },
     );
+    launch(None).await;
+    login(Some(2));
     for _ in 0..2 {
-        let unknown = (None, Some(2));
-        let post = TEST_CLAUDE_ACCOUNTS.scope(unknown, failed(input)).await;
+        let post = failed(input).await;
         f.token = continuation_token(post);
-        TEST_CLAUDE_ACCOUNTS
-            .scope(unknown, f.recover())
-            .await
-            .unwrap();
-        assert_eq!(f.mock.lock().unwrap().inputs.len(), 4);
+        f.recover().await.unwrap();
+        assert_eq!(f.mock.lock().unwrap().inputs.len(), 3);
     }
     shared.http.claude_turns.remove(&channel);
     f.finish().await;

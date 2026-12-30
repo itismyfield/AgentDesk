@@ -25,6 +25,41 @@ use serde_json::json;
 
 #[cfg(unix)]
 #[test]
+fn first_launch_after_boot_compares_the_account_it_started_with() {
+    use crate::config::{TestEnvVarGuard, test_env_lock::acquire_shared_test_env_lock};
+    use crate::domain::provider::ProviderKind;
+    if isolated_cswap_fixture(
+        concat!(
+            module_path!(),
+            "::first_launch_after_boot_compares_the_account_it_started_with"
+        ),
+        false,
+    ) {
+        return;
+    }
+    let _lock = acquire_shared_test_env_lock();
+    let cswap = std::path::PathBuf::from(std::env::var_os("AGENTDESK_CSWAP_PATH").unwrap());
+    let _unset = TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CSWAP_PATH");
+    let mut dirs = vec![cswap.parent().unwrap().to_path_buf()];
+    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let path = std::env::join_paths(dirs).unwrap();
+    let _path = TestEnvVarGuard::set_value_after_shared_test_env_lock("PATH", &path);
+    let overlay = ProviderAuthOverlay::default_for(ProviderKind::Claude);
+    record_launch(Some(12_532), overlay).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let changed = || runtime.block_on(claude_account_changed(12_532));
+    assert_eq!(changed(), Some(false));
+    let switched = json!({"activeAccountNumber":3,"accounts":[]}).to_string();
+    std::fs::write(cswap.with_extension("json"), switched).unwrap();
+    assert_eq!(changed(), Some(true));
+    assert_ne!(runtime.block_on(claude_account_changed(12_533)), Some(true));
+}
+
+#[cfg(unix)]
+#[test]
 fn statusline_quota_reaches_o_summary_when_cswap_usage_is_429() {
     use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider};
     use crate::services::tui_o::writer::pieces::{Derived, SummaryInputs, UnitDeriver};
@@ -441,6 +476,7 @@ fn cache() -> RwLock<Cache> {
                 at: now(),
                 profile: "named".into(),
                 default_claude_account: None,
+                launched_account: None,
             },
         )]),
         antigravity: None,

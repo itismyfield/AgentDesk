@@ -36,7 +36,7 @@ pub(super) async fn deliver(
     gate: WriterGate,
     mut request: HumanInputRequest,
     (agent, ValidOrigin(origin, source), notice): (&str, ValidOrigin<'_>, Option<&str>),
-    approval: Option<&mut super::card::Approval<'_>>,
+    approval: Option<super::card::Approval<'_>>,
     resend: Option<crate::services::chat::button_cards::ResendAttachments>,
 ) -> RouteResponse {
     let (pool, registry, target) = (audit.pool, audit.registry, audit.target);
