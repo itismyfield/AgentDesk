@@ -120,11 +120,20 @@ fn wait_for_answer(args: AskExternalArgs) -> Result<Outcome, String> {
 
 fn settled(call: &Value) -> Option<Result<Outcome, String>> {
     match call["state"].as_str() {
-        Some("registered" | "progress") => None,
+        Some("registered" | "not_started" | "progress") => None,
         Some("final") if call["reply"].is_string() => Some(Ok(Outcome::Final)),
         Some("final") => Some(Err("the answer is no longer stored".into())),
+        Some("timed_out") if call["service"] == "grokbot" && call["reason"] == "not_started" => Some(Err(
+            "상대가 시작하지 않았어요. 사용량이 다 찼을 수 있어요".into()
+        )),
+        Some("reply_too_long") => Some(Err(
+            "Grok Bot reply_too_long: the answer exceeded 8000 UTF-16 units.".into()
+        )),
+        Some("reply_rejected") => Some(Err(
+            "Grok Bot reply_rejected: the answer was empty, contained a NUL or included a registered secret.".into()
+        )),
         Some("registration_failed") if call["service"] == "grokbot" => Some(Err(
-            "Grok Bot registration_failed. Check grok send/read, the signed-in desktop app and the idle AgentDesk bot.".into()
+            "Grok Bot registration_failed. Check grok send/read, the signed-in desktop app and the dedicated bot's availability.".into()
         )),
         Some("delivery_unknown") if call["service"] == "grokbot" => Some(Err(
             "Grok Bot delivery_unknown: could not confirm delivery or match the answer. Check the conversation before sending again.".into()

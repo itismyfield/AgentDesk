@@ -123,9 +123,6 @@ async fn register(client: &reqwest::Client, mailbox: &Mailbox, wake: &Wake) -> W
     if remaining.is_zero() {
         return WakeResult::Rejected;
     }
-    if wake.grokbot {
-        return grokbot::send(wake, remaining).await;
-    }
     let result = client
         .post(format!("http://{}/requests", mailbox.register))
         .timeout(remaining.min(Duration::from_secs(8)))
@@ -155,7 +152,7 @@ pub(super) async fn pump(pool: &PgPool, mailbox: &Mailbox) -> Result<bool, Error
         .retry(reqwest::retry::never())
         .build()
         .map_err(|_| Error::Storage)?;
-    let attempts = store::begin_wake(pool, mailbox).await?;
+    let attempts = store::begin_wake(pool, mailbox, false).await?;
     let claimed = !attempts.is_empty();
     let client = &client;
     let results = futures::future::join_all(attempts.into_iter().map(|wake| async move {
@@ -182,11 +179,9 @@ async fn poll(
     reads: &tokio::sync::Notify,
 ) {
     loop {
+        reads.notify_one();
         let delay = match pump(pool, mailbox).await {
-            Ok(true) => {
-                reads.notify_one();
-                continue;
-            }
+            Ok(true) => continue,
             Ok(false) => fallback,
             Err(error) => {
                 tracing::warn!(%error, "remote mailbox handoff unavailable");

@@ -74,6 +74,8 @@ pub struct Call {
     pub request_id: Uuid,
     pub service: String,
     pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     pub reply: Option<String>,
     pub deadline_at: DateTime<Utc>,
 }
@@ -84,15 +86,15 @@ struct Wake {
     service: String,
     text: String,
     #[serde(skip)]
-    grokbot: bool,
-    #[serde(skip)]
     deadline_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Copy)]
 enum WakeResult {
     Accepted,
+    Progress,
     Rejected,
+    InvalidReply(&'static str),
     Unknown,
     AmbiguousReply,
 }
