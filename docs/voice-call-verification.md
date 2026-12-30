@@ -39,7 +39,7 @@ node tests/talk.ts 2500
 | 끊긴 답과 작업 인용 | 끊긴 문장과 중단 표시 보존, 미송신한 답·모호한 발화 제외, 승인 본문 유지 | `voice_interrupted_reply_keeps_the_started_sentence_on_departure`, `voice_handoff_quotes_recent_call_and_preserves_the_approved_request` |
 | 맡긴 일의 기억 | 끝난 일도 결과와 함께 남기고 물으면 장부로 답함 | `voice_call_remembers_what_it_started_from_handoff_to_the_question_after_the_result` |
 | 이름을 부른 요청 | 그 에이전트에게만 보내고, 후보가 둘이거나 없으면 되묻고 보내지 않음 | `voice_named_agent_gets_the_request_and_its_progress_and_result_come_back_to_the_ledger`, `voice_unclear_agent_name_is_asked_once_and_nothing_is_sent_until_it_is_resolved` |
-| 이름 없는 요청 | 담당의 확률이 0.8을 넘을 때만 보내고 나머지는 연결된 에이전트가 직접 함, 뺀 에이전트에는 보내지 않음, 변경은 글 승인 | `voice_nameless_request_goes_to_a_sure_specialist_and_otherwise_stays_with_the_bound_agent` |
+| 이름 없는 요청 | 담당의 확률이 0.8을 넘을 때만 보내고 나머지는 연결된 에이전트가 직접 함, 비서 목록에 없는 에이전트에는 보내지 않음, 변경은 글 승인 | `voice_nameless_request_goes_to_a_sure_specialist_and_otherwise_stays_with_the_bound_agent` |
 | 위임 거절·무응답 | 맡겼다고 말하지 않음 | `voice_refused_or_unanswered_handoff_is_never_claimed` |
 | 통화가 끝난 뒤 온 결과 | 재시작해도 음성방에 카드 한 번 | `voice_result_after_the_call_becomes_one_card_in_the_voice_room` |
 | 합성 비용 | 월 100만 자까지 0원, 그 뒤 글자 단가 | `voice_speech_cost_counts_characters_and_is_free_up_to_a_million_a_month` |

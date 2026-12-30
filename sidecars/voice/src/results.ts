@@ -7,7 +7,7 @@ export type Speech = 'intro' | 'arrival' | 'notice' | 'reply' | 'result' | 'prog
 export type Api = (path: string, init: RequestInit) => Promise<Response>
 export type Read = <T>(path: string, body?: object) => Promise<T>
 export type State = 'asking' | 'waiting' | 'sending' | 'sent' | 'running' | 'done' | 'failed'
-export interface Agent { id: string; name?: string; name_ko?: string | null; peer_keywords?: string[] }
+export interface Agent { id: string; name?: string; name_ko?: string | null; peer_keywords?: string[] | null }
 interface Input { agent: string; origin: string; channels?: string[] }
 interface Outcome { state: State; turn?: string; result?: string }
 export interface Job extends Partial<Input>, Outcome {
@@ -33,14 +33,13 @@ export const brief = (request = '', to = '') => {
 }
 
 export const self = '나'
-const held = (to: string) => to === self ? '내가 맡은 일' : `${to}한테 맡긴 일`
+const held = (to: string) => to === self ? '내가 맡은 일' : to ? `${to}한테 맡긴 일` : '맡기려던 일'
 
-export function report({ state, to, name, message, result }: Pick<Job, 'state' | 'to' | 'name' | 'message' | 'result'>) {
+export function report({ state, to, name, result }: Pick<Job, 'state' | 'to' | 'name' | 'result'>) {
   const sentences = new Intl.Segmenter('ko', { granularity: 'sentence' }).segment((result ?? '').slice(0, 400))
   const text = Array.from(sentences, s => s.segment).slice(0, 2).join('').trim()
   if (!name) return state === 'done' ? text : ''
   if (state === 'failed') return `${held(to)}은 실패했어. ${text || brief(name, to) + ', 하고 부탁한 일이야.'}`
-  if (message && text) return text
   return `${held(to)}이 끝났어. ${text || '남긴 답은 없어.'}`
 }
 
@@ -67,16 +66,16 @@ export async function outcome(read: Read, { agent, origin, channels }: Input): P
   return { state: 'done', turn, result: text?.slice(0, 1200) }
 }
 
-export async function leftover(db: DatabaseSync, read: Read, live: string, card: (ref: string, title: string, text: string) => Promise<void>) {
-  const rows = db.prepare(`SELECT ref,agent,channel,message,content FROM recent_voice_requests
-    WHERE state='accepted' AND created>voice_now()-86400 AND substr(ref,1,length(?))<>?`).all(live, live) as { ref: string; agent: string; channel: string; message: string | null; content: string }[]
+export async function leftover(db: DatabaseSync, read: Read, live: string, bound: string, card: (ref: string, title: string, text: string) => Promise<void>) {
+  const rows = db.prepare(`SELECT ref,agent,content FROM recent_voice_requests
+    WHERE state='accepted' AND created>voice_now()-86400 AND substr(ref,1,length(?))<>?`).all(live, live) as { ref: string; agent: string; content: string }[]
   let open = 0
-  for (const { ref, agent, channel, message, content } of rows) {
-    const end = await outcome(read, { agent, origin: message ? inputOf(channel, message) : ref }).catch(() => undefined)
+  for (const { ref, agent, content } of rows) {
+    const end = await outcome(read, { agent, origin: ref }).catch(() => undefined)
     const finished = end?.state === 'done' || end?.state === 'failed'
     const posted = finished && await (async () => {
       const list = await read<{ agents: Agent[] } | null>('/api/agents')
-      const to = label(list?.agents ?? [], agent), title = `${held(message ? self : to)}이 ${end.state === 'done' ? '끝났어' : '실패했어'}`
+      const to = label(list?.agents ?? [], agent), title = `${held(agent === bound ? self : to)}이 ${end.state === 'done' ? '끝났어' : '실패했어'}`
       await card(ref, title, brief(content.split('\n').at(-1), to) + '\n\n' + (end.result || '남긴 답은 없어.'))
       return true
     })().catch(() => false)
@@ -95,7 +94,7 @@ const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const declined = /말고|(?:하지|보내지|맡기지)\s*(?:마|말)|아니(?:야|고|라)|취소|됐어|[?？]\s*$/
 
 export function called(text: string, agents: Agent[], answering = false) {
-  if (answering && declined.test(text)) return { agents: [], unknown: true }
+  if (answering && declined.test(text)) return []
   const heard = text.normalize('NFKC').toLowerCase()
   const hits = agents.flatMap(agent => [agent.name_ko, agent.name, agent.id].flatMap(name => {
     const key = letters(name ?? ''), spoken = `(?<![\\p{L}\\p{N}])${[...key].join('[\\s_-]*')}`
@@ -103,16 +102,14 @@ export function called(text: string, agents: Agent[], answering = false) {
     return key.length > 1 && address.test(heard) ? [{ agent, key }] : []
   }))
   const longest = hits.filter(hit => !hits.some(other => other.key !== hit.key && other.key.includes(hit.key)))
-  const agent = [...new Set(longest.map(hit => hit.agent))]
-  const someone = /(\S+?)(?:한테|에게|께)\s.*(?:맡겨|맡기|맡길|시켜|시키|부탁|물어)/.exec(text)?.[1]
-  return { agents: agent, unknown: !agent.length && !!someone && !/^(?:나|저|너|네)$/.test(someone) }
+  return [...new Set(longest.map(hit => hit.agent))]
 }
 
 export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, read: Read, db: DatabaseSync,
   say: (text: string, kind: Speech, refs?: string[]) => void, idle: () => boolean) {
   const prefix = 'discord:' + channelId + ':'
   const start = BigInt(Date.now() - 1420070400000) << 22n
-  const mark = db.prepare('UPDATE voice_requests SET state=?,message=coalesce(?,message) WHERE ref=?')
+  const mark = db.prepare('UPDATE voice_requests SET state=? WHERE ref=?')
   let nextStatus = Date.now() + 30_000, progressPaused = false
   let answering: Answering | undefined
   const busy = () => !!answering && !answering.play?.signal.aborted
@@ -124,10 +121,9 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     else if (decision === 'continued') progressPaused = false
   }
 
-  function store(job: Job, state: string) { mark.run(state, job.message ?? null, job.ref) }
+  function store(job: Job, state: string) { mark.run(state, job.ref) }
 
-  function sent(job: Job, message?: string) {
-    if (message) Object.assign(job, { message, origin: inputOf(channelId, message), channels: [channelId, parentId ?? channelId] })
+  function sent(job: Job) {
     job.state = 'sent'
     store(job, 'accepted')
     nextStatus = Date.now() + 30_000
@@ -170,15 +166,16 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     return () => {
       if (w?.relay_health?.channel_id !== channelId || !snowflake(id)) return
       if (w.relay_health.active_turn === 'foreground') return id
-      const job = track(id)
-      job.quiet = !job.name
+      track(id).quiet = true
     }
   }
 
+  const mine = () => jobs.findLast(job => job.to === self && live(job))
   async function cancel(id?: string) {
-    const elsewhere = jobs.findLast(job => job.to !== self && !job.message && live(job))
-    if (!id) return say(elsewhere ? `${elsewhere.to}한테 맡긴 일은 글방 카드에서 멈춰 줘.` : absent, 'reply')
-    const reply = await read<{ ok: boolean }>(`/api/turns/${channelId}/cancel`, { expected_message_id: id })
+    const [, channel, message] = mine()?.turn?.split(':') ?? ['', channelId, id]
+    const asked = jobs.findLast(job => job.name && live(job))
+    if (!message) return say(asked ? `${held(asked.to)}은 글방 카드에서 멈춰 줘.` : absent, 'reply')
+    const reply = await read<{ ok: boolean }>(`/api/turns/${channel}/cancel`, { expected_message_id: message })
       .catch(() => ({ ok: false }))
     say(reply.ok ? '작업을 멈춰 달라고 했어.' : '작업이 멈췄는지 확인 못 했어.', 'reply')
   }
@@ -248,5 +245,5 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     answering = undefined
     for (const job of jobs) if (job.told === 'queued') job.told = 'no'
   }
-  return { add(job: Job) { jobs.push(job); return job }, find, sent, fail, told, tasks, snapshot, cancel, poll, speechDecision, busy, begin, end, take, sounded, leave }
+  return { add(job: Job) { jobs.push(job); return job }, find, mine, sent, fail, told, tasks, snapshot, cancel, poll, speechDecision, busy, begin, end, take, sounded, leave }
 }

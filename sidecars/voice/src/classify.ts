@@ -62,11 +62,12 @@ async function decide(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 
 }
 
 export async function specialist(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>, fields: [string, string][]) {
-  if (!fields.length) return
   try {
     const value = await decide(scope, u, io, { format: 'choice', state: u.text,
-      question: '음성으로 받은 요청을 맡을 담당 하나를 고른다. 요청이 담당 분야에 분명히 들어맞을 때만 그 담당을 고르고 아니면 none을 고른다.',
-      options: [...fields, ['none', '맡을 곳 없음. 특정 담당의 일이 아니거나 어느 담당의 일인지 분명하지 않은 요청']] })
+      question: '음성으로 받은 요청을 맡을 곳 하나를 고른다. 요청이 보기의 담당이 아닌 다른 이름을 불러 일을 시키면 내용과 상관없이 unlisted를 고른다. 이름을 부르지 않았으면 담당 분야에 분명히 들어맞을 때만 그 담당을 고르고 아니면 none을 고른다.',
+      options: [...fields, ['none', '맡을 곳 없음. 특정 담당의 일이 아니거나 어느 담당의 일인지 분명하지 않은 요청'],
+        ['unlisted', '보기의 담당이 아닌 다른 이름을 불러 그에게 일을 맡기거나 시키는 요청. 일의 내용에 나온 사람은 부른 이름이 아니다']] })
+    if (value?.answer === 'unlisted') return value.answer
     return fields.find(([id]) => id === value?.answer && Number(value.probabilities?.[id]) > 0.8)?.[0]
   } catch { return }
 }

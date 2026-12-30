@@ -66,11 +66,11 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     const headers = new Headers(init.headers)
     headers.set('authorization', 'Bearer ' + token)
     const response = await http(origin + path, { ...init, headers, redirect: 'error', signal: init.signal ?? AbortSignal.timeout(10_000) })
-    if (response.status === 401 || response.status === 403) deny()
+    if (response.status === 401 || response.status === 403 && !path.endsWith('/handoff')) deny()
     return response
   }
-  async function get<T>(path: string) {
-    const response = await api(path, {})
+  async function get<T>(path: string, _body?: object, stopping?: AbortSignal) {
+    const response = await api(path, stopping ? { signal: AbortSignal.any([stopping, AbortSignal.timeout(10_000)]) } : {})
     if (!response.ok) throw new Error('voice target unavailable')
     return await response.json() as T
   }
@@ -80,9 +80,9 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
   let record: ReturnType<typeof chat.open> | undefined, prepared: ReturnType<typeof prepareModels> | undefined
   let call: VoiceCall | undefined, session: ReturnType<typeof connectVoice> | undefined
   let timer: NodeJS.Timeout | undefined, hourly: NodeJS.Timeout | undefined, refresh: NodeJS.Timeout | undefined
-  let stopped = false, ended = false, limitReached = false, failures = 0, outage: number | undefined, closing = Promise.resolve()
+  let stopped = false, departed = false, limitReached = false, failures = 0, outage: number | undefined, closing = Promise.resolve()
   let checking = 0, denied = false, watching: Promise<number> | undefined
-  const jobs: Job[] = [], excluded = env.VOICE_ROUTE_EXCLUDE?.split(',').map(id => id.trim())
+  const jobs: Job[] = []
   const hush = new AbortController()
   let cleaning = Promise.resolve()
   let farewell: { generation: number; bytes: number; accepted: number; resolve(): void } | undefined
@@ -100,7 +100,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     for (const until = Date.now() + lingerMs; !denied && !signal.aborted && Date.now() < until;) {
       {
         using late = openVoiceDb(gateway.stateDir)
-        if (!await leftover(late, get, 'none', post(roomChat(late, http, env.DISCORD_BOT_TOKEN!, failed)))) return
+        if (!await leftover(late, path => get(path, undefined, signal), 'none', agentId!, post(roomChat(late, http, env.DISCORD_BOT_TOKEN!, failed)))) return
       }
       await timers.setTimeout(15_000, undefined, { signal }).catch(() => {})
     }
@@ -108,7 +108,6 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
   async function stop(limit = false) {
     if (stopped) {
       if (!limit) farewell?.resolve()
-      if (!limit && ended) hush.abort()
       return done.promise
     }
     stopped = true
@@ -204,7 +203,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       }
       if (event.type === 'error' && event.fatal) return fatal()
       if (event.type === 'error' && event.stage === 'send') failed()
-      if (event.type === 'participant' && event.userId === ownerId && !event.present) return void stop()
+      if (event.type === 'participant' && event.userId === ownerId && !event.present) { departed = true; return void stop() }
       if (event.type === 'left') return detach()
       if (event.type === 'joined') {
         if (event.generation === 1) {
@@ -212,7 +211,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
           timer = setTimeout(() => void stop(true), budget.remaining())
         }
         session = connectVoice({ ...binding, generation: event.generation }, {
-          budget, call: call!, config, split: env.VOICE_SPLIT !== '0', lateMs, api: checked, interaction, speech: speak, jobs, excluded,
+          budget, call: call!, config, split: env.VOICE_SPLIT !== '0', lateMs, api: checked, interaction, speech: speak, jobs,
           prepared: prepared!, failed, authorized: () => !stopped, changed: record!.changed,
           noticeDropped(reason) { noticeDrops[reason] = (noticeDrops[reason] ?? 0) + 1 },
         })
@@ -232,24 +231,23 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     hourly = setInterval(() => { try { prune(db); cleaning = cleaning.then(chat.prune).catch(failed) } catch { fatal() } }, 3_600_000)
     refresh = setInterval(() => {
       void confirm().catch(failed)
-      watching ??= leftover(db, get, `voice-${budget.callId}-`, post(chat)).catch(() => (failed(), 0)).finally(() => { watching = undefined })
+      watching ??= leftover(db, get, `voice-${budget.callId}-`, agentId, post(chat)).catch(() => (failed(), 0)).finally(() => { watching = undefined })
     }, 10_000)
     let owed = false
     const finished = done.promise.then(() => {
       try {
         const timing = db.prepare(`SELECT end_ms,asr_ms,classified_ms,text_ms,sound_ms,reason FROM voice_answers
           JOIN voice_log USING(ref) WHERE call=? ORDER BY voice_log.rowid`).all(budget.callId)
-        owed = !denied && !!db.prepare("SELECT 1 FROM recent_voice_requests WHERE state='accepted'").get()
+        owed = departed && !denied && !!db.prepare("SELECT 1 FROM recent_voice_requests WHERE state='accepted' AND created>voice_now()-86400").get()
         return { failures, noticeDrops, limitReached, totals: budget.totals(), usage: budget.usage(), timing }
       } finally { db.close() }
     })
     void finished.then(async () => {
-      ended = true
-      if (!owed) return
+      if (!owed || hush.signal.aborted) return
       console.error('끝나지 않은 일의 결과를 최대 두 시간 기다려 음성방 채팅에 남깁니다. 지금 끝내려면 Ctrl+C를 누르세요.')
       await linger()
     }).catch(() => {})
-    return { stop: () => stop(), finished }
+    return { stop: () => { hush.abort(); return stop() }, finished }
   } catch (error) { prepared?.local.close(); db.close(); throw error }
 }
 
