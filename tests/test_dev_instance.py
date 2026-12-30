@@ -265,6 +265,7 @@ allowed_bot_ids: [900003]
         for name in ("goal-restart-once", "goal-second-opinion", "goal-short-more", "goal-short-more-other"):
             with self.subTest(name=name):
                 plan = f"other:ordinary\0/goal-short-more/ordinary\0review:{name}\0/review/preland/{name}\0"
+                plan += "review:switch\0/other/preland/switch\0review:switch-more\0/review/preland/switch-more\0"
                 (self.home / "preland.files").write_text(plan)
                 result = self.cli("prepare", self.worktree, "--profile", selected)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -403,7 +404,9 @@ for name in ('claude-agent-acp', 'codex-acp'):
             validate(self.base, self.instance_id, {})
             self.assertFalse(any(path.is_symlink() for path in root.rglob("*")))
             for name in ("claude-agent-acp", "codex-acp"):
-                reply = subprocess.check_output([root / "acp-agents/node_modules/.bin" / name],
+                entry = root / "acp-agents/node_modules/.bin" / name
+                self.assertTrue(entry.is_file(), name)
+                reply = subprocess.check_output([entry],
                                                 input='{"id":1,"method":"initialize"}\n', text=True, env={"PATH": ""})
                 self.assertEqual(json.loads(reply), {"id": 1, "result": name})
             self.assertEqual(self.cli("down", "--instance", self.instance_id).returncode, 0)
