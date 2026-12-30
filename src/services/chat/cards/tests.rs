@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use super::super::tui_task_card::BACKGROUND_COMMAND_LABEL;
 use super::*;
 
 fn visible(content: &str) -> std::borrow::Cow<'_, str> {
@@ -128,10 +129,10 @@ fn footer_only_marker_is_one_bounded_sanitized_status_summary() {
     for (code, expected) in [
         (1, "❌ 실패 · 빌드 (코드 1)"),
         (139, "❌ 실패 · 빌드 (코드 139)"),
-        (130, "🛑 멈춤 · 빌드"),
-        (137, "🛑 멈춤 · 빌드"),
-        (143, "🛑 멈춤 · 빌드"),
-        (144, "🛑 멈춤 · 빌드"),
+        (130, "🛑 멈춤 · 빌드 (코드 130)"),
+        (137, "🛑 멈춤 · 빌드 (코드 137)"),
+        (143, "🛑 멈춤 · 빌드 (코드 143)"),
+        (144, "🛑 멈춤 · 빌드 (코드 144)"),
     ] {
         let summary = format!(r#"Background command "cargo build" failed with exit code {code}"#);
         let event = event("failed", &summary);
@@ -181,16 +182,19 @@ fn completed_command_shows_its_description_or_only_its_program() {
             "cargo",
         ),
         ("lost", r"C:\fixtures\bin\git status", true, "git"),
-        ("lost", "/fixtures/private/run.sh", true, "백그라운드 명령"),
-        ("lost", secret.as_str(), true, "백그라운드 명령"),
+        (
+            "lost",
+            "/fixtures/private/run.sh",
+            true,
+            BACKGROUND_COMMAND_LABEL,
+        ),
+        ("lost", secret.as_str(), true, BACKGROUND_COMMAND_LABEL),
         ("lost", "Check CI / PR 3392", false, "Check CI / PR 3392"),
     ] {
         let shown = title(tool, command, named);
         let expected = [
             format!("-# ✅ 끝남 · {expected}"),
-            format!(
-                "### 작업 집계\n끝남 · {expected}\n> done\n작업을 마쳤어요. 따로 하실 일은 없어요."
-            ),
+            format!("### 작업 집계\n끝남 · {expected}\n> done"),
         ];
         if shown != expected {
             wrong.push((command.to_owned(), shown));

@@ -500,12 +500,7 @@ impl Writer {
             writer,
             ShadowProvider::Claude,
             log,
-            (
-                rx,
-                watch::channel(false).0,
-                watch::channel(None).0,
-                writer::actor::Owing::default(),
-            ),
+            (rx, watch::channel(false).0, writer::actor::Owing::default()),
             port,
         )
         .unwrap();

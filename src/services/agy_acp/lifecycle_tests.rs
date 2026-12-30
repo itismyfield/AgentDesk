@@ -1072,6 +1072,7 @@ mod screen_turns {
                 system: None,
                 model: None,
                 effort: None,
+                cswap_account: None,
                 fast: None,
                 resume: Some(id),
                 cancel: None,
@@ -1134,6 +1135,7 @@ mod screen_turns {
             system: None,
             model: None,
             effort: None,
+            cswap_account: None,
             fast: None,
         };
         let first = tokio::sync::Notify::new();

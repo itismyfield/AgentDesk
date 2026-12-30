@@ -102,9 +102,9 @@ describe("HomePageView", () => {
       return <>
         <output data-testid="current-route">{location.pathname + location.search}</output>
         <Suspense fallback={null}><AppShellRoutes ctx={{
-          agents: [], agentsPageTab: "agents", agentsWithDispatched: [], handleSettingsSave: async () => {},
+          agents: [], agentsWithDispatched: [], handleSettingsSave: async () => {},
           isKo: true, isMobileViewport: false, navigateToRoute: open, openDefaultAgentInfo: vi.fn(),
-          pushNotification: () => "", setAgentsPageTab: vi.fn(), settings, visibleDispatchedSessions: [],
+          pushNotification: () => "", settings, visibleDispatchedSessions: [],
           wsConnected: false, refreshAgents: vi.fn(),
         }} /></Suspense>
         {palette && <CommandPalette agents={kind === "diagnosis" ? mockWorkspaceAgents : []} sessions={kind === "diagnosis" ? [{ id: "session", name: "fixture session", session_key: "fixture session", status: "idle", provider: "claude" } as DispatchedSession] : []} routines={[]} configEntries={[]} routes={[]} isKo onSelectAgent={vi.fn()} onNavigate={open} onClose={() => setPalette(false)} />}

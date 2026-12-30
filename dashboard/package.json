@@ -51,15 +51,5 @@
   },
   "engines": {
     "node": ">=22.22.0"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "esbuild"
-    ],
-    "peerDependencyRules": {
-      "allowedVersions": {
-        "@a2ui/react>zod": "4"
-      }
-    }
   }
 }
