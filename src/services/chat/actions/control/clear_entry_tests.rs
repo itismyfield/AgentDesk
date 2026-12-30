@@ -2647,6 +2647,7 @@ async fn direct_first_commands_without_saved_parent_mode_pg() {
         instance_id: target.into(),
         hostname: None,
         status: "online".into(),
+        offline_reason: None,
         session_api_routable: true,
         direct: true,
     };

@@ -499,7 +499,10 @@ async fn check_self_dispatch(task: &str) {
     assert_eq!(host.mock.opened_threads.load(Ordering::SeqCst), 1);
     let created = host.mock.thread_creates.lock().unwrap()[0].clone();
     assert_eq!(created["type"], 12);
-    let title = format!("위임 · 환불 *** 내역 {}", "가".repeat(30));
+    let title = match task {
+        "" => format!("위임 · 환불 *** 내역 {}", "가".repeat(30)),
+        task => format!("위임 · {task}"),
+    };
     assert_eq!(created["name"], title);
     let header = format!("↪ {AGENT} → {AGENT} · 사용자 결정");
     assert_eq!(submitted.matches(header.as_str()).count(), 1);
