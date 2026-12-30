@@ -2293,6 +2293,41 @@ async fn a_run_on_a_lost_node_waits_for_it_while_others_go_on_pg() {
 }
 
 #[tokio::test]
+async fn a_node_without_the_tool_file_leaves_the_run_unclaimed_pg() {
+    let world = World::open().await;
+    let config = crate::config::snapshot().unwrap();
+    let engine = Engine {
+        agent_ports: crate::server::worker_registry::project_agent_ports(),
+        close_decision: crate::services::chat::decisions::project::conclude,
+        post_goal: crate::services::chat::decisions::project::POST_GOAL,
+        pool: world.site.pool.clone(),
+        node: world.node.to_owned(),
+        bots: Some(world.bots()),
+    };
+    let worker = world.tools.path().join("worker.py");
+    let saved = worker.with_extension("saved");
+    std::fs::rename(&worker, &saved).unwrap();
+    world.project("code", headless()).await;
+    world.add("code", "first", "초안").await;
+    engine.tick(&config).await.unwrap();
+    let runner = world.runner();
+    let item = world.status("code", "first", "running").await;
+    for _ in 0..2 {
+        let (_, calls) = runner.round(&config).await.unwrap();
+        assert!(calls.is_empty());
+        let runs = world.runs(&item).await;
+        assert_eq!(runs.len(), 1);
+        assert!(runs[0]["node_id"].is_null());
+        std::fs::write(&worker, b"").unwrap();
+    }
+    std::fs::rename(&saved, &worker).unwrap();
+    let server = world.serve(SOON);
+    assert_eq!(world.steps("code", "first").await, PASSED);
+    world.called("write-first", 1).await;
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn only_a_listed_node_runs_the_tools_of_a_workspace_pg() {
     const LATE: &str =
         "UPDATE stage_runs SET reserved_at = NOW() - INTERVAL '11 minutes' WHERE id = $1";

@@ -98,14 +98,19 @@ impl Runner {
             if run.evidence["cancel"] == true {
                 cancelled.insert(run.id);
             }
-            let nodes = config.workspaces.get(&workspace).map(|by| &by.nodes);
-            let here = nodes.is_some_and(|nodes| nodes.is_empty() || nodes.contains(&self.node));
             let ours = run.node_id.is_some();
+            let space = config.workspaces.get(&workspace);
+            let here = || {
+                space
+                    .filter(|by| by.nodes.is_empty() || by.nodes.contains(&self.node))
+                    .and_then(|by| by.executable(runs::registered(by, &run)?))
+                    .is_some_and(|path| which::which_in(path, None::<&str>, ".").is_ok())
+            };
             let deferred = run.check_after.is_some() && run.started_at.is_none();
             let begins = !ours || deferred && run.evidence["cancel"] != true;
             let lock = run.batch_id.unwrap_or(run.id);
             if stopped
-                || !(ours || here)
+                || !(ours || here())
                 || halted(&run)
                 || begins && self.rests(config, &workspace, &run)
                 || !called.insert(lock)

@@ -1,14 +1,10 @@
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{LINEAGE_SCAN_CAP_BYTES, Seen, record_keys};
-use crate::services::tui_o::shadow::capture::{
-    FileMatch, PrefixConsumer, SourceCapture, file_identity, file_match, stat,
-};
+use crate::services::tui_o::shadow::capture::{PrefixConsumer, VerifiedPrefix};
 use crate::services::tui_o::shadow::identity::row_key;
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, SourceId, UnitKind};
 
@@ -62,6 +58,7 @@ pub(super) enum Class {
 #[derive(Default)]
 pub(super) struct Lineage {
     through: u64,
+    file_proof: Option<(VerifiedPrefix, Vec<u64>)>,
     spool_proof: Option<(String, Vec<u64>)>,
     ids: HashMap<Id, (u64, [u8; 32])>,
     tail: Vec<u8>,
@@ -141,19 +138,6 @@ impl Lineage {
         }
         self.tail.clear();
     }
-
-    fn read_to(&mut self, provider: ShadowProvider, mut reader: impl BufRead) -> Option<()> {
-        loop {
-            let start = self.through - self.tail.len() as u64;
-            let read = reader.read_until(b'\n', &mut self.tail).ok()?;
-            self.through += read as u64;
-            if read == 0 || self.tail.last() != Some(&b'\n') {
-                self.tail.shrink_to_fit();
-                return Some(());
-            }
-            self.finish_row(provider, start);
-        }
-    }
 }
 
 struct Prefix<'a>(ShadowProvider, Lineage, &'a [u64]);
@@ -182,20 +166,33 @@ impl PrefixConsumer for Prefix<'_> {
     }
 }
 
-pub(super) fn verified(
+fn valid_range(through: u64, cuts: &[u64]) -> bool {
+    through <= LINEAGE_SCAN_CAP_BYTES
+        && cuts.iter().all(|cut| *cut > 0 && *cut <= through)
+        && cuts.windows(2).all(|pair| pair[0] < pair[1])
+}
+
+pub(super) fn sync(
+    cached: Option<Lineage>,
     provider: ShadowProvider,
     parent: &SourceId,
     through: u64,
     hash: &str,
     cuts: &[u64],
 ) -> Option<Lineage> {
-    if through > LINEAGE_SCAN_CAP_BYTES {
+    if !valid_range(through, cuts) {
         return None;
     }
-    let prefix = Prefix(provider, Lineage::default(), cuts);
-    SourceCapture::reopen_with_prefix(parent.clone(), through, hash, prefix)
-        .ok()
-        .map(|(_, prefix)| prefix.1)
+    let held = cached.and_then(|mut lineage| {
+        let (proof, saved) = lineage.file_proof.take()?;
+        let prior = cuts.partition_point(|cut| *cut <= lineage.through);
+        (cuts[..prior] == saved).then(|| (proof, Prefix(provider, lineage, &cuts[prior..])))
+    });
+    let (proof, mut prefix) = VerifiedPrefix::read(parent, through, hash, held, || {
+        Prefix(provider, Lineage::default(), cuts)
+    })?;
+    prefix.1.file_proof = Some((proof, cuts.to_vec()));
+    Some(prefix.1)
 }
 
 pub(super) fn verified_spool(
@@ -205,10 +202,7 @@ pub(super) fn verified_spool(
     cuts: &[u64],
     read: impl FnOnce(&mut dyn FnMut(CapturedRecord)) -> bool,
 ) -> Option<Lineage> {
-    if through > LINEAGE_SCAN_CAP_BYTES
-        || cuts.iter().any(|cut| *cut == 0 || *cut > through)
-        || !cuts.windows(2).all(|pair| pair[0] < pair[1])
-    {
+    if !valid_range(through, cuts) {
         return None;
     }
     let mut prefix = Prefix(provider, Lineage::default(), cuts);
@@ -243,6 +237,18 @@ pub(super) fn verified_spool(
 }
 
 impl Lineage {
+    pub(super) fn matches_file(
+        &self,
+        stamp: &super::Fingerprint,
+        through: u64,
+        hash: &str,
+        cuts: &[u64],
+    ) -> bool {
+        self.file_proof.as_ref().is_some_and(|(prefix, saved)| {
+            saved.as_slice() == cuts && prefix.matches(stamp, through, hash)
+        })
+    }
+
     pub(super) fn matches_spool(&self, through: u64, hash: &str, cuts: &[u64]) -> bool {
         self.through == through
             && self
@@ -250,36 +256,6 @@ impl Lineage {
                 .as_ref()
                 .is_some_and(|(held, saved)| held == hash && saved.as_slice() == cuts)
     }
-}
-
-pub(super) fn sync(
-    cached: Option<Lineage>,
-    provider: ShadowProvider,
-    parent: &SourceId,
-    through: u64,
-) -> Option<Lineage> {
-    let readable = |file: &File| {
-        let meta = stat::file(file).ok()?;
-        let ok = file_match(parent, file_identity(&meta)) != FileMatch::Other
-            && meta.len() >= through
-            && through <= LINEAGE_SCAN_CAP_BYTES;
-        ok.then_some(())
-    };
-    let mut file = File::open(&parent.path).ok()?;
-    readable(&file)?;
-    let mut lineage = match cached.filter(|lineage| lineage.spool_proof.is_none()) {
-        Some(lineage) if lineage.through <= through => lineage,
-        _ => Lineage::default(),
-    };
-    let want = through - lineage.through;
-    if want > 0 {
-        file.seek(SeekFrom::Start(lineage.through)).ok()?;
-        lineage.read_to(provider, BufReader::new(file.take(want)))?;
-        if lineage.through != through {
-            return None;
-        }
-    }
-    Some(lineage)
 }
 
 fn native_digest(value: &Value) -> Option<[u8; 32]> {

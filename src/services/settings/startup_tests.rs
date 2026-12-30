@@ -1,10 +1,265 @@
 use super::{apply_kv_seed_actions, startup_reseed, startup_reseed_with_warmup_pool};
 use crate::config::{ClusterRole, Config};
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::settings::KvSeedAction;
+use crate::services::settings::{KvSeedAction, join};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::time::Duration;
+
+const PROJECT_ORG: &str = "version: 1
+agents: {}
+shared_prompt: private-fixture
+provider_auth_profiles:
+  build: {provider: claude, cswap_account: builder}
+  review: {provider: claude, cswap_account: reviewer}
+provider_auth_fallbacks:
+  claude: {project_profiles: [build, review]}
+";
+
+#[test]
+fn join_document_excludes_secrets_and_access_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let org = dir.path().join("org.yaml");
+    std::fs::write(&org, PROJECT_ORG).unwrap();
+    let mut hub = Config::default();
+    hub.server.auth_token = Some("private-fixture".into());
+    hub.discord.owner_id = Some(7001);
+    let bot = hub.discord.bots.entry("claude".into()).or_default();
+    bot.token = Some("private-fixture".into());
+    bot.auth.allowed_user_ids = Some(vec![7002]);
+    bot.auth.allowed_bot_ids = Some(vec![7003]);
+    hub.agents = serde_yaml::from_str(
+        "- id: worker\n  name: Worker\n  channels:\n    claude: {id: '123', owner_id: 7004, o_home: private-fixture}",
+    ).unwrap();
+    hub.workspaces = serde_yaml::from_str(
+        "lab: {name: Lab, decision_agent: worker, nodes: [runner], tools_dir: tools}",
+    )
+    .unwrap();
+    let text = join::document(&hub, &org).unwrap();
+    for field in [
+        "token",
+        "private-fixture",
+        "allowed_user_ids",
+        "allowed_bot_ids",
+        "owner_id",
+        "7001",
+        "7002",
+        "7003",
+        "7004",
+    ] {
+        assert!(!text.contains(field), "{field}");
+    }
+    let data: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        data["profiles"],
+        serde_json::json!([["build", "builder"], ["review", "reviewer"]])
+    );
+    assert_eq!(data["agents"][0]["channels"]["claude"]["id"], "123");
+    hub.workspaces.get_mut("lab").unwrap().tools = serde_json::from_value(serde_json::json!({
+        "run": {"argv": ["run", "@input", "{ \"mode\": \"fast\" }"]}
+    }))
+    .unwrap();
+    let shared = join::document(&hub, &org).unwrap();
+    let data: serde_json::Value = serde_json::from_str(&shared).unwrap();
+    assert_eq!(
+        data["workspaces"]["lab"]["tools"]["run"]["argv"][2],
+        "{ \"mode\": \"fast\" }"
+    );
+    for args in [
+        vec!["run", "--password", "private-fixture"],
+        vec!["run", r#"{ "token": "private-fixture" }"#],
+    ] {
+        let tools = &mut hub.workspaces.get_mut("lab").unwrap().tools;
+        tools.get_mut("run").unwrap().argv = args.into_iter().map(str::to_owned).collect();
+        let error = join::document(&hub, &org).unwrap_err();
+        assert!(error.contains("workspaces.lab.tools.run.argv"));
+        assert!(!error.contains("private-fixture"));
+    }
+}
+
+#[test]
+fn join_notice_lists_only_absent_channel_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let absent = dir.path().join("absent");
+    let mut hub = Config::default();
+    hub.workspaces = serde_yaml::from_str(
+        "lab: {name: Lab, decision_agent: worker, nodes: [runner], tools_dir: tools}",
+    )
+    .unwrap();
+    hub.agents = serde_json::from_value(serde_json::json!([{
+        "id": "worker", "name": "Worker",
+        "channels": {
+            "codex": {"id": "101", "workspace": dir.path()},
+            "claude": {"id": "102", "workspace": absent},
+            "agy": {"id": "103"}
+        }
+    }]))
+    .unwrap();
+    let text = join::document(&hub, &dir.path().join("org.yaml")).unwrap();
+    let settings: join::JoinSettings = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        settings.missing_dirs().collect::<Vec<_>>(),
+        [absent.to_str().unwrap()]
+    );
+}
+
+#[test]
+fn join_notice_lists_only_missing_login_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let org = dir.path().join("org.yaml");
+    std::fs::write(&org, PROJECT_ORG).unwrap();
+    let settings: join::JoinSettings =
+        serde_json::from_str(&join::document(&Config::default(), &org).unwrap()).unwrap();
+    let accounts: Vec<_> = serde_json::from_value(serde_json::json!([
+        {"alias": "builder"}, {"number": 2}, {"alias": "reviewer"}
+    ]))
+    .unwrap();
+    let notice = settings.missing_message(&accounts[..2]).unwrap();
+    assert_eq!(
+        notice,
+        "이 컴퓨터에 다음 이름의 cswap 로그인이 필요합니다: reviewer"
+    );
+    assert!(!notice.contains('@'));
+    assert!(settings.missing_message(&accounts).is_none());
+}
+
+#[tokio::test]
+async fn runner_startup_imports_only_the_assigned_workspace_agent_pg() {
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let database = TestPostgresDb::create().await;
+    let pool = database.connect_and_migrate().await;
+    let hub: Config = serde_yaml::from_str(
+        "server: {}
+cluster: {enabled: true, role: hub}
+agents:
+  - {id: worker, name: Worker, channels: {claude: {aliases: [work]}}}
+  - {id: family, name: Family, channels: {claude: '421'}}
+  - {id: assistant, name: Assistant, kind: secretary, channels: {claude: '422'}}
+workspaces:
+  lab: {name: Lab, decision_agent: worker, nodes: [other, runner], tools_dir: tools}
+  home: {name: Home, decision_agent: family, nodes: [other], tools_dir: tools}
+  private: {name: Private, decision_agent: assistant, tools_dir: tools}
+",
+    )
+    .unwrap();
+    startup_reseed(&pool, &hub).await.unwrap();
+    join::publish(&pool, &hub).await.unwrap();
+    let path = root.path().join("agentdesk.yaml");
+    std::fs::write(
+        &path,
+        "server: {}
+cluster: {enabled: true, role: runner, instance_id: runner}
+agents: [{id: local, name: Local, channels: {codex: '423'}}]
+",
+    )
+    .unwrap();
+    let mut runner = crate::config::load_from_path(&path).unwrap();
+    join::prepare_server(&pool, &mut runner).await.unwrap();
+    let saved = crate::config::load_from_path(&path).unwrap();
+    assert_eq!(runner.agents, saved.agents);
+    assert_eq!(saved.agents.len(), 2);
+    assert_eq!(saved.agents[0].id, "local");
+    assert_eq!(saved.agents[1], hub.agents[0]);
+    assert_eq!(saved.workspaces.len(), 1);
+    assert_eq!(saved.workspaces["lab"], hub.workspaces["lab"]);
+    pool.close().await;
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn runner_startup_only_adds_missing_execution_settings_pg() {
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let database = TestPostgresDb::create().await;
+    let pool = database.connect_and_migrate().await;
+    let mut hub = Config::default();
+    hub.cluster.enabled = true;
+    hub.cluster.role = ClusterRole::Hub;
+    let dir = root.path().join("config");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("org.yaml"), PROJECT_ORG).unwrap();
+    startup_reseed(&pool, &hub).await.unwrap();
+    join::publish(&pool, &hub).await.unwrap();
+    hub.projects.resources.insert("slot".into(), 4);
+    hub.projects.resources.insert("extra".into(), 3);
+    hub.agents =
+        serde_yaml::from_str("[{id: worker, name: Hub}, {id: judge, name: Judge}]").unwrap();
+    hub.workspaces = serde_yaml::from_str(
+        "lab: {name: Hub, decision_agent: worker, nodes: [runner], tools_dir: tools}\nother: {name: Other, decision_agent: judge, nodes: [runner], tools_dir: tools}",
+    ).unwrap();
+    join::publish(&pool, &hub).await.unwrap();
+    let runner = tempfile::tempdir().unwrap();
+    let path = runner.path().join("agentdesk.yaml");
+    let org = path.with_file_name("org.yaml");
+    std::fs::write(
+        &path,
+        "server: {}
+cluster: {enabled: true, role: runner, instance_id: runner}
+projects: {resources: {slot: 1}}
+agents: [{id: worker, name: Local}]
+workspaces: {lab: {name: Local, decision_agent: worker, tools_dir: local}}
+",
+    )
+    .unwrap();
+    let home = crate::services::provider_auth_profile::extra_account_home(
+        &crate::domain::provider::ProviderKind::Claude,
+        "build",
+    )
+    .unwrap();
+    let personal = serde_json::json!({
+        "version": 1, "agents": {},
+        "provider_auth_profiles": {"build": {"provider": "claude", "home": home}}
+    })
+    .to_string();
+    crate::services::org_catalog::parse_org_schema(&personal).unwrap();
+    for original in ["invalid: [", personal.as_str()] {
+        std::fs::write(&org, original).unwrap();
+        let mut local = crate::config::load_from_path(&path).unwrap();
+        let before = local.clone();
+        join::prepare_server(&pool, &mut local).await.unwrap();
+        assert_eq!(local, before);
+        assert_eq!(crate::config::load_from_path(&path).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(&org).unwrap(), original);
+    }
+    std::fs::write(
+        &org,
+        "version: 1
+agents: {}
+provider_auth_profiles:
+  build: {provider: claude, cswap_account: local}
+provider_auth_fallbacks:
+  claude: {project_profiles: [build]}
+",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let mut config = crate::config::load_from_path(&path).unwrap();
+        join::prepare_server(&pool, &mut config).await.unwrap();
+        let saved = crate::config::load_from_path(&path).unwrap();
+        assert_eq!(config.workspaces, saved.workspaces);
+        assert_eq!(saved.workspaces["lab"].tools_dir, "local");
+        assert_eq!(saved.workspaces["other"], hub.workspaces["other"]);
+        assert_eq!(saved.projects.resources["slot"], 1);
+        assert_eq!(saved.projects.resources["extra"], 3);
+        assert_eq!(saved.agents.len(), 2);
+        assert_eq!(saved.agents[0].name, "Local");
+        assert_eq!(saved.agents[1].id, "judge");
+        let doc =
+            crate::services::org_catalog::parse_org_schema(&std::fs::read_to_string(&org).unwrap())
+                .unwrap();
+        assert_eq!(
+            doc.provider_auth_fallbacks["claude"].project_profiles,
+            ["build"]
+        );
+        let accounts = doc.provider_auth_profiles.unwrap();
+        assert_eq!(accounts["build"].cswap_account.as_deref(), Some("local"));
+        assert_eq!(
+            accounts["review"].cswap_account.as_deref(),
+            Some("reviewer")
+        );
+    }
+    pool.close().await;
+    database.drop().await;
+}
 
 async fn configuration_snapshot(pool: &PgPool) -> BTreeMap<&'static str, serde_json::Value> {
     let mut snapshot = BTreeMap::new();
