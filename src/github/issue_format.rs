@@ -145,7 +145,7 @@ impl IssueDraft {
             }
         }
         let summary = summary.trim();
-        let mut lines = vec![format!("{summary}\n\n{WHY}\n{background}\n\n{WHAT}")];
+        let mut lines = vec![[summary, "", WHY, background, "", WHAT].join("\n")];
         if self.content.is_empty() {
             errors.push("content must contain at least one item".into());
         }
