@@ -133,7 +133,7 @@ pub(in crate::server::routes) mod fixture {
         pub fn picture(available: bool) -> Self {
             Self {
                 no_picture: !available,
-                name: Some("node.fixture.ts.net"),
+                name: Some("node-a.tail1234.ts.net"),
                 ..Self::default()
             }
         }

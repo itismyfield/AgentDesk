@@ -885,6 +885,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             ("hidden", false),
             ("no picture", false),
             ("no driver", true),
+            ("closed", true),
         ] {
             let root = tempfile::tempdir().unwrap();
             let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
@@ -929,7 +930,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             assert_eq!(response.status(), StatusCode::CREATED);
             let body = json_body(response).await;
             let url = body["url"].as_str().unwrap();
-            assert!(url.starts_with("http://node.fixture.ts.net:8791/handoff/"));
+            assert!(url.starts_with("http://node-a.tail1234.ts.net:8791/handoff/"));
             let id = u64::from(dispatch.port);
             let sender = [&dispatch, &bot]
                 .into_iter()
@@ -979,6 +980,30 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 (attach, attach),
                 "{case}"
             );
+            if case == "closed" {
+                let secret = url.rsplit('/').next().unwrap();
+                let phone = async |method, action| {
+                    let path = format!("/api/handoff/{secret}/{action}");
+                    send(&app, method, &path, TAILNET, &[], Value::Null)
+                        .await
+                        .status()
+                };
+                assert_eq!(phone("GET", "screen").await, StatusCode::OK);
+                for (peer, agent, status) in [
+                    (TAILNET, "handoff-agent", StatusCode::FORBIDDEN),
+                    (LOCAL, "other-agent", StatusCode::FORBIDDEN),
+                    (LOCAL, "handoff-agent", StatusCode::OK),
+                    (LOCAL, "handoff-agent", StatusCode::OK),
+                ] {
+                    let auth = [("authorization", BEARER)];
+                    let body = json!({"agent_id":agent,"id":secret});
+                    let closed = send(&app, "POST", "/api/handoffs/close", peer, &auth, body).await;
+                    assert_eq!(closed.status(), status, "{peer} {agent}");
+                }
+                wait_for_closed_card(&bot, "이제 필요 없어요").await;
+                assert_eq!(phone("POST", "done").await, StatusCode::GONE);
+                continue;
+            }
             drop(app);
             let _next = serve();
             wait_for_closed_card(&bot, "다시 시작").await;
