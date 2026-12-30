@@ -15,6 +15,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     context: &SweepContext<'_, A>,
     candidate: &CatchUpChannelCandidate,
     bots: &SweepBotIds,
+    requests: &mut usize,
 ) -> Phase1ChannelOutcome {
     let CatchUpDeps {
         shared,
@@ -122,6 +123,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         after,
         retry_state.is_some(),
         &mut incomplete,
+        requests,
     )
     .await
     {
@@ -319,10 +321,14 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
     after: Option<u64>,
     retry: bool,
     incomplete: &mut bool,
+    requests: &mut usize,
 ) -> Result<Vec<serenity::Message>, api::FetchError> {
     use api::CatchUpFetchCursor::{After, Before};
 
-    let api = context.deps.api;
+    let mut fetch = |query| {
+        *requests += 1;
+        context.deps.api.fetch_messages(channel_id, query)
+    };
     let request = CatchUpFetchRequest::new(CATCH_UP_FETCH_LIMIT);
     let mut query = after.map_or(request, |id| request.after(id));
     let mut messages = Vec::new();
@@ -330,9 +336,9 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
         if page > 1 {
             context.deps.clock.scan_gap(catch_up_scan_pace()).await;
         }
-        let mut batch = api.fetch_messages(channel_id, query).await?;
+        let mut batch = fetch(query).await?;
         if retry {
-            messages = held_range::complete(api, channel_id, batch).await?;
+            messages = held_range::complete(fetch, batch).await?;
             break;
         }
         if batch.is_empty() {
