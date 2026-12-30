@@ -157,35 +157,36 @@ async fn consume(state: &AppState, reference: &Value) -> Option<()> {
     } else {
         HumanInputCaller::LocalProcess
     };
-    let mut approval = Approval {
+    let approval = Approval {
         parent,
         card: (!handoff).then_some((local, &body)),
     };
     let raw = serde_json::to_vec(&body).ok()?;
     let headers = HeaderMap::new();
-    let reply = deliver(caller, state, &agent, headers, &raw, Some(&mut approval)).await;
+    let reply = deliver(caller, state, &agent, headers, &raw, Some(approval)).await;
     if handoff {
         let result = resume_status(reply, &body["channel_id"]).0;
         setting.exchange(pool, "unconfirmed", result).await.ok()?;
     } else {
-        let previous = approval.card.map_or("unknown", |_| "pending");
-        settle(pool, &body, reply.0.as_u16(), &reply.1.0, previous)
-            .await
-            .ok()?;
+        for previous in ["pending", "unknown"] {
+            let settled = settle(pool, &body, reply.0.as_u16(), &reply.1.0, previous);
+            settled.await.ok()?;
+        }
     }
     Some(())
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Approval<'a> {
     pub(super) parent: u64,
-    card: Option<(&'a str, &'a Value)>,
+    pub(super) card: Option<(&'a str, &'a Value)>,
 }
 
 pub(super) async fn claim(
     pool: &PgPool,
-    approval: Option<&mut Approval<'_>>,
+    approval: Option<Approval<'_>>,
 ) -> Result<(), HumanInputError> {
-    let Some((local, body)) = approval.and_then(|a| a.card.take()) else {
+    let Some((local, body)) = approval.and_then(|a| a.card) else {
         return Ok(());
     };
     claim_pending(pool, local, body)
