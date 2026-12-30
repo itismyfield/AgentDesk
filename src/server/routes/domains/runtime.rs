@@ -1,9 +1,9 @@
 use super::super::{
-    ApiRouter, AppState, agents, agents_crud, agents_input_result, agents_turn_deliver, calendar,
-    channel_clear_api, cluster, decision_api, decision_inbox, decisions, dispatched_sessions,
-    health_api, my_tasks, personal_site, projects, prompt_audit, protected_api_domain,
-    provider_cli_api, queue_api, queued_inputs_api, request_actor::DashboardState, user_session,
-    users,
+    ApiRouter, AppState, agents, agents_crud, agents_input_result, agents_turn_deliver,
+    api_friction, calendar, channel_clear_api, cluster, decision_api, decision_inbox, decisions,
+    dispatched_sessions, health_api, my_tasks, personal_site, projects, prompt_audit,
+    protected_api_domain, provider_cli_api, queue_api, queued_inputs_api,
+    request_actor::DashboardState, user_session, users,
 };
 use crate::server::dashboard_reads::{
     Topic, Topics, count_own_writes, seat_own_writes, seated, shared,
@@ -92,6 +92,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/channels/{id}/queued-inputs/cancel",
                 post(queued_inputs_api::cancel_queued_inputs),
             )
+            .route("/friction", post(api_friction::report))
             .route("/automations", get(queued_inputs_api::list_automations))
             .route("/automations/inputs", get(queued_inputs_api::node_inputs))
             .route(

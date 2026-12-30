@@ -68,7 +68,6 @@ fn issue_4313_prompt_policy_contract() {
     assert!(prompt.contains("Constrain output before invoking a tool"));
     assert!(!prompt.contains("summarize the result instead of pasting raw output"));
     assert!(!prompt.contains("10 lines"));
-    assert!(prompt.contains("one standalone `API_FRICTION: {...}` final-response line"));
     assert!(prompt.contains("provider-managed automatic compaction uses its own contract"));
     assert!(!prompt.contains("docs/memory-scope.md"));
 }

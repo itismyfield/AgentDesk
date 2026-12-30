@@ -10,12 +10,9 @@ use serde_json::{Value, json};
 use super::respond::{Reply, error, ok, trimmed_nonempty};
 
 mod group_response;
-mod guides;
 mod inventory;
 mod taxonomy;
 
-pub(crate) use guides::api_friction_markers_body;
-use guides::guide_index;
 pub(crate) use inventory::{EndpointDoc, all_endpoints};
 pub(crate) use taxonomy::{
     GROUP_NAMES, categories_for_group, category_description, category_to_group, effective_category,
@@ -75,14 +72,10 @@ pub async fn api_docs(Query(query): Query<ApiDocsQuery>) -> Reply {
         })
         .collect();
 
-    ok(json!({"groups": groups, "guides": guide_index()}))
+    ok(json!({"groups": groups}))
 }
 
 fn resolve_docs_segment(segment: &str, flat: bool) -> (StatusCode, HeaderMap, Value) {
-    if segment == "api-friction-markers" {
-        return (OK, HeaderMap::new(), api_friction_markers_body());
-    }
-
     let endpoints = all_endpoints();
 
     if let Some(body) = group_response::resolve(endpoints, segment, flat) {

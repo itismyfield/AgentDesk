@@ -311,9 +311,8 @@ mod retention_pg_tests {
     #[tokio::test]
     async fn first_report_publishes_once_across_replay_and_concurrent_workers_pg() {
         use super::super::{
-            ApiFrictionRecordContext, capture_api_friction_reports, extract_turn_reports,
+            ApiFrictionRecordContext, ApiFrictionReport, store_api_friction_report,
         };
-        use crate::db::session_transcripts::{SessionTranscriptEvent, SessionTranscriptEventKind};
         use std::sync::atomic::{AtomicUsize, Ordering};
         let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "friction_first",
@@ -321,21 +320,14 @@ mod retention_pg_tests {
         )
         .await;
         let pool = db.connect_and_migrate().await;
-        let marker = format!(
-            "API_FRICTION: {}",
-            serde_json::json!({
-                "endpoint": "GET /api/sessions", "friction_type":"missing_endpoint",
-                "summary": "채널 123456789012345678 host=privatepc sample@example.invalid ghp_examplefixture",
-                "suggested_fix": "목록(채널, 프로바이더)".repeat(36),
-            })
-        );
-        let mut event = SessionTranscriptEvent::new(SessionTranscriptEventKind::Assistant);
-        event.content = marker.clone();
-        let mut tool = SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolResult);
-        tool.content = marker.replace("sessions", "tools");
-        let first = extract_turn_reports("완료\nAPI_FRICTION: {", &[tool, event]);
-        assert!(first.cleaned_response.contains("API_FRICTION: {"));
-        assert_eq!(first.parse_errors.len(), 1);
+        let report = serde_json::from_value::<ApiFrictionReport>(serde_json::json!({
+            "endpoint": "GET /api/sessions", "friction_type":"missing_endpoint",
+            "summary": "채널 123456789012345678 host=privatepc sample@example.invalid ghp_examplefixture",
+            "suggested_fix": "목록(채널, 프로바이더)".repeat(36),
+        }))
+        .unwrap()
+        .validate()
+        .unwrap();
         let calls = AtomicUsize::new(0);
         let create = |_| {
             calls.fetch_add(1, Ordering::SeqCst);
@@ -349,22 +341,16 @@ mod retention_pg_tests {
         for provider in ["claude", "codex", "antigravity"] {
             let context = ApiFrictionRecordContext {
                 channel_id: 42,
+                agent_id: "fixture",
                 session_key: None,
                 provider,
                 turn_id: provider,
             };
-            let answer = extract_turn_reports(&marker, &[]);
-            let response = if provider == "claude" {
-                &first
-            } else {
-                &answer
-            };
-            capture_api_friction_reports(Some(&pool), &context, response)
-                .await
-                .unwrap();
-            capture_api_friction_reports(Some(&pool), &context, &answer)
-                .await
-                .unwrap();
+            for _ in 0..2 {
+                store_api_friction_report(&pool, &context, &report)
+                    .await
+                    .unwrap();
+            }
             if provider == "claude" {
                 assert!(
                     process_candidates_pg(&pool, |_| async { Err("offline".into()) })

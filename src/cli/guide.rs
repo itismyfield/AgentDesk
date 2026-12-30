@@ -1,13 +1,12 @@
 use std::fmt::Write;
 
 use serde::Serialize;
-use serde_json::Value;
 
 use crate::{
     domain::bot_role::UtilityBotRole,
     server::routes::docs::{
-        EndpointDoc, GROUP_NAMES, all_endpoints, api_friction_markers_body, categories_for_group,
-        category_description, category_to_group, endpoints_for_category, group_description,
+        EndpointDoc, GROUP_NAMES, all_endpoints, categories_for_group, category_description,
+        category_to_group, endpoints_for_category, group_description,
     },
 };
 
@@ -47,8 +46,6 @@ struct Guide<'a> {
     endpoints: Vec<&'static EndpointDoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     body: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    marker_contract: Option<Value>,
 }
 
 fn operation(topic: &str) -> Option<String> {
@@ -113,7 +110,7 @@ fn operation(topic: &str) -> Option<String> {
             "Use KST when presenting times. Keep Discord Markdown readable: short bullets and inline code for identifiers, fenced blocks for commands or logs, and no wide tables.\n\nExample: “12월 17일 21:30 KST에 확인했습니다.”"
         }
         "api-friction" => {
-            "If the API documentation is missing or misleading, add an `API_FRICTION:` JSON line to your normal answer. Report one marker per distinct gap and redact secrets or private content."
+            r#"`agentdesk api POST /api/friction '{"endpoint":"GET /api/agents","friction_type":"missing-docs","summary":"Missing response fields"}'` Optional `workaround`, `suggested_fix`. Omit private data."#
         }
         "ops" => {
             "Use the documented orchestration workflow and API. Never change lane, campaign, or card status manually, including through direct database writes. Check canonical status before retrying an operation. After editing configuration, run `agentdesk doctor` to check the current file."
@@ -188,7 +185,6 @@ fn guide<'a>(topic: Option<&'a str>) -> Result<Guide<'a>, String> {
         sections: Vec::new(),
         endpoints: Vec::new(),
         body: None,
-        marker_contract: None,
     };
     if topic == "api/flat" {
         page.endpoints = all_endpoints().iter().collect();
@@ -233,9 +229,6 @@ fn guide<'a>(topic: Option<&'a str>) -> Result<Guide<'a>, String> {
                 page.endpoints
                     .retain(|doc| doc.path.starts_with("/api/decisions"));
             }
-            if topic == "api-friction" {
-                page.marker_contract = Some(api_friction_markers_body());
-            }
             if page.body.is_none() {
                 page.title = category_description(category);
             }
@@ -260,30 +253,6 @@ fn markdown(page: &Guide<'_>) -> String {
     }
     if let Some(body) = &page.body {
         writeln!(output, "\n{body}").unwrap();
-    }
-    if let Some(contract) = &page.marker_contract {
-        writeln!(
-            output,
-            "\n```text\n{}\n```",
-            contract["example"].as_str().unwrap_or_default()
-        )
-        .unwrap();
-        for required in ["required", "optional"] {
-            writeln!(output, "\n{required}:").unwrap();
-            if let Some(fields) = contract["schema"][required].as_object() {
-                for (field, description) in fields {
-                    writeln!(
-                        output,
-                        "- `{field}`: {}",
-                        description
-                            .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| description.to_string())
-                    )
-                    .unwrap();
-                }
-            }
-        }
     }
     for entry in &page.sections {
         write!(
