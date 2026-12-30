@@ -45,24 +45,6 @@ pub(super) fn may_complete_locally(user_text: &str) -> bool {
     )
 }
 
-pub(super) async fn take_channel_input_state(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-) -> (
-    crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-    bool,
-) {
-    let mut data = shared.core.lock().await;
-    data.sessions
-        .get_mut(&channel_id)
-        .map(|s| {
-            let was_cleared = s.cleared;
-            s.cleared = false;
-            (std::mem::take(&mut s.pending_uploads), was_cleared)
-        })
-        .unwrap_or_default()
-}
-
 fn codex_control_notice(routed: &PreAdmissionRoute) -> Option<(&'static str, String)> {
     match routed {
         PreAdmissionRoute::LocalControl { name, args } => {

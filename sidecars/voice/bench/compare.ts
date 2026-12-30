@@ -1,7 +1,7 @@
 import { mkdtempDisposableSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { modelConfig, type VoiceTransport, type InteractionRequest } from '../src/model_config.ts'
+import { modelConfig, type VoiceTransport } from '../src/model_config.ts'
 import { openVoiceDb, VoiceBudget } from '../src/budget.ts'
 import { VoiceScope } from '../src/classify.ts'
 import { answer } from '../src/answer.ts'
@@ -10,9 +10,9 @@ const user = { generation: 1, userId: 'fixture', text: '오늘 기분이 어때?
 const utterance = '오늘은 기분이 좋아. 산책하기 좋은 날이야. 같이 걸을래?'
 const io: VoiceTransport = {
   async decision() { throw new Error('not a classification benchmark') },
-  async *interaction(_path, request: InteractionRequest) {
-    if (request.response_format.type === 'audio') yield { type: 'audio', pcm16: Buffer.alloc(3200) }
-    else for (const part of ['오늘은 기분이 좋아. ', '산책하기 좋은 날이야. ', '같이 걸을래?']) yield { type: 'text', text: part }
+  async *speech() { yield { type: 'audio', pcm16: Buffer.alloc(3200) } },
+  async *interaction() {
+    for (const part of ['오늘은 기분이 좋아. ', '산책하기 좋은 날이야. ', '같이 걸을래?']) yield { type: 'text', text: part }
     yield { type: 'complete', usage: { total_input_tokens: 10, total_output_tokens: 10, total_thought_tokens: 0, total_tokens: 20 } }
   },
 }
