@@ -569,6 +569,110 @@ mod merged_alias_tests;
 #[path = "owner_pending_recovery_tests.rs"]
 mod owner_pending_recovery_tests;
 
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn imessage_waits_only_for_its_own_history_and_is_admitted_once_pg() {
+    use crate::db::imsg_reply::read_obligation;
+    use chat::connect::{register_candidates, restore_queued_work};
+    use chat::status::{
+        HumanInputRequest, hold_busy_channel, queue_texts, register_inject_runtime,
+    };
+    use serde_json::json;
+
+    let mut fx = Fixture::new().await;
+    let _role = fx.root.set_value("ADK_IMESSAGE_CHANNEL", "owner");
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let registry = Arc::new(chat::outbound::registry::new_registry());
+    let channels = [7_800_261, 7_800_262, 7_800_263];
+    let [first, slow, target] = channels.map(ChannelId::new);
+    fx.shared = register_inject_runtime(&registry, &channels, Some(pool.clone())).await;
+    let shared = &fx.shared;
+    shared
+        .restart
+        .reconcile_done
+        .store(false, Ordering::Release);
+    let _busy = hold_busy_channel(shared, target.get()).await;
+    let generation = chat::runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "1").unwrap();
+    let request = move || HumanInputRequest {
+        channel_id: target,
+        provider: ProviderKind::Claude,
+        text: "one question".into(),
+        author_id: 200,
+        source: "imessage".into(),
+        channel_name_hint: None,
+        metadata: Some(json!({
+            "human_input":{"source":"imessage","origin_id":"boot-guid","author_discord_user_id":"200"},
+            "imessage_channel":{"channel":true,"origin":"boot-guid","agent":"personal",
+                "channel_id":target.to_string(),"person":200,"hash":"boot-hash"}
+        })),
+    };
+    let checkpoint = id(1, 200);
+    let mut api = StrictApi::new(shared);
+    let unread = [(first, id(4, 20)), (slow, id(3, 40)), (target, id(2, 60))];
+    for (channel, reply) in unread {
+        fx.seed_checkpoint(channel, checkpoint);
+        api = api.with_history(
+            channel,
+            vec![own_reply(channel, checkpoint), own_reply(channel, reply)],
+        );
+    }
+    let gateway = scanner_progress_tests::gateway(
+        &[(first, Some(unread[0].1)), (slow, Some(unread[1].1))],
+        &[],
+    );
+    let restore = async {
+        restore_queued_work(shared, &fx.provider).await;
+        assert!(shared.channel_restart_recovery_pending(target));
+        for _ in 0..2 {
+            let result = registry
+                .admit_imessage(request(), None, None, async {
+                    panic!("approval consumed before history recovery")
+                })
+                .await;
+            assert!(result.is_err());
+        }
+        assert!(queue_texts(shared, target.get()).await.is_empty());
+        assert!(read_obligation(&pool, "boot-guid").await.unwrap().is_none());
+        assert_eq!(*shared.restart.live_history_waiters(), [target]);
+    };
+    let (owner, runtime) = (registry.clone(), shared.clone());
+    *api.before_fetch.lock().unwrap() = Some((
+        slow,
+        Box::pin(async move {
+            assert!(!runtime.restart.reconcile_done.load(Ordering::Acquire));
+            assert!(runtime.channel_restart_recovery_pending(slow));
+            assert!(!runtime.channel_restart_recovery_pending(target));
+            for _ in 0..2 {
+                assert!(
+                    owner
+                        .admit_imessage(request(), None, None, async { Ok(()) })
+                        .await
+                        .unwrap()
+                );
+            }
+            assert_eq!(queue_texts(&runtime, target.get()).await, ["one question"]);
+        }),
+    ));
+    let http = chat::outbound::bot_http::bot(&shared.http).unwrap();
+    chat::catch_up::boot_catch_up_with_api(
+        &http,
+        &gateway,
+        shared,
+        &fx.provider,
+        register_candidates,
+        &api,
+        restore,
+    )
+    .await;
+    assert!(read_obligation(&pool, "boot-guid").await.unwrap().is_some());
+    assert_eq!(queue_texts(shared, target.get()).await, ["one question"]);
+    pool.close().await;
+    db.drop().await;
+}
+
 #[path = "phase2_age_tests.rs"]
 mod phase2_age_tests;
 

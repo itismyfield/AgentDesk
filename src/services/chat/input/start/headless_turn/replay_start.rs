@@ -273,10 +273,7 @@ impl Request<'_> {
 
 impl HeadlessTurnReservation {
     pub async fn hold(&self, shared: &Arc<SharedData>, channel: ChannelId) -> Option<ExternalHold> {
-        use std::sync::atomic::Ordering::Acquire;
-        let restart = &shared.restart;
-        if !restart.reconcile_done.load(Acquire)
-            || restart.restart_pending.load(Acquire)
+        if !shared.live_input_ready(channel)
             || shared
                 .mailbox(channel)
                 .has_active_turn()

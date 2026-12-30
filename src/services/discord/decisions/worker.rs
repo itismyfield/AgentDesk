@@ -60,7 +60,8 @@ pub async fn sweep(
     let Some((bot, app)) = identity(shared) else {
         return Ok(());
     };
-    if crate::config::remote_agents::has_work()
+    if shared.restart.reconcile_done.load(Ordering::Acquire)
+        && crate::config::remote_agents::has_work()
         && let Err(error) = super::work_result::settle(pool).await
     {
         tracing::warn!(%error,"external decision settlement deferred");
@@ -75,7 +76,7 @@ pub async fn sweep(
 
 fn identity(shared: &SharedData) -> Option<(u64, u64)> {
     let ready = shared.bot_connected.load(Ordering::Acquire)
-        && shared.restart.reconcile_done.load(Ordering::Acquire)
+        && !shared.restart.shutting_down.load(Ordering::Acquire)
         && !shared.restart.restart_pending.load(Ordering::Acquire);
     let ctx = (bot_http::context(&shared.http)).filter(|_| ready)?;
     let app = ctx.http.application_id()?;
@@ -130,6 +131,9 @@ async fn process_locked(
         request.ok_or_else(|| Error::from("decision request unavailable"))
     };
     let mut request = load().await?;
+    if !shared.delivery_ready(request.target_channel_id.parse()?) {
+        return Ok(());
+    }
     let Some(audience) = Audience::of(shared, &request).await else {
         return Ok(());
     };
