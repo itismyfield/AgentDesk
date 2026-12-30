@@ -1,6 +1,5 @@
 use super::*;
 use crate::db::replay_disposition::write::CanonicalInput;
-use crate::domain::agent_handoff::InterruptPolicy;
 use crate::domain::human_input::ExternalHold;
 use crate::services::agy_acp::recorded_steering::SteeringOffer;
 use crate::services::chat::input::dispatch::replay_admission::{
@@ -19,26 +18,6 @@ pub(super) struct Request<'a> {
     pub source: Option<&'a str>,
     pub metadata: Option<&'a serde_json::Value>,
     pub reservation: HeadlessTurnReservation,
-}
-
-fn check_delivery_options(
-    metadata: Option<&serde_json::Value>,
-) -> Result<(), HeadlessTurnStartError> {
-    if metadata_silent_flag(metadata) || metadata_delivery_bot(metadata).is_some() {
-        return Err(HeadlessTurnStartError::Internal(
-            "queued input cannot preserve delivery options".into(),
-        ));
-    }
-    Ok(())
-}
-
-pub(in crate::services::chat::input::start) fn can_steer(
-    source: Option<&str>,
-    metadata: Option<&serde_json::Value>,
-) -> bool {
-    check_delivery_options(metadata).is_ok()
-        && !InterruptPolicy::waits_for_turn(metadata)
-        && !crate::domain::agent_handoff::is_routine_input(source, metadata)
 }
 
 fn frame(
@@ -113,7 +92,11 @@ impl Request<'_> {
 
     pub(super) async fn enqueue(&self) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
         use crate::services::chat::mailbox_ops::{mailbox_enqueue_intervention, soft_input};
-        check_delivery_options(self.metadata)?;
+        if has_delivery_options(self.metadata) {
+            return Err(HeadlessTurnStartError::Internal(
+                "queued input cannot preserve delivery options".into(),
+            ));
+        }
         let entry = soft_input(
             self.reservation.user_msg_id(),
             self.owner,

@@ -54,23 +54,6 @@ pub(in crate::services::chat) async fn hold(
     Err(Failure::veto(busy))
 }
 
-pub(in crate::services::chat) fn steerable(item: &PendingQueueItem) -> bool {
-    let context = item.queued_execution();
-    let eligible = match (InputOrigin::from_context(context), context) {
-        (InputOrigin::Discord, None) => true,
-        (InputOrigin::HttpStart, Some(ctx)) => super::super::super::headless_turn::can_steer(
-            ctx["source"].as_str(),
-            ctx.get("metadata"),
-        ),
-        _ => false,
-    };
-    eligible
-        && item.pending_uploads.is_empty()
-        && !item.text.trim().is_empty()
-        && !crate::services::chat::actions::is_text_command(&item.text)
-        && !crate::services::agy_acp::plan::independent_task(&ProviderKind::Antigravity, &item.text)
-}
-
 pub(super) async fn wait_for_turn(
     shared: &Shared,
     mailbox: &ChannelMailboxHandle,
@@ -89,7 +72,7 @@ pub(super) async fn wait_for_turn(
     if shared.provider == ProviderKind::Antigravity
         && let Some(seat) = active(channel)
         && !ingress::restart_held(shared, id)
-        && steerable(item)
+        && crate::services::chat::queue::input_owner::origin::steerable(item)
         && acp_steer::steerable(&shared.provider, channel)
         && let Some(input) = queued_input(shared, id, item, context).await?
     {

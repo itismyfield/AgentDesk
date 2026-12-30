@@ -450,6 +450,10 @@ pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
         })
     },
     prepare_owner: |s| Box::pin(answer_host::prepare_owner_rest(s)),
+    steer_waiting: |shared, channel| {
+        let drive = super::input::start::provider_dispatch::owner_input::drive(shared, channel);
+        Box::pin(super::queue::input_owner::drive::steer_waiting(drive))
+    },
     prepare_attachments: |pool, id, items| {
         Box::pin(super::input::start::attachments::prepare_portable_attachments(pool, id, items))
     },
