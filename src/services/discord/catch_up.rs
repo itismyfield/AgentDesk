@@ -325,14 +325,15 @@ async fn catch_up_missed_messages_with_api<A: CatchUpDiscordApi + ?Sized>(
     provider: &ProviderKind,
 ) {
     let pending_retry_channels = collect_catch_up_retry_pending_channels(shared);
-    tracing::info!(target: "agentdesk::services::discord::catch_up",
-        provider = provider.as_str(), pending_retries = pending_retry_channels.len(),
-        "periodic catch-up sweep started"
-    );
     let mut deps = CatchUpDeps::new(api, shared, provider)
         .with_pending_retry_channels(&pending_retry_channels);
     deps.gateway = super::outbound::bot_http::context(&shared.http).map(|ctx| ctx.cache.as_ref());
-    run_catch_up_sweep(deps).await;
+    let counts = run_catch_up_sweep(deps).await;
+    tracing::info!(target: "agentdesk::services::discord::catch_up",
+        provider = provider.as_str(), pending_retries = pending_retry_channels.len(),
+        read_requests = counts.read_requests, skipped = counts.unchanged,
+        "periodic catch-up sweep completed"
+    );
 }
 
 async fn register_boot_catch_up_candidates(
@@ -402,7 +403,8 @@ async fn boot_catch_up_with_api<A: CatchUpDiscordApi + ?Sized, R: Future>(
                 CatchUpDeps::new(api, shared, provider).with_pending_retry_channels(&pending);
             deps.boot = Some(register_candidates);
             deps.gateway = Some(gateway);
-            let restored = run_catch_up_sweep_after_registration(deps, restore).await;
+            let restored =
+                run_catch_up_sweep_after_registration(deps, restore, &mut Default::default()).await;
             for channel in shared.remaining_restart_work(RestartWork::History) {
                 shared.finish_restart_work(channel, RestartWork::History);
             }
@@ -661,13 +663,18 @@ async fn prioritize_candidates<A: CatchUpDiscordApi + ?Sized>(
     (dirty, pending)
 }
 
-async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_, A>) {
-    run_catch_up_sweep_after_registration(deps, std::future::ready(())).await;
+async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(
+    deps: CatchUpDeps<'_, A>,
+) -> boot_scan::ChannelScans {
+    let mut counts = boot_scan::ChannelScans::default();
+    run_catch_up_sweep_after_registration(deps, std::future::ready(()), &mut counts).await;
+    counts
 }
 
 async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R: Future>(
     deps: CatchUpDeps<'_, A>,
     restore: R,
+    counts: &mut boot_scan::ChannelScans,
 ) -> R::Output {
     let CatchUpDeps {
         boot,
@@ -777,7 +784,6 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
     let mut total_recovered = 0usize;
     let mut phase2_recovered = 0usize;
     let mut scanned = false;
-    let mut boot_scans = boot_scan::BootScans::default();
     let sweep_started = Instant::now();
     let (mut dirty, mut pending) = prioritize_candidates(&context.deps, candidates, &active).await;
     let mut scans = FuturesUnordered::new();
@@ -794,9 +800,10 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
             let more = !pending.is_empty();
             tokio::select! {
                 biased;
-                Some((first, second)) = scans.next() => {
+                Some((first, second, requests)) = scans.next() => {
                     total_recovered += first;
                     phase2_recovered += second;
+                    counts.read_requests += requests;
                 }
                 _ = &mut gap, if more && scans.len() < limit => break,
                 else => break 'sweep,
@@ -835,7 +842,7 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
             continue;
         }
         let announced = context.deps.announced(channel);
-        if boot_scans.skips(
+        if counts.skips(
             announced,
             scan_progress::read(channel),
             context.deps.retry_owed(channel),
@@ -848,7 +855,9 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
         scanned = true;
         scans.push(async move {
             let _finished = finished;
-            let mut first = phase1_sweep::scan_channel(context, &candidate, bots).await;
+            let mut requests = 0;
+            let mut first =
+                phase1_sweep::scan_channel(context, &candidate, bots, &mut requests).await;
             let second = if let Some(recent) = first.recent.take() {
                 phase2_sweep::scan_channel(context, channel, &mut first.retained, bots, recent)
                     .await
@@ -878,11 +887,11 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
                     clock,
                 );
             }
-            (first.recovered, second)
+            (first.recovered, second, requests)
         });
     }
     if boot.is_some() {
-        boot_scans.log(provider.as_str(), sweep_started.elapsed());
+        counts.log(provider.as_str(), sweep_started.elapsed());
     }
     if total_recovered > 0 {
         let ts = chrono::Local::now().format("%H:%M:%S");

@@ -2,14 +2,15 @@ use crate::domain::ids::ChannelId;
 use poise::serenity_prelude::cache::Cache;
 
 #[derive(Default)]
-pub(super) struct BootScans {
-    unchanged: usize,
+pub(super) struct ChannelScans {
+    pub(super) unchanged: usize,
+    pub(super) read_requests: usize,
     changed: usize,
     unlisted: usize,
     unread: usize,
 }
 
-impl BootScans {
+impl ChannelScans {
     pub(super) fn skips(
         &mut self,
         announced: Option<u64>,
