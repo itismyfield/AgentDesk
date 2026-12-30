@@ -219,6 +219,17 @@ impl DiscordPort for GatewayPort {
         self.owner.as_ref()
     }
 
+    async fn verified_human_input(&self, channel: u64, message: u64) -> bool {
+        let original = crate::services::chat::button_cards::human_original(
+            &self.http,
+            ChannelId::new(channel),
+            message,
+        );
+        tokio::time::timeout(Duration::from_secs(5), original)
+            .await
+            .is_ok_and(|result| result.is_ok())
+    }
+
     fn codex_profile_for_sessions(&self) -> fn(&std::path::Path) -> Option<String> {
         adk_runtime::services::provider_auth_profile::codex_profile_for_sessions
     }
