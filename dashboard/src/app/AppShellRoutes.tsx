@@ -4,7 +4,6 @@ import { Navigate, Route, Routes, useLocation, useSearchParams } from "react-rou
 import type { Agent, CompanySettings, DispatchedSession } from "../types";
 import type { Notification } from "../components/NotificationCenter";
 import { APP_ROUTES, DEFAULT_ROUTE_PATH, DIAGNOSIS_PATH, LEGACY_ROUTE_REDIRECTS, legacyRedirectTarget } from "./routes";
-import HomePageView from "../components/home/HomePageView";
 import { lazyRoute } from "./staleChunkReload";
 
 export interface AppShellRoutesContext {
@@ -22,6 +21,7 @@ export interface AppShellRoutesContext {
   refreshAgents: () => void;
 }
 
+const HomePageView = lazyRoute(() => import("../components/home/HomePageView"));
 const StatsPageView = lazyRoute(() => import("../components/StatsPageView"));
 const RoutinesPageView = lazyRoute(() => import("../components/RoutinesPageView"));
 const ProjectsPage = lazyRoute(() => import("../components/projects/ProjectsPage"));
