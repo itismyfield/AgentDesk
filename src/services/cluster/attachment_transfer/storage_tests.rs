@@ -2,7 +2,7 @@ use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use uploads::{BundleRef, Upload};
 
-fn bundle() -> ValidatedAttachmentBundle {
+fn bundle(names: [&str; 2]) -> ValidatedAttachmentBundle {
     let identity = AttachmentMessageIdentity {
         provider: "claude".into(),
         channel_id: "8120".into(),
@@ -13,7 +13,7 @@ fn bundle() -> ValidatedAttachmentBundle {
             version: ATTACHMENT_BUNDLE_V1,
             identity: identity.clone(),
             source_attachment_count: 2,
-            entries: ["../../escape.png", "C:\\Users\\private\nfile.txt"]
+            entries: names
                 .into_iter()
                 .map(|name| AttachmentEntryV1 {
                     filename: name.into(),
@@ -27,11 +27,28 @@ fn bundle() -> ValidatedAttachmentBundle {
     .unwrap()
 }
 
+#[tokio::test]
+async fn read_card_shows_attachment_name_and_masks_opaque_name() {
+    let opaque = "Ab3dEf6hIj9lMn2pQr5tUv8xYz1bCd4fGh7j.txt";
+    let names = ["response-20261230-183012.txt", opaque];
+    let staged = staged::save(bundle(names)).await.unwrap();
+    let files = materialize::prepare(&[Upload::Staged(staged)], None)
+        .await
+        .unwrap();
+    let shown = [0, 1].map(|at| {
+        let path = files.records[at].split_once(" → ").unwrap().1;
+        let input = serde_json::json!({"file_path":path.rsplit_once(" (").unwrap().0});
+        crate::domain::tool_summary::safe_tool_summary("Read", &input.to_string(), None).unwrap()
+    });
+    assert!(shown[0].ends_with(names[0]), "{shown:?}");
+    assert!(shown[1].ends_with("\\*\\*\\*.txt"), "{shown:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn attachment_bundle_store_restart_identity_integrity_expiry_and_cleanup_pg() {
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    let validated = bundle();
+    let validated = bundle(["../../escape.png", "C:\\Users\\private\nfile.txt"]);
     let reference = store::put_checked(&pool, &validated).await.unwrap();
     assert_eq!(
         store::put_checked(&pool, &validated).await.unwrap(),
@@ -64,7 +81,7 @@ async fn attachment_bundle_store_restart_identity_integrity_expiry_and_cleanup_p
     assert_eq!(std::fs::read(&file).unwrap(), b"verified bytes");
     assert_eq!(
         file.file_name().unwrap().to_string_lossy(),
-        format!("8120-0-{}.png", attachment_sha256_hex(b"verified bytes"))
+        "8120-0..._.._escape.png"
     );
     assert!(
         !materialized.records[1].contains('\n'),

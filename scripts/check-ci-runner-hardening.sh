@@ -41,9 +41,9 @@ verify_helper_hash scripts/ci/reuse_pr_sweep.py 2b5aa542915f45e7b440e28b93bc126d
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 306d9945a4e74403f6a32378382748d80e9784f0e2253ce423d760ec3078d141 || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh c5bb4f10d6b2038167a50130d66aa04d1b1c9f503d9544eeff28976c4e13cd8f || exit 1
 verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 0fd72812e06bad784f82fe05a072cb2bc011d58cf21253e043c48e7d37556c5d || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 7ef12149263485585ec67b5558a65baf1e335d6fab4a73bfaf22a4594d4bcd5f || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
-verify_helper_hash scripts/ci/nextest_base_rerun.py e9891fce7c2c29241205ddd48d7277deeaa456dbdddaafd0d5714090a187f8d9 || exit 1
+verify_helper_hash scripts/ci/nextest_base_rerun.py 30aaca26f778b9dd5feef84eb4b0893a71c20f2f2ed8df267639b5cb005e191a || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 66a73f6b3cca1208f6e0c96f5620db97a743f415671fd16f2dafbd9d3db44e89 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 23f385aab3cf48abbdcc898795dd7ee15a0c644823b240789ad55e774b9371b8 || exit 1
 verify_helper_hash scripts/ci/runner-memory.sh b01e2b057f4e6c6b0536977592c914cc31d03dd1b1c71df0732b1c21f42b50f2 || exit 1
@@ -389,12 +389,12 @@ unless trigger["pull_request"] == {"types" => %w[opened synchronize reopened rea
   warn "#{path}: pull_request must retain the default events plus ready_for_review and labeled"
   exit 1
 end
-shard_ids = PrNextestWiring::SCRIPT_JOBS.keys
+script_gates = PrNextestWiring::SCRIPT_GATES
+shard_ids = script_gates.keys
 script_needs = (Array(jobs.dig("required_contexts", "needs")) & shard_ids) | shard_ids
-script_gate = PrNextestWiring.cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped' }}")
 script_checks_job = jobs["scripts"]
 abort "#{path}: Script checks runner job (scripts) must be a YAML mapping" unless script_checks_job.is_a?(Hash)
-abort "#{path}: Script checks runner job must use !cancelled() for producer-failure fallback" unless script_checks_job["if"] == script_gate
+abort "#{path}: Script checks runner job must use !cancelled() for producer-failure fallback" unless script_checks_job["if"] == script_gates.fetch("scripts")
 abort "#{path}: Script checks runner job must not be allowed to continue on error" if script_checks_job["continue-on-error"]
 abort "#{path}: Script checks runner job must retain exact needs: changes" unless script_checks_job["needs"] == "changes"
 # Every job the CI required judge reads, with the exact if that runs it; the judge
@@ -407,7 +407,7 @@ expected_closure_if = {
   "changes" => "${{ !github.event.pull_request.draft && (#{label_gate}) && !(github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'stitch/')) }}", "rust_build" => PrNextestWiring::BUILD_GATE, "base_compare" => built_gate,
   "rust_tests" => PrNextestWiring::SWEEP_GATE, "test_evidence" => PrNextestWiring::EVIDENCE_GATE,
   "lint" => "${{ !github.event.pull_request.draft && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}",
-}.merge(script_needs.to_h { |id| [id, script_gate] }).merge({
+}.merge(script_gates.slice(*script_needs)).merge({
   "dashboard" => "${{ !github.event.pull_request.draft && needs.changes.outputs.dashboard == 'true' }}", "pg15_owner_proof" => built_gate,
   "relay_authority_mutations" => relay_gate,
   "check_fast_cross_os" => cross_os_gate, "check_fast_cross_os_targets" => cross_os_gate, "fake_e2e" => PrNextestWiring::PR_FAKE.fetch("if"),
@@ -617,7 +617,8 @@ end
 PrNextestWiring::SCRIPT_JOBS.each do |job_id, shard|
   next if job_id == "scripts"
 
-  expected_raw_shard_job, expected_shard_step_env, shard_timeout = PrNextestWiring.expected_raw_shard_job(shard, script_execution_defaults, script_gate, checkout_action, jobs, upload_action)
+  expected_raw_shard_job, expected_shard_step_env, shard_timeout = PrNextestWiring.expected_raw_shard_job(
+    shard, script_execution_defaults, script_gates.fetch(job_id), checkout_action, jobs, upload_action)
   unless raw_jobs.is_a?(Hash) && raw_jobs[job_id] == expected_raw_shard_job
     warn "#{path}: Script checks shard job #{job_id} must retain the exact fixed job surface (raw YAML scalars; checkout/setup/install/run inventory, action refs, timeout-minutes #{shard_timeout}, !cancelled(), no permissions/env/defaults/continue-on-error)"
     exit 1
