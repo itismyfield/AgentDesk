@@ -147,7 +147,7 @@ test('voice_approval_once', async t => {
     assert.deepEqual(await classify(w.scope, owner, decide(intent)), { intent, route })
   assert.equal(await classify(w.scope, { ...owner, confidence: 0.8 }, decide('work', 0.8)), undefined)
   const split = voiceTransport(async () => Response.json({ answer: 'research', confidence: 0.5, probabilities: { research: 0.5, work: 0.42 } }))
-  assert.deepEqual(await classify(w.scope, owner, split), { intent: 'research', route: 'direct' })
+  assert.deepEqual(await classify(w.scope, owner, split), { intent: 'research', route: 'direct', mixed: true })
   for (const [intent, minimum] of [['status', 0.7], ['chat', 0], ['stop_speaking', 0.5], ['research', 0.7], ['work', 0.7], ['approval', 0.9], ['stop', 0.9], ['not_for_me', 0.9]] as const) {
     assert.equal((await classify(w.scope, owner, decide(intent, minimum)))?.intent, intent)
     for (const unsure of [minimum - 0.01, 1.01, null]) {

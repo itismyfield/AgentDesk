@@ -25,12 +25,12 @@ export class VoiceScope {
       && typeof u.text === 'string' && !!u.text.trim() && Buffer.byteLength(u.text) <= 8192
       && (u.confidence === null || (Number.isFinite(u.confidence) && u.confidence >= 0.9 && u.confidence <= 1))
   }
-  begin(u: Utterance, model: Parameters<VoiceBudget['reserve']>[0], request: object | string, requestSignal?: AbortSignal) {
+  begin(u: Utterance, model: Parameters<VoiceBudget['reserve']>[0], request: object | string, requestSignal?: AbortSignal, outlivesCall = false) {
     if (!this.accepts(u) || requestSignal?.aborted) throw new Error('voice request not permitted')
     const maxInput = typeof request === 'string' ? [...request].length : Buffer.byteLength(JSON.stringify(request)) + 1024
     const settle = this.budget.reserve(model, model === 'gemini-decision-2' ? maxInput * 2 : maxInput)
     if (!this.accepts(u) || requestSignal?.aborted) throw new Error('voice request expired')
-    return { settle, signal: AbortSignal.any([this.consent.signal, AbortSignal.timeout(this.budget.remaining()), ...(requestSignal ? [requestSignal] : [])]) }
+    return { settle, signal: AbortSignal.any([...(outlivesCall ? [] : [this.consent.signal]), AbortSignal.timeout(this.budget.remaining()), ...(requestSignal ? [requestSignal] : [])]) }
   }
   get signal() { return this.consent.signal }
   leave() { this.consent.abort() }
@@ -38,7 +38,7 @@ export class VoiceScope {
 
 export type Intent = 'status' | 'research' | 'stop' | 'work' | 'chat' | 'think' | 'approval' | 'not_for_me' | 'repeat' | 'stop_speaking'
 type Choice = Intent | 'side_talk' | 'backchannel'
-export type Classified = { intent: Intent; route: 'direct' | 'conversation' | 'none'; uncertain?: Intent | 'unknown' }
+export type Classified = { intent: Intent; route: 'direct' | 'conversation' | 'none'; uncertain?: Intent | 'unknown'; mixed?: true }
 export type Said = { role: 'user' | 'assistant'; text: string }
 export type Scene = { opening?: boolean; recent: Said[]; speaking: boolean; assistant_asked: boolean; waiting_decision: boolean; agents?: string[] }
 const options = [['status', '이 방에서 도는 작업의 진행을 묻는 말'], ['research', '저장소·이슈·파일·서버를 새로 읽거나 조사하거나 초안을 쓰라는 요청. 에이전트 이름을 부르며 조사나 확인을 맡기거나 물어보라는 말도 포함한다'], ['stop', '방금 맡긴 일이나 도는 작업을 멈추거나 취소하라는 요청'],
@@ -53,11 +53,11 @@ const routes: Partial<Record<Intent, Classified['route']>> = { chat: 'conversati
 const minimum: Record<Choice, number> = { status: 0.7, chat: 0, think: 0, repeat: 0, not_for_me: 0.9, side_talk: 0.7, backchannel: 0.7,
   stop_speaking: 0.5, research: 0.7, work: 0.7, approval: 0.9, stop: 0.9 }
 
-async function decide(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>, request: object, discarded?: AbortSignal) {
-  const { signal, settle } = scope.begin(u, 'gemini-decision-2', request, AbortSignal.any([AbortSignal.timeout(3000), ...(discarded ? [discarded] : [])]))
+async function decide(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>, request: object, stop: AbortSignal, outlivesCall = false) {
+  const { signal, settle } = scope.begin(u, 'gemini-decision-2', request, stop, outlivesCall)
   const response = await io.decision('/api/decision', request, signal)
   settle(undefined, response.status)
-  if (!signal.aborted && scope.accepts(u) && response.status === 200)
+  if (!signal.aborted && response.status === 200)
     return response.body as { answer?: string; confidence?: number; probabilities?: Record<string, number> } | null
 }
 
@@ -67,8 +67,8 @@ export async function classify(scope: VoiceScope, u: Utterance, io: Pick<VoiceTr
     scope.accepts(u) && !discarded?.aborted ? { intent: 'chat', route: 'conversation', uncertain } : undefined
   try {
     const request = { format: 'choice', question: 'utterance의 의도 분류. recent는 앞말이다. assistant_asked가 참이면 짧은 대답도 대화로 보고, 앞말의 정정과 되묻기는 대화로 이어 간다. agents는 일을 맡길 수 있는 에이전트 이름이다.', options, state: { ...scene, utterance: u.text } }
-    const value = await decide(scope, u, io, request, discarded)
-    if (!value || !options.some(([key]) => key === value.answer)) return fallback()
+    const value = await decide(scope, u, io, request, AbortSignal.any([AbortSignal.timeout(3000), ...(discarded ? [discarded] : [])]))
+    if (!scope.accepts(u) || !value || !options.some(([key]) => key === value.answer)) return fallback()
     const choice = scene?.assistant_asked && value.answer === 'backchannel' ? 'not_for_me' : value.answer as Choice
     const intent = choice === 'side_talk' || choice === 'backchannel' ? 'not_for_me' : choice
     const { confidence, probabilities: p } = value
@@ -77,31 +77,36 @@ export async function classify(scope: VoiceScope, u: Utterance, io: Pick<VoiceTr
     const quiet = intent === 'not_for_me' && !scene?.assistant_asked && p && p.backchannel + p.side_talk + p.not_for_me >= minimum[choice]
     const entrusted = (intent === 'work' || intent === 'research') && p && p.work + p.research >= minimum[choice]
     if (confidence < minimum[choice] && !quiet && !entrusted) return fallback(intent)
-    return { intent, route: routes[intent] ?? 'direct' }
+    return { intent, route: routes[intent] ?? 'direct', ...(entrusted && confidence < minimum[choice] ? { mixed: true } : {}) }
   } catch { return fallback() }
 }
 
 const effects = [['delete', '파일·글·기록·브랜치·계정 등을 지우거나 비우거나 없애라는 요청'], ['pay', '돈이 나가는 결제·구매·송금·유료 구독·충전 요청'],
   ['send', '메일·문자·메시지·서류를 회사 밖이나 다른 사람에게 실제로 보내라는 요청'], ['publish', '글·저장소·자료·앱을 누구나 볼 수 있게 공개하거나 게시하거나 출시하라는 요청'],
   ['none', '넷에 들지 않음. 찾기·조사·요약·초안 쓰기·고치기·합치기·배포·재시작·적어 두기·알려 주기. 이미 지웠거나 보냈거나 결제한 것을 찾거나 확인하기, 그런 기능의 코드 고치기, 지우지 말거나 보내지 말라는 말도 여기에 속한다']]
-const effectMinimum = 0.5
+const effectMinimum = 0.5, askAgainMs = 3000, verdictMs = 10_000
 
-export const graveWords = new RegExp(['지[워우울운]', '삭제', '없애', '비[워우]', '날[려리]', '버[려리]', '치워', '내려', '폐[기쇄]', '파[기쇄]', '제거', '초기화', '리셋', '포맷', '말소', '탈퇴', '해지', '취소', '싹', '통째', '밀어', '떼어', '털어', '닫아',
-  '결제', '구[매입]', '주문', '송금', '이체', '입금', '납부', '지불', '충전', '구독', '후원', '기부', '예[매약]', '계약', '가입', '신청', '갱신', '갚[아으]', '긁어', '유료', '정산', '질러', '연장', '끊어', '시켜', '환불', '빌려', '[십백천만]\\s*원', '(?<![가-힣])사\\s*(?:줘|주|놔|놓|둬|두|다|와|오|버|자|라|서|[.!]|$)', '(?<![가-힣])내\\s*(?:줘|라|[.!]|$)',
-  '보내', '발송', '전송', '전달', '전해', '부[쳐치]', '회신', '답장', '답해', '답변', '제출', '접수', '공유', '공지', '뿌려', '넘겨', '건네', '초대', '연락', '메일', '문자', '카톡', '팩스', '전화', '지원서', '이력서', '넣어', '돌려', '신고', '제보', '민원', '문의', '댓글', '후기', '(?:한테|에게|께).*(?:알려|말해|얘기)',
-  '올[려리]', '공개', '게시', '게재', '출시', '릴리[스즈]', '발행', '배포', '업로드', '포스팅', '퍼블리', '붙여', '등록', '심사', '띄워', '오픈', '열어', '풀어', '걸어', '누구나', '외부', 'delete|remove|drop|pay|buy|send|mail|publi|release|push|post'].join('|'), 'i')
-
-export async function consequential(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>) {
-  try {
+export function consequential(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>) {
+  const started = Date.now(), over = new AbortController()
+  const until = (ms: number) => new Promise<undefined>(done => setTimeout(() => done(undefined), started + ms - Date.now()).unref())
+  async function ask() {
     const request = { format: 'choice', question: 'utterance가 지금 실제로 하라고 시킨 일의 종류. 낱말이 아니라 시킨 일의 결과로 고른다.', options: effects, state: { utterance: u.text } }
-    const { answer, confidence } = await decide(scope, u, io, request) ?? {}
-    if (typeof confidence === 'number' && effects.some(([key]) => key === answer)) return answer !== 'none' && confidence >= effectMinimum
-  } catch {}
+    const { answer, confidence } = await decide(scope, u, io, request, over.signal, true) ?? {}
+    if (typeof confidence !== 'number' || !effects.some(([key]) => key === answer)) throw new Error('no verdict')
+    return answer !== 'none' && confidence >= effectMinimum
+  }
+  const first = ask(), early = first.catch(() => undefined)
+  return async () => {
+    const verdict = await Promise.race([early, until(askAgainMs)])
+      ?? await Promise.race([Promise.any([first, ask()]).catch(() => undefined), until(verdictMs)])
+    over.abort()
+    return verdict
+  }
 }
 
-export function turnRequest(scope: VoiceScope, u: Utterance, approved: boolean) {
-  if (!scope.accepts(u)) return
-  return { request: u.text, note: '음성에서 온 요청이라 잘못 들었을 수 있다. '
+export function turnRequest(request: string, approved: boolean) {
+  return { request, note: '음성에서 온 요청이라 잘못 들었을 수 있다. '
     + (approved ? '' : '삭제, 결제, 외부 발송, 공개에 드는 일이 나오면 그 앞에서 멈추고 결정 글로 묻는다. ')
+    + '번호를 잘못 들었을 수 있다. 그 번호가 실제로 있고 말의 내용과 맞는지 먼저 보고, 맞지 않으면 바꾸는 일은 하지 말고 답에 적는다. '
     + '답의 첫 문단은 소리 내어 읽을 두 문장, 기호 없이, 통화와 같은 친근한 반말로 쓴다.' }
 }
