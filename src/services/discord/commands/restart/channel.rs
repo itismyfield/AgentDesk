@@ -18,7 +18,7 @@ use crate::services::session_host::host_decision::{HostDecision, host_decision};
 #[cfg(unix)]
 use crate::services::session_host::terminal_switch::Switch;
 
-pub(super) const LOSES_TURN: &str = "⚠ 진행 중 턴 1회 손실 가능 — 안전하게 중단합니다.";
+const STOPS_ANSWER: &str = "진행 중인 답변은 여기서 멈춰요. 이미 나온 글은 남아요.";
 pub const GREETING_STARTED: &str = "인사말 전송이 시작됐습니다.";
 #[cfg(unix)]
 pub const TERMINAL_SWITCH_REFUSED: &str = "터미널 엔진을 바꾸지 않았어요.";
@@ -161,7 +161,7 @@ where
         .lock(channel_id)
         .try_lock_owned()
     else {
-        return Ok(Err("세션 전환 중이라 초기화하지 않았어요".into()));
+        return Ok(Err("세션 전환 중이에요.".into()));
     };
     let refusal = super::super::super::admin_host_guard::managed_reset_refusal;
     if let Some(reason) = refusal(shared, provider, channel_id, true, true, None).await {
@@ -220,7 +220,7 @@ where
     say("♻ 세션 재시작 중...".into()).await?;
 
     let (shared, provider) = (&data.shared, &data.provider);
-    let warn = || say(LOSES_TURN.into());
+    let warn = || say(STOPS_ANSWER.into());
     let pool = shared.pg_pool.as_ref();
     let token = Some(shared.token_hash.as_str());
     match host_decision(pool, token, Some(provider), channel_id.get()).await {
@@ -332,7 +332,7 @@ where
     }
     let by = (id, "/terminal", requester);
     let gate = waiting.map_or_else(|| Gate::begin(shared, channel_id, false), Ok);
-    run_switch(data, channel_id, (switch, gate), by, LOSES_TURN, say).await
+    run_switch(data, channel_id, (switch, gate), by, say).await
 }
 
 #[cfg(unix)]
@@ -341,7 +341,6 @@ pub(in crate::services::chat::actions) async fn run_switch<Say, SayFut>(
     channel_id: ChannelId,
     switch: hosted::GuardedSwitch,
     by: (&str, &'static str, &str),
-    loses: &str,
     say: Say,
 ) -> Result<(), Error>
 where
@@ -355,7 +354,7 @@ where
         channel_id,
         by,
         Some(switch),
-        || say(loses.into()),
+        || say(STOPS_ANSWER.into()),
         &say,
     )
     .await?;

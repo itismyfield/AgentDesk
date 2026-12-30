@@ -1,11 +1,14 @@
 use super::super::super::SharedData;
-use super::super::channel_settings::{SettingOutcome::*, SettingResult, Target};
+use super::super::channel_settings::{
+    AFTER_REPLY, Change, EFFORT_REFUSED, NEXT, SettingOutcome::*, SettingResult, Target,
+    effort_saved,
+};
 use super::super::effort_capability::DEFAULT_EFFORT;
 use super::hosted_settings;
 use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::domain::provider::{SettingMethod::*, TuiSetting::*};
-use crate::services::session_host::{SettingError, surface_policy::uses_relay};
+use crate::services::session_host::surface_policy::uses_relay;
 
 pub async fn effort_save_notice(
     shared: &std::sync::Arc<SharedData>,
@@ -37,7 +40,7 @@ pub(super) async fn save_effort(
     if super::super::super::e2e_control::is_e2e_channel(channel_id) {
         return (
             Refused,
-            "E2E 채널의 effort는 채널 설정 파일에서 지정합니다.".into(),
+            "E2E 채널의 추론 강도는 채널 설정 파일에서 지정해요.".into(),
         );
     }
     let method = match provider.session_feature(|f| f.effort) {
@@ -60,7 +63,7 @@ pub(super) async fn save_effort(
         super::super::config::effort::validate_effort_entry(shared, provider, channel_id, level);
     let level = match validated.await {
         Ok(level) => level,
-        Err(reason) => return (Refused, format!("effort를 바꾸지 않았습니다: {reason}")),
+        Err(reason) => return (Refused, format!("{EFFORT_REFUSED} {reason}")),
     };
     #[cfg(unix)]
     if method == Hosted(RelaunchTui) {
@@ -70,38 +73,27 @@ pub(super) async fn save_effort(
     if let Some(command) = command
         && !matches!(level, DEFAULT_EFFORT | "ultra")
     {
-        return match save_dormant_effort(shared, token, channel_id, level).await {
-            Some(result) => super::super::channel_settings::effort_saved(
-                result,
-                level,
-                "다음 글부터 적용됩니다.",
+        if let Some(result) = save_dormant_effort(shared, token, channel_id, level).await {
+            return effort_saved(result, level, NEXT);
+        }
+        return match command.effort(token, level).await {
+            Ok(note) => (
+                Applied,
+                format!("{}{note}", Change::Effort(level).applied()),
             ),
-            None => match command.effort(token, level).await {
-                Ok(note) => (
-                    Applied,
-                    format!("effort 설정을 적용했습니다: `{level}`.{note}"),
-                ),
-                Err(error) => {
-                    let (outcome, told) = match error {
-                        SettingError::NotSent(_) => (Refused, "effort를 바꾸지 않았습니다"),
-                        SettingError::Unconfirmed(_) => (Failed, "effort 적용 미확인"),
-                    };
-                    let why = hosted_settings::with_next_step(error);
-                    (outcome, format!("{told}: {why}"))
-                }
-            },
+            Err(result) => result,
         };
     }
     let applies = match method {
-        AcpOption => "다음 턴부터 적용됩니다.",
-        Hosted(_) if level == DEFAULT_EFFORT => "다음 세션부터 적용됩니다.",
-        Hosted(_) => "다음 Claude TUI 기동부터 적용합니다.",
+        AcpOption => AFTER_REPLY,
+        Hosted(_) if level == DEFAULT_EFFORT => "다음 세션부터 적용돼요.",
+        Hosted(_) => "다음에 Claude TUI를 시작할 때 적용돼요.",
     };
     let result = super::super::config::effort::update_channel_effort(
         shared, token, channel_id, provider, level,
     )
     .await;
-    super::super::channel_settings::effort_saved(result, level, applies)
+    effort_saved(result, level, applies)
 }
 
 pub(super) async fn save_dormant_effort(

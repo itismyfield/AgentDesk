@@ -68,7 +68,7 @@ const PROGRAMS: &[CatalogRow] = &[
         "PostgreSQL",
         "AgentDesk 영구 데이터 저장",
         Open("https://www.postgresql.org/download/"),
-        "접속 가능한 PostgreSQL을 설정하고 서버 연결을 확인하세요.",
+        "PostgreSQL을 설정하고 서버 연결을 확인해 주세요.",
         true,
     ),
     entry(
@@ -102,33 +102,33 @@ const PROGRAMS: &[CatalogRow] = &[
     entry(
         "node",
         "Node.js",
-        "ACP 통신 프로그램 실행",
+        "AI 연결 프로그램(ACP) 실행",
         Open("https://nodejs.org/en/download"),
-        "22 이상을 설치한 뒤 다시 확인하세요.",
+        "22 이상을 설치하고 다시 확인해 주세요.",
         true,
     ),
     entry(
         "claude-acp",
         "Claude ACP",
-        "고정 버전 통신 프로그램",
+        "버전이 정해진 AI 연결 프로그램",
         WINDOWS_GUIDE,
-        "현재 릴리스의 잠금 파일로 설치하세요.",
+        "이번 버전의 잠금 파일에 지정된 패키지를 설치해 주세요.",
         true,
     ),
     entry(
         "codex-acp",
         "Codex ACP",
-        "고정 버전 통신 프로그램",
+        "버전이 정해진 AI 연결 프로그램",
         WINDOWS_GUIDE,
-        "현재 릴리스의 잠금 파일로 설치하세요.",
+        "이번 버전의 잠금 파일에 지정된 패키지를 설치해 주세요.",
         true,
     ),
     entry(
         "acp-initialize",
-        "ACP 초기화",
-        "두 통신 프로그램의 초기화 응답",
+        "AI 연결 프로그램(ACP) 초기화",
+        "두 프로그램의 초기화 응답",
         WINDOWS_GUIDE,
-        "설치 및 초기화 검사를 완료한 뒤 다시 확인하세요.",
+        "설치와 초기화 검사를 마치고 다시 확인해 주세요.",
         true,
     ),
     entry(
@@ -136,7 +136,7 @@ const PROGRAMS: &[CatalogRow] = &[
         "GitHub CLI",
         "GitHub 이슈 등록과 동기화",
         Open("https://github.com/cli/cli#installation"),
-        "gh를 설치하고 로그인 필요 시 gh auth login을 실행하세요.",
+        "gh를 설치하고 로그인이 필요하면 gh auth login을 실행해 주세요.",
         false,
     ),
     entry(
@@ -144,19 +144,19 @@ const PROGRAMS: &[CatalogRow] = &[
         "Cua Driver",
         "허용한 화면 넘겨받기와 데스크톱 앱 조작",
         Open("https://cua.ai/docs/cua-driver/quickstart"),
-        "화면을 에이전트가 다룹니다. macOS 손쉬운 사용·화면 기록 권한은 직접 허용하고, 에이전트 연결은 별도로 확인하세요.",
+        "에이전트가 화면을 다뤄요. macOS에서 손쉬운 사용과 화면 기록을 직접 허용하고 에이전트 연결도 따로 확인해 주세요.",
         false,
     ),
     entry(
         "ego-browser",
         "ego lite",
-        "허용한 로그인된 웹사이트에서 에이전트가 작업",
+        "로그인한 사이트 중 허용한 곳에서만 에이전트가 작업",
         Open(if cfg!(windows) {
             "https://lite.ego.app/document/en/docs/windows/quick-start"
         } else {
             "https://www.egolite.ai/document/en/docs/quick-start"
         }),
-        "앱을 설치한 뒤 직접 실행하고 온보딩을 마치세요. 사이트 로그인 및 접근 허용은 직접 결정하세요.",
+        "앱을 설치하고 직접 열어 처음 설정을 마쳐 주세요. 사이트 로그인과 접근 허용은 직접 결정해요.",
         false,
     ),
     entry(
@@ -164,7 +164,7 @@ const PROGRAMS: &[CatalogRow] = &[
         "Tailscale",
         "허용된 다른 기기에서 대시보드 보기",
         Open("https://tailscale.com/download"),
-        "설치 후 직접 로그인하고 운영체제의 네트워크 권한을 확인하세요.",
+        "설치 후 직접 로그인하고 운영체제의 네트워크 권한을 확인해 주세요.",
         false,
     ),
     Engines,

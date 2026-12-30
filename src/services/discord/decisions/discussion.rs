@@ -12,6 +12,8 @@ use crate::services::chat::{Data, Error, SharedData};
 use crate::services::tui_input::human_frame::author_name;
 
 const PAGE: u8 = 100;
+pub(in crate::services::chat) const RECORDED: &str = "선택을 기록했어요.";
+pub(in crate::services::chat) const REFUSED: &str = "지금은 이 선택을 받을 수 없어요.";
 
 pub async fn owned(click: &discord::ComponentInteraction, shared: &SharedData) -> bool {
     if !click.data.custom_id.starts_with(publication::BUTTON) {
@@ -40,15 +42,15 @@ pub async fn component(
     }
     let ack = click.defer_ephemeral(ctx).await;
     let answer = match select(click, &data.shared).await {
-        Ok(Selection::Recorded) => "선택을 기록했습니다.".to_owned(),
+        Ok(Selection::Recorded) => RECORDED.to_owned(),
         Ok(Selection::Undecided) => {
-            "아직 확정 전입니다. 목록에서 고른 뒤 `이대로 결정`을 눌러 주세요.".to_owned()
+            "아직 확정하지 않았어요. 목록에서 고른 뒤 `이대로 결정`을 눌러 주세요.".to_owned()
         }
-        Ok(Selection::Previous(held)) => format!("이미 기록된 선택은 {held}입니다."),
-        Ok(Selection::Refused) => "이 요청에서는 선택을 받을 수 없습니다.".to_owned(),
+        Ok(Selection::Previous(held)) => format!("이미 {held} 선택을 기록했어요."),
+        Ok(Selection::Refused) => REFUSED.to_owned(),
         Err(error) => {
             tracing::warn!(%error, interaction = %click.id, "decision selection not recorded");
-            "선택 기록을 확인하지 못했습니다. 다시 시도해 주세요.".to_owned()
+            "선택을 기록했는지 확인하지 못했어요. 다시 시도해 주세요.".to_owned()
         }
     };
     ack?;

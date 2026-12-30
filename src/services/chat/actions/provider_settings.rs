@@ -161,7 +161,7 @@ mod access {
                 }
                 HostDecision::Hold(reason) => {
                     return Err(io::Error::other(format!(
-                        "실행 호스트를 확인하지 못해 설정 변경을 거절합니다({reason})"
+                        "실행 호스트를 확인하지 못해 설정을 바꾸지 않았어요({reason})"
                     )));
                 }
             };

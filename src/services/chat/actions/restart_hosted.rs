@@ -33,9 +33,14 @@ use crate::services::session_host::terminal_switch::Switch;
 use crate::services::session_host::thread_host::order;
 use crate::services::turn_orchestrator::restart_operation::Operation;
 
-const FAILED: &str = "기존 세션의 종료를 확인하지 못했습니다.\n인사말 turn은 시작하지 못했습니다.";
-const UNMOVED: &str = "이어 갈 대화를 확인하지 못해 현재 세션을 그대로 둡니다.";
-const UNSAVED: &str = "전환 기록을 저장하지 못해 현재 세션을 그대로 둡니다.";
+const NO_GREETING: &str = "인사말은 시작하지 못했어요.";
+const PROCESSED: &str = "이미 처리한 재시작 요청이에요.";
+
+fn unconfirmed() -> String {
+    format!("기존 세션의 종료를 확인하지 못했어요.\n{NO_GREETING}")
+}
+const UNMOVED: &str = "이어 갈 대화를 확인하지 못해 현재 세션을 그대로 둬요.";
+const UNSAVED: &str = "전환 기록을 저장하지 못해 현재 세션을 그대로 둬요.";
 
 pub type GuardedSwitch = (Switch, Result<Gate, String>);
 
@@ -84,10 +89,8 @@ where
             Selected::Vacant => Ok(None),
             Selected::Target(target) => Ok(Some(target)),
         },
-        Ok(status) => Err(format!(
-            "이미 처리한 재시작 요청입니다.\n{}",
-            greeting(status)
-        )),
+        Ok(_) if switch.is_some() => Err(PROCESSED.into()),
+        Ok(status) => Err(format!("{PROCESSED}\n{}", greeting(status))),
     };
     let target = match settled {
         Ok(target) => target,
@@ -124,7 +127,7 @@ where
         let (response, failed) = std::panic::AssertUnwindSafe(restart(request))
             .catch_unwind()
             .await
-            .unwrap_or_else(|_| (refused(switching, FAILED.into()), None));
+            .unwrap_or_else(|_| (refused(switching, unconfirmed()), None));
         restart_gate::remember(&operation, response.clone());
         let ended = if failed.is_some() {
             "failed"
@@ -148,7 +151,7 @@ where
         drop(gate);
     });
     let response = finished.await;
-    let said = say(response.unwrap_or_else(|_| refused(switching, FAILED.into()))).await;
+    let said = say(response.unwrap_or_else(|_| refused(switching, unconfirmed()))).await;
     drop(answer);
     said
 }
@@ -156,10 +159,10 @@ where
 fn busy(held: Option<(std::time::Duration, bool)>) -> String {
     match held {
         Some((held, _)) => format!(
-            "다른 재시작 요청을 처리하고 있습니다({}초 경과).",
+            "다른 재시작 요청을 처리하고 있어요({}초 경과).",
             held.as_secs()
         ),
-        None => "다른 재시작 요청을 처리하고 있습니다.".into(),
+        None => "다른 재시작 요청을 처리하고 있어요.".into(),
     }
 }
 
@@ -254,10 +257,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
         Ok(moving) => moving,
         Err((said, why)) => {
             tracing::warn!(%why, channel_id = channel.get(), "terminal switch refused");
-            let said = format!(
-                "{} 바꾸지 않았습니다. {said}",
-                switching.unwrap_or_default()
-            );
+            let said = format!("{} 바꾸지 않았어요. {said}", switching.unwrap_or_default());
             return (said, seed.filter(|_| own));
         }
     };
@@ -316,8 +316,8 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
         Ok(applied) => {
             let greeting = match (status, absent) {
                 (Some(status), _) => greeting(status),
-                (None, Some(true)) => "인사말 등록을 확인하지 못했습니다.",
-                (None, _) => "인사말 turn은 시작하지 못했습니다.",
+                (None, Some(true)) => "인사말 등록을 확인하지 못했어요.".into(),
+                (None, _) => NO_GREETING.into(),
             };
             (format!("{}\n{greeting}", applied.response()), None)
         }
@@ -325,12 +325,12 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     }
 }
 
-pub fn greeting(status: SeedStatus) -> &'static str {
+pub fn greeting(status: SeedStatus) -> String {
     match status {
-        SeedStatus::Queued | SeedStatus::Attempt => "인사말을 대기열에 등록했습니다.",
-        SeedStatus::Settled => "인사말 turn이 시작됐습니다.",
-        SeedStatus::Retained => "인사말 turn을 시작하지 못했습니다. 실패 알림을 확인해 주세요.",
-        SeedStatus::Gone | SeedStatus::Absent => "인사말 turn은 시작하지 못했습니다.",
+        SeedStatus::Queued | SeedStatus::Attempt => "인사말을 대기열에 등록했어요.".into(),
+        SeedStatus::Settled => "인사말을 시작했어요.".into(),
+        SeedStatus::Retained => format!("{NO_GREETING} 실패 알림을 확인해 주세요."),
+        SeedStatus::Gone | SeedStatus::Absent => NO_GREETING.into(),
     }
 }
 
@@ -344,7 +344,11 @@ async fn terminate(
         .await
         .map_err(failure)?;
     match applied {
-        Applied::Failed => Err(Applied::Failed.response().into()),
+        Applied::Failed => Err(format!(
+            "{}\n{} {NO_GREETING}",
+            Applied::Ended.response(),
+            Applied::Failed.response()
+        )),
         applied => Ok(applied),
     }
 }
@@ -1083,11 +1087,11 @@ fn refused(switching: Option<&str>, response: String) -> String {
     let Some(subject) = switching else {
         return response;
     };
-    let mut said = response.replace("인사말 turn은 시작하지 못했습니다.", "");
+    let mut said = response.trim_end_matches(NO_GREETING).trim_end().to_owned();
     if !said.starts_with(Applied::Ended.response()) {
-        said.insert_str(0, "지금 세션이 이어집니다.\n");
+        said.insert_str(0, "지금 세션이 이어져요.\n");
     }
-    format!("{subject} 바꾸지 않았습니다.\n{}", said.trim_end())
+    format!("{subject} 바꾸지 않았어요.\n{said}")
 }
 
 fn failure(result: TerminationResult) -> String {
@@ -1095,6 +1099,6 @@ fn failure(result: TerminationResult) -> String {
     tracing::warn!(outcome, %detail, "restart termination did not complete");
     match result {
         TerminationResult::Refused(_) | TerminationResult::Disabled => REFUSED.into(),
-        _ => FAILED.into(),
+        _ => unconfirmed(),
     }
 }

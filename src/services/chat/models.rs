@@ -279,7 +279,8 @@ mod tests {
 pub mod settings {
     use crate::domain::{ids::ChannelId, provider::ProviderKind};
     use crate::services::chat::actions::channel_settings::{
-        SettingOutcome, SettingOutcome::*, SettingResult, Target,
+        AFTER_REPLY, Change, NEXT, NO_CHANGE, SettingOutcome, SettingOutcome::*, SettingResult,
+        Target, save_failed, unchanged,
     };
     pub(in crate::services::chat) async fn set_model(
         target: Target<'_>,
@@ -308,8 +309,10 @@ pub mod settings {
             provider,
             Some(model),
         );
-        save.await
-            .unwrap_or_else(|(outcome, error)| (outcome, error.to_string()))
+        save.await.unwrap_or_else(|(outcome, error)| match outcome {
+            Failed => (Failed, save_failed("모델을", error)),
+            _ => (outcome, error.to_string()),
+        })
     }
 
     pub fn validated_model(
@@ -335,35 +338,41 @@ pub mod settings {
         if next.is_some() && crate::services::chat::e2e_control::is_e2e_channel(channel) {
             return Ok((
                 Refused,
-                "E2E 채널의 모델은 채널 설정 파일에서 지정합니다.".into(),
+                "E2E 채널의 모델은 채널 설정 파일에서 지정해요.".into(),
             ));
         }
         let Some(model) = next else {
-            return Ok((Unchanged, model_picker_no_change_notice()));
+            return Ok((Unchanged, format!("현재 모델을 유지해요. {NO_CHANGE}")));
         };
         let update = crate::services::chat::actions::config::provider_settings::update_channel_model_override;
         let change = match update(shared, token, channel, provider, model.clone()).await {
             Ok(Some(change)) => change,
-            Ok(None) => return Ok((Unchanged, model_picker_no_change_notice())),
+            Ok(None) => return Ok((Unchanged, unchanged(model.as_deref().unwrap_or("기본값")))),
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
                 return Err((Refused, error));
             }
             Err(error) => return Err((Failed, error)),
         };
         let saved = model.as_deref();
-        let mut notice = model_picker_change_notice(
-            saved,
-            shared
-                .overrides
-                .model_session_reset_pending
-                .contains(&channel),
-            crate::services::chat::mailbox_probe::channel_runs_turn(shared, channel).await,
-        );
+        let reset = shared
+            .overrides
+            .model_session_reset_pending
+            .contains(&channel);
+        let mut notice = Change::Model(saved).saved();
+        let next = if crate::services::chat::mailbox_probe::channel_runs_turn(shared, channel).await
+        {
+            notice.push_str(" 지금 답은 쓰던 모델로 마쳐요.");
+            AFTER_REPLY
+        } else {
+            NEXT
+        };
+        let timing = crate::services::chat::actions::config::session_toggle_reset_line(reset, next);
+        notice.push_str(&format!(" {timing}"));
         if change.effort_reset {
             notice.push_str(match saved {
-                Some(_) => "\n저장된 effort를 지우고 effort도 모델 이름의 등급으로 바꿨습니다.",
+                Some(_) => "\n저장한 추론 강도를 지우고 모델 이름의 등급으로 바꿨어요.",
                 None => {
-                    "\n기본 모델이 저장된 effort를 지원하지 않아 effort도 기본값으로 되돌렸습니다."
+                    "\n기본 모델이 저장한 추론 강도를 지원하지 않아 추론 강도도 기본값으로 되돌렸어요."
                 }
             });
         } else if crate::services::chat::models::launch::model_grade_replaces_configured_effort(
@@ -371,36 +380,8 @@ pub mod settings {
         )
         .await
         {
-            notice.push_str(
-                "\n상위 채널이나 설정 파일의 effort 대신 모델 이름의 등급으로 실행합니다.",
-            );
+            notice.push_str("\n상위 채널이나 설정 파일의 추론 강도 대신 모델 이름의 등급을 써요.");
         }
         Ok((Deferred, notice))
-    }
-
-    fn model_picker_change_notice(
-        saved: Option<&str>,
-        reset_pending: bool,
-        answering: bool,
-    ) -> String {
-        let applies = if reset_pending {
-            "다음 사용자 턴 시작 전 세션 리셋이 필요합니다(맥락 소실). 리셋 후 새 세션에 반영됩니다."
-        } else if answering {
-            "지금 답은 쓰던 모델로 마치고, 그 답이 끝난 뒤 보내는 글부터 적용됩니다. 대화는 그대로 이어집니다."
-        } else {
-            "다음 글부터 적용됩니다. 대화는 그대로 이어집니다."
-        };
-        format!("{} {applies}", model_picker_saved(saved))
-    }
-
-    fn model_picker_saved(saved_model: Option<&str>) -> String {
-        match saved_model {
-            Some(model) => format!("모델 설정을 `{model}`로 저장했습니다."),
-            None => "모델 설정을 기본값으로 저장했습니다.".to_string(),
-        }
-    }
-
-    fn model_picker_no_change_notice() -> String {
-        "변경 사항이 없습니다. 현재 모델 설정을 유지합니다.".to_string()
     }
 }
