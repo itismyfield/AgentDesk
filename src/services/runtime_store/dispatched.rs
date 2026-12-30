@@ -134,17 +134,7 @@ fn update(
     edit: impl FnOnce(&mut Vec<Entry>, i64) -> bool,
 ) -> Result<(), String> {
     let path = path(provider).ok_or("runtime root unavailable")?;
-    #[cfg(unix)]
     let _lock = super::record_lock::lock_record_path(&path)?;
-    #[cfg(not(unix))]
-    let _lock = {
-        fs::create_dir_all(path.parent().ok_or("dispatch path has no parent")?)
-            .map_err(|e| e.to_string())?;
-        let file = super::record_lock::open_lock_sidecar(&path.with_extension("json.lock"))
-            .map_err(|e| e.to_string())?;
-        file.lock().map_err(|e| e.to_string())?;
-        file
-    };
     let now = chrono::Utc::now().timestamp_millis();
     let mut entries = load(&path);
     entries.retain(|entry| fresh(entry, now));

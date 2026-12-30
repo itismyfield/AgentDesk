@@ -265,35 +265,10 @@ fn allocate_once_with(
     *cell.get_or_init(allocate)
 }
 
-struct GenerationFileLock {
-    _file: fs::File,
-}
-
-impl Drop for GenerationFileLock {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-            let _ = unsafe { libc::flock(self._file.as_raw_fd(), libc::LOCK_UN) };
-        }
-    }
-}
+type GenerationFileLock = record_lock::DeliveryRecordLock;
 
 fn lock_generation_path(path: &Path) -> Result<GenerationFileLock, String> {
-    let lock_path = path.with_extension("lock");
-    if let Some(parent) = lock_path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let file = record_lock::open_lock_sidecar(&lock_path)?;
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-        if rc != 0 {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-    }
-    Ok(GenerationFileLock { _file: file })
+    record_lock::lock_path(&path.with_extension("lock"))
 }
 
 struct GenerationIo<L, R, W, F> {

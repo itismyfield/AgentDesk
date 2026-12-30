@@ -90,17 +90,20 @@ fn register() -> Result<(), String> {
         .map_err(|_| "isolated test")?;
     let home = dirs::home_dir().ok_or("home")?;
     let root = crate::config::runtime_root().ok_or("root")?;
-    let bin = root.join("bin/agentdesk");
+    let bin_dir = root.join("bin");
+    let bin = bin_dir
+        .join("agentdesk")
+        .with_extension(std::env::consts::EXE_EXTENSION);
     fs::create_dir_all(root.join("logs")).map_err(|e| e.to_string())?;
     if !bin.exists() {
-        fs::create_dir_all(root.join("bin")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(bin_dir).map_err(|e| e.to_string())?;
         let source = std::env::current_exe().map_err(|e| e.to_string())?;
         crate::services::running_binary::copy_current_to(&source, &bin)
             .map_err(|e| e.to_string())?;
     }
     #[cfg(unix)]
     ensure_global_agentdesk_cli(&home, &bin).map_err(|e| e.to_string())?;
-    install_service(&home, &bin)
+    install_service(&home, &bin, &root)
 }
 
 #[cfg(unix)]
@@ -731,7 +734,7 @@ fn run_service_command(command: &mut Command) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn install_service(home: &Path, bin: &Path) -> Result<(), String> {
+fn install_service(home: &Path, bin: &Path, root: &Path) -> Result<(), String> {
     let service = |args: &[&str]| run_service_command(Command::new("launchctl").args(args));
     let domain = dcserver::current_launchd_domain().ok_or("launchd")?;
     let label = dcserver::AGENTDESK_DCSERVER_LAUNCHD_LABEL;
@@ -739,12 +742,11 @@ fn install_service(home: &Path, bin: &Path) -> Result<(), String> {
         .join("Library/LaunchAgents")
         .join(format!("{label}.plist"));
     fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    let root = crate::config::runtime_root().ok_or("root")?;
     let plist = generate_launchd_plist_for_flavor_with_root(
         LaunchdPlistFlavorArg::Release,
         home,
         bin,
-        &root,
+        root,
         None,
     );
     init::write_with_backup(&path, &plist).map_err(|e| e.to_string())?;
@@ -756,13 +758,10 @@ fn install_service(home: &Path, bin: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn install_service(home: &Path, agentdesk_bin: &Path) -> Result<(), String> {
+fn install_service(home: &Path, agentdesk_bin: &Path, root_dir: &Path) -> Result<(), String> {
     let service = |args: &[&str]| run_service_command(Command::new("systemctl").args(args));
     let service_name = "agentdesk-dcserver";
-    let root_dir =
-        crate::config::runtime_root().unwrap_or_else(|| home.join(".adk").join("release"));
     let logs_dir = root_dir.join("logs");
-    fs::create_dir_all(&logs_dir).map_err(|e| format!("Failed to create logs directory: {e}"))?;
     let unit_content = format!(
         "[Unit]\n\
          Description=AgentDesk Discord Control Server\n\
@@ -793,26 +792,29 @@ fn install_service(home: &Path, agentdesk_bin: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-fn install_service(_home: &Path, bin: &Path) -> Result<(), String> {
+fn install_service(_home: &Path, bin: &Path, root: &Path) -> Result<(), String> {
     let service = |args: &[&str]| run_service_command(Command::new("nssm").args(args));
     let name = "AgentDeskDcserver";
-    if !super::dcserver::is_windows_service_installed() {
+    let installed = dcserver::is_windows_service_installed();
+    if installed {
+        service(&["set", name, "Application", &bin.to_string_lossy()])?;
+    } else {
         service(&["install", name, &bin.to_string_lossy(), "dcserver"])?;
     }
+    let prefix = if installed { "+" } else { "" };
+    let env = format!("{prefix}AGENTDESK_ROOT_DIR={}", root.display());
+    service(&["set", name, "AppEnvironmentExtra", &env])?;
     for (key, file) in [
         ("AppStdout", "dcserver.stdout.log"),
         ("AppStderr", "dcserver.stderr.log"),
     ] {
-        let path = crate::config::runtime_root()
-            .ok_or("root")?
-            .join("logs")
-            .join(file);
+        let path = root.join("logs").join(file);
         service(&["set", name, key, &path.to_string_lossy()])?;
     }
     service(&["start", name])
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-fn install_service(_: &Path, _: &Path) -> Result<(), String> {
+fn install_service(_: &Path, _: &Path, _: &Path) -> Result<(), String> {
     Err("manual service".into())
 }
