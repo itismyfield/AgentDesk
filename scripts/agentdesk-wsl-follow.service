@@ -1,0 +1,19 @@
+[Unit]
+Description=Follow the AgentDesk release running on both Macs
+ConditionVirtualization=wsl
+ConditionPathExists=%h/.adk/release/config/wsl-follow.env
+After=network.target
+Before=agentdesk-dcserver.service
+
+[Service]
+Type=notify
+Environment=AGENTDESK_ROOT_DIR=%h/.adk/release
+EnvironmentFile=%h/.adk/release/config/wsl-follow.env
+WorkingDirectory=%h/.adk/release
+ExecStart=/usr/bin/bash %h/.adk/release/scripts/wsl-follow-release.sh
+NotifyAccess=all
+TimeoutStartSec=infinity
+UMask=0077
+
+[Install]
+WantedBy=default.target

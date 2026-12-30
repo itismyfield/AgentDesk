@@ -28,7 +28,9 @@ use crate::services::platform::private_file::create_private;
 #[cfg(unix)]
 use crate::services::process::{reaping::CommandReapExt, tree};
 use crate::services::session_host::{ServerWitness, process_stamp};
-use crate::services::tui_prompt_dedupe::binding_context::{CONTEXT_ENV, context_path};
+use crate::services::tui_prompt_dedupe::binding_context::{
+    CONTEXT_ENV, context_path, is_context_env,
+};
 
 pub const RELAY_ENV: &str = "AGENTDESK_AGY_ACP_RELAY_SPEC";
 const RELAY: &str = "relay";
@@ -199,9 +201,7 @@ fn screen_command(provider: &Launch, plan: &RecordedStdio) -> io::Result<String>
     hidden.extend(engines::endpoint_vars().map(str::to_owned));
     let kind = &plan.owner.provider;
     let context = context_path(kind, &plan.nonce())?;
-    let env = resolved_env(provider)
-        .into_iter()
-        .chain([(CONTEXT_ENV.into(), context.to_string_lossy().into_owned())]);
+    let env = provider.bound_env(&context).into_iter();
     let env = env.map(|(key, value)| shell_escape(&format!("{key}={value}")));
     let program = provider.program.to_string_lossy();
     let args = provider.screen_args(kind);
@@ -291,7 +291,7 @@ impl RelayLaunch {
             args: provider.args.clone(),
             workspace: provider.workspace_args(&plan.owner.provider),
             cwd: provider.cwd.clone(),
-            env: resolved_env(provider),
+            env: provider.bound_env(&context),
             unset_env: provider.unset_env.clone(),
             direct: plan.core.is_none(),
         };
@@ -387,7 +387,7 @@ impl RelayLaunch {
         let changed = spec.cwd != provider.cwd
             || spec.program != provider.program
             || spec.args != provider.args
-            || !identity_env(&spec.env).eq(identity_env(&resolved_env(provider)))
+            || !identity_env(&spec.env).eq(identity_env(&provider.resolved_env()))
             || spec.unset_env != provider.unset_env;
         Ok((
             Self {
@@ -490,21 +490,9 @@ impl RelayLaunch {
 
 fn identity_env(env: &[(String, String)]) -> impl Iterator<Item = &(String, String)> {
     use crate::services::agy_acp::{AUTO_COMPACT_ENV, CODE_MODE_ENV};
-    env.iter()
-        .filter(|(key, _)| ![AUTO_COMPACT_ENV, CODE_MODE_ENV].contains(&key.as_str()))
-}
-
-fn resolved_env(provider: &Launch) -> Vec<(String, String)> {
-    let mut command = std::process::Command::new(&provider.program);
-    if let Some(resolution) = &provider.resolution {
-        crate::services::platform::apply_binary_resolution(&mut command, resolution);
-    }
-    let resolved = command.get_envs().filter_map(|(key, value)| {
-        let key = key.to_string_lossy().into_owned();
-        let kept = !provider.unset_env.contains(&key);
-        Some((key, value?.to_string_lossy().into_owned())).filter(|_| kept)
-    });
-    resolved.chain(provider.env.iter().cloned()).collect()
+    env.iter().filter(|(key, _)| {
+        !is_context_env(key) && ![AUTO_COMPACT_ENV, CODE_MODE_ENV].contains(&key.as_str())
+    })
 }
 
 pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) -> io::Result<()> {
@@ -766,6 +754,7 @@ mod recorded_tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("relay user's root");
         let plan = TestRelay::plan();
+        let context = super::context_path(&plan.owner.provider, &plan.nonce()).unwrap();
         let register = |enabled| {
             let mut config = crate::config::Config::default();
             if enabled {
@@ -781,8 +770,9 @@ mod recorded_tests {
             use std::os::unix::fs::PermissionsExt;
             let script = tmp.path().join("agy");
             let flag = if registered { "--settings" } else { "acp" };
-            let body =
-                format!("#!/bin/sh\n[ \"$1\" = {flag} ] && read a && read b && echo \"$a/$b\"\n");
+            let body = format!(
+                "#!/bin/sh\n[ \"$1\" = {flag} ] && read a && read b && echo \"$a/$b $AGENTDESK_BINDING_CONTEXT\"\n"
+            );
             std::fs::write(&script, body).unwrap();
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
             (script, crate::services::agy_acp::ACP_ARGS.to_vec())
@@ -794,7 +784,7 @@ mod recorded_tests {
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "$a=[Console]::ReadLine(); $b=[Console]::ReadLine(); [Console]::WriteLine($a + '/' + $b)",
+                "$a=[Console]::ReadLine(); $b=[Console]::ReadLine(); [Console]::WriteLine($a + '/' + $b + ' ' + $env:AGENTDESK_BINDING_CONTEXT)",
             ],
         );
         let provider = crate::services::agy_acp::Launch {
@@ -861,7 +851,7 @@ mod recorded_tests {
                     replies.push(String::from_utf8(raw).unwrap().trim().to_owned());
                 }
             }
-            assert_eq!(replies, ["first/second"]);
+            assert_eq!(replies, [format!("first/second {}", context.display())]);
         })
         .await
         .unwrap();

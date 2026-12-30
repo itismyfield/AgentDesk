@@ -1,10 +1,12 @@
 use super::{apply_kv_seed_actions, startup_reseed, startup_reseed_with_warmup_pool};
 use crate::config::{ClusterRole, Config};
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::logging::tests::capture_logs_with_default_filter;
 use crate::services::settings::{KvSeedAction, join};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::time::Duration;
+use tokio::{runtime::Handle, task::block_in_place};
 
 const PROJECT_ORG: &str = "version: 1
 agents: {}
@@ -163,7 +165,7 @@ fn join_response_keeps_only_the_node_assigned_workspace_and_agents() {
     assert_eq!(runner.agents, hub.agents[..1]);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn runner_startup_imports_only_the_assigned_workspace_agent_pg() {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let database = TestPostgresDb::create().await;
@@ -172,16 +174,25 @@ async fn runner_startup_imports_only_the_assigned_workspace_agent_pg() {
     startup_reseed(&pool, &hub).await.unwrap();
     join::publish(&pool, &hub).await.unwrap();
     let path = root.path().join("agentdesk.yaml");
-    std::fs::write(
-        &path,
-        "server: {}
-cluster: {enabled: true, role: runner, instance_id: runner}
+    let start = |node: &str| {
+        let text = "server: {}
+cluster: {enabled: true, role: runner, instance_id: NODE}
 agents: [{id: local, name: Local, provider: codex, channel: '423'}]
-",
-    )
-    .unwrap();
-    let mut runner = crate::config::load_from_path(&path).unwrap();
-    join::prepare_server(&pool, &mut runner).await.unwrap();
+";
+        std::fs::write(&path, text.replace("NODE", node)).unwrap();
+        let mut runner = crate::config::load_from_path(&path).unwrap();
+        let log = capture_logs_with_default_filter(|| {
+            let ready = join::prepare_server(&pool, &mut runner);
+            block_in_place(|| Handle::current().block_on(ready)).unwrap();
+        });
+        (runner, log)
+    };
+    let (_, log) = start("idle");
+    assert!(log.contains("배정한 작업 공간이 없습니다") && log.contains("nodes에 idle"));
+    let joined = join::read(&pool, "idle").await.unwrap();
+    assert!(log.contains(&joined.unassigned_message("idle").unwrap()));
+    let (runner, log) = start("runner");
+    assert!(!log.contains("작업 공간"), "{log}");
     let saved = crate::config::load_from_path(&path).unwrap();
     assert_eq!(runner.agents, saved.agents);
     assert_eq!(saved.agents.len(), 2);
