@@ -125,17 +125,13 @@ pub(in crate::server::routes) mod fixture {
     #[derive(Default, Clone)]
     pub struct Fake {
         publisher: Arc<Mutex<Option<Publisher>>>,
-        browser: bool,
-        after: Option<(PathBuf, Value)>,
-        repaint: bool,
+        no_picture: bool,
     }
 
     impl Fake {
-        pub fn window(browser: bool, path: PathBuf, after: Value, repaint: bool) -> Self {
+        pub fn picture(available: bool) -> Self {
             Self {
-                browser,
-                after: Some((path, after)),
-                repaint,
+                no_picture: !available,
                 ..Self::default()
             }
         }
@@ -159,24 +155,15 @@ pub(in crate::server::routes) mod fixture {
     #[async_trait::async_trait]
     impl CaptureBackend for Fake {
         async fn window_info(&self, _: i32) -> Result<(String, bool), HandoffError> {
-            Ok(("ExampleApp".into(), self.browser))
+            Ok(("ExampleApp".into(), false))
         }
 
         fn thumbnail(&self, frame: Frame) -> Option<Vec<u8>> {
-            if let Some((path, after)) = &self.after {
-                std::fs::write(path, after.to_string()).unwrap();
-            }
-            if self.repaint {
-                self.resize(4);
-            }
-            Some(frame.jpeg.to_vec())
+            (!self.no_picture).then(|| frame.jpeg.to_vec())
         }
 
         async fn check_window(&self, pid: i32, window: u64) -> Result<Capture, HandoffError> {
             assert_eq!((pid, window), (41, 93));
-            if let Some((path, _)) = &self.after {
-                std::fs::write(path.with_extension("sharing"), []).unwrap();
-            }
             let capture = Capture::new();
             *self.publisher.lock().unwrap() = Some(capture.frames.clone());
             self.resize(3);
