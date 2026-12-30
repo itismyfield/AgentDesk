@@ -8,6 +8,8 @@ pub struct RetryWait {
     pub(crate) wait_seq: u64,
     pub(crate) cause: RetryCause,
     pub(crate) due_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) project_notice_at_ms: Option<u64>,
     pub(crate) attempts: u32,
     pub(crate) armed: bool,
 }
