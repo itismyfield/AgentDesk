@@ -291,7 +291,9 @@ async fn switch_stream_to_screen(thread: bool) {
     use crate::domain::channel::ChannelInfo;
     use crate::domain::{host_observation::HostKind::HerdrCore, ids::ChannelId};
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    use crate::services::chat::{Data, actions::admit_mode_for_tests, outbound::test_rest};
+    use crate::services::chat::{
+        Data, actions::admit_mode_for_tests, adk_session, outbound::test_rest,
+    };
     use adk_runtime::services::turn_host::{ExecutionMode, refusal_before_turn};
     use session_host::{
         registry::session_core_rig_tests::{FakeCore, boot_config},
@@ -339,22 +341,29 @@ async fn switch_stream_to_screen(thread: bool) {
     let role = if thread { "gateway" } else { "standby" };
     let (_registry, shared) = runtime(&pool, provider.clone(), parent, role).await;
     saved_mode_for_test(id, Some(Mode::Stream));
-    let tasks = host::start(ShadowProvider::Claude, thread, || {
+    let _tasks = host::start(ShadowProvider::Claude, thread, || {
         parts_with_rest(&shared, &provider, None, Some(discord.http.clone()))
     });
-    if !tasks.is_empty() {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !host::channel_accepts(id) {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !host::channel_accepts(id) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the writer must accept input before the first conversation");
+    let channel = ChannelId::new(id);
+    let name = if thread {
+        format!("bind-t{id}")
+    } else {
+        "bind".into()
+    };
+    let key = adk_session::build_adk_session_key(&shared, channel, &provider, Some(&name))
         .await
         .unwrap();
-    }
     if thread {
         sqlx::query("INSERT INTO sessions(session_key, provider, status, identity_kind, discord_token_hash, channel_id, thread_channel_id, raw_provider_session_id)
             VALUES ($1, 'claude', 'disconnected', 'discord_channel', $2, $3, $3, 'previous')")
-            .bind(format!("claude/{}/mac-b:AgentDesk-claude-bind-t{id}", shared.token_hash))
+            .bind(&key)
             .bind(&shared.token_hash).bind(id.to_string()).execute(&pool).await.unwrap();
     }
     let data = Data {
@@ -369,14 +378,14 @@ async fn switch_stream_to_screen(thread: bool) {
             Some(&opening),
             &ProviderKind::Claude,
             id,
-            || async { None },
+            || async move { Some(key) },
             ExecutionMode::Interactive,
         )
         .await;
         admitted.send(refusal.clone()).unwrap();
         refusal.map_or(Ok(()), |why| Err(why.to_string()))
     };
-    let switch = admit_mode_for_tests(&data, ChannelId::new(id), (Mode::Tui, false), start)
+    let switch = admit_mode_for_tests(&data, channel, (Mode::Tui, false), start)
         .await
         .unwrap()
         .unwrap();
