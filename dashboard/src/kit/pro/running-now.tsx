@@ -14,6 +14,7 @@ export interface RunningNowTask {
   done?: number;
   total?: number;
   status: RunningNowStatus;
+  canPause?: boolean;
 }
 
 export interface RunningNowLabels {
@@ -360,7 +361,7 @@ export function RunningNow({ tasks: rawTasks, open: openProp, defaultOpen = fals
             const stepText = task.status === "done" ? labels.done : task.status === "paused" ? `${labels.paused} · ${task.step}` : task.step;
             const counts = `${fmt(task.stepsDone)}/${fmt(task.stepsTotal)}`;
             const name = [task.title, task.status === "waiting" ? labels.waitingOne : task.status === "done" ? labels.done : task.status === "paused" ? labels.paused : labels.running, task.status !== "done" && task.step ? task.step : "", task.hasProgress ? labels.steps(fmt(task.stepsDone), fmt(task.stepsTotal)) : ""].filter(Boolean).join(", ");
-            const toggle = task.status === "running" ? onPause : task.status === "paused" ? onResume : undefined;
+            const toggle = task.status === "running" && task.canPause !== false ? onPause : task.status === "paused" ? onResume : undefined;
             const expanded = coarse && expandedId === task.id;
             const expandable = coarse && (expanded || clippedIds.has(task.id));
             return <li key={task.id} className="aui-running-now-row" data-row data-status={task.status} data-expanded={expanded || undefined} onFocus={() => { lastFocus.current = { id: task.id, index }; }}>

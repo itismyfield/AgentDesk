@@ -5,8 +5,8 @@ use axum::{
 };
 
 use super::AppState;
-use super::respond::{POOL_UNAVAILABLE, Reply, error, ok};
-use crate::error::{AppError, AppResult, ErrorCode};
+use super::respond::{POOL_UNAVAILABLE, Reply, error};
+use crate::error::{AppError, AppResult};
 
 use crate::services::dispatched_sessions as service;
 pub use crate::services::dispatched_sessions::{
@@ -142,35 +142,6 @@ pub async fn force_kill_session(
     dispatched_sessions::force_kill_session(State(state), headers, Path(session_key), body, caller)
         .await
         .into_response()
-}
-
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(serde::Serialize)]
-pub(crate) struct SessionReconcileResponse {
-    ok: bool,
-    session_key: String,
-    reconciled: bool,
-    reason: &'static str,
-}
-
-pub async fn reconcile_stale_turn(
-    State(state): State<AppState>,
-    Path(session_key): Path<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let pool = state.pg_pool.as_ref().ok_or_else(|| {
-        AppError::internal("Postgres pool unavailable").with_code(ErrorCode::Database)
-    })?;
-    let row =
-        crate::db::dispatched_sessions::termination::load_force_kill_session_pg(pool, &session_key)
-            .await
-            .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?
-            .ok_or_else(|| AppError::not_found("session not found"))?;
-    Ok(ok(serde_json::json!(SessionReconcileResponse {
-        ok: true,
-        session_key: row.0,
-        reconciled: false,
-        reason: "no_terminal_host_witness",
-    })))
 }
 
 pub async fn resume_previous_session(

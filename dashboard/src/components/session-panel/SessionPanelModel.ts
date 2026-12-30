@@ -3,9 +3,9 @@ import type { PersonaState } from "../AgentPersona";
 import { parseChannelNameFromSessionKey } from "../agent-manager/discord-routing";
 import type { Translator } from "../agent-manager/types";
 import { STALE_ACTIVE_TURN_MS, agentStateLabel, recordedStatus, type HomeAgentState } from "../home/homeModel";
-import { cleanupStaleIdleSession, reconcileStaleSessionTurn } from "../home/useHomeData";
+import { cleanupStaleIdleSession } from "../home/useHomeData";
 
-export { cleanupStaleIdleSession, reconcileStaleSessionTurn };
+export { cleanupStaleIdleSession };
 
 export const STALE_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 export const LIVE_SESSION_STATUSES = new Set(["turn_active", "working", "awaiting_bg", "awaiting_user", "idle"]);
@@ -76,10 +76,6 @@ export function isStaleActiveTurn(s: DispatchedSession, now = Date.now()): boole
   if (!isLiveSessionStatus(s.status) || (status !== "turn_active" && status !== "working")) return false;
   const last = sessionLastActivityTs(s);
   return last !== null && now - last >= STALE_ACTIVE_TURN_MS;
-}
-
-export function canReconcileStaleSession(s: DispatchedSession, now = Date.now()): boolean {
-  return Boolean(s.session_key.trim()) && isStaleActiveTurn(s, now);
 }
 
 export function canCleanupStaleIdleSession(s: DispatchedSession, now = Date.now()): boolean {
