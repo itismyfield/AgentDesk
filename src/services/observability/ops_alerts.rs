@@ -49,7 +49,14 @@ pub struct ErrorLayer {
 struct Pending {
     since: i64,
     errors: History,
-    held: BTreeMap<(u64, u64), String>,
+    held: BTreeMap<(u64, u64), Held>,
+    released: BTreeMap<u64, Instant>,
+}
+
+struct Held {
+    at: Instant,
+    reason: String,
+    body: String,
 }
 
 impl ErrorLayer {
@@ -78,9 +85,26 @@ pub fn held_input(channel: u64, message: u64, seconds: u64, reason: &dyn std::fm
         && let Some(layer) = ErrorLayer::current()
         && let Some(mut pending) = layer.pending(since)
     {
-        pending.held.entry((channel, message)).or_insert_with(|| {
-            format!("<#{channel}> 글 {message} · {seconds}초째 전달 대기 · 사유 {reason:?}")
-        });
+        pending
+            .held
+            .entry((channel, message))
+            .or_insert_with(|| Held {
+                at: Instant::now(),
+                reason: format!("{reason:?}"),
+                body: format!(
+                    "<#{channel}> 글 {message} · {seconds}초째 전달 대기 · 사유 {reason:?}"
+                ),
+            });
+    }
+}
+
+pub fn released_input(channel: u64) {
+    if let Some((since, _)) = ops_alerts_since()
+        && SUPPRESSED.try_with(|_| ()).is_err()
+        && let Some(layer) = ErrorLayer::current()
+        && let Some(mut pending) = layer.pending(since)
+    {
+        pending.released.insert(channel, Instant::now());
     }
 }
 
@@ -278,7 +302,7 @@ impl Batch {
     fn take(since: i64) -> Option<Self> {
         let layer = ErrorLayer::current()?;
         let entries = std::mem::take(&mut *layer.pending(since)?);
-        if entries.errors.is_empty() && entries.held.is_empty() {
+        if entries.errors.is_empty() && entries.held.is_empty() && entries.released.is_empty() {
             return None;
         }
         Some(Self { layer, entries })
@@ -289,6 +313,9 @@ impl Drop for Batch {
     fn drop(&mut self) {
         if let Some(mut pending) = self.layer.pending(self.entries.since) {
             pending.held.append(&mut self.entries.held);
+            for (channel, at) in std::mem::take(&mut self.entries.released) {
+                pending.released.entry(channel).or_insert(at);
+            }
             for (hash, error) in std::mem::take(&mut self.entries.errors) {
                 pending.errors.entry(hash).or_default().merge(error);
             }
@@ -612,6 +639,8 @@ struct Queue {
     #[serde(default)]
     recent_held: VecDeque<String>,
     #[serde(default)]
+    active_holds: BTreeSet<(u64, String)>,
+    #[serde(default)]
     deferred: BTreeMap<String, Deferred>,
 }
 
@@ -810,19 +839,37 @@ async fn prepare(
         text.chars().take(1000).collect::<String>()
     };
     if let Some(batch) = batch {
-        for (&(channel, message), body) in &batch.entries.held {
+        let mut reopened = BTreeSet::new();
+        for (&(channel, message), held) in &batch.entries.held {
+            let active = if batch
+                .entries
+                .released
+                .get(&channel)
+                .is_some_and(|at| *at < held.at)
+            {
+                &mut reopened
+            } else {
+                &mut queue.active_holds
+            };
+            if !active.insert((channel, held.reason.clone())) {
+                continue;
+            }
+            changed = true;
             let id = format!("held:{channel}:{message}");
             if !queue.recent_held.contains(&id) {
-                queue.deferred.entry(id).or_insert_with(|| {
-                    changed = true;
-                    Deferred {
-                        channel,
-                        created: now,
-                        line: line(body),
-                    }
+                queue.deferred.entry(id).or_insert_with(|| Deferred {
+                    channel,
+                    created: now,
+                    line: line(&held.body),
                 });
             }
         }
+        let previous = queue.active_holds.len();
+        queue
+            .active_holds
+            .retain(|(channel, _)| !batch.entries.released.contains_key(channel));
+        changed |= queue.active_holds.len() != previous;
+        queue.active_holds.append(&mut reopened);
     }
     let input = &mut queue.waiting;
     for (incident, body) in report.alerts.drain(..) {

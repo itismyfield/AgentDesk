@@ -2938,7 +2938,16 @@ async fn workspace_ops_alerts_count_time_across_retries_pg() {
 }
 
 #[tokio::test]
+async fn workspace_ops_alerts_keep_one_notice_when_held_message_changes_pg() {
+    held_thread_alerts(true).await;
+}
+
+#[tokio::test]
 async fn workspace_ops_alerts_report_each_held_input_once_pg() {
+    held_thread_alerts(false).await;
+}
+
+async fn held_thread_alerts(continuous: bool) {
     use crate::domain::ids::{ChannelId, MessageId};
     use crate::server::maintenance::check_ops_alerts;
     use crate::services::chat::queue::input_owner::{
@@ -2962,7 +2971,7 @@ async fn workspace_ops_alerts_report_each_held_input_once_pg() {
     for (id, cause, node, reopen, release) in [
         (810000000001, Cause::TurnRunning, "worker", false, true),
         (810000000002, Cause::Modal, "worker", false, false),
-        (810000000002, Cause::Modal, "gateway", true, true),
+        (810000000002, Cause::Modal, "gateway", true, !continuous),
         (810000000003, Cause::Modal, "gateway", false, true),
     ] {
         let _scope = tracing::subscriber::set_default(
@@ -2981,6 +2990,12 @@ async fn workspace_ops_alerts_report_each_held_input_once_pg() {
             )
             .await
             .unwrap();
+        }
+        if continuous && id == 810000000003 {
+            let removed = mailbox
+                .cancel_queued_primary_message(MessageId::new(810000000002), ctx())
+                .await;
+            assert!(removed.removed.is_some());
         }
         let (attempt, mut attempts) = tokio::sync::mpsc::unbounded_channel();
         let actor = mailbox.clone();
@@ -3020,6 +3035,10 @@ async fn workspace_ops_alerts_report_each_held_input_once_pg() {
     }
     let prompt = held_alert_prompt(&mut world).await;
     for (id, node) in [("810000000002", "worker"), ("810000000003", "gateway")] {
+        if continuous && id == "810000000003" {
+            assert!(!prompt.contains(id), "{prompt}");
+            continue;
+        }
         assert_eq!(prompt.matches(id).count(), 1, "{prompt}");
         let line = prompt.lines().find(|line| line.contains(id)).unwrap();
         assert!(
