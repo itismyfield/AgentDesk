@@ -1280,8 +1280,8 @@ jobs:
               exit 1
             fi
           }
-          pin scripts/ci/nextest_required.py 0b13db4cf72bf7129dad606a772190c916efa1bd92b0fd1b08d61f18339997a8
-          pin scripts/check-ci-runner-hardening.sh 6ec1748946f09138908c9c9377ff3a9615b6895b1571a80b4746f3212081b8c2
+          pin scripts/ci/nextest_required.py b5708248090f5448ca14e3466a35216fdb384ff91df816dd3bbc636be34f789c
+          pin scripts/check-ci-runner-hardening.sh c274803db8db45ba09dffe5998801c71d96d79bd2329aa4d7c7edab300b52a6f
           scripts/check-ci-runner-hardening.sh
       - name: Mark cancelled run
         id: cancellation
@@ -1613,7 +1613,7 @@ jobs:
   scripts_windows:
     name: Script checks runner (windows)
     needs: changes
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.result != 'skipped' && needs.changes.outputs.rust_compile == 'true' }}
     runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 12
     steps:

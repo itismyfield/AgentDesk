@@ -21,6 +21,11 @@ module PrNextestWiring
     gate.sub("!github.event.pull_request.draft", "!github.event.pull_request.draft && #{condition}")
   end
 
+  SCRIPT_GATES = SCRIPT_JOBS.transform_values do |shard|
+    compile = shard == "windows" ? " && needs.changes.outputs.rust_compile == 'true'" : ""
+    cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.result != 'skipped'#{compile} }}")
+  end.freeze
+
   BUILD_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_build == 'true' }}")
   TEST_READY = "!github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success'"
   BUILT_GATE = cache_gate("${{ #{TEST_READY} }}")
