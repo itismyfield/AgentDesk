@@ -705,6 +705,7 @@ async fn expired_and_failed_notices_resend_each_surviving_input_once_after_resta
         assert_eq!(sent["message_reference"]["message_id"], id.to_string());
         if text == "bot" {
             assert!(buttons(&sent).is_empty(), "{sent}");
+            assert!(!sent.to_string().contains("두 번 실행"), "{sent}");
             continue;
         }
         assert_eq!(buttons(&sent).len(), 1, "{text}: {sent}");
