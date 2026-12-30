@@ -43,22 +43,10 @@ impl<B: BindingEvents> Sources<B> {
         parent: &SourceId,
         (through, hash, cuts): (u64, String, Vec<u64>),
         spooled: bool,
-    ) -> Result<std::task::Poll<bool>, WriterAlarm> {
+        verify: bool,
+        cached: Option<Lineage>,
+    ) -> Result<std::task::Poll<Option<Lineage>>, WriterAlarm> {
         use std::task::Poll;
-        let key = source_key(parent);
-        if spooled && store.has_partial_spool(parent) {
-            self.lineage.remove(&key);
-            return Ok(Poll::Ready(false));
-        }
-        if spooled
-            && self
-                .lineage
-                .get(&key)
-                .is_some_and(|held| held.matches_spool(through, &hash, &cuts))
-        {
-            return Ok(Poll::Ready(true));
-        }
-        let cached = self.lineage.remove(&key);
         let provider = self.provider;
         let restart = crate::services::tui_o::store::restart_end::subscribe(self.channel);
         let notice = &self.notice;
@@ -66,21 +54,20 @@ impl<B: BindingEvents> Sources<B> {
             (
                 *notice.borrow(),
                 *restart.borrow(),
-                if spooled {
-                    None
-                } else {
-                    Fingerprint::path(parent).ok()
-                },
+                (!spooled).then(|| Fingerprint::path(parent).ok()),
             )
         };
         let before = stamp();
-        let lineage = if let Some(file) = &before.2
-            && cached
+        let lineage = if spooled {
+            if cached
                 .as_ref()
-                .is_some_and(|held| held.matches_file(file, through, &hash, &cuts))
-        {
-            cached
-        } else if spooled {
+                .is_some_and(|held| held.matches_spool(through, &hash, &cuts))
+            {
+                return Ok(Poll::Ready(cached));
+            }
+            if store.has_partial_spool(parent) {
+                return Ok(Poll::Ready(None));
+            }
             store
                 .read_spool(parent, move |spool| {
                     let mut read = Ok(());
@@ -98,26 +85,25 @@ impl<B: BindingEvents> Sources<B> {
                 .await
                 .ok()
                 .flatten()
-        } else if before.2.is_none() {
-            None
         } else {
             let source = parent.clone();
             tokio::task::spawn_blocking(move || {
-                fork_lineage::sync(cached, provider, &source, through, &hash, &cuts)
+                if verify || !cuts.is_empty() {
+                    fork_lineage::verified(provider, &source, through, &hash, &cuts)
+                } else {
+                    fork_lineage::sync(cached, provider, &source, through)
+                }
             })
             .await
             .map_err(|error| halt(format!("parent scan: {error}")))?
         };
         #[cfg(all(any(test, feature = "test-support"), unix))]
         super::claude_boundary::boundary_pause("lineage");
-        if before != stamp() {
-            return Ok(Poll::Pending);
-        }
-        let Some(lineage) = lineage else {
-            return Ok(Poll::Ready(false));
-        };
-        self.lineage.insert(key, lineage);
-        Ok(Poll::Ready(true))
+        Ok(if before == stamp() {
+            Poll::Ready(lineage)
+        } else {
+            Poll::Pending
+        })
     }
 
     pub(super) async fn capture_one<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
@@ -162,7 +148,7 @@ impl<B: BindingEvents> Sources<B> {
         let retried = reader.pending.is_some();
         let batch = match reader.pending.take() {
             Some(batch) => batch,
-            None => match capture.poll_checked(MAX_READ_BYTES).await {
+            None => match capture.poll(MAX_READ_BYTES) {
                 CaptureOutcome::Batch(batch) => batch,
                 CaptureOutcome::Anomaly(anomaly) => {
                     let (kind, detail) = (anomaly.kind, anomaly.detail);
@@ -392,7 +378,9 @@ impl<B: BindingEvents> Sources<B> {
         {
             return Ok(true);
         }
+        let automatic = link.hot_candidate.is_some();
         let parent_key = source_key(&parent);
+        let cached = self.lineage.remove(&parent_key);
         let cursor = store.cursor(&parent);
         let through = match boot {
             Some(consumed) => consumed.get(&parent_key).cloned(),
@@ -406,17 +394,25 @@ impl<B: BindingEvents> Sources<B> {
         {
             let cuts = projection.cuts(&parent, t);
             let read = self
-                .read_lineage(store, &parent, (t, hash, cuts), retired && !live_parent)
+                .read_lineage(
+                    store,
+                    &parent,
+                    (t, hash, cuts),
+                    retired && !live_parent,
+                    live_parent || automatic,
+                    cached,
+                )
                 .await?;
             let std::task::Poll::Ready(lineage) = read else {
                 return Ok(false);
             };
             lineage
         } else {
-            self.lineage.remove(&parent_key);
-            false
+            None
         };
-        if !synced && live_parent && renumbered::source_missing(&parent) {
+        if let Some(lineage) = synced {
+            self.lineage.insert(parent_key, lineage);
+        } else if live_parent && renumbered::source_missing(&parent) {
             return Err(renumbered::halt_if_missing(
                 &parent,
                 "fork replay requires the missing parent prefix",
@@ -473,19 +469,15 @@ impl<B: BindingEvents> Sources<B> {
         if self.defer_replay(store, deriver, source) {
             return Ok(());
         }
-        let reader_index = self
+        if let Some(index) = self
             .readers
             .iter()
-            .position(|reader| reader.capture.is_none() && &reader.source == source);
-        if let Some(index) = reader_index
+            .position(|reader| reader.capture.is_none() && &reader.source == source)
             && let Some(cursor) = store.cursor(source)
             && !cursor.retired
             && Fingerprint::path(source).is_ok()
         {
-            let capture = self
-                .reopen_native(cursor)
-                .await
-                .map_err(|e| e.halt_at(source))?;
+            let capture = self.reopen_native(cursor).map_err(|e| e.halt_at(source))?;
             self.readers[index].capture = Some(capture);
             self.readers[index].parked = false;
         }

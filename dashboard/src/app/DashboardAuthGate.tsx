@@ -5,6 +5,7 @@ import {
 } from "../api/authState";
 import { getDashboardSession } from "../api/dashboardAuth";
 import { useI18n } from "../i18n";
+import { CURRENT_PASSWORD_INPUT_SEMANTICS } from "../lib/credentialInputSemantics";
 import { pollWhileVisible } from "../lib/pollWhileVisible";
 
 const RECONNECT_MS = 5_000;
@@ -71,7 +72,7 @@ export function DashboardAuthGate({ children }: { children: ReactNode }) {
           {localizeAuthMessage(auth.message, tr)}
         </p>
         <label className="mb-2 block text-sm" htmlFor="dashboard-token">{tr("서버 토큰", "Server token")}</label>
-        <input id="dashboard-token" type="password" autoComplete="off" spellCheck={false}
+        <input id="dashboard-token" type="password" {...CURRENT_PASSWORD_INPUT_SEMANTICS}
           className="mb-4 w-full rounded border border-[var(--line)] bg-[var(--bg)] p-3 text-[var(--fg)]"
           value={input} onChange={(event) => setInput(event.target.value)}
           required />

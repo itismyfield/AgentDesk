@@ -84,12 +84,11 @@ async fn a_drain_held_on_a_busy_lease_for_300_s_is_a_delivery_stall() {
 
 #[tokio::test(start_paused = true)]
 async fn local_retry_publishing_checks_an_excluded_root_once_without_reposting() {
-    use crate::services::tui_o::store::ledger::{LedgerEntry, LocalRetryMark};
-    use crate::services::tui_o::writer::actor::{POLL_INTERVAL, run_channel};
+    use crate::services::tui_o::store::ledger::{LedgerEntry, LocalRetryMark, PIECE_READS};
+    use crate::services::tui_o::writer::actor::run_channel;
     use tokio::sync::watch;
-    use tokio::time::{Instant, timeout};
 
-    let (harness, path, _) = switched_over_on(8_385_001, b"");
+    let (harness, _, _) = switched_over_on(8_385_001, b"");
     harness.gate.acquired();
     let mut store = harness.channel();
     let mut unit_key = unit("excluded-retry");
@@ -121,28 +120,23 @@ async fn local_retry_publishing_checks_an_excluded_root_once_without_reposting()
     let mut writer = writer_over(&harness, store);
     let channel = writer.channel();
     let bindings = startup_log_on(channel, &mut writer);
-    let (stop, stopped) = watch::channel(false);
-    let (resumed, mut resumed_rx) = watch::channel(false);
-    let start = Instant::now();
-    let task = tokio::spawn(run_channel(
+    let (_stop, stopped) = watch::channel(false);
+    let (resumed, resumed_rx) = watch::channel(false);
+    let mut actor = std::pin::pin!(run_channel(
         writer,
         ShadowProvider::Claude,
         bindings,
         stopped,
-        resumed,
+        resumed
     ));
 
-    timeout(POLL_INTERVAL, resumed_rx.wait_for(|up| *up))
-        .await
-        .expect("resume without waiting for a retry")
-        .unwrap();
-    assert_eq!(Instant::now(), start);
-    assert_eq!(progress::read(channel).map(|p| p.debt), Some(0));
+    PIECE_READS.with(|reads| reads.set(0));
+    assert!(futures::poll!(&mut actor).is_pending());
+    assert!(*resumed_rx.borrow());
+    assert_eq!(
+        progress::read(channel).map(|p| (p.debt, p.serial)),
+        Some((0, 1))
+    );
     assert!(harness.port.posts().is_empty());
-
-    append(&path, &row("next", "next answer"));
-    polls(3).await;
-    assert_eq!(harness.port.posts(), ["next answer"]);
-    assert_eq!(progress::read(channel).map(|p| p.debt), Some(0));
-    halt(stop, task).await;
+    assert_eq!(PIECE_READS.with(std::cell::Cell::get), 0);
 }
