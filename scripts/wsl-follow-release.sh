@@ -3,6 +3,7 @@ set -euo pipefail
 export GH_HOST=github.com GH_PROMPT_DISABLED=1 GIT_TERMINAL_PROMPT=0
 exec python3 -IB - "$(dirname "$0")" <<'PY'
 import fcntl
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -99,6 +100,7 @@ def eligible(row, sha):
             and type(row["id"]) is int and row["id"] > 0)
 
 
+@cache
 def release(sha):
     workflow = "actions/workflows/release.yml"
     artifact = "agentdesk-" + verify.LINUX
@@ -170,11 +172,16 @@ def start_server(restart=False):
     run("systemctl", "--user", "restart" if restart else "start", unit, timeout=120)
 
 
+@cache
+def usable(sha, target):
+    return sha == target or github(f"compare/{sha}...{target}")["status"] in ("ahead", "identical")
+
+
 def wait_idle(sha=None):
     while True:
         for _ in range(2):
             target, local = cluster()
-            if sha and target != sha:
+            if sha and not usable(sha, target):
                 return None
             running = server_running()
             online = local.get("status") == "online"
@@ -219,8 +226,8 @@ def activate(directory, sha, digest, running, old_boot):
         for _ in range(30):
             target, local = cluster()
             build = local.get("running_build") or {}
-            if target != sha:
-                raise ValueError("target changed during restart")
+            if not usable(sha, target):
+                raise ValueError("target rolled back or diverged during restart")
             if (local.get("status") == "online" and build.get("source_sha") == sha
                     and build.get("target") == verify.LINUX and build.get("boot_id") and build["boot_id"] != old_boot):
                 health = api("health/detail", remote=False)
@@ -238,16 +245,16 @@ def activate(directory, sha, digest, running, old_boot):
 def follow(sha, current):
     if github(f"compare/{sha}...main")["status"] not in ("identical", "ahead"):
         raise ValueError("target is not on main")
-    if current and github(f"compare/{current}...{sha}")["status"] != "ahead":
+    if current and not usable(current, sha):
         raise ValueError("refusing downgrade")
     rid = release(sha)
+    if not usable(sha, cluster()[0]):
+        return
     with tempfile.TemporaryDirectory(dir=binary.parent) as tmp:
-        if cluster()[0] != sha:
-            return False
         digest = stage(Path(tmp), sha, rid)
         if before := wait_idle(sha):
             activate(Path(tmp), sha, digest, *before)
-        return before is not None
+            return sha
 
 
 def main():
@@ -260,25 +267,18 @@ def main():
     running = (local.get("running_build") or {}).get("source_sha")
     if not current and local.get("status") == "online" and source.SOURCE.fullmatch(running or ""):
         current = running
-    changes = failures = 0
+    failures = 0
     while sha != current:
         try:
-            if follow(sha, current):
-                break
-            changed = True
+            current = follow(sha, current) or current
+            failures = 0
         except Exception as error:
             failures += 1
             record = json.loads(state.read_text()) if state.exists() else {}
             source.write(state, dict(record, sha=sha, reason=str(error), attempts=failures))
             if failures == 2 or previous.exists() or record.get("branch") or isinstance(error, PermissionError):
                 raise
-            changed = False
-        latest, _ = cluster()
-        if changed or latest != sha:
-            changes += 1
-            if changes > 1 or latest == sha:
-                raise RuntimeError("target changed twice, update deferred")
-            sha, failures = latest, 0
+        sha = cluster()[0]
     state.unlink(missing_ok=True)
 
 
