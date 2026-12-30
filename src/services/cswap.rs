@@ -8,6 +8,10 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+use futures::{
+    FutureExt,
+    future::{BoxFuture, Shared},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -24,6 +28,8 @@ const LIST_CACHE_TTL: Duration = Duration::from_secs(60);
 const LIST_TIMEOUT: Duration = Duration::from_secs(15);
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(20);
 const SWITCH_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(crate) type AccountRead = Shared<BoxFuture<'static, Option<u64>>>;
 
 type CswapFuture<'a, T> = Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
@@ -505,11 +511,27 @@ impl CswapService {
         Some(response)
     }
 
-    async fn fetch_list(
-        &self,
-        hostname: String,
-        instance_id: Option<String>,
-    ) -> Result<ClaudeAccountsResponse, CswapError> {
+    pub(crate) fn start_account_read() -> Option<AccountRead> {
+        cswap_path()?;
+        let (sent, read) = tokio::sync::oneshot::channel();
+        let run = move || {
+            let mut runtime = tokio::runtime::Builder::new_current_thread();
+            if let Ok(runtime) = runtime.enable_all().build() {
+                let _ = sent.send(runtime.block_on(Self::global().active_account()));
+            }
+        };
+        std::thread::Builder::new().spawn(run).ok()?;
+        Some(read.map(|account| account.ok().flatten()).boxed().shared())
+    }
+
+    pub(crate) async fn active_account(&self) -> Option<u64> {
+        let read = self.read_list().await;
+        read.inspect_err(|error| tracing::warn!(code = error.code(), "active account unread"))
+            .ok()?
+            .active_account_number
+    }
+
+    async fn read_list(&self) -> Result<CswapListPayload, CswapError> {
         let stdout = self
             .adapter
             .run(
@@ -518,7 +540,15 @@ impl CswapService {
                 "list",
             )
             .await?;
-        let payload = parse_list_json(&stdout)?;
+        parse_list_json(&stdout)
+    }
+
+    async fn fetch_list(
+        &self,
+        hostname: String,
+        instance_id: Option<String>,
+    ) -> Result<ClaudeAccountsResponse, CswapError> {
+        let payload = self.read_list().await?;
         let now = Utc::now();
         let mut response = ClaudeAccountsResponse {
             schema_version: payload.schema_version.unwrap_or(1),

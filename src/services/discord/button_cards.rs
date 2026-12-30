@@ -465,7 +465,6 @@ async fn eligible(cache: &RuntimeHttpCache, channel: ChannelId, input: u64) -> O
         || active.is_some_and(|id| id != input)
         || last.is_some_and(|id| id > input)
         || model.is_some_and(|m| canonical_known_model(&ProviderKind::Claude, m).is_none())
-        || claude_account_changed(channel.get()) == Some(false)
     {
         return None;
     }
@@ -476,6 +475,10 @@ pub(super) async fn auto_continue(
     cache: &RuntimeHttpCache,
     (channel, input, message): (ChannelId, u64, u64),
 ) -> Option<()> {
+    eligible(cache, channel, input).await?;
+    if claude_account_changed(channel.get()).await != Some(true) {
+        return None;
+    }
     let turn = eligible(cache, channel, input).await?;
     let shared = turn.shared.upgrade()?;
     let t = Trigger {

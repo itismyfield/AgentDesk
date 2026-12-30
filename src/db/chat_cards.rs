@@ -85,6 +85,18 @@ pub async fn settle(
     Ok(())
 }
 
+pub async fn withdraw_continuation(pool: &PgPool, channel: u64) -> Result<bool, Error> {
+    let withdrawn = sqlx::query(
+        "UPDATE discord_chat_cards SET delivery_state='idle',pending_payload='{}',
+            displayed_revision=LEAST(displayed_revision,revision-1)
+            WHERE channel_id=$1 AND delivery_state='pending' AND pending_payload ? 'auto_continue'",
+    )
+    .bind(channel as i64)
+    .execute(pool)
+    .await?;
+    Ok(withdrawn.rows_affected() > 0)
+}
+
 pub async fn displayed(pool: &PgPool, token: &str, shown: i64, gone: bool) -> Result<(), Error> {
     let sql = if gone {
         "UPDATE discord_chat_cards SET status='closed',expires_at=now() WHERE card_token=$1 AND revision=$2"

@@ -6,7 +6,9 @@ use serde_json::Value;
 
 use super::Model;
 
-use crate::services::cswap::{ClaudeAccountsResponse, ClaudeAccountsStatus, CswapService};
+use crate::services::cswap::{
+    AccountRead, ClaudeAccountsResponse, ClaudeAccountsStatus, CswapService,
+};
 use crate::services::provider_auth_profile::ProviderAuthOverlay;
 
 const MAX_AGE_SECONDS: i64 = 15 * 60;
@@ -263,26 +265,25 @@ struct Selection {
     at: DateTime<Utc>,
     profile: String,
     default_claude_account: Option<u64>,
+    launched_account: Option<AccountRead>,
 }
 
 static CACHE: LazyLock<RwLock<Cache>> = LazyLock::new(RwLock::default);
 
-#[cfg(any(test, feature = "test-support"))]
-tokio::task_local! { pub static TEST_CLAUDE_ACCOUNTS: (Option<u64>, Option<u64>); }
-
-pub fn claude_account_changed(channel: u64) -> Option<bool> {
-    let changed = |(a, b): (Option<u64>, Option<u64>)| Some(a? != b?);
-    #[cfg(any(test, feature = "test-support"))]
-    if let Ok(pair) = TEST_CLAUDE_ACCOUNTS.try_with(|pair| *pair) {
-        return changed(pair);
-    }
-    let cache = CACHE.read().ok()?;
-    let launch = cache.profiles.get(&("claude".into(), channel))?;
-    if launch.profile != "default" {
-        return Some(false);
-    }
-    let current = CswapService::global().cached_accounts_for_summary()?;
-    changed((launch.default_claude_account, current.active_account_number))
+pub async fn claude_account_changed(channel: u64) -> Option<bool> {
+    let launch = CACHE
+        .read()
+        .ok()?
+        .profiles
+        .get(&("claude".into(), channel))
+        .map(|launch| (launch.profile == "default", launch.launched_account.clone()));
+    let launched = match launch {
+        Some((false, _)) => return Some(false),
+        Some((true, Some(read))) => read.await,
+        _ => None,
+    };
+    let current = CswapService::global().active_account().await?;
+    Some(launched != Some(current))
 }
 
 pub fn profile_quota_provider(provider: &str) -> Option<&str> {
@@ -294,12 +295,15 @@ pub fn record_launch(
     overlay: ProviderAuthOverlay,
 ) -> Result<ProviderAuthOverlay, String> {
     let now = Utc::now();
-    let default_claude_account = (overlay.provider.as_str() == "claude"
-        && overlay.profile_id == "default")
+    let default_claude = overlay.provider.as_str() == "claude" && overlay.profile_id == "default";
+    let default_claude_account = default_claude
         .then(|| CswapService::global().cached_accounts_for_summary())
         .flatten()
         .filter(|response| claude(response, now).is_some())
         .and_then(|response| response.active_account_number);
+    let launched_account = channel
+        .filter(|_| default_claude)
+        .and_then(|_| CswapService::start_account_read());
     if let Some(channel) = channel
         && let Some(provider) = profile_quota_provider(overlay.provider.as_str())
         && let Ok(mut cache) = CACHE.write()
@@ -310,6 +314,7 @@ pub fn record_launch(
                 at: now,
                 profile: overlay.profile_id.clone(),
                 default_claude_account,
+                launched_account,
             },
         );
     }

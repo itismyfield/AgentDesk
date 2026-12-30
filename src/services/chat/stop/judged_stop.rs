@@ -196,6 +196,7 @@ fn unobserved(channel: ChannelId, error: String) -> StopUnobserved {
 pub enum CommandStop {
     NoActiveTurn,
     SubagentCardsClosed,
+    ContinuationWithdrawn,
     Observed(bool),
     HostRefused,
     ActiveTurnRefused,
@@ -282,6 +283,9 @@ impl ChannelStop {
         until: Option<Instant>,
     ) -> Option<CommandStop> {
         let judgement = Self::judge(shared, provider, channel, None).await;
+        if withdraw_continuation(shared, provider, channel, &judgement).await {
+            return Some(CommandStop::ContinuationWithdrawn);
+        }
         let until = until.filter(|_| *provider == ProviderKind::Codex);
         #[cfg(unix)]
         if let Some(token) = hosted_turn(&judgement) {
@@ -292,6 +296,29 @@ impl ChannelStop {
         }
         None
     }
+}
+
+async fn withdraw_continuation(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    judgement: &ChannelJudgement,
+) -> bool {
+    if *provider != ProviderKind::Claude || judgement.is_err() {
+        return false;
+    }
+    shared.http.claude_turns.remove(&channel);
+    let Some(pool) = &shared.pg_pool else {
+        return false;
+    };
+    crate::db::chat_cards::withdraw_continuation(pool, channel.get())
+        .await
+        .inspect_err(|error| tracing::warn!(%channel, %error, "continuation not withdrawn"))
+        .is_ok_and(|withdrawn| withdrawn && (matches!(judgement, Ok(None)) || finished(judgement)))
+}
+
+fn finished(judgement: &ChannelJudgement) -> bool {
+    matches!(judgement, Ok(Some(stop)) if stop.token.is_completion_cleanup())
 }
 
 async fn restarted_stop(
@@ -376,7 +403,10 @@ async fn begin_judged_stop(
     judgement: ChannelJudgement,
     until: Option<Instant>,
 ) -> CommandStop {
-    if matches!(&judgement, Ok(Some(stop)) if stop.token.is_completion_cleanup()) {
+    if withdraw_continuation(shared, provider, channel, &judgement).await {
+        return CommandStop::ContinuationWithdrawn;
+    }
+    if finished(&judgement) {
         return CommandStop::NoActiveTurn;
     }
     #[cfg(unix)]

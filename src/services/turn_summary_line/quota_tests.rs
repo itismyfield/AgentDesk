@@ -441,6 +441,7 @@ fn cache() -> RwLock<Cache> {
                 at: now(),
                 profile: "named".into(),
                 default_claude_account: None,
+                launched_account: None,
             },
         )]),
         antigravity: None,
