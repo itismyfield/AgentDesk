@@ -195,7 +195,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 self.deriver.remap_owed_coords(from, to);
             }
             for piece in self.owed.iter_mut().filter_map(|item| match item {
-                Derived::Piece(piece) => Some(piece),
+                Derived::Piece(piece) | Derived::Image(piece, _) => Some(piece),
                 _ => None,
             }) {
                 if let Some(origin) = &mut piece.notice_origin {

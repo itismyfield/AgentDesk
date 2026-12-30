@@ -91,3 +91,61 @@ fn a_failed_directory_sync_still_publishes_and_an_unpublished_write_announces_no
         .collect();
     assert_eq!(seqs, [1, 3], "a later append keeps the unsynced record");
 }
+
+#[test]
+fn clear_ends_keep_accepting_records_across_the_byte_limit() {
+    let (root, channel) = (tempfile::tempdir().unwrap(), channel());
+    let large = |seq| ClearEnd {
+        host: Some("h".repeat(7000)),
+        ..record(channel, seq)
+    };
+    for seq in 1..=3 {
+        assert_eq!(append(root.path(), large(seq)), Ok(Appended::Durable));
+    }
+    let kept = || {
+        read(root.path(), channel)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.binding_seq)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kept(), [2, 3]);
+    let file = path(&root.path().join(DIR_NAME), channel);
+    let oversized = super::super::EndRecords {
+        schema: SCHEMA,
+        records: [large(1), large(2), large(3)],
+    };
+    std::fs::write(&file, serde_json::to_vec(&oversized).unwrap()).unwrap();
+    assert_eq!(append(root.path(), large(4)), Ok(Appended::Durable));
+    assert_eq!(kept(), [3, 4]);
+    assert!(file.metadata().unwrap().len() <= MAX_BYTES);
+    let huge = ClearEnd {
+        host: Some("x".repeat(MAX_BYTES as usize)),
+        ..record(channel, 5)
+    };
+    assert_eq!(append(root.path(), huge), Err(TOO_LARGE.into()));
+    assert_eq!(kept(), [3, 4]);
+}
+
+#[test]
+fn failed_replacements_leave_no_temps_and_allow_the_next_write() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let target = dir.join("record");
+    for step in [Step::Write, Step::ReplaceDirSync] {
+        let fault = fault::plant(dir, step, ErrorKind::StorageFull, Some(1));
+        assert!(super::durable::replace(&target, b"failed").is_err());
+        drop(fault);
+        assert!(
+            dir.read_dir()
+                .unwrap()
+                .all(|entry| entry.unwrap().path() == target)
+        );
+        super::durable::replace(&target, b"next").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"next");
+    }
+    let directory = dir.join("directory");
+    std::fs::create_dir(&directory).unwrap();
+    assert!(super::durable::replace(&directory, b"failed").is_err());
+    assert_eq!(dir.read_dir().unwrap().count(), 2);
+}
