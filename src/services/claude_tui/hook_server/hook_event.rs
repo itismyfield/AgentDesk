@@ -404,6 +404,9 @@ pub(super) async fn ask(
             name,
             input,
             p["agent_type"].as_str().unwrap_or_default(),
+            p["permission_reason"]
+                .as_str()
+                .or_else(|| p["permission_reason"]["message"].as_str()),
             Some("allow".into()),
             Some("deny".into()),
         )
