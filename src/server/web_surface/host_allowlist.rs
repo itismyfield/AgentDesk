@@ -418,7 +418,7 @@ fn magicdns_label(label: &str) -> String {
         .collect()
 }
 
-fn interface_ips() -> HashSet<IpAddr> {
+pub(in crate::server) fn interface_ips() -> HashSet<IpAddr> {
     sysinfo::Networks::new_with_refreshed_list()
         .iter()
         .flat_map(|(_, data)| data.ip_networks().iter().map(|net| net.addr.to_canonical()))

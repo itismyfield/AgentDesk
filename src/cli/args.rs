@@ -1107,6 +1107,14 @@ esac
             assert_eq!(body["no_thumbnail"], true);
             assert!(body.get("title").is_none());
         }
+        let close = "agentdesk screen-handoff --agent writer --close http://127.0.0.1/handoff/link";
+        assert_cli_success(invoke(&base, close));
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request["path"], "/api/handoffs/close");
+        assert_eq!(
+            request["body"],
+            serde_json::json!({"agent_id":"writer","id":"link"})
+        );
     }
 
     #[test]
