@@ -357,6 +357,175 @@ fn truthful_failed_fast_save_never_publishes_or_resets_live_pg() {
 }
 
 #[test]
+fn fast_timeout_keeps_the_default_on_retry_pg() {
+    use super::super::config::update_channel_fast_mode;
+    let _settings = SettingsFixture::new(false);
+    let (rig, core) = (
+        SessionFixture::start(),
+        FakeCore::start(HostKind::HerdrCore),
+    );
+    let provider = ProviderKind::Claude;
+    let threads = core.thread_installer((NODE, &CHANNEL.to_string(), &provider), &[]);
+    runtime_with(&rig, threads).block_on(async {
+        let (fx, _hosts) = Fixture::bound(&rig, &core).await;
+        let channel = ChannelId::new(CHANNEL);
+        let save = || {
+            update_channel_fast_mode(&fx.shared, "test-token", channel, &provider, true, channel)
+        };
+        let file = fx._claude_home.path().join("settings.json");
+        let written = file.clone();
+        core.world().on_input = Some(Box::new(move |_| {
+            std::fs::write(&written, r#"{"fastMode":true}"#).unwrap();
+        }));
+        std::fs::create_dir_all(fx.record.parent().unwrap()).unwrap();
+        for enabled in [false, true] {
+            let status = json!({"session_id":native(),"written_at":now(),"fast_mode":enabled});
+            std::fs::write(&fx.record, status.to_string()).unwrap();
+            let result = await_within(short_wait(save()), WAIT_CAP).await;
+            if enabled {
+                assert!(!result.unwrap());
+            } else {
+                assert!(result.unwrap_err().to_string().contains(NEXT_STEP));
+            }
+            let now: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            assert!(now.get("fastMode").is_none());
+        }
+        fx.finish().await;
+    });
+}
+
+#[test]
+fn effort_timeout_restores_shared_defaults_before_another_channel_applies_pg() {
+    use crate::services::session_host::{LiveSetting, SettingRequest, hosted_run};
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        PreparedIncarnation, execution_context,
+    };
+    use std::fs;
+
+    let _settings = SettingsFixture::new(false);
+    let (rig, core) = (
+        SessionFixture::start(),
+        FakeCore::start(HostKind::HerdrCore),
+    );
+    let provider = ProviderKind::Claude;
+    let threads = core.thread_installer((NODE, &CHANNEL.to_string(), &provider), &[]);
+    runtime_with(&rig, threads).block_on(async {
+        let (fx, _hosts) = Fixture::bound(&rig, &core).await;
+        let other = CHANNEL + 1;
+        let mut second = fx.execution.clone();
+        let mut ctx = execution_context("claude", &second.execution_nonce).unwrap();
+        let logical = provider.build_tmux_session_name("other-effort");
+        let id = uuid::Uuid::new_v4().to_string();
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        ctx.channel_id = Some(other);
+        ctx.tmux_session = logical.clone();
+        ctx.execution_nonce = nonce.clone();
+        ctx.expected_native_session_id = Some(id.clone());
+        PreparedIncarnation::create(ctx).unwrap();
+        fs::write(
+            session_host::session_temp_path(&logical, "spawn_nonce"),
+            &nonce,
+        )
+        .unwrap();
+        let source = fx.source_root.path().join(format!("{id}.jsonl"));
+        crate::services::claude_tui::readiness::test_support::pre_source(&logical, &source);
+        second.owner.channel_id = other.to_string();
+        second.owner.logical_key = logical.clone();
+        second.execution_nonce = nonce.clone();
+        second.source_ref.channel = other.to_string();
+        second.source_ref.logical_key = logical.clone();
+        second.source_ref.execution_nonce = nonce.clone();
+        second.expected.as_mut().unwrap().binding_nonce = nonce;
+        let other_hosts = core.take_over(&mut second, &[]);
+        fs::write(
+            session_host::session_temp_path(&logical, "host_kind"),
+            "herdr_core",
+        )
+        .unwrap();
+        core.world().sessions[1].cwd = json!("/work");
+        core.world().sessions[1].report("idle");
+        let pane = hosted_run::of(&second).unwrap();
+        drop(other_hosts);
+        let file = fx._claude_home.path().join("settings.json");
+        let defaults =
+            |level: &str| json!({"modelSettings":{"m":{"effortLevel":level}}}).to_string();
+        fs::write(&file, defaults("medium")).unwrap();
+        fs::create_dir_all(fx.record.parent().unwrap()).unwrap();
+        let before = json!({"session_id":native(),"written_at":now(),"model":{"id":"m"}});
+        fs::write(&fx.record, before.to_string()).unwrap();
+        let (sent, start) = tokio::sync::oneshot::channel();
+        let mut sent = Some(sent);
+        let shared = file.clone();
+        let (prior, observed) = tokio::sync::oneshot::channel();
+        let mut prior = Some(prior);
+        let report = statusline::record_path(&statusline::record_dir(), &id);
+        let confirmed = id.clone();
+        core.world().on_input = Some(Box::new(move |session| {
+            if session.typed.last().unwrap() == "/effort high" {
+                fs::write(&shared, defaults("high")).unwrap();
+                if let Some(sent) = sent.take() {
+                    sent.send(()).unwrap();
+                }
+            } else {
+                let contents = fs::read(&shared).unwrap();
+                prior
+                    .take()
+                    .unwrap()
+                    .send(serde_json::from_slice::<serde_json::Value>(&contents).unwrap())
+                    .unwrap();
+                fs::write(&shared, defaults("low")).unwrap();
+                let taken = json!({"session_id":confirmed,"written_at":now(),
+                    "model":{"id":"m"},"effort":{"level":"low"}});
+                fs::write(&report, taken.to_string()).unwrap();
+            }
+        }));
+        let follow = async {
+            start.await.unwrap();
+            tokio::task::spawn_blocking(move || {
+                let request = SettingRequest {
+                    setting: LiveSetting::Effort("low"),
+                    channel_model: None,
+                    logical_key: &logical,
+                    provider_session: &id,
+                    current: &|| Ok(()),
+                    timeout: Duration::from_secs(2),
+                };
+                hosted_run::apply_setting(&*pane, &request, || Some(()))
+            })
+            .await
+            .unwrap()
+            .unwrap()
+        };
+        let (notice, _) = await_within(
+            async { tokio::join!(short_wait(fx.command()), follow) },
+            WAIT_CAP,
+        )
+        .await;
+        assert!(notice.contains(NEXT_STEP), "{notice}");
+        assert_eq!(
+            await_within(observed, WAIT_CAP).await.unwrap()["modelSettings"]["m"]["effortLevel"],
+            "medium"
+        );
+        let read =
+            || serde_json::from_slice::<serde_json::Value>(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(read()["modelSettings"]["m"]["effortLevel"], "medium");
+        let unknown = json!({"session_id":native(),"written_at":now()});
+        fs::write(&fx.record, unknown.to_string()).unwrap();
+        assert!(short_wait(fx.command()).await.contains(NEXT_STEP));
+        assert_eq!(read()["modelSettings"]["m"]["effortLevel"], "medium");
+        fs::write(&fx.record, before.to_string()).unwrap();
+        let edited = file.clone();
+        core.world().on_input = Some(Box::new(move |_| {
+            fs::write(&edited, defaults("max")).unwrap();
+        }));
+        assert!(short_wait(fx.command()).await.contains(NEXT_STEP));
+        assert_eq!(read()["modelSettings"]["m"]["effortLevel"], "max");
+        fx.finish().await;
+    });
+}
+
+#[test]
 fn a_session_core_takes_effort_and_compact_at_rest_pg() {
     for kind in [HostKind::HerdrCore, HostKind::Rex] {
         let _settings = SettingsFixture::new(false);

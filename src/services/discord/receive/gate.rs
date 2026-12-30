@@ -357,7 +357,8 @@ pub(in crate::services::chat) fn should_skip_for_missing_required_mention(
 ) -> bool {
     settings
         .require_mention_channel_ids
-        .contains(&effective_channel_id.get())
+        .iter()
+        .any(|&id| id == 0 || id == effective_channel_id.get())
         && !bot_user_id
             .into()
             .is_some_and(|id| content_has_explicit_user_mention(content, id))

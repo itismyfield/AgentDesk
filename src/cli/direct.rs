@@ -656,12 +656,14 @@ pub(crate) async fn cmd_discord_thread_archive(
 ) -> Result<(), String> {
     let state = build_app_state(true).await?;
     let http = command_http_for_cli(&state).await?;
-    let id = state.config.discord.owner_id.unwrap_or(0);
-    let user = (remove_owner && id != 0).then(|| poise::serenity_prelude::UserId::new(id));
-    if remove_owner && user.is_none() {
-        eprintln!("cannot remove owner: discord.owner_id is not configured");
-    }
-    let result = super::discord_thread_archive::archive(&http, thread, expect_parent, user).await?;
+    let result = super::discord_thread_archive::archive(
+        &http,
+        thread,
+        expect_parent,
+        remove_owner,
+        state.config.discord.owner_id,
+    )
+    .await?;
     print_json(&result);
     Ok(())
 }
