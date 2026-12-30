@@ -564,7 +564,10 @@ mod desk {
         pub async fn disabled(&self, id: u64) -> Value {
             let mut seen = self.sent.subscribe();
             let closed = |(how, at, body): &&(Method, u64, Value)| {
-                *how == Method::PATCH && *at == id && buttons(body).iter().all(|button| button.2)
+                *how == Method::PATCH
+                    && *at == id
+                    && !body.to_string().contains("답을 전달하는 중이에요.")
+                    && buttons(body).iter().all(|button| button.2)
             };
             let log = seen.wait_for(|log| log.iter().any(|sent| closed(&sent)));
             let log = await_within(log, WAIT_CAP).await.unwrap();

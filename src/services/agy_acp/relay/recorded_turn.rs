@@ -11,11 +11,11 @@ use std::task::Poll;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::super::{
-    Action, Controller, Direction, Header, Prefix, Record, output, transport::PromptControl,
+    Action, Controller, Direction, Header, Prefix, Record, Span, output, transport::PromptControl,
 };
 use super::RelayLaunch;
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
@@ -225,6 +225,8 @@ type Owner = (TurnKey, uuid::Uuid);
 type Source<'a> = (&'a Path, &'a Header, TurnKey);
 type Authority<'a> = (&'a OwnershipGate, u64);
 
+type Selection = (Value, mpsc::Sender<bool>);
+
 #[derive(Clone)]
 pub struct TurnDisplay {
     key: TurnKey,
@@ -239,7 +241,7 @@ pub struct TurnDisplay {
     pub permission_pending: bool,
     pub owner: Option<HostedOwner>,
     pub question: Option<(u64, String, ChoiceRequest)>,
-    picked: Option<Value>,
+    picked: Option<Selection>,
     card_deadline: Option<Instant>,
     controller: Option<uuid::Uuid>,
     typing_bot: Option<String>,
@@ -391,11 +393,9 @@ impl TurnDisplay {
         }
     }
 
-    pub fn pick(&self, label: Value, wake: impl FnOnce()) -> bool {
+    pub fn pick(&self, label: Value, wake: impl FnOnce()) -> Option<mpsc::Receiver<bool>> {
         let mut entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(turn) = entries.get_mut(&self.key.destination.get()) else {
-            return false;
-        };
+        let turn = entries.get_mut(&self.key.destination.get())?;
         if (turn.key, turn.execution, turn.epoch) != (self.key, self.execution, self.epoch)
             || turn.question.is_none()
             || turn.question != self.question
@@ -404,18 +404,19 @@ impl TurnDisplay {
             || !turn.live_form(true)
             || turn.gateway.borrow().epoch() != Some(turn.epoch)
         {
-            return false;
+            return None;
         }
-        turn.picked = Some(label);
+        let (notify, written) = mpsc::channel(1);
+        turn.picked = Some((label, notify));
         let ended = turn.terminal.is_some();
         drop(entries);
         if ended {
             wake();
         }
-        true
+        Some(written)
     }
 
-    fn take_question(&mut self) -> Option<(String, ChoiceRequest, Option<Value>)> {
+    fn take_question(&mut self) -> Option<(String, ChoiceRequest, Option<Selection>)> {
         let (_, key, request) = self.question.take()?;
         self.card_deadline = None;
         CHOICE_REQUESTS.send_modify(|_| {});
@@ -436,7 +437,7 @@ impl TurnDisplay {
         active: bool,
         permission: bool,
         dialect: Dialect,
-    ) -> Option<Option<Value>> {
+    ) -> Option<Option<Selection>> {
         let (header, epoch) = source;
         let mut entries = DISPLAYS.lock().ok()?;
         let turn = entries.get_mut(&header.destination)?;
@@ -467,7 +468,7 @@ impl TurnDisplay {
         }
         if !live || turn.question.is_some() {
             let (key, request, picked) = turn.take_question()?;
-            let label = picked.filter(|_| live)?;
+            let (label, notify) = picked.filter(|_| live)?;
             if let ChoiceRequest::Approval {
                 ref allow,
                 ref deny,
@@ -476,11 +477,13 @@ impl TurnDisplay {
             {
                 let valid = permission && request == wire::approval(p);
                 let id = if label == "allow" { allow } else { deny };
-                return Some(Some(wire::permission_outcome(
-                    id.as_deref().filter(|_| valid),
-                )));
+                let id = id.as_deref().filter(|_| valid)?;
+                return Some(Some((wire::permission_outcome(Some(id)), notify)));
             }
-            return Some(Some(json!({"action":"accept","content":{(key):label}})));
+            return Some(Some((
+                json!({"action":"accept","content":{(key):label}}),
+                notify,
+            )));
         }
         if permission {
             turn.since.get_or_insert_with(chrono::Utc::now);
@@ -512,7 +515,7 @@ impl TurnDisplay {
         if !valid || p["mode"] != "form" || choices.next().is_some() {
             return None;
         }
-        let message = p["message"].as_str().filter(|_| !codex);
+        let message = (dialect == Dialect::Agy).then(|| p["message"].as_str().unwrap_or_default());
         let request = ChoiceRequest::question(q, "oneOf", "const", message)?;
         turn.since.get_or_insert_with(chrono::Utc::now);
         turn.question = Some((cause, key.clone(), request));
@@ -2425,7 +2428,7 @@ impl Driver<'_> {
         direction: Direction,
         message: Value,
         mut handoff: Option<&mut bool>,
-    ) -> Result<(), String> {
+    ) -> Result<Span, String> {
         let mut raw = serde_json::to_vec(&message).map_err(error)?;
         raw.push(b'\n');
         let authority = self.authority;
@@ -2440,7 +2443,7 @@ impl Driver<'_> {
         };
         let mut accept = std::pin::pin!(self.controller.accept(action));
         admitting(authority, "action", |cx| {
-            let mut send = || accept.as_mut().poll(cx).map_ok(|_| ()).map_err(error);
+            let mut send = || accept.as_mut().poll(cx).map_err(error);
             let Some(handoff) = handoff.take() else {
                 return send();
             };
@@ -2669,21 +2672,22 @@ impl Driver<'_> {
             ),
             _ => None,
         };
-        if reply == Some(None) {
+        if matches!(reply, Some(None)) {
             return Ok(false);
         }
+        let answer = reply.flatten();
         loop {
             let reply = if permission {
                 let outcome = if grant {
-                    reply
-                        .clone()
-                        .flatten()
+                    answer
+                        .as_ref()
+                        .map(|(value, _)| value.clone())
                         .unwrap_or_else(|| wire::permission_outcome(plan))
                 } else {
                     wire::permission_outcome(None)
                 };
                 rpc::response(id, outcome)
-            } else if let Some(Some(answer)) = &reply {
+            } else if let Some((answer, _)) = &answer {
                 rpc::response(id, answer.clone())
             } else if method == "elicitation/create" && self.dialect == Dialect::Agy && matches {
                 rpc::response(id, json!({"action":"cancel"}))
@@ -2701,7 +2705,27 @@ impl Driver<'_> {
                 )
                 .await;
             if !grant || started || !cancel_requested(self.cancel) {
-                return sent.map(|()| true);
+                let span = sent?;
+                if let Some((_, notify)) = answer.filter(|_| !permission || grant) {
+                    let written = self
+                        .prefix
+                        .reply_written(&mut self.controller, span)
+                        .await
+                        .map_err(error)?;
+                    if !written {
+                        TurnDisplay::form(
+                            (&self.header, self.authority.1),
+                            cause,
+                            params,
+                            active,
+                            permission,
+                            self.dialect,
+                        );
+                    }
+                    let _ = notify.try_send(written);
+                    return Ok(written);
+                }
+                return Ok(true);
             }
             grant = false;
         }
@@ -2750,6 +2774,99 @@ mod tests {
     use std::collections::BTreeSet;
     use std::num::NonZeroU64;
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn zero_byte_reply_failure_allows_only_one_new_choice() {
+        use crate::services::agy_acp::relay::{Relay, accept_connection, pump};
+        use std::{io, pin::Pin, task::Context};
+
+        #[derive(Default)]
+        struct Input(Option<Vec<u8>>);
+        impl tokio::io::AsyncWrite for Input {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                bytes: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                let Some(input) = &mut self.0 else {
+                    self.0 = Some(Vec::new());
+                    return Poll::Ready(Ok(0));
+                };
+                input.extend_from_slice(bytes);
+                Poll::Ready(Ok(bytes.len()))
+            }
+            fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+            fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = root.path().join("relay");
+        let header = Header::new(808_127, Uuid::new_v4(), "fixture".into());
+        let relay = Relay::create(&dir, header.clone()).unwrap();
+        let mut listener = tokio::net::UnixListener::from_std(relay.listener).unwrap();
+        let mut input = Input::default();
+        let serve = async {
+            transport::serve(accept_connection(&mut listener).await, relay.state.clone()).await
+        };
+        let answer = async {
+            let controller = Controller::attach(&dir, &header).await.unwrap();
+            let gate = OwnershipGate::default();
+            let authority = (&gate, gate.acquired());
+            let key = TurnKey::autonomous(
+                header.destination.try_into().unwrap(),
+                header.execution_nonce,
+                1,
+            );
+            assert!(begin_display((&dir, &header, key), authority, None));
+            let mut driver = Driver {
+                controller,
+                header: header.clone(),
+                prefix: Prefix::open(&dir, &header).unwrap(),
+                prompt_reader: None,
+                next_id: 0,
+                session: Some("s".into()),
+                dialect: Dialect::Agy,
+                cancelling: false,
+                cancel: None,
+                authority,
+            };
+            let frame = json!({"jsonrpc":"2.0","id":"pick","method":"elicitation/create",
+                "params":{"mode":"form","sessionId":"s","requestedSchema":{"properties":{
+                    "color":{"type":"string","title":"Color?","enum":["Red","Blue"]}}}}});
+            relay
+                .state
+                .with(move |state| state.receive(vec![format!("{frame}\n").into_bytes()]))
+                .await
+                .unwrap();
+            for (value, expected) in [("Red", false), ("Blue", true)] {
+                let mut segments = output::Segments::open(&dir, &header).unwrap();
+                segments.advance(false).unwrap();
+                driver
+                    .reply_pending(0, &mut segments.unanswered)
+                    .await
+                    .unwrap();
+                let card = recorded_state(header.destination).unwrap();
+                let mut written = card.pick(value.into(), || {}).unwrap();
+                assert!(card.pick(value.into(), || {}).is_none());
+                driver
+                    .reply_pending(0, &mut segments.unanswered)
+                    .await
+                    .unwrap();
+                assert_eq!(written.recv().await, Some(expected));
+            }
+        };
+        tokio::select! {
+            _ = await_within(answer, WAIT_CAP) => {}
+            result = serve => panic!("unexpected disconnect: {result:?}"),
+            result = pump(&dir, &header, &mut input, &relay.state, relay.progress) => panic!("unexpected pump exit: {result:?}"),
+        }
+        let frame: Value = serde_json::from_slice(&input.0.unwrap()).unwrap();
+        assert_eq!(frame["id"], "pick");
+        assert_eq!(frame["result"]["content"]["color"], "Blue");
+    }
 
     #[tokio::test]
     async fn confirmed_spawn_failure_releases_only_the_exact_unstarted_relay() {
@@ -3069,14 +3186,14 @@ done"#,
         assert!(begin_display(source, (&gate, epoch), None));
         for ai in Dialect::ALL {
             let answer = || TurnDisplay::form((&header, epoch), 1, &ask, true, true, ai);
-            assert_eq!(answer(), Some(None), "{ai:?}");
+            assert!(matches!(answer(), Some(None)), "{ai:?}");
             let shown = recorded_state(808_121).unwrap();
             shown.permission_shown();
             tokio::time::advance(Duration::from_secs(89)).await;
-            assert_eq!(answer(), Some(None), "{ai:?}");
+            assert!(matches!(answer(), Some(None)), "{ai:?}");
             tokio::time::advance(Duration::from_secs(2)).await;
-            assert!(!shown.pick("allow".into(), || {}), "{ai:?}");
-            assert_eq!(answer(), None, "{ai:?}");
+            assert!(shown.pick("allow".into(), || {}).is_none(), "{ai:?}");
+            assert!(answer().is_none(), "{ai:?}");
         }
         let refused = json!({"outcome":{"outcome":"cancelled"}});
         assert_eq!(wire::permission_outcome(wire::plan_exit(&ask)), refused);

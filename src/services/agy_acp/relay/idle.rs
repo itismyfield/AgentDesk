@@ -49,7 +49,7 @@ pub(super) struct Activity {
     since: Instant,
     outgoing: HashMap<Value, Outgoing>,
     incoming: HashSet<Value>,
-    writes: HashMap<u64, bool>,
+    writes: HashMap<u64, (bool, Option<Value>)>,
     setup_write_failed: bool,
     tools: HashSet<(String, String)>,
     tasks: HashSet<String>,
@@ -113,7 +113,8 @@ impl Activity {
                     self.prompt_admitted.get_or_insert(start);
                     self.setup = None;
                 }
-                self.writes.insert(start, setup);
+                let reply = action.rpc_id.clone().filter(|_| action.is_choice());
+                self.writes.insert(start, (setup, reply));
             }
             Record::Inbound { raw, .. } => {
                 self.rpc(raw, false, None);
@@ -132,13 +133,16 @@ impl Activity {
                 unsent,
             } => match self.writes.remove(accepted_start) {
                 None => self.unreadable = true,
-                Some(true) => self.setup_write_failed |= !complete,
-                Some(false) if *unsent && self.prompt_admitted == Some(*accepted_start) => {
+                Some((true, _)) => self.setup_write_failed |= !complete,
+                Some((false, Some(id))) if *unsent => {
+                    self.incoming.insert(id);
+                }
+                Some((false, _)) if *unsent && self.prompt_admitted == Some(*accepted_start) => {
                     self.prompt_admitted = None;
                     let sent = |kind: &Outgoing| !matches!(kind, Outgoing::Prompt(_));
                     self.outgoing.retain(|_, kind| sent(kind));
                 }
-                Some(false) => self.unreadable |= !complete,
+                Some((false, _)) => self.unreadable |= !complete,
             },
             Record::Barrier { .. } | Record::Exit { .. } | Record::Seal | Record::Header { .. } => {
                 return;
@@ -203,6 +207,9 @@ impl Activity {
         let params = &frame["params"];
         if !outgoing && frame["method"] == "$/cancel_request" {
             self.incoming.remove(&params["requestId"]);
+            for (_, reply) in self.writes.values_mut() {
+                reply.take_if(|id| *id == params["requestId"]);
+            }
         }
         let update = &params["update"];
         let kind = update["sessionUpdate"].as_str();
@@ -288,7 +295,10 @@ impl Activity {
                 .outgoing
                 .values()
                 .all(|op| allow_setup_debt && matches!(op, Outgoing::Setup))
-            && self.writes.values().all(|setup| allow_setup_debt && *setup)
+            && self
+                .writes
+                .values()
+                .all(|(setup, _)| allow_setup_debt && *setup)
     }
 
     fn resting(&self, now: Instant) -> bool {

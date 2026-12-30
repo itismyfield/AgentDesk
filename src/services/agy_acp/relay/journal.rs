@@ -298,6 +298,17 @@ pub struct Action {
     pub raw: Vec<u8>,
 }
 
+impl Action {
+    pub(super) fn is_choice(&self) -> bool {
+        self.direction == Direction::Response
+            && self.key == format!("reply:{}", self.cause)
+            && serde_json::from_slice::<Value>(&self.raw).is_ok_and(|frame| {
+                let result = &frame["result"];
+                result["action"] == "accept" || result["outcome"]["outcome"] == "selected"
+            })
+    }
+}
+
 mod raw_bytes {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use serde::{Deserialize, Deserializer, Serializer};
@@ -568,6 +579,34 @@ impl Prefix {
         };
         Ok(identity(&current)? != identity(&self.file)?
             || current.metadata()?.len() < self.limit.end)
+    }
+
+    pub(super) async fn reply_written(
+        &mut self,
+        controller: &mut super::Controller,
+        accepted: Span,
+    ) -> io::Result<bool> {
+        let saved = self.cursor.0;
+        let mut end = accepted.end;
+        loop {
+            end = controller.after(end).await?;
+            while let Some(entry) = self.next_until(end)? {
+                if let Record::WriteResult {
+                    accepted_start,
+                    complete,
+                    unsent,
+                } = entry.record
+                    && accepted_start == accepted.start
+                {
+                    self.cursor = Scan(saved);
+                    return if complete || unsent {
+                        Ok(complete)
+                    } else {
+                        Err(invalid("partial reply write"))
+                    };
+                }
+            }
+        }
     }
 
     pub(super) fn replay_before(
