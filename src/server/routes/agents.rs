@@ -548,7 +548,8 @@ pub async fn agent_handoff(
         fail(status, error)
     };
     let mut admission = None;
-    let key = body.requester_key.take().map(|key| key_hash(&key));
+    let key = body.requester_key.take_if(|key| !key.trim().is_empty());
+    let key = key.map(|key| key_hash(&key));
     let unavailable = || refuse((503, "delegation_state_unavailable"));
     let forwarded = approved.is_some();
     let (prepared, requester) = if let Some(work) = approved {

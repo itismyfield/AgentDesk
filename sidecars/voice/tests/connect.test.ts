@@ -1552,7 +1552,7 @@ test('voice_stop_also_closes_kept_work', async t => {
 
 test('voice_stop_reaches_work_that_is_on_its_way', async t => {
   for (const [at, to, heard] of [['deciding', 'helper', /기다리던 일은 보내지 않고 닫았어/], ['listing', 'agent', /기다리던 일은 보내지 않고 닫았어/],
-    ['posting', 'agent', /작업이 멈췄는지 확인 못 했어/], ['posting', 'helper', /오비서한테 맡긴 일은 글방 카드에서 멈춰 줘/]] as const) await t.test(at + ' ' + to, async t => {
+    ['posting', 'agent', /작업이 멈췄는지 확인 못 했어/], ['posting', 'helper', /오비서한테 맡긴 일은 글방 카드에서 멈춰 줘/], ['posting', 'agent', undefined]] as const) await t.test([at, to, heard ? '' : 'then leaves'].join(' '), async t => {
     const f = await room(t), gate = Promise.withResolvers<void>()
     if (to === 'helper') {
       f.state.answer = 'work'
@@ -1566,13 +1566,14 @@ test('voice_stop_reaches_work_that_is_on_its_way', async t => {
     f.state.answer = 'stop'
     f.played.length = 0
     await f.say('멈춰')
+    const leaving = heard ? undefined : f.leave()
     gate.resolve()
-    await sending
+    await Promise.all([sending, leaving])
     for (let i = 0; i < 3; i++) { await f.poll(); await f.drain() }
     const sent = f.state.handoffs.filter(job => !job.refused), [, thread, id] = sent[0]?.turn_id.split(':') ?? []
     assert.equal(sent.length, at === 'posting' ? 1 : 0)
     assert.deepEqual(f.cancels, at === 'posting' && to === 'agent' ? [{ thread, expected_message_id: id }] : [])
-    assert.equal(f.played.filter(text => heard.test(text)).length, 1, String(f.played))
+    if (heard) assert.equal(f.played.filter(text => heard.test(text)).length, 1, String(f.played))
     assert.equal(f.closed.length, at === 'deciding' ? 1 : 0)
   })
 })
