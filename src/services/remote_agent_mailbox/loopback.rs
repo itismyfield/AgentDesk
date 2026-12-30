@@ -218,32 +218,40 @@ pub async fn sweep(pool: Arc<PgPool>, wakeups: impl Stream<Item = ()>, fallback:
     }
 }
 
-fn home() -> Option<&'static Mailbox> {
-    remote_agents::local_mailbox().filter(|m| m.local_only())
-}
-
 pub fn is_home() -> bool {
-    home().is_some()
+    remote_agents::local_mailbox().is_some()
 }
 
 pub async fn run(pool: Arc<PgPool>, wakeups: impl Stream<Item = ()>, fallback: Duration) {
-    let Some(mailbox) = home() else {
+    let Some((mailbox, node)) = remote_agents::local_mailbox() else {
         return;
     };
     tokio::pin!(wakeups);
-    loop {
-        match TcpListener::bind(mailbox.replies).await {
-            Ok(listener) => {
-                let reads = tokio::sync::Notify::new();
-                tokio::select! {
+    let reads = tokio::sync::Notify::new();
+    let inbox = async {
+        if mailbox.home_node != node {
+            while wakeups.next().await.is_some() {
+                reads.notify_one();
+            }
+            return futures::future::pending::<()>().await;
+        }
+        loop {
+            match TcpListener::bind(mailbox.replies).await {
+                Ok(listener) => tokio::select! {
                     _ = serve(pool.as_ref().clone(), mailbox.clone(), listener) => (),
                     _ = poll(&pool, mailbox, &mut wakeups, fallback, &reads) => (),
-                    _ = grokbot::poll(&pool, mailbox, &reads, fallback) => (),
-                    _ = grokbot::late_replies(&pool, mailbox, fallback) => (),
-                }
+                },
+                Err(_) => tracing::warn!("remote mailbox reply listener unavailable"),
             }
-            Err(_) => tracing::warn!("remote mailbox reply listener unavailable"),
+            tokio::time::sleep(BIND_RETRY).await;
         }
-        tokio::time::sleep(BIND_RETRY).await;
+    };
+    let grok = Mailbox {
+        home_node: node.to_owned(),
+        ..mailbox.clone()
+    };
+    tokio::select! {
+        () = inbox => (),
+        () = grokbot::poll(&pool, &grok, &reads, fallback), if mailbox.node("grokbot") == node => (),
     }
 }
