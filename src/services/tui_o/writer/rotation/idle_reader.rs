@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+use crate::services::session_host::thread_host::{PolicyHost, parent_policy_for};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RetiredWatch {
@@ -168,7 +168,7 @@ impl<B: BindingEvents> Sources<B> {
                 let silence = match self.provider {
                     ShadowProvider::Codex
                         if matches!(
-                            parent_policy(self.channel),
+                            parent_policy_for(self.channel, "codex"),
                             PolicyHost::Hosted {
                                 via_parent: None,
                                 ..

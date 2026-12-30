@@ -466,7 +466,7 @@ mod tests {
         let content = "https://example.org/";
         let mut config = crate::config::Config::default();
         let agent = serde_yaml::from_str(&format!(
-            "id: previews\nname: Previews\nlink_previews: true\nchannels:\n  agy: '{channel}'"
+            "id: previews\nname: Previews\nlink_previews: true\nprovider: antigravity\nchannel: '{channel}'"
         ))
         .unwrap();
         config.agents.push(agent);

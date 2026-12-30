@@ -634,7 +634,7 @@ pub async fn expire_before_resume(
             None => (
                 turn.vacate_hosted(
                     recorded.as_ref(),
-                    recorded_relay_endpoint(channel).as_ref(),
+                    recorded_relay_endpoint(channel, provider).as_ref(),
                     target.transition,
                 )
                 .await,
@@ -1061,10 +1061,15 @@ impl ExpiryTurn {
 #[cfg(unix)]
 fn recorded_relay_endpoint(
     channel: ChannelId,
+    provider: &ProviderKind,
 ) -> Option<crate::services::hosted_launch::HostedLaunchEndpoint> {
     use crate::services::session_host::thread_host::RecordedSeat;
     let target = crate::services::tui_o::cutover::boot_snapshot()?.relay_target(channel.get())?;
-    match crate::services::turn_host::recorded_seat(channel.get(), target.logical_channel())? {
+    match crate::services::turn_host::recorded_seat(
+        channel.get(),
+        target.logical_channel(),
+        provider.as_str(),
+    )? {
         RecordedSeat::Core(endpoint) => Some(crate::services::turn_host::launch_endpoint(endpoint)),
         RecordedSeat::Direct => None,
     }

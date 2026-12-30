@@ -560,6 +560,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         187,
         188,
         189,
+        198,
         208,
         225,
         255,

@@ -163,8 +163,8 @@ impl ManagedPromptFixture {
         let config = Arc::make_mut(&mut state.config);
         config.agents.push(
             serde_json::from_value(serde_json::json!({
-                "id": "x", "name": "Source", "provider": "claude", "department": department,
-                "channels": {"claude": {"id": "101", "prompt_file": prompt.display().to_string()}}
+                "id": "x", "name": "Source", "provider": "claude",
+                "channel":{"id": "101", "prompt_file": prompt.display().to_string()}
             }))
             .unwrap(),
         );
@@ -241,7 +241,7 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
     config.agents.extend(
         serde_json::from_value::<Vec<_>>(json!([
             {"id": "desk", "name": "Desk", "provider": "codex",
-             "channels": {"codex": {"id": "7340001", "name": "desk-room"}}},
+             "channel": {"id": "7340001", "name": "desk-room"}},
             {"id": "hidden", "name": "Hidden", "provider": "claude", "peer_directory": false},
             {"id": "plain", "name": "Plain", "provider": "claude", "peer_keywords": ["minutes"]}
         ]))
@@ -251,7 +251,7 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
     crate::services::settings::startup::sync_agents_from_config_pg(&pool, &config.agents)
         .await
         .unwrap();
-    sqlx::query("UPDATE agents SET discord_channel_id = NULL, discord_channel_cdx = 'desk-room' WHERE id = 'desk'")
+    sqlx::query("UPDATE agents SET discord_channel_id = 'desk-room' WHERE id = 'desk'")
         .execute(&pool)
         .await
         .unwrap();
@@ -885,7 +885,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             &pool,
             "handoff-agent",
             Some("7896451"),
-            None,
+            "claude",
         )
         .await;
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
@@ -931,7 +931,7 @@ esac
             &pool,
             "handoff-agent",
             Some("7896451"),
-            None,
+            "claude",
         )
         .await;
         for case in ["empty", "hidden", "other"] {
@@ -996,7 +996,7 @@ esac
                 &pool,
                 "handoff-agent",
                 Some("7896451"),
-                None,
+                "claude",
             )
             .await;
             remote_tool(root.path());
@@ -1181,7 +1181,7 @@ esac
             &pool,
             "handoff-agent",
             Some(&destination),
-            None,
+            "claude",
         )
         .await;
         for (case, attach) in [
@@ -1390,7 +1390,7 @@ esac
                 &pool,
                 "handoff-agent",
                 Some("7896451"),
-                None,
+                "claude",
             )
             .await;
             let app = handoff_app(root, Some(pool.clone()), None, SERVING, Fake::default());
@@ -1860,8 +1860,8 @@ esac
         crate::db::agents::insert_agent_channels_for_tests(
             &pool,
             "handoff-agent",
-            None,
             Some(&destination),
+            "codex",
         )
         .await;
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());

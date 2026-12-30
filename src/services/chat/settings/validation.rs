@@ -1,27 +1,21 @@
 use super::*;
 pub use crate::services::channel_roles::list_registered_channel_bindings;
-use crate::services::provider::runtime::ProviderRuntimeExt;
-
-pub fn channel_supports_provider(
-    provider: &ProviderKind,
-    channel_name: Option<&str>,
-    role_binding: Option<&RoleBinding>,
-) -> bool {
-    if let Some(bound_provider) = role_binding.and_then(|binding| binding.provider.as_ref()) {
-        return bound_provider == provider;
-    }
-
-    if let Some(ch) = channel_name {
-        if let Some(mapped) = lookup_suffix_provider(ch) {
-            return mapped == *provider;
+fn channel_supports_provider(provider: &ProviderKind, role: Option<RoleBinding>) -> bool {
+    provider.is_supported()
+        && match role.and_then(|r| r.provider) {
+            Some(p) => p.is_supported(),
+            None => {
+                !org_schema::org_schema_exists()
+                    && crate::config_live_reload::default_channel_provider().as_ref()
+                        == Some(provider)
+            }
         }
-    }
+}
 
-    if org_schema::org_schema_exists() {
-        return false;
-    }
-
-    provider.is_channel_supported(channel_name, false, None)
+pub fn receives(channel: ChannelId, name: Option<&str>, provider: &ProviderKind) -> bool {
+    direct_role_binding(channel, name)
+        .and_then(|r| r.provider)
+        .is_none_or(|p| p == *provider)
 }
 
 pub fn bot_settings_allow_channel(settings: &DiscordBotSettings, channel_id: ChannelId) -> bool {
@@ -59,28 +53,10 @@ pub fn validate_bot_channel_routing(
     channel_name: Option<&str>,
     is_dm: bool,
 ) -> Result<(), BotChannelRoutingGuardFailure> {
-    validate_bot_channel_routing_with_provider_channel(
-        settings,
-        provider,
-        channel_id,
-        channel_name,
-        channel_name,
-        is_dm,
-    )
-}
-
-pub fn validate_bot_channel_routing_with_provider_channel(
-    settings: &DiscordBotSettings,
-    provider: &ProviderKind,
-    allowlist_channel_id: ChannelId,
-    binding_channel_name: Option<&str>,
-    provider_channel_name: Option<&str>,
-    is_dm: bool,
-) -> Result<(), BotChannelRoutingGuardFailure> {
-    if is_dm || !bot_settings_allow_channel(settings, allowlist_channel_id) {
+    if is_dm || !bot_settings_allow_channel(settings, channel_id) {
         return Err(BotChannelRoutingGuardFailure::ChannelNotAllowed);
     }
-    let role_binding = direct_role_binding(allowlist_channel_id, provider_channel_name);
+    let role_binding = direct_role_binding(channel_id, channel_name);
 
     if let Some(agent) = settings
         .agent
@@ -93,34 +69,11 @@ pub fn validate_bot_channel_routing_with_provider_channel(
     {
         return Err(BotChannelRoutingGuardFailure::AgentMismatch);
     }
-    if !channel_supports_provider(
-        provider,
-        provider_channel_name.or(binding_channel_name),
-        role_binding.as_ref(),
-    ) {
+    if !channel_supports_provider(provider, role_binding) {
         return Err(BotChannelRoutingGuardFailure::ProviderMismatch);
     }
 
     Ok(())
-}
-
-fn lookup_suffix_provider(channel_name: &str) -> Option<ProviderKind> {
-    if org_schema::org_schema_exists() {
-        if let Some(provider) = org_schema::lookup_suffix_provider(channel_name) {
-            return Some(provider);
-        }
-    }
-    let path = bot_settings_path()?;
-    let content = fs::read_to_string(&path).ok()?;
-    let json: serde_json::Value = serde_json::from_str(&content).ok()?;
-    let map = json.get("suffix_map")?.as_object()?;
-    for (suffix, provider_val) in map {
-        if channel_name.ends_with(suffix.as_str()) {
-            let provider_str = provider_val.as_str()?;
-            return Some(ProviderKind::from_str_or_unsupported(provider_str));
-        }
-    }
-    None
 }
 
 pub fn resolve_role_binding(settings: &SettingsChannel) -> Option<RoleBinding> {
@@ -176,8 +129,7 @@ agents:
   - id: project-agentdesk
     name: "AgentDesk"
     provider: codex
-    channels:
-      codex:
+    channel:
         id: "{TEXT_CHANNEL_ID}"
         name: "adk-cdx"
 "#,
@@ -234,7 +186,7 @@ agents:
     }
 
     #[test]
-    fn retired_yaml_channel_binding_blocks_claude_suffix_fallback() {
+    fn explicit_and_retired_bindings_override_the_default_regardless_of_name() {
         use crate::config::snapshot_reader_support::{Fixture, isolated};
 
         isolated(|| {
@@ -244,11 +196,10 @@ agents:
                 ..Default::default()
             };
             let route = |name| {
-                validate_bot_channel_routing_with_provider_channel(
+                validate_bot_channel_routing(
                     &settings,
                     &ProviderKind::Claude,
                     ChannelId::new(TEXT_CHANNEL_ID),
-                    Some(name),
                     Some(name),
                     false,
                 )
@@ -256,15 +207,17 @@ agents:
             for key in ["codex", "qwen"] {
                 fixture.install(
                     &format!(
-                        "agents:\n  - id: retired-agent\n    name: Retired\n    provider: claude\n    channels:\n      {key}: {{provider: qwen, name: dev-cc}}\n"
+                        "agents:\n  - id: retired-agent\n    name: Retired\n    provider: {key}\n    channel: {{name: dev-cc}}\n"
                     ),
                     "agents: []",
                 );
-                assert_eq!(
-                    route("dev-cc"),
-                    Err(BotChannelRoutingGuardFailure::ProviderMismatch)
-                );
-                assert_eq!(route("unbound-cc"), Ok(()));
+                assert_eq!(route("dev-cc").is_ok(), key == "codex");
+                assert!(!receives(
+                    ChannelId::new(TEXT_CHANNEL_ID),
+                    Some("dev-cc"),
+                    &ProviderKind::Claude
+                ));
+                assert_eq!(route("unbound-cdx"), Ok(()));
             }
         });
     }
@@ -286,19 +239,13 @@ agents:
             );
 
             let claude = bot_settings(ProviderKind::Claude, Vec::new());
-            let rebind_reason = validate_bot_channel_routing(
-                &claude,
-                &ProviderKind::Claude,
-                ChannelId::new(TEXT_CHANNEL_ID),
-                None,
-                false,
-            )
-            .expect_err("claude must be rejected from a codex-owned channel");
-            assert_eq!(
-                rebind_reason,
-                BotChannelRoutingGuardFailure::ProviderMismatch
+            let id = ChannelId::new(TEXT_CHANNEL_ID);
+            assert!(
+                validate_bot_channel_routing(&claude, &ProviderKind::Claude, id, None, false)
+                    .is_ok()
             );
-
+            assert!(!receives(id, None, &ProviderKind::Claude));
+            assert!(receives(id, None, &ProviderKind::Codex));
             let cross_bot_reason = validate_bot_channel_routing(
                 &codex,
                 &ProviderKind::Codex,
@@ -329,7 +276,12 @@ mod retirement_tests {
             root.path(),
         );
         crate::config_live_reload::install(crate::config::Config::default());
-        assert!(crate::config::AgentChannelConfig::default().thread_inherit);
+        assert!(
+            crate::services::channel_roles::config_projection::thread_inheritance_enabled(
+                ChannelId::new(42),
+                None
+            )
+        );
         let channel = ChannelId::new(73_490_101);
         let legacy = root.path().join("config/role_map.json");
         std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
@@ -378,9 +330,7 @@ mod retirement_tests {
 
         let mut config = crate::config::Config::default();
         config.agents = serde_json::from_value(serde_json::json!([{
-            "id": "yaml-agent", "name": "YAML", "provider": "codex", "channels": {
-                "codex": {"id": channel.to_string(), "workspace": "/yaml-workspace"}
-            }
+            "id": "yaml-agent", "name": "YAML", "provider": "codex", "channel":{"id": channel.to_string(), "workspace": "/yaml-workspace"}
         }]))
         .unwrap();
         crate::config_live_reload::install(config);

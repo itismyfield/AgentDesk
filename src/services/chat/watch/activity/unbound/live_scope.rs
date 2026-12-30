@@ -163,8 +163,11 @@ impl Snapshot {
         let Some(name) = name else {
             let session_free = self.nameless_session_free
                 && registered_tui(&self.config, registration, &self.provider)
-                && crate::services::session_host::thread_host::reattach_route(self.channel.get())
-                    .is_some()
+                && crate::services::session_host::thread_host::reattach_route_for(
+                    self.channel.get(),
+                    self.provider.as_str(),
+                )
+                .is_some()
                 && self
                     .ownership
                     .as_ref()

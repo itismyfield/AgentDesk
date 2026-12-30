@@ -263,8 +263,8 @@ async fn execution_owned_direct_launch_reaches_clear_refusal_without_stalling() 
         let _node = crate::config::session_hosts::force_for_test(Some(&permit.executor), &[]);
         let _channels = cutover::test_override::force_channels(&[]);
         let boot = cutover::boot_snapshot().unwrap();
-        boot.install_execution(channel, Some(Ok(permit.clone())));
         let provider = &relay.plan().owner.provider;
+        boot.observe_for(provider, channel, Ok(Some(permit.clone())));
         let gate = cutover::intake_route::relay_gate(&boot, provider, channel).unwrap();
         let epoch = gate.current().epoch().unwrap();
         let relay = relay.into();

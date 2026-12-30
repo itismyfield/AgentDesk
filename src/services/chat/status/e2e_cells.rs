@@ -26,7 +26,7 @@ impl E2eCells {
     pub fn new() -> Self {
         let mut bindings = BTreeMap::new();
         if let Some(config) = config::snapshot() {
-            for (_, channel) in config.agents.iter().flat_map(|agent| agent.channels.iter()) {
+            for (_, channel) in config.agents.iter().flat_map(|agent| agent.binding()) {
                 let Some(id) = channel
                     .channel_id()
                     .and_then(|id| id.parse::<NonZeroU64>().ok())
@@ -126,35 +126,5 @@ impl E2eCells {
             kind: kind.to_owned(),
             channel_id: channel.get(),
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{path::Path, sync::Arc, time::Instant};
-
-    use super::*;
-    use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
-
-    #[test]
-    fn provider_conflict_in_e2e_cell_preserves_node_health() {
-        const CHANNEL: u64 = 8_654_003;
-        let health = Arc::new(AlarmHealth::default());
-        let router = AlarmRouter::new(None, None, Arc::clone(&health));
-        router.provider_conflict_for_test(CHANNEL, Path::new("runtime"));
-
-        let mut cells = E2eCells {
-            marked_channels: BTreeSet::from([CHANNEL]),
-            ..E2eCells::default()
-        };
-        let mut status = HealthStatus::Healthy;
-        let mut reasons = Vec::new();
-        cells.collect_alarms_from(health.current_at(Instant::now()), &mut status, &mut reasons);
-
-        assert_eq!(status, HealthStatus::Healthy, "node reasons: {reasons:?}");
-        assert!(reasons.is_empty());
-        assert_eq!(cells.alarms.len(), 1);
-        assert_eq!(cells.alarms[0].kind, "provider_conflict");
-        assert_eq!(cells.alarms[0].channel_id, CHANNEL);
     }
 }

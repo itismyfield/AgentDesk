@@ -21,6 +21,13 @@ pub fn held(
     }
     if noted.insert((channel, user_msg_id, binding_seq, step)) {
         if user_msg_id.is_some() {
+            tracing::info!(
+                channel_id = channel,
+                ?user_msg_id,
+                binding_seq,
+                step,
+                "native input awaiting receipt"
+            );
             tracing::debug!(channel_id = channel, ?user_msg_id, binding_seq, step, %error, "native membership receipt held");
         } else {
             tracing::warn!(channel_id = channel, ?user_msg_id, binding_seq, step, %error, "native membership receipt held");

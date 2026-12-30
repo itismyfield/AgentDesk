@@ -4,7 +4,7 @@ use crate::services::tui_o::cutover::test_override;
 fn config() -> crate::config::Config {
     serde_json::from_value(serde_json::json!({
         "server": {},
-        "agents": [{"id":"a","name":"A","channels":{"claude":{"id":"42","runtime":"tui"},"codex":{"id":"44","runtime":"tui"}}}],
+        "agents": [{"id":"a","name":"A","channel":{"id":"42","runtime":"tui"}}, {"id":"a-1","name":"a-1","provider":"codex","channel":{"id":"44","runtime":"tui"}}],
         "tui_o":{"writer":{"all_tui":false,"channels":[42,44]}}
     })).unwrap()
 }
@@ -338,8 +338,7 @@ fn first_init(store: &OStore, channel: u64, host: &Candidate) -> Result<(), Stri
 }
 
 #[test]
-fn provider_switch_isolates_only_conflicting_writer_store() {
-    use crate::services::tui_o::alarm::health_reasons;
+fn default_provider_changes_preserve_the_pane_store_across_restarts() {
     use crate::services::tui_o::store::{INIT_FILE, LEDGER_FILE, STORE_DIR_NAME};
 
     const PEER_PANE: u64 = 44;
@@ -352,11 +351,8 @@ fn provider_switch_isolates_only_conflicting_writer_store() {
             let config = serde_json::from_value(serde_json::json!({
                 "server": {},
                 "agents": [
-                    {"id":"switch","name":"Switch","channels":{
-                        provider: {"id":channel.to_string(),"runtime":"tui"}}},
-                    {"id":"peer","name":"Peer","channels":{
-                        "codex":{"id":PEER_PANE.to_string(),"runtime":"tui"},
-                        "agy":{"id":PEER_AGY.to_string()}}}
+                    {"id":"switch","name":"Switch","provider":provider,"channel":{"id":channel.to_string(),"runtime":"tui"}},
+                    {"id":"peer","name":"Peer","provider":"codex","channel":{"id":PEER_PANE.to_string(),"runtime":"tui"}}, {"id":"peer-1","name":"peer-1","provider":"antigravity","channel":{"id":PEER_AGY.to_string()}}
                 ],
                 "tui_o":{"writer":{"channels":[channel,PEER_PANE,PEER_AGY]}}
             }))
@@ -397,26 +393,34 @@ fn provider_switch_isolates_only_conflicting_writer_store() {
 
         let agy = boot("agy");
         assert!(agy.agy_target(PEER_AGY).is_some());
-        assert!(agy.agy_target(channel).is_none());
+        assert_eq!(agy.agy_target(channel).unwrap().destination, channel);
         assert!(!agy.output_channels().contains(&channel));
         assert!(agy.output_candidate(channel).is_none());
         assert!(agy.output_candidate(child).is_none());
-        let agy_thread =
-            crate::domain::channel::ChannelInfo::thread_for_test(channel + 200, channel);
-        assert!(!agy.record_agy_thread(&agy_thread));
-        assert!(agy.agy_target(channel + 200).is_none());
+        for id in [child, channel + 200] {
+            let thread = crate::domain::channel::ChannelInfo::thread_for_test(id, channel);
+            assert!(agy.record_agy_thread(&thread));
+            assert_eq!(agy.agy_target(id).unwrap().logical_channel, channel);
+        }
         activate(&agy, PEER_PANE);
-        assert!(health_reasons().contains(&format!("tui_o:provider_conflict:{channel}")));
         assert_eq!(read_bytes(&pane_files), pane_bytes);
 
-        let claude = boot("claude");
-        for id in [channel, child, PEER_PANE] {
-            assert_eq!(
-                claude.output_candidate(id).unwrap().peek(),
-                Adoption::Committed
-            );
+        for (provider, kind) in [
+            ("claude", RuntimeHandoffKind::ClaudeTui),
+            ("codex", RuntimeHandoffKind::CodexTui),
+            ("claude", RuntimeHandoffKind::ClaudeTui),
+        ] {
+            let boot = boot(provider);
+            assert_eq!(boot.kind(channel), Some(kind));
+            assert_eq!(boot.pane(channel, provider), Some(true));
+            for id in [channel, child, PEER_PANE] {
+                assert_eq!(
+                    boot.output_candidate(id).unwrap().peek(),
+                    Adoption::Committed
+                );
+            }
+            assert_eq!(read_bytes(&pane_files), pane_bytes);
         }
-        assert_eq!(read_bytes(&pane_files), pane_bytes);
     }
 }
 

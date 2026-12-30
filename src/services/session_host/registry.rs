@@ -690,6 +690,19 @@ impl CoreExecution {
         }
     }
 
+    #[cfg(unix)]
+    pub fn has_command_session(&self) -> std::io::Result<bool> {
+        let process = &self.expected.provider_process;
+        let current = || {
+            self.expected.binding_nonce == self.nonce
+                && process_liveness(process) == HostLiveness::Live
+                && self.liveness() == HostLiveness::Live
+        };
+        Ok(current()
+            && crate::services::process::tree::has_command_session(process.pid)?
+            && current())
+    }
+
     pub fn liveness(&self) -> HostLiveness {
         match self.snapshot(None) {
             Ok(now) => now.is_some().into(),

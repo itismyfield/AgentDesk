@@ -407,7 +407,7 @@ fn health_snapshot_recorded_acp_turn_is_not_an_orphan_token() {
     let dir = root
         .join("o_store")
         .join(recorded.to_string())
-        .join("agy-delivery");
+        .join("agy-delivery/antigravity");
     std::fs::create_dir_all(&dir).unwrap();
     let nonce = "10000000-0000-4000-8000-000000000001";
     let record = serde_json::json!({

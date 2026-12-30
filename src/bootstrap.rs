@@ -61,25 +61,19 @@ fn install_boot_snapshots(config: &crate::config::Config) -> Result<()> {
     if config.agy_acp.enabled
         && crate::services::tui_o::channel_policy::boot().is_some_and(|boot| boot.agy_home())
     {
-        use crate::domain::provider::ProviderKind;
-        use crate::services::channel_roles::config_projection::binding_provider;
         use crate::services::turn_host::recorded_seat;
-
-        let mut missing = std::collections::BTreeSet::new();
-        for agent in &config.agents {
-            for (key, binding) in agent.channels.iter() {
-                if binding_provider(agent, key, binding) == Some(ProviderKind::Antigravity)
-                    && let Some(channel) = binding.target()
-                    && channel
-                        .parse()
-                        .ok()
-                        .and_then(|id| recorded_seat(id, id))
-                        .is_none()
-                {
-                    missing.insert(channel);
-                }
-            }
-        }
+        let missing: Vec<_> = config
+            .agents
+            .iter()
+            .filter_map(|a| a.channel.as_ref()?.target())
+            .filter(|channel| {
+                channel
+                    .parse()
+                    .ok()
+                    .and_then(|id| recorded_seat(id, id, "antigravity"))
+                    .is_none()
+            })
+            .collect();
         if !missing.is_empty() {
             tracing::warn!(channels = ?missing, "agy_acp.enabled: no local recording endpoint on ACP home");
         }

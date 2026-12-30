@@ -15,7 +15,7 @@ fn s1_unbound_registration_reads_preserve_precedence_and_permissions() {
     let mut config = Config::default();
     config.agents = serde_json::from_value(serde_json::json!([{
         "id": "yaml-role", "name": "YAML role", "provider": "codex",
-        "channels": {"codex": {"id": "69181603"}}
+        "channel":{"id": "69181603"}
     }]))
     .unwrap();
     let path = crate::runtime_layout::config_file_path(&crate::config::runtime_root().unwrap());
@@ -49,7 +49,7 @@ fn unbound_registrations_read_only_the_resolved_config_file() {
     let write = |path: &std::path::Path, channel: u64| {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let yaml = format!(
-            "server: {{}}\nagents:\n  - id: a\n    name: a\n    provider: codex\n    channels:\n      codex: {{id: '{channel}', name: c}}\n"
+            "server: {{}}\nagents:\n  - id: a\n    name: a\n    provider: codex\n    channel: {{id: '{channel}', name: c}}\n"
         );
         std::fs::write(path, yaml).unwrap();
     };
@@ -123,8 +123,7 @@ fn unbound_registration_cache_shares_immutable_bindings_but_revalidates_profile_
         let config = |id: u64| {
             format!(
                 concat!(
-                    "agents:\n  - id: a\n    name: a\n    provider: codex\n    channels:\n",
-                    "      codex: {{id: '{id}', name: c}}\n",
+                    "agents:\n  - id: a\n    name: a\n    provider: codex\n    channel: {{id: '{id}', name: c}}\n",
                 ),
                 id = id
             )
@@ -231,9 +230,7 @@ async fn pristine_thread_for(
     let rig = fixture_tests::Rig::new(parent, true, false).await;
     let config = serde_json::from_value(json!({
         "server": {},
-        "agents": [{"id":"fixture","name":"Fixture","channels":{
-            (provider.as_str()):{"id":parent.to_string(),"runtime":"tui"}
-        }}],
+        "agents": [{"id":"fixture","name":"Fixture","provider":provider.as_str(),"channel":{"id":parent.to_string(),"runtime":"tui"}}],
         "tui_o": {"writer":{"channels":[parent]}}
     }))
     .unwrap();
