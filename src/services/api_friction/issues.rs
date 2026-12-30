@@ -237,14 +237,20 @@ fn prepare_issue(
         .or_else(|| title(&format!("{} {kind} 신고", plain(endpoint))))
         .unwrap_or_else(|| format!("{kind} 신고"));
     let body = |text: &str, limit| report_line(tool_summary::text(text, limit), false);
-    let change = fix.map(plain).unwrap_or_else(|| {
-        let subject = truncate_chars_ascii(&summary, 60);
-        format!("‘{subject}’ 상황을 다시 시도해도 막히지 않는다.")
-    });
+    let criterion_limit = 93;
+    let (criterion, content) = if let Some(fix) = fix {
+        let change = plain(fix);
+        (body(&change, criterion_limit), body(&change, 239))
+    } else {
+        let retry = |subject: &str| format!("‘{subject}’ 상황을 다시 시도해도 막히지 않는다.");
+        let subject = tool_summary::text(&summary, criterion_limit - retry("").chars().count());
+        let change = report_line(subject.as_deref().map(retry), false);
+        (change.clone(), change)
+    };
     let summary = body(&summary, 239).unwrap_or_else(|| format!("{kind}에 불편이 있습니다."));
-    let criterion = body(&change, 93)
-        .unwrap_or_else(|| format!("{kind} 문제가 해결되어 요청을 다시 시도할 수 있다."));
-    let content = body(&change, 239).unwrap_or_else(|| format!("{kind} 문제를 개선한다."));
+    let criterion =
+        criterion.unwrap_or_else(|| format!("{kind} 문제가 해결되어 요청을 다시 시도할 수 있다."));
+    let content = content.unwrap_or_else(|| format!("{kind} 문제를 개선한다."));
     IssueDraft {
         title,
         summary: Some(summary),
