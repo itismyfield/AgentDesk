@@ -1,6 +1,15 @@
-pub use super::tuimode::TuiMode;
 use crate::domain::host_observation::hosted_kinds;
 use crate::domain::provider::ProviderKind;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, poise::ChoiceParameter)]
+pub enum TuiMode {
+    #[name = "on"]
+    On,
+    #[name = "off"]
+    Off,
+    #[name = "on-new"]
+    OnNew,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextCommand {

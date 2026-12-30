@@ -90,7 +90,7 @@ pub(super) async fn wait_for_turn(
                 .await??;
             if context.is_none() {
                 shared
-                    .confirm_discord_injection(shared, id, MessageId::new(item.message_id))
+                    .confirm_discord_injection(None, id, MessageId::new(item.message_id))
                     .await;
             }
             return Ok(true);

@@ -202,7 +202,7 @@ pub async fn settle((receiver, data): (&Data, &Data), live: &LiveText<'_>, offer
         }
         BusyOffer::Joined => {
             shared
-                .confirm_discord_injection(&receiver.shared, channel, message)
+                .confirm_discord_injection(Some(receiver), channel, message)
                 .await;
         }
     }
@@ -211,16 +211,20 @@ pub async fn settle((receiver, data): (&Data, &Data), live: &LiveText<'_>, offer
 impl SharedData {
     pub(in crate::services::chat::input) async fn confirm_discord_injection(
         &self,
-        receiver: &SharedData,
+        receiver: Option<&Data>,
         channel: ChannelId,
         message: MessageId,
     ) {
-        crate::services::chat::advance_last_message_checkpoint(
-            receiver,
-            &receiver.provider,
-            channel,
-            message,
-        );
+        if let Some(receiver) = receiver {
+            receiver.checkpoint(channel, message);
+        } else {
+            crate::services::chat::advance_last_message_checkpoint(
+                self,
+                &self.provider,
+                channel,
+                message,
+            );
+        }
         let target = TurnViewTarget::intake_user_message(channel, message);
         let identity = TurnViewIdentity::IntakeShared;
         self.turn_view_reconciler
