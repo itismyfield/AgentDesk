@@ -274,9 +274,11 @@ impl Recheck {
             }
             _ if self.warned => return None,
             (Some(DriveBlock::OutstandingClaim), _) | (None, None) if passing => return None,
-            (Some(DriveBlock::TurnRunning), _)
-            | (_, Some(Refusal::BeforeKey(Cause::TurnRunning)))
-            | (None, None) => {
+            (None, None) => {
+                self.held_since = None;
+                return None;
+            }
+            _ if hold_once::waits_for_turn(state.blocked, refused) => {
                 self.held_since = None;
                 return None;
             }

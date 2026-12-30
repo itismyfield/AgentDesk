@@ -46,7 +46,7 @@ mod native_input;
 #[cfg(unix)]
 use native_input::submit;
 
-mod acp_input;
+pub(in crate::services::chat) mod acp_input;
 #[cfg(unix)]
 pub mod busy_source;
 #[cfg(unix)]

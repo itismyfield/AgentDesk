@@ -32,7 +32,7 @@ pub(super) async fn recheck_join(
     hold(mailbox, front.clone(), Some(claim.number()), true).await
 }
 
-pub(super) async fn hold(
+pub(in crate::services::chat) async fn hold(
     mailbox: &ChannelMailboxHandle,
     front: Front,
     claim: Option<u64>,

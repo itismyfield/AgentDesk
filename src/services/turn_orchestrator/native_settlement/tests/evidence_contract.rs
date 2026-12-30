@@ -1295,9 +1295,7 @@ async fn keyed_followers_settle_or_return_to_the_queue_after_restart() {
                     store.settlement().provenance(&source, ReceiptKind::User, 0),
                     Provenance::BelowFloor
                 );
-                use crate::services::tui_o::writer::{
-                    actor::native_input::NoticeOwner, input_notices::NoticeOrigin,
-                };
+                use crate::services::tui_o::writer::input_notices::NoticeOrigin;
                 let origin = NoticeOrigin {
                     record: shadow::SourceRange {
                         source: shadow::SourceId {
@@ -1313,15 +1311,17 @@ async fn keyed_followers_settle_or_return_to_the_queue_after_restart() {
                     execution_nonce: ticket.key.execution_nonce().unwrap().into(),
                     binding_seq: 1,
                 };
-                assert!(matches!(
-                    store.settlement().closed_notice(&origin, "own", None),
-                    Some(NoticeOwner::Injected)
-                ));
                 assert!(
                     store
                         .settlement()
+                        .closed_notice(&origin, "own", None)
+                        .unwrap()
+                );
+                assert!(
+                    !store
+                        .settlement()
                         .closed_notice(&origin, "new", None)
-                        .is_none()
+                        .unwrap()
                 );
             }
         }

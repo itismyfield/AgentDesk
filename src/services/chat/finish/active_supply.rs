@@ -125,8 +125,12 @@ impl Port {
             };
         };
         let store = channel.try_lock().map_err(|_| NoticeOwner::Busy)?;
-        if let Some(owner) = store.settlement().closed_notice(origin, input, command) {
-            return Err(owner);
+        if store
+            .settlement()
+            .closed_notice(origin, input, command)
+            .map_err(|_| NoticeOwner::Pending)?
+        {
+            return Err(NoticeOwner::Injected);
         }
         let mut matches = Vec::new();
         for registration in store.native_evidence_registrations().iter() {

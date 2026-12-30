@@ -14,8 +14,6 @@ use super::super::transcript_binding_stall as binding_stall;
 use super::status::HealthStatus;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::mailbox_probe::RunningTurns;
-#[cfg(unix)]
-use crate::services::chat::queue::input_owner::hold_once;
 use crate::services::chat::relay_health::FrontierProvenanceReport;
 use crate::services::chat::relay_health::{RelayHealthSnapshot, RelayStallState};
 use crate::services::turn_orchestrator::persisted_holds_input;
@@ -155,7 +153,7 @@ pub(super) async fn channel_entries<'s>(
     let sessions =
         SessionEnrichment::load_all(&entry.shared, provider_kind.as_ref(), &channels).await;
     for ((&channel, snapshot), session) in observed.into_iter().zip(sessions) {
-        let relay_health = build_relay_health_snapshot(
+        let (relay_health, front_wait) = build_relay_health_snapshot(
             &entry.name,
             channel.get(),
             snapshot,
@@ -173,13 +171,12 @@ pub(super) async fn channel_entries<'s>(
             channel_id: channel.get(),
             has_cancel_token: relay_health.mailbox_has_cancel_token,
             queue_depth: relay_health.queue_depth,
-            #[cfg(unix)]
-            front_wait: hold_once::front_wait(snapshot, channel.get()),
+            front_wait,
             queue_holds_input: queue_holds_input(held.as_ref(), channel),
             recovery_started: snapshot.recovery_started_at.is_some(),
             active_request_owner: snapshot.active_request_owner.map(|id| id.get()),
             active_user_message_id: relay_health.mailbox_active_user_msg_id,
-            agent_turn_status: if relay_health.mailbox_has_cancel_token {
+            agent_turn_status: if relay_health.active_turn.is_active() {
                 "active"
             } else {
                 "idle"

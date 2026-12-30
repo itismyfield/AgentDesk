@@ -801,8 +801,7 @@ impl ChannelSettlement {
         origin: &crate::services::tui_o::writer::input_notices::NoticeOrigin,
         input: &str,
         command: Option<&str>,
-    ) -> Option<crate::services::tui_o::writer::actor::native_input::NoticeOwner> {
-        use crate::services::tui_o::writer::actor::native_input::NoticeOwner;
+    ) -> Result<bool, Refusal> {
         let current = &origin.record.source;
         for (source, rows) in &self.committed.floor.notices {
             if source.target["owner"] != origin.logical_session
@@ -813,16 +812,16 @@ impl ChannelSettlement {
                 continue;
             }
             if source.file != [current.dev, current.ino] {
-                return Some(NoticeOwner::Pending);
+                return Err(Refusal::ForeignSource);
             }
             if std::iter::once(input).chain(command).any(|uuid| {
                 rows.get(uuid)
                     .is_some_and(|offset| *offset <= origin.record.start)
             }) {
-                return Some(NoticeOwner::Injected);
+                return Ok(true);
             }
         }
-        None
+        Ok(false)
     }
 
     pub fn provenance(&self, source: &SourceId, kind: ReceiptKind, row: u64) -> Provenance {

@@ -712,7 +712,7 @@ async fn boot_promotes_live_human_during_scan_without_replaying_queue_or_promoti
             SystemClock.sample()
         }
 
-        fn scan_gap(&self) -> BoxFuture<'_, ()> {
+        fn scan_gap(&self, _: Duration) -> BoxFuture<'_, ()> {
             self.0
                 .lock()
                 .unwrap()
