@@ -292,6 +292,17 @@ pub(super) async fn create_agent(
     edit.rebind(body.provider.as_deref(), channels)
         .map_err(AppError::bad_request)?;
     let agent = edit.agent();
+    if body.provider.is_none() {
+        let mut bound = agent
+            .channels
+            .iter()
+            .filter(|(_, channel)| channel.target().is_some());
+        if let Some((provider, _)) = bound.next()
+            && bound.next().is_none()
+        {
+            agent.provider = provider.to_string();
+        }
+    }
     agent.name = body.name;
     agent.name_ko = body.name_ko;
     agent.avatar_emoji = body.avatar_emoji;
@@ -401,9 +412,16 @@ pub(super) async fn duplicate_agent(
         name_ko: clean_optional_text(body.name_ko).or(source.item.name_ko),
         avatar_emoji: clean_optional_text(body.avatar_emoji).or(source.item.avatar_emoji),
     };
-    let provider = clean_optional_text(body.provider)
-        .or(source.item.provider)
-        .unwrap_or_else(|| "claude".to_string());
+    let provider = match clean_optional_text(body.provider) {
+        Some(provider) => provider,
+        None => agents::load_agent_channel_bindings_pg(pool, &id)
+            .await
+            .map_err(database_error)?
+            .and_then(|bindings| bindings.sole_mapped_provider_kind())
+            .map(|provider| provider.as_str().to_owned())
+            .or(source.item.provider)
+            .unwrap_or_else(|| "claude".to_string()),
+    };
     let prompt_template_path = source
         .fields
         .prompt_path

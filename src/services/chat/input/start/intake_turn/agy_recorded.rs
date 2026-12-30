@@ -10,6 +10,7 @@ use std::{
 use super::{
     CancelToken, ChannelId, ExecutionContext, HeadlessTurnStartError, IntakeExecution, MessageId,
     ProviderKind, SharedData,
+    intake_turn::race_loss::ChannelInput,
     intake_turn::replay_start::{OwnedEnd, SetupError, TRANSITION_BUSY, settle_owner_setup},
 };
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy, steering::owns_message};
@@ -527,9 +528,10 @@ impl<P: LatePort> Handoff<P> {
         shared: Arc<SharedData>,
         mut entry: Start,
         owner: Option<super::provider_dispatch::OwnerTurn>,
+        channel_input: ChannelInput,
     ) -> StartResult {
         use HeadlessTurnStartError::Internal;
-        let owner = std::sync::Mutex::new(owner);
+        let owner = std::sync::Mutex::new(Some((owner, channel_input)));
         let owned = || {
             owner
                 .lock()
@@ -550,13 +552,18 @@ impl<P: LatePort> Handoff<P> {
         let restart = &self.candidate.restart;
         let handoff: PromptHandedOff<'_> = Box::new(move || {
             restart.release();
-            if let Some(owner) = owned() {
+            if let Some((Some(owner), _)) = owned() {
                 tokio::spawn(owner.settle(OwnedEnd::HandOff));
             }
             if let Some(started) = started {
                 let _ = started.send(());
             }
         });
+        let deferred = async |error: Option<&SetupError>| {
+            let (owner, mut input) = owned()?;
+            input.deferred(&self.cancel, error).await;
+            owner
+        };
         let unsent = async |error: SetupError| {
             tracing::warn!(channel, %error, "agy prompt failed before send");
             if gate.current().epoch() == Some(epoch.get())
@@ -575,7 +582,7 @@ impl<P: LatePort> Handoff<P> {
                 }
             }
             let (replay, state, cancel) = (&self.replay, &self.state, &self.cancel);
-            let outcome = match owned() {
+            let outcome = match deferred(Some(&error)).await {
                 Some(owner) => {
                     settle_owner_setup(replay, &shared, state, cancel, owner, error).await;
                     Err(HeadlessTurnStartError::original_start_deferred())
@@ -614,7 +621,7 @@ impl<P: LatePort> Handoff<P> {
         let (plan, live) = match plan {
             Ok(pair) => pair,
             Err(ProduceFailure::Held(error) | ProduceFailure::Disconnected(error)) => {
-                if let Some(owner) = owned() {
+                if let Some(owner) = deferred(None).await {
                     owner.settle(OwnedEnd::NextTurn).await;
                 }
                 if disconnected {

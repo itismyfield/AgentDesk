@@ -18,6 +18,16 @@ pub(in crate::services::chat) async fn deliver_outbound<C: DiscordOutboundClient
     dedup: &OutboundDeduper,
     message: DiscordOutboundMessage,
 ) -> DeliveryResult {
+    try_deliver_outbound(client, dedup, message)
+        .await
+        .unwrap_or_else(post_failure_result)
+}
+
+pub(super) async fn try_deliver_outbound<C: DiscordOutboundClient>(
+    client: &C,
+    dedup: &OutboundDeduper,
+    message: DiscordOutboundMessage,
+) -> Result<DeliveryResult, DispatchMessagePostError> {
     let dedup_key = message.dedup_key();
     let receipt = |raw: String| vec![DeliveredMessage::single_raw(message.target, raw)];
     let reservation = if message.policy.idempotent {
@@ -25,15 +35,15 @@ pub(in crate::services::chat) async fn deliver_outbound<C: DiscordOutboundClient
         match dedup.reserve(&key, None).await {
             OutboundDedupClaim::Reserved(reservation) => Some(reservation),
             OutboundDedupClaim::Duplicate(raw) => {
-                return DeliveryResult::Duplicate {
+                return Ok(DeliveryResult::Duplicate {
                     dedup_key,
                     existing_messages: receipt(raw),
-                };
+                });
             }
             OutboundDedupClaim::TimedOut | OutboundDedupClaim::Conflict => {
-                return DeliveryResult::Skip {
+                return Ok(DeliveryResult::Skip {
                     reason: "outbound delivery already in flight".into(),
-                };
+                });
             }
         }
     } else {
@@ -44,12 +54,12 @@ pub(in crate::services::chat) async fn deliver_outbound<C: DiscordOutboundClient
         LengthStrategy::RejectOverLimit => {
             let units = discord_message_units(&message.content);
             if units > DISCORD_HARD_LIMIT_CHARS {
-                return DeliveryResult::PermanentFailure {
+                return Ok(DeliveryResult::PermanentFailure {
                     reason: format!(
                         "content length {units} exceeds inline limit {DISCORD_HARD_LIMIT_CHARS} (RejectOverLimit)"
                     ),
                     unsent: true,
-                };
+                });
             }
             Cow::Borrowed(message.content.as_str())
         }
@@ -71,9 +81,9 @@ pub(in crate::services::chat) async fn deliver_outbound<C: DiscordOutboundClient
                         | (OutboundOperationKey::Send, None, Some(10_003))
                 ) =>
         {
-            return DeliveryResult::ConfirmedMissing {
+            return Ok(DeliveryResult::ConfirmedMissing {
                 reason: error.to_string(),
-            };
+            });
         }
         Err(error) if error.is_length_error() => {
             let Some(summary) = message
@@ -82,25 +92,22 @@ pub(in crate::services::chat) async fn deliver_outbound<C: DiscordOutboundClient
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             else {
-                return post_failure_result(error);
+                return Err(error);
             };
             let summary = truncate_with_marker(summary);
             fallback = Some((
                 FallbackUsed::MinimalFallback,
                 "primary delivery hit Discord length limit; minimal fallback posted",
             ));
-            match send_content(client, &message, &channel, &summary).await {
-                Ok(raw) => raw,
-                Err(error) => return post_failure_result(error),
-            }
+            send_content(client, &message, &channel, &summary).await?
         }
-        Err(error) => return post_failure_result(error),
+        Err(error) => return Err(error),
     };
     if let Some(mut reservation) = reservation {
         reservation.record(&raw);
     }
     let messages = receipt(raw);
-    match fallback {
+    Ok(match fallback {
         Some((fallback_used, reason)) => DeliveryResult::Fallback {
             dedup_key,
             messages,
@@ -111,7 +118,7 @@ pub(in crate::services::chat) async fn deliver_outbound<C: DiscordOutboundClient
             dedup_key,
             messages,
         },
-    }
+    })
 }
 
 async fn send_content<C: DiscordOutboundClient>(

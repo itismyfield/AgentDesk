@@ -11,11 +11,13 @@ enum Outcome {
     MayHaveSent,
 }
 
-const PRE_POST_REFUSALS: [&str; 5] = [
+const PRE_POST_REFUSALS: [&str; 7] = [
     "400 Bad Request",
     "403 Forbidden",
     "404 Not Found",
     "409 Conflict",
+    "422 Unprocessable Entity",
+    "429 Too Many Requests",
     "retired_source",
 ];
 
