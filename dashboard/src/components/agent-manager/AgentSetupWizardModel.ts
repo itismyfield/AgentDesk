@@ -87,7 +87,7 @@ export function useAgentSetupWizardState({
   const [liveValidationError, setLiveValidationError] = useState<string | null>(null);
   const [validating, setValidating] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; retry: "preview" | "confirm" } | null>(null);
   const [rollback, setRollback] = useState<api.AgentSetupResponse["rolled_back"]>([]);
   const [providerAuto, setProviderAuto] = useState<string | null>(null);
   const [channelName, setChannelName] = useState<string | null>(null);
@@ -106,6 +106,8 @@ export function useAgentSetupWizardState({
     setChannelName(null);
     providerTouchedRef.current = false;
   }, [open, sourceAgent]);
+
+  useEffect(() => setPreview(null), [draft]);
 
   useEffect(() => {
     if (!open) return;
@@ -217,7 +219,7 @@ export function useAgentSetupWizardState({
       setPreview(setupReport(result));
     } catch (caught) {
       setPreview(null);
-      setError(caught instanceof Error ? caught.message : String(caught));
+      setError({ message: caught instanceof Error ? caught.message : String(caught), retry: "preview" });
     } finally {
       setBusy(false);
     }
@@ -248,7 +250,7 @@ export function useAgentSetupWizardState({
       }
       onDone();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+      setError({ message: caught instanceof Error ? caught.message : String(caught), retry: "confirm" });
       const report = setupReport(caught instanceof api.ApiRequestError ? caught.body : null);
       if (report) {
         setPreview(report);

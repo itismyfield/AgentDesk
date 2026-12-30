@@ -407,8 +407,6 @@ describe("Slice 2 — Unlinked sessions, live turn control, prompt editor & audi
             form={{
               name: "Ada",
               name_ko: "아다",
-              name_ja: "",
-              name_zh: "",
               cli_provider: "claude",
               avatar_emoji: "🤖",
               personality: "",
