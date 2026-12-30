@@ -72,6 +72,22 @@ enum Seen {
     Announced,
 }
 
+#[cfg(unix)]
+struct DurableEnds {
+    stamp: Fingerprint,
+    records: Vec<crate::services::tui_o::store::codex_end::CodexEnd>,
+    checked: CheckedSources,
+}
+
+#[cfg(unix)]
+type CheckedSources = HashMap<
+    SourceId,
+    (
+        crate::services::tui_o::shadow::capture::VerifiedPrefix,
+        Option<String>,
+    ),
+>;
+
 struct Validation {
     cursor: Cursor,
     fingerprint: Fingerprint,
@@ -111,7 +127,7 @@ pub struct Sources<B> {
     clear_due: bool,
     codex_end_due: bool,
     #[cfg(unix)]
-    codex_ends: Option<codex_end::DurableEnds>,
+    codex_ends: Option<DurableEnds>,
     reader_config: Option<ReaderConfig>,
     producer_absent: bool,
     last_wall: Option<SystemTime>,

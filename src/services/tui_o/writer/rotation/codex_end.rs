@@ -7,14 +7,6 @@ use crate::services::tui_prompt_dedupe::binding_context::{
 };
 use crate::services::{session_host, tui_o::store::ChannelStore};
 
-pub(super) struct DurableEnds {
-    stamp: Fingerprint,
-    records: Vec<CodexEnd>,
-    checked: CheckedSources,
-}
-
-type CheckedSources = HashMap<SourceId, (VerifiedPrefix, Option<String>)>;
-
 struct Edge {
     old_key: String,
     old: SourceId,
