@@ -106,8 +106,8 @@ export function Step2ProviderVerification({
         {!ready ? (
           <Cap className="leading-[18px] break-keep">
             {tr(
-              "먼저 넘어가도 되지만, 필수 프로그램과 로그인이 준비돼야 마지막 단계에서 설정을 마칠 수 있어요.",
-              "If required programs or login are missing, Step 5 cannot complete. Continue only to prepare the rest first.",
+              "지금은 넘어가도 되지만, 필수 프로그램과 로그인을 갖춰야 설정을 마칠 수 있어요.",
+              "You can continue for now, but setup cannot finish without the required programs and sign-in.",
             )}
           </Cap>
         ) : null}

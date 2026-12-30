@@ -121,7 +121,7 @@ export function ProjectTimeline(props: Props) {
         <div className="grid gap-2 px-3 pb-3">
           <p className="m-0 text-[12px] text-[var(--fg-muted)]">
             {summary.stages.length
-              ? tr("같은 단계의 실행 시간이 겹치면 한 번만 셉니다.", "Overlapping runs within each stage count once.")
+              ? tr("같은 단계에서 겹친 실행 시간은 한 번만 더해요.", "Overlapping runs within each stage count once.")
               : tr("이 기간에 실행된 단계가 없어요.", "No stages ran in this period.")}
           </p>
           <ol className="m-0 grid list-none gap-2 p-0">

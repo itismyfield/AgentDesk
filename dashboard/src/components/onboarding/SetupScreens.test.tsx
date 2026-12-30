@@ -287,7 +287,7 @@ it("ignores the expired first reply even when it arrives after retry", async () 
     await act(async () => { button("시험 전송")!.click(); button("시험 전송")!.click(); });
     expect(starts).toHaveLength(1);
     await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
-    expect(container.textContent).toContain("시간이 지났어요");
+    expect(container.textContent).toContain("답변이 제때 오지 않았어요");
     await act(async () => button("다시 전송")!.click());
     expect(new Set(starts).size).toBe(2);
     await act(async () => pending[0]("지난 답변"));
@@ -300,7 +300,7 @@ it("ignores the expired first reply even when it arrives after retry", async () 
       await vi.advanceTimersByTimeAsync(121_000);
       root.render(<SetupFollowUp key="reopen" tr={ko} />);
     });
-    expect(container.textContent).not.toContain("시간이 지났어요");
+    expect(container.textContent).not.toContain("답변이 제때 오지 않았어요");
     expect(button("시험 전송")).toBeDefined();
     expect(starts).toHaveLength(2);
   } finally {

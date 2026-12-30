@@ -56,8 +56,8 @@ export function Step4ChannelSetup({
     <div className={stepBox}>
       <StepIntro headingRef={stepHeadingRef} title={tr("채널 정하기", "Channel Setup")}>
         {tr(
-          "에이전트마다 쓸 Discord 채널을 골라 주세요. 있는 채널을 쓰거나 새로 만들 수 있어요.",
-          "Configure real Discord channels for each agent. Reuse existing channels or create new ones from the recommended names.",
+          "에이전트마다 쓸 Discord 채널을 골라 주세요.",
+          "Choose a Discord channel for each agent.",
         )}
       </StepIntro>
 
@@ -86,7 +86,7 @@ export function Step4ChannelSetup({
         <div className="rounded-[var(--r-sm)] bg-[var(--warn-soft)] px-3 py-2.5 text-[13px] leading-5 break-keep text-[var(--warn-fg)]">
           {tr(
             "커맨드 봇이 아직 서버에 없거나 토큰을 검증하지 않았어요. 첫 단계로 돌아가 봇을 초대해 주세요.",
-            "The command bot is not invited to any server yet, or token validation is incomplete. Go back to Step 1 and finish the invite before continuing.",
+            "The command bot has not joined a server, or its token is not validated. Go back to step 1 and invite it.",
           )}
         </div>
       )}
@@ -155,8 +155,8 @@ export function Step4ChannelSetup({
           })}
           <Cap className="block pt-2.5 leading-[18px] break-keep">
             {guild
-              ? tr("‘새 채널’을 고르면 설정을 마칠 때 커맨드 봇이 채널을 만들어요.", "Selecting \"New\" makes the command bot create that channel automatically during onboarding.")
-              : tr("서버를 고르면 있는 채널에 이을 수 있어요.", "Once a server is selected, each recommended channel can be linked to an existing channel or created as a new one.")}
+              ? tr("‘새 채널’은 설정을 마칠 때 커맨드 봇이 만들어요.", "The command bot creates \"New\" channels when you finish setup.")
+              : tr("서버를 고르면 있는 채널에 이을 수 있어요.", "Choose a server to link existing channels.")}
           </Cap>
         </div>
       ) : null}
