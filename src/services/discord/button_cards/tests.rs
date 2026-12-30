@@ -1795,7 +1795,19 @@ fn permission_reconnect(forged: bool) {
                 .kill_on_drop(true)
                 .spawn()
                 .unwrap();
-            hook.stdin.take().unwrap().write_all(br#"{"prompt_id":"turn","tool_name":"Bash","tool_input":{"command":"printf x"}}"#).await.unwrap();
+            let command = if matches!(trial, AnswerAfter) {
+                format!("printf {}", "x".repeat(4100))
+            } else {
+                "printf x".to_owned()
+            };
+            let request =
+                json!({"prompt_id":"turn","tool_name":"Bash","tool_input":{"command":command}});
+            hook.stdin
+                .take()
+                .unwrap()
+                .write_all(request.to_string().as_bytes())
+                .await
+                .unwrap();
             let old = desk.shown(1).await;
             desk.stop().await;
             if clicked {
@@ -1810,7 +1822,8 @@ fn permission_reconnect(forged: bool) {
             }
             resume.notify_one();
             if !stopped && !forged {
-                desk.ask("permission", "approve Bash: printf x").await;
+                desk.ask("permission", &format!("approve Bash: {command}"))
+                    .await;
                 desk.serving = tokio::spawn(super::super::session_choice::follow(
                     Arc::downgrade(&desk.rig.shared),
                     ProviderKind::Claude,
@@ -1826,6 +1839,11 @@ fn permission_reconnect(forged: bool) {
                         assert_eq!(buttons(&desk.shown(1).await), buttons(&card));
                         desk.hook("Stop", "", None, json!({})).await;
                     } else {
+                        assert!(card.to_string().contains("attachment://command.txt"));
+                        assert_eq!(
+                            desk.discord.lock().unwrap().upload.as_ref().unwrap().1,
+                            format!("Bash\n{command}")
+                        );
                         assert!(!desk.press(1, &old, 0).await);
                         assert!(desk.press(1, &card, 1).await);
                         assert!(!desk.press(1, &card, 0).await);
@@ -2147,30 +2165,36 @@ fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
     let kind = crate::services::session_host::HostKind::Rex;
     on_desk(kind, (86_030_003, None), async |desk| {
         let tool = "AskUserQuestion";
-        let input = json!({"questions":[{"question":"Which color?","header":"Color",
+        let input = json!({"questions":[{"question":"Which token refresh strategy?","header":"Color",
             "multiSelect":false,"options":[
-                {"label":"Red","description":"warm"},{"label":"Blue","description":"cool"}]}]});
+                {"label":"Basic plan","description":"warm"},{"label":"/Users/alice/project","description":"cool"}]}]});
         let asked = json!({"tool_input":input});
         desk.hook("PreToolUse", tool, Some("q1"), asked.clone())
             .await;
-        desk.ask("question", "answer: Which color? (Red · Blue)")
-            .await;
+        desk.ask(
+            "question",
+            "answer: Which token refresh strategy? (Basic plan · /Users/alice/project)",
+        )
+        .await;
         let bare = desk.card(Method::POST, 1, "터미널에서 답해").await;
         assert!(bare.to_string().contains("Claude 질문"), "{bare}");
         assert!(buttons(&bare).is_empty());
         desk.answerable(1).await;
         desk.hook("PermissionRequest", tool, None, asked.clone())
             .await;
-        let full = desk.card(Method::PATCH, 1, "Which color?").await;
+        let full = desk.card(Method::PATCH, 1, "1. Basic plan").await;
+        assert!(full.to_string().contains("Which token refresh strategy?"));
+        assert!(!full.to_string().contains("alice"));
         let labels: Vec<_> = buttons(&full).into_iter().map(|it| it.0).collect();
-        assert_eq!(labels, ["1. Red", "2. Blue"]);
+        assert_eq!(labels, ["1. Basic plan", "2. ~/project"]);
         desk.answerable(1).await;
         assert!(desk.press(1, &full, 1).await);
         await_within(desk.keyed.notified(), WAIT_CAP).await;
         let mut answered = asked;
-        answered["tool_response"] = json!({"answers":{"Which color?":"Blue"}});
+        answered["tool_response"] =
+            json!({"answers":{"Which token refresh strategy?":"/Users/alice/project"}});
         desk.hook("PostToolUse", tool, Some("q1"), answered).await;
-        desk.closed_with(1, "<@77>: 2. Blue").await;
+        desk.closed_with(1, "<@77>: 2. ~/project").await;
         assert_eq!(desk.keys(), ["2"]);
 
         desk.tick().await;
@@ -2496,6 +2520,55 @@ fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
         pending.abort();
         let _ = pending.await;
         desk.disabled(10).await;
+        let command = format!(
+            r#"GH_TOKEN= rm -rf build
+export TOKEN=
+rm -rf ~/work
+# don't print the token here
+rm -rf ~/important
+echo ' done'
+git commit -F - <<'EOF'
+Fix login
+
+Don't send the token to old hosts.
+
+Keep the retry loop.
+EOF
+git push origin main
+find . -path ./x -print
+psql -c 'select 1'
+mysql -P3306
+vault status
+docker login
+"$PY" script.py
+TOKEN=`printf %s {secret}` ./run
+TOKEN="$(printf %s '{secret}')" ./check
+mysql -p{secret} db
+TOKEN= OTHER_TOKEN=';{secret}' ./continue
+curl "--token" '{secret}' && echo safe
+curl "https://example.invalid/?token={secret}&q=public";echo ok"#
+        );
+        let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
+        let card = desk.shown(11).await;
+        let shown = card.to_string();
+        for part in [
+            r"GH_TOKEN= rm -rf build\nexport TOKEN=\nrm -rf ~/work",
+            r"rm -rf ~/important\necho ' done'",
+            r"Keep the retry loop.\nEOF\ngit push origin main",
+            r"find . -path ./x -print\npsql -c 'select 1'\nmysql -P3306\nvault status\ndocker login",
+            r#"\"$PY\" script.py\nTOKEN=*** ./run\nTOKEN=*** ./check\nmysql -p*** db\nTOKEN= OTHER_TOKEN=*** ./continue\ncurl \"--token\" *** && echo safe"#,
+            r#"curl \"https://example.invalid/?token=***&q=public\";echo ok"#,
+        ] {
+            assert!(shown.contains(part), "{card}");
+        }
+        assert!(!shown.contains("violet") && !shown.contains("acorn"));
+        assert_eq!(
+            buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
+            ["이번 한 번 허용", "거절"]
+        );
+        pending.abort();
+        let _ = pending.await;
+        desk.disabled(11).await;
     });
 }
 
@@ -2584,19 +2657,19 @@ fn a_restart_keeps_the_same_question_answerable_on_its_card_pg() {
 
             desk.tick().await;
             let tool = "AskUserQuestion";
-            let mut asked = json!({"tool_input":{"questions":[{"question":"Which color?",
+            let mut asked = json!({"tool_input":{"questions":[{"question":"Which auth: OAuth or API key?",
                 "options":[{"label":"Red"},{"label":"Blue"}]}]}});
             for hook in ["PreToolUse", "PermissionRequest"] {
                 desk.hook(hook, tool, Some("q1"), asked.clone()).await;
             }
-            let shown = "answer: Which color? (Red · Blue)";
+            let shown = "answer: Which auth: OAuth or API key? (Red · Blue)";
             desk.ask("question", shown).await;
             let old = desk.shown(2).await;
             desk.restart(|_| {}).await;
             let kept = desk.renewed(2, &old).await;
             assert!(desk.press(2, &kept, 1).await);
             await_within(desk.keyed.notified(), WAIT_CAP).await;
-            asked["tool_response"] = json!({"answers":{"Which color?":"Blue"}});
+            asked["tool_response"] = json!({"answers":{"Which auth: OAuth or API key?":"Blue"}});
             desk.hook("PostToolUse", tool, Some("q1"), asked).await;
             desk.closed_with(2, "<@77>: 2. Blue").await;
             assert_eq!(
@@ -2942,7 +3015,11 @@ fn partial_tool_details_allow_refusal_without_disclosing_inputs_pg() {
                 "WebFetch",
                 json!({"url":format!("https://example.invalid/?q={private}"),"prompt":private}),
             ),
-            (3, "mcp__desk__lookup", json!({"query":private})),
+            (
+                3,
+                "mcp__desk__lookup",
+                json!({"query":private,"description":"고객 조회"}),
+            ),
             (
                 4,
                 "mcp__github__create_pull_request_review",
@@ -2957,6 +3034,12 @@ fn partial_tool_details_allow_refusal_without_disclosing_inputs_pg() {
             let hook = desk.permission(tool, json!({"tool_input":input}));
             let card = desk.shown(id).await;
             assert!(card.to_string().contains(tool));
+            if id == 3 {
+                assert!(
+                    card.to_string()
+                        .contains("하려던 일 · mcp__desk__lookup · 고객 조회")
+                );
+            }
             if id == 5 {
                 assert!(
                     card.to_string()

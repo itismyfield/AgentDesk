@@ -125,7 +125,15 @@ impl ChoiceRequest {
         };
         Self::Approval {
             detail,
-            description: field("description"),
+            description: field("description")
+                .filter(|text| !text.trim().is_empty())
+                .map(|text| {
+                    if command || name == "Task" {
+                        text
+                    } else {
+                        format!("{} · {text}", label(name))
+                    }
+                }),
             reason: reason.map(str::to_owned),
             directory: command.then(|| field("cwd")).flatten(),
             private: !command,

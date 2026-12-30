@@ -27,7 +27,7 @@ use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::db::postgres::shared_config;
 use crate::domain::message_split::{byte_index_at_discord_message_units, discord_message_units};
 use crate::domain::provider::ProviderKind;
-use crate::domain::tool_summary::{choice_text, permission_text};
+use crate::domain::tool_summary::{choice_text, permission_text, question_text};
 use crate::domain::tool_text::CardChanges;
 use crate::services::channel_roles::config_projection::{binding_provider, find_channel_binding};
 use crate::services::claude_tui::composer_lock::try_with_composer_mutation_lock;
@@ -39,6 +39,7 @@ use crate::services::session_host::model::BlockedKind;
 use crate::services::session_host::registry::CoreExecution;
 use crate::services::session_host::{HostKey, HostMutation, HostStatusObservation};
 
+const ATTACHMENT_FAILED: &str = "전체 명령을 첨부하지 못해 거절만 가능해요.";
 const COMMAND: &str = "command.txt";
 const PREFIX: &str = "sc:";
 const CHOICE: &str = "session_choice";
@@ -103,18 +104,18 @@ impl Prompt {
     fn attachment_failed(&mut self) {
         self.file = None;
         self.choices.retain(|a| *a == Answer::Deny);
-        self.note = Some("전체 명령을 첨부하지 못해 거절만 가능해요.".into());
+        self.note = Some(ATTACHMENT_FAILED.into());
     }
 
-    fn match_attachment(&mut self, stored: &Self) {
-        let same = self
-            .request
-            .as_ref()
-            .zip(stored.request.as_ref())
-            .is_some_and(|(new, old)| new.1 == old.1);
-        if self.file.is_some() && stored.file.is_none() && same {
-            self.attachment_failed();
-        }
+    fn previously_failed(&self, stored: &Self) -> bool {
+        self.file.is_some()
+            && stored.note.as_deref() == Some(ATTACHMENT_FAILED)
+            && self.text == stored.text
+            && self
+                .request
+                .as_ref()
+                .zip(stored.request.as_ref())
+                .is_some_and(|(new, old)| new.1 == old.1)
     }
 
     fn show_permission(&mut self, intro: String, detail: String) {
@@ -355,7 +356,6 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         reported_at: record
             .filter(|_| !window.answers_by_text())
             .and_then(|r| r.window_stamp()),
-        waiting: project.then(String::new),
         ..Default::default()
     };
     let request = choice.cloned().map(|(seq, id, ask)| (seq, id, ask, None));
@@ -363,6 +363,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     let Some((seq, id, asked, agent)) = request.or_else(hook).filter(|_| !window.first_screen)
     else {
         let mut changes = CardChanges::default();
+        prompt.waiting = (project && !window.folder_trust()).then(String::new);
         let detail = if kind == Some(Auth) || window.folder_trust() || message.trim().is_empty() {
             String::new()
         } else {
@@ -373,7 +374,11 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 Some(("Bash" | "execute", _)) | None => message,
                 Some((tool, _)) => tool,
             };
-            let shown = permission_text(status, &mut changes);
+            let shown = if kind == Some(Question) {
+                question_text(status, &mut changes)
+            } else {
+                permission_text(status, &mut changes)
+            };
             format!("\n```\n{}\n```", preview(&shown, 2400))
         };
         prompt.text = format!(
@@ -449,8 +454,10 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 prompt.choices.push(Answer::Select(labels));
             }
             let mut changes = CardChanges::default();
-            let shown = permission_text(&text, &mut changes);
-            let incomplete = shown != text || text.chars().count() > 900;
+            let shown = question_text(&text, &mut changes);
+            let incomplete = changes.hides_lines()
+                || text.chars().count() > 900
+                || discord_message_units(&shown) > 2400;
             let instruction = if multiple && record.is_some() {
                 "이 창의 여러 선택지를 여기서 보낼 수 없어요. 터미널에서 답해 주세요."
             } else if incomplete {
@@ -574,7 +581,7 @@ impl Card {
                     Answer::Select(labels) => {
                         let mut options = Vec::new();
                         for (i, label) in labels.iter().enumerate() {
-                            let title = format!("{}. {label}", i + 1);
+                            let title = format!("{}. {}", i + 1, choice_text(label).0);
                             let label: String = title.chars().take(45).collect();
                             options.push(json!({"value":i.to_string(),"label":label}));
                         }
@@ -586,7 +593,7 @@ impl Card {
                         continue;
                     }
                     Answer::Option(number, label) => {
-                        let label = format!("{number}. {label}");
+                        let label = format!("{number}. {}", choice_text(label).0);
                         (label.chars().take(40).collect(), "primary")
                     }
                 };
@@ -910,7 +917,8 @@ fn send<W: FnOnce()>(
     else {
         return Sent::Changed;
     };
-    let accepted = |label: &str| Sent::Confirmed(format!("‘{label}’ 답을 접수했어요."));
+    let accepted =
+        |label: &str| Sent::Confirmed(format!("‘{}’ 답을 접수했어요.", choice_text(label).0));
     let Some(record) = &window.record else {
         let (label, message) = match choice {
             Answer::Option(_, label) => (json!(label), accepted(label)),
@@ -1024,7 +1032,7 @@ fn send<W: FnOnce()>(
                 Answer::Trust | Answer::AllowOnce => return Sent::DeliveryUnknown,
                 Answer::Deny => return Sent::Elsewhere,
                 Answer::Option(number, label) if answer.as_str() == Some(label.as_str()) => {
-                    return Sent::Confirmed(format!("{number}. {label}"));
+                    return Sent::Confirmed(format!("{number}. {}", choice_text(label).0));
                 }
                 Answer::Option(..) if answer.is_string() => return Sent::Elsewhere,
                 _ => {}
@@ -1148,17 +1156,23 @@ impl Worker {
             }
         }
         self.lost = None;
-        let mut prompt = self.prompt(window.as_ref(), project).await?;
-        if let (Some(row), Some(p)) = (&row, &mut prompt) {
-            p.match_attachment(&row.card.prompt);
-        }
+        let prompt = self.prompt(window.as_ref(), project).await?;
         let now = window.zip(prompt);
         let http = crate::services::chat::outbound::bot_http::bot(&self.shared.http);
         let http = http.ok_or("discord client unavailable")?;
         if let Some(mut row) = row {
             self.nonce = Some(row.card.nonce.clone());
-            let same = now
+            let failed = now
                 .as_ref()
+                .filter(|(_, p)| p.previously_failed(&row.card.prompt))
+                .cloned()
+                .map(|(w, mut p)| {
+                    p.attachment_failed();
+                    (w, p)
+                });
+            let same = failed
+                .as_ref()
+                .or(now.as_ref())
                 .filter(|(w, p)| row.card.shows(self.boot, w, p));
             if let Some((w, _)) = same
                 && row.card.hook().is_some()
@@ -1297,7 +1311,9 @@ impl Worker {
         if !live {
             prompt.reported_at = card.prompt.reported_at;
         }
-        prompt.match_attachment(&card.prompt);
+        if prompt.previously_failed(&card.prompt) {
+            prompt.attachment_failed();
+        }
         let request = std::mem::replace(&mut prompt.request, card.prompt.request.clone());
         let same = match (hook, live) {
             (Some(id), _) => request.as_ref().is_some_and(|r| r.1 == id),

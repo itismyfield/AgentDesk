@@ -83,17 +83,7 @@ fn credential_command_mode(input: &str, strict: bool) -> bool {
     {
         return true;
     }
-    let words: Vec<_> = TOKENS
-        .find_iter(input)
-        .filter(|word| {
-            strict
-                || word.as_str() != "("
-                || !input[..word.start()]
-                    .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_')
-                    .ends_with('.')
-        })
-        .map(|word| word.as_str())
-        .collect();
+    let words: Vec<_> = TOKENS.find_iter(input).map(|word| word.as_str()).collect();
     let (mut command, mut wrapper, mut skip_argument) = (true, false, false);
     for (index, raw_word) in words.iter().enumerate() {
         if matches!(*raw_word, ";" | "&" | "|" | "(" | ")" | "\r" | "\n") {
@@ -213,9 +203,6 @@ fn short_reference(reference: &str) -> bool {
 }
 
 const ENV_KEY: &str = r#"\b[a-z0-9_]*(?:pass|pwd|auth|cred)[a-z0-9_]*['"]?[ \t]*=[ \t]*"#;
-static CREDENTIAL_ENV_KEY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!("(?i){ENV_KEY}")).expect("credential environment names"));
-
 fn mask_assigned_words<'a>(input: &'a str, key: &Regex) -> std::borrow::Cow<'a, str> {
     SHELL_WORDS.replace_all(input, |captures: &regex::Captures<'_>| {
         let word = &captures[0];
@@ -227,14 +214,60 @@ fn mask_assigned_words<'a>(input: &'a str, key: &Regex) -> std::borrow::Cow<'a, 
     })
 }
 
+struct CredentialPattern {
+    key: Regex,
+    pair: Regex,
+}
+
+impl CredentialPattern {
+    fn new(key: &str) -> Self {
+        Self {
+            key: Regex::new(&format!("(?i){key}")).expect("credential name"),
+            pair: Regex::new(&format!("(?i)({key})({WORD})")).expect("credential value"),
+        }
+    }
+}
+
+static USERPASS: LazyLock<CredentialPattern> = LazyLock::new(|| {
+    CredentialPattern::new(r#"(?:^|[\s;&|])(?:-u[ \t]*|--user(?:[ \t]*=[ \t]*|[ \t]+))"#)
+});
+static ENV_VALUE: LazyLock<CredentialPattern> = LazyLock::new(|| CredentialPattern::new(ENV_KEY));
+static PROSE: LazyLock<CredentialPattern> = LazyLock::new(|| {
+    CredentialPattern::new(
+        r#"(?:\b(?:password|passwd|secret|token|passphrase)\b(?:[ \t]+|[ \t]*[:=][ \t]*)|\b(?:pw|api[ _-]?key)\b(?:[ \t]*[:=][ \t]*|[ \t]+(?:is|was)\b[ \t]*)|비밀번호[ \t]*(?:는|은|[:=])[ \t]*)(?:(?:is\b|was\b|[:=])[ \t]*)*"#,
+    )
+});
+static FLAGS: LazyLock<CredentialPattern> = LazyLock::new(|| {
+    CredentialPattern::new(
+        r#"(?:^|[\s;&|])--(?:password|passwd|token|api[_-]?key|secret|client[_-]secret|cookie)(?:[ \t]*=[ \t]*|[ \t]+)"#,
+    )
+});
+static ASSIGNMENTS: LazyLock<CredentialPattern> = LazyLock::new(|| {
+    CredentialPattern::new(
+        r#"\b(?:[a-z0-9_-]*(?:password|passwd|token|secret|database_url|api[_-]?key|private[_-]?key)[a-z0-9_-]*|[a-z0-9_-]+[_-]key)['"]?[ \t]*[:=][ \t]*"#,
+    )
+});
+static POSITIONAL: LazyLock<CredentialPattern> = LazyLock::new(|| {
+    CredentialPattern::new(&format!(
+        r#"\b(?:sshpass[ \t]+-p|redis-cli[ \t]+-a|htpasswd[ \t]+-b[ \t]+{WORD}[ \t]+{WORD})[ \t]+"#
+    ))
+});
+static SPACED: LazyLock<CredentialPattern> = LazyLock::new(|| {
+    CredentialPattern::new(r#"\b[a-z0-9_]*(?:_authToken|secret_access_key)[ \t]+"#)
+});
+static BARE: LazyLock<CredentialPattern> = LazyLock::new(|| {
+    CredentialPattern::new(r#"\b(?:password|passwd|token|api[_-]?key|secret|bearer|basic)[ \t]+"#)
+});
+static USERINFO: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)([a-z][a-z0-9+.-]*://)([^\s/'"<>]*)@"#).expect("URL userinfo")
+});
+static QUERY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)([?&](?:x-amz-[a-z0-9-]+|sig(?:nature)?|token|api[_-]?key|secret|password|passwd|access[_-]?token)=)([^&#\s'"<>]*)"#).expect("signed URL query")
+});
+
 fn redact_userpass(input: &str) -> String {
-    static USERPASS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(
-            r"(?i)((?:^|[\s;&|])(?:-u[ \t]*|--user(?:[ \t]*=[ \t]*|[ \t]+)))({WORD})"
-        ))
-        .expect("user password arguments")
-    });
     USERPASS
+        .pair
         .replace_all(input, |captures: &regex::Captures<'_>| {
             if captures[2].contains(':') {
                 format!("{}***", &captures[1])
@@ -246,22 +279,12 @@ fn redact_userpass(input: &str) -> String {
 }
 
 fn redact_env(input: &str) -> String {
-    static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(r"(?i)({ENV_KEY})({WORD})"))
-            .expect("credential environment assignments")
-    });
-    let masked = mask_assigned_words(input, &CREDENTIAL_ENV_KEY);
-    ASSIGNMENT.replace_all(&masked, "${1}***").into_owned()
+    let masked = mask_assigned_words(input, &ENV_VALUE.key);
+    ENV_VALUE.pair.replace_all(&masked, "${1}***").into_owned()
 }
 
 fn redact_prose(input: &str) -> String {
-    static PROSE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(
-            r"(?i)((?:\b(?:password|passwd|secret|token|passphrase)\b(?:[ \t]+|[ \t]*[:=][ \t]*)|\b(?:pw|api[ _-]?key)\b(?:[ \t]*[:=][ \t]*|[ \t]+(?:is|was)\b[ \t]*)|비밀번호[ \t]*(?:는|은|[:=])[ \t]*)(?:(?:is\b|was\b|[:=])[ \t]*)*)({WORD})"
-        ))
-        .expect("credential prose")
-    });
-    PROSE.replace_all(input, "${1}***").into_owned()
+    PROSE.pair.replace_all(input, "${1}***").into_owned()
 }
 
 fn redact_extra_tokens(input: &str) -> String {
@@ -276,53 +299,23 @@ fn suppress_links(input: &str) -> String {
 }
 
 fn redact_credentials(input: &str) -> String {
+    static SHORT_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(r"(?i)((?:^|[\s;&|])-p)({WORD})")).expect("short password option")
+    });
     static ASSIGNED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)(?:password|passwd|token|secret|[a-z0-9_-]+[_-]key|api[_-]?key|private[_-]?key)['"]?[ \t]*[:=][ \t]*"#).expect("assigned credential word")
     });
-    static FLAGS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(
-            r"(?i)((?:^|[\s;&|])(?:--(?:password|passwd|token|api[_-]?key|secret|client[_-]secret)(?:[ \t]*=[ \t]*|[ \t]+)|-p))({WORD})"
-        )).expect("credential flags")
-    });
-    static ASSIGNMENTS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(
-            r#"(?i)(\b(?:[a-z0-9_-]*(?:password|passwd|token|secret)[a-z0-9_-]*|[a-z0-9_-]+[_-]key|api[_-]?key|private[_-]?key)['"]?[ \t]*[:=][ \t]*)({WORD})"#
-        )).expect("credential assignments")
-    });
-    static POSITIONAL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(
-            r"(?i)(\b(?:sshpass[ \t]+-p|redis-cli[ \t]+-a|htpasswd[ \t]+-b[ \t]+{WORD}[ \t]+{WORD})[ \t]+)({WORD})"
-        ))
-        .expect("credential argument values")
-    });
-    static SPACED: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(
-            r"(?i)(\b[a-z0-9_]*(?:_authToken|secret_access_key)[ \t]+)({WORD})"
-        ))
-        .expect("spaced credential keys")
-    });
-    static BARE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(
-            r"(?i)(\b(?:password|passwd|token|api[_-]?key|secret|bearer|basic)[ \t]+)({WORD})"
-        ))
-        .expect("credential words")
-    });
     let masked = mask_assigned_words(input, &ASSIGNED);
     let masked = crate::utils::redact::redact_sensitive_headers(&masked, "***");
-    let masked = FLAGS.replace_all(&masked, "${1}***");
-    let masked = ASSIGNMENTS.replace_all(&masked, "${1}***");
-    let masked = POSITIONAL.replace_all(&masked, "${1}***");
-    let masked = SPACED.replace_all(&masked, "${1}***");
-    BARE.replace_all(&masked, "${1}***").into_owned()
+    let masked = SHORT_PASSWORD.replace_all(&masked, "${1}***");
+    let masked = FLAGS.pair.replace_all(&masked, "${1}***");
+    let masked = ASSIGNMENTS.pair.replace_all(&masked, "${1}***");
+    let masked = POSITIONAL.pair.replace_all(&masked, "${1}***");
+    let masked = SPACED.pair.replace_all(&masked, "${1}***");
+    BARE.pair.replace_all(&masked, "${1}***").into_owned()
 }
 
 fn redact_urls(input: &str) -> String {
-    static USERINFO: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)([a-z][a-z0-9+.-]*://)[^\s/'"<>]*@"#).expect("URL userinfo")
-    });
-    static QUERY: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)([?&](?:x-amz-[a-z0-9-]+|sig(?:nature)?|token|api[_-]?key|secret|password|passwd|access[_-]?token)=)[^&#\s'"<>]*"#).expect("signed URL query")
-    });
     let masked = USERINFO.replace_all(input, "${1}***@");
     QUERY.replace_all(&masked, "${1}***").into_owned()
 }
@@ -466,7 +459,7 @@ fn mask_credentials(raw: &str) -> String {
 fn sanitized(raw: &str) -> Option<String> {
     let probe = raw.replace('\\', "");
     let lower = probe.to_ascii_lowercase();
-    let env_key = CREDENTIAL_ENV_KEY.find(&probe);
+    let env_key = ENV_VALUE.key.find(&probe);
     let credential_syntax = [
         "password",
         "passwd",
@@ -542,7 +535,7 @@ const SHOWN_CHARS: usize = 900;
 
 pub fn choice_text(text: &str) -> (String, bool) {
     let mut changes = CardChanges::default();
-    let shown = permission_text(text, &mut changes);
+    let shown = question_text(text, &mut changes);
     let shown: String = shown.chars().take(SHOWN_CHARS).collect();
     let whole = shown == text;
     (shown, whole)
@@ -591,63 +584,163 @@ fn registered_values(text: &str, at: &[usize], masks: &mut Masks) {
     }
 }
 
-fn value_end(raw: &str, start: usize) -> Option<usize> {
-    let line = raw[..start].rfind('\n').map_or(0, |i| i + 1);
-    let mut chars = raw[line..].char_indices();
-    let mut quote = None;
+fn shell_value(raw: &str, key: usize, start: usize) -> Option<usize> {
     let separator = |c| {
         matches!(
             c,
             ' ' | '\t' | '\r' | '\n' | ';' | '&' | '|' | '<' | '>' | '(' | ')'
         )
     };
+    let head = raw[..key].rfind(separator).map_or(0, |i| i + 1);
+    let query = raw[key..].starts_with(['?', '&']) || raw[..key].ends_with(['?', '&']);
+    let mut chars = raw[head..].char_indices();
+    let mut quotes: Vec<(char, usize)> = Vec::new();
     while let Some((i, c)) = chars.next() {
-        let at = line + i;
-        match (quote, c) {
-            (Some((q, open)), c) if c == q => {
+        let pos = head + i;
+        let top = quotes.last().copied();
+        if query
+            && pos >= start
+            && matches!(c, '&' | '#')
+            && top.is_none_or(|(_, open)| open < start)
+        {
+            return Some(pos);
+        }
+        match (top, c) {
+            (Some((close, open)), _) if c == close => {
+                quotes.pop();
                 if open < start
-                    && at >= start
+                    && pos >= start
+                    && quotes.is_empty()
                     && (chars.as_str().is_empty() || chars.as_str().starts_with(separator))
                 {
-                    return Some(at);
+                    return Some(pos);
                 }
-                quote = None;
             }
             (Some(('\'', _)), _) => {}
             (_, '\\') => {
                 chars.next()?;
             }
-            (None, '\'' | '"') => quote = Some((c, at)),
-            (None, '$') if at >= start && chars.as_str().starts_with('(') => return None,
-            (None, c) if at >= start && separator(c) => return Some(at),
+            (_, '`') => quotes.push(('`', pos)),
+            (_, '$') if chars.as_str().starts_with(['(', '{']) => {
+                let (_, opener) = chars.next()?;
+                quotes.push((if opener == '(' { ')' } else { '}' }, pos));
+            }
+            (Some(('"', _)), _) => {}
+            (_, '\'' | '"') => quotes.push((c, pos)),
+            (Some((')', _)), '(') => quotes.push((')', pos)),
+            (None, c) if pos >= start && separator(c) => return Some(pos),
             _ => {}
         }
     }
-    quote.is_none().then_some(raw.len())
+    quotes.is_empty().then_some(raw.len())
 }
 
-fn permission_masks(raw: &str) -> Masks {
+fn argument_masks(raw: &str, probe: &str, at: &[usize], command: bool, masks: &mut Masks) {
+    static HEADER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)((?:authorization|(?:set-)?cookie)[ \t]*:[ \t]*(?:(?:bearer|basic)[ \t]+)?)",
+        )
+        .unwrap()
+    });
+    static SHORT_OPTION: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)(?:^|[\s;&|])(-[pa][ \t]*|-[a-zA-Z]*?b[ \t]*)").unwrap());
+    let mut argument = |key: regex::Match<'_>, userpass: bool| {
+        let name = key.as_str().trim_end();
+        let from = key.start() + name.len();
+        let mut start = at[from - 1] + 1;
+        if from < key.end()
+            && (!name.ends_with('=') || name.ends_with(" =") || name.ends_with("\t="))
+        {
+            start = at[from];
+            while start < raw.len() && start <= at[key.end() - 1] {
+                if raw[start..].starts_with("\\\n") {
+                    start += 2;
+                } else if raw[start..].starts_with([' ', '\t']) {
+                    start += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        let key = at[key.end() - key.as_str().trim_start().len()];
+        match shell_value(raw, key, start) {
+            Some(end) if start < end && (!userpass || raw[start..end].contains(':')) => {
+                masks.push((start..end, Mask::Secret));
+            }
+            None => mark_lines(raw, start, start, masks),
+            _ => {}
+        }
+    };
+    for key in HEADER.find_iter(probe) {
+        argument(key, false);
+    }
+    let assignments = [&ASSIGNMENTS, &ENV_VALUE, &FLAGS, &POSITIONAL, &SPACED];
+    let arguments = [&PROSE, &BARE];
+    for rule in assignments
+        .into_iter()
+        .chain(arguments.into_iter().filter(|_| command))
+    {
+        for key in rule.key.find_iter(probe) {
+            argument(key, false);
+        }
+    }
+    for cap in QUERY.captures_iter(probe) {
+        argument(cap.get(1).unwrap(), false);
+    }
+    if command {
+        for key in USERPASS.key.find_iter(probe) {
+            argument(key, true);
+        }
+        for cap in SHORT_OPTION.captures_iter(probe) {
+            let key = cap.get(1).unwrap();
+            let line = probe[..key.start()]
+                .rsplit(['\n', ';', '&', '|', '('])
+                .next()
+                .unwrap();
+            let command = line
+                .split_whitespace()
+                .filter(|s| !s.contains('=') && !s.starts_with('-'))
+                .map(|s| s.rsplit('/').next().unwrap())
+                .find(|s| {
+                    !matches!(
+                        *s,
+                        "env" | "sudo" | "command" | "exec" | "nohup" | "time" | "doas"
+                    )
+                });
+            let flag = key.as_str().trim_end();
+            let credential = match command {
+                Some("curl" | "curl.exe") => flag.ends_with('b'),
+                Some("mysql" | "mysqladmin" | "mysqldump" | "mariadb") => key.as_str() == "-p",
+                Some("sshpass" | "mongo" | "mongosh") => flag == "-p",
+                Some("docker" | "podman") => {
+                    flag == "-p" && line.split_whitespace().any(|w| w == "login")
+                }
+                Some("redis-cli") => flag == "-a",
+                _ => false,
+            };
+            if credential {
+                argument(key, false);
+            }
+        }
+    }
+    for cap in USERINFO.captures_iter(probe) {
+        let Some(m) = cap.get(2).filter(|m| !m.is_empty()) else {
+            continue;
+        };
+        let start = at[m.start()];
+        let end = at[m.end() - 1] + 1;
+        match shell_value(raw, at[cap.get(0).unwrap().start()], start) {
+            Some(stop) if stop > start => masks.push((start..end.min(stop), Mask::Secret)),
+            None => mark_lines(raw, start, start, masks),
+            _ => {}
+        }
+    }
+}
+
+fn permission_masks(raw: &str, command: bool) -> Masks {
     static HOME: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)(?:[a-z]:[/\\]users[/\\]|/(?:users|home)/)[\p{L}\p{N}_.-]+"#).unwrap()
     });
-    static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"(?i)(?:\b(?:[a-z0-9_-]*(?:pass|pwd|auth|cred|token|secret|database_url|api[_-]?key|private[_-]?key)[a-z0-9_-]*|[a-z0-9_-]+[_-]key|pw|api key)[ \t]*[:=]|",
-            r"\b(?:password|passwd|token|api[_ -]?key|secret|passphrase|bearer|basic|[a-z0-9_]*(?:_authToken|secret_access_key))[ \t]+(?:(?:is|was)[ \t]+)?|",
-            r"비밀번호[ \t]*(?:는|은|[:=])|(?:^|[\s;&|])(?:--(?:client[_-]secret|password|passwd|token|api[_-]?key|secret|cookie)(?:[ \t]*=|[ \t]+))|",
-            r"\b(?:sshpass[ \t]+-p|redis-cli[ \t]+-a|htpasswd[ \t]+-b[ \t]+\S+[ \t]+\S+)[ \t]+|",
-            r"[?&](?:x-amz-[a-z0-9-]+|sig(?:nature)?)=)[ \t]*"
-        )).unwrap()
-    });
-    static SHORT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?m)(?:^|[\s;&|])(-[pP]|-[a-zA-Z]*?b[ \t]*|(?i:-u[ \t]*|--user(?:[ \t]*=[ \t]*|[ \t]+)))").unwrap()
-    });
-    static HEADER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)(?:authorization|(?:set-)?cookie)[ \t]*:[ \t]*(?:(?:bearer|basic)[ \t]+)?")
-            .unwrap()
-    });
-    static URL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"(?i)[a-z][a-z0-9+.-]*://([^\s/<>]+)@"#).unwrap());
     static BLOCK: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)-----BEGIN(?: ([^\r\n-]+)-----)?").unwrap());
     static WORDS: LazyLock<Regex> =
@@ -706,77 +799,7 @@ fn permission_masks(raw: &str) -> Masks {
             break;
         }
     }
-    for header in HEADER.find_iter(&probe) {
-        let name = original(header);
-        let before = &raw[..name.start];
-        let start = name.end;
-        let end = if before.ends_with(['\'', '"']) {
-            value_end(raw, name.start - 1).map(|end| {
-                if raw[..end].ends_with(['\'', '"']) {
-                    end - 1
-                } else {
-                    end
-                }
-            })
-        } else {
-            let mut end = start;
-            for line in raw[start..].split_inclusive('\n') {
-                if end > start && !line.starts_with([' ', '\t']) {
-                    break;
-                }
-                end += line.len();
-            }
-            Some(raw[..end].trim_end_matches(['\n', '\r']).len().max(start))
-        };
-        if let Some(end) = end {
-            if end > start {
-                masks.push((start..end, Mask::Secret));
-            }
-        } else {
-            mark_lines(raw, start, raw.len(), &mut masks);
-        }
-    }
-    for flag in SHORT.captures_iter(&probe) {
-        let flag = flag.get(1).unwrap();
-        let start = original(flag).end;
-        let cookie = flag.as_str().trim_end().ends_with('b');
-        if cookie && !lower.contains("curl") {
-            continue;
-        }
-        if let Some(end) = value_end(raw, start) {
-            if end > start
-                && (cookie
-                    || flag.as_str().eq_ignore_ascii_case("-p")
-                    || raw[start..end].contains(':'))
-            {
-                masks.push((start..end, Mask::Secret));
-            }
-        } else {
-            mark_lines(raw, start, raw.len(), &mut masks);
-        }
-    }
-    for key in PREFIX.find_iter(&probe) {
-        let mut start = original(key).end;
-        let tail = &raw[start..];
-        if tail.starts_with(['\n', '\r']) {
-            start = raw.len() - tail.trim_start().len();
-        }
-        if HEADER.is_match(key.as_str()) {
-            continue;
-        }
-        if raw[start..].starts_with("$(") {
-            mark_lines(raw, start, start, &mut masks);
-        } else if let Some(end) = value_end(raw, start) {
-            if end > start {
-                masks.push((start..end, Mask::Secret));
-            }
-        } else {
-            mark_lines(raw, start, raw.len(), &mut masks);
-        }
-    }
-    for c in URL.captures_iter(&probe) {
-        masks.push((original(c.get(1).unwrap()), Mask::Secret));
-    }
+    argument_masks(raw, &probe, &at, command, &mut masks);
     for word in WORDS.find_iter(&probe) {
         let s = word.as_str();
         let range = original(word);
@@ -790,39 +813,19 @@ fn permission_masks(raw: &str) -> Masks {
             masks.push((range, Mask::Secret));
         }
     }
-    let mut check = raw.as_bytes().to_vec();
-    for (range, _) in &masks {
-        for c in &mut check[range.clone()] {
-            if *c != b'\n' {
-                *c = 0;
-            }
-        }
-    }
-    let check = std::str::from_utf8(&check).unwrap();
-    let mut offset = 0;
-    for line in check.split_inclusive('\n') {
-        let line = line.trim_end_matches('\n');
-        let plain = line.replace(['\\', '\'', '"'], "");
-        let uncertain = |part: &str| {
-            let part = HEADER
-                .find(part)
-                .filter(|header| header.end() == part.len())
-                .map_or(part, |header| &part[..header.start()]);
-            let part = part.trim_end();
-            !part.is_empty() && (mask_credentials(part) != part || mask_raw_secrets(part) != part)
-        };
-        if [line, &plain].into_iter().any(|s| {
-            credential_executable_line(&s.replace('\0', " ")) || s.split('\0').any(uncertain)
-        }) {
-            mark_lines(raw, offset, offset + line.len(), &mut masks);
-        }
-        offset += line.len() + 1;
-    }
     masks
 }
 
 pub fn permission_text(raw: &str, changes: &mut CardChanges) -> String {
-    let mut masks = permission_masks(raw);
+    card_text(raw, changes, true)
+}
+
+pub fn question_text(raw: &str, changes: &mut CardChanges) -> String {
+    card_text(raw, changes, false)
+}
+
+fn card_text(raw: &str, changes: &mut CardChanges, command: bool) -> String {
+    let mut masks = permission_masks(raw, command);
     masks.sort_unstable_by_key(|(range, _)| range.start);
     let mut merged: Masks = Vec::new();
     for (range, kind) in masks {
@@ -957,7 +960,7 @@ fn credential_assignment(input: &str) -> bool {
     SHELL_WORDS.find_iter(input).any(|word| {
         shell_assignment_key(word.as_str()).is_some_and(|key| {
             let key = key.trim_start_matches(['(', '{']).replace("+=", "=");
-            CREDENTIAL_ENV_KEY.is_match(&key) || KEY.is_match(&key)
+            ENV_VALUE.key.is_match(&key) || KEY.is_match(&key)
         })
     })
 }
