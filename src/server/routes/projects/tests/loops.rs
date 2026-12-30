@@ -157,7 +157,7 @@ async fn a_project_stop_waits_for_an_unreachable_worker_pg() {
 async fn stop_with_session(started: bool, owner: &str) {
     use crate::domain::{ids::ChannelId, provider::ProviderKind};
     use crate::services::chat::{host_teardown_gate::test_support as host, mailbox_finish_turn};
-    let world = World::with_sessions().await;
+    let mut world = World::with_sessions().await;
     world.held.send_replace(true);
     world.project("code", thread()).await;
     world.add("code", "fix", "초안").await;
@@ -210,6 +210,7 @@ async fn stop_with_session(started: bool, owner: &str) {
             let waiting = site.get(path).await["project"].take();
             assert_eq!(waiting["control"], "stopping");
             assert_eq!(waiting["controls"]["sessions"], 1);
+            assert_eq!(waiting["controls"]["can_resume"], false);
             assert_eq!(waiting["controls"]["edit_denied"], "project_stopping");
         };
         still_waiting().await;
@@ -226,7 +227,10 @@ async fn stop_with_session(started: bool, owner: &str) {
     assert_eq!(stopped["controls"]["sessions"], 0);
     assert_eq!(stopped["controls"]["can_resume"], true);
     assert!(stopped["controls"]["edit_denied"].is_null());
-    site.done("POST", "/projects/code/resume", json!({"reason":"재개"}))
+    assert!(world.quiet());
+    world
+        .site
+        .done("POST", "/projects/code/resume", json!({"reason":"재개"}))
         .await;
     world.close(server).await;
 }
