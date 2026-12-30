@@ -10,7 +10,7 @@ const WHY: &str = "## 왜 하나요";
 const WHAT: &str = "## 무엇이 달라지나요";
 const DONE: &str = "## 완료 기준";
 const SUMMARY: &str = "<summary>자세한 내용</summary>";
-const PROGRESS: &str = "adk-progress:";
+pub(crate) const PROGRESS: &str = "adk-progress:";
 
 pub(super) fn progress_comment(body: &str) -> bool {
     body.lines()
@@ -40,40 +40,39 @@ static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
 static TASK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:(?:[-+*]|\d+[.)])\s+)?\[[ xX]?\]").unwrap());
 
-fn private_fragment(text: &str) -> Option<regex::Match<'_>> {
-    PRIVATE.find(text).or_else(|| {
-        HASH.find_iter(text)
-            .find(|m| m.as_str().bytes().any(|b| b.is_ascii_alphabetic()))
+pub(crate) fn report_line(line: Option<String>, title: bool) -> Option<String> {
+    line.filter(|text| {
+        (!title || !PREFIX.is_match(text.trim_start()))
+            && !text.contains(char::is_control)
+            && validate_public(text, ReadMode::Report).is_ok()
     })
 }
 
-fn starts_markup(text: &str) -> bool {
-    text.starts_with("# ") || text.starts_with("##") || text.starts_with('>') || TASK.is_match(text)
-}
-
-pub(crate) fn public_line(mut text: String) -> String {
-    while let Some(fragment) = private_fragment(&text) {
-        text.replace_range(fragment.range(), " 해당 항목 ");
-    }
-    let mut line = crate::utils::format::normalize_whitespace(&text);
-    if starts_markup(&line) || PREFIX.is_match(&line) {
-        line.insert_str(0, "신고 · ");
-    }
-    line
-}
-
-fn validate_public(text: &str) -> Result<()> {
+fn validate_public(text: &str, mode: ReadMode) -> Result<()> {
+    static API: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:^|[\s`(])/api(?:/(?:[a-zA-Z0-9_-]+|\{[a-zA-Z0-9_-]+\}))+").unwrap()
+    });
     ensure!(!text.trim().is_empty(), "빈 문장입니다. 내용을 적으세요.");
     ensure!(
         !text.contains(['\r', '\n']),
         "줄바꿈이 있습니다. 한 줄로 적으세요."
     );
+    let start = text.trim_start();
+    let heading = start.starts_with("# ") || start.starts_with("##") || start.starts_with('>');
     ensure!(
-        !starts_markup(text.trim_start()),
+        !heading && !TASK.is_match(start),
         "제목이나 체크 기호를 빼고 문장만 적으세요."
     );
+    let prose = match mode {
+        ReadMode::Report => API.replace_all(text, |m: &regex::Captures<'_>| m[0].replace('/', "·")),
+        _ => text.into(),
+    };
     ensure!(
-        private_fragment(text).is_none() && !text.contains(PROGRESS),
+        !PRIVATE.is_match(&prose)
+            && !text.contains(PROGRESS)
+            && !HASH
+                .find_iter(text)
+                .any(|m| m.as_str().bytes().any(|b| b.is_ascii_alphabetic())),
         "기계 표지·내부 이름·커밋·코드 위치·로그는 빼고 필요한 기록은 상세로 옮기세요."
     );
     Ok(())
@@ -118,19 +117,25 @@ fn literal(text: &str) -> String {
 
 impl IssueDraft {
     pub fn prepare(self) -> Result<PreparedIssue, Vec<String>> {
+        self.prepare_in(ReadMode::Publish)
+    }
+
+    pub(crate) fn prepare_report(self) -> Result<PreparedIssue, Vec<String>> {
+        self.prepare_in(ReadMode::Report)
+    }
+
+    fn prepare_in(self, mode: ReadMode) -> Result<PreparedIssue, Vec<String>> {
         let mut errors = Vec::new();
         let title = self.title.trim().to_string();
         if title.is_empty() {
             errors.push("title is required".into());
         } else if PREFIX.is_match(&title) {
             errors.push("title · 분류 접두어를 labels로 옮기고 달라지는 점을 적으세요.".into());
-        } else if let Err(e) = validate_public(&self.title) {
+        } else if let Err(e) = validate_public(&self.title, mode) {
             errors.push(format!("title · {e}"));
         }
-        let summary = self.summary.as_deref().unwrap_or(&title);
-        if self.summary.is_some()
-            && let Err(e) = validate_public(summary)
-        {
+        let summary = self.summary.as_deref();
+        if let Some(Err(e)) = summary.map(|s| validate_public(s, mode)) {
             errors.push(format!("summary · {e}"));
         }
         let background = self.background.trim();
@@ -139,18 +144,18 @@ impl IssueDraft {
         }
         for (i, line) in self.background.lines().enumerate() {
             if !line.trim().is_empty()
-                && let Err(e) = validate_public(line)
+                && let Err(e) = validate_public(line, mode)
             {
                 errors.push(format!("background {}줄 · {e}", i + 1));
             }
         }
-        let summary = summary.trim();
+        let summary = summary.unwrap_or(&title).trim();
         let mut lines = vec![[summary, "", WHY, background, "", WHAT].join("\n")];
         if self.content.is_empty() {
             errors.push("content must contain at least one item".into());
         }
         for (i, text) in self.content.iter().enumerate() {
-            if let Err(e) = validate_public(text) {
+            if let Err(e) = validate_public(text, mode) {
                 errors.push(format!("content[{i}] · {e}"));
             }
             lines.push(format!("- {}", text.trim()));
@@ -178,7 +183,7 @@ impl IssueDraft {
                 errors.push(format!(
                     "dod[{i}] ({n}번째) · 진행 표지 없이 원문을 적으세요."
                 ));
-            } else if let Err(e) = validate_public(display) {
+            } else if let Err(e) = validate_public(display, mode) {
                 errors.push(format!(
                     "dod[{i}] ({n}번째) · {e} dod_summaries의 {n}번에 표시문을 넣으세요."
                 ));
@@ -202,28 +207,26 @@ impl IssueDraft {
             ));
         }
         let mut labels: Vec<String> = Vec::new();
+        let mut assigned = false;
         for label in self.labels.iter().map(|l| l.trim()) {
             if label.is_empty() || labels.iter().any(|s| s.eq_ignore_ascii_case(label)) {
                 continue;
             }
+            let agent = label.to_ascii_lowercase().starts_with("agent:");
             if label.contains([',', '\r', '\n'])
-                || (label.to_ascii_lowercase().starts_with("agent:")
-                    && (label[6..].trim().is_empty()
-                        || labels
-                            .iter()
-                            .any(|s| s.to_ascii_lowercase().starts_with("agent:"))))
+                || (agent && (assigned || label[6..].trim().is_empty()))
             {
                 errors
                     .push("labels · 라벨을 한 개씩 적고 agent: 담당자를 하나만 지정하세요.".into());
             }
+            assigned |= agent;
             labels.push(label.to_owned());
         }
         if !errors.is_empty() {
             return Err(errors);
         }
         let body = lines.join("\n");
-        let parsed =
-            read_criteria(&body, ReadMode::Publish).map_err(|e| vec![format!("body · {e}")])?;
+        let parsed = read_criteria(&body, mode).map_err(|e| vec![format!("body · {e}")])?;
         if !parsed.is_some_and(|criteria| criteria.iter().map(|c| &c.text).eq(&self.dod)) {
             return Err(vec![
                 "dod · 본문에서 원문을 복원할 수 없습니다. 기준과 줄바꿈을 확인하세요.".into(),
@@ -257,6 +260,7 @@ fn checkbox(line: &str) -> Option<(bool, &str)> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReadMode {
     Publish,
+    Report,
     Sync,
 }
 
@@ -268,7 +272,7 @@ struct Document<'a> {
 }
 
 fn scan(body: &str, mode: ReadMode) -> Document<'_> {
-    let publishing = mode == ReadMode::Publish;
+    let publishing = mode != ReadMode::Sync;
     let mut doc = Document::default();
     let mut lines = body.split_inclusive('\n').enumerate().peekable();
     let mut details = Vec::new();
@@ -400,7 +404,7 @@ pub(super) fn acceptance(body: &str) -> Result<Option<Vec<Criterion>>> {
 }
 
 fn read_criteria(body: &str, mode: ReadMode) -> Result<Option<Vec<Criterion>>> {
-    let publishing = mode == ReadMode::Publish;
+    let publishing = mode != ReadMode::Sync;
     let doc = scan(body, mode);
     let visible = doc.visible;
     let has = |heading: &str| visible.iter().any(|(_, line)| line.trim() == heading);
@@ -462,7 +466,8 @@ fn read_criteria(body: &str, mode: ReadMode) -> Result<Option<Vec<Criterion>>> {
                         line.chars().count() <= 100,
                         "{pos}줄 · 완료 기준을 100자 이내로 줄이고 원문을 접으세요."
                     );
-                    validate_public(criterion).map_err(|e| anyhow::anyhow!("{pos}줄 · {e}"))?;
+                    validate_public(criterion, mode)
+                        .map_err(|e| anyhow::anyhow!("{pos}줄 · {e}"))?;
                 }
                 rows.push((checked, criterion));
             } else if publishing
@@ -479,7 +484,7 @@ fn read_criteria(body: &str, mode: ReadMode) -> Result<Option<Vec<Criterion>>> {
                 section != 0 || count == 0,
                 "{pos}줄 · 요약은 한 줄만 적으세요."
             );
-            validate_public(line).map_err(|e| anyhow::anyhow!("{pos}줄 · {e}"))?;
+            validate_public(line, mode).map_err(|e| anyhow::anyhow!("{pos}줄 · {e}"))?;
             count += 1;
         } else if TASK.is_match(text) || text.starts_with("## DoD") {
             bail!("{pos}줄 · 체크 목록을 완료 기준 한 곳에 모으세요.");
@@ -547,6 +552,21 @@ mod tests {
 
     #[test]
     fn public_fields_reject_metadata_and_injected_tasks() {
+        let route = "GET /api/docs/kanban 응답을 확인한다";
+        assert!(draft(route).prepare().is_err());
+        assert!(draft(route).prepare_report().is_ok());
+        for private in [
+            "src/main.rs",
+            "abcdeff",
+            " error 발생",
+            "adk-progress:start",
+        ] {
+            assert!(
+                draft(&format!("{route} {private}"))
+                    .prepare_report()
+                    .is_err()
+            );
+        }
         let mut conflict = draft("보인다");
         conflict.labels = vec!["agent:first".into(), "Agent:second".into()];
         assert!(conflict.prepare().unwrap_err()[0].contains("labels"));
