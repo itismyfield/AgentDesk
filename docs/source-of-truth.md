@@ -105,13 +105,13 @@ Memento is the single canonical memory store. The file-based SAK/SAM/LTM skills 
 
 ### API friction reports
 
-Run this command during the affected Discord conversation. Omit private data.
+Run this command during the affected conversation, including one started by a decision card, iMessage or API input. Omit private data.
 
 ```sh
 agentdesk api POST /api/friction '{"endpoint":"GET /api/agents","friction_type":"missing-docs","summary":"Missing response fields"}'
 ```
 
-`endpoint`, `friction_type` and `summary` are required. Only `workaround` and `suggested_fix` are optional. The server returns HTTP 400 for missing or blank required values and for unknown fields. The service shortens text to 240 characters and the type to 80. The CLI forwards its inherited execution identifier. The server resolves the active agent, channel or thread, and turn. A call outside a live conversation returns HTTP 403. Chat text never submits a report.
+`endpoint`, `friction_type` and `summary` are required. Only `workaround` and `suggested_fix` are optional. The server returns HTTP 400 for missing or blank required values and for unknown fields. The service shortens text to 240 characters and the type to 80. The CLI forwards its inherited execution identifier. The server resolves the active agent, channel or thread, and turn. A call outside a live conversation returns HTTP 403. An unbound session returns HTTP 400. A database failure during lookup or storage returns HTTP 503. Chat text never submits a report.
 
 `stored` is true on insertion and false on a repeat of the same normalized endpoint and type in that turn. The first report wakes maintenance to create a GitHub issue. Later reports share its link. Maintenance also checks pending reports at leader startup and every five minutes. The public issue omits task context and masks private identifiers. See the [publication transitions](statecharts/i12963/ApiFriction.report.md) for locking and recovery. Historical reports through 2026-12-30 20:22 KST are covered by #12963.
 

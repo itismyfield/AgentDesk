@@ -4785,7 +4785,7 @@
   },
   {
     "category": "ops",
-    "description": "Use agentdesk api during a live Discord conversation to report missing or misleading API documentation. The server identifies the agent, channel or thread, and turn. Omit private data. The same normalized endpoint and friction type in a turn return stored=false. Missing or blank required values and unknown fields return 400. Calls outside an active conversation return 403.",
+    "description": "Use agentdesk api during a live conversation to report missing or misleading API documentation. This includes turns started by decision cards, iMessage or API input. The server identifies the agent, channel or thread, and turn. Omit private data. The same normalized endpoint and friction type in a turn return stored=false. Missing or blank required values, unknown fields and unbound sessions return 400. Calls outside an active conversation return 403. Database failures return 503.",
     "error_example": {
       "request": {
         "body": {

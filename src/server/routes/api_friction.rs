@@ -1,6 +1,6 @@
 use super::respond;
 use crate::app_state::AppState;
-use crate::db::session_agent_resolution::{SessionAgentEvidence, resolve_session_agent_pg};
+use crate::db::session_agent_resolution::{SessionAgentEvidence, try_resolve_session_agent_pg};
 use crate::domain::ids::ChannelId;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::api_friction::{
@@ -26,7 +26,7 @@ fn inactive() -> AppError {
     AppError::new(
         StatusCode::FORBIDDEN,
         ErrorCode::Policy,
-        "Run agentdesk api from an active Discord conversation turn",
+        "Run agentdesk api from an active conversation turn",
     )
 }
 
@@ -58,7 +58,7 @@ pub(super) async fn report(
     let registry = state.health_registry.as_deref().ok_or_else(inactive)?;
     let (channel_id, turn_id) = active_turn(registry, &session).await?;
     let parent = known_thread_parent(channel_id).map(|id| id.to_string());
-    let agent = resolve_session_agent_pg(
+    let agent = try_resolve_session_agent_pg(
         pool,
         SessionAgentEvidence {
             session_key: Some(&session.session_key),
@@ -68,6 +68,7 @@ pub(super) async fn report(
         },
     )
     .await
+    .map_err(respond::database_unavailable)?
     .ok_or_else(|| AppError::bad_request("No agent is bound to the current session"))?;
     let context = ApiFrictionRecordContext {
         agent_id: &agent,
@@ -115,9 +116,8 @@ async fn active_turn(
         .ok_or_else(inactive)?;
     let message = snapshot
         .active_user_message_id
-        .filter(|id| {
-            crate::domain::human_input::is_discord_key(id.get())
-                && !snapshot.active_turn_kind.is_background()
+        .filter(|_| {
+            !snapshot.active_turn_kind.is_background()
                 && snapshot.active_turn_nonce.as_deref() == Some(session.active_turn_nonce.as_str())
                 && snapshot
                     .cancel_token
