@@ -229,6 +229,14 @@ pub(super) async fn require_owner(
     state: &DashboardState,
     headers: &HeaderMap,
 ) -> AppResult<SignedIn> {
+    require_connected(state, headers, true).await
+}
+
+pub(super) async fn require_connected(
+    state: &DashboardState,
+    headers: &HeaderMap,
+    owner_only: bool,
+) -> AppResult<SignedIn> {
     let session_required = || {
         refusal(
             StatusCode::FORBIDDEN,
@@ -238,7 +246,9 @@ pub(super) async fn require_owner(
         )
     };
     match resolve(state, headers).await {
-        Ok(RequestActor::User(user)) if user.is_owner => Ok(*user),
+        Ok(RequestActor::User(user)) if user.is_owner || (!owner_only && user.is_connected) => {
+            Ok(*user)
+        }
         Ok(RequestActor::User(_)) => Err(refusal(
             StatusCode::FORBIDDEN,
             ErrorCode::Policy,

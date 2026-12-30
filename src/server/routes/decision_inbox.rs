@@ -9,7 +9,9 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::etag::revalidated;
-use super::request_actor::{DashboardState, OriginRule, SignedIn, require_owner, same_origin};
+use super::request_actor::{
+    DashboardState, OriginRule, SignedIn, require_connected, same_origin, signed_in,
+};
 use super::respond::{
     cursor_position, database_unavailable, default_limit, next_cursor, page_limit, refusal,
     strict_body, strict_query,
@@ -95,6 +97,28 @@ pub(super) struct InboxQuery {
     cursor: Option<String>,
 }
 
+fn viewer(session: &Option<SignedIn>) -> Option<&str> {
+    session
+        .as_ref()
+        .filter(|s| s.is_connected)
+        .map(|s| s.user.discord_user_id.as_str())
+}
+
+fn personal(session: Option<SignedIn>, mut response: Response) -> AppResult<Response> {
+    use axum::http::{HeaderValue, header};
+    response
+        .headers_mut()
+        .append(header::VARY, HeaderValue::from_static("Cookie"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    Ok(match session {
+        Some(s) => s.answer(response),
+        None => response,
+    })
+}
+
 pub(super) async fn list(
     State(state): State<DashboardState>,
     headers: HeaderMap,
@@ -102,22 +126,27 @@ pub(super) async fn list(
 ) -> AppResult<Response> {
     let query = strict_query(query)?;
     let limit = page_limit(query.limit)?;
-    let scope = json!(query.status.lifecycle());
+    let session = signed_in(&state, &headers).await?;
+    let who = viewer(&session);
+    let scope = json!([query.status.lifecycle(), who]);
     let before = cursor_position(&scope, query.cursor.as_deref())?;
     let pool = state.pool()?;
     let (open_count, mut decisions) =
-        inbox::page(pool, query.status.lifecycle(), before, query.limit + 1)
+        inbox::page(pool, query.status.lifecycle(), before, query.limit + 1, who)
             .await
             .map_err(database_unavailable)?;
     let at = |last: &Entry| json!([last.created_at, last.request_id]);
     let next_cursor = next_cursor(&mut decisions, limit, &scope, at);
-    revalidated(
-        &headers,
-        DecisionPageResponse {
-            open_count,
-            decisions,
-            next_cursor,
-        },
+    personal(
+        session,
+        revalidated(
+            &headers,
+            DecisionPageResponse {
+                open_count,
+                decisions,
+                next_cursor,
+            },
+        )?,
     )
 }
 
@@ -128,17 +157,37 @@ pub(super) async fn detail(
 ) -> AppResult<Response> {
     let id = Uuid::try_parse(&request_id).map_err(|_| not_found())?;
     let pool = state.pool()?;
-    let decision = inbox::detail(pool, id)
+    let session = signed_in(&state, &headers).await?;
+    let decision = inbox::detail(pool, id, viewer(&session))
         .await
         .map_err(database_unavailable)?
         .ok_or_else(not_found)?;
-    revalidated(&headers, DecisionDetailResponse { decision })
+    personal(
+        session,
+        revalidated(&headers, DecisionDetailResponse { decision })?,
+    )
 }
 
-async fn asked(pool: &PgPool, request_id: &str) -> AppResult<RequestRow> {
+async fn asked(pool: &PgPool, request_id: &str, actor: &SignedIn) -> AppResult<RequestRow> {
     let id = Uuid::try_parse(request_id).map_err(|_| not_found())?;
     let request = requests::load(pool, id).await;
-    request.map_err(database_unavailable)?.ok_or_else(not_found)
+    let request = request
+        .map_err(database_unavailable)?
+        .ok_or_else(not_found)?;
+    if request.recipient.as_ref() != Some(&actor.user.discord_user_id) {
+        if request.scope == "dm" {
+            return Err(not_found());
+        }
+        if !actor.is_owner {
+            return Err(refusal(
+                StatusCode::FORBIDDEN,
+                ErrorCode::Policy,
+                "owner_required",
+                "only the recipient or owner may answer",
+            ));
+        }
+    }
+    Ok(request)
 }
 
 async fn admit(
@@ -191,7 +240,7 @@ pub(super) async fn select(
     body: Result<Json<Selection>, JsonRejection>,
 ) -> AppResult<Response> {
     same_origin(&origin, &headers)?;
-    let owner = require_owner(&state, &headers).await?;
+    let owner = require_connected(&state, &headers, false).await?;
     let answer = record_selection(&state, &owner, &request_id, body).await;
     Ok(owner.answer(answer))
 }
@@ -207,7 +256,7 @@ async fn record_selection(
         Selection::Many { option_ordinals } => option_ordinals,
     };
     let pool = state.pool()?;
-    let request = asked(pool, request_id).await?;
+    let request = asked(pool, request_id, owner).await?;
     let mut picks: Vec<i16> = (1..=request.options.len() as i16).collect();
     picks.retain(|n| wanted.contains(&i64::from(*n)));
     if picks.len() != wanted.len() || (picks.len() != 1 && !request.multiple) {
@@ -224,7 +273,7 @@ async fn record_selection(
         Admission::Closed => return Err(closed()),
         Admission::NotPublished => return Err(not_published()),
     };
-    let now = inbox::entry(pool, request.request_id)
+    let now = inbox::entry(pool, request.request_id, Some(&owner.user.discord_user_id))
         .await
         .map_err(database_unavailable)?
         .ok_or_else(not_found)?;
@@ -262,7 +311,7 @@ pub(super) async fn opine(
     body: Result<Json<Opinion>, JsonRejection>,
 ) -> AppResult<Response> {
     same_origin(&origin, &headers)?;
-    let owner = require_owner(&state, &headers).await?;
+    let owner = require_connected(&state, &headers, false).await?;
     let answer = record_opinion(&state, &owner, &request_id, body).await;
     Ok(owner.answer(answer))
 }
@@ -284,7 +333,7 @@ async fn record_opinion(
         ));
     }
     let pool = state.pool()?;
-    let request = asked(pool, request_id).await?;
+    let request = asked(pool, request_id, owner).await?;
     let key = Some(said.idempotency_key);
     let (status, recorded, event_id) =
         match admit(pool, &request, owner, key, None, &said.text).await? {

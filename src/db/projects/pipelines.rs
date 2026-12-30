@@ -215,7 +215,7 @@ pub(super) const FINDINGS: &str = "attempts AS (
                 UNION ALL SELECT 'overruled' WHERE r.id IN (SELECT id FROM redone UNION SELECT id FROM later
                     UNION SELECT id FROM judged WHERE outcome='failed' AND accepted_by<>made)
                 UNION ALL SELECT 'question' WHERE EXISTS (
-                    SELECT 1 FROM decision_requests q JOIN decision_publications p USING(request_id)
+                    SELECT 1 FROM decision_requests q JOIN decision_publication_status p USING(request_id)
                     WHERE q.stage_run_id=r.id AND p.state='disabled' AND nullif(p.forum_message_id,'') IS NOT NULL)
             ) signal
             WHERE i.project_id=$1 AND i.eval IS NULL AND v.project_id=$1 AND v.revision=$2

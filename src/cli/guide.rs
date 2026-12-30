@@ -85,6 +85,8 @@ fn operation(topic: &str) -> Option<String> {
 
 `{"agent_id":"ID","target":{"channel_id":"123"},"ref":"report-format","title":"결과를 어떻게 받을까요?","options":[{"label":"표"},{"label":"요약문"}]}`
 
+기본은 포럼과 수신자 DM이다. 소유자에게만 보내려면 `"recipient":{"dm_only":"owner"}`를 추가한다. 등록된 사용자에게만 보낼 때는 owner 대신 Discord 사용자 ID를 적는다. DM 발송이 거절되면 dm_error가 나온다. DM 전용 요청은 포럼에 옮기지 않는다.
+
 `agentdesk decision ask --json-file ask.json`으로 보내면 CLI가 소유자 헤더를 관리한다. 같은 요청을 재시도할 때는 ref와 내용을 유지한다. 기본적으로 답은 세션으로 돌아오며 `agentdesk decision get report-format`으로도 확인할 수 있다. 선택한 결정을 처리한 뒤 같은 요청의 결과를 `agentdesk decision result report-format "처리를 완료했어요."`로 적으면 결과 한 줄을 남기고 닫는다. 여러 건은 요청과 결과를 한 쌍씩 이어 적는다. 오류가 나면 그 쌍에서 멈추고 같은 결과로 다시 실행해도 중복되지 않는다."#
         }
         "commands" | "session" => {
