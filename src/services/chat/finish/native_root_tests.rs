@@ -2276,6 +2276,7 @@ pub(in crate::services::chat) mod restarted_stop_tests {
         Ended,
         FinishedLive,
         Unmatched,
+        Mixed,
         NotBusy,
         Aborted,
         Late,
@@ -2302,6 +2303,8 @@ pub(in crate::services::chat) mod restarted_stop_tests {
             &[
                 (Rex, Claude, Reply::FinishedLive),
                 (HerdrCore, Codex, Reply::FinishedLive),
+                (Rex, Claude, Reply::Unmatched),
+                (HerdrCore, Claude, Reply::Mixed),
             ],
         );
     }
@@ -2484,7 +2487,10 @@ pub(in crate::services::chat) mod restarted_stop_tests {
                 Reply::First => 1,
                 _ => 4,
             };
-            let unmatched = matches!(reply, Reply::Unmatched | Reply::NotBusy | Reply::Writer);
+            let unmatched = matches!(
+                reply,
+                Reply::Unmatched | Reply::Mixed | Reply::NotBusy | Reply::Writer
+            );
             let f = runtime.block_on(record_input(&before, &case, dir, &record, count, unmatched));
             if unmatched
                 || matches!(
@@ -2497,7 +2503,17 @@ pub(in crate::services::chat) mod restarted_stop_tests {
                 use crate::services::turn_orchestrator::test_support::queue_item;
                 let (turn, token) = runtime.block_on(b2b_active(&f, &before));
                 let state = token.prepare_hosted_interrupt(provider.clone(), &record.owner);
-                state.submission.lock().unwrap().submission = HostedSubmission::Submitted;
+                if *provider == Claude && unmatched {
+                    use crate::services::claude_tui::host_input::InputRun;
+                    use crate::services::provider::cancel_token_claude_interrupt::HostedTurnStart;
+                    use crate::services::provider::hosted_before_start::claude_observed_input;
+                    let mut start =
+                        HostedTurnStart::at_end_of(&record.execution_nonce, &case.path, None);
+                    start.offset = f.ticket.source.as_ref().unwrap().offset;
+                    claude_observed_input(Some(&token), || start, || InputRun::Applied).unwrap();
+                } else {
+                    state.submission.lock().unwrap().submission = HostedSubmission::Submitted;
+                }
                 let mailbox = before.mailbox(case.channel);
                 let next = queue_item(channel, 1_430_000_000_000_000_000 + n, 7, 1, ORIGINAL);
                 let ticket = admission::AdmissionTicket::new();
@@ -2543,7 +2559,26 @@ pub(in crate::services::chat) mod restarted_stop_tests {
                     case.append_claude_row(json!({"type":"system","subtype":"turn_duration"}));
                 }
                 core.world().sessions[0].report("idle");
+                if *provider == Claude && unmatched {
+                    runtime.block_on(before.native_effects().settle_idle(case.channel, &token));
+                    assert!(runtime.block_on(mailbox.has_active_turn()).unwrap());
+                }
                 match reply {
+                    Reply::Mixed => {
+                        case.append_claude_row(json!({"type":"user","uuid":"other","sessionId":"parent",
+                            "timestamp":chrono::Utc::now(),"message":{"role":"user","content":"direct"}}));
+                        case.append_claude_row(part(9));
+                        case.append_claude_row(json!({"type":"system","subtype":"turn_duration"}));
+                        assert!(matches!(
+                            stop(),
+                            CommandStop::Hosted(result) if result.observation().reason == Some("idle")
+                        ));
+                        assert!(
+                            runtime.block_on(mailbox.has_active_turn()).unwrap()
+                                && wakes().is_empty()
+                        );
+                        continue;
+                    }
                     Reply::NotBusy => {
                         use crate::services::chat::input::start::test_support::{
                             handoff_for_test, owner_input::busy_source::RunningTarget,

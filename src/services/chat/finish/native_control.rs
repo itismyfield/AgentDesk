@@ -63,42 +63,71 @@ pub(super) async fn idle_attempt(
     matching.next().is_none().then_some(attempt)
 }
 
-pub(super) async fn ended_codex(
+pub(super) enum IdleProof {
+    Observed(Idle),
+    ClaudeStop(u64),
+}
+
+fn ended_codex(
+    submitted: &crate::services::provider::cancel_token_claude_interrupt::HostedTurnStart,
+    start: u64,
+    turn: &str,
+) -> bool {
+    submitted
+        .codex_own_turn()
+        .is_ok_and(|own| own.started_at == start && own.turn_id == turn)
+}
+
+pub(super) async fn ended_hosted(
     owner: &ChannelOwner,
     mailbox: Option<ChannelMailboxHandle>,
     hash: &str,
     origin: &NoticeOrigin,
     current: &Observation,
-    idle: Option<Idle>,
+    idle: Option<IdleProof>,
 ) -> Option<AttemptId> {
     use crate::services::provider::cancel_token_claude_interrupt::HostedSubmission;
-    let Idle::Codex { start, turn } = idle? else {
-        return None;
+    let (provider, start, turn) = match idle? {
+        IdleProof::Observed(Idle::Source) => return None,
+        IdleProof::Observed(Idle::Codex { start, turn }) => ("codex", start, Some(turn)),
+        IdleProof::ClaudeStop(start) => ("claude", start, None),
     };
     let mailbox = mailbox?;
     let token = mailbox.cancel_token().await.ok()??;
     let state = token.hosted_interrupt_state()?;
     let submitted = state.turn_start.get()?.clone();
     let source = &origin.record.source;
-    let input = state
+    let (submission, execution) = state
         .submission
         .try_lock()
         .ok()
         .map(|i| (i.submission, i.execution.clone()))?;
     let file = (source.dev, source.ino);
-    if input.0 != HostedSubmission::Submitted
-        || input.1.is_some_and(|n| n != submitted.execution_nonce)
-        || state.owner.provider != "codex"
+    if submission != HostedSubmission::Submitted
+        || execution
+            .as_deref()
+            .is_some_and(|n| n != submitted.execution_nonce)
+        || state.owner.provider != provider
         || state.owner.discord_token_hash != hash
         || state.owner.logical_key != origin.logical_session
         || submitted.execution_nonce != origin.execution_nonce
         || submitted.source != source.path
         || submitted.file.is_some_and(|f| f != file)
-        || state.seen_turn_id().is_some_and(|id| id != turn)
     {
         return None;
     }
-    let (id, ticket) = idle_attempt(owner, "codex", &mailbox, &token).await?;
+    if let Some(turn) = &turn {
+        if state.seen_turn_id().is_some_and(|id| id != *turn) {
+            return None;
+        }
+    } else if !state.user_stop.load(std::sync::atomic::Ordering::Acquire)
+        || execution.is_none()
+        || submitted.file.is_none()
+        || submitted.offset > start
+    {
+        return None;
+    }
+    let (id, ticket) = idle_attempt(owner, provider, &mailbox, &token).await?;
     let registered = ticket.source.as_ref()?;
     if state.owner.channel_id != ticket.channel_id.to_string()
         || ticket.key.execution_nonce()? != submitted.execution_nonce
@@ -110,10 +139,15 @@ pub(super) async fn ended_codex(
     }
     let through = origin.record.end;
     tokio::task::spawn_blocking(move || {
-        let own = submitted.codex_own_turn().ok()?;
-        (own.started_at == start
-            && own.turn_id == turn
-            && std::fs::metadata(&submitted.source).ok()?.len() == through)
+        if let Some(turn) = &turn
+            && !ended_codex(&submitted, start, turn)
+        {
+            return None;
+        }
+        let meta = std::fs::metadata(&submitted.source).ok()?;
+        (meta.len() == through
+            && (provider == "codex"
+                || crate::services::tui_o::shadow::capture::file_identity(&meta) == file))
             .then_some(id)
     })
     .await
