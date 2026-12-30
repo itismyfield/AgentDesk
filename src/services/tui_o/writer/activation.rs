@@ -73,6 +73,9 @@ pub(crate) fn activate_prelaunch(
     candidate: &Candidate,
     settled: impl FnOnce() -> Result<(Vec<InitSource>, u64), String>,
 ) -> Result<(), String> {
+    if let Some(detail) = facts.transient_blocker() {
+        return Err(detail);
+    }
     let plan = || {
         precheck()?;
         settled().map(|(sources, floor)| (sources, Some(floor)))
@@ -108,17 +111,17 @@ fn activate_as(
     );
     if !matches!(*adoption, Adoption::Pending | Adoption::Deferred) {
         candidate.settle_first();
+        tracing::info!(
+            channel,
+            adoption = ?*adoption,
+            lock_wait_us = locked.duration_since(asked).as_micros() as u64,
+            lock_held_us = locked.elapsed().as_micros() as u64,
+            check_us = spent.check,
+            write_us = spent.write,
+            settle_us = spent.settle,
+            "[tui_o] first activation decided the adoption"
+        );
     }
-    tracing::info!(
-        channel,
-        adoption = ?*adoption,
-        lock_wait_us = locked.duration_since(asked).as_micros() as u64,
-        lock_held_us = locked.elapsed().as_micros() as u64,
-        check_us = spent.check,
-        write_us = spent.write,
-        settle_us = spent.settle,
-        "[tui_o] first activation decided the adoption"
-    );
     result
 }
 

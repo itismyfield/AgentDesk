@@ -18,7 +18,17 @@ use crate::services::tui_o::channel_policy::{Adoption, Candidate, Site};
 use crate::services::tui_o::cutover;
 use crate::services::tui_o::ownership::{GatewayObservation, OwnershipGate};
 use crate::services::tui_o::shadow::ShadowProvider;
-use crate::services::tui_o::store::ChannelStore;
+use crate::services::tui_o::store::{ChannelStore, OStore};
+
+pub(super) struct Waiting<'a, I: HostIo> {
+    pub(super) io: &'a I,
+    pub(super) channel: u64,
+    pub(super) provider: ShadowProvider,
+    pub(super) candidate: &'a Candidate,
+    pub(super) gate: &'a OwnershipGate,
+    pub(super) store: &'a OStore,
+    pub(super) log: &'a I::Bindings,
+}
 
 mod activation_io;
 mod child_retirement;

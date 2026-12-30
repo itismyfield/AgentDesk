@@ -822,7 +822,6 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
         Err(WriterStarting)
     );
     assert!(f.harness.store.read_init(CH).unwrap().is_none());
-    f.stop_host().await;
 
     sqlx::query("DELETE FROM sessions WHERE session_key = 'neighbor:same-provider' AND provider = 'claude' AND channel_id = $1")
         .bind(CH.to_string())
@@ -835,14 +834,16 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
             .unwrap()
     );
     f.io.busy.store(true, Ordering::SeqCst);
-    f.start_host_with(process_readiness());
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while !channel_accepts(CH) {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the writer must be ready before the first bind or retry");
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    await_within(
+        async {
+            while !channel_accepts(CH) {
+                tokio::task::yield_now().await;
+            }
+        },
+        WAIT_CAP,
+    )
+    .await;
     assert_eq!(
         classify_input_placement("claude", CH).await,
         Ok(IntakeRoute::Gateway)

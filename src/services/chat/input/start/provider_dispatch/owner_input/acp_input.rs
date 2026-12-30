@@ -32,7 +32,7 @@ pub(super) async fn recheck_join(
     hold(mailbox, front.clone(), Some(claim.number()), true).await
 }
 
-pub(super) async fn hold(
+pub(in crate::services::chat) async fn hold(
     mailbox: &ChannelMailboxHandle,
     front: Front,
     claim: Option<u64>,
@@ -59,9 +59,57 @@ pub(super) async fn wait_for_turn(
     mailbox: &ChannelMailboxHandle,
     channel: u64,
     front: &Front,
-) -> Attempt {
-    if shared.pg_pool.is_none() {
-        return Ok(());
+    context: Option<&serde_json::Value>,
+) -> Result<bool, Failure> {
+    use crate::domain::ids::MessageId;
+    use crate::services::agy_acp::recorded_steering::SteeringOffer;
+    use crate::services::chat::input::receive::busy_inject::acp_steer;
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return Ok(false);
+    };
+    let item = &front.1;
+    let id = ChannelId::new(channel);
+    if shared.provider == ProviderKind::Antigravity
+        && let Some(seat) = active(channel)
+        && !ingress::restart_held(shared, id)
+        && crate::services::chat::queue::input_owner::origin::steerable(item)
+        && acp_steer::steerable(&shared.provider, channel)
+        && let Some(input) = queued_input(shared, id, item, context).await?
+    {
+        let claim = claim_turn(mailbox, item.message_id, front)
+            .await?
+            .ok_or("front changed")?;
+        let target = (channel, seat.as_ref());
+        let offer = acp_steer::submit(shared, target, pool, item.message_id, input).await;
+        if offer == SteeringOffer::Joined {
+            mailbox
+                .v2_request(move |slot| {
+                    let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                    Ok(owner.hand_off_claimed((claim.front(), claim.number()), 0))
+                })
+                .await??;
+            if context.is_none() {
+                shared
+                    .confirm_discord_injection(
+                        &shared.provider,
+                        id,
+                        MessageId::new(item.message_id),
+                    )
+                    .await;
+            }
+            return Ok(true);
+        }
+        let held = hold(mailbox, front.clone(), Some(claim.number()), false).await;
+        if offer == SteeringOffer::Held {
+            use crate::services::chat::input::receive::busy_inject::UNCONFIRMED_NOTICE;
+            use crate::services::chat::queue::input_owner::hold_once::{Episode, effects_repeated};
+            let error = Failure::from(UNCONFIRMED_NOTICE);
+            if !effects_repeated(channel, Episode::of(mailbox, channel, front, &error)) {
+                let _ = shared.say(id, UNCONFIRMED_NOTICE, true).await;
+            }
+            return Err(error);
+        }
+        return held.map(|_| false);
     }
     let open = match crate::config::runtime_root() {
         Some(root) => tokio::task::spawn_blocking(move || unfinished(&root, channel)).await,
@@ -71,9 +119,48 @@ pub(super) async fn wait_for_turn(
         && active(channel).is_none()
         && mailbox.has_active_turn().await == Ok(false)
     {
-        return Ok(());
+        return Ok(false);
     }
-    hold(mailbox, front.clone(), None, false).await
+    hold(mailbox, front.clone(), None, false)
+        .await
+        .map(|_| false)
+}
+
+async fn queued_input(
+    shared: &Shared,
+    channel: ChannelId,
+    item: &PendingQueueItem,
+    context: Option<&serde_json::Value>,
+) -> Result<Option<String>, Failure> {
+    use crate::domain::ids::UserId;
+    use crate::services::chat::{input::input_payload, queue_dispatch::kickoff::queued_owner_name};
+    if shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get(&channel)
+        .is_some_and(|session| session.cleared || !session.pending_uploads.is_empty())
+    {
+        return Ok(None);
+    }
+    match (InputOrigin::from_context(context), context) {
+        (InputOrigin::Discord, None) => {
+            let name = queued_owner_name(shared, UserId::new(item.author_id)).await;
+            let body =
+                input_payload::busy_body(channel.get(), item, shared.pg_pool.as_ref()).await?;
+            Ok(Some(input_payload::steering_frame(
+                "discord",
+                item.author_id,
+                &name,
+                &body,
+            )))
+        }
+        (InputOrigin::HttpStart, Some(ctx)) => Ok(
+            super::super::super::headless_turn::queued_steering(&item.text, ctx),
+        ),
+        _ => Ok(None),
+    }
 }
 
 #[cfg(windows)]
@@ -99,7 +186,9 @@ pub(super) async fn dispatch(
             "recorded input held",
         )));
     }
-    wait_for_turn(shared, mailbox, channel, front).await?;
+    if wait_for_turn(shared, mailbox, channel, front, None).await? {
+        return Ok(());
+    }
     prefer_idle_imessage(mailbox, front).await?;
     idle(front.clone()).await
 }

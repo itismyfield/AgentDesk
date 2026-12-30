@@ -4,6 +4,7 @@ use crate::services::chat::relay_health::{
     RelayActiveTurn, RelayHealthSnapshot, observation_age_secs,
 };
 use crate::services::chat::watch::activity::observed_alive;
+use crate::services::chat::{agy_delivery::autonomous, queue::input_owner::hold_once};
 use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 #[cfg(unix)]
 use crate::{domain::provider::ProviderKind, services::session_host::surface_policy::uses_relay};
@@ -14,14 +15,23 @@ pub fn build_relay_health_snapshot(
     snapshot: &ChannelMailboxSnapshot,
     session: &SessionEnrichment,
     tmux_session: Option<String>,
-) -> RelayHealthSnapshot {
+) -> (RelayHealthSnapshot, Option<hold_once::FrontWait>) {
     let tmux_alive = session
         .tmux_session
         .as_deref()
         .and_then(|name| observed_alive(provider, channel_id, name));
     let mailbox_has_cancel_token = snapshot.cancel_token.is_some();
+    let front_wait = hold_once::front_wait(snapshot, channel_id);
     let active_turn = if !mailbox_has_cancel_token && snapshot.active_user_message_id.is_none() {
-        RelayActiveTurn::None
+        if front_wait
+            .as_ref()
+            .is_some_and(|front| front.waits_for_turn)
+            && autonomous::progressing(channel_id)
+        {
+            RelayActiveTurn::ExplicitBackground
+        } else {
+            RelayActiveTurn::None
+        }
     } else if snapshot.active_turn_kind.is_background() {
         RelayActiveTurn::ExplicitBackground
     } else {
@@ -48,7 +58,7 @@ pub fn build_relay_health_snapshot(
     #[cfg(not(unix))]
     let writer_active = false;
     let last_relay_ts_ms = (session.last_relay_ts_ms > 0).then_some(session.last_relay_ts_ms);
-    RelayHealthSnapshot {
+    let health = RelayHealthSnapshot {
         provider: provider.to_string(),
         channel_id,
         active_turn,
@@ -77,5 +87,6 @@ pub fn build_relay_health_snapshot(
         unread_bytes: session.unread_bytes,
         desynced: session.desynced,
         stale_thread_proof: false,
-    }
+    };
+    (health, front_wait)
 }

@@ -11,6 +11,7 @@ use uuid::Uuid;
 use super::live::{CardChanges, LatePort, LiveReplay};
 use super::recovery::{finish_live_recorded, resumed_cards, unfinished};
 use super::replay::{Error, Progress, Projection, TurnLease};
+use crate::services::agy_acp::relay::launch::{TurnProgress, recorded_state};
 use crate::services::agy_acp::relay::output::{RecordedPrompt, Segments};
 use crate::services::agy_acp::relay::{Controller, Header};
 use crate::services::tui_o::ownership::OwnershipGate;
@@ -30,6 +31,7 @@ type Shown = Option<(TurnKey, CardChanges)>;
 struct Activity {
     running: bool,
     posting: bool,
+    progress: TurnProgress,
 }
 
 #[cfg(unix)]
@@ -42,6 +44,7 @@ struct Watch {
     execution: Uuid,
     stops: mpsc::UnboundedSender<StopRequest>,
     activity: watch::Receiver<Activity>,
+    dir: Option<PathBuf>,
 }
 
 pub(crate) fn signal_screen(channel: u64, keep: bool) {
@@ -54,6 +57,16 @@ static WATCHES: LazyLock<Mutex<HashMap<u64, Watch>>> = LazyLock::new(Default::de
 
 fn watches() -> MutexGuard<'static, HashMap<u64, Watch>> {
     WATCHES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn progressing(channel: u64) -> bool {
+    if recorded_state(channel).is_some_and(|turn| turn.progressing()) {
+        return true;
+    }
+    let observed = watches()
+        .get(&channel)
+        .map(|watch| (watch.activity.borrow().progress, watch.dir.clone()));
+    observed.is_some_and(|(progress, dir)| progress.recent(dir.as_deref()))
 }
 
 pub(crate) fn watching_screen(channel: u64) -> bool {
@@ -118,7 +131,8 @@ pub fn watch<P, D, J>(
         return;
     };
     let (channel, execution) = (relay.1.destination, relay.1.execution_nonce);
-    let Some((seat, requests, activity)) = seat(channel, execution, None) else {
+    let Some((seat, requests, activity)) = seat(channel, execution, None, Some(relay.0.clone()))
+    else {
         return;
     };
     let watcher = Watcher {
@@ -139,11 +153,17 @@ pub fn watch<P, D, J>(
 
 type StopRequests = mpsc::UnboundedReceiver<StopRequest>;
 type Registration = (Seat, StopRequests, watch::Sender<Activity>);
-fn seat(channel: u64, execution: Uuid, typed: Option<ScreenSignal>) -> Option<Registration> {
+fn seat(
+    channel: u64,
+    execution: Uuid,
+    typed: Option<ScreenSignal>,
+    dir: Option<PathBuf>,
+) -> Option<Registration> {
     let (stops, requests) = mpsc::unbounded_channel();
     let (activity, progress) = watch::channel(Activity {
         running: false,
         posting: typed.is_none(),
+        progress: TurnProgress::default(),
     });
     let mut watches = watches();
     if watches.get(&channel).is_some_and(|watch| {
@@ -157,6 +177,7 @@ fn seat(channel: u64, execution: Uuid, typed: Option<ScreenSignal>) -> Option<Re
         typed,
         stops: stops.clone(),
         activity: progress,
+        dir,
     };
     if let Some((_, tx)) = watches.insert(channel, watch).and_then(|old| old.typed) {
         tx.send_replace(false);
@@ -229,9 +250,15 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
                 }
             }
             let (running, foreground) = (segments.current.is_some(), segments.foreground.clone());
-            activity.send_replace(Activity {
-                running,
-                posting: true,
+            activity.send_modify(|state| {
+                state.running = running;
+                state.posting = true;
+                state.progress.observe_output(
+                    segments
+                        .current
+                        .as_ref()
+                        .filter(|_| !gone && segments.unanswered.is_empty()),
+                );
             });
             let posted = {
                 let mut posting = std::pin::pin!(self.publish(&settled, &mut segments, &mut shown));
@@ -245,10 +272,7 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
                     }
                 }
             };
-            activity.send_replace(Activity {
-                running,
-                posting: !posted,
-            });
+            activity.send_modify(|state| state.posting = !posted);
             if posted {
                 let replaced = started
                     .replace(foreground.clone())

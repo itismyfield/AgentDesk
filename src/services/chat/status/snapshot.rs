@@ -118,18 +118,19 @@ impl DiscordHealthSnapshot {
             if id == 0 {
                 continue;
             }
-            let stalled = mailbox.agent_turn_status == "idle" && mailbox.queue_depth > 0
-                || matches!(
-                    mailbox.relay_stall_state.as_str(),
-                    "tmux_alive_relay_dead"
-                        | "stale_thread_proof"
-                        | "orphan_pending_token"
-                        | "unpaired_active_token"
-                        | "queue_blocked"
-                );
+            let stalled = matches!(
+                mailbox.relay_stall_state.as_str(),
+                "tmux_alive_relay_dead"
+                    | "stale_thread_proof"
+                    | "orphan_pending_token"
+                    | "unpaired_active_token"
+            ) || (mailbox.queued_message
+                && (mailbox.relay_stall_state.as_str() == "queue_blocked"
+                    || (mailbox.provider == ProviderKind::Antigravity.as_str()
+                        && mailbox.relay_stall_state == RelayStallState::ExplicitBackgroundWork)));
             if id == recipient {
                 sample.recipient_busy |= stalled
-                    || mailbox.has_cancel_token
+                    || mailbox.relay_health.active_turn.is_active()
                     || mailbox.recovery_started
                     || mailbox.queue_holds_input == Some(true);
                 continue;
@@ -290,7 +291,7 @@ async fn watcher_state_snapshot_for_shared(
     }
 
     let desynced = session.desynced;
-    let relay_health = build_relay_health_snapshot(
+    let (relay_health, _) = build_relay_health_snapshot(
         provider_name,
         channel.get(),
         &mailbox_snapshot,

@@ -1,7 +1,21 @@
 stateDiagram-v2
     [*] --> Waiting: 입력한 사람과 원문 저장
-    Waiting --> Waiting: 답변 중 또는 재시작 후 다시 읽기
-    Waiting --> Check: 앞선 답변 종료 또는 이미 유휴
+    Waiting --> Waiting: 재시작 후 다시 읽기
+    Waiting --> Waiting: 루틴·무음·DISPATCH는 순서를 유지하며 대기
+    Waiting --> Idle: 전달 가능한 첫 글 × 쉬는 것처럼 보임
+    Idle --> Waiting: timer_woken 거절 후 같은 글 보존
+    Waiting --> BusyTimer: 전달 가능한 첫 글 × 예약으로 도는 중
+    Waiting --> BusyUser: 전달 가능한 첫 글 × 사람 글로 도는 중
+    BusyTimer --> Offer: 실행 중인 ACP가 입력 수락 가능
+    BusyUser --> Offer: 실행 중인 ACP가 입력 수락 가능
+    BusyTimer --> Waiting: 첨부 또는 초기화 등으로 보류
+    BusyUser --> Waiting: 첨부 또는 초기화 등으로 보류
+    Waiting --> Stopped: 전달 가능한 첫 글 × 멈춤
+    Stopped --> Waiting: 실행 허용 후 같은 글부터 재개
+    Offer --> Waiting: 거절 또는 인수 미확정 안내 후 보류
+    Offer --> Next: 인수 증거 확인 후 선택한 한 건만 정산
+    Idle --> Check: 새 턴 가능
+    Waiting --> Check: 앞선 답변 종료 후 원문 대조가 필요한 입력
     Check --> Waiting: DB 조회 실패, 실행 위치 미확정 또는 작성기 준비 중
     Check --> Next: 일치한 입력을 전달
     Check --> Owed: 원문 불일치 또는 로컬 배치 없음이 확정된 한 건 제거와 실패 기록 저장
