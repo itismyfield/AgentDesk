@@ -2220,6 +2220,12 @@ async fn direct_stop_marks_only_tools_that_fail_after_cancel() {
                 live.capture(root, &snapshot(relay, key).output, None)
                     .unwrap();
                 live.drain_all(&wire, &Delivery).await.unwrap();
+                if dialect == Dialect::Codex {
+                    let sent = wire.messages.lock().unwrap();
+                    assert_eq!(sent.len(), 1);
+                    assert_eq!(sent[0].channel, key.destination.get());
+                    assert_eq!(sent[0].content.matches("Task").count(), 1);
+                }
                 cancel.publish_cancel(source);
                 assert_eq!(agent.frame().await["method"], "session/cancel");
                 for (call, status) in [
