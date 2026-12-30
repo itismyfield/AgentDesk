@@ -55,12 +55,9 @@ def wrapper():
         if mode == 'replace-path' and not changed:
             changed = True
             binary = Path(os.environ['B2A_FIXTURE_BINARY'])
-            backup=binary.with_name('b2a-image-'+uuid.uuid4().hex)
-            binary.rename(backup)
-            shutil.copyfile(backup,binary)
-            record=Path(os.environ['HOME'])/'image-backup.json'
-            record.write_text(json.dumps({'path':str(backup),'inode':backup.stat().st_ino}))
-            binary.chmod(0o700)
+            replacement = binary.with_suffix('.replacement')
+            shutil.copy(binary, replacement)
+            replacement.replace(binary)
         result = original_request(url, deadline)
         if mode == 'wrong-nonce': result['test_instance']['nonce'] = 'foreign-run'
         if mode == 'wrong-head': result['test_instance']['head'] = '0'*40
@@ -130,13 +127,20 @@ class BoundHealthRealTests(RealKeeperTests):
         super().setUp()
         native = os.environ.get('ADK_B2A_NATIVE_BINARY')
         self.assertTrue(native and Path(native).is_file(), 'fresh native test binary is required')
-        self.instance_id = str(uuid.uuid4())
-        self.worktree = REPO
-        self.manifest = prepare(self.base,self.instance_id,REPO,profile(),{})
-        self.root = Path(self.manifest['root'])
-        self.binary = REPO/'target/debug/agentdesk'
-        self.assertEqual(self.binary.stat().st_ino,Path(native).stat().st_ino,
-                         'the actual lane artifact must be the explicitly pinned native fixture')
+        artifact = REPO/'target/debug/agentdesk'
+        self.assertTrue(artifact.samefile(native),
+                        'the actual lane artifact must be the explicitly pinned native fixture')
+        if self._testMethodName in (self.test_executable_path_replacement_rolls_back_actual_resources.__name__,
+                                    self.test_control_rechecks_the_current_execution_path_before_self_signal.__name__):
+            shutil.copyfile(artifact, self.binary)
+        else:
+            self.instance_id = str(uuid.uuid4())
+            self.worktree = REPO
+            self.manifest = prepare(self.base,self.instance_id,REPO,profile(),{})
+            self.root = Path(self.manifest['root'])
+            self.binary = artifact
+        self.artifact = REPO/'reports/i3a-b2a/logs'/self._testMethodName/self.instance_id
+        self.artifact.mkdir(parents=True)
         self.digest = hashlib.sha256(self.binary.read_bytes()).hexdigest()
         self.assertEqual(selected_tests(self.binary), [SELECTOR],
                          'the native child selector must name exactly one test in this binary')
@@ -180,7 +184,7 @@ class BoundHealthRealTests(RealKeeperTests):
             os.close(read)
         self.control = os.fdopen(write,'w')
         self.addCleanup(self.control.close)
-        (REPO/'reports/i3a-b2a/logs'/('progress-'+self._testMethodName+'.json')).write_text(
+        (self.artifact/'progress.json').write_text(
             json.dumps({'root':str(self.root),'mode':mode,'wrapper_pid':self.wrapper.pid,'head':self.manifest['head']}))
         return self.wrapper
 
@@ -195,8 +199,7 @@ class BoundHealthRealTests(RealKeeperTests):
             try: out,err = self.wrapper.communicate(timeout=12)
             except subprocess.TimeoutExpired:
                 self.wrapper.terminate(); out,err = self.wrapper.communicate(timeout=15)
-            artifact = REPO/'reports/i3a-b2a/logs'/self._testMethodName
-            artifact.mkdir(exist_ok=True)
+            artifact = self.artifact
             (artifact/'wrapper.stdout').write_text(out)
             (artifact/'wrapper.stderr').write_text(err)
             for relative in ('logs/native-child.log',keeper.OWNER_FILE,'runtime/b2a-child-capture.json','runtime/instance-run.json',
@@ -435,28 +438,23 @@ class BoundHealthRealTests(RealKeeperTests):
         self.start('control-image')
         receipt = self.wait_for(self.receipt, 'bound public witness', timeout=100)
         self.gateway_nonce = receipt['nonce']
-        backup = self.binary.with_name('b2b1-original-'+uuid.uuid4().hex)
-        self.binary.rename(backup)
-        try:
-            shutil.copyfile(backup, self.binary)
-            self.binary.chmod(0o700)
-            self.assertIsNone(self.wrapper.poll())
-            self.control.write(json.dumps({'root':str(self.root),'nonce':receipt['nonce'],'action':'down'})+'\n')
-            self.control.flush()
-            out, err = self.wrapper.communicate(timeout=15)
-            result = json.loads(out)
-            self.assertEqual(result['status'], 'HOLD', out+err)
-            self.assertEqual(self.wrapper.returncode, 6, out+err)
-            self.assertTrue(result['forced_cleanup'])
-            self.assertFalse(result['cooperative_stop'])
-            refusal = json.loads((self.root/'runtime/control-refusal-before-wait.json').read_text())
-            self.assertTrue(refusal['control_refused'])
-            self.assertEqual(refusal['child_pid'], receipt['pid'])
-            self.assertEqual(refusal['wait_calls'], 0)
-            self.assert_closed()
-        finally:
-            # Restore this fixture's executable inode, never a foreign process or file.
-            backup.replace(self.binary)
+        replacement = self.binary.with_suffix('.replacement')
+        shutil.copy(self.binary, replacement)
+        replacement.replace(self.binary)
+        self.assertIsNone(self.wrapper.poll())
+        self.control.write(json.dumps({'root':str(self.root),'nonce':receipt['nonce'],'action':'down'})+'\n')
+        self.control.flush()
+        out, err = self.wrapper.communicate(timeout=15)
+        result = json.loads(out)
+        self.assertEqual(result['status'], 'HOLD', out+err)
+        self.assertEqual(self.wrapper.returncode, 6, out+err)
+        self.assertTrue(result['forced_cleanup'])
+        self.assertFalse(result['cooperative_stop'])
+        refusal = json.loads((self.root/'runtime/control-refusal-before-wait.json').read_text())
+        self.assertTrue(refusal['control_refused'])
+        self.assertEqual(refusal['child_pid'], receipt['pid'])
+        self.assertEqual(refusal['wait_calls'], 0)
+        self.assert_closed()
 
     def refusal(self, mode, *, digest=None, started=True):
         self.start(mode,digest)
