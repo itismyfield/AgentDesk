@@ -41,6 +41,13 @@ pub async fn accept(pool: &PgPool, request: NewRequest<'_>) -> Result<Acceptance
     {
         return Err(Error::InvalidInput);
     }
+    let id = Uuid::new_v4();
+    check_question(id, request.service, request.text)?;
+    if (request.service == "grokbot") != request.grok_agent.is_some() {
+        return Err(Error::InvalidInput);
+    }
+    let node = request.mailbox.node(request.service);
+    let offline = offline(pool, request.service, node).await?;
     let (message_id, guild, channel, input_digest) = (
         request.discord_message_id.to_string(),
         request.origin_guild_id.to_string(),
@@ -51,27 +58,37 @@ pub async fn accept(pool: &PgPool, request: NewRequest<'_>) -> Result<Acceptance
     let inserted = sqlx::query_scalar(
         "WITH new AS (INSERT INTO remote_agent_requests
          (request_id,discord_message_id,origin_guild_id,origin_channel_id,reply_bot_identity,
-          service,home_node,mailbox,request_text,input_digest,accepted_at,deadline_at)
+          service,home_node,mailbox,request_text,input_digest,accepted_at,deadline_at,grok_agent)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,statement_timestamp(),
-                 statement_timestamp()+make_interval(secs=>$11::double precision))
+                 statement_timestamp()+make_interval(secs=>$11::double precision),$13)
          ON CONFLICT (discord_message_id) DO NOTHING RETURNING request_id)
          SELECT request_id,pg_notify('adk_cluster_intake',json_build_array($12::text,'')::text) FROM new",
     )
-    .bind(Uuid::new_v4())
+    .bind(id)
     .bind(&message_id)
     .bind(&guild)
     .bind(&channel)
     .bind(request.reply_bot_identity.to_string())
     .bind(request.service)
-    .bind(&request.mailbox.home_node)
+    .bind(node)
     .bind(endpoint(request.mailbox))
     .bind(request.text)
     .bind(&input_digest)
     .bind(f64::from(request.timeout_secs))
     .bind(WAKE_TARGET)
+    .bind(request.grok_agent)
     .fetch_optional(&mut *tx)
     .await?;
     let result = if let Some(request_id) = inserted {
+        if offline {
+            let row: Locked = sqlx::query_as(
+                "SELECT *, FALSE AS late_reply FROM remote_agent_requests WHERE request_id=$1",
+            )
+            .bind(request_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            settle(&mut tx, &row, Terminal::Failed("node_offline")).await?;
+        }
         Acceptance {
             request_id,
             duplicate: false,
@@ -92,20 +109,24 @@ pub async fn accept(pool: &PgPool, request: NewRequest<'_>) -> Result<Acceptance
     Ok(result)
 }
 
-fn check_question(question: &Question<'_>) -> Result<(), Error> {
-    let text = question.text;
+fn pickup_secret(text: &str) -> bool {
+    static PATTERN: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?:pickle|muse)_[0-9a-f]{64}").unwrap());
+    PATTERN.is_match(text)
+}
+
+fn check_question(id: Uuid, service: &str, text: &str) -> Result<(), Error> {
     let registration = serde_json::json!({
-        "request_id": question.request_id, "service": question.service, "text": text
+        "request_id": id, "service": service, "text": text
     });
     if text.trim().is_empty()
         || text.contains('\0')
         || text.encode_utf16().count() > MAX_QUESTION_UTF16
         || registration.to_string().len() > MAX_REGISTRATION_BYTES
-        || !question.mailbox.local_only()
     {
         return Err(Error::InvalidInput);
     }
-    if crate::utils::redact::redact_known_secrets(text) != text {
+    if pickup_secret(text) || crate::utils::redact::redact_known_secrets(text) != text {
         return Err(Error::Secret);
     }
     Ok(())
@@ -119,11 +140,8 @@ struct Asked {
     same_question: bool,
 }
 
-pub async fn ask(pool: &PgPool, question: Question<'_>) -> Result<Call, Error> {
-    check_question(&question)?;
-    let input_digest = digest(question.text);
-    let node = question.mailbox.node(question.service);
-    let offline = if question.service == "grokbot" && node != "single-node" {
+async fn offline(pool: &PgPool, service: &str, node: &str) -> Result<bool, Error> {
+    Ok(if service == "grokbot" && node != "single-node" {
         let ttl = crate::config::snapshot()
             .map(|c| c.cluster.lease_ttl_secs)
             .unwrap_or_else(|| crate::config::ClusterConfig::default().lease_ttl_secs);
@@ -134,7 +152,17 @@ pub async fn ask(pool: &PgPool, question: Question<'_>) -> Result<Call, Error> {
             .any(|n| n["instance_id"] == node && n["status"] == "online")
     } else {
         false
-    };
+    })
+}
+
+pub async fn ask(pool: &PgPool, question: Question<'_>) -> Result<Call, Error> {
+    if !question.mailbox.local_only() {
+        return Err(Error::InvalidInput);
+    }
+    check_question(question.request_id, question.service, question.text)?;
+    let input_digest = digest(question.text);
+    let node = question.mailbox.node(question.service);
+    let offline = offline(pool, question.service, node).await?;
     sqlx::query(
         "WITH new AS (INSERT INTO remote_agent_requests
          (request_id,caller_agent_id,service,home_node,mailbox,request_text,input_digest,
@@ -198,10 +226,10 @@ pub async fn answer(pool: &PgPool, caller: &str, request_id: Uuid) -> Result<Cal
 pub(super) async fn begin_wake(
     pool: &PgPool,
     mailbox: &Mailbox,
-    grokbot: bool,
+    agent: Option<&str>,
 ) -> Result<Vec<Wake>, Error> {
     let mut tx = pool.begin().await?;
-    if grokbot {
+    if agent.is_some() {
         sqlx::query("SELECT pg_advisory_xact_lock(11379,2)")
             .execute(&mut *tx)
             .await?;
@@ -210,25 +238,28 @@ pub(super) async fn begin_wake(
         "WITH due AS (
            SELECT request_id FROM remote_agent_requests
            WHERE work_owner IS NULL AND home_node=$1 AND mailbox=$2 AND settled_at IS NULL
-             AND (service<>'pickle' OR caller_agent_id IS NOT NULL)
-             AND (wake_started_at IS NULL OR (service='pickle' AND NOT wake_accepted
+             AND (wake_started_at IS NULL OR (service IN ('pickle','pickle-b','muse') AND NOT wake_accepted
                AND wake_started_at<=statement_timestamp()-INTERVAL '30 seconds'))
-             AND deadline_at>statement_timestamp() AND (service='grokbot' AND caller_agent_id IS NOT NULL)=$4
-             AND (NOT $4 OR NOT EXISTS (
-               SELECT 1 FROM remote_agent_requests WHERE service='grokbot' AND caller_agent_id IS NOT NULL
-                 AND home_node=$1 AND mailbox=$2 AND settled_at IS NULL AND wake_started_at IS NOT NULL))
-           ORDER BY accepted_at,request_id LIMIT CASE WHEN $4 THEN 1 ELSE 4 END FOR UPDATE SKIP LOCKED
+             AND deadline_at>statement_timestamp()
+             AND CASE WHEN $4::text IS NULL THEN service<>'grokbot'
+                 ELSE service='grokbot' AND (grok_agent IS NOT NULL OR caller_agent_id IS NOT NULL)
+                 AND COALESCE(grok_agent,'뉴스견')=$4 AND NOT EXISTS (
+                   SELECT 1 FROM remote_agent_requests WHERE service='grokbot'
+                     AND (grok_agent IS NOT NULL OR caller_agent_id IS NOT NULL)
+                     AND COALESCE(grok_agent,'뉴스견')=$4 AND home_node=$1 AND mailbox=$2
+                     AND settled_at IS NULL AND wake_started_at IS NOT NULL) END
+           ORDER BY accepted_at,request_id LIMIT CASE WHEN $4 IS NOT NULL THEN 1 ELSE 4 END FOR UPDATE SKIP LOCKED
          ), begun AS (
            UPDATE remote_agent_requests r SET wake_started_at=clock_timestamp()
            FROM due WHERE r.request_id=due.request_id
-           RETURNING r.request_id,r.service,r.request_text AS text,r.deadline_at
+           RETURNING r.request_id,r.service,r.request_text AS text,r.deadline_at,r.origin_channel_id IS NOT NULL AS direct
          )
          SELECT *,pg_notify('adk_cluster_intake',json_build_array($3::text,'')::text) FROM begun",
     )
     .bind(&mailbox.home_node)
     .bind(endpoint(mailbox))
     .bind(WAKE_TARGET)
-    .bind(grokbot)
+    .bind(agent)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -238,8 +269,7 @@ pub(super) async fn begin_wake(
 #[derive(sqlx::FromRow)]
 struct Locked {
     request_id: Uuid,
-    grokbot: bool,
-    pickle: bool,
+    service: String,
     late_reply: bool,
     origin_channel_id: Option<String>,
     reply_bot_identity: Option<String>,
@@ -259,9 +289,8 @@ async fn lock(
     sqlx::query_as(
         "SELECT request_id,origin_channel_id,reply_bot_identity,wake_started_at,wake_accepted,
                 deadline_at,state,progress_digests,terminal_digest,
-                (service='grokbot' AND caller_agent_id IS NOT NULL) AS grokbot,
-                (service='pickle' AND caller_agent_id IS NOT NULL) AS pickle,
-                (state IN ('timed_out','delivery_unknown') AND request_text IS NOT NULL
+                service,
+                (caller_agent_id IS NOT NULL AND state IN ('timed_out','delivery_unknown') AND request_text IS NOT NULL
                  AND settled_at>clock_timestamp()-INTERVAL '7 days') AS late_reply
          FROM remote_agent_requests
          WHERE work_owner IS NULL AND request_id=$1 AND home_node=$2 AND mailbox=$3 AND wake_started_at IS NOT NULL FOR UPDATE",
@@ -278,7 +307,11 @@ async fn enqueue(
     let (Some(channel), Some(bot)) = (&row.origin_channel_id, &row.reply_bot_identity) else {
         return Ok(None);
     };
-    let key = format!("remote-request:{}:{}", row.request_id, digest(text));
+    let key = format!(
+        "remote-request:{}:{reason}:{}",
+        row.request_id,
+        digest(text)
+    );
     queue(tx, (channel, bot), &key, reason, text)
         .await
         .map(Some)
@@ -323,7 +356,18 @@ async fn settle(
 ) -> Result<(), Error> {
     let (state, reason, content) = match outcome {
         Terminal::Final(text) => ("final", "remote_agent.reply", text),
-        Terminal::Failed(code) => ("registration_failed", "remote_agent.reply_rejected", code),
+        Terminal::Failed(code) => (
+            "registration_failed",
+            "remote_agent.reply_rejected",
+            match code {
+                "node_offline" => "연결할 컴퓨터가 꺼져 있어 질문을 보내지 못했어요.",
+                "grok_timeout" => {
+                    "앱이 응답하지 않아 요청을 마쳤어요. 앱의 허용 창을 확인해 주세요."
+                }
+                "reply_too_long" => "답변이 너무 길어 가져오지 못했어요.",
+                _ => "답변을 확인하지 못해 요청을 마쳤어요.",
+            },
+        ),
         Terminal::TimedOut => (
             "timed_out",
             "remote_agent.timeout",
@@ -351,8 +395,13 @@ async fn settle(
     .bind(row.request_id)
     .bind(state)
     .bind(match outcome {
-        Terminal::Failed(code) => code.to_owned(),
-        Terminal::TimedOut if row.grokbot && row.wake_accepted && row.state == "registered" => {
+        Terminal::Failed(code) if outbox_id.is_none() => code.to_owned(),
+        Terminal::TimedOut
+            if outbox_id.is_none()
+                && row.service == "grokbot"
+                && row.wake_accepted
+                && row.state == "registered" =>
+        {
             "start_unconfirmed".to_owned()
         }
         _ => digest(content),
@@ -373,8 +422,8 @@ pub(super) async fn finish_wake(
     let mut tx = pool.begin().await?;
     let row = lock(&mut tx, mailbox, id).await?;
     let open = row.terminal_digest.is_none();
-    let grok_failure = row.grokbot && matches!(result, WakeResult::Failed(_));
-    if (open && (!row.grokbot || row.deadline_at > Utc::now()))
+    let grok_failure = row.service == "grokbot" && matches!(result, WakeResult::Failed(_));
+    if (open && (row.service != "grokbot" || row.deadline_at > Utc::now()))
         || (grok_failure && (open || row.late_reply))
     {
         match result {
@@ -383,7 +432,7 @@ pub(super) async fn finish_wake(
             WakeResult::Busy => {
                 sqlx::query(
                     "UPDATE remote_agent_requests SET wake_started_at=NULL
-                     WHERE request_id=$1 AND service='grokbot' AND caller_agent_id IS NOT NULL
+                     WHERE request_id=$1 AND service='grokbot'
                        AND state='registered' AND NOT wake_accepted",
                 )
                 .bind(id)
@@ -403,7 +452,8 @@ pub(super) async fn finish_wake(
             }
             WakeResult::Rejected => settle(&mut tx, &row, Terminal::Rejected).await?,
             WakeResult::Failed(code) => settle(&mut tx, &row, Terminal::Failed(code)).await?,
-            WakeResult::Unknown if row.grokbot || row.pickle => {}
+            WakeResult::Unknown
+                if row.service == "grokbot" || remote_agents::is_pull(&row.service) => {}
             WakeResult::Unknown => settle(&mut tx, &row, Terminal::Unknown).await?,
         }
     }
@@ -415,6 +465,7 @@ fn body_digest(text: &str) -> Result<String, Error> {
     if text.trim().is_empty()
         || text.contains('\0')
         || text.encode_utf16().count() > MAX_REPLY_UTF16
+        || pickup_secret(text)
         || crate::utils::redact::contains_registered_secret(text)
     {
         return Err(Error::InvalidInput);
@@ -424,6 +475,7 @@ fn body_digest(text: &str) -> Result<String, Error> {
 
 pub(super) async fn publish(
     pool: &PgPool,
+    scope: &str,
     target: &remote_agents::Publication,
     id: Uuid,
     text: &str,
@@ -435,14 +487,14 @@ pub(super) async fn publish(
         .execute(&mut *tx)
         .await?;
     let (existing, reserved): (Option<String>, i64) = sqlx::query_as(
-        "SELECT (SELECT digest FROM remote_agent_delivery_batches WHERE publication_id=$1),
+        "SELECT (SELECT digest FROM remote_agent_delivery_batches WHERE publication_id=$1 AND publication_scope=$2),
           COALESCE(sum(b.part_count),0)::bigint FROM remote_agent_delivery_batches b
           LEFT JOIN message_outbox o ON o.id=b.outbox_id
-          WHERE b.publication_id IS NOT NULL AND
+          WHERE b.publication_id IS NOT NULL AND b.publication_scope=$2 AND
             CASE WHEN cardinality(b.confirmed)=b.part_count THEN greatest(b.confirmed_at,b.accepted_at)
                  WHEN o.status='held' THEN greatest(o.delivery_fence_checked_at,b.accepted_at)
                  ELSE 'infinity'::timestamptz END > statement_timestamp()-interval '1 hour'",
-    ).bind(id).fetch_one(&mut *tx).await?;
+    ).bind(id).bind(scope).fetch_one(&mut *tx).await?;
     if let Some(existing) = existing {
         return (existing == hash).then_some(()).ok_or(Error::Conflict);
     }
@@ -451,7 +503,7 @@ pub(super) async fn publish(
     }
     let channel = target.channel_id.to_string();
     let bot = target.reply_bot_user_id.to_string();
-    let key = format!("publication:{id}");
+    let key = format!("publication:{scope}:{id}");
     let outbox = queue(
         &mut tx,
         (&channel, &bot),
@@ -461,8 +513,8 @@ pub(super) async fn publish(
     )
     .await?;
     sqlx::query("INSERT INTO remote_agent_delivery_batches
-        (outbox_id,publication_id,channel,guild,bot,digest,part_count) VALUES ($1,$2,$3,$4,$5,$6,$7)")
-        .bind(outbox).bind(id).bind(channel).bind(target.guild_id.to_string()).bind(bot).bind(hash).bind(count)
+        (outbox_id,publication_id,channel,guild,bot,digest,part_count,publication_scope) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
+        .bind(outbox).bind(id).bind(channel).bind(target.guild_id.to_string()).bind(bot).bind(hash).bind(count).bind(scope)
         .execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
@@ -473,8 +525,11 @@ pub(super) async fn receive(pool: &PgPool, mailbox: &Mailbox, reply: Reply) -> R
     let hash = body_digest(text)?;
     let mut tx = pool.begin().await?;
     let row = lock(&mut tx, mailbox, reply.request_id).await?;
-    if row.grokbot != (reply.kind == Kind::GrokFinal)
-        || row.pickle != matches!(reply.kind, Kind::PickleProgress | Kind::PickleFinal)
+    let pickup = remote_agents::is_pull(&row.service);
+    if (row.service == "grokbot") != (reply.kind == Kind::GrokFinal)
+        || pickup != matches!(reply.kind, Kind::PickleProgress | Kind::PickleFinal)
+        || (pickup && reply.service.as_deref().unwrap_or("pickle") != row.service)
+        || (!pickup && reply.service.is_some())
     {
         return Err(Error::Denied);
     }
@@ -492,27 +547,14 @@ pub(super) async fn receive(pool: &PgPool, mailbox: &Mailbox, reply: Reply) -> R
     let now = sqlx::query_scalar::<_, DateTime<Utc>>("SELECT clock_timestamp()")
         .fetch_one(&mut *tx)
         .await?;
-    if (row.terminal_digest.is_some() && !(row.grokbot && row.late_reply))
-        || (!row.grokbot && row.deadline_at <= now)
+    if (row.terminal_digest.is_some() && !(row.service == "grokbot" && row.late_reply))
+        || ((row.origin_channel_id.is_some() || row.service != "grokbot") && row.deadline_at <= now)
     {
         return Err(Error::Expired);
     }
     match reply.kind {
         Kind::Progress | Kind::PickleProgress => {
-            let notice = enqueue(&mut tx, &row, "remote_agent.progress", text).await?;
-            let (hashes, ids): (Vec<String>, Vec<i64>) =
-                notice.map(|id| (hash, id)).into_iter().unzip();
-            sqlx::query(
-                "UPDATE remote_agent_requests SET state='progress',wake_accepted=TRUE,
-                         progress_digests=progress_digests||$2::text[],
-                         progress_outbox_ids=progress_outbox_ids||$3::bigint[]
-                         WHERE request_id=$1",
-            )
-            .bind(row.request_id)
-            .bind(hashes)
-            .bind(ids)
-            .execute(&mut *tx)
-            .await?;
+            progress_notice(&mut tx, &row, text, true).await?;
         }
         Kind::Final | Kind::GrokFinal | Kind::PickleFinal => {
             settle(&mut tx, &row, Terminal::Final(text)).await?
@@ -522,35 +564,77 @@ pub(super) async fn receive(pool: &PgPool, mailbox: &Mailbox, reply: Reply) -> R
     Ok(())
 }
 
-pub(super) async fn next_expiry(pool: &PgPool) -> Result<Option<Duration>, Error> {
-    let seconds: Option<f64> = sqlx::query_scalar(
-        "SELECT EXTRACT(EPOCH FROM MIN(LEAST(deadline_at,
-                  CASE WHEN NOT wake_accepted AND (service NOT IN ('grokbot','pickle') OR caller_agent_id IS NULL)
-                  THEN wake_started_at+INTERVAL '30 seconds' END))
-                -statement_timestamp())::double precision
-         FROM remote_agent_requests WHERE work_owner IS NULL AND settled_at IS NULL",
+async fn progress_notice(
+    tx: &mut Transaction<'_, Postgres>,
+    row: &Locked,
+    text: &str,
+    confirmed: bool,
+) -> Result<(), Error> {
+    let notice = if confirmed && remote_agents::is_pull(&row.service) {
+        None
+    } else {
+        enqueue(tx, row, "remote_agent.progress", text).await?
+    };
+    let (hashes, ids): (Vec<String>, Vec<i64>) =
+        notice.map(|id| (digest(text), id)).into_iter().unzip();
+    sqlx::query(
+        "UPDATE remote_agent_requests SET state=CASE WHEN $4 THEN 'progress' ELSE state END,
+          wake_accepted=wake_accepted OR $4, progress_digests=progress_digests||$2::text[],
+          progress_outbox_ids=progress_outbox_ids||$3::bigint[] WHERE request_id=$1",
     )
+    .bind(row.request_id)
+    .bind(hashes)
+    .bind(ids)
+    .bind(confirmed)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+const WAIT_NOTICE: &str =
+    "질문을 받은 지 10분이 지났어요. 답을 기다리고 있어요. 접수 후 40분이 되면 요청을 마쳐요.";
+const NEXT_DUE: &str = "LEAST(deadline_at,
+    CASE WHEN NOT wake_accepted AND service NOT IN ('grokbot','pickle','pickle-b','muse')
+        THEN wake_started_at+INTERVAL '30 seconds' END,
+    CASE WHEN origin_channel_id IS NOT NULL AND service IN ('grokbot','pickle','pickle-b','muse')
+         AND $1 <> ALL(progress_digests) THEN accepted_at+INTERVAL '10 minutes' END)";
+
+pub(super) async fn next_expiry(pool: &PgPool) -> Result<Option<Duration>, Error> {
+    let seconds: Option<f64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXTRACT(EPOCH FROM MIN({NEXT_DUE})-statement_timestamp())::double precision
+         FROM remote_agent_requests WHERE work_owner IS NULL AND settled_at IS NULL",
+    )))
+    .bind(digest(WAIT_NOTICE))
     .fetch_one(pool)
     .await?;
     Ok(seconds.map(|seconds| Duration::try_from_secs_f64(seconds).unwrap_or_default()))
 }
 
 pub(super) async fn expire_due(pool: &PgPool) -> Result<(), Error> {
+    let now = sqlx::query_scalar("SELECT statement_timestamp()")
+        .fetch_one(pool)
+        .await?;
+    expire_at(pool, now).await
+}
+
+async fn expire_at(pool: &PgPool, now: DateTime<Utc>) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
-    let rows: Vec<Locked> = sqlx::query_as(
+    let rows: Vec<Locked> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT request_id,origin_channel_id,reply_bot_identity,wake_started_at,wake_accepted,
-                deadline_at,state,progress_digests,terminal_digest,
-                (service='grokbot' AND caller_agent_id IS NOT NULL) AS grokbot,
-                (service='pickle' AND caller_agent_id IS NOT NULL) AS pickle, FALSE AS late_reply
-         FROM remote_agent_requests WHERE work_owner IS NULL AND settled_at IS NULL AND
-            (deadline_at<=statement_timestamp() OR
-             (NOT wake_accepted AND (service NOT IN ('grokbot','pickle') OR caller_agent_id IS NULL)
-              AND wake_started_at<=statement_timestamp()-INTERVAL '30 seconds'))
+                deadline_at,state,progress_digests,terminal_digest,service,FALSE AS late_reply
+         FROM remote_agent_requests WHERE work_owner IS NULL AND settled_at IS NULL AND {NEXT_DUE}<=$2
          ORDER BY deadline_at,request_id LIMIT 16 FOR UPDATE SKIP LOCKED",
-    )
+    )))
+    .bind(digest(WAIT_NOTICE)).bind(now)
     .fetch_all(&mut *tx)
     .await?;
     for row in &rows {
+        if row.deadline_at > now
+            && (row.service == "grokbot" || remote_agents::is_pull(&row.service))
+        {
+            progress_notice(&mut tx, row, WAIT_NOTICE, false).await?;
+            continue;
+        }
         let outcome = if row.wake_started_at.is_some() && !row.wake_accepted {
             Terminal::Unknown
         } else {
@@ -584,7 +668,7 @@ pub struct Destination {
     pub nonce: String,
     pub confirmed: Vec<String>,
     pub started: Option<DateTime<Utc>>,
-    pub publication: bool,
+    pub publication: Option<String>,
 }
 
 pub async fn destination(
@@ -629,9 +713,14 @@ pub async fn destination(
         nonce: format!("ra_{}", &digest(&format!("{request}:{id}"))[..21]),
         confirmed: owner.try_get("confirmed")?,
         started: owner.try_get("started_at")?,
-        publication: publication.is_some(),
+        publication: publication
+            .map(|_| owner.try_get("publication_scope"))
+            .transpose()?,
     }))
 }
+
+#[cfg(test)]
+mod channel_tests;
 
 #[cfg(test)]
 mod tests {
@@ -900,6 +989,7 @@ fi
             origin_channel_id: 20,
             reply_bot_identity: 30,
             service: "pilot",
+            grok_agent: None,
             mailbox: &mailbox,
             text: "the original",
             timeout_secs: 600,
@@ -984,6 +1074,7 @@ fi
                 Reply {
                     request_id: id,
                     kind: Kind::Final,
+                    service: None,
                     text: "forged".into()
                 }
             )

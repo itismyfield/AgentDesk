@@ -60,17 +60,21 @@ export class Mailbox {
       else {
         const text = this.s.open(id, j.body!)
         const cfg = this.s.cfg
+        const pickup = this.s.pickups.get(j.owner)
         const compatible = async () => {
-          const peer = await contract(cfg)
+          const peer = await contract(cfg, pickup)
           return publish ? peer.publish : text.length <= peer.maxLength
         }
         const extended = publish || text.length > 1600
         if (extended && !(await compatible())) throw new Error('waiting for compatible mailbox')
-        const kind = j.owner === this.s.pickle ? 'pickle_' + j.kind : j.kind
-        const body = publish ? { publication_id: j.rid.slice(4), text } : { request_id: j.rid, kind, text }
+        const kind = pickup ? 'pickle_' + j.kind : j.kind
+        const service = pickup?.service
+        const body = publish
+          ? { publication_id: j.rid.slice(4), text, service }
+          : { request_id: j.rid, kind, text, service: service === 'pickle' ? undefined : service }
         const remaining = Math.min(ms, expires - this.hooks.now())
         if (remaining <= 0) return this.finish(j, 410, false)
-        status = (await replyPost(cfg, JSON.stringify(body), remaining, publish ? '/publish' : '/replies')).status
+        status = (await replyPost(cfg, JSON.stringify(body), remaining, publish ? '/publish' : '/replies', pickup)).status
         if (extended && [400, 403, 404, 413].includes(status) && !(await compatible())) status = 503
       }
     } catch {
@@ -89,11 +93,11 @@ export class Mailbox {
     }
     return this.finish(j, [400, 401, 403, 404, 409, 410, 429].includes(status) ? status : unknown, notify)
   }
-  async write(rid: string, kind: 'progress' | 'final' | 'publish', text: string, authorizePickle?: () => boolean) {
-    if (authorizePickle && !this.s.box(rid, this.s.pickle)) return 404
+  async write(rid: string, kind: 'progress' | 'final' | 'publish', text: string, pickup?: { owner: string, authorized: () => boolean }) {
+    if (pickup && kind !== 'publish' && !this.s.box(rid, pickup.owner)) return 404
     return this.locks.run(rid, async () => {
-      if (authorizePickle && !authorizePickle()) return 404
-      const owner = authorizePickle ? this.s.pickle : this.s.dot
+      if (pickup && !pickup.authorized()) return 404
+      const owner = pickup?.owner ?? this.s.dot
       const intent = this.s.atom(() => this.s.intent(rid, kind, text, this.hooks.now(), owner))
       const result = typeof intent === 'number' ? intent : await this.send(intent.id)
       this.kick()
@@ -107,14 +111,14 @@ export class Mailbox {
     this.cleaning ??= this.events.clean().finally(() => { this.cleaning = undefined })
     const pending: Promise<number>[] = []
     const jobs = this.s.db.prepare(
-      `SELECT j.id,j.rid,j.due FROM ready j WHERE j.owner IN (?,?)
+      `SELECT j.id,j.rid,j.due FROM ready j WHERE j.owner IN (${this.s.owners.map(() => '?').join(',')})
        ORDER BY j.due,j.seq`,
     )
     let due = this.s.one<{ at: number | null }>(
       'SELECT min(at) AS at FROM (SELECT expires AS at FROM boxes WHERE phase=0 UNION ALL SELECT expires FROM subs WHERE expires>?)',
       now,
     )?.at ?? now + 60_000
-    for (const j of jobs.iterate(this.s.dot, this.s.pickle)) {
+    for (const j of jobs.iterate(...this.s.owners)) {
       const rid = String(j.rid)
       if (this.locks.busy(rid)) continue
       if (Number(j.due) > now || pending.length === 32) {

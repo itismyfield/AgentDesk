@@ -200,7 +200,11 @@ impl State {
             });
         let observed_ms = (matches!(record, Record::Accepted { .. })
             || tool_ended
-            || update.is_some_and(|update| update["sessionUpdate"] == "tool_call"))
+            || update.is_some_and(|update| {
+                update["sessionUpdate"] == "tool_call"
+                    || self.idle.dialect() == super::dialect::Dialect::Codex
+                        && update["sessionUpdate"] == "subagent_update"
+            }))
         .then(|| chrono::Utc::now().timestamp_millis());
         if agy
             && observed_ms.is_some()

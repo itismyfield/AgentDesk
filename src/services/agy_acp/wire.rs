@@ -136,6 +136,7 @@ pub(super) enum SessionUpdate<'a> {
     Text(String, Option<&'a str>),
     Thought(String),
     Tool(&'a Value),
+    Subagent(&'a Value),
     Usage(&'a Value),
     Config(&'a Value),
     Plan(&'a Value),
@@ -143,11 +144,11 @@ pub(super) enum SessionUpdate<'a> {
 }
 
 impl SessionUpdate<'_> {
-    pub(super) fn is_progress(&self) -> bool {
+    pub(super) fn is_progress(&self, dialect: Dialect) -> bool {
         matches!(
             self,
             Self::Text(..) | Self::Thought(_) | Self::Tool(_) | Self::Usage(_)
-        )
+        ) || dialect == Dialect::Codex && matches!(self, Self::Subagent(_))
     }
 }
 
@@ -163,6 +164,7 @@ pub(super) fn session_update<'a>(params: &'a Value, session: &str) -> Option<Ses
         ),
         "agent_thought_chunk" => SessionUpdate::Thought(flatten_content(&update["content"])),
         "tool_call" | "tool_call_update" => SessionUpdate::Tool(update),
+        "subagent_update" => SessionUpdate::Subagent(update),
         "usage_update" => SessionUpdate::Usage(update),
         "config_option_update" => SessionUpdate::Config(update),
         "plan" => SessionUpdate::Plan(&update["entries"]),

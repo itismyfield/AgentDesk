@@ -146,9 +146,11 @@ pub(super) async fn deliver_owned(
     }
     let target = (owner.channel, owner.guild, owner.bot);
     let recipient = (owner.channel, owner.bot);
-    if owner.publication {
+    if let Some(scope) = &owner.publication {
         use crate::config::remote_agents::{binding, publication};
-        if publication().map(|p| (p.channel_id, p.guild_id, p.reply_bot_user_id)) != Some(target) {
+        if publication(scope).map(|p| (p.channel_id, p.guild_id, p.reply_bot_user_id))
+            != Some(target)
+        {
             return Err(refused("publication destination mismatch"));
         }
         let name = binding(owner.channel).and_then(|b| b.reply_bot.as_deref());
@@ -165,7 +167,8 @@ pub(super) async fn deliver_owned(
     let title = notice_title(row).filter(|_| parts.len() == 1);
     for (index, part) in parts.into_iter().enumerate().skip(owner.confirmed.len()) {
         let http =
-            send_gate::resolve_original_bot_http(registry, target, owner.publication).await?;
+            send_gate::resolve_original_bot_http(registry, target, owner.publication.is_some())
+                .await?;
         let nonce = format!("{}{index}", owner.nonce);
         let content = crate::domain::outbound::alert_origin::mailbox_content(part, &nonce);
         let started = owner.started.take();

@@ -100,9 +100,9 @@ export async function callbackPost(url: URL, body: string, headers: Record<strin
   )
 }
 
-export function replyPost(cfg: Config, body: string, ms: number, path: '/replies' | '/publish' | '/capabilities' | '/work' = '/replies') {
+export function replyPost(cfg: Config, body: string, ms: number, path: '/replies' | '/publish' | '/capabilities' | '/work' = '/replies', pickup?: Config['pulls'][number]) {
   const headers: Record<string, string> = { 'content-type': 'application/json' }
-  const credential = path === '/work' ? cfg.work?.token : cfg.publishToken
+  const credential = path === '/work' ? cfg.work?.token : pickup ? pickup.publishToken : cfg.publishToken
   if (path !== '/replies' && credential) headers.authorization = 'Bearer ' + credential
   return request(
     false,
@@ -118,12 +118,12 @@ export function replyPost(cfg: Config, body: string, ms: number, path: '/replies
   )
 }
 
-export async function contract(cfg: Config) {
+export async function contract(cfg: Config, pickup?: Config['pulls'][number]) {
   try {
-    const r = await replyPost(cfg, '{}', 1000, '/capabilities')
+    const r = await replyPost(cfg, JSON.stringify({ service: pickup?.service }), 1000, '/capabilities', pickup)
     const data = r.status === 200 && JSON.parse(r.body)
     if (data?.max_utf16 === 8000)
-      return { maxLength: 8000, publish: cfg.service === 'dot' && !!cfg.publishToken && data.publish === true }
+      return { maxLength: 8000, publish: (pickup ? !!pickup.publishToken : cfg.service === 'dot' && !!cfg.publishToken) && data.publish === true }
   } catch {}
   return { maxLength: 1600, publish: false }
 }
