@@ -50,20 +50,16 @@ pub(super) fn queued_t2_clear_child() -> bool {
         .on_thread_start(install)
         .build()
         .unwrap()
-        .block_on(clear_scenario(&rig, channel));
+        .block_on(async {
+            if channel >= T2_CHANNEL + 17 {
+                queued_t2_clear(&rig, channel, false, true).await;
+            } else if channel >= T2_CHANNEL + 2 {
+                restarted_unresolved_clear(&rig, channel).await;
+            } else {
+                queued_t2_clear(&rig, channel, channel == T2_CHANNEL + 1, false).await;
+            }
+        });
     true
-}
-
-fn clear_scenario(
-    rig: &crate::services::chat::krx_session_host_test_host::hosted_termination_rig::P11TerminationRig,
-    channel: u64,
-) -> futures::future::LocalBoxFuture<'_, ()> {
-    let variant = channel - T2_CHANNEL;
-    if (2..17).contains(&variant) {
-        Box::pin(restarted_unresolved_clear(rig, channel))
-    } else {
-        Box::pin(queued_t2_clear(rig, channel, variant == 1, variant >= 17))
-    }
 }
 
 async fn restarted_unresolved_clear(
