@@ -321,7 +321,7 @@ async fn settle_held_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
 ) -> Result<Vec<i64>, sqlx::Error> {
-    let held: Vec<(i64, i64)> = sqlx::query_as("SELECT d.id,d.routing_receipt_id FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE d.provider=$1 AND d.channel_id=$2 AND d.routing_state='held' AND r.replay_disposition='registered_not_started' ORDER BY d.id FOR UPDATE OF d")
+    let held: Vec<(i64, i64)> = sqlx::query_as("SELECT d.id,d.routing_receipt_id FROM intake_outbox r JOIN intake_outbox d ON r.id=d.routing_receipt_id WHERE d.provider=$1 AND d.channel_id=$2 AND d.routing_state='held' AND r.replay_disposition='registered_not_started' ORDER BY d.id FOR UPDATE OF r, d")
         .bind(id.provider()).bind(id.raw_channel_id()).fetch_all(&mut **tx).await?;
     let mut settled = Vec::with_capacity(held.len());
     for (delivery, receipt) in held {

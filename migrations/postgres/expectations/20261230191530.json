@@ -1,0 +1,4 @@
+[
+  "function:release_project_thread_owner",
+  "trigger:stage_runs:release_project_thread_owner"
+]

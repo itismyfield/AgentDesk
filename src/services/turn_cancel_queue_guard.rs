@@ -321,7 +321,7 @@ pub async fn close_unstarted(
     let ids: Vec<_> = messages.map(|id| id.to_string()).collect();
     sqlx::query(
         "UPDATE intake_outbox d SET routing_state='superseded'
-         WHERE d.channel_id=$1 AND d.user_msg_id=ANY($2) AND d.routing_state='admitted'
+         WHERE d.channel_id=$1 AND d.user_msg_id=ANY($2) AND d.routing_state IN ('admitted','held')
            AND EXISTS (SELECT FROM intake_outbox r WHERE r.id=d.routing_receipt_id
              AND r.provider=d.provider AND r.channel_id=d.channel_id
              AND r.replay_disposition='registered_not_started' FOR UPDATE)",

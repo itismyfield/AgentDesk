@@ -350,13 +350,15 @@ pub async fn read_observation_on(
         let stage: Option<(String, String)> = sqlx::query_as(
             "SELECT executor->>'agent', evidence->>'parent' FROM stage_runs
              WHERE id=$1 AND node_id=$2 AND executor->>'provider'=$3 AND evidence->>'thread_id'=$4
-               AND evidence->'cancel' IS DISTINCT FROM 'true'
-               AND evidence->'released' IS DISTINCT FROM 'true'",
+               AND (evidence->'cancel' IS DISTINCT FROM 'true' AND evidence->'released' IS DISTINCT FROM 'true'
+                 OR EXISTS (SELECT FROM intake_session_owners WHERE project_handoff_id=$1
+                    AND provider=$3 AND raw_channel_id=$4 AND generation=$5 AND status='active'))",
         )
         .bind(run)
         .bind(local)
         .bind(identity.provider())
         .bind(identity.raw_channel_id())
+        .bind(generation)
         .fetch_optional(&mut *tx)
         .await
         .map_err(ReadError::postgres)?;

@@ -133,9 +133,15 @@ impl Card {
         preview: Option<Vec<u8>>,
     ) -> Result<(), HandoffError> {
         let (title, rest) = first_sentence(&request.task);
-        let body = format!("{rest}\n이유 · {}", request.reason);
+        let hint = if remote.is_some() {
+            "처음 여는 화면이면 위쪽 마우스 모양을 한 번 눌러 꺼 주세요. 그러면 누른 자리가 눌려요.\n"
+        } else {
+            ""
+        };
+        let after_task = if rest.is_empty() { "" } else { "\n" };
+        let body = format!("{hint}{rest}{after_task}이유 · {}", request.reason);
         let mut embed = screen_embed(title)
-            .description(body.trim_start())
+            .description(body)
             .footer(CreateEmbedFooter::new(footer));
         let mut edit = EditMessage::new();
         if let Some(bytes) = preview {
