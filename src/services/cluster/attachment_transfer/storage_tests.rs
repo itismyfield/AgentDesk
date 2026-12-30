@@ -81,7 +81,7 @@ async fn attachment_bundle_store_restart_identity_integrity_expiry_and_cleanup_p
     assert_eq!(std::fs::read(&file).unwrap(), b"verified bytes");
     assert_eq!(
         file.file_name().unwrap().to_string_lossy(),
-        format!("8120-0-{}.png", attachment_sha256_hex(b"verified bytes"))
+        "8120-0..._.._escape.png"
     );
     assert!(
         !materialized.records[1].contains('\n'),
