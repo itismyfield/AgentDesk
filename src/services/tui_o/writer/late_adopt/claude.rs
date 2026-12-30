@@ -282,7 +282,7 @@ pub(super) fn predecessor_log(events: &[BindingEvent], seq: u64) -> &[BindingEve
 }
 
 pub(super) async fn look<I: HostIo>(
-    at: &deferred::Waiting<'_, I>,
+    at: &super::Waiting<'_, I>,
     events: &[BindingEvent],
     floor: u64,
     refusal: &str,
@@ -313,7 +313,7 @@ pub(super) async fn look<I: HostIo>(
 }
 
 pub(super) async fn look_first_successor<I: HostIo>(
-    at: &deferred::Waiting<'_, I>,
+    at: &super::Waiting<'_, I>,
     events: &[BindingEvent],
 ) -> Option<Look> {
     let proof = first_successor::Proof::read(at.store, at.candidate, at.channel, events)?;
@@ -323,7 +323,7 @@ pub(super) async fn look_first_successor<I: HostIo>(
 }
 
 async fn commit<I: HostIo>(
-    at: &deferred::Waiting<'_, I>,
+    at: &super::Waiting<'_, I>,
     floor: u64,
     bound: (SourceId, u64),
     protected_parent: Option<u64>,

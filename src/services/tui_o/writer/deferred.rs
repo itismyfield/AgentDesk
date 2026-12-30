@@ -2,21 +2,8 @@ use super::activation;
 use super::adoption::{self, Hold, Refused, Snapshot};
 use super::binding::{BindingEvent, BindingEvents};
 use super::host::{FencedFacts, HostIo, release, stop, until_owned};
-use super::late_adopt::{Observed, Wake};
-use crate::services::tui_o::channel_policy::{Adoption, Candidate};
-use crate::services::tui_o::ownership::OwnershipGate;
-use crate::services::tui_o::shadow::ShadowProvider;
-use crate::services::tui_o::store::OStore;
-
-pub(super) struct Waiting<'a, I: HostIo> {
-    pub(super) io: &'a I,
-    pub(super) channel: u64,
-    pub(super) provider: ShadowProvider,
-    pub(super) candidate: &'a Candidate,
-    pub(super) gate: &'a OwnershipGate,
-    pub(super) store: &'a OStore,
-    pub(super) log: &'a I::Bindings,
-}
+use super::late_adopt::{Observed, Waiting, Wake};
+use crate::services::tui_o::channel_policy::Adoption;
 
 pub(super) async fn pin(
     events: Vec<BindingEvent>,

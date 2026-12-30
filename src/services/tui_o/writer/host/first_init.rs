@@ -120,7 +120,7 @@ pub(super) async fn start<I: HostIo>(
             );
             return None;
         }
-        let waiting = deferred::Waiting {
+        let waiting = late_adopt::Waiting {
             io: &**io,
             channel,
             provider,

@@ -307,10 +307,8 @@ pub mod observation {
             .unwrap()
     }
 
-    #[cfg(test)]
     pub struct WaitingInput(super::super::HealthRegistry, ChannelId);
 
-    #[cfg(test)]
     impl WaitingInput {
         pub async fn enqueue(channel: u64) -> Self {
             use crate::domain::provider::ProviderKind;
