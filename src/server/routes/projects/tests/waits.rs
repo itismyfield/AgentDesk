@@ -1577,6 +1577,33 @@ async fn a_turn_may_ask_a_person_and_look_again_later_pg() {
 }
 
 #[tokio::test]
+async fn project_limit_survives_a_failed_refresh_until_reset_pg() {
+    use crate::services::analytics::api_usage::store_external_usage_pg;
+    use crate::services::provider_usage::snapshots::project_reset;
+
+    let world = World::open().await;
+    let pool = &world.site.pool;
+    let store = |at, reset: i64| {
+        let data = json!({"buckets":[{"name":"5h","utilization":100,"reset":reset}]});
+        store_external_usage_pg(pool, "claude", "default", Some(data), Some(at), at)
+    };
+    let wait = |now| project_reset("claude", false, false, Some(95), now);
+    assert!(store(1_000_000, 2_000).await.unwrap());
+    refresh_provider_pressure_from_db(pool).await;
+    assert_eq!(wait(1_000), Some(2_000));
+    let offline =
+        sqlx::postgres::PgPoolOptions::new().connect_lazy_with((*pool.connect_options()).clone());
+    offline.close().await;
+    refresh_provider_pressure_from_db(&offline).await;
+    assert_eq!(wait(1_999), Some(2_000));
+    assert_eq!(wait(2_000), None);
+    assert!(store(2_000_000, 3_000).await.unwrap());
+    refresh_provider_pressure_from_db(pool).await;
+    assert_eq!(wait(2_000), Some(3_000));
+    world.site.close().await;
+}
+
+#[tokio::test]
 async fn turns_beyond_the_limit_wait_their_turn_pg() {
     let one = |source: &mut Value| {
         source["projects"]["max_agent_runs"] = json!(1);
