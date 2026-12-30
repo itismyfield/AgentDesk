@@ -5,6 +5,8 @@ import importlib
 import io
 import json
 from pathlib import Path
+import re
+from threading import Event
 import time
 import unittest
 import urllib.error
@@ -47,6 +49,80 @@ def lifecycle_fixture(channel, mid, provider, ids, prompt):
                   session_key=f'{provider}/fixture/node:' + ('fresh' if mid == '900017' else 'thread'),
                   user_message=marker, assistant_message=marker)
     return sent, reply, record
+
+
+class SwitchTests(unittest.TestCase):
+    def test_busy_switch_transfers_a_post_visible_before_its_receipt(self):
+        from tests import dev_instance_switch as switch
+
+        with mock.patch.object(switch.Switch, 'connect'), mock.patch.object(switch.driver, 'safe_absolute'):
+            probe = switch.Switch('fixture')
+        probe.channel, probe.bots = '10', {'driver': '11', 'claude': '12', 'codex': '13'}
+        transferred = Event()
+        waiting = {'claude': [], 'codex': []}
+        messages = []
+        turns = []
+        done = None
+
+        def reply(owner, mid, ref, text):
+            messages.append(dict(channel_id='10', id=mid, author=dict(id=probe.bots[owner], bot=True),
+                                 content=text, message_reference=dict(message_id=ref),
+                                 timestamp=f'2026-01-01T00:00:{mid}Z'))
+            if text.startswith(('D', 'S')):
+                turns.append(dict(turn_id=f'discord:10:{ref}', channel_id='10', provider=owner,
+                                  assistant_message=text))
+
+        def post(channel, text):
+            nonlocal done
+            self.assertEqual(channel, '10')
+            if not messages:
+                hold, done = re.findall(r"'([a-f0-9]{16})'", text)
+                reply('claude', '21', '20', 'H' + hold)
+                return '20'
+            if text == '!model codex':
+                waiting['codex'].extend(waiting['claude'])
+                waiting['claude'].clear()
+                reply('claude', '31', '30', '다음 답변 AI로 codex를 선택했어요.')
+                transferred.set()
+                return '30'
+            if text == '!model claude':
+                reply('codex', '51', '50', '다음 답변 AI로 claude를 선택했어요.')
+                return '50'
+            owner, mid = ('codex', '35') if transferred.is_set() else ('claude', '25')
+            waiting[owner].append(dict(message_id=mid, author_id='11', text=text))
+            if owner == 'claude' and not transferred.wait(1):
+                waiting['claude'].clear()
+            return mid
+
+        def get(route):
+            nonlocal done
+            if route == 'health/detail':
+                active = done is not None
+                if len(waiting['codex']) == 2:
+                    reply('claude', '40', '20', 'D' + done)
+                    done = None
+                    for i, row in enumerate(waiting['codex'], 41):
+                        token = re.search(r"'([a-f0-9]{16})'", row['text'])[1]
+                        reply('codex', str(i), row['message_id'], 'S' + token)
+                    waiting['codex'].clear()
+                return dict(mailboxes=[dict(channel_id='10', provider='codex'),
+                                       dict(channel_id='10', provider='claude', has_cancel_token=active,
+                                            active_user_message_id='20' if active else None)])
+            if '/transcripts?' in route:
+                return dict(transcripts=turns)
+            if route.endswith('/session-evidence'):
+                return dict(channel_id='10', agent_id='claude', provider='codex',
+                            raw_provider_session_id='session', session_key='key')
+            owner = route.split('=')[-1]
+            items = waiting[owner].copy()
+            return dict(channel_id='10', provider=owner, inputs=items, count=len(items))
+
+        probe.client = mock.Mock(send_prompt=post, messages=lambda *_: messages.copy())
+        probe.get = get
+        with mock.patch.object(switch, 'last_message', None), switch.driver.load_assertions(probe.bots) as probe.relay:
+            probe.busy(False)
+            probe.audit()
+        self.assertEqual([r['turn_id'] for r in turns if r['provider'] == 'codex'], ['discord:10:25', 'discord:10:35'])
 
 
 class DriverTests(unittest.TestCase):
