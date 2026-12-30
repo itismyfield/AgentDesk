@@ -99,6 +99,31 @@ impl TaskCardTransport for DiscordTaskCardTransport {
         })
     }
 
+    async fn delete_card(
+        &self,
+        bot: &CardBot,
+        channel_id: u64,
+        message_id: u64,
+    ) -> Result<(), TaskCardTransportError> {
+        let http = self.http(bot)?.clone();
+        let channel = ChannelId::new(channel_id);
+        crate::services::chat::discord_io::rate_limit_wait(&self.shared.api_timestamps, channel)
+            .await;
+        if crate::services::chat::outbound::ports::discard_post(
+            http,
+            channel,
+            MessageId::new(message_id),
+        )
+        .await
+        {
+            Ok(())
+        } else {
+            Err(TaskCardTransportError::Transient(
+                "could not remove obsolete task card part".into(),
+            ))
+        }
+    }
+
     async fn reconcile_card_post(
         &self,
         bot: &CardBot,

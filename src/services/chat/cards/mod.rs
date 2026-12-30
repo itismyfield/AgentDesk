@@ -33,6 +33,7 @@ pub mod inline_contract_test_support {
     pub struct Transport {
         pub(super) posts: Mutex<Vec<WireCall>>,
         pub(super) edits: Mutex<Vec<WireCall>>,
+        pub(super) deleted: Mutex<Vec<u64>>,
         pub(super) committed: Mutex<HashMap<(String, String), (u64, String)>>,
         pub(super) sequence: AtomicU64,
         pub(super) fail_next_edit: AtomicBool,
@@ -102,6 +103,9 @@ pub mod inline_contract_test_support {
             _status: Option<&'static str>,
         ) -> Result<(), TaskCardTransportError> {
             assert_eq!(channel_id, CHANNEL);
+            if self.deleted.lock().unwrap().contains(&message_id) {
+                return Err(TaskCardTransportError::ConfirmedMissing("deleted".into()));
+            }
             self.edits.lock().unwrap().push(WireCall {
                 bot: bot.key.clone(),
                 content: content.to_string(),
@@ -111,6 +115,17 @@ pub mod inline_contract_test_support {
             if self.fail_next_edit.swap(false, Ordering::AcqRel) {
                 return Err(TaskCardTransportError::Transient("retry this PATCH".into()));
             }
+            Ok(())
+        }
+
+        async fn delete_card(
+            &self,
+            _bot: &CardBot,
+            channel: u64,
+            message_id: u64,
+        ) -> Result<(), TaskCardTransportError> {
+            assert_eq!(channel, CHANNEL);
+            self.deleted.lock().unwrap().push(message_id);
             Ok(())
         }
 

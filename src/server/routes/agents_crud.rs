@@ -13,6 +13,7 @@ use sqlx::postgres::PgRow;
 
 use super::respond::{POOL_UNAVAILABLE, require_db_pool};
 use super::{AppState, agents_setup};
+use crate::config::{Config, channel_snowflake, runtime_config_optional};
 use crate::db::agents::{self, AgentPatch};
 use crate::db::session_status::presence_status;
 use crate::error::{AppError, AppResult, ErrorCode};
@@ -120,7 +121,7 @@ async fn load_agent_pg(pool: &sqlx::PgPool, id: &str) -> AppResult<Option<Manage
         .await
         .map_err(AppError::database)?;
     Ok(row.map(|row| {
-        let item = agent_row(&row, Some(id));
+        let item = agent_row(&row, Some(id), runtime_config_optional().as_ref());
         let path = resolve_agent_prompt_path(id, item.provider.as_deref());
         let prompt_content = (path.as_ref()).and_then(|path| std::fs::read_to_string(path).ok());
         let fields = AgentManagementFields {
@@ -133,7 +134,7 @@ async fn load_agent_pg(pool: &sqlx::PgPool, id: &str) -> AppResult<Option<Manage
     }))
 }
 
-fn agent_row(row: &PgRow, request_id: Option<&str>) -> AgentListItem {
+fn agent_row(row: &PgRow, request_id: Option<&str>, config: Option<&Config>) -> AgentListItem {
     let text = |key: &str| row.try_get::<Option<String>, _>(key).ok().flatten();
     let number = |key: &str| row.try_get::<Option<i64>, _>(key).ok().flatten();
     let role_id = text("id");
@@ -154,6 +155,18 @@ fn agent_row(row: &PgRow, request_id: Option<&str>) -> AgentListItem {
         row.try_get("current_active_children").unwrap_or(0),
     );
     let discord_channel_cdx = text("discord_channel_cdx");
+    let peer_keywords = config
+        .filter(|config| {
+            ["id", "alt", "cc", "cdx"].iter().all(|kind| {
+                let channel = text(&format!("discord_channel_{kind}"));
+                let channel = channel.and_then(|id| channel_snowflake(&id));
+                let scope = config.secretary_scope(channel.unwrap_or_default(), Some(id));
+                scope.is_none()
+            })
+        })
+        .and_then(|config| config.agents.iter().find(|agent| agent.id == id))
+        .filter(|agent| agent.peer_directory)
+        .map(|agent| agent.peer_keywords.clone());
     AgentListItem {
         id: id.to_owned(),
         name: name.to_owned(),
@@ -179,6 +192,7 @@ fn agent_row(row: &PgRow, request_id: Option<&str>) -> AgentListItem {
         personality: (),
         current_task_id: text("current_task"),
         current_thread_channel_id: text("current_thread_channel_id"),
+        peer_keywords,
     }
 }
 
@@ -189,7 +203,11 @@ pub(super) async fn list_agents(
     let rows = crate::db::agent_read::list_agent_rows(pool)
         .await
         .map_err(AppError::database)?;
-    let agents = rows.iter().map(|row| agent_row(row, None)).collect();
+    let config = runtime_config_optional();
+    let agents = rows
+        .iter()
+        .map(|row| agent_row(row, None, config.as_ref()))
+        .collect();
     Ok((StatusCode::OK, Json(AgentListResponse { agents })))
 }
 

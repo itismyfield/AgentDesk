@@ -43,6 +43,8 @@ pub struct AgentHandoffBody {
     #[serde(default)]
     pub requester_channel_id: Option<String>,
     #[serde(default)]
+    pub requester_key: Option<String>,
+    #[serde(default)]
     pub next_check_at: Option<String>,
     #[serde(default)]
     pub supersedes_origin_id: Option<String>,

@@ -54,11 +54,14 @@ pub fn read(runtime_root: &Path, channel: u64) -> Result<Vec<ClearEnd>, String> 
 }
 
 fn read_in(path: &Path) -> Result<Vec<ClearEnd>, String> {
-    let Some(bytes) = durable::read_limited(path, MAX_BYTES, TOO_LARGE)? else {
-        return Ok(Vec::new());
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
     };
     let records: super::EndRecords<Vec<ClearEnd>> =
-        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        serde_json::from_reader(std::io::BufReader::new(file))
+            .map_err(|error| error.to_string())?;
     if records.schema != SCHEMA {
         return Err(format!("clear ends schema {}", records.schema));
     }
@@ -74,14 +77,21 @@ pub fn append(runtime_root: &Path, record: ClearEnd) -> Result<Appended, String>
     durable::sweep_tmp(dir).map_err(|error| error.to_string())?;
     let mut records = read_in(&target)?;
     records.push(record);
-    let excess = records.len().saturating_sub(MAX_RECORDS);
-    records.drain(..excess);
-    let schema = SCHEMA;
-    let bytes =
-        serde_json::to_vec(&super::EndRecords { schema, records }).map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err(TOO_LARGE.into());
-    }
+    let mut records = &records[records.len().saturating_sub(MAX_RECORDS)..];
+    let bytes = loop {
+        let bytes = serde_json::to_vec(&super::EndRecords {
+            schema: SCHEMA,
+            records,
+        })
+        .map_err(|error| error.to_string())?;
+        if bytes.len() as u64 <= MAX_BYTES {
+            break bytes;
+        }
+        if records.len() == 1 {
+            return Err(TOO_LARGE.into());
+        }
+        records = &records[1..];
+    };
     let appended = durable::replace_checked(&target, &bytes)?
         .map_or(Appended::Durable, Appended::PublishedUnsynced);
     version_sender(&VERSIONS, channel).send_modify(|version| *version += 1);

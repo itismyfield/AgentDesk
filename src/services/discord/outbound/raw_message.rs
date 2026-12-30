@@ -48,15 +48,17 @@ where
 }
 
 pub fn is_discord_length_error(status: reqwest::StatusCode, body: &str) -> bool {
-    if status != reqwest::StatusCode::BAD_REQUEST {
+    let Ok(body) = serde_json::from_str::<serde_json::Value>(body) else {
         return false;
-    }
-    let lowered = body.to_ascii_lowercase();
-    body.contains("BASE_TYPE_MAX_LENGTH")
-        || lowered.contains("2000 or fewer in length")
-        || lowered.contains("100 or fewer in length")
-        || lowered.contains("string value is too long")
-        || (body.contains("50035") && lowered.contains("length"))
+    };
+    body["errors"]["content"]["_errors"]
+        .as_array()
+        .is_some_and(|errors| {
+            errors
+                .iter()
+                .filter_map(|error| error["code"].as_str())
+                .any(|code| crate::services::chat::http::content_too_long(status, "content", code))
+        })
 }
 
 pub fn discord_error_code_from_body(body: &str) -> Option<i64> {

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Deserializer};
 
 use super::LedgerState;
+use crate::services::tui_o::shadow::UnitKind;
 
 pub(super) fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<u64>>, D::Error> {
     Option::<u64>::deserialize(d).map(Some)
@@ -19,7 +20,13 @@ impl LedgerState {
     pub(crate) fn replied(&self, anchor: u64) -> bool {
         self.reply_tos
             .range(..self.next_serial)
-            .any(|(_, old)| *old == anchor)
+            .any(|(serial, old)| {
+                *old == anchor
+                    && self
+                        .pieces
+                        .get(serial)
+                        .is_none_or(|piece| piece.unit_key.kind != UnitKind::ToolImage)
+            })
     }
 
     pub(super) fn settle_reply(&mut self, serial: u64, reply: Option<Option<u64>>) {
