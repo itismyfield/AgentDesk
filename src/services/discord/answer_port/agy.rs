@@ -127,10 +127,21 @@ impl Transport for GatewayPort {
                         .unwrap_or(channel),
                 )
             }),
-            reply_to: piece.reply_to.filter(|id| {
-                piece.title != Some("답변 확인")
-                    || self.verified_alarm_input == Some((channel, *id))
-            }),
+            reply_to: piece.reply_to,
+            resend_to: match (piece.title, piece.reply_to, &self.owner) {
+                (Some("답변 확인"), Some(id), _)
+                    if self.verified_alarm_input == Some((channel, id)) =>
+                {
+                    Some(id)
+                }
+                (Some("답변 확인"), Some(id), Some(scope))
+                    if self.verified_alarm_input.is_none()
+                        && scope.verified_foreground(channel, id).await =>
+                {
+                    Some(id)
+                }
+                _ => None,
+            },
             ..self.clone()
         };
         let result = port

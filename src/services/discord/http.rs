@@ -547,23 +547,21 @@ pub(super) fn post_request(channel_id: ChannelId) -> Request<'static> {
 pub(super) fn notice_bytes(
     message: CreateMessage,
     title: Option<&str>,
+    resend_to: Option<u64>,
 ) -> serde_json::Result<Vec<u8>> {
     let embed = title.map(crate::domain::outbound::intent::notice_embed);
     let mut payload = with_embed(serde_json::to_value(message)?, embed.as_ref());
-    if title == Some("답변 확인") {
+    if title == Some("답변 확인")
+        && let Some(id) = resend_to
+        && crate::domain::human_input::is_real_discord_message_id_value(id)
+        && payload["components"].as_array().is_none_or(Vec::is_empty)
+    {
         payload["embeds"][0]["fields"] = serde_json::json!([{
             "name":"다시 보내기 전 확인",
             "value":"이미 시작한 일이 두 번 실행될 수 있어요. 자동으로 다시 보내지 않아요."
         }]);
-        if payload["components"].as_array().is_none_or(Vec::is_empty)
-            && let Some(id) = payload["message_reference"]["message_id"]
-                .as_str()
-                .and_then(|id| id.parse().ok())
-                .filter(|id| crate::domain::human_input::is_real_discord_message_id_value(*id))
-        {
-            payload["components"] =
-                serde_json::json!([serenity::CreateActionRow::Buttons(vec![resend_button(id)])]);
-        }
+        payload["components"] =
+            serde_json::json!([serenity::CreateActionRow::Buttons(vec![resend_button(id)])]);
     }
     serde_json::to_vec(&payload)
 }

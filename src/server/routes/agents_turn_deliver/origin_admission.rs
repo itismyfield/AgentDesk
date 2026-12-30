@@ -6,6 +6,25 @@ use super::{
 use crate::services::imsg_reply::{AdmissionInput, ReplyObligation, admission};
 use crate::services::session_host::thread_host::reattach_route;
 
+pub(super) async fn prepare_resend(
+    pool: &sqlx::PgPool,
+    request: &mut HumanInputRequest,
+    resend: Option<crate::services::chat::button_cards::ResendAttachments>,
+) -> Result<(), RouteResponse> {
+    if let Some(files) = resend {
+        request.text = files
+            .prepare(pool, request.channel_id)
+            .await
+            .ok_or_else(|| {
+                super::failure(
+                    axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                    "attachment_unavailable",
+                )
+            })?;
+    }
+    Ok(())
+}
+
 pub(super) async fn deliver(
     audit: &DeliveryAudit<'_>,
     input: &AdmissionInput<'_>,
@@ -60,14 +79,8 @@ pub(super) async fn deliver(
             not_echoed("replay");
             return response;
         }
-        if let Some(files) = resend {
-            let Some(prompt) = files.prepare(pool, channel).await else {
-                return super::failure(
-                    axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-                    "attachment_unavailable",
-                );
-            };
-            request.text = prompt;
+        if let Err(response) = prepare_resend(pool, &mut request, resend).await {
+            return response;
         }
         #[cfg(all(test, unix))]
         if reply.is_none() {

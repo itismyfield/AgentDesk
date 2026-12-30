@@ -458,7 +458,11 @@ impl TurnSummaryRun {
                 native_key: format!("{id}#terminal_error"),
                 kind: UnitKind::Body,
             };
-            work.push(piece(key, payload, Some(Outcome::Failed)));
+            let summary = match cause {
+                FailureCause::Conversation | FailureCause::Safety => Outcome::InputRejected,
+                _ => Outcome::Failed,
+            };
+            work.push(piece(key, payload, Some(summary)));
             if version < CODEX_ERROR_FOOTER_VERSION {
                 return work;
             }
@@ -596,21 +600,21 @@ impl TurnSummaryRun {
         {
             payload.push_str(&reset_notice(reset));
         }
-        let summary = (work.is_empty()
-            && (!completed || restored_pairs.is_some())
-            && !matches!(
-                failure,
-                Some(
-                    FailureEvidence::Excluded
+        let summary =
+            (work.is_empty() && (!completed || restored_pairs.is_some())).then_some(
+                match failure {
+                    Some(
+                        FailureEvidence::Excluded
                         | FailureEvidence::Recorded(
-                            FailureCause::Conversation | FailureCause::Safety
+                            FailureCause::Conversation | FailureCause::Safety,
                         )
                         | FailureEvidence::Diagnostic(
-                            FailureCause::Conversation | FailureCause::Safety
-                        )
-                )
-            ))
-        .then_some(outcome);
+                            FailureCause::Conversation | FailureCause::Safety,
+                        ),
+                    ) if !cancelled => Outcome::InputRejected,
+                    _ => outcome,
+                },
+            );
         if let Some(pairs) = restored_pairs {
             payload.push_str(&format!("\n-# {}", recovery::notice(pairs)));
         }

@@ -38,7 +38,7 @@ fn pending_at(ledger: &LedgerState, serial: u64) -> Option<Pending> {
             unit_key: root.unit_key.clone(),
             index: root.piece_index,
             payload: root.payload.clone(),
-            summary: root.summary,
+            summary: root.summary.map(|notice| notice.outcome()),
             notice_origin: root.notice_origin.clone(),
             reply: ledger.reply_to(serial).map(ReplyRef::Fixed),
         },

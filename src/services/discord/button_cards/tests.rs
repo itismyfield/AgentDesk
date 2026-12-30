@@ -148,6 +148,7 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
                         };
                     }
                     return match uri.path() {
+                        "/api/v10/channels/42/messages" => (Code::OK, Json(json!([]))),
                         "/api/v10/channels/42" => (Code::OK, Json(json!({"id":"42","type":11,"name":"thread","guild_id":"12","parent_id":"41"}))),
                         "/api/v10/channels/86030061" => (Code::OK, Json(json!({"id":"86030061","type":0,"name":"desk","guild_id":"12"}))),
                         "/api/v10/channels/860302" => (Code::OK, Json(json!({"id":"860302","type":11,"name":"known","guild_id":"12","parent_id":"860301"}))),
@@ -536,7 +537,14 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
     let port = GatewayPort::new(f.http.clone(), 99);
     let notice = render(Outcome::ModelUnavailable, Footer::default());
     let PostOutcome::Created(post) = port
-        .post_origin_reply(42, notice, None, None, None, (false, Some("모델 확인")))
+        .post_origin_reply(
+            42,
+            notice,
+            None,
+            None,
+            None,
+            (false, Some("모델 확인"), None),
+        )
         .await
     else {
         panic!("footer was not delivered")
@@ -601,6 +609,20 @@ async fn expired_and_failed_notices_resend_each_surviving_input_once_after_resta
         original["id"] = json!(id.to_string());
         original["content"] = json!(text);
         original["author"]["id"] = json!("9");
+        if text == "expired" {
+            let mut quote = message();
+            quote["id"] = json!("456");
+            quote["content"] = json!("인용한 글");
+            original["type"] = json!(19);
+            original["message_reference"] = json!({"channel_id":"42","message_id":"456"});
+            original["referenced_message"] = quote;
+        } else if text == "failed" {
+            original["content"] = json!("");
+            original["message_snapshots"] = json!([{"message": {
+                "type":0,"timestamp":original["timestamp"],"content":text,"mentions":[],
+                "attachments":[],"embeds":[]
+            }}]);
+        }
         if text != "deleted" {
             f.mock.lock().unwrap().originals.push(original.clone());
         }
@@ -621,7 +643,14 @@ async fn expired_and_failed_notices_resend_each_surviving_input_once_after_resta
             let port = GatewayPort::new(f.http.clone(), 99);
             let notice = render(Outcome::ConnectionFailed, Footer::default());
             let PostOutcome::Created(post) = port
-                .post_origin_reply(42, notice, None, Some(id), None, (false, Some("답변 확인")))
+                .post_origin_reply(
+                    42,
+                    notice,
+                    None,
+                    Some(id),
+                    None,
+                    (false, Some("답변 확인"), Some(id)),
+                )
                 .await
             else {
                 panic!("missing failure notice")
@@ -639,6 +668,22 @@ async fn expired_and_failed_notices_resend_each_surviving_input_once_after_resta
         }
         notices.push((posted, sent, text));
     }
+    let post = GatewayPort::new(f.http.clone(), 99)
+        .post_origin_reply(
+            42,
+            "안전 검토".into(),
+            None,
+            Some(940_000_000_037_584),
+            None,
+            (true, Some("답변 확인"), None),
+        )
+        .await;
+    assert!(matches!(post, PostOutcome::Created(_)));
+    let plain = f.mock.lock().unwrap().sent.last().unwrap().clone();
+    assert_eq!(plain["message_reference"]["message_id"], "940000000037584");
+    assert_eq!(plain["embeds"][0]["title"], "답변 확인");
+    assert!(!plain.to_string().contains("두 번 실행"));
+    assert!(plain["components"].as_array().is_none_or(Vec::is_empty));
     f.pool.close().await;
     f.pool = f.db.connect_and_migrate().await;
     let shared = make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
@@ -686,13 +731,30 @@ async fn expired_and_failed_notices_resend_each_surviving_input_once_after_resta
                 assert_eq!(buttons(&edit)[0].0, "보냄");
             }
             assert!(!matches!(press(&click).await, Ok(true)));
+            sqlx::query("UPDATE discord_chat_cards SET expires_at=now()-interval '1 day' WHERE card_message_id=$1")
+                .bind(posted as i64).execute(&f.pool).await.unwrap();
+            if text == "deleted" {
+                assert!(
+                    press(&click)
+                        .await
+                        .unwrap_err()
+                        .to_string()
+                        .contains("삭제")
+                );
+            } else {
+                assert!(!matches!(press(&click).await, Ok(true)));
+            }
         };
         super::super::local_api::with_scoped_for_tests(f.port, Some(f.pool.clone()), scope).await;
     }
     let inputs = f.mock.lock().unwrap().inputs.clone();
     assert_eq!(inputs.len(), 2);
-    assert_eq!(inputs[0]["text"], "expired");
-    assert_eq!(inputs[1]["text"], "failed");
+    let expired = inputs[0]["text"].as_str().unwrap();
+    assert!(
+        expired.contains("인용한 글") && expired.ends_with("expired"),
+        "{expired}"
+    );
+    assert_eq!(inputs[1]["text"], "[전달한 글]\n> failed");
     drop(data);
     f.finish().await;
 }

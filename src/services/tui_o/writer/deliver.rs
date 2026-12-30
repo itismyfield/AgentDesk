@@ -24,12 +24,16 @@ use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKey, UnitKind
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::{
     LedgerEntry, LedgerState, LocalRetryMark, PieceDisposition, PieceOutcome, PieceRecord,
-    SettledCoord, Unsent,
+    PreparedNotice, SettledCoord, Unsent,
 };
 
 use crate::services::turn_summary_line::Outcome;
 
-fn presentation(key: &UnitKey, end: Option<Outcome>) -> (bool, Option<&'static str>) {
+fn presentation(
+    key: &UnitKey,
+    notice: Option<PreparedNotice>,
+) -> (bool, Option<&'static str>, Option<u64>) {
+    let end = notice.map(PreparedNotice::outcome);
     let body = key.kind == UnitKind::Body;
     let title = match end.filter(|_| body || key.is_turn_summary()) {
         Some(Outcome::ModelUnavailable) => Some("모델 확인"),
@@ -38,7 +42,7 @@ fn presentation(key: &UnitKey, end: Option<Outcome>) -> (bool, Option<&'static s
         Some(_) => Some("답변 확인"),
         None => None,
     };
-    (body, title)
+    (body, title, notice.and_then(PreparedNotice::resend_to))
 }
 
 mod card_edits;
@@ -620,47 +624,34 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         if !self.executed(origin.as_ref()) {
             return self.record_stale(&piece.unit_key, settled_coord);
         }
-        let retry_notice = presentation(&piece.unit_key, piece.summary).1 == Some("답변 확인")
-            && ledger
-                .unsent_original(&piece.unit_key, piece.index)
-                .is_none();
         let reply_to = match self.reply_for(piece).await {
-            Ok(_) if retry_notice => {
-                use super::reply_anchor::ReplyRef;
-                use crate::domain::provider_error::FailureCause;
-                use crate::services::turn_summary_line::failure_notice;
-                let opener = match &piece.reply {
-                    Some(ReplyRef::At(coord))
-                        if !piece.unit_key.native_key.ends_with("#safety_classifier")
-                            && ![FailureCause::Conversation, FailureCause::Safety]
-                                .into_iter()
-                                .any(|cause| piece.payload == failure_notice(cause, None)) =>
-                    {
-                        self.reply_anchors
-                            .as_ref()
-                            .and_then(|anchors| anchors.single_opener(coord))
-                    }
-                    _ => None,
-                };
-                match (opener, self.port.output_scope()) {
-                    (Some(id), Some(scope)) => sqlx::query_scalar::<_, bool>(
-                        "SELECT EXISTS (SELECT 1 FROM intake_outbox WHERE provider=$1
-                         AND channel_id=$2 AND user_msg_id=$3 AND turn_kind='foreground'
-                         AND verified_human IS TRUE)",
-                    )
-                    .bind(&scope.provider)
-                    .bind(self.channel.to_string())
-                    .bind(id.to_string())
-                    .fetch_one(&scope.pool)
-                    .await
-                    .unwrap_or(false)
-                    .then_some(id),
-                    _ => None,
-                }
-            }
             Ok(reply_to) => reply_to,
             Err(step) => return step,
         };
+        let mut summary = piece.summary.map(PreparedNotice::Plain);
+        if let Some((_, prior)) = self
+            .store
+            .ledger()
+            .latest_piece(&piece.unit_key, piece.index)
+        {
+            summary = prior.summary;
+        } else if let Some(
+            outcome @ (Outcome::Failed
+            | Outcome::AccountLimited
+            | Outcome::AuthenticationFailed
+            | Outcome::ConnectionFailed),
+        ) = piece.summary
+            && !piece.unit_key.native_key.ends_with("#safety_classifier")
+            && let Some(super::reply_anchor::ReplyRef::At(coord)) = &piece.reply
+            && let Some(message) = self
+                .reply_anchors
+                .as_ref()
+                .and_then(|a| a.single_opener(coord))
+            && let Some(scope) = self.port.output_scope()
+            && scope.verified_foreground(self.channel, message).await
+        {
+            summary = Some(PreparedNotice::Resend { outcome, message });
+        }
         let (serial, anchor_id) = (
             self.store.ledger().next_serial(),
             self.store.ledger().anchor(),
@@ -694,7 +685,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 super::input_notices::admission::admit_notice(piece, store, native, settled_coord.as_ref(), |store| {
                     let prepared = || LedgerEntry::Prepared {
                         tool_card_members: piece.tool_card_members.clone(),
-                        summary: piece.summary,
+                        summary,
                         notice_origin: piece.notice_origin.clone(),
                         serial,
                         unit_key: piece.unit_key.clone(),
@@ -734,7 +725,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                         )),
                         None => Box::pin(port.post_origin_reply(
                             channel, piece.payload.clone(), origin.clone(),
-                            reply_to, nonce.clone(),presentation(&piece.unit_key, piece.summary),
+                            reply_to, nonce.clone(),presentation(&piece.unit_key, summary),
                         )),
                     };
                     boot.first_post(serial, epoch);
@@ -1029,7 +1020,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
         let (origin, reply, end) = self.piece_origins(key);
         envelope.output_origin = origin;
         envelope.reply_to = reply;
-        envelope.title = presentation(key.unit(), end).1;
+        (_, envelope.title, envelope.resend_to) = presentation(key.unit(), end);
     }
 
     async fn settle_open(&mut self) -> bool {

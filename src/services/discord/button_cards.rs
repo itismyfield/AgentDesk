@@ -410,6 +410,15 @@ async fn load<'a>(
     let (Ok(revision), Ok(index)) = (rev.parse::<i64>(), index.parse()) else {
         return Ok(None);
     };
+    if resend_message(token).is_some() && prefix == "a2c" {
+        sqlx::query("UPDATE discord_chat_cards SET expires_at=now()+interval '24 hours'
+            WHERE card_token=$1 AND revision=$2 AND channel_id=$3 AND card_message_id=$4
+              AND provider=$5 AND status='active' AND delivery_state='idle' AND displayed_revision=revision
+              AND snapshot#>>'{createSurface,surfaceId}'=$6 AND expires_at<=now()")
+            .bind(token).bind(revision).bind(i64::try_from(t.channel.get())?)
+            .bind(i64::try_from(t.message.get())?).bind(provider).bind(NOTICE)
+            .execute(pool).await?;
+    }
     let row = sqlx::query_as::<_, (String, i64, Value)>(
         "SELECT agent_id,COALESCE(parent_channel_id,channel_id),snapshot
         FROM discord_chat_cards WHERE card_token=$1 AND revision=$2 AND status='active'
@@ -471,17 +480,21 @@ async fn original_input(
     {
         return Err(Refusal("원래 글을 다시 보낼 권한이 없어요."));
     }
-    if original.attachments.is_empty() {
-        if original.content.trim().is_empty() {
-            return Err(missing());
-        }
-        return Ok(json!({"input":original.content}));
+    use super::input::receive::{build_reply_context, forwarded_message};
+    let forwarded = forwarded_message(&original);
+    let original = forwarded.as_deref().unwrap_or(&original);
+    if original.attachments.is_empty() && original.content.trim().is_empty() {
+        return Err(missing());
     }
-    let uploads = prepare_catch_up_uploads(&data.shared, &data.provider, &original)
+    let context = build_reply_context(http, channel, original).await;
+    let prompt = render_input_chunks(&[], context, original.content.clone());
+    if original.attachments.is_empty() {
+        return Ok(json!({"input":prompt}));
+    }
+    let uploads = prepare_catch_up_uploads(&data.shared, &data.provider, original)
         .await
         .map_err(|_| Refusal(MISSING_FILES))?;
     let records: Vec<_> = uploads.iter().map(|file| file.history_record()).collect();
-    let prompt = original.content;
     Ok(
         json!({"input":render_input_chunks(&records, [], prompt.clone()),
         "resend":ResendAttachments { uploads, prompt }}),
