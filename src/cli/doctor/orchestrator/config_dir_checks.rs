@@ -18,12 +18,12 @@ fn routine_script_registration_check(
     });
     let check = if unregistered.is_empty() {
         tmpl.ok(format!(
-            "{dirs_display} — 스크립트 {discovered_count}개 모두 routines 테이블에 등록됨"
+            "{dirs_display} — 스크립트 {discovered_count}개 모두 루틴으로 등록됨"
         ))
     } else {
         tmpl.warn(
             format!("폴더에 있으나 미등록 {}개: {}", unregistered.len(), unregistered.join(", ")),
-            "routines.dir 의 *.js 가 routines 테이블에 attach 되지 않았습니다. POST /api/routines 로 등록하거나 파일을 제거하세요.",
+            "루틴 폴더에 등록하지 않은 .js 파일이 있어요. POST /api/routines로 등록하거나 파일을 지워 주세요.",
         )
         .with_next_steps(vec![
             "curl -X POST http://127.0.0.1:<port>/api/routines -d '{\"script_ref\":\"<file.js>\", ...}'"

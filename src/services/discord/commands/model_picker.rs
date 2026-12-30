@@ -10,7 +10,7 @@ use super::config::{
     effective_model_snapshot, remember_model_picker_pending,
 };
 
-#[doc = "이 채널에서 사용할 모델을 고릅니다"]
+#[doc = "이 채널에서 쓸 모델을 골라요"]
 #[poise::command(slash_command, rename = "model")]
 pub(in crate::services::chat) async fn cmd_model(ctx: Context<'_>) -> Result<(), Error> {
     let user_id = ids::user_id(ctx.author().id);
