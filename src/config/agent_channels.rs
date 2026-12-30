@@ -75,7 +75,7 @@ impl AgentChannels {
         moved.map(|(_, channel)| channel).collect()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn contains_key(&self, id: &str) -> bool {
         self.inner.contains_key(&Self::normalize_key(id))
     }
@@ -92,7 +92,7 @@ impl AgentChannels {
             .map(|(key, channel)| (key.as_str(), channel))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn keys(&self) -> impl Iterator<Item = &str> {
         self.inner.keys().map(String::as_str)
     }
