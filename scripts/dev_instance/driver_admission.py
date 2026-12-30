@@ -76,12 +76,11 @@ def admit(base, instance_id, deadline, request=None, *, acp_agents=False):
         if observed != run['identities']:
             raise IdentityRefused('identity probe receipt mismatch')
         stage = "health"
-        current = request(manifest['api']['self_url']+'/api/health', deadline)['test_instance']
-        if (current.get('instance_id') != instance_id or current.get('nonce') != run['nonce']
-                or type(current.get('pid')) is not int or current['pid'] != run['pid']
-                or time.monotonic() >= deadline):
-            raise IdentityRefused('current instance health mismatch')
+        identity.wait_health(manifest, nonce, run['pid'], run['binary_sha256'], observed, deadline,
+                             request=request)
         return Admission(manifest, run, observed)
+    except identity.HealthRefused as error:
+        raise IdentityRefused(str(error)) from None
     except (IdentityRefused, MissingAdapter):
         raise
     except (EOFError, OSError, ValueError, TypeError, KeyError, AttributeError, StopIteration) as error:

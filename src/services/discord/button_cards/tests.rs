@@ -1816,7 +1816,19 @@ fn permission_reconnect(forged: bool) {
                 .kill_on_drop(true)
                 .spawn()
                 .unwrap();
-            hook.stdin.take().unwrap().write_all(br#"{"prompt_id":"turn","tool_name":"Bash","tool_input":{"command":"printf x"}}"#).await.unwrap();
+            let command = if matches!(trial, AnswerAfter) {
+                format!("printf {}", "x".repeat(4100))
+            } else {
+                "printf x".to_owned()
+            };
+            let request =
+                json!({"prompt_id":"turn","tool_name":"Bash","tool_input":{"command":command}});
+            hook.stdin
+                .take()
+                .unwrap()
+                .write_all(request.to_string().as_bytes())
+                .await
+                .unwrap();
             let old = desk.shown(1).await;
             desk.stop().await;
             if clicked {
@@ -1831,7 +1843,8 @@ fn permission_reconnect(forged: bool) {
             }
             resume.notify_one();
             if !stopped && !forged {
-                desk.ask("permission", "approve Bash: printf x").await;
+                desk.ask("permission", &format!("approve Bash: {command}"))
+                    .await;
                 desk.serving = tokio::spawn(super::super::session_choice::follow(
                     Arc::downgrade(&desk.rig.shared),
                     ProviderKind::Claude,
@@ -1847,6 +1860,11 @@ fn permission_reconnect(forged: bool) {
                         assert_eq!(buttons(&desk.shown(1).await), buttons(&card));
                         desk.hook("Stop", "", None, json!({})).await;
                     } else {
+                        assert!(card.to_string().contains("attachment://command.txt"));
+                        assert_eq!(
+                            desk.discord.lock().unwrap().upload.as_ref().unwrap().1,
+                            format!("Bash\n{command}")
+                        );
                         assert!(!desk.press(1, &old, 0).await);
                         assert!(desk.press(1, &card, 1).await);
                         assert!(!desk.press(1, &card, 0).await);
@@ -1931,16 +1949,16 @@ fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
                 r#"/tmp/a65c8795-7549-4337-88d7-3ab8e7d9c14f /Users/alice/my\ dir "#,
                 r#"C:\Users\replace_me\work C:/Users/replace_me/more /home/replace_me /Users/alice"#
             );
-            let input =
-                json!({"tool_input":{"command":command,"description":"private-description"}});
+            let input = json!({"tool_input":{"command":command,"description":"작업 파일 정리"},
+                    "permission_reason":"Cannot parse this shell command to rule out dangerous deletions."});
             let first = desk.permission("Bash", input.clone());
             let card = desk.shown(1).await;
             let shown = card.to_string();
             assert!(
-                shown.contains("rm -- \\\"~/a b\\\" ~/project @\u{200b}scope"),
+                shown.contains("rm -- \\\"~/a b\\\" ~/project @scope"),
                 "{card}"
             );
-            assert!(shown.contains("https:/\u{200b}/example.invalid/"));
+            assert!(shown.contains("https://example.invalid/"));
             assert!(shown.contains(
                 "src/services/discord/session_choice ./target/debug/build/agentdesk-cache"
             ));
@@ -1949,7 +1967,8 @@ fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
                 r#"/tmp/a65c8795-7549-4337-88d7-3ab8e7d9c14f ~/my\\ dir ~\\work ~/more ~ ~"#
             ));
             assert!(!shown.contains("alice") && !shown.contains("replace_me"));
-            assert!(!shown.contains("private-description"));
+            assert!(shown.contains("작업 파일 정리") && shown.contains("위험한 삭제"));
+            assert!(shown.contains("홈 폴더 이름 8곳"));
             assert_eq!(
                 buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
                 ["이번 한 번 허용", "거절"]
@@ -2167,30 +2186,36 @@ fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
     let kind = crate::services::session_host::HostKind::Rex;
     on_desk(kind, (86_030_003, None), async |desk| {
         let tool = "AskUserQuestion";
-        let input = json!({"questions":[{"question":"Which color?","header":"Color",
+        let input = json!({"questions":[{"question":"What about the token: don't rotate?","header":"Color",
             "multiSelect":false,"options":[
-                {"label":"Red","description":"warm"},{"label":"Blue","description":"cool"}]}]});
+                {"label":"Basic plan","description":"warm"},{"label":"/Users/alice/project","description":"cool"}]}]});
         let asked = json!({"tool_input":input});
         desk.hook("PreToolUse", tool, Some("q1"), asked.clone())
             .await;
-        desk.ask("question", "answer: Which color? (Red · Blue)")
-            .await;
+        desk.ask(
+            "question",
+            "answer: What about the token: don't rotate? (Basic plan · /Users/alice/project)",
+        )
+        .await;
         let bare = desk.card(Method::POST, 1, "터미널에서 답해").await;
         assert!(bare.to_string().contains("Claude 질문"), "{bare}");
         assert!(buttons(&bare).is_empty());
         desk.answerable(1).await;
         desk.hook("PermissionRequest", tool, None, asked.clone())
             .await;
-        let full = desk.card(Method::PATCH, 1, "Which color?").await;
+        let full = desk.card(Method::PATCH, 1, "1. Basic plan").await;
+        assert!(full.to_string().contains("rotate?"));
+        assert!(!full.to_string().contains("alice"));
         let labels: Vec<_> = buttons(&full).into_iter().map(|it| it.0).collect();
-        assert_eq!(labels, ["1. Red", "2. Blue"]);
+        assert_eq!(labels, ["1. Basic plan", "2. ~/project"]);
         desk.answerable(1).await;
         assert!(desk.press(1, &full, 1).await);
         await_within(desk.keyed.notified(), WAIT_CAP).await;
         let mut answered = asked;
-        answered["tool_response"] = json!({"answers":{"Which color?":"Blue"}});
+        answered["tool_response"] =
+            json!({"answers":{"What about the token: don't rotate?":"/Users/alice/project"}});
         desk.hook("PostToolUse", tool, Some("q1"), answered).await;
-        desk.closed_with(1, "<@77>: 2. Blue").await;
+        desk.closed_with(1, "<@77>: 2. ~/project").await;
         assert_eq!(desk.keys(), ["2"]);
 
         desk.tick().await;
@@ -2271,7 +2296,359 @@ fn background_subagent_choices_keep_names_and_exact_calls_after_root_stop_pg() {
 
 #[cfg(unix)]
 #[test]
-fn a_command_too_long_to_show_can_only_be_refused_pg() {
+fn dashboard_script_permission_shows_the_entire_request_pg() {
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_032_631, Some(86_032_632)), async |desk| {
+        let command = r###"cd ~/.adk/lane-runs/wt/dash-audit/dashboard; python3 - <<'E'
+import pathlib
+def sub(f,pairs):
+    p=pathlib.Path(f); t=p.read_text()
+    for a,b in pairs:
+        assert t.count(a)==1,(f,t.count(a),a[:70]); t=t.replace(a,b)
+    p.write_text(t)
+sub('src/components/stats/statsModel.ts',[('export function formatCurrency(value: number): string {\n','export function formatCurrency(value: number): string {\n  if (value === 0) return "$0";\n')])
+sub('src/contexts/WorkspaceContext.test.tsx',[('''  it("retries a missing session list without a toast''','''  it("reads agents and sessions again when the server asks for a resync", async () => {
+    const working = { ...session, status: "turn_active" } as DispatchedSession;
+    vi.mocked(getAgents).mockReset().mockResolvedValue([{ id: "ada", name: "Ada", status: "idle" } as Agent]);
+    vi.mocked(getDispatchedSessions).mockReset().mockResolvedValue([]);
+    let workspace!: ReturnType<typeof useWorkspace>;
+    const Probe = () => { workspace = useWorkspace(); return null; };
+    container = document.createElement("div");
+    root = createRoot(container);
+    await act(async () => root.render(
+      <WorkspaceProvider initialAgents={[{ id: "ada", name: "Ada", status: "working" } as Agent]} initialSessions={[working]} pushNotification={() => {}}><Probe /></WorkspaceProvider>,
+    ));
+    expect(workspace.sessions).toHaveLength(1);
+    await act(async () => { window.dispatchEvent(new CustomEvent("pcd-ws-event", { detail: { type: "dashboard_resync", payload: { reason: "history_gap" } } })); });
+    expect(workspace.sessions).toEqual([]);
+    expect(workspace.agents[0].status).toBe("idle");
+  });
+
+  it("retries a missing session list without a toast''')])
+sub('src/api/client.test.ts',[('''describe("global API error reporting", () => {
+''','''describe("global API error reporting", () => {
+  it("throws the last error when a retry fails differently", async () => {
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(mockErrorResponse(500, { error: "boom" }))
+      .mockResolvedValueOnce(mockErrorResponse(404, { error: "gone" })));
+    await expect(request("/api/retried", { maxRetries: 1, suppressErrorToast: true }, z.object({ ok: z.boolean() })))
+      .rejects.toMatchObject({ status: 404, message: "gone" });
+  });
+
+''')])
+sub('src/components/agent-manager/auditRegressions.test.tsx',[('''it("lists a create dry-run conflict instead of failing to render", async () => {
+  mocks.setup.mockResolvedValue({ ok: false, dry_run: true, errors: [{ step: "prompt", message: "template not found", kind: "conflict" }] });
+''','''it("lists a create dry-run conflict, drops it after an edit and retries only the preview", async () => {
+  mocks.setup.mockResolvedValue({ ok: false, dry_run: true, errors: [{ step: "prompt", message: "template not found", kind: "conflict" }] });
+'''),
+('''  expect([...wizard().querySelectorAll("li")].map((li) => li.textContent)).toContain("template not found");
+});
+''','''  const listed = () => [...wizard().querySelectorAll("li")].map((li) => li.textContent);
+  expect(listed()).toContain("template not found");
+  for (let step = 1; step < STEPS_AFTER_CHANNEL; step += 1) await click("이전");
+  await type(wizard().querySelector<HTMLInputElement>("input")!, "123456789012345679");
+  for (let step = 1; step < STEPS_AFTER_CHANNEL; step += 1) await click("다음");
+  expect(listed()).not.toContain("template not found");
+  mocks.setup.mockReset().mockRejectedValue(new Error("offline"));
+  await click("미리 보기");
+  await click("다시 하기");
+  expect(mocks.setup.mock.calls.map(([body]) => body.dry_run)).toEqual([true, true]);
+});
+'''),
+('''  for (let step = 1; step < 5; step += 1) await click("다음");
+  await click("미리 보기");
+  const listed''','''  for (let step = 1; step < STEPS_AFTER_CHANNEL; step += 1) await click("다음");
+  await click("미리 보기");
+  const listed''')])
+sub('src/components/onboarding/OnboardingWizardActions.test.tsx',[('''it("uses ASCII parts of a mixed-language''','''it("gives a custom agent an ID no other agent has", async () => {
+  const setAgents = vi.fn();
+  const agents = ["agent-1", "agent-3"].map((id) => ({ id, name: id, description: "", prompt: "", custom: true }));
+  await render({ agents, customName: "요리사", setAgents });
+  await act(async () => { actions.addCustomAgent(); });
+  expect(setAgents.mock.calls[0][0](agents).map((agent: { id: string }) => agent.id)).toEqual(["agent-1", "agent-3", "agent-3-2"]);
+});
+
+it("uses ASCII parts of a mixed-language''')])
+sub('src/components/settings/SettingsConnectionsModel.test.ts',[('''  it("aggregates identical degraded labels''','''  it("hides only the provider reasons a metric row already shows", () => {
+    const rows = buildConnectionSignalRows({
+      status: "unhealthy",
+      deferred_hooks: 50,
+      providers: [{ name: "claude", connected: false }],
+      degraded_reasons: ["provider:claude:disconnected", "provider:claude:deferred_hooks_backlog:50", "provider:codex:native_boot_refused"],
+    } as HealthResponse, true);
+    expect(rows.map((row) => row.rawKey).sort()).toEqual(["deferred_hooks", "provider:codex:native_boot_refused", "provider_disconnects"]);
+  });
+
+  it("aggregates identical degraded labels''')])
+sub('src/kit/pro/breakdown-chart.test.tsx',[('''  it("does not suppress focus outlines''','''  it("shows an unsegmented measure as one formatted total", async () => {
+    const cost: BreakdownMeasure = { id: "cost", label: "Cost", field: "tokens", segmented: false, format: (value) => `$${value.toFixed(2)}` };
+    await act(async () => { root.render(<BreakdownChart records={RECORDS} dimensions={DIMENSIONS} measures={[cost]} title="Cost" />); });
+    expect(container.querySelector("button[data-breakdown-target]")?.getAttribute("aria-label")).toContain("$120.00");
+    expect(container.querySelector(".aui-breakdown-chart-legend")).toBeNull();
+    expect(container.querySelectorAll("thead th")).toHaveLength(2);
+  });
+
+  it("does not suppress focus outlines''')])
+p=pathlib.Path('src/components/agent-manager/auditRegressions.test.tsx'); t=p.read_text()
+t=t.replace('it("lists a create dry-run conflict, drops','const STEPS_AFTER_CHANNEL = 5;\n\nit("lists a create dry-run conflict, drops',1); p.write_text(t)
+E
+(npx tsc --noEmit -p tsconfig.json 2>&1 | head -20; echo tsc done) & (npx eslint src 2>&1 | tail -12; echo eslint done) & (NODE_OPTIONS=--no-experimental-webstorage node node_modules/vitest/vitest.mjs run src/contexts src/api/client.test.ts src/components/agent-manager src/components/onboarding src/components/settings src/components/stats src/kit tests 2>&1 | /usr/bin/grep -vE '^ ✓|^$' | tail -60) & wait"###;
+        let clear: &[&str] = &["***"];
+        let hidden: &[&str] = &["violet", "acorn"];
+        let unchanged = |text: &'static str| (text, text, clear);
+        let cases: &[(&str, &str, &[&str])] = &[
+            (command, command, clear),
+            unchanged("Which token refresh strategy?"),
+            unchanged("1. Rotate / 2. Keep"),
+            unchanged("Which auth: OAuth or API key?"),
+            unchanged("1. Basic plan"),
+            unchanged("로그인 방식을 골라 주세요 / 1. OAuth"),
+            unchanged("GH_TOKEN= rm -rf build"),
+            unchanged("export TOKEN=\nrm -rf ~/work"),
+            unchanged("# don't print the token here\nrm -rf ~/important\necho ' done'"),
+            unchanged(
+                "git commit -F - <<'EOF'\nFix login\n\nDon't send the token to old hosts.\n\nKeep the retry loop.\nEOF\ngit push origin main",
+            ),
+            unchanged("find . -path ./x -print"),
+            unchanged("psql -c 'select 1'"),
+            unchanged("mysql"),
+            unchanged("mysql -P3306"),
+            unchanged("vault status"),
+            unchanged("docker login"),
+            unchanged("\"$PY\" script.py"),
+            unchanged("git commit -m \"Refresh token\" && rm -rf \"$HOME/my work\""),
+            unchanged("git commit -m \"Refresh token\" && git push origin main"),
+            unchanged("echo \"missing token\" && exit 1"),
+            unchanged("npx tsc --noEmit -p tsconfig.json"),
+            unchanged("mysql -P3306; find . -path ./x -print"),
+            unchanged("git status --short"),
+            unchanged("git diff --check"),
+            unchanged("git log -p -1"),
+            unchanged("git show --stat HEAD"),
+            unchanged("git switch main"),
+            unchanged("ls -la"),
+            unchanged("pwd"),
+            unchanged("mkdir -p build/output"),
+            unchanged("cp -p input.txt backup.txt"),
+            unchanged("tar -xzf archive.tgz"),
+            unchanged("rg -n 'token' src"),
+            unchanged("grep -i \"password\" README.md"),
+            unchanged("echo 'no secret' && exit 0"),
+            unchanged("printf \"%s\\n\" \"hello world\""),
+            unchanged("python3 -m pytest -q"),
+            unchanged("npm run build"),
+            unchanged("node -p process.version"),
+            unchanged("docker run -p 8080:80 server"),
+            unchanged("curl -sS https://example.invalid/health"),
+            unchanged("ssh -p 2222 host uptime"),
+            ("1. /Users/alice/project", "1. ~/project", &["alice"]),
+            (
+                "What about the token: don't rotate?",
+                "What about the token: ***'t rotate?",
+                &["줄 가림"],
+            ),
+            (
+                "bash -c 'TOKEN={value} ./run; rm -rf ~/work'",
+                "bash -c 'TOKEN=*** ./run; rm -rf ~/work'",
+                hidden,
+            ),
+            (
+                "ssh host 'GH_TOKEN={value} gh pr merge 1 --admin; rm -rf build'",
+                "ssh host 'GH_TOKEN=*** gh pr merge 1 --admin; rm -rf build'",
+                hidden,
+            ),
+            (
+                "psql \"host=db password={value}\" -c \"DROP TABLE users\"",
+                "psql \"host=db password=***\" -c \"DROP TABLE users\"",
+                hidden,
+            ),
+            (
+                "docker exec db mysql -uroot -p{value} app",
+                "docker exec db mysql -uroot -p*** app",
+                hidden,
+            ),
+            (
+                "docker compose exec -T db mysqldump -u root -p{value} app",
+                "docker compose exec -T db mysqldump -u root -p*** app",
+                hidden,
+            ),
+            (
+                "kubectl exec db-0 -- mysql -uroot -p{value}",
+                "kubectl exec db-0 -- mysql -uroot -p***",
+                hidden,
+            ),
+            (
+                "timeout 5 mysql -uroot -p{value} app",
+                "timeout 5 mysql -uroot -p*** app",
+                hidden,
+            ),
+            (
+                "if mysqladmin ping -p{value}; then echo ok; fi",
+                "if mysqladmin ping -p***; then echo ok; fi",
+                hidden,
+            ),
+            (
+                "sudo -u postgres mysql -p{value}",
+                "sudo -u postgres mysql -p***",
+                hidden,
+            ),
+            (
+                "timeout 5 curl -b \"sid={value}\" https://example.invalid",
+                "timeout 5 curl -b *** https://example.invalid",
+                hidden,
+            ),
+            (
+                "mysql -uroot -p{value} app",
+                "mysql -uroot -p*** app",
+                hidden,
+            ),
+            ("mysql -p{value} db", "mysql -p*** db", hidden),
+            ("TOKEN='{value}'/public", "TOKEN=***/public", hidden),
+            (
+                "mysql -p{value} -p{value} db",
+                "mysql -p*** -p*** db",
+                hidden,
+            ),
+            (
+                "echo \"TOKEN={value} next\" && git status",
+                "echo \"TOKEN=*** next\" && git status",
+                hidden,
+            ),
+            ("TOKEN={value}) && echo ok", "TOKEN=***) && echo ok", hidden),
+            (
+                "echo begin\n-----BEGIN PRIVATE KEY-----\n{value}\n{value}\nrm -rf build",
+                "echo begin\n***\nrm -rf build",
+                hidden,
+            ),
+            (
+                "cat <<EOF\nCookie: theme=dark; sid={value}\nEOF\n./run",
+                "cat <<EOF\nCookie: ***\nEOF\n./run",
+                hidden,
+            ),
+            (
+                "curl -H \"Cookie: theme=dark; sid={value}\" /path && echo done",
+                "curl -H \"Cookie: ***\" /path && echo done",
+                hidden,
+            ),
+            (
+                "curl -H \"Authorization: Bearer {value}\" /path",
+                "curl -H \"Authorization: Bearer ***\" /path",
+                hidden,
+            ),
+            (
+                "curl https://user:{value}@example.invalid/path",
+                "curl https://***@example.invalid/path",
+                hidden,
+            ),
+            ("password= \"{value}\"", "password= ***", hidden),
+            ("password = \"{value}\"", "password = ***", hidden),
+            ("password=\"{value}\"", "password=***", hidden),
+            ("TOKEN=`printf %s {value}` ./run", "TOKEN=*** ./run", hidden),
+            (
+                "TOKEN=\"$(printf %s '{value}')\" ./check",
+                "TOKEN=*** ./check",
+                hidden,
+            ),
+            (
+                "TOKEN= OTHER_TOKEN=';{value}' ./continue",
+                "TOKEN= OTHER_TOKEN=*** ./continue",
+                hidden,
+            ),
+            (
+                "curl \"--token\" '{value}' && echo safe",
+                "curl \"--token\" *** && echo safe",
+                hidden,
+            ),
+            (
+                "curl \"https://example.invalid/?token={value}&q=public\";echo ok",
+                "curl \"https://example.invalid/?token=***&q=public\";echo ok",
+                hidden,
+            ),
+            (
+                "TOKEN='{value} ./run && echo ok",
+                "TOKEN=*** ./run && echo ok",
+                hidden,
+            ),
+            (
+                "echo sk-{value} ghp_{value} gho_{value} xoxb-{value}",
+                "echo *** *** *** ***",
+                hidden,
+            ),
+            (
+                "curl --token {value} && echo ok",
+                "curl --token *** && echo ok",
+                hidden,
+            ),
+            (
+                "bash -c 'TOKEN={value};echo ok'",
+                "bash -c 'TOKEN=***;echo ok'",
+                hidden,
+            ),
+            (
+                "printf '%s' 'TOKEN={value}|next&last)'",
+                "printf '%s' 'TOKEN=***|next&last)'",
+                hidden,
+            ),
+        ];
+        let value = ["violet", "acorn"].join("");
+        let split = cases.iter().position(|row| row.2 != clear).unwrap();
+        let description = "대시보드 표시를 고치고 시험해요.";
+        for (id, rows) in [
+            (1, &cases[..1]),
+            (2, &cases[1..split]),
+            (3, &cases[split..]),
+        ] {
+            let command = rows
+                .iter()
+                .map(|row| row.0.replace("{value}", &value))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let expected = rows.iter().map(|row| row.1).collect::<Vec<_>>().join("\n");
+            let pending = desk.permission(
+                "Bash",
+                json!({"tool_input":{"command":command,"description":description}}),
+            );
+            let card = desk.shown(id).await;
+            let shown = card.to_string();
+            let detail = if id == 1 {
+                assert!(shown.contains("attachment://command.txt") && shown.contains("python3"));
+                desk.discord.lock().unwrap().upload.take().unwrap().1
+            } else {
+                card["components"][0]["components"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|part| part["content"].as_str())
+                    .find_map(|s| s.split_once("```\n")?.1.strip_suffix("\n```"))
+                    .unwrap()
+                    .to_owned()
+            };
+            assert_eq!(detail, format!("Bash\n{expected}"));
+            for (_, _, forbidden) in rows {
+                for word in *forbidden {
+                    assert!(!detail.contains(*word) && !shown.contains(*word), "{word}");
+                }
+            }
+            assert!(shown.contains(description) && shown.contains("이유"));
+            if id < 3 {
+                assert!(shown.contains("가린 내용 없음"));
+            } else {
+                assert!(shown.contains(&format!("비밀값 {}곳", expected.matches("***").count())));
+            }
+            assert_eq!(
+                buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
+                ["이번 한 번 허용", "거절"]
+            );
+            pending.abort();
+            let _ = pending.await;
+            desk.disabled(id).await;
+        }
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
     let kind = crate::services::session_host::HostKind::HerdrCore;
     on_desk(kind, (86_030_004, None), async |desk| {
         let command = format!("echo {}", "a".repeat(1200));
@@ -2284,36 +2661,77 @@ fn a_command_too_long_to_show_can_only_be_refused_pg() {
             "allow"
         );
         desk.disabled(1).await;
-        for (id, command) in [
-            (2, "rm -- a\u{200b}b".to_owned()),
-            (3, "curl --token=private-value".into()),
-            (4, "curl https://user:private-value@example.invalid/".into()),
+        let secret = ["violet", "acorn"].join("");
+        let split = format!("'{}'\\{}", &secret[..6], &secret[6..]);
+        let pem = format!("-----BEGIN PRIVATE KEY-----\n{secret}\n-----END PRIVATE KEY-----");
+        for (id, command, expected) in [
+            (
+                2,
+                "rm -- a\u{200b}b\u{202e}```".to_owned(),
+                "a⟦U+200B⟧b⟦U+202E⟧⟦U+0060×3⟧",
+            ),
+            (
+                3,
+                format!(
+                    "curl --token={secret} TOKEN={split} TOKEN=\"{} {}\" && echo ok",
+                    &secret[..6],
+                    &secret[6..]
+                ),
+                "비밀값 3곳",
+            ),
+            (
+                4,
+                format!("curl https://user:{secret}@example.invalid/path"),
+                "https://***@example.invalid/path",
+            ),
             (
                 5,
-                "rm -- /home/replace_me/private-value_ghp_faketoken".into(),
+                format!("rm -- /home/replace_me/{secret}_{}{}", "ghp", "_faketoken"),
+                "~/***",
             ),
-            (6, r"curl --to\ken=private-value".into()),
+            (
+                6,
+                format!(r"curl --to\ken={split} && echo ok"),
+                r"--to\ken=*** && echo ok",
+            ),
             (
                 7,
-                "echo '-----BEGIN PRIVATE KEY-----\nprivate-value'".into(),
+                format!("echo '{pem}' && echo ok"),
+                "echo '***' && echo ok",
             ),
         ] {
             let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
             let card = desk.shown(id).await;
-            assert!(!card.to_string().contains("private-value"));
-            assert!(card.to_string().contains("거절만"));
+            let shown = card.to_string();
+            assert!(!shown.contains("violet") && !shown.contains("acorn"));
+            assert!(shown.contains(&expected.replace('\\', "\\\\")), "{card}");
+            assert!(shown.contains(if id == 2 {
+                "보이지 않는 문자 2개"
+            } else {
+                "비밀값"
+            }));
             pending.abort();
             let _ = pending.await;
             desk.disabled(id).await;
             let labels: Vec<_> = buttons(&card).into_iter().map(|it| it.0).collect();
-            assert_eq!(labels, ["거절"]);
+            assert_eq!(labels, ["이번 한 번 허용", "거절"]);
         }
-        let command = format!("echo {}끝", "가".repeat(4100));
+        let command = format!(
+            "echo before TOKEN={split} \u{202e}```{}끝",
+            "가".repeat(4100)
+        );
         let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
         let card = desk.shown(8).await;
         assert!(card.to_string().contains("attachment://command.txt"));
         let upload = desk.discord.lock().unwrap().upload.take().unwrap();
-        assert_eq!(upload.1, format!("Bash\n{command}"));
+        assert_eq!(
+            upload.1,
+            format!(
+                "Bash\necho before TOKEN=*** ⟦U+202E⟧⟦U+0060×3⟧{}끝",
+                "가".repeat(4100)
+            )
+        );
+        assert!(card.to_string().contains("echo before TOKEN=***"));
         assert!(!desk.press(8, &card, 0).await);
         desk.discord.lock().unwrap().upload = Some(upload);
         assert!(desk.press(8, &card, 0).await);
@@ -2322,6 +2740,35 @@ fn a_command_too_long_to_show_can_only_be_refused_pg() {
             "allow"
         );
         desk.disabled(8).await;
+        desk.discord.lock().unwrap().refuse_upload = true;
+        let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
+        let card = desk.shown(9).await;
+        let shown = card.to_string();
+        assert!(shown.contains("echo before TOKEN=***") && shown.contains("첨부하지 못해 거절만"));
+        assert!(!shown.contains("attachment://") && !shown.contains("acorn"));
+        assert_eq!(
+            buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
+            ["거절"]
+        );
+        assert!(desk.press(9, &card, 0).await);
+        assert_eq!(
+            pending.await.unwrap()["hookSpecificOutput"]["decision"]["behavior"],
+            "deny"
+        );
+        desk.disabled(9).await;
+        let command = format!("echo begin\ncat <<EOF\n-----BEGIN PRIVATE KEY-----\n{secret}");
+        let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
+        let card = desk.shown(10).await;
+        let shown = card.to_string();
+        assert!(shown.contains("echo begin") && shown.contains("비밀값 1곳"));
+        assert!(!shown.contains("violet") && !shown.contains("acorn"));
+        assert_eq!(
+            buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
+            ["이번 한 번 허용", "거절"]
+        );
+        pending.abort();
+        let _ = pending.await;
+        desk.disabled(10).await;
     });
 }
 
@@ -2410,19 +2857,19 @@ fn a_restart_keeps_the_same_question_answerable_on_its_card_pg() {
 
             desk.tick().await;
             let tool = "AskUserQuestion";
-            let mut asked = json!({"tool_input":{"questions":[{"question":"Which color?",
+            let mut asked = json!({"tool_input":{"questions":[{"question":"Which auth: OAuth or API key?",
                 "options":[{"label":"Red"},{"label":"Blue"}]}]}});
             for hook in ["PreToolUse", "PermissionRequest"] {
                 desk.hook(hook, tool, Some("q1"), asked.clone()).await;
             }
-            let shown = "answer: Which color? (Red · Blue)";
+            let shown = "answer: Which auth: OAuth or API key? (Red · Blue)";
             desk.ask("question", shown).await;
             let old = desk.shown(2).await;
             desk.restart(|_| {}).await;
             let kept = desk.renewed(2, &old).await;
             assert!(desk.press(2, &kept, 1).await);
             await_within(desk.keyed.notified(), WAIT_CAP).await;
-            asked["tool_response"] = json!({"answers":{"Which color?":"Blue"}});
+            asked["tool_response"] = json!({"answers":{"Which auth: OAuth or API key?":"Blue"}});
             desk.hook("PostToolUse", tool, Some("q1"), asked).await;
             desk.closed_with(2, "<@77>: 2. Blue").await;
             assert_eq!(
@@ -2768,7 +3215,11 @@ fn partial_tool_details_allow_refusal_without_disclosing_inputs_pg() {
                 "WebFetch",
                 json!({"url":format!("https://example.invalid/?q={private}"),"prompt":private}),
             ),
-            (3, "mcp__desk__lookup", json!({"query":private})),
+            (
+                3,
+                "mcp__desk__lookup",
+                json!({"query":private,"description":"고객 조회"}),
+            ),
             (
                 4,
                 "mcp__github__create_pull_request_review",
@@ -2783,6 +3234,12 @@ fn partial_tool_details_allow_refusal_without_disclosing_inputs_pg() {
             let hook = desk.permission(tool, json!({"tool_input":input}));
             let card = desk.shown(id).await;
             assert!(card.to_string().contains(tool));
+            if id == 3 {
+                assert!(
+                    card.to_string()
+                        .contains("하려던 일 · mcp__desk__lookup · 고객 조회")
+                );
+            }
             if id == 5 {
                 assert!(
                     card.to_string()

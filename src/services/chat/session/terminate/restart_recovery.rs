@@ -135,7 +135,13 @@ pub async fn recover_ended_with_transition(
     )))
 }
 
-pub const REFUSED: &str = "세션을 재시작하지 않았습니다. 현재 세션을 안전하게 확인할 수 없습니다.";
+pub const NO_GREETING: &str = "인사말은 시작하지 못했어요.";
+
+pub fn unconfirmed() -> String {
+    format!("기존 세션의 종료를 확인하지 못했어요.\n{NO_GREETING}")
+}
+
+pub const REFUSED: &str = "세션을 재시작하지 않았어요. 현재 세션을 안전하게 확인할 수 없어요.";
 
 pub enum Selected {
     Unread,
@@ -159,7 +165,7 @@ impl Target {
     }
 }
 
-const UNPLACED: &str = "세션을 재시작하지 않았습니다. 새 세션의 생성 응답을 아직 확인하지 못했습니다.\n메시지를 보내면 기존 경로가 이 상태를 해결합니다.";
+const UNPLACED: &str = "세션을 재시작하지 않았어요. 새 세션이 만들어졌는지 아직 확인하지 못했어요.\n글을 보내면 이어서 처리해요.";
 
 pub async fn select(
     shared: &Arc<SharedData>,
@@ -305,14 +311,12 @@ pub enum Applied {
 impl Applied {
     pub fn response(&self) -> &'static str {
         match self {
-            Self::Vacant => "종료할 활성 세션이 없어 새 세션으로 시작합니다.",
-            Self::Retired => "기존 세션은 이미 종료되어 있습니다.",
-            Self::Ended => "기존 세션 종료를 확인했습니다.",
-            Self::Pending => "기존 세션을 종료했습니다. 답변 중 받은 글을 정리하고 있습니다.",
-            Self::Cleared => "겹친 비우기 요청으로 재시작을 중단했습니다.",
-            Self::Failed => {
-                "기존 세션 종료를 확인했습니다.\n세션 정리를 마치지 못했습니다. 인사말 turn은 시작하지 못했습니다."
-            }
+            Self::Vacant => "실행 중인 세션이 없어 새 세션으로 시작해요.",
+            Self::Retired => "기존 세션은 이미 끝나 있어요.",
+            Self::Ended => "기존 세션 종료를 확인했어요.",
+            Self::Pending => "기존 세션을 종료했어요. 답변 중 받은 글을 정리하고 있어요.",
+            Self::Cleared => "겹친 비우기 요청으로 재시작을 중단했어요.",
+            Self::Failed => "세션 정리를 마치지 못했어요.",
         }
     }
 }

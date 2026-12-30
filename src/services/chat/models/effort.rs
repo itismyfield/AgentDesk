@@ -45,7 +45,7 @@ fn read_codex_cache(
     let home = codex_home
         .map(Path::to_path_buf)
         .or_else(crate::services::codex_tui::rollout_tail::default_codex_home)
-        .ok_or_else(|| "Codex launch home을 확인하지 못했습니다.".to_string())?;
+        .ok_or_else(|| "Codex 실행 폴더를 확인하지 못했어요.".to_string())?;
     crate::config::test_instance::environment::validate_provider_home("codex", &home)?;
     let config;
     let model = if let Some(model) = exact_model(model) {
@@ -67,7 +67,7 @@ fn read_codex_cache(
         &home.join("models_cache.json"),
         MAX_CACHE_BYTES,
     )
-    .ok_or_else(|| "Codex 모델별 effort metadata를 읽지 못했습니다.".to_string())?;
+    .ok_or_else(|| "Codex 모델별 추론 강도 정보를 읽지 못했어요.".to_string())?;
     cached_model(&raw, model).map(Some)
 }
 
@@ -84,14 +84,14 @@ pub(in crate::services::chat) fn agy_supported_efforts(
             Ok(Vec::new())
         } else {
             Err(
-                "agy가 알려 온 모델 목록이 아직 없습니다. 대화를 한 번 한 뒤 다시 골라 주세요."
+                "아직 agy에서 모델 목록을 받지 못했어요. 대화를 한 번 한 뒤 다시 골라 주세요."
                     .into(),
             )
         };
     };
     let offered = options.efforts(model);
     if offered.is_empty() {
-        return Err("현재 채널 agy 모델에는 고를 수 있는 effort 단계가 없습니다.".into());
+        return Err("이 채널의 agy 모델에는 고를 수 있는 추론 강도가 없어요.".into());
     }
     Ok(LEVELS
         .into_iter()
@@ -108,13 +108,13 @@ fn exact_model(model: Option<&str>) -> Option<&str> {
 
 fn cached_model(raw: &[u8], model: &str) -> Result<Model, String> {
     let cache: Cache = serde_json::from_slice(raw)
-        .map_err(|_| "Codex effort metadata 형식을 확인하지 못했습니다.".to_string())?;
+        .map_err(|_| "Codex 추론 강도 정보의 형식을 확인하지 못했어요.".to_string())?;
     let mut matches = cache.models.into_iter().filter(|entry| entry.slug == model);
     let matched = matches
         .next()
-        .ok_or_else(|| "현재 Codex 모델의 effort metadata가 없습니다.".to_string())?;
+        .ok_or_else(|| "현재 Codex 모델의 추론 강도 정보가 없어요.".to_string())?;
     if matches.next().is_some() {
-        return Err("현재 Codex 모델의 effort metadata가 중복됩니다.".into());
+        return Err("현재 Codex 모델의 추론 강도 정보가 중복돼요.".into());
     }
     Ok(matched)
 }
@@ -122,14 +122,14 @@ fn cached_model(raw: &[u8], model: &str) -> Result<Model, String> {
 fn levels(model: Model) -> Result<Vec<String>, String> {
     let entries = model
         .supported_reasoning_levels
-        .ok_or_else(|| "현재 Codex 모델의 지원 effort가 확인되지 않았습니다.".to_string())?;
+        .ok_or_else(|| "현재 Codex 모델이 지원하는 추론 강도를 확인하지 못했어요.".to_string())?;
     let levels: Vec<String> = LEVELS
         .into_iter()
         .filter(|level| entries.iter().any(|entry| entry.effort == *level))
         .map(str::to_string)
         .collect();
     if levels.is_empty() {
-        return Err("현재 Codex 모델의 지원 effort가 확인되지 않았습니다.".into());
+        return Err("현재 Codex 모델이 지원하는 추론 강도를 확인하지 못했어요.".into());
     }
     Ok(levels)
 }

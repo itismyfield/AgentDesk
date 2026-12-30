@@ -28,10 +28,10 @@ impl Capability {
         if self.compatible(level)? {
             Ok(())
         } else if self.ultra.is_some() {
-            Err("현재 Claude 모델/워크플로에서 ultra를 지원하지 않아 변경하지 않았습니다. 모델은 그대로 유지됩니다.".into())
+            Err("현재 Claude 모델이나 작업 방식이 ultra를 지원하지 않아 모델은 그대로 둬요.".into())
         } else {
             Err(format!(
-                "현재 채널 모델이 지원하지 않는 effort입니다: `{level}`. 모델은 그대로 유지됩니다."
+                "이 채널의 모델에서는 `{level}`로 설정할 수 없어요. 모델은 그대로 둬요."
             ))
         }
     }
@@ -80,7 +80,7 @@ pub fn for_model(
                     Some(channel.get()),
                     "",
                 )
-                .map_err(|_| "Claude 실행 계정을 확정하지 못해 ultra 지원을 확인하지 못했습니다. 모델은 그대로 유지됩니다.".to_string())?;
+                .map_err(|_| "Claude 실행 계정을 알 수 없어 ultra 지원 여부를 확인하지 못했어요. 모델은 그대로 둬요.".to_string())?;
                 crate::services::claude::capability_probe::ultracode_available(
                     model.as_deref(),
                     home.as_deref(),
@@ -100,7 +100,7 @@ pub fn for_model(
                     home.as_deref(),
                 )),
                 Err(_) => listed(Err(
-                    "Codex 실행 계정을 확정하지 못해 effort 지원을 확인하지 못했습니다.".into(),
+                    "Codex 실행 계정을 알 수 없어 추론 강도 지원 여부를 확인하지 못했어요.".into(),
                 )),
             }
         }

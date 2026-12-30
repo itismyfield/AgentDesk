@@ -12,31 +12,13 @@ use super::config::{
 };
 use crate::services::chat::actions::config::provider_settings::settings_store_channel;
 
-fn build_fast_notice(provider: &ProviderKind, enabled: bool, reset_pending: bool) -> String {
-    let (state, detail) = if enabled {
-        (
-            "켜도록",
-            "속도 우선 모드는 공급자 정책에 따라 동작합니다. provider 정책상 응답은 더 빨라질 수 있지만 사용량/비용은 더 크게 집계될 수 있습니다.",
-        )
-    } else {
-        ("끄도록", "리셋 후 기본 응답 모드로 실행합니다.")
-    };
-    format!(
-        "`/fast` 설정 저장: {} 채널의 native fast mode를 {state} 저장했습니다.\n{detail}\n{}",
-        provider.display_name(),
-        session_toggle_reset_line(reset_pending),
-    )
+use super::channel_settings::{Change, NEXT, save_failed};
+
+fn saved_for_next(enabled: bool) -> String {
+    format!("{} {NEXT}", Change::Fast(enabled).saved())
 }
 
-pub(super) fn feature_scope_notice(shared_with_parent: bool) -> &'static str {
-    if shared_with_parent {
-        "\n이 스레드는 부모 채널과 설정을 공유합니다. 부모 채널 또는 이 설정을 공유하는 스레드 중 먼저 턴을 시작하는 세션이 리셋됩니다(맥락 소실)."
-    } else {
-        ""
-    }
-}
-
-#[doc = "현재 대화의 빠른 모드를 켜거나 끕니다"]
+#[doc = "현재 대화의 빠른 모드를 켜거나 꺼요"]
 #[poise::command(slash_command, rename = "fast")]
 pub(in crate::services::chat) async fn cmd_fast(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, "/fast");
@@ -63,16 +45,7 @@ pub(in crate::services::chat) async fn cmd_fast(ctx: Context<'_>) -> Result<(), 
         ),
     )
     .await;
-    text_reply::say(
-        ctx,
-        notice.unwrap_or_else(|error| {
-            format!(
-                "설정을 저장하지 못했어요. {}",
-                text_reply::command_reason(error)
-            )
-        }),
-    )
-    .await?;
+    text_reply::say(ctx, notice.unwrap_or_else(text_reply::command_reason)).await?;
     Ok(())
 }
 
@@ -87,6 +60,24 @@ pub(in crate::services::chat) async fn fast_save_notice(
     let method = effective_provider
         .session_feature(|f| f.fast)
         .map_err(std::io::Error::other)?;
+    let save = async |store, enabled| {
+        update_channel_fast_mode(
+            shared,
+            token,
+            store,
+            effective_provider,
+            enabled,
+            channel_id,
+        )
+        .await
+        .map_err(|e| std::io::Error::other(save_failed("빠른 모드를", e)))
+    };
+    let toggle = async |store| {
+        !shared
+            .channel_fast_mode_setting(store)
+            .await
+            .unwrap_or(false)
+    };
     let relayed = uses_relay(effective_provider, channel_id.get());
     let command = match method {
         crate::domain::provider::TuiSetting::LiveTui if !relayed => {
@@ -118,32 +109,25 @@ pub(in crate::services::chat) async fn fast_save_notice(
                 ran.map_err(std::io::Error::other)?;
                 let mut notice = said.into_inner().unwrap_or_default();
                 if hosted_settings::dormant(shared, channel_id).await {
-                    let save = update_channel_fast_mode;
-                    save(shared, token, store, provider, false, channel_id).await?;
-                    notice = format!("fast mode를 껐습니다. 새 세션 모델: `{model}`.\n{notice}");
+                    save(store, false).await?;
+                    notice = format!(
+                        "{} 새 세션 모델은 `{model}`이에요.\n{notice}",
+                        Change::Fast(false).saved()
+                    );
                 }
                 return Ok(notice);
             }
             let note = applied.note;
-            return Ok(format!("fast mode를 `{enabled}`로 적용했습니다.{note}"));
+            return Ok(format!("{}{note}", Change::Fast(enabled).applied()));
         }
         drop(command);
-        let next = !shared
-            .channel_fast_mode_setting(store)
-            .await
-            .unwrap_or(false);
-        let (provider, runtime) = (effective_provider, channel_id);
-        update_channel_fast_mode(shared, token, store, provider, next, runtime).await?;
-        return Ok(format!(
-            "fast mode를 `{next}`로 저장했습니다. 다음 글부터 적용됩니다."
-        ));
+        let next = toggle(store).await;
+        save(store, next).await?;
+        return Ok(saved_for_next(next));
     }
     let runtime_channel_id = channel_id;
     let channel_id = settings_channel.await;
-    let next_enabled = !shared
-        .channel_fast_mode_setting(channel_id)
-        .await
-        .unwrap_or(false);
+    let next_enabled = toggle(channel_id).await;
     if next_enabled && *effective_provider == ProviderKind::Codex {
         let model = resolve_model_for_turn(shared, runtime_channel_id, effective_provider).await;
         match tokio::task::spawn_blocking(move || {
@@ -162,30 +146,22 @@ pub(in crate::services::chat) async fn fast_save_notice(
             _ => return Ok("현재 모델의 빠른 모드 지원 여부를 확인하지 못했어요.".into()),
         }
     }
-    update_channel_fast_mode(
-        shared,
-        token,
-        channel_id,
-        effective_provider,
-        next_enabled,
-        runtime_channel_id,
-    )
-    .await?;
+    save(channel_id, next_enabled).await?;
 
     if relayed {
-        return Ok(format!(
-            "fast mode를 `{next_enabled}`로 저장했습니다. 다음 글부터 적용됩니다."
-        ));
+        return Ok(saved_for_next(next_enabled));
     }
+    let saved = Change::Fast(next_enabled).saved();
+    let provider = effective_provider.display_name();
+    let shared_scope = runtime_channel_id != channel_id;
     if endpoint.is_some() {
-        let scope = if runtime_channel_id != channel_id {
-            "\n이 스레드는 부모 채널과 설정을 공유합니다. 설정을 공유하는 각 세션은 다음 새 턴에서 변경을 반영합니다."
+        let scope = if shared_scope {
+            "\n부모 채널과 설정을 함께 써요. 각 세션에서 새 답을 시작할 때 반영해요."
         } else {
             ""
         };
         return Ok(format!(
-            "`/fast` 설정 저장: {} TUI의 fast mode를 `{next_enabled}`로 저장했습니다(실제 적용은 아직 확인하지 않았어요).\n다음 새 턴에서 변경을 시도하고, 실행 중에 바꿀 수 없으면 TUI를 설정된 속도로 재기동합니다(맥락 유지, 수 초). 진행 중인 턴에 합류하는 메시지는 기존 설정으로 처리됩니다.\n실제 활성 여부와 추가 사용량은 계정과 모델에 따라 달라집니다.{scope}",
-            effective_provider.display_name()
+            "{saved} {provider} TUI에 실제로 적용됐는지는 아직 확인하지 못했어요.\n다음 답을 시작할 때 변경을 시도해요. 실행 중에 바꿀 수 없으면 맥락을 유지한 채 설정한 속도로 TUI를 다시 시작해요(몇 초 소요). 지금 답에 합친 글은 기존 설정으로 처리해요.\n`/fast`의 실제 활성 여부와 추가 사용량은 계정과 모델에 따라 달라요.{scope}"
         ));
     }
     let reset_pending = shared
@@ -197,7 +173,18 @@ pub(in crate::services::chat) async fn fast_save_notice(
             .overrides
             .model_session_reset_pending
             .contains(&channel_id);
-    let notice = build_fast_notice(effective_provider, next_enabled, reset_pending);
-    let scope = feature_scope_notice(runtime_channel_id != channel_id);
-    Ok(format!("{notice}{scope}"))
+    let detail = if next_enabled {
+        "서비스 정책에 따라 답이 빨라지고 사용량과 비용이 늘 수 있어요."
+    } else {
+        "초기화 후 기본 속도로 답해요."
+    };
+    let scope = if shared_scope {
+        "\n부모 채널과 설정을 함께 써요. 부모 채널과 이 설정을 쓰는 스레드 중 먼저 답을 시작하는 세션이 초기화돼요."
+    } else {
+        ""
+    };
+    let timing = session_toggle_reset_line(reset_pending, NEXT);
+    Ok(format!(
+        "{saved} {provider} 채널의 `/fast` 설정이에요.\n{detail}\n{timing}{scope}"
+    ))
 }

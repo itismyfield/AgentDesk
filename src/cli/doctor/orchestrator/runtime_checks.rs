@@ -105,7 +105,7 @@ pub(super) fn check_server_running(snapshot: &HealthSnapshot) -> Check {
                 Some(HealthFailure::RemoteBlocked) => (
                     "blocked_remote_token",
                     Severity::Critical,
-                    "non-loopback URL에 token을 보내려면 명시적으로 --allow-remote를 사용하세요.",
+                    "루프백이 아닌 주소로 인증 토큰을 보내려면 --allow-remote를 지정해 주세요.",
                 ),
                 _ => (
                     "unreachable",

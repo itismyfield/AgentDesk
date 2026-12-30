@@ -134,7 +134,7 @@ pub(super) async fn announce_onboarding_once_http_ready(
         }
     }
     eprintln!(
-        "  ✗ {status_url} 응답을 확인하지 못했습니다. 서버 로그를 확인하거나 agentdesk onboarding 명령으로 설정하세요."
+        "  ✗ 처음 설정 화면({base})의 응답을 확인하지 못했어요. 서버 로그를 확인하거나 agentdesk onboarding으로 설정해 주세요."
     );
 }
 

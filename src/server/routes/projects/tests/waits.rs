@@ -12,6 +12,7 @@ use super::world::{
 use super::*;
 use crate::config_live_reload::install;
 use crate::db::decisions::discussion::Admission;
+use crate::db::projects;
 use crate::db::turns::TerminalOutcome;
 use crate::services::chat::pg_wakeup::FALLBACK;
 use crate::services::provider_usage::snapshots::refresh_provider_pressure_from_db;
@@ -2172,12 +2173,20 @@ async fn a_judge_whose_model_changed_stops_until_it_is_evaluated_again_pg() {
         "reports": {"make": {"status": "ok", "outputs": {"doc": {"text": "초안"}}}},
         "expected": "fail"});
     let asked = json!({"stage": "check", "candidate": thread(), "samples": vec![sample; 5]});
+    let mut db = world.site.pool.acquire().await.unwrap();
+    let project = projects::find(&mut db, "code").await.unwrap();
+    for _ in 0..200 {
+        let (at, none) = (project.at(), json!({}));
+        let old = projects::events::record(&mut db, at, "judge_evaluated", "server", none);
+        old.await.unwrap();
+    }
+    drop(db);
     world.site.done("POST", "/projects/code/evals", asked).await;
     for _ in 0..5 {
         let turn = world.turn().await;
         world.report_as("model-a", &turn, marks(false)).await;
     }
-    let passed = |evals: &Value| evals[0]["payload"]["agreement"] == 1.0;
+    let passed = |evals: &Value| evals[200]["payload"]["agreement"] == 1.0;
     let evals = world.until("/projects/code/evals", "evals", passed).await;
     for (id, model) in [("same", "model-a"), ("changed", "model-b")] {
         world.add("code", id, "초안").await;
@@ -2188,7 +2197,8 @@ async fn a_judge_whose_model_changed_stops_until_it_is_evaluated_again_pg() {
     world.add("code", "next", "초안").await;
     world.waits("code", "next", "judge_not_evaluated").await;
     assert!(world.quiet());
-    assert_eq!(evals[0]["payload"]["model"], "model-a");
+    assert_eq!(evals.as_array().unwrap().len(), 201);
+    assert_eq!(evals[200]["payload"]["model"], "model-a");
     world.close(server).await;
 }
 
@@ -2928,7 +2938,16 @@ async fn workspace_ops_alerts_count_time_across_retries_pg() {
 }
 
 #[tokio::test]
+async fn workspace_ops_alerts_keep_one_notice_when_held_message_changes_pg() {
+    held_thread_alerts(true).await;
+}
+
+#[tokio::test]
 async fn workspace_ops_alerts_report_each_held_input_once_pg() {
+    held_thread_alerts(false).await;
+}
+
+async fn held_thread_alerts(continuous: bool) {
     use crate::domain::ids::{ChannelId, MessageId};
     use crate::server::maintenance::check_ops_alerts;
     use crate::services::chat::queue::input_owner::{
@@ -2952,7 +2971,7 @@ async fn workspace_ops_alerts_report_each_held_input_once_pg() {
     for (id, cause, node, reopen, release) in [
         (810000000001, Cause::TurnRunning, "worker", false, true),
         (810000000002, Cause::Modal, "worker", false, false),
-        (810000000002, Cause::Modal, "gateway", true, true),
+        (810000000002, Cause::Modal, "gateway", true, !continuous),
         (810000000003, Cause::Modal, "gateway", false, true),
     ] {
         let _scope = tracing::subscriber::set_default(
@@ -2971,6 +2990,12 @@ async fn workspace_ops_alerts_report_each_held_input_once_pg() {
             )
             .await
             .unwrap();
+        }
+        if continuous && id == 810000000003 {
+            let removed = mailbox
+                .cancel_queued_primary_message(MessageId::new(810000000002), ctx())
+                .await;
+            assert!(removed.removed.is_some());
         }
         let (attempt, mut attempts) = tokio::sync::mpsc::unbounded_channel();
         let actor = mailbox.clone();
@@ -3010,6 +3035,10 @@ async fn workspace_ops_alerts_report_each_held_input_once_pg() {
     }
     let prompt = held_alert_prompt(&mut world).await;
     for (id, node) in [("810000000002", "worker"), ("810000000003", "gateway")] {
+        if continuous && id == "810000000003" {
+            assert!(!prompt.contains(id), "{prompt}");
+            continue;
+        }
         assert_eq!(prompt.matches(id).count(), 1, "{prompt}");
         let line = prompt.lines().find(|line| line.contains(id)).unwrap();
         assert!(

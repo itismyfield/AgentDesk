@@ -1029,11 +1029,11 @@ pub(super) async fn modal_submit(
     }
     m.defer_ephemeral(ctx).await?;
     let answer = match submit(&ctx.http, m, data).await {
-        Ok(true) => "입력을 기록했습니다.",
-        Ok(false) => "현재 이 입력을 받을 수 없습니다.",
+        Ok(true) => "입력을 기록했어요.",
+        Ok(false) => "지금은 이 입력을 받을 수 없어요.",
         Err(error) => {
             tracing::warn!(%error,"card form unconfirmed");
-            "전달 여부를 확인할 수 없습니다."
+            "전달됐는지 확인하지 못했어요."
         }
     };
     m.edit_response(ctx, text_reply::edit().content(answer))
@@ -1067,7 +1067,7 @@ pub(super) async fn component(
             tokio::time::timeout(std::time::Duration::from_millis(2000), open_form(i, data)).await;
         let body = match callback {
             Ok(Ok(Some(body))) => body,
-            _ => json!({"type":4,"data":{"flags":64,"content":"현재 이 양식을 열 수 없습니다."}}),
+            _ => json!({"type":4,"data":{"flags":64,"content":"지금은 이 양식을 열 수 없어요."}}),
         };
         ctx.http
             .create_interaction_response(i.id, &i.token, &body, Vec::new())
@@ -1079,17 +1079,17 @@ pub(super) async fn component(
     }
     i.defer_ephemeral(ctx).await?;
     let answer = match select(&ctx.http, i, data).await {
-        Ok(true) => "선택을 기록했습니다.",
+        Ok(true) => super::decisions::discussion::RECORDED,
         Ok(false) if i.data.custom_id.starts_with(RESEND_ID) => {
             "이미 처리했거나 다시 보낼 권한이 없어요."
         }
-        Ok(false) => "현재 이 선택을 받을 수 없습니다.",
+        Ok(false) => super::decisions::discussion::REFUSED,
         Err(error) => {
             if let Some(reason) = error.downcast_ref::<Refusal>() {
                 reason.0
             } else {
                 tracing::warn!(%error,"card action unconfirmed");
-                "전달 여부를 확인할 수 없습니다."
+                "전달됐는지 확인하지 못했어요."
             }
         }
     };

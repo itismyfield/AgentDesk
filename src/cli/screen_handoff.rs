@@ -186,7 +186,7 @@ fn select(args: &Args) -> Result<(i32, u64), String> {
         });
         if let Some(window) = found.next() {
             if found.next().is_some() {
-                return Err("여러 창이 일치합니다. --window-id로 하나를 지정하세요.".into());
+                return Err("일치하는 창이 여럿이에요. --window-id로 골라 주세요.".into());
             }
             if let Some((temp, _)) = &launched {
                 std::fs::write(temp.path().join("handoff.command.go"), [])
@@ -201,7 +201,7 @@ fn select(args: &Args) -> Result<(i32, u64), String> {
             return Ok(window);
         }
         if launched.is_none() || Instant::now() >= until {
-            return Err("일치하는 창이 없습니다.".into());
+            return Err("창을 찾지 못했으니 열린 창의 제목(--title)이나 번호(--window-id)를 다시 입력해 주세요.".into());
         }
         std::thread::sleep(Duration::from_millis(150));
     }

@@ -132,16 +132,16 @@ fn restart_common_refuses_future_unplaced_and_foreign_canonical_rows_pg() {
                 .await.expect("the actual restart common entry completes").unwrap();
             let final_reply = replies.last().expect("a refusal is visible to the user");
             let expected = match index {
-                2 => "세션을 재시작하지 않았습니다. 새 세션의 생성 응답을 아직 확인하지 못했습니다.\n메시지를 보내면 기존 경로가 이 상태를 해결합니다.",
-                _ => "세션을 재시작하지 않았습니다. 현재 세션을 안전하게 확인할 수 없습니다.",
+                2 => "세션을 재시작하지 않았어요. 새 세션이 만들어졌는지 아직 확인하지 못했어요.\n글을 보내면 이어서 처리해요.",
+                _ => "세션을 재시작하지 않았어요. 현재 세션을 안전하게 확인할 수 없어요.",
             };
             assert_eq!(final_reply, expected, "{case}: {replies:?}");
-            assert!(replies.iter().all(|reply| !reply.contains("손실")),
+            assert!(replies.iter().all(|reply| !reply.contains("진행 중인 답변은 여기서 멈춰요")),
                 "{case}: a request that ends nothing warns of no lost turn: {replies:?}");
             assert!(replies.iter().all(|reply|
-                !reply.contains("종료를 확인했습니다") && !reply.contains("Ready") &&
+                !reply.contains("종료를 확인했어요") && !reply.contains("Ready") &&
                 !reply.contains(restart::GREETING_STARTED) &&
-                !reply.contains(restart::hosted::greeting(SeedStatus::Settled))), "{case}: {replies:?}");
+                !reply.contains(&restart::hosted::greeting(SeedStatus::Settled))), "{case}: {replies:?}");
             let after_row: Value = sqlx::query_scalar("SELECT to_jsonb(s) FROM sessions s WHERE session_key=$1")
                 .bind(&node.key).fetch_one(&node.pool).await.unwrap();
             assert_eq!(after_row, before_row, "{case}: raw row, selector, status and dispatch are unchanged");
