@@ -11,7 +11,8 @@ use crate::db::projects::runs::{self, Open};
 use crate::db::turns;
 use crate::domain::pipeline::{Candidate, Executor, Kind, Outcome, Run, Stage, State};
 use crate::services::git::{ProjectRepo, project_repo};
-use crate::services::provider_usage::{policy, snapshots};
+use crate::services::org_schema::project_account;
+use crate::services::provider_usage::snapshots::project_reset;
 use crate::services::routines::discord_port::{
     RoutineBotHttpPort, RoutineInputClaim, RoutineInputTarget, RoutineTurnStartRequest,
     forward_receipt,
@@ -32,6 +33,28 @@ fn origin(run: &Run) -> String {
 
 fn thread_of(run: &Run) -> Option<u64> {
     run.evidence["thread_id"].as_str()?.parse().ok()
+}
+
+fn matching_thread<'a>(open: &'a Open, run: &'a Run, by: &Candidate) -> Option<&'a Run> {
+    if thread_of(run).is_some() {
+        return Some(run);
+    }
+    let mine = |old: &&Run| {
+        let watched = (old.kind == Kind::Triage) == (run.kind == Kind::Triage);
+        let same = old.agent().is_some_and(|other| {
+            other.subject() == by.subject() && other.model == by.model && other.effort == by.effort
+        });
+        old.beside(run)
+            && watched
+            && same
+            && old.node_id.as_deref() == Some(run.node_id.as_deref().unwrap_or(THREADS))
+    };
+    open.case
+        .runs
+        .iter()
+        .rev()
+        .filter(mine)
+        .find(|old| thread_of(old).is_some())
 }
 
 pub async fn local_receipt(pool: &PgPool, run: &Run, bot: &dyn RoutineBotHttpPort) -> Result<bool> {
@@ -120,35 +143,65 @@ async fn opened(
     target.open_thread(parent, name).await
 }
 
-pub(super) fn limited(
-    provider: &str,
-    routed: bool,
-    makes: bool,
+async fn account_reset(
+    pool: &PgPool,
+    by: Option<&Candidate>,
+    (routed, makes): (bool, bool),
     danger: Option<u64>,
-    now: i64,
-) -> bool {
-    let policy::WorkLine { pct, free_sec } = policy::work_line();
-    (!routed && snapshots::is_deferring(provider, danger, now))
-        || (makes && snapshots::is_at_work_line(provider, pct, free_sec, now))
+    (read, parent): (ChannelProfiles, Option<u64>),
+    project: bool,
+    account: &mut Option<String>,
+) -> Result<Option<DateTime<Utc>>> {
+    let Some(by) = by else { return Ok(None) };
+    let (agent, provider) = by.subject();
+    let until = |at| DateTime::from_timestamp(at, 0).context("quota reset");
+    if project {
+        match project_account(provider, account.as_deref(), makes, danger).await {
+            Err(at) => return until(at).map(Some),
+            Ok(Some(id)) => {
+                *account = Some(id);
+                return Ok(None);
+            }
+            Ok(None) => {}
+        }
+    }
+    let now = Utc::now().timestamp();
+    let channel = if routed {
+        let parent = match parent {
+            Some(id) => id,
+            None => parent_of(pool, agent, Some(provider)).await?.1,
+        };
+        let limit = danger.context("provider pressure unavailable")?;
+        channel_limit(read, parent, provider, limit, now)
+    } else {
+        None
+    };
+    project_reset(provider, routed, makes, danger, now)
+        .max(channel)
+        .map(until)
+        .transpose()
 }
 
 fn allowed(
-    pool: &PgPool,
+    engine: &Engine,
     open: &Open,
     run: &Run,
     parent: u64,
     danger: Option<u64>,
-    read_profiles: ChannelProfiles,
+    account: Option<String>,
 ) -> RoutineInputClaim {
     let def = &open.case.definition;
     let work = def.stage(&run.stage_id).filter(|_| run.kind == Kind::Work);
-    let makes = work.is_some_and(|s| s.judges().is_none());
+    let makes = run.started_at.is_none() && work.is_some_and(|s| s.judges().is_none());
+    let turn = run.evidence["turn"].as_u64();
     let routed = work.is_some_and(|s| def.code_stage(s));
-    let provider = run
+    let project = account.is_some();
+    let by = run
         .agent()
-        .filter(|_| run.started_at.is_none())
-        .map(|by| by.provider.clone());
-    let (pool, id, epoch, uid) = (pool.clone(), run.id, run.control_epoch, run.item_uid);
+        .filter(|_| run.started_at.is_none() || project)
+        .cloned();
+    let engine_profiles = engine.agent_ports.channel_profiles;
+    let (pool, id, epoch, uid) = (engine.pool.clone(), run.id, run.control_epoch, run.item_uid);
     RoutineInputClaim::new(move || {
         let live = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
@@ -158,34 +211,33 @@ fn allowed(
                AND (r.evidence->>'recheck_at' IS NULL OR r.check_after IS NULL)
                AND (r.started_at IS NOT NULL OR r.evidence->'released' IS DISTINCT FROM 'true'))",
         );
-        let (pool, provider) = (pool.clone(), provider.clone());
+        let (pool, by, mut account) = (pool.clone(), by.clone(), account.clone());
         Box::pin(async move {
+            let reset = account_reset(
+                &pool,
+                by.as_ref(),
+                (routed, makes),
+                danger,
+                (engine_profiles, Some(parent)),
+                project,
+                &mut account,
+            )
+            .await?;
             if !live.bind(id).bind(epoch).fetch_one(&pool).await? {
                 return Ok(false);
             }
-            let Some(provider) = provider else {
+            let Some(until) = reset else {
                 return Ok(true);
             };
-            let now = Utc::now().timestamp();
-            let reset = if limited(&provider, routed, makes, danger, now) {
-                Some(now)
-            } else if routed {
-                let danger = danger.context("provider pressure unavailable")?;
-                channel_limit(read_profiles, parent, &provider, danger, now)
-            } else {
-                None
-            };
-            let Some(reset) = reset else {
-                return Ok(true);
-            };
-            let until = DateTime::from_timestamp(reset, 0).context("quota reset")?;
             let config = crate::config::snapshot().context("프로젝트 설정 없음")?;
             let withdraw = |latest: &mut Open| {
                 let pending = |r: &&Run| {
                     r.id == id
                         && r.control_epoch == epoch
-                        && r.started_at.is_none()
-                        && r.evidence["released"] != true
+                        && r.evidence["turn_id"].is_null()
+                        && r.evidence["turn"].as_u64() == turn
+                        && (r.started_at.is_none() || project)
+                        && (r.started_at.is_some() || r.evidence["released"] != true)
                         && latest.admits(r)
                 };
                 if let Some(run) = latest.case.runs.iter().find(pending).cloned() {
@@ -266,20 +318,32 @@ impl Engine {
             ended = true;
         }
         let def = &open.case.definition;
-        let code = def.stage(&run.stage_id).is_some_and(|s| def.code_stage(s));
-        if running && code && run.kind == Kind::Work && (ended || run.state == State::Reserved) {
-            let (agent, provider) = by.subject();
-            let (_, parent) = parent_of(&self.pool, agent, Some(provider)).await?;
-            let now = open.case.now.timestamp();
-            let danger = danger.context("provider pressure unavailable")?;
-            if let Some(reset) = channel_limit(
-                self.agent_ports.channel_profiles,
-                parent,
-                provider,
-                danger,
-                now,
-            ) {
-                let until = DateTime::from_timestamp(reset, 0).context("quota reset")?;
+        let stage = def.stage(&run.stage_id).filter(|_| run.kind == Kind::Work);
+        let code = stage.is_some_and(|s| def.code_stage(s));
+        let mut account = None;
+        if running && (pending || ended) {
+            let previous = matching_thread(open, run, by);
+            let held = previous.and_then(|r| r.evidence["project_profile"].as_str());
+            let makes = run.started_at.is_none() && stage.is_some_and(|s| s.judges().is_none());
+            let remote = run
+                .node_id
+                .as_deref()
+                .is_some_and(|node| node != THREADS && node != self.node);
+            account = held.map(str::to_owned);
+            let project = !remote && (previous.is_none() || held.is_some());
+            let ordinary = held.is_none() && (run.started_at.is_none() || code && ended);
+            if (project || ordinary)
+                && let Some(until) = account_reset(
+                    &self.pool,
+                    Some(by),
+                    (code, makes),
+                    danger,
+                    (self.agent_ports.channel_profiles, None),
+                    project,
+                    &mut account,
+                )
+                .await?
+            {
                 let withdraw = |latest: &mut Open| {
                     latest.case.withdraw(run, until);
                     Ok(())
@@ -295,7 +359,10 @@ impl Engine {
                 let why = "턴을 시작하기 전에 조건이 바뀌었습니다.";
                 return end(&self.pool, config, run, Outcome::Cancelled, why).await;
             }
-            return match self.speak(config, open, run, by, (slots, danger)).await {
+            return match self
+                .speak(config, open, run, by, (slots, danger), account)
+                .await
+            {
                 Err(error) => self.refused(config, run, error).await,
                 spoken => spoken,
             };
@@ -371,6 +438,7 @@ impl Engine {
         run: &Run,
         by: &Candidate,
         (slots, danger): (&mut usize, Option<u64>),
+        account: Option<String>,
     ) -> Result<()> {
         let Some(agent) = by.agent.as_deref() else {
             return Ok(());
@@ -440,22 +508,17 @@ impl Engine {
             Some((stage, repo)) => Some(workspace(open, &run, stage, repo).await?),
             None => None,
         };
-        let mine = |old: &&Run| {
-            let watched = (old.kind == Kind::Triage) == (run.kind == Kind::Triage);
-            let same = old.agent().is_some_and(|other| {
-                other.subject() == by.subject()
-                    && other.model == by.model
-                    && other.effort == by.effort
-            });
-            old.beside(&run) && watched && same && old.node_id == run.node_id
-        };
-        let earlier = open.case.runs.iter().rev().filter(mine);
-        let known = thread_of(&run).or_else(|| earlier.filter_map(thread_of).next());
+        let known = matching_thread(open, &run, by).and_then(thread_of);
         let name = work::title(open, &run);
         let thread = opened(&target, parent, known, &name).await?;
         let told = work::feedback(&open.case, &run).len();
-        if thread_of(&run) != Some(thread) {
+        if thread_of(&run) != Some(thread)
+            || account.is_some() && run.evidence["project_profile"].is_null()
+        {
             mark(&self.pool, config, &run, |run, _| {
+                if let Some(id) = &account {
+                    run.evidence["project_profile"] = json!(id);
+                }
                 run.evidence["thread_id"] = json!(thread.to_string());
                 run.evidence["parent"] = json!(parent.to_string());
                 if let Some(cwd) = cwd {
@@ -468,14 +531,7 @@ impl Engine {
             interrupt_policy: run.evidence["recheck_at"]
                 .as_str()
                 .map(|_| crate::domain::agent_handoff::InterruptPolicy::NextTurn),
-            admission: allowed(
-                &self.pool,
-                open,
-                &run,
-                parent,
-                danger,
-                self.agent_ports.channel_profiles,
-            ),
+            admission: allowed(self, open, &run, parent, danger, account),
             provider,
             parent_channel_id: parent,
             channel_id: thread,
@@ -490,6 +546,7 @@ impl Engine {
             run.evidence["error_at"] = Value::Null;
             if let Some(fields) = run.evidence.as_object_mut() {
                 fields.remove("recheck_at");
+                fields.remove("recheck_block");
             }
             run.state = State::Started;
             if run.started_at.is_none() && run.node_id.as_deref() != Some(THREADS) {
