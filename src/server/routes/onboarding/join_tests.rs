@@ -306,11 +306,29 @@ async fn join_instructions_never_export_secrets_and_new_runner_appears_pg() {
         );
         req
     };
+    let (_, _, guide) = reply(&router, admin(GUIDE)).await;
+    let first = u16::try_from(guide["postgres"]["port"].as_u64().unwrap()).unwrap();
+    let occupied = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, first)).unwrap();
     let (status, headers, body) = reply(&router, admin(GUIDE)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert_eq!(body["status"], "ready", "{body}");
     assert_eq!(body["postgres"]["host"], "127.0.0.1");
+    let next = body["postgres"]["port"].as_u64().unwrap();
+    assert!(next > u64::from(first));
+    let autostart = body["postgres_tunnel"]["autostart_command"]
+        .as_str()
+        .unwrap();
+    assert!(autostart.contains(&format!("-DatabaseLocalPort {next} ")));
+    let saved = sqlx::postgres::PgConnectOptions::new()
+        .host("127.0.0.1")
+        .port(first)
+        .database("agentdesk");
+    assert_eq!(
+        PostgresTarget::from_options(&saved, true).unwrap().port,
+        first
+    );
+    drop(occupied);
     let port: String = sqlx::query_scalar("SELECT current_setting('port')")
         .fetch_one(&pool)
         .await

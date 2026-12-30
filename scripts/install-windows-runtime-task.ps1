@@ -7,6 +7,7 @@ param(
     [string]$DatabaseSshAlias,
     [ValidateRange(1024, 65535)]
     [int]$DatabaseLocalPort = 15433,
+    [switch]$FindDatabaseLocalPort,
     [ValidateRange(1, 65535)]
     [int]$DatabaseRemotePort = 5432,
     [ValidatePattern('^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9][A-Za-z0-9.-]*)$')]
@@ -15,6 +16,19 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($FindDatabaseLocalPort) {
+    for ($port = $DatabaseLocalPort; $port -le 65535; $port++) {
+        $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
+        try {
+            $probe.ExclusiveAddressUse = $true
+            $probe.Start()
+            return $port
+        } catch [Net.Sockets.SocketException] {
+            if ($_.Exception.SocketErrorCode -notin 'AddressAlreadyInUse', 'AccessDenied') { throw }
+        } finally { $probe.Stop() }
+    }
+    throw 'No available database tunnel port.'
+}
 if ($env:OS -ne 'Windows_NT') { throw 'This installer requires Windows Task Scheduler.' }
 # Direct execution avoids a launcher process and preserves Task Scheduler's
 # process lifetime/exit status. The runtime uses its existing per-user layout.
@@ -33,7 +47,11 @@ foreach ($scope in @('User', 'Machine')) {
         throw 'AGENTDESK_CONFIG overrides config discovery. Resolve that conflict before installing this task.'
     }
 }
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+function Resolve-AccountSid([string]$Name) {
+    [Security.Principal.NTAccount]::new($Name).Translate([Security.Principal.SecurityIdentifier]).Value
+}
+$user = [Security.Principal.WindowsIdentity]::GetCurrent()
+$identity = $user.Name
 $principal = New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited
 $trigger = @(
     New-ScheduledTaskTrigger -AtLogOn -User $identity
@@ -48,18 +66,30 @@ $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount $rest
 
 function Install-OwnedTask {
     param([string]$Name, $Action, [string]$Description, $LegacyAction)
-    $existing = Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue
+    $existing = Get-ScheduledTask -TaskName $Name -TaskPath '\' -ErrorAction SilentlyContinue
     if ($existing) {
         $storedOwner = $existing.Principal.UserId
-        if ($storedOwner -ne $identity -and
-            $storedOwner -ne [Security.Principal.NTAccount]::new($identity).Translate([Security.Principal.SecurityIdentifier]).Value) {
+        if ($storedOwner -notmatch '^S-1-') { $storedOwner = Resolve-AccountSid $storedOwner }
+        if ($storedOwner -ne $user.User.Value) {
             throw "Task $Name belongs to another principal."
         }
         $current = $existing.Actions[0]
         $matchesAction = $current.Execute -eq $Action.Execute
         if ($LegacyAction) {
-            $matchesAction = ($matchesAction -and $current.Arguments -ceq $Action.Arguments) -or
-                ($current.Execute -eq $LegacyAction.Execute -and $current.Arguments -ceq $LegacyAction.Arguments)
+            $previous = [string]$current.Arguments
+            if ($matchesAction -and $previous.StartsWith($encodedPrefix, [StringComparison]::Ordinal)) {
+                try {
+                    $bytes = [Convert]::FromBase64String($previous.Substring($encodedPrefix.Length))
+                    $previous = [Text.Encoding]::Unicode.GetString($bytes)
+                } catch [FormatException] { $matchesAction = $false }
+                $expected = $command
+            } else {
+                $matchesAction = $current.Execute -eq $LegacyAction.Execute
+                $expected = $LegacyAction.Arguments
+            }
+            $matchesAction = $matchesAction -and $previous -cmatch ' -L 127\.0\.0\.1:([1-9][0-9]{3,4}):' -and
+                [int]$Matches[1] -ge 1024 -and [int]$Matches[1] -le 65535 -and
+                [string]::Equals($previous.Replace($Matches[0], " -L 127.0.0.1:${DatabaseLocalPort}:"), $expected)
         }
         if ($existing.Actions.Count -ne 1 -or !$matchesAction) {
             throw "Task $Name already runs a different command."
@@ -97,8 +127,9 @@ if ($DatabaseSshAlias) {
     }
     $command = "& { $tunnel } '$($tailscale.Replace("'", "''"))' '$($ssh.Replace("'", "''"))' '$arguments'"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $encodedPrefix = '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand '
     $action = New-ScheduledTaskAction -Execute $powershell -WorkingDirectory $env:USERPROFILE `
-        -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $encoded"
+        -Argument "$encodedPrefix$encoded"
     Install-OwnedTask $tunnelName $action 'AgentDesk PostgreSQL tunnel; waits for Tailscale and reconnects using the pinned SSH host.' $legacy
     if ($Start -and $PSCmdlet.ShouldProcess($tunnelName, 'Start database tunnel')) { Start-ScheduledTask -TaskName $tunnelName }
 }

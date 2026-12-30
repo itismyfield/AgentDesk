@@ -1,10 +1,30 @@
 param([Parameter(Mandatory)][string]$Work)
 $ErrorActionPreference = 'Stop'
 & {
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    try {
+        $busy = $listener.LocalEndpoint.Port
+        $scriptPath = "$PSScriptRoot/../scripts/install-windows-runtime-task.ps1"
+        $port = & $scriptPath -FindDatabaseLocalPort -DatabaseLocalPort $busy
+        if ($port -le $busy) { throw 'suggested an occupied runner port' }
+        $next = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
+        try { $next.Start() } finally { $next.Stop() }
+    } finally { $listener.Stop() }
+    if ((& $scriptPath -FindDatabaseLocalPort -DatabaseLocalPort $busy) -ne $busy) { throw 'skipped a free port' }
+    'PASS select a free port on the joining computer before installation'
+}
+& {
     $installer = Get-Content "$PSScriptRoot/../scripts/install-windows-runtime-task.ps1" -Raw
     $begin = $installer.IndexOf('if ($env:OS')
     $installer = [scriptblock]::Create($installer.Remove($begin, $installer.IndexOf('$principal =') - $begin))
-    $identity = 'owner'
+    $user = @{ Name = 'LOCAL\owner'; User = @{ Value = 'S-1-5-21-1-2-3-1001' } }
+    $identity = $user.Name
+    function Resolve-AccountSid($Name) {
+        if ($Name -in 'owner', $identity) { return $user.User.Value }
+        if ($Name -eq 'OTHER\owner') { return 'S-1-5-21-4-5-6-1001' }
+        throw 'unrecognized account'
+    }
     $runtimeRoot = $Work
     $binary = Join-Path $Work 'agentdesk.exe'
     $tasks = @{}
@@ -36,9 +56,6 @@ $ErrorActionPreference = 'Stop'
     if ($action.Execute -ne 'powershell.exe' -or $tasks.runtime.Actions[0].Execute -ne $binary) {
         throw 'unexpected runtime or tunnel executable'
     }
-    $payload = ($action.Arguments -split ' ')[-1]
-    $run = [scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($payload)))
-    $simulation = @{ Checks = 0; Ready = $false; Attempts = 0; Early = $false; WrongTarget = $false }
     function tailscale.exe {
         $simulation.Checks++
         Set-Variable LASTEXITCODE 0 -Scope 1
@@ -54,7 +71,8 @@ $ErrorActionPreference = 'Stop'
     }
     function ssh.exe {
         if (!$simulation.Ready) { $simulation.Early = $true }
-        if ($args[-1] -ne $install.DatabaseSshAlias -or $args -notcontains 'StrictHostKeyChecking=yes') {
+        if ($args[-1] -ne $install.DatabaseSshAlias -or $args -notcontains 'StrictHostKeyChecking=yes' -or
+            $args -notcontains "127.0.0.1:${ExpectedPort}:127.0.0.1:5432") {
             $simulation.WrongTarget = $true
         }
         $simulation.Attempts++
@@ -65,15 +83,40 @@ $ErrorActionPreference = 'Stop'
         if (!$simulation.Checks) { throw 'delayed first connection check' }
         if ($simulation.Attempts -ge 2 -or $simulation.Checks -gt 8) { throw 'end simulation' }
     }
-    try { & $run } catch { if ($_.Exception.Message -ne 'end simulation') { throw } }
-    if ($simulation.Attempts -lt 2 -or $simulation.Early -or $simulation.WrongTarget) {
-        throw "unexpected tunnel attempts: $($simulation | ConvertTo-Json -Compress)"
+    function Test-TunnelRun($Action, $ExpectedPort) {
+        $payload = ($Action.Arguments -split ' ')[-1]
+        $run = [scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($payload)))
+        $simulation = @{ Checks = 0; Ready = $false; Attempts = 0; Early = $false; WrongTarget = $false }
+        try { & $run } catch { if ($_.Exception.Message -ne 'end simulation') { throw } }
+        if ($simulation.Attempts -lt 2 -or $simulation.Early -or $simulation.WrongTarget) {
+            throw "unexpected tunnel attempts: $($simulation | ConvertTo-Json -Compress)"
+        }
     }
+    Test-TunnelRun $action 15433
     'PASS runtime triggers and Tailscale recovery'
+    $tasks.runtime.Principal.UserId = 'owner'
+    $null = & $installer @install
+    $tasks.runtime.Principal.UserId = $user.User.Value
+    $null = & $installer @install
+    foreach ($other in 'OTHER\owner', 'S-1-5-21-4-5-6-1001') {
+        $tasks.runtime.Principal.UserId = $other
+        try { $null = & $installer -TaskName runtime; throw 'replaced a foreign task' }
+        catch { if ($_.Exception.Message -notlike '*another principal*') { throw } }
+    }
+    $tasks.runtime.Principal.UserId = $identity
+    'PASS same account by short name or SID and reject different owners'
     $tasks['runtime-DatabaseTunnel'].Actions = @($fixture.Legacy)
     $null = & $installer @install
     if ($tasks['runtime-DatabaseTunnel'].Actions[0].Arguments -cne $action.Arguments) { throw 'legacy tunnel not upgraded' }
     $null = & $installer @install
+    foreach ($existing in $fixture.Legacy, $action) {
+        $tasks['runtime-DatabaseTunnel'].Actions = @($existing)
+        try { $null = & $installer @install -DatabaseRemotePort 5433; throw 'replaced a different destination' }
+        catch { if ($_.Exception.Message -notlike '*different command*') { throw } }
+        $null = & $installer @install -DatabaseLocalPort 16432
+        Test-TunnelRun $tasks['runtime-DatabaseTunnel'].Actions[0] 16432
+    }
+    'PASS only local port may change for legacy and current tunnels'
     foreach ($foreign in $fixture.Legacy, $action) {
         $foreign.Arguments = 'other destination'
         $tasks['runtime-DatabaseTunnel'].Actions = @($foreign)
