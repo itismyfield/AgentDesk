@@ -2,7 +2,10 @@ use super::super::super::input_facts::native::{
     Barrier, Evidence, MembershipReceipt, Projection, Registration, Running,
     registrations_fingerprint, terminal::RawWitness,
 };
-use crate::services::tui_o::shadow::{CapturedRecord, SourceId, capture::Fingerprint};
+use crate::services::tui_o::shadow::{
+    CapturedRecord, ShadowProvider, SourceBinding, SourceId,
+    capture::{Fingerprint, SourceCapture},
+};
 use std::sync::{Arc, Mutex};
 
 pub(super) type Analyzed = Result<
@@ -44,7 +47,7 @@ pub(super) struct Stamp {
 
 #[derive(Default)]
 struct Memo {
-    kept: Option<(Key, Analyzed)>,
+    kept: [Option<(Key, Analyzed)>; 2],
     stamped: [Option<(Generation, Stamp)>; 2],
     #[cfg(any(test, feature = "test-support"))]
     reduced: usize,
@@ -56,6 +59,37 @@ pub(super) struct Seed {
     pub(super) origins: Mutex<Option<super::OriginMemo>>,
     pub(super) quiet: Option<super::QuietOffer>,
     pub(super) saved: Arc<tokio::sync::Mutex<u64>>,
+}
+
+impl super::NativeSources {
+    pub(super) fn prepare(
+        &self,
+        channel_id: u64,
+        provider: ShadowProvider,
+        cursor: &super::super::Cursor,
+    ) -> impl FnOnce() -> std::io::Result<(SourceCapture, Seed)> + use<> {
+        let binding = SourceBinding {
+            channel_id,
+            provider,
+            source: cursor.source.clone(),
+        };
+        let through = cursor.captured_through;
+        let hash = cursor.prefix_hash.clone();
+        let failed = super::failed_openers(&self.failed_openers, &cursor.source);
+        move || {
+            let (capture, projection) =
+                Projection::reopen_with_failures(binding, through, &hash, failed)?;
+            Ok((capture, Seed::new(projection)))
+        }
+    }
+
+    pub(super) fn install(&mut self, source: &SourceId, seed: Seed) {
+        self.deferred.remove(source);
+        self.anchors.track(source);
+        self.seeds.insert(source.clone(), seed);
+        self.source_revision = self.source_revision.wrapping_add(1);
+        self.measure();
+    }
 }
 
 impl Seed {
@@ -157,12 +191,25 @@ impl Seed {
             registrations,
             raw: raw.cloned(),
         });
+        let slot = usize::from(raw.is_some());
+        let mut receipts = None;
         if let Some(key) = &key {
             let memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((kept, analyzed)) = &memo.kept
+            if let Some((kept, analyzed)) = &memo.kept[slot]
                 && kept == key
             {
-                return analyzed.clone();
+                let result = analyzed.clone();
+                drop(memo);
+                if !current() {
+                    return Err("native observation superseded".into());
+                }
+                return result;
+            }
+            if let Some((kept, Ok(analyzed))) = &memo.kept[1 - slot]
+                && kept.through == key.through
+                && kept.registrations == key.registrations
+            {
+                receipts = Some(analyzed.3.clone());
             }
         }
         let before = Fingerprint::path(source).ok();
@@ -170,7 +217,7 @@ impl Seed {
         let raw = raw.cloned();
         let analyzed = tokio::task::spawn_blocking(move || -> Analyzed {
             let mut analysis = projection.analyze_for_settlement(&registrations, raw.as_ref())?;
-            let receipts = projection.receipts(&registrations);
+            let receipts = receipts.unwrap_or_else(|| projection.receipts(&registrations));
             let ready =
                 |ns: &str, ticket: &_| receipts.iter().all(|r| r.identity() != (ns, ticket));
             analysis.evidence.retain(|e| ready(&e.namespace, &e.ticket));
@@ -193,7 +240,7 @@ impl Seed {
             {
                 memo.reduced += 1;
             }
-            memo.kept = Some((key, analyzed.clone()));
+            memo.kept[slot] = Some((key, analyzed.clone()));
         }
         analyzed
     }

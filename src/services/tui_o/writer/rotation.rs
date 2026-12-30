@@ -19,7 +19,7 @@ use crate::services::tui_o::shadow::SourceAnomalyKind;
 use crate::services::tui_o::shadow::capture::{Fingerprint, SourceCapture, same_file};
 use crate::services::tui_o::shadow::identity::{RecordFact, classify};
 use crate::services::tui_o::shadow::{
-    CaptureBatch, CaptureOutcome, CaptureSource, MAX_READ_BYTES, ShadowProvider, SourceId, UnitKind,
+    CaptureBatch, CaptureOutcome, MAX_READ_BYTES, ShadowProvider, SourceId, UnitKind,
 };
 use crate::services::tui_o::store::cleanup_witness::{CleanupWitness, WITNESS_REFRESH};
 use crate::services::tui_o::store::rotation::{
@@ -110,6 +110,8 @@ pub struct Sources<B> {
     clear_notice: watch::Receiver<u64>,
     clear_due: bool,
     codex_end_due: bool,
+    #[cfg(unix)]
+    codex_ends: Option<codex_end::DurableEnds>,
     reader_config: Option<ReaderConfig>,
     producer_absent: bool,
     last_wall: Option<SystemTime>,
@@ -222,6 +224,8 @@ impl<B: BindingEvents> Sources<B> {
             clear_notice: crate::services::tui_o::store::clear_end::subscribe(channel),
             clear_due: false,
             codex_end_due: false,
+            #[cfg(unix)]
+            codex_ends: None,
             replayed: super::ReplaySummary::default(),
             reader_config: None,
             producer_absent: false,

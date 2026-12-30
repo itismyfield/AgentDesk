@@ -336,6 +336,7 @@ impl ChannelStore {
             .map(|root| path(root, self.init.channel))
     }
 
+    #[cfg(test)]
     pub(crate) fn codex_ends(&self) -> Result<Vec<CodexEnd>, String> {
         read(self.runtime_root()?, self.init.channel)
     }
