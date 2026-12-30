@@ -33,7 +33,7 @@ export class Mailbox {
     if (j.result) return j.result
     const now = this.hooks.now(),
       publish = j.kind === 'publish',
-      b = publish ? undefined : this.s.box(j.rid),
+      b = publish ? undefined : this.s.box(j.rid, j.owner),
       expires = publish ? Number.MAX_SAFE_INTEGER : b?.expires ?? 0,
       table = j.extended ? 'outgoing' : 'jobs'
     if (!publish && (!b || b.phase)) return this.finish(j, 410, false)
@@ -66,7 +66,8 @@ export class Mailbox {
         }
         const extended = publish || text.length > 1600
         if (extended && !(await compatible())) throw new Error('waiting for compatible mailbox')
-        const body = publish ? { publication_id: j.rid.slice(4), text } : { request_id: j.rid, kind: j.kind, text }
+        const kind = j.owner === this.s.pickle ? 'pickle_' + j.kind : j.kind
+        const body = publish ? { publication_id: j.rid.slice(4), text } : { request_id: j.rid, kind, text }
         const remaining = Math.min(ms, expires - this.hooks.now())
         if (remaining <= 0) return this.finish(j, 410, false)
         status = (await replyPost(cfg, JSON.stringify(body), remaining, publish ? '/publish' : '/replies')).status
@@ -88,9 +89,12 @@ export class Mailbox {
     }
     return this.finish(j, [400, 401, 403, 404, 409, 410, 429].includes(status) ? status : unknown, notify)
   }
-  async write(rid: string, kind: 'progress' | 'final' | 'publish', text: string) {
+  async write(rid: string, kind: 'progress' | 'final' | 'publish', text: string, authorizePickle?: () => boolean) {
+    if (authorizePickle && !this.s.box(rid, this.s.pickle)) return 404
     return this.locks.run(rid, async () => {
-      const intent = this.s.atom(() => this.s.intent(rid, kind, text, this.hooks.now()))
+      if (authorizePickle && !authorizePickle()) return 404
+      const owner = authorizePickle ? this.s.pickle : this.s.dot
+      const intent = this.s.atom(() => this.s.intent(rid, kind, text, this.hooks.now(), owner))
       const result = typeof intent === 'number' ? intent : await this.send(intent.id)
       this.kick()
       return result
@@ -103,14 +107,14 @@ export class Mailbox {
     this.cleaning ??= this.events.clean().finally(() => { this.cleaning = undefined })
     const pending: Promise<number>[] = []
     const jobs = this.s.db.prepare(
-      `SELECT j.id,j.rid,j.due FROM ready j WHERE j.owner=?
+      `SELECT j.id,j.rid,j.due FROM ready j WHERE j.owner IN (?,?)
        ORDER BY j.due,j.seq`,
     )
     let due = this.s.one<{ at: number | null }>(
       'SELECT min(at) AS at FROM (SELECT expires AS at FROM boxes WHERE phase=0 UNION ALL SELECT expires FROM subs WHERE expires>?)',
       now,
     )?.at ?? now + 60_000
-    for (const j of jobs.iterate(this.s.dot)) {
+    for (const j of jobs.iterate(this.s.dot, this.s.pickle)) {
       const rid = String(j.rid)
       if (this.locks.busy(rid)) continue
       if (Number(j.due) > now || pending.length === 32) {

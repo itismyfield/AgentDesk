@@ -173,7 +173,8 @@ fn add_official_settings(
             request.code_mode = Some(|request, channel, resume| {
                 let home = request.auth_overlay.home.as_deref();
                 let place = (request.working_directory.as_path(), home);
-                claude::tui_session_launch::official_code_mode(channel, place, resume)
+                let account = request.auth_overlay.cswap_account.as_deref();
+                claude::tui_session_launch::official_code_mode(channel, place, resume, account)
             });
         }
         ProviderKind::Codex => {
