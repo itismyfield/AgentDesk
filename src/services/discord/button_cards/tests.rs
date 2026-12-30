@@ -3611,6 +3611,26 @@ const CODEX_SAFEGUARD: &str = r#"  You can choose a rewrite to start a new chat 
   enter select · esc back"#;
 
 #[cfg(unix)]
+const CODEX_DAYBREAK: &str = r#"  Turn on Daybreak for your next request?
+
+
+› 1. Enable Daybreak
+  2. Not now
+
+  enter select · esc back"#;
+
+#[cfg(unix)]
+const CODEX_USAGE_LIMIT: &str = r#"  Usage limit reached
+  Request a limit increase from your owner to continue using codex. Request
+  increase?
+
+
+  1. Yes (y)
+› 2. No (default) (n)
+
+  enter select · esc back"#;
+
+#[cfg(unix)]
 const EFFORT: &str = r#"Select Reasoning Level for GPT-6.2 Sol
 › 1. Low (default)    Fast responses with lighter reasoning
   2. Medium           Balances speed and reasoning depth for everyday tasks
@@ -3857,6 +3877,18 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
             CODEX_SAFEGUARD,
             safeguard,
             "You can choose a rewrite to start a new chat with your earlier context:",
+        ),
+        (
+            ProviderKind::Codex,
+            CODEX_DAYBREAK,
+            &["1. Enable Daybreak", "2. Not now"][..],
+            "Turn on Daybreak for your next request?",
+        ),
+        (
+            ProviderKind::Codex,
+            CODEX_USAGE_LIMIT,
+            &["1. Yes (y)", "2. No (default) (n)"][..],
+            "increase?",
         ),
     ]
     .into_iter()
