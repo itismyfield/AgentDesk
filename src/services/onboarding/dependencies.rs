@@ -219,8 +219,10 @@ pub async fn postgres_ready(pool: Option<&sqlx::PgPool>) -> bool {
     .is_ok_and(|result| result.is_ok())
 }
 
-async fn command_state(id: &str, mut command: std::process::Command) -> ProgramState {
-    if crate::config::test_instance::environment::configure_child_command(&mut command).is_err() {
+async fn command_state(id: &str, mut command: tokio::process::Command) -> ProgramState {
+    if crate::config::test_instance::environment::configure_child_command(command.as_std_mut())
+        .is_err()
+    {
         return Unavailable;
     }
     let args: &[&str] = match id {
@@ -228,7 +230,6 @@ async fn command_state(id: &str, mut command: std::process::Command) -> ProgramS
         "ego-browser" => &["skill"],
         _ => &["--version"],
     };
-    let mut command = tokio::process::Command::from(command);
     command
         .args(args)
         .kill_on_drop(id != "gh")
@@ -265,11 +266,11 @@ pub(super) async fn optional_state(id: &str) -> ProgramState {
         };
     }
     let command = match id {
-        "gh" => crate::github::gh_command().ok(),
+        "gh" => crate::github::gh_process().await.ok(),
         "cua-driver" => binaries::desktop_driver_path()
             .filter(|path| path.is_file())
-            .map(|path| std::process::Command::new(path)),
-        _ => runtime_command(id).ok(),
+            .map(tokio::process::Command::new),
+        _ => runtime_command(id).ok().map(tokio::process::Command::from),
     };
     match command {
         Some(command) => command_state(id, command).await,
@@ -404,7 +405,7 @@ pub fn install_hint(install: EngineInstall) -> &'static str {
 
 pub(super) fn install(id: &str) -> Option<Result<(), String>> {
     let row = optional_programs().find(|row| row.id == id)?;
-    if matches!(row.install, Run(_)) && row.id == "gh" && crate::github::gh_command().is_ok() {
+    if matches!(row.install, Run(_)) && row.id == "gh" && crate::github::gh_installed() {
         return Some(Ok(()));
     }
     Some(install_selected(row.install))
