@@ -48,20 +48,24 @@ def api(path, remote=True):
     return json.loads(run(cli, "api", "GET", "/api/" + path, env=env, timeout=15))
 
 
-def cluster():
+def cluster(*, wait=False, registering=False):
     if not node or len(macs) != 2 or len(set(macs + [node])) != 3 or not hub.startswith(("https://", "http://")):
         raise ValueError("configure two Macs, the local node and the hub")
-    data = api("cluster/nodes")
-    if data.get("session_owner_error"):
-        raise ValueError("active session counts unavailable")
-    rows = {row["instance_id"]: row for row in data["nodes"]}
-    commits = {rows[key]["running_build"]["source_sha"] for key in macs if rows[key]["status"] == "online"}
-    if len(commits) != 1 or any(rows[key]["status"] != "online" for key in macs):
-        raise ValueError("Mac nodes offline or running different builds")
-    sha = commits.pop()
-    if not source.SOURCE.fullmatch(sha or ""):
-        raise ValueError("Mac source unverified")
-    return sha, rows.get(node, {})
+    while True:
+        data = api("cluster/nodes")
+        if data.get("session_owner_error"):
+            raise ValueError("active session counts unavailable")
+        rows = {row["instance_id"]: row for row in data["nodes"]}
+        online = [rows[key] for key in macs if rows.get(key, {}).get("status") == "online"]
+        commits = [(row.get("running_build") or {}).get("source_sha") for row in online]
+        if any(not source.SOURCE.fullmatch(sha or "") for sha in commits):
+            raise ValueError("Mac source unverified")
+        sha = commits[0] if len(commits) == 2 and commits[0] == commits[1] else None
+        if sha or registering:
+            return sha, rows.get(node, {})
+        if not wait:
+            raise ValueError("Mac nodes offline or running different builds")
+        time.sleep(10)
 
 
 def github(path, **payload):
@@ -173,21 +177,28 @@ def start_server(restart=False):
 
 
 @cache
-def usable(sha, target):
-    return sha == target or github(f"compare/{sha}...{target}")["status"] in ("ahead", "identical")
+def compare(base, target):
+    diff = dict(status="identical", files=[]) if base == target else github(f"compare/{base}...{target}")
+    changed_files = diff.get("files")
+    compatible = isinstance(changed_files, list) and len(changed_files) < 300 and not any(
+        path.startswith("migrations/postgres/")
+        for item in changed_files for path in (item["filename"], item.get("previous_filename") or ""))
+    return dict(status=diff["status"], usable=compatible and diff["status"] in ("ahead", "identical"))
 
 
 def wait_idle(sha=None):
     while True:
         for _ in range(2):
-            target, local = cluster()
-            if sha and not usable(sha, target):
+            target, local = cluster(wait=sha is not None)
+            if sha and not compare(sha, target)["usable"]:
                 return None
             running = server_running()
-            online = local.get("status") == "online"
-            if running and not online:
+            status = local.get("status")
+            if running and status != "online":
+                if status == "offline" and (local.get("capabilities") or {}).get("startup_failure") == "schema_ahead":
+                    continue
                 raise RuntimeError("running WSL server is not registered with hub")
-            if online != running or local.get("active_session_count", 0) != 0:
+            if (status == "online") != running or local.get("active_session_count", 0) != 0:
                 break
             if running:
                 health = api("health/detail", remote=False)
@@ -224,10 +235,10 @@ def activate(directory, sha, digest, running, old_boot):
             (directory / dest.name).replace(dest)
         start_server(restart=running)
         for _ in range(30):
-            target, local = cluster()
+            target, local = cluster(registering=True)
             build = local.get("running_build") or {}
-            if not usable(sha, target):
-                raise ValueError("target rolled back or diverged during restart")
+            if target and not compare(sha, target)["usable"]:
+                raise ValueError("incompatible target during restart")
             if (local.get("status") == "online" and build.get("source_sha") == sha
                     and build.get("target") == verify.LINUX and build.get("boot_id") and build["boot_id"] != old_boot):
                 health = api("health/detail", remote=False)
@@ -245,10 +256,10 @@ def activate(directory, sha, digest, running, old_boot):
 def follow(sha, current):
     if github(f"compare/{sha}...main")["status"] not in ("identical", "ahead"):
         raise ValueError("target is not on main")
-    if current and not usable(current, sha):
+    if current and compare(current, sha)["status"] != "ahead":
         raise ValueError("refusing downgrade")
     rid = release(sha)
-    if not usable(sha, cluster()[0]):
+    if not compare(sha, cluster(wait=True)[0])["usable"]:
         return
     with tempfile.TemporaryDirectory(dir=binary.parent) as tmp:
         digest = stage(Path(tmp), sha, rid)
@@ -267,18 +278,18 @@ def main():
     running = (local.get("running_build") or {}).get("source_sha")
     if not current and local.get("status") == "online" and source.SOURCE.fullmatch(running or ""):
         current = running
-    failures = 0
+    failed_sha = None
     while sha != current:
         try:
             current = follow(sha, current) or current
-            failures = 0
+            failed_sha = None
         except Exception as error:
-            failures += 1
             record = json.loads(state.read_text()) if state.exists() else {}
-            source.write(state, dict(record, sha=sha, reason=str(error), attempts=failures))
-            if failures == 2 or previous.exists() or record.get("branch") or isinstance(error, PermissionError):
+            source.write(state, dict(record, sha=sha, reason=str(error), attempts=2 if failed_sha == sha else 1))
+            if failed_sha == sha or previous.exists() or record.get("branch") or isinstance(error, PermissionError):
                 raise
-        sha = cluster()[0]
+            failed_sha = sha
+        sha = cluster(wait=True)[0]
     state.unlink(missing_ok=True)
 
 
