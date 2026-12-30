@@ -157,8 +157,10 @@ fn write_and_rename(
     let unique = uuid::Uuid::new_v4().simple();
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let tmp = path.with_file_name(format!(".{file_name}.{unique}.tmp"));
-    let mut file = file_step(path, &tmp, Step::CreateTemp, || create(&tmp))
+    let created = file_step(path, &tmp, Step::CreateTemp, || create(&tmp))
         .map_err(failed(PrePublishStage::CreateTemp, "create_tmp"))?;
+    let cleanup = crate::domain::atomic_write::UnpublishedTemp::new(&tmp);
+    let mut file = created;
     file_step(path, &tmp, Step::Write, || write(&mut file))
         .map_err(failed(PrePublishStage::Write, "write_all"))?;
     file_step(path, &tmp, Step::FileSync, || file.sync_all())
@@ -169,7 +171,9 @@ fn write_and_rename(
     let renamed = rename(&tmp, path);
     #[cfg(any(test, feature = "test-support"))]
     super::rename_fault::after(path, &renamed);
-    renamed.map_err(failed(PrePublishStage::Rename, "rename"))
+    renamed.map_err(failed(PrePublishStage::Rename, "rename"))?;
+    cleanup.published();
+    Ok(())
 }
 
 fn flush_published(root: &Path, path: &Path) -> FlushStatus {

@@ -44,9 +44,22 @@ pub struct PreparedWrite<'a> {
 }
 
 #[derive(Debug)]
-struct UnpublishedTemp {
+pub(crate) struct UnpublishedTemp {
     path: PathBuf,
     published: bool,
+}
+
+impl UnpublishedTemp {
+    pub(crate) fn new(path: &Path) -> Self {
+        Self {
+            path: path.to_owned(),
+            published: false,
+        }
+    }
+
+    pub(crate) fn published(mut self) {
+        self.published = true;
+    }
 }
 
 impl Drop for UnpublishedTemp {
@@ -95,10 +108,7 @@ fn prepare_file<'a>(
     let mut prepared = PreparedWrite {
         target: path,
         file,
-        temp: UnpublishedTemp {
-            path: temp_path,
-            published: false,
-        },
+        temp: UnpublishedTemp::new(&temp_path),
     };
     if let Some(permissions) = permissions {
         prepared

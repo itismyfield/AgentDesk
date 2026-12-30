@@ -1,4 +1,4 @@
-import { ttsSampleRate, type InteractionEvent, type VoiceTransport } from './model_config.ts'
+import type { InteractionEvent, VoiceTransport } from './model_config.ts'
 
 type Post = (path: '/api/decision' | '/v1beta/interactions?alt=sse', body: unknown, signal: AbortSignal) => Promise<Response>
 
@@ -17,8 +17,6 @@ async function* chunks(response: Response, limit: number) {
 }
 
 const limits = ['rate_limit_exceeded', 'quota_exceeded', 'too_many_requests']
-const daily = (error?: { code?: unknown; message?: unknown }) => error?.code === 'quota_exceeded'
-  || (error?.code === 'too_many_requests' && typeof error.message === 'string' && /\brequests? per day\b/i.test(error.message))
 async function text(response: Response, limit: number) {
   let data = ''
   for await (const chunk of chunks(response, limit)) data += chunk
@@ -27,8 +25,8 @@ async function text(response: Response, limit: number) {
 
 async function* events(response: Response): AsyncGenerator<InteractionEvent> {
   if (!response.ok) {
-    const body = await text(response, 65_536).then(JSON.parse).catch(() => undefined)
-    yield { type: 'error', status: response.status, rejected: response.status === 429, daily: daily(body?.error) }
+    await response.body?.cancel()
+    yield { type: 'error', status: response.status, rejected: response.status === 429 }
     return
   }
   if (!response.headers.get('content-type')?.startsWith('text/event-stream')) throw new Error('invalid voice stream')
@@ -48,10 +46,6 @@ async function* events(response: Response): AsyncGenerator<InteractionEvent> {
       else if (value.event_type === 'step.delta' && steps.get(value.index) === 'model_output') {
         const delta = value.delta
         if (delta?.type === 'text' && typeof delta.text === 'string') yield { type: 'text', text: delta.text }
-        else if (delta?.type === 'audio' && typeof delta.data === 'string' && !delta.uri
-          && (!delta.mime_type || delta.mime_type === 'audio/l16')
-          && (!delta.sample_rate || delta.sample_rate === ttsSampleRate) && (!delta.channels || delta.channels === 1)
-          && /^[A-Za-z0-9+/]+={0,2}$/.test(delta.data)) yield { type: 'audio', pcm16: Buffer.from(delta.data, 'base64') }
         else throw new Error('unexpected voice output')
       } else if (value.event_type === 'interaction.completed') {
         if (value.interaction?.status === 'completed') yield { type: 'complete', usage: value.interaction.usage }
@@ -59,14 +53,14 @@ async function* events(response: Response): AsyncGenerator<InteractionEvent> {
         return
       } else if (value.event_type === 'error') {
         const { error } = value
-        yield { type: 'error', status: limits.includes(error?.code) || error?.code === 429 || error?.status === 'RESOURCE_EXHAUSTED' ? 429 : 502, daily: daily(error) }
+        yield { type: 'error', status: limits.includes(error?.code) || error?.code === 429 || error?.status === 'RESOURCE_EXHAUSTED' ? 429 : 502 }
         return
       }
     }
   }
 }
 
-export function voiceTransport(post: Post): VoiceTransport {
+export function voiceTransport(post: Post): Pick<VoiceTransport, 'decision' | 'interaction'> {
   return {
     async decision(path, body, signal) {
       signal.throwIfAborted()
@@ -76,10 +70,7 @@ export function voiceTransport(post: Post): VoiceTransport {
     },
     async *interaction(_path, body, signal) {
       signal.throwIfAborted()
-      const { style, ...request } = body
-      const input = style ? [{ type: 'user_input', content: [{ type: 'text', text: body.input,
-        annotations: [{ type: 'speech_metadata', style }] }] }] : body.input
-      yield* events(await post('/v1beta/interactions?alt=sse', { ...request, input }, signal))
+      yield* events(await post('/v1beta/interactions?alt=sse', body, signal))
     },
   }
 }

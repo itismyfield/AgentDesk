@@ -74,6 +74,108 @@ pub(super) async fn deliver_claim<T: TaskCardTransport>(
     {
         return inline_delivery::reconcile_legacy(pool, clients, transport, &claimed).await;
     }
+    let content = match claimed.action {
+        store::ClaimAction::Post if !claimed.rendered_content.is_empty() => {
+            claimed.rendered_content.clone()
+        }
+        _ => event.payload.render(claimed.update_count),
+    };
+    let status = event.payload.card_status();
+    let parts = crate::domain::message_split::inline_parts(&content);
+    let old_len = match claimed.action {
+        store::ClaimAction::Edit { .. } => {
+            crate::domain::message_split::inline_parts(&claimed.rendered_content).len()
+        }
+        store::ClaimAction::Post => 0,
+    };
+    let (claimed, outcome) = send_part(
+        pool, clients, transport, claimed, &parts[0], &content, status,
+    )
+    .await?;
+    let part_scope = |index: usize| {
+        let mut scope = claimed.scope.clone();
+        scope.event_key = full_fingerprint(&[
+            "card-part",
+            &scope.event_key,
+            scope
+                .terminal_delivery_fingerprint
+                .as_deref()
+                .unwrap_or_default(),
+            &index.to_string(),
+        ]);
+        scope.terminal_delivery_fingerprint = None;
+        scope
+    };
+    let sync = async {
+        for (index, part) in parts.iter().enumerate().skip(1) {
+            let scope = part_scope(index);
+            let claim =
+                store::claim_card_pg(pool, &scope, &claimed.bot_key, part, &content_hash(part))
+                    .await
+                    .map_err(CardEnsureError::Store)?;
+            match claim {
+                CardClaim::Owned(child) => {
+                    let (child, posted) =
+                        send_part(pool, clients, transport, *child, part, part, status).await?;
+                    commit_part(pool, &child, posted.message_id, part).await?;
+                }
+                CardClaim::Existing { .. } => {}
+                CardClaim::Busy { bot_key } => return Err(CardEnsureError::Busy(bot_key)),
+            }
+        }
+        for index in parts.len()..old_len {
+            let scope = part_scope(index);
+            if let Some((key, id)) = store::posted_part(pool, &scope)
+                .await
+                .map_err(CardEnsureError::Store)?
+            {
+                let bot = clients.by_key(&key).ok_or_else(|| {
+                    CardEnsureError::Transient(format!("missing task card bot {key}"))
+                })?;
+                transport
+                    .delete_card(bot, scope.channel_id, id)
+                    .await
+                    .map_err(map_transport_error)?;
+            }
+        }
+        Ok::<_, CardEnsureError>(())
+    }
+    .await;
+    if let Err(error) = sync {
+        store::mark_failure(pool, &claimed, &error.to_string())
+            .await
+            .map_err(CardEnsureError::Store)?;
+        return Err(error);
+    }
+    commit_part(pool, &claimed, outcome.message_id, &content).await?;
+    Ok(outcome)
+}
+
+async fn commit_part(
+    pool: &PgPool,
+    claimed: &ClaimedCard,
+    id: u64,
+    content: &str,
+) -> Result<(), CardEnsureError> {
+    let hash = content_hash(content);
+    match claimed.action {
+        store::ClaimAction::Post => store::mark_posted(pool, claimed, id, content, &hash).await,
+        store::ClaimAction::Edit { .. } => {
+            store::mark_edited(pool, claimed, id, content, &hash).await
+        }
+    }
+    .map_err(CardEnsureError::Store)
+}
+
+async fn send_part<T: TaskCardTransport>(
+    pool: &PgPool,
+    clients: &CardDeliveryClients,
+    transport: &T,
+    mut claimed: ClaimedCard,
+    wire: &str,
+    content: &str,
+    status: Option<&'static str>,
+) -> Result<(ClaimedCard, CardEnsureOutcome), CardEnsureError> {
     let Some(bot) = clients.by_key(&claimed.bot_key) else {
         let error = format!("the card's pinned bot {} is unavailable", claimed.bot_key);
         store::mark_failure(pool, &claimed, &error)
@@ -81,73 +183,56 @@ pub(super) async fn deliver_claim<T: TaskCardTransport>(
             .map_err(CardEnsureError::Store)?;
         return Err(CardEnsureError::Permanent(error));
     };
-    let content = match &claimed.action {
-        store::ClaimAction::Post if !claimed.rendered_content.is_empty() => {
-            claimed.rendered_content.clone()
-        }
-        _ => event.payload.render(claimed.update_count),
-    };
-    let hash = content_hash(&content);
-    let status = event.payload.card_status();
-
-    match claimed.action {
-        store::ClaimAction::Post => {
-            let message_id =
-                deliver_card_post_claim(pool, transport, bot, &claimed, &content, &hash, status)
-                    .await?;
-            Ok(CardEnsureOutcome {
-                message_id,
-                bot_key: claimed.bot_key,
-                disposition: if claimed.revision > 1 && !claimed.new_terminal_completion {
-                    CardDisposition::Replaced
-                } else {
-                    CardDisposition::Created
-                },
-            })
-        }
-        store::ClaimAction::Edit { message_id } => {
-            match transport
-                .edit_card(bot, event.scope.channel_id, message_id, &content, status)
+    if let store::ClaimAction::Edit { message_id } = claimed.action {
+        match transport
+            .edit_card(bot, claimed.scope.channel_id, message_id, wire, status)
+            .await
+        {
+            Ok(()) => {
+                let outcome = CardEnsureOutcome {
+                    message_id,
+                    bot_key: claimed.bot_key.clone(),
+                    disposition: CardDisposition::Edited,
+                };
+                return Ok((claimed, outcome));
+            }
+            Err(TaskCardTransportError::ConfirmedMissing(_)) => {
+                claimed = store::prepare_replacement(
+                    pool,
+                    &claimed,
+                    message_id,
+                    content,
+                    &content_hash(content),
+                )
                 .await
-            {
-                Ok(()) => {
-                    store::mark_edited(pool, &claimed, message_id, &content, &hash)
-                        .await
-                        .map_err(CardEnsureError::Store)?;
-                    Ok(CardEnsureOutcome {
-                        message_id,
-                        bot_key: claimed.bot_key,
-                        disposition: CardDisposition::Edited,
-                    })
-                }
-                Err(TaskCardTransportError::ConfirmedMissing(_error)) => {
-                    let replacement =
-                        store::prepare_replacement(pool, &claimed, message_id, &content, &hash)
-                            .await
-                            .map_err(CardEnsureError::Store)?;
-                    let replacement_id = deliver_card_post_claim(
-                        pool,
-                        transport,
-                        bot,
-                        &replacement,
-                        &content,
-                        &hash,
-                        status,
-                    )
-                    .await?;
-                    Ok(CardEnsureOutcome {
-                        message_id: replacement_id,
-                        bot_key: replacement.bot_key,
-                        disposition: CardDisposition::Replaced,
-                    })
-                }
-                Err(error) => {
-                    store::mark_failure(pool, &claimed, &error.to_string())
-                        .await
-                        .map_err(CardEnsureError::Store)?;
-                    Err(map_transport_error(error))
-                }
+                .map_err(CardEnsureError::Store)?;
+            }
+            Err(error) => {
+                store::mark_failure(pool, &claimed, &error.to_string())
+                    .await
+                    .map_err(CardEnsureError::Store)?;
+                return Err(map_transport_error(error));
             }
         }
     }
+    let message_id = deliver_card_post_claim(
+        pool,
+        transport,
+        bot,
+        &claimed,
+        wire,
+        &content_hash(wire),
+        status,
+    )
+    .await?;
+    let outcome = CardEnsureOutcome {
+        message_id,
+        bot_key: claimed.bot_key.clone(),
+        disposition: if claimed.revision > 1 && !claimed.new_terminal_completion {
+            CardDisposition::Replaced
+        } else {
+            CardDisposition::Created
+        },
+    };
+    Ok((claimed, outcome))
 }
