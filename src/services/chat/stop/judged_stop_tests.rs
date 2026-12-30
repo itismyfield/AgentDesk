@@ -296,11 +296,17 @@ async fn stop_after_admission_survives_restart_and_keeps_later_inputs() {
 async fn claimed_stop_and_start_serialize_without_losing_the_next_input() {
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let shared = crate::services::chat::make_shared_data_for_tests();
-    for (index, (slash, start_first)) in
-        [(false, false), (false, true), (true, false), (true, true)]
-            .into_iter()
-            .enumerate()
-    {
+    #[derive(Clone, Copy)]
+    enum Order {
+        Stopped,
+        StartingDuringStop,
+        Started,
+    }
+    use Order::*;
+    let cases = [false, true]
+        .into_iter()
+        .flat_map(|slash| [Stopped, StartingDuringStop, Started].map(|order| (slash, order)));
+    for (index, (slash, order)) in cases.enumerate() {
         let id = 13_023_200 + 10 * index as u64;
         let channel = ChannelId::new(id);
         let mailbox = queued_pair(&shared, channel).await;
@@ -314,12 +320,18 @@ async fn claimed_stop_and_start_serialize_without_losing_the_next_input() {
             queue.clone(),
         );
         let stop = stop_reply(&shared, channel, slash);
-        let (result, answer) = if start_first {
-            tokio::join!(biased; start, stop)
-        } else {
-            let (answer, result) = tokio::join!(biased; stop, start);
-            (result, answer)
+        let (result, answer) = match order {
+            Stopped => {
+                let answer = stop.await;
+                (start.await, answer)
+            }
+            StartingDuringStop => {
+                let (answer, result) = tokio::join!(biased; stop, start);
+                (result, answer)
+            }
+            Started => tokio::join!(biased; start, stop),
         };
+        let start_first = !matches!(order, Stopped);
         assert_eq!(result.started, start_first);
         assert_eq!(token.cancelled.load(Ordering::Acquire), start_first);
         if start_first {
@@ -337,6 +349,22 @@ async fn claimed_stop_and_start_serialize_without_losing_the_next_input() {
         );
         assert_eq!(waiting(&mailbox).await.last(), Some(&(id + 2)));
     }
+}
+
+#[tokio::test]
+async fn overlapping_stops_cannot_withdraw_the_next_input() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let shared = crate::services::chat::make_shared_data_for_tests();
+    let channel = ChannelId::new(13_023_280);
+    let mailbox = queued_pair(&shared, channel).await;
+    let stop = |reason| begin_user_stop(&shared, &shared.provider, channel, reason);
+    let answers = tokio::join!(biased; stop("!stop"), stop("/stop"));
+    use CommandStop::{NoActiveTurn, StoppedBeforeStart};
+    assert!(matches!(
+        answers,
+        (StoppedBeforeStart, NoActiveTurn) | (NoActiveTurn, StoppedBeforeStart)
+    ));
+    assert_eq!(waiting(&mailbox).await, [channel.get() + 2]);
 }
 
 #[tokio::test]

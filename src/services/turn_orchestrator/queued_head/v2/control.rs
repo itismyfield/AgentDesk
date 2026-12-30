@@ -49,11 +49,12 @@ pub(super) fn attempted(owner: &Owner) -> usize {
 impl ChannelMailboxHandle {
     pub async fn user_stop_target(
         &self,
+        source: (u64, u64),
     ) -> Result<(Option<Arc<CancelToken>>, Vec<QueueExitEvent>), String> {
-        self.own_turn(|state| {
+        self.own_turn(move |state| {
             if state.cancel_token.is_none()
                 && let Some(owner) = state.queued_head.v2.as_mut()
-                && let Some(id) = owner.stoppable_front()
+                && let Some(id) = owner.stoppable_front(source)
             {
                 let result = cancel(owner, QueuedCancelTarget::SingleSelection(id));
                 if let Some(error) = result.persistence_error {
@@ -64,7 +65,8 @@ impl ChannelMailboxHandle {
                 }
                 return Ok((None, result.queue_exit_events));
             }
-            Ok((state.cancel_token.clone(), Vec::new()))
+            let current = state.active_user_message_id.map(MessageId::get) == Some(source.0);
+            Ok((state.cancel_token.clone().filter(|_| current), Vec::new()))
         })
         .await
     }
@@ -177,11 +179,12 @@ pub struct ClearedWaiting {
 }
 
 impl Owner {
-    fn stoppable_front(&self) -> Option<MessageId> {
+    fn stoppable_front(&self, source: (u64, u64)) -> Option<MessageId> {
         let front = self.front()?;
         let item = &front.1;
         let held = self.front_claim.as_ref().or(self.front_grant.as_ref());
-        if !self.person_at(0)
+        if (item.message_id, item.queued_generation) != source
+            || !self.person_at(0)
             || !item.is_message()
             || item
                 .queued_execution()

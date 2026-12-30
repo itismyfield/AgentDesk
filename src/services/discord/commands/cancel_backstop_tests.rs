@@ -444,6 +444,7 @@ fn pending(author: UserId, id: MessageId) -> Intervention {
 
 #[tokio::test]
 async fn both_stop_commands_reply_once_and_clear_only_the_stopped_input_pg() {
+    use crate::db::chat_cards;
     use crate::services::chat::{self, marks::TurnViewTarget, outbound::bot_http};
     use chat::queue::{cancel_backstop_test_support as wake, input_owner::ingress};
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
@@ -499,6 +500,29 @@ async fn both_stop_commands_reply_once_and_clear_only_the_stopped_input_pg() {
             .is_some_and(|op| op.add)
     };
     assert!(visible(first, '⏳') && visible(second, '📬'));
+    let card = json!({"createSurface":{"oneShot":true}});
+    let payload = json!({"origin_id":"a2ui:pending:1", "auto_continue":"run"});
+    let at = (channel.get(), None, second + 2);
+    let agent = ("agent", data.provider.as_str());
+    assert!(
+        chat_cards::publish(&pool, "pending", at, agent, card.clone())
+            .await
+            .unwrap()
+    );
+    let click = (channel.get() as i64, at.2 as i64, author.get() as i64);
+    assert!(
+        chat_cards::press(
+            &pool,
+            "pending",
+            click,
+            agent.1,
+            0,
+            card,
+            Some(payload.clone())
+        )
+        .await
+        .unwrap()
+    );
     let msg = discord_mock::user_message(second + 1, "!stop");
     assert!(
         super::text_commands::handle_text_command(ctx, &msg, &data, channel, "!stop")
@@ -506,6 +530,7 @@ async fn both_stop_commands_reply_once_and_clear_only_the_stopped_input_pg() {
             .unwrap()
     );
     assert!(!visible(first, '⏳') && visible(second, '📬'));
+    assert!(!chat_cards::claim_pending(&pool, "local", &payload).await);
     assert!(
         invoke_real_stop_action(ctx, &data, channel, author, false)
             .await
