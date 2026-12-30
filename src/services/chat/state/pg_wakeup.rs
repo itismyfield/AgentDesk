@@ -11,6 +11,7 @@ use tokio::time::Instant;
 pub const FALLBACK: Duration = Duration::from_secs(60);
 const RECONNECT_MIN: Duration = Duration::from_secs(1);
 const INTAKE: &str = "adk_cluster_intake";
+const THREAD: &str = "discord-thread";
 const DASHBOARD: &str = "adk_dashboard";
 const DASHBOARD_BACKLOG: usize = 256;
 
@@ -109,16 +110,24 @@ impl Hub {
 
     fn wake_intake(&self, key: Option<&IntakeKey>) {
         let mut signals = self.intake.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(key) = key.filter(|key| key.0 == THREAD) {
+            if let Some(signal) = signals.get(key).and_then(Weak::upgrade) {
+                signal.pulse();
+            }
+            return;
+        }
         signals.retain(|candidate, signal| {
             let Some(signal) = signal.upgrade() else {
                 return false;
             };
-            if key.is_none_or(|key| {
-                key == candidate
-                    || (key.0 == "queue-release"
-                        && candidate.0.starts_with("queue-release:")
-                        && (key.1.is_empty() || key.1 == candidate.1))
-            }) {
+            if candidate.0 != THREAD
+                && key.is_none_or(|key| {
+                    key == candidate
+                        || (key.0 == "queue-release"
+                            && candidate.0.starts_with("queue-release:")
+                            && (key.1.is_empty() || key.1 == candidate.1))
+                })
+            {
                 signal.pulse();
             }
             true
@@ -173,6 +182,9 @@ impl Subscription {
     }
     pub fn unchanged(&self) -> bool {
         self.is_fresh(self.seen, self.sampled, Instant::now())
+    }
+    pub(super) fn signaled(&self) -> bool {
+        self.generation() != self.seen
     }
     pub fn pool_key(pool: &sqlx::PgPool) -> PoolKey {
         let options = pool.connect_options();
@@ -275,6 +287,23 @@ pub fn subscribe_channel_switches(pool: &PgPool) -> ChannelSwitches {
 impl ChannelSwitches {
     pub async fn changed(&mut self) -> Option<u64> {
         self.events.recv().await.unwrap_or_default()
+    }
+}
+
+pub(super) fn subscribe_thread(pool: &PgPool, channel: u64) -> Subscription {
+    subscribe_intake(pool, THREAD, &channel.to_string())
+}
+
+pub(super) async fn thread_opened(pool: &PgPool, channel: u64) {
+    wake_intake(pool, THREAD, &channel.to_string());
+    let key = serde_json::json!([THREAD, channel.to_string()]);
+    if let Err(error) = sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(INTAKE)
+        .bind(key.to_string())
+        .execute(pool)
+        .await
+    {
+        tracing::warn!(%error, channel, "thread notification failed");
     }
 }
 

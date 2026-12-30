@@ -154,6 +154,15 @@ pub async fn handle_event(
     let event_started = std::time::Instant::now();
     let mut position = gate::IntakePosition::enter(ctx, data, event);
     match event {
+        serenity::FullEvent::ThreadUpdate { new: thread, .. }
+        | serenity::FullEvent::ThreadCreate { thread } => {
+            if thread.thread_metadata.as_ref().is_some_and(|meta| !meta.archived && !meta.locked)
+                && let Some(pool) = &data.shared.pg_pool
+            {
+                pg_wakeup::thread_opened(pool, thread.id.get()).await;
+            }
+            Ok(())
+        }
         serenity::FullEvent::ThreadDelete { thread, .. } => {
             if let Some(pool) = &data.shared.pg_pool {
                 external::request_release_on_delete(
@@ -269,6 +278,9 @@ pub async fn handle_event(
             if !settings::receives(observation.effective_channel_id(),crate::services::channel_roles::config_projection::channel_name(observation.effective_channel_id().get()).as_deref(),&data.provider){return Ok(())}
             let forum = (observation.effective_channel_id() != channel_id).then_some(observation.effective_channel_id());
             thread_read.finish(if forum.is_some() { "thread" } else { "no_thread_proof" });
+            if forum.is_some() && let Some(pool) = &data.shared.pg_pool {
+                pg_wakeup::thread_opened(pool, channel_id.get()).await;
+            }
             #[cfg(unix)]
             let bot = ctx.cache.current_user().id;
             #[cfg(unix)]

@@ -175,8 +175,8 @@ pub mod mock_support {
             self.deleted.lock().expect("deleted").clone()
         }
 
-        pub fn forbid_deletes(&self) {
-            self.forbid_deletes.store(true, Ordering::SeqCst);
+        pub fn refuse_deletes(&self, status: axum::http::StatusCode, code: u32) {
+            *self.delete_error.lock().unwrap() = Some((status, code));
         }
 
         pub fn delete_refusals(&self) -> usize {

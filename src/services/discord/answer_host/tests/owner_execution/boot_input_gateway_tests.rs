@@ -715,6 +715,7 @@ async fn boot_input_recovery_clears_writer_starting_notice_pg() {
     use crate::services::cluster::intake_router_hook::TransientIntake;
     use crate::services::turn_orchestrator::pending_queue_file_path;
     use crate::test_support::wait::poll_within;
+    use axum::http::StatusCode;
 
     const CASE: &str =
         "boot_input_gateway_tests::boot_input_recovery_clears_writer_starting_notice_pg";
@@ -725,10 +726,11 @@ async fn boot_input_recovery_clears_writer_starting_notice_pg() {
     )) {
         return;
     }
-    for (channel, elapsed, posts, forbidden) in [
-        (73_369_555, 5, 0, false),
-        (73_369_556, 31, 1, false),
-        (73_369_558, 31, 1, true),
+    for (channel, elapsed, posts, refusal) in [
+        (73_369_555, 5, 0, None),
+        (73_369_556, 31, 1, None),
+        (73_369_558, 31, 1, Some((StatusCode::FORBIDDEN, 50001))),
+        (73_369_559, 31, 1, Some((StatusCode::BAD_REQUEST, 50083))),
     ] {
         scenario(CASE, channel, "mac-a", move |f| {
             Box::pin(async move {
@@ -785,13 +787,13 @@ async fn boot_input_recovery_clears_writer_starting_notice_pg() {
                     deliver_gateway(f, &event).await;
                     assert_one_custody(f);
                 }
-                if forbidden {
-                    f.gateway_posts.forbid_deletes();
+                if let Some((status, code)) = refusal {
+                    f.gateway_posts.refuse_deletes(status, code);
                 }
                 release_and_assert_one_effect(f).await;
                 poll_within(
                     async || {
-                        (if forbidden {
+                        (if refusal.is_some() {
                             std::fs::read_to_string(&journal)
                                 .ok()
                                 .and_then(|record| serde_json::from_str::<Value>(&record).ok())
@@ -807,7 +809,7 @@ async fn boot_input_recovery_clears_writer_starting_notice_pg() {
                 )
                 .await
                 .unwrap();
-                if forbidden {
+                if refusal.is_some() {
                     assert_eq!(f.gateway_posts.delete_refusals(), 1);
                 }
                 deliver_gateway(f, &event).await;
