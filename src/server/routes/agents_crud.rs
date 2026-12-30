@@ -13,7 +13,7 @@ use sqlx::postgres::PgRow;
 
 use super::respond::{POOL_UNAVAILABLE, require_db_pool};
 use super::{AppState, agents_setup};
-use crate::config::{Config, runtime_config_optional};
+use crate::config::{Config, channel_snowflake, runtime_config_optional};
 use crate::db::agents::{self, AgentPatch};
 use crate::db::session_status::presence_status;
 use crate::error::{AppError, AppResult, ErrorCode};
@@ -159,8 +159,9 @@ fn agent_row(row: &PgRow, request_id: Option<&str>, config: Option<&Config>) -> 
         .filter(|config| {
             ["id", "alt", "cc", "cdx"].iter().all(|kind| {
                 let channel = text(&format!("discord_channel_{kind}"));
-                let channel = channel.and_then(|id| id.parse().ok()).unwrap_or_default();
-                config.secretary_scope(channel, Some(id)).is_none()
+                let channel = channel.and_then(|id| channel_snowflake(&id));
+                let scope = config.secretary_scope(channel.unwrap_or_default(), Some(id));
+                scope.is_none()
             })
         })
         .and_then(|config| config.agents.iter().find(|agent| agent.id == id))

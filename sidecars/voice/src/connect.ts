@@ -8,7 +8,7 @@ import { listen, type Settle, type Turn } from './listen.ts'
 import { modelConfig, type ModelConfig, type VoiceTransport } from './model_config.ts'
 import { recording, recent, said, handoff } from './record.ts'
 import { cutMark, voicePlayer } from './player.ts'
-import { brief, called, label, later, ledger, self, snowflake, statusText, type Agent, type Answering, type Api, type Job, type Speech, type Target } from './results.ts'
+import { brief, called, dropped, label, later, ledger, self, snowflake, statusText, type Agent, type Answering, type Api, type Job, type Speech, type Target } from './results.ts'
 import { voiceTransport } from './transport.ts'
 import { synthesize, type SpokenClip } from './tts.ts'
 
@@ -73,13 +73,13 @@ export function connectVoice(input: Binding, ports: Ports) {
   const plays = new WeakMap<Job, Play>()
   let agents: Agent[] = [], timer: NodeJS.Timeout | undefined
   let joined = false, left = false, polling = false
-  let speech = Promise.resolve()
+  let speech = Promise.resolve(), sends: Promise<unknown> = speech
   const timed = db.prepare(`UPDATE voice_answers SET first_text_ms=?,first_clip_ms=?,requests=?,rejected=?,audio=? WHERE ref=?`)
   function request(path: string, body?: unknown, signal?: AbortSignal) {
     const signals = [AbortSignal.timeout(path.endsWith('/handoff') ? 30_000 : 10_000)]
     if (!path.endsWith('/close')) {
       if (!valid()) throw new Error('expired call')
-      signals.push(scope.signal)
+      if (!path.endsWith('/handoff')) signals.push(scope.signal)
     }
     if (signal) signals.push(signal)
     const headers = new Headers({ 'content-type': 'application/json' })
@@ -152,13 +152,14 @@ export function connectVoice(input: Binding, ports: Ports) {
     const claim = db.prepare(`UPDATE voice_requests SET state='sending' WHERE ref=? AND content=? AND
       decision IS ? AND state IN ('waiting','held') AND owner=? AND channel=? AND agent=?`)
     if (!claim.run(job.ref, job.content, job.decision ?? null, ownerId, channelId, job.agent).changes) return plays.get(job)?.close()
+    const again = job.state === 'held'
     job.state = 'sending'
     try {
       job.origin = job.ref
-      const issued = db.prepare('SELECT key FROM voice_requester WHERE agent=?').get(agentId)?.key
-      const r = await read<{ ok: boolean; origin_id: string; turn_id: string; requester_key?: string }>(`/api/agents/${encodeURIComponent(job.agent)}/handoff`, {
-        from_agent_id: agentId, requester_channel_id: channelId, prompt: job.content, origin_id: job.ref, delegation: true, expect_reply: false, requester_key: issued ?? '' })
-      if (r.requester_key) db.prepare('INSERT OR REPLACE INTO voice_requester VALUES(?,?)').run(agentId, r.requester_key)
+      const reply = read<{ ok: boolean; origin_id: string; turn_id: string }>(`/api/agents/${encodeURIComponent(job.agent)}/handoff`, {
+        from_agent_id: agentId, requester_channel_id: channelId, prompt: job.content, origin_id: job.ref, delegation: true, expect_reply: false, requester_key: db.prepare('SELECT key FROM voice_key').get()!.key })
+      sends = Promise.allSettled([sends, reply])
+      const r = await reply
       if (!r.ok || r.origin_id !== job.ref) throw new Error('no receipt')
       job.turn = r.turn_id
       work.sent(job)
@@ -167,8 +168,9 @@ export function connectVoice(input: Binding, ports: Ports) {
     } catch (error) {
       const status = error instanceof Error ? Number(error.cause) : 0
       if (status === 403 && String(error).includes('delegation_worker_cannot_delegate')) {
-        if (!('after' in job)) void respond(job, later)
-        return work.hold(job)
+        const kept = work.hold(job)
+        if (!kept || !again) void respond(job, kept ? later : dropped)
+        return
       }
       const refused = status >= 400 && status < 500
       if (refused) work.fail(job, '받는 쪽에서 거절해서 시작하지 않았어.', 'refused')
@@ -316,7 +318,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     const resolved = !stopping && !!asking && called(u.text, asking.choices ?? agents, true).length === 1
     if (asking && !resolved) work.fail(asking, '누구한테 맡길지 정하지 못해서 보내지 않았어.', 'refused')
     if (intent === 'stop_speaking') return
-    if (intent === 'stop') return work.cancel(await result.foreground)
+    if (intent === 'stop') return work.cancel(result.foreground)
     if (!resolved && intent === 'status') return converse(u, result, open, 'check')
     if (!resolved && intent === 'think') return converse(u, result, open, 'think')
     if (!resolved && result.route === 'conversation') return converse(u, result, open, uncertain && halted ? undefined : 'neutral')
@@ -395,7 +397,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     try {
       const waiting = work.busy() ? undefined : work.find('waiting')
       await Promise.all([work.poll(failed).catch(failed), waiting && approval(waiting).catch(failed)])
-      const kept = work.busy() ? undefined : work.kept()
+      const kept = work.busy() ? undefined : work.find('held')
       if (kept) await deliver(kept)
     }
     finally { polling = false }
@@ -412,6 +414,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     work.leave()
     const waiting = work.find('waiting')
     if (waiting) await close(waiting).catch(failed)
+    await sends
   }
   async function receive(event: VoiceEvent) {
     if (event.generation !== generation || left || (!joined && event.type !== 'joined')) return

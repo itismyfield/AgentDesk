@@ -97,6 +97,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     if (path === '/api/agents') return Response.json({ agents: state.agents })
     if (path.endsWith('/handoff')) {
       await state.posting
+      init.signal?.throwIfAborted()
       const turn_id = `discord:${parent}:${snow(50 + state.handoffs.length)}`
       const to = path.split('/')[3], key = body.requester_key, down = state.handoffStatus !== 200
       const refused = down || !state.foreground && state.workerRuns && !state.known.has(key)
@@ -413,6 +414,11 @@ test('voice_stop_is_fenced', async t => {
   f.state.answer = 'stop'
   await f.say('멈춰')
   assert.deepEqual(f.cancels.slice(1), [{ thread, expected_message_id: id }])
+  Object.assign(f.state, { answer: 'research', handoffStatus: 503 })
+  await f.say('날씨 찾아줘')
+  f.state.answer = 'stop'
+  await f.say('멈춰')
+  assert.deepEqual(f.cancels.slice(2), [{ thread, expected_message_id: id }])
 })
 
 test('voice_risky_word_keeps_classified_intent', async t => {
@@ -1533,7 +1539,7 @@ test('voice_stop_also_closes_kept_work', async t => {
     gate.resolve()
     await again
     await f.drain()
-    if (!again) assert.match(f.played.at(-1)!, /기다리던 일은 보내지 않고 닫았어/, mode)
+    assert.equal(f.played.filter(text => /기다리던 일은 보내지 않고 닫았어/.test(text)).length, 1, mode)
     f.state.workerRuns = false
     for (let i = 0; i < 3; i++) { await f.poll(); await f.drain() }
     assert.deepEqual(f.state.handoffs.filter(job => job.to === 'helper' && !job.refused), [], mode)

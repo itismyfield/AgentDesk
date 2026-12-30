@@ -31,11 +31,11 @@ export function roomChat(db: DatabaseSync, http: Api, token: string, failed: () 
   async function send(channel: string, message = '', content?: string | object, nonce?: string): Promise<Response> {
     const method = content === undefined ? 'DELETE' : message ? 'PATCH' : 'POST'
     const url = 'https://discord.com/api/v10/channels/' + channel + '/messages' + (message && '/' + message)
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(65_000)])
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(65_000), ...stopping ? [stopping] : []])
     let retryCreate = !!nonce
     for (;;) {
       const delayMs = Math.max(globalReset, next[method]) - Date.now()
-      if (delayMs > 0) { await timers.setTimeout(delayMs, undefined, { signal: stopping ?? signal }); continue }
+      if (delayMs > 0) { await timers.setTimeout(delayMs, undefined, { signal }); continue }
       const r = await http(url, { method, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
         headers: { authorization: 'Bot ' + token, 'content-type': 'application/json' },
         body: content === undefined ? undefined : JSON.stringify({ ...typeof content === 'string' ? { content, flags: 4 } : { components: [content], flags: 1 << 15 }, allowed_mentions: { parse: [] },

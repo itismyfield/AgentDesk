@@ -41,7 +41,8 @@ export function openVoiceDb(dir: string, exclusive = false) {
       DROP TABLE IF EXISTS voice_timing;
       CREATE TABLE IF NOT EXISTS voice_answers(
         ref TEXT PRIMARY KEY, first_text_ms REAL, first_clip_ms REAL, requests INTEGER, rejected INTEGER, audio TEXT, created INTEGER DEFAULT (voice_now())) STRICT;
-      CREATE TABLE IF NOT EXISTS voice_requester(agent TEXT PRIMARY KEY, key TEXT) STRICT;
+      CREATE TABLE IF NOT EXISTS voice_key(key TEXT) STRICT;
+      INSERT INTO voice_key SELECT hex(randomblob(16)) WHERE NOT EXISTS (SELECT 1 FROM voice_key);
       CREATE TABLE IF NOT EXISTS voice_posts(channel TEXT, message TEXT PRIMARY KEY, created INTEGER DEFAULT (voice_now())) STRICT;
       CREATE VIEW IF NOT EXISTS recent_voice_log AS SELECT * FROM voice_log WHERE ${fresh};
       CREATE VIEW IF NOT EXISTS recent_voice_requests AS SELECT * FROM voice_requests WHERE ${fresh}`)

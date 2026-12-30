@@ -548,8 +548,7 @@ pub async fn agent_handoff(
         fail(status, error)
     };
     let mut admission = None;
-    let mut issued = None;
-    let key = body.requester_key.take();
+    let key = body.requester_key.take().map(|key| key_hash(&key));
     let unavailable = || refuse((503, "delegation_state_unavailable"));
     let forwarded = approved.is_some();
     let (prepared, requester) = if let Some(work) = approved {
@@ -618,7 +617,7 @@ pub async fn agent_handoff(
             Err(refusal) => return refuse(refusal),
         };
 
-        let reused = match delegation_worker(
+        let (reused, known_key) = match delegation_worker(
             pool,
             &body.from_agent_id,
             &mut prepared,
@@ -627,10 +626,7 @@ pub async fn agent_handoff(
         )
         .await
         {
-            Ok((worker, key)) => {
-                issued = key;
-                worker
-            }
+            Ok(found) => found,
             Err(reason) => return refuse(reason),
         };
         let requested_parent = body.parent_turn_id.as_deref();
@@ -652,7 +648,7 @@ pub async fn agent_handoff(
             }
         };
         let mut terms = terms.with_parent(parent_turn_id.as_deref());
-        terms.requester_key = issued.as_deref().map(key_hash);
+        terms.requester_key = known_key;
         let thread_parent = requester.as_ref().map(|target| target.logical_channel());
         if let Some(d) = &prepared.delegation {
             terms.requester_channel = d.origin.requester_channel;
@@ -840,9 +836,6 @@ pub async fn agent_handoff(
         Ok((worker, mut value)) => {
             if let Some(d) = delegation {
                 value["origin_id"] = json!(d.origin.id());
-                if let Some(key) = issued {
-                    value["requester_key"] = json!(key);
-                }
                 if forwarded {
                     value["channel_id"] = json!(worker.to_string());
                 } else {
