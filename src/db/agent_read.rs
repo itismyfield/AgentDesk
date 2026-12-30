@@ -4,7 +4,7 @@ macro_rules! agent_rows_query {
     ($clause:literal) => {
         concat!(
             "
-        SELECT a.id, a.name, a.name_ko, a.provider, a.avatar_emoji,
+        SELECT a.id, a.name, a.name_ko, a.provider, a.provider_channels, a.avatar_emoji,
                a.discord_channel_id, a.discord_channel_alt, a.discord_channel_cc, a.discord_channel_cdx,
                a.status, a.sprite_number, a.created_at::text AS created_at,
                (SELECT COUNT(DISTINCT kc.id)::BIGINT FROM kanban_cards kc WHERE kc.assigned_agent_id = a.id AND kc.status = 'done') AS tasks_done,
@@ -32,6 +32,34 @@ macro_rules! agent_rows_query {
             $clause
         )
     };
+}
+
+pub fn directory_entry<'a>(
+    row: &'a sqlx::postgres::PgRow,
+    config: Option<&'a crate::config::Config>,
+) -> Option<(&'a str, &'a [String])> {
+    use crate::config::channel_snowflake;
+    use sqlx::Row;
+    let config = config?;
+    let text = |column: &str| row.try_get::<&str, _>(column).ok();
+    let id = text("id")?;
+    for column in [
+        "discord_channel_id",
+        "discord_channel_alt",
+        "discord_channel_cc",
+        "discord_channel_cdx",
+    ] {
+        let channel = text(column).and_then(channel_snowflake).unwrap_or_default();
+        if config.secretary_scope(channel, Some(id)).is_some() {
+            return None;
+        }
+    }
+    config
+        .agents
+        .iter()
+        .find(|agent| agent.id == id)
+        .filter(|agent| agent.peer_directory)
+        .map(|agent| (id, agent.peer_keywords.as_slice()))
 }
 
 pub async fn list_agent_rows(pool: &sqlx::PgPool) -> Result<Vec<sqlx::postgres::PgRow>, String> {

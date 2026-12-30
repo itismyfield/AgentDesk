@@ -1,4 +1,5 @@
-use super::super::{SharedData, native_control::cancel_attempt};
+use super::super::native_control::{Cancellation, settle_unreceived};
+use super::super::{Arc, SharedData};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedState,
 };
@@ -28,7 +29,7 @@ pub(super) struct Exited<'a> {
 impl Exited<'_> {
     pub async fn end(
         self,
-        shared: &SharedData,
+        shared: &Arc<SharedData>,
         pool: &sqlx::PgPool,
         channel: ChannelId,
         owner: &ChannelOwner,
@@ -40,7 +41,8 @@ impl Exited<'_> {
             .filter(|(_, record)| record.state != HostedState::Retired);
         let (hosted_event, _transition) = match (live, self.current) {
             (Some((_, record)), _) => {
-                let Ok(transition) = SessionTransitionLease::try_acquire(shared, channel) else {
+                let Ok(transition) = SessionTransitionLease::try_acquire(shared.as_ref(), channel)
+                else {
                     return Ok(Vec::new());
                 };
                 let Ok(event) = ended_as(record).await else {
@@ -64,7 +66,7 @@ impl Exited<'_> {
                 tracing::warn!(channel_id = channel.get(), execution_nonce = nonce, %error, "ended Codex thread owes no resume");
             }
         }
-        let mut state = owner.lock().await;
+        let state = owner.lock().await;
         let settlement = state.settlement();
         if settlement
             .clear_fence()
@@ -74,9 +76,7 @@ impl Exited<'_> {
         }
         let mut ended = Vec::new();
         let mut responding = false;
-        let mut notify = false;
-        let mut info = TurnInfo::default();
-        let mut ended_at = None;
+        let mut notify = std::collections::HashMap::new();
         for (id, ticket) in self.attempts {
             if let Some(input) = settlement.attempt(&id)
                 && !settlement.native_control_ends(&id)
@@ -94,25 +94,31 @@ impl Exited<'_> {
                 if replied {
                     responding = true;
                     let episode = attr.owning_episode.as_ref();
-                    notify |= !attr.followers.is_empty()
-                        || !super::super::native_effects::ops_episode(episode);
-                    if live.is_some()
-                        && let Some(e) = episode
-                        && e.generation == shared.restart.current_generation
+                    if !attr.followers.is_empty()
+                        || !super::super::native_effects::ops_episode(episode)
                     {
-                        ended_at = Some(chrono::Utc::now());
-                        if let Some((source, turn)) = ticket.source.as_ref().zip(self.turn)
-                            && turn.offset >= source.offset
-                            && turn.source == Some(super::source_id(source))
+                        let mut info = TurnInfo::default();
+                        let mut ended_at = None;
+                        if live.is_some()
+                            && let Some(e) = episode
+                            && e.generation == shared.restart.current_generation
                         {
-                            info = turn.clone();
+                            ended_at = Some(chrono::Utc::now());
+                            if let Some((source, turn)) = ticket.source.as_ref().zip(self.turn)
+                                && turn.offset >= source.offset
+                                && turn.source == Some(super::source_id(source))
+                            {
+                                info = turn.clone();
+                            }
+                            if info.started.is_none()
+                                && let Some(ctx) = e.extra.get("execution")
+                                && let Some(raw) = ctx["started_at"].as_str()
+                            {
+                                info.started =
+                                    raw.parse().ok().or_else(|| quota::legacy_started(raw));
+                            }
                         }
-                        if info.started.is_none()
-                            && let Some(ctx) = e.extra.get("execution")
-                            && let Some(raw) = ctx["started_at"].as_str()
-                        {
-                            info.started = raw.parse().ok().or_else(|| quota::legacy_started(raw));
-                        }
+                        notify.insert(id.clone(), (info, ended_at));
                     }
                 }
                 ended.push((id, attr.original_group()));
@@ -121,7 +127,30 @@ impl Exited<'_> {
         if ended.is_empty() {
             return Ok(ended);
         }
-        if notify {
+        drop(state);
+        let ports = shared.native_effects();
+        for (id, _) in &ended {
+            ports.settle_final_answer(owner, id).await;
+        }
+        let mut state = owner.lock().await;
+        let settlement = state.settlement();
+        if settlement
+            .clear_fence()
+            .is_some_and(|clear| !clear.confirmed())
+        {
+            return Ok(Vec::new());
+        }
+        let pending: Vec<_> = ended
+            .iter()
+            .map(|(id, _)| id)
+            .filter(|id| {
+                !settlement.native_control_ends(id)
+                    && settlement
+                        .attempt(id)
+                        .is_some_and(|input| input.phase.unresolved())
+            })
+            .collect();
+        if let Some((info, ended_at)) = pending.iter().find_map(|id| notify.remove(*id)) {
             let body = info.render(Outcome::Interrupted, ended_at, || None, None);
             retained_notice::provider_exit(pool, provider, channel.get(), nonce, &body).await?;
         }
@@ -133,9 +162,10 @@ impl Exited<'_> {
                 .await
                 .map_err(|error| format!("{error:?}"))?;
         }
-        for (id, _) in &ended {
-            cancel_attempt(&mut state, id).await?;
+        for id in pending {
+            settle_unreceived(&mut state, id, Some(Cancellation::Ended)).await?;
         }
+        drop(state);
         let process = self
             .current
             .and_then(|(_, record)| record.expected.as_ref())

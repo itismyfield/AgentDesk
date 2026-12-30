@@ -609,7 +609,7 @@ async fn paste_busy(
             }
         }
     }
-    let payload = bodies.join("\n\n");
+    let payload = crate::services::tui_input::human_frame::joined_body(&bodies.join("\n\n"));
     if let Some(shared) = &runtime
         && shared.outbound().is_ok()
     {

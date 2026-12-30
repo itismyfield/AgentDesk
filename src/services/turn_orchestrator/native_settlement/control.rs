@@ -152,7 +152,7 @@ impl ClearProgress {
             .is_some_and(|owner| &owner.attempt == attempt)
     }
 
-    pub(super) fn covers(&self, attempt: &AttemptId) -> bool {
+    pub fn covers(&self, attempt: &AttemptId) -> bool {
         self.owns_episode(attempt) || self.fence.targets.reservations.contains(attempt)
     }
 

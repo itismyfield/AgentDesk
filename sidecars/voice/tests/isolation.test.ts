@@ -180,7 +180,7 @@ test('voice_kill_keeps_text and voice_gateway_failure_isolated', { timeout: 1000
   const accepted = Promise.withResolvers<string>(), complete = Promise.withResolvers<void>()
   const answers: string[] = []
   const text = createServer(async (req, res) => {
-    if (req.url === '/api/agents/agent/handoff') {
+    if (req.url === '/api/agents/auto/handoff') {
       let data = ''
       for await (const chunk of req) data += chunk
       accepted.resolve(JSON.parse(data).prompt)
@@ -441,7 +441,7 @@ async function calling(t: TestContext, stateDir: string, api: (path: string, ini
     const turn = path.endsWith('/handoff') ? ++state.handoffs : 0
     if (path.endsWith('/cancel')) cancels.push(path + ' ' + JSON.parse(String(init.body)).expected_message_id)
     const reply = await api(path, init)
-    if (turn) return Response.json({ ok: true, origin_id: JSON.parse(String(init.body)).origin_id, turn_id: `discord:${turn}:${turn}0` })
+    if (turn) return Response.json({ ok: true, to_agent_id: 'agent', origin_id: JSON.parse(String(init.body)).origin_id, turn_id: `discord:${turn}:${turn}0` })
     return reply ?? f.http(url, init)
   }, () => ({ ...f.models(), transcribe: async () => ({ text: state.text, confidence: 1 }) }), f.speech)
   void voice!.finished.then(() => { state.finished = true })
@@ -572,9 +572,8 @@ test('voice_result_after_the_call_becomes_one_card_in_the_voice_room', async t =
       const f = lab(dir.path)
       const voice = await startAssistant(settings, f.gateway, async (url, init) => {
         const { pathname, searchParams } = new URL(url), body = init.body ? JSON.parse(String(init.body)) : {}
-        if (body.options?.some(([key]: string[]) => key === 'none')) return Response.json({ answer: 'helper', confidence: 0.95, probabilities: { helper: 0.95, none: 0.05 } })
         if (pathname === '/api/agents') return Response.json({ agents: [{ id: 'helper', name: '오비서', peer_keywords: [] }] })
-        if (pathname.endsWith('/handoff')) return Response.json({ ok: true, origin_id: origin = body.origin_id })
+        if (pathname.endsWith('/handoff')) return Response.json({ ok: true, to_agent_id: 'helper', origin_id: origin = body.origin_id })
         if (pathname.endsWith('/input-result')) {
           if (!finished || searchParams.get('origin_id') !== origin) return new Response(null, { status: 404 })
           const turn_id = 'discord:1:2'
