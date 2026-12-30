@@ -435,7 +435,9 @@ fn quote_channel_body(body: &str) -> String {
     crate::utils::format::normalize_line_separators(body).replace(['\n', '\u{85}'], "\n> ")
 }
 
-fn quoted(rows: &History, channel: u64, guild: &str, fresh: bool) -> String {
+const QUOTE_BYTES: usize = 16_000;
+
+fn quoted(rows: &History, channel: u64, guild: &str, fresh: bool, files: &[String]) -> String {
     if rows.is_empty() {
         return String::new();
     }
@@ -459,7 +461,7 @@ fn quoted(rows: &History, channel: u64, guild: &str, fresh: bool) -> String {
         recent().find(|(_, r)| r.0 && r.1.contains("파일") || r.0 && r.1.contains("diff --git")),
     ];
     let mut selected = BTreeMap::new();
-    let mut room = 16000usize - 1024;
+    let mut room = QUOTE_BYTES - 1024;
     let fits = rows.values().map(|r| r.1.len()).sum::<usize>() <= room;
     let mut cut = 0;
     let mut add = |(&id, (_, text)): (&u64, &(bool, String)), cap: usize| {
@@ -490,7 +492,7 @@ fn quoted(rows: &History, channel: u64, guild: &str, fresh: bool) -> String {
         add(row, 3000)
     }
     for row in recent().filter(|(_, r)| r.0) {
-        add(row, 16000)
+        add(row, QUOTE_BYTES)
     }
     let missing = rows.len() - selected.len();
     if missing + cut > 0 {
@@ -499,13 +501,31 @@ fn quoted(rows: &History, channel: u64, guild: &str, fresh: bool) -> String {
     for row in selected.values() {
         out.push_str(row)
     }
+    if !files.is_empty() {
+        out.push_str("\n> 앞 AI가 고친 파일\n");
+        let limit = QUOTE_BYTES - RESTORE_END.len() - 1;
+        for (i, file) in files.iter().enumerate() {
+            let left = files.len() - i;
+            let line = format!("> {file}\n");
+            let reserve = if left > 1 {
+                format!("> 외 {}개\n", left - 1).len()
+            } else {
+                0
+            };
+            if out.len() + line.len() + reserve > limit {
+                out.push_str(&format!("> 외 {left}개\n"));
+                break;
+            }
+            out.push_str(&line);
+        }
+    }
     out.push('\n');
     out.push_str(RESTORE_END);
     out
 }
 
 impl ChannelRecentContextManifestInput {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn unread(
         pool: Option<&PgPool>,
         p: &str,
@@ -532,7 +552,7 @@ impl ChannelRecentContextManifestInput {
         p: &str,
         http: Option<&poise::serenity_prelude::Http>,
         channel: ChannelId,
-        (session, _workspace): (Option<&str>, &str),
+        (session, workspace): (Option<&str>, &str),
         (id, sources): (u64, &[u64]),
         is_command: fn(&str) -> bool,
     ) -> anyhow::Result<(bool, Option<Self>)> {
@@ -625,6 +645,22 @@ impl ChannelRecentContextManifestInput {
                 after = next;
             }
         }
+        let turns: Vec<_> = rows
+            .iter()
+            .filter(|(_, row)| !row.0)
+            .map(|(&id, _)| crate::db::turns::discord_turn_id(ch, id))
+            .collect();
+        let files = if workspace.is_empty() || turns.is_empty() {
+            Vec::new()
+        } else {
+            let edits =
+                crate::db::session_transcripts::channel_edit_inputs(pool, ch, p, &turns).await?;
+            let root = workspace.to_owned();
+            tokio::task::spawn_blocking(move || {
+                crate::domain::tool_summary::edited_files(&root, edits)
+            })
+            .await?
+        };
         let through = if discord {
             high.max(id).max(seen)
         } else {
@@ -658,7 +694,7 @@ impl ChannelRecentContextManifestInput {
             return Ok((first, None));
         }
         let mut result = Self::disabled("channel_history");
-        result.rendered_context = quoted(&rows, ch, &guild, reset);
+        result.rendered_context = quoted(&rows, ch, &guild, reset, &files);
         result.pair_count = rows.len();
         Ok((false, Some(result)))
     }
@@ -728,7 +764,7 @@ mod tests {
         let row = format!("> 봇 3 #7\n> {}\n", quote_channel_body(&old));
         let rows = History::from([(7, (true, row))]);
         let mut recent = ChannelRecentContextManifestInput::disabled("channel_history");
-        recent.rendered_context = quoted(&rows, 5, "4", false);
+        recent.rendered_context = quoted(&rows, 5, "4", false, &[]);
         let prompt = TurnContext {
             uploads: &[],
             trigger: None,
@@ -757,7 +793,7 @@ mod tests {
             );
         }
         rows.insert(106, (true, "마지막 답".into()));
-        let prompt = quoted(&rows, 5, "4", false);
+        let prompt = quoted(&rows, 5, "4", false, &[]);
         assert!(prompt.len() <= 16000);
         assert!(
             prompt.contains("원본1 ") && prompt.contains("원본105 ") && prompt.contains("끝105")
@@ -783,7 +819,7 @@ mod tests {
             (5, (false, "계속".into())),
             (6, (true, "마지막 답".into())),
         ]);
-        let prompt = quoted(&rows, 5, "4", false);
+        let prompt = quoted(&rows, 5, "4", false, &[]);
         assert!(prompt.len() <= 16000);
         for n in [1, 2, 3, 5, 6] {
             assert_eq!(prompt.matches(rows[&n].1.as_str()).count(), 1);

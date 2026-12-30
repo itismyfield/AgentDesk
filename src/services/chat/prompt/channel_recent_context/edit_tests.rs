@@ -170,3 +170,32 @@ async fn switch_counts_omitted_edits_inside_quote_budget_pg() -> anyhow::Result<
     assert!(shown < 300 && prompt.contains(&format!("외 {}개", 300 - shown)));
     Ok(())
 }
+
+#[test]
+fn codex_literal_patches_exclude_shell_text_and_interpolated_paths() -> anyhow::Result<()> {
+    use crate::domain::tool_summary::edited_files;
+    let tmp = tempfile::tempdir()?;
+    for file in ["one.py", "two.py", "shell.py", "inferred.py"] {
+        std::fs::write(tmp.path().join(file), "")?;
+    }
+    let source = r#"
+        text(await tools.exec_command({cmd:"echo '*** Update File: shell.py'"}))
+        text(await tools.apply_patch(`*** Begin Patch
+*** Update File: one.py
+@@
++one
+*** Add File: two.py
++two
+*** End Patch`))
+        text(await tools.apply_patch(`*** Begin Patch
+*** Update File: ${file}
++inferred.py
+*** End Patch`))
+    "#;
+    let calls = vec![("functions.exec".into(), Value::from(source).to_string())];
+    assert_eq!(
+        edited_files(tmp.path().to_str().unwrap(), calls),
+        ["two.py", "one.py"]
+    );
+    Ok(())
+}

@@ -364,3 +364,34 @@ async fn fetch_channel_context(
         .collect();
     Ok((pairs, context.map(|Json(context)| context)))
 }
+
+pub async fn channel_edit_inputs(
+    pool: &PgPool,
+    channel: u64,
+    provider: &str,
+    turns: &[String],
+) -> Result<Vec<(String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT e->>'tool_name', e->>'content'
+         FROM transcript_records t
+         LEFT JOIN channel_session_clear_boundaries b ON b.channel_id = t.channel_id
+         CROSS JOIN LATERAL jsonb_array_elements(
+             CASE WHEN jsonb_typeof(t.events_json) = 'array' THEN t.events_json ELSE '[]'::jsonb END
+         ) WITH ORDINALITY AS input(e, seq)
+         WHERE t.channel_id = $1 AND t.channel_context AND t.provider <> $2 AND t.turn_id = ANY($3)
+           AND (b.cleared_through_id IS NULL OR t.id > b.cleared_through_id)
+           AND (b.cleared_at IS NULL OR t.created_at > b.cleared_at)
+           AND e->>'kind' = 'tool_use' AND e->>'content' IS NOT NULL
+           AND e->>'parent_span_id' IS NULL AND e->>'is_error' IS DISTINCT FROM 'true'
+           AND COALESCE(e->>'status','') NOT IN ('error','failed','cancelled','denied')
+           AND (lower(e->>'tool_name') IN ('edit','write','multiedit','multi_edit','notebookedit',
+                  'edit_file','write_file','apply_patch','functions.apply_patch')
+                OR (lower(e->>'tool_name') IN ('exec','functions.exec') AND e->>'content' LIKE '%apply_patch%'))
+         ORDER BY t.created_at DESC, t.id DESC, seq DESC",
+    )
+    .bind(channel.to_string())
+    .bind(provider)
+    .bind(turns)
+    .fetch_all(pool)
+    .await?)
+}

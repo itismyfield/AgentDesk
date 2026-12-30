@@ -344,3 +344,24 @@ fn object(tokens: &[Token], mut at: usize) -> Option<(Value, usize)> {
     }
     Some((Value::Object(map), at + 1))
 }
+
+pub(super) fn literal_patches(source: &str, mut add: impl FnMut(&str)) {
+    use Token::{Mark, String as Literal, Word};
+    for call in tokens(source).windows(7).rev() {
+        if let [
+            Word(wait),
+            Word(tools),
+            Mark('.'),
+            Word(name),
+            Mark('('),
+            Literal(patch),
+            Mark(')'),
+        ] = call
+            && wait == "await"
+            && tools == "tools"
+            && name == "apply_patch"
+        {
+            add(patch);
+        }
+    }
+}

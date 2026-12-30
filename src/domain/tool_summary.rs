@@ -5,7 +5,9 @@ use serde_json::Value;
 use std::sync::LazyLock;
 
 pub(crate) mod code_mode;
+mod edited_files;
 pub use code_mode::program_name;
+pub use edited_files::edited_files;
 #[cfg(test)]
 mod redact_boundary_tests;
 
