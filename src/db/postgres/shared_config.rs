@@ -282,7 +282,7 @@ pub async fn remember_handoff_device(
     pool: &PgPool,
     key: &str,
     target: Value,
-    expires: DateTime<Utc>,
+    expires: Option<DateTime<Utc>>,
 ) -> sqlx::Result<()> {
     let save = sqlx::query(
         "WITH expired AS (
@@ -297,20 +297,29 @@ pub async fn remember_handoff_device(
 pub async fn claim_handoff_device(pool: &PgPool, key: &str) -> sqlx::Result<Option<String>> {
     let claim = sqlx::query_scalar(
         "UPDATE kv_meta SET value=jsonb_set(value::jsonb, '{2}', to_jsonb(clock_timestamp()+interval '15 seconds'))::text
-         WHERE setting_name='handoff_device' AND scope_key=$1 AND expires_at>now()
+         WHERE setting_name='handoff_device' AND scope_key=$1 AND (expires_at IS NULL OR expires_at>now())
            AND COALESCE((value::jsonb->>2)::timestamptz,'-infinity')<=now() RETURNING value",
     );
     claim.bind(key).fetch_optional(pool).await
 }
 
-pub async fn forget_handoff_device(pool: &PgPool, hash: &str, agent: &str) -> sqlx::Result<()> {
+pub async fn finish_handoff_device(pool: &PgPool, key: &str, claim: &str) -> sqlx::Result<bool> {
+    let finish = sqlx::query(
+        "DELETE FROM kv_meta WHERE setting_name='handoff_device' AND scope_key=$1 AND value=$2
+         RETURNING pg_notify('adk_handoff','')",
+    );
+    changed(pool, finish.bind(key).bind(claim)).await
+}
+
+pub async fn forget_handoff_device(pool: &PgPool, hash: &str, agent: &str) -> sqlx::Result<bool> {
     let forget = sqlx::query(
         "DELETE FROM kv_meta
          WHERE CASE WHEN setting_name='handoff_device' AND starts_with(scope_key, $1)
-                    THEN value::jsonb->>0 = $2 ELSE FALSE END",
+                    THEN value::jsonb->>0 = $2 AND COALESCE((value::jsonb->>2)::timestamptz,'-infinity')<=now()
+                    ELSE FALSE END RETURNING pg_notify('adk_handoff','')",
     );
     let forget = forget.bind(format!("{hash}:")).bind(agent);
-    forget.execute(pool).await.map(drop)
+    changed(pool, forget).await
 }
 
 pub async fn claim_handoff(pool: &PgPool, id: &str, raw: &str, local: &str) -> sqlx::Result<bool> {

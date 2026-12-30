@@ -242,17 +242,19 @@ pub mod scan {
                 provider,
                 channel_id,
                 cleared.discarded_message_ids.iter().map(|id| id.get()),
-            );
+            )
+            .await;
         }
         cleared
     }
 
-    pub(in crate::services::chat) fn discard_cleared_backlog(
+    pub(in crate::services::chat) async fn discard_cleared_backlog(
         shared: &SharedData,
         provider: &ProviderKind,
         channel_id: ChannelId,
         discarded: impl Iterator<Item = u64>,
     ) {
+        let ids: Vec<_> = discarded.collect();
         let mut scan = shared.catch_up_scan_in_progress.entry(channel_id);
         shared.catch_up_retry_pending.remove(&channel_id);
         if let dashmap::mapref::entry::Entry::Occupied(slot) = &mut scan {
@@ -261,10 +263,20 @@ pub mod scan {
         let real = |id: &u64| {
             is_real_discord_message_id_value(*id) && !is_synthetic_headless_message_id_raw(*id)
         };
-        if let Some(newest) = discarded.filter(real).max() {
+        if let Some(newest) = ids.iter().copied().filter(real).max() {
             advance_last_message_checkpoint(shared, provider, channel_id, MessageId::new(newest));
             advance(provider, channel_id, newest, Origin::ExplicitDiscard);
         }
         drop(scan);
+        if !ids.is_empty()
+            && let Err(error) = adk_engine::services::turn_cancel_queue_guard::close_unstarted(
+                shared.pg_pool.as_ref(),
+                channel_id.get(),
+                ids.into_iter(),
+            )
+            .await
+        {
+            tracing::error!(channel_id = channel_id.get(), %error, "failed to close cleared queued deliveries");
+        }
     }
 }

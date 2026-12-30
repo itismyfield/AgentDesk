@@ -715,7 +715,7 @@ async fn remote_delegation(stop: bool) {
         "Check the release {}\nOther details",
         "한 턴 전체를 확인하는 시험입니다. ".repeat(200)
     );
-    terms.set_request(&request);
+    terms.set_request(&request, None);
     record_target(&pool, h.metadata.as_ref(), 7_340_822, &terms, None)
         .await
         .unwrap();

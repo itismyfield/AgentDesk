@@ -41,7 +41,7 @@ fn gh_path_with(
         .or_else(resolve)
 }
 
-pub(crate) fn gh_command() -> Result<std::process::Command, String> {
+fn gh_command() -> Result<std::process::Command, String> {
     let gh = gh_path_with(std::env::var_os(GH_PATH_OVERRIDE_ENV), || {
         resolve_binary_with_login_shell("gh")
     })
@@ -55,6 +55,19 @@ pub(crate) fn gh_command() -> Result<std::process::Command, String> {
     if powershell {
         command.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &gh]);
     }
+    Ok(command)
+}
+
+pub(crate) fn gh_installed() -> bool {
+    gh_command().is_ok()
+}
+
+pub(crate) async fn gh_process() -> Result<tokio::process::Command, String> {
+    let command = tokio::task::spawn_blocking(gh_command)
+        .await
+        .map_err(|error| format!("gh command: {error}"))??;
+    let mut command = tokio::process::Command::from(command);
+    command.kill_on_drop(true);
     Ok(command)
 }
 
@@ -75,11 +88,8 @@ async fn run_gh(
     args: &[impl AsRef<std::ffi::OsStr>],
     limit: Option<(Duration, String)>,
 ) -> Result<String, String> {
-    let command = tokio::task::spawn_blocking(gh_command)
-        .await
-        .map_err(|error| format!("gh command: {error}"))??;
-    let mut command = tokio::process::Command::from(command);
-    command.kill_on_drop(true).args(args);
+    let mut command = gh_process().await?;
+    command.args(args);
     let output = match limit {
         Some((timeout, context)) => tokio::time::timeout(timeout, command.output())
             .await
@@ -199,7 +209,16 @@ fn write_issue_body_temp_file(body: &str) -> Result<PathBuf, String> {
 }
 
 pub async fn gh_available() -> bool {
-    run_gh(&["--version"], None).await.is_ok()
+    let Ok(mut command) = gh_process().await else {
+        return false;
+    };
+    command
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await
+        .is_ok_and(|status| status.success())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,22 +273,42 @@ pub struct RepoRow {
 mod gh_command_tests {
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn slow_gh_leaves_the_runtime_free() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
         let gh = dir.path().join("gh");
-        let done = dir.path().join("gh.done");
-        std::fs::write(&gh, "#!/bin/sh\nsleep 0.3\ntouch \"$0.done\"\n").unwrap();
+        let script = r#"#!/bin/sh
+: > "$0.$1.started"
+sleep 0.3
+: > "$0.$1.done"
+case "$1" in
+    --version) printf '\377' ;;
+    issue) printf '[]' ;;
+    *) exit 1 ;;
+esac
+"#;
+        std::fs::write(&gh, script).unwrap();
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
         let _gh = crate::config::TestEnvVarGuard::set_path(GH_PATH_OVERRIDE_ENV, &gh);
-        let (available, progressed) = tokio::join!(biased; gh_available(), async {
-            tokio::time::sleep(Duration::from_millis(30)).await;
-            !done.exists()
-        });
-        assert!(available && done.exists());
-        assert!(progressed);
+        let lookup = async {
+            assert!(gh_available().await);
+            sync::fetch_issues("example/repo").await.unwrap()
+        };
+        tokio::pin!(lookup);
+        for command in ["--version", "issue"] {
+            let started = dir.path().join(format!("gh.{command}.started"));
+            let done = dir.path().join(format!("gh.{command}.done"));
+            while !started.exists() {
+                tokio::select! {
+                    _ = &mut lookup => panic!("missed gh {command}"),
+                    _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+                }
+            }
+            assert!(!done.exists(), "worker blocked during gh {command}");
+        }
+        assert!(lookup.await.is_empty());
     }
 
     #[test]

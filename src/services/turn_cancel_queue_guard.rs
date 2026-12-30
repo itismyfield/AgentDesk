@@ -312,12 +312,38 @@ async fn run_pre_record_probe_for_test(channel: ChannelId) {
     }
 }
 
+pub async fn close_unstarted(
+    pool: Option<&PgPool>,
+    channel: u64,
+    messages: impl Iterator<Item = u64>,
+) -> Result<(), String> {
+    let Some(pool) = pool else { return Ok(()) };
+    let ids: Vec<_> = messages.map(|id| id.to_string()).collect();
+    sqlx::query(
+        "UPDATE intake_outbox d SET routing_state='superseded'
+         WHERE d.channel_id=$1 AND d.user_msg_id=ANY($2) AND d.routing_state='admitted'
+           AND EXISTS (SELECT FROM intake_outbox r WHERE r.id=d.routing_receipt_id
+             AND r.provider=d.provider AND r.channel_id=d.channel_id
+             AND r.replay_disposition='registered_not_started' FOR UPDATE)",
+    )
+    .bind(channel.to_string())
+    .bind(ids)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 async fn dead_letter(
     pool: Option<&PgPool>,
     channel_id: u64,
     item: &Intervention,
     reason: &'static str,
 ) -> bool {
+    let messages = std::iter::once(item.message_id).chain(item.source_message_ids.iter().copied());
+    if let Err(error) = close_unstarted(pool, channel_id, messages.map(|id| id.get())).await {
+        tracing::error!(channel_id, %error, "failed to close cancelled queued delivery");
+    }
     let recorded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let observed = std::sync::Arc::clone(&recorded);
     let handle = record_detached_reporting(

@@ -302,6 +302,488 @@ fn claude() -> Value {
     json!({"agent": "lab-agent", "provider": "claude", "model": "claude-opus-5-6", "effort": "max"})
 }
 
+#[cfg(target_os = "linux")]
+async fn wake_worker(world: &World) {
+    use futures::stream;
+    let (done, received) = tokio::sync::oneshot::channel();
+    let wake = stream::once(async move {
+        let _ = done.send(());
+        std::future::pending::<()>().await
+    });
+    let work = crate::services::project_engine::planner::runner_loop(
+        world.runner(),
+        tick_engine(world, Some(world.bots())),
+        (stream::pending(), wake),
+        SOON,
+    );
+    tokio::select! {
+        _ = work => unreachable!(),
+        result = received => result.unwrap(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn remote_stage(provider: &str, parent: u64) -> (World, Config) {
+    use crate::services::cluster::node_registry::register_boot_for_tests;
+    let node = "worker";
+    let mut world = World::with(|s| s["workspaces"]["lab"]["nodes"] = json!([node])).await;
+    world
+        .channels(json!({"codex":"4343", "antigravity":"4444"}))
+        .await;
+    world
+        .project("remote", json!({"agent":"lab-agent","provider":provider}))
+        .await;
+    world.add("remote", "design", "초안").await;
+    let mut config = (*world.site.config).clone();
+    let binding: Config = serde_json::from_value(json!({
+        "server": {},
+        "cluster": {"enabled": true, "role": "runner", "runtime_profile": "runner",
+            "instance_id": node, "gateway_preferred_instance_id": "gateway",
+            "intake_routing": {"enabled": true, "mode": "enforce"}},
+        "agents": [{"id":"lab-agent","name":"Lab","channels":{(provider):{"id":parent.to_string(),"thread_inherit":true}}}],
+        "tui_o": {"turn": {"all_owned": true}, "writer": {"late_adopt": true}}
+    })).unwrap();
+    config.cluster = binding.cluster;
+    config.agents = binding.agents;
+    config.tui_o = binding.tui_o;
+    install(config.clone());
+
+    register_boot_for_tests(
+        &world.site.pool,
+        &config,
+        crate::config::ClusterRole::Runner,
+    )
+    .await
+    .unwrap();
+    let leader = tick_engine(&world, Some(world.bots()));
+    leader.tick(&config).await.unwrap();
+    leader.tick(&config).await.unwrap();
+    assert!(world.quiet());
+    world.node = node;
+    (world, config)
+}
+
+#[cfg(target_os = "linux")]
+async fn deliver_final_reply(
+    child: u64,
+    scope: &crate::services::cluster::intake_router_hook::owner_record::output::Scope,
+) {
+    use crate::services::chat::{
+        agy_delivery as agy, outbound::answer_port::GatewayPort, test_fixtures::recorder::Recorder,
+    };
+    use crate::services::tui_o::{
+        cutover,
+        shadow::ShadowProvider,
+        writer::{
+            deliver::{ChannelWriter, Step},
+            pieces::Derived,
+            test_support::{Harness, piece},
+        },
+    };
+    use std::sync::Arc;
+
+    let text = "마무리 답변";
+    let recorder = Recorder::start_with(Arc::new(move |_, _| {
+        Some(json!({
+            "id":"900001", "channel_id":child.to_string(), "content":text,
+            "author":{"id":"1","username":"t","discriminator":"0001","avatar":null},
+            "timestamp":"2026-10-02T00:00:00+00:00", "edited_timestamp":null,
+            "tts":false, "mention_everyone":false, "mentions":[], "mention_roles":[],
+            "attachments":[], "embeds":[], "pinned":false, "type":0
+        }))
+    }))
+    .await;
+    let port = GatewayPort::new(recorder.http.clone(), 1).with_owner_scope(scope.clone());
+    if scope.provider == "antigravity" {
+        let body = agy::Piece {
+            title: None,
+            attachment: None,
+            source: 0..text.len(),
+            payload: text.into(),
+            nonce: "final".into(),
+            payload_hash: agy::hash(text),
+            output_origin: scope.stamp_for(child),
+            reply_to: None,
+        };
+        assert!(matches!(
+            agy::Transport::post(&port, child, &body).await,
+            agy::Post::Created(_)
+        ));
+    } else {
+        let h = Harness::build_channel(child, |_| Vec::new());
+        let boot = cutover::boot_snapshot().unwrap();
+        let gate = boot.execution(child).unwrap().permit.unwrap().gate();
+        let mut writer = ChannelWriter::new(h.channel(), gate, Arc::new(port), h.lease, h.alarms);
+        let Derived::Piece(mut body) = piece("final", text) else {
+            unreachable!()
+        };
+        body.unit_key.channel_id = child;
+        body.unit_key.provider = ShadowProvider::parse(&scope.provider).unwrap();
+        assert_eq!(writer.deliver(&Derived::Piece(body)).await, Step::Done);
+    }
+    let posted = recorder.take();
+    assert_eq!(posted.len(), 1);
+    assert!(posted[0].contains(text) && posted[0].contains(&format!("/{child}/messages")));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() {
+    use crate::domain::{channel::ChannelInfo, provider::ProviderKind};
+    use crate::services::chat::{
+        self, agy_delivery::projection::execution_of, queue::waiting_inputs,
+    };
+    use crate::services::cluster::intake_router_hook::owner_record::{custody, output};
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover};
+    use crate::services::turn_orchestrator::test_support::queue_item;
+    use poise::serenity_prelude::Http;
+
+    let (mut world, config) = remote_stage("claude", 4242).await;
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let _boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    wake_worker(&world).await;
+    let turn = world.try_turn().unwrap();
+    let child = turn.channel;
+    cutover::record_thread_child(&ChannelInfo::thread_for_test(child, turn.parent));
+    let (node, generation) = execution_of(child).unwrap();
+    let pool = &world.site.pool;
+    let channel = child.to_string();
+    let ids = [940000007438101, 940000007438102, 940000007438103];
+    let mut input = output::tests::payload(&channel, &ids[1].to_string(), "gateway");
+    input.agent_id = "lab-agent".into();
+    input.user_text = "b".into();
+    let request = custody::StageRequest {
+        payload: &input,
+        home_revision: 0,
+        wait_generation: Some(generation),
+        grace_seconds: 0,
+    };
+    let delivery = custody::stage(pool, request).await.unwrap();
+    let expected = Some((node.as_str(), generation));
+    assert!(
+        custody::promote(
+            pool,
+            delivery,
+            &node,
+            expected,
+            custody::SwitchReadiness::Wait
+        )
+        .await
+        .unwrap()
+    );
+    let shared = chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Claude;
+    let mailbox = shared.mailbox(child.into());
+    mailbox
+        .v2_ensure_channel(&shared.queue_persistence_context(&provider), child.into())
+        .await
+        .unwrap();
+    let mut item = queue_item(child, ids[0], 100, 1, "a\nb\nc");
+    item.source_message_ids = ids.to_vec();
+    item.source_text_segments = serde_json::from_value(json!([
+        {"message_id":ids[0],"text":"a"}, {"message_id":ids[1],"text":"b"}, {"message_id":ids[2],"text":"c"}
+    ])).unwrap();
+    mailbox
+        .v2_admit_ticket(item, "merged".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        waiting_inputs::list_waiting_inputs(&mailbox)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let io = chat::outbound::channel::turn_io(&Arc::new(Http::new("")));
+    let report =
+        chat::actions::clear_channel_session_state(io, &shared, &provider, child.into(), "/clear")
+            .await
+            .unwrap();
+    assert!(report.failed.is_empty(), "{report:?}");
+    assert_eq!(
+        report.discarded.unwrap(),
+        ids.into_iter().map(Into::into).collect()
+    );
+    assert!(
+        waiting_inputs::list_waiting_inputs(&mailbox)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    world.write(&turn).await;
+    world.leave(&turn).await;
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM intake_session_owners WHERE raw_channel_id=$1 AND generation=$2",
+    )
+    .bind(&channel)
+    .bind(generation)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "released", "비운 글 때문에 스레드를 붙들면 안 된다");
+
+    let redo = json!({"action":"redo","stage":"make","key":"","reason":"추가 수정"});
+    world
+        .site
+        .done("POST", "/projects/remote/items/design/actions", redo)
+        .await;
+    let leader = Engine {
+        node: "here".into(),
+        ..tick_engine(&world, Some(world.bots()))
+    };
+    leader.tick(&config).await.unwrap();
+    leader.tick(&config).await.unwrap();
+    wake_worker(&world).await;
+    let next = world.try_turn().unwrap();
+    assert_ne!(next.run(), turn.run());
+    assert_eq!(next.channel, child);
+    let (worker, next_generation) = execution_of(child).unwrap();
+    assert_eq!(worker, node);
+    assert!(next_generation > generation);
+    assert!(world.quiet());
+    world.site.close().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
+    use crate::domain::{channel::ChannelInfo, provider::ProviderKind};
+    use crate::services::chat::agy_delivery::projection::execution_of;
+    use crate::services::chat::connect::owner_execution;
+    use crate::services::cluster::intake_router_hook::owner_record::output;
+    use crate::services::session_host::thread_host::{RecordedSeat, recorded_seat};
+    use crate::services::tui_o::{
+        channel_policy::BootChannels,
+        cutover::{self, intake_route},
+    };
+
+    for (provider, parent, reassign) in [
+        ("claude", 4242, false),
+        ("codex", 4343, false),
+        ("antigravity", 4444, false),
+        ("codex", 4343, true),
+    ] {
+        let (mut world, config) = remote_stage(provider, parent).await;
+        let node = world.node;
+        let _agy = (provider == "antigravity")
+            .then(crate::services::agy_acp::relay::steering_tests::enable);
+        let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+        let boot = || cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+        let first = boot();
+        let home = || intake_route::configured_home(provider, parent);
+        let original = home();
+        assert_eq!(original, Some((parent, "gateway".to_owned(), false)));
+        wake_worker(&world).await;
+        wake_worker(&world).await;
+        let mut turn = world.try_turn().unwrap();
+        assert!(world.quiet());
+        assert_eq!(turn.session.as_ref().unwrap().node_id, node);
+        let child = turn.channel;
+        let info = ChannelInfo::thread_for_test(child, turn.parent);
+        cutover::record_thread_child(&info);
+        let sibling = child + 1;
+        cutover::record_thread_child(&ChannelInfo::thread_for_test(sibling, parent));
+        assert!(execution_of(sibling).is_none());
+        assert_eq!(intake_route::configured_home(provider, sibling), original);
+        assert_eq!(home(), original);
+        assert_eq!(
+            intake_route::route(&turn.provider, child),
+            intake_route::IntakeRoute::Gateway
+        );
+        assert!(matches!(
+            recorded_seat(child, turn.parent),
+            Some(RecordedSeat::Direct)
+        ));
+        {
+            let _core = crate::config::session_hosts::force_for_test(Some(node), &[(parent, node)]);
+            assert!(
+                matches!(recorded_seat(child, parent), Some(RecordedSeat::Core(core)) if core.execution_node == node)
+            );
+        }
+        let scope = output::Scope {
+            pool: world.site.pool.clone(),
+            provider: turn.provider.clone(),
+            execution: execution_of(child),
+        };
+        assert_eq!(scope.execution.as_ref().unwrap().0, node);
+        let origin = scope.execution_origin(child).unwrap();
+        origin.start_prompt(&scope.pool).await.unwrap();
+        let stamp = origin.seal("answer");
+        let ordinary = output::Scope {
+            execution: None,
+            ..scope.clone()
+        };
+        assert!(matches!(
+            output::acquire(Some(&ordinary), &child.to_string(), "answer", None).await,
+            Err(output::AcquireError::Withheld(
+                crate::domain::intake_identity::MISSING_STAMP
+            ))
+        ));
+        assert!(matches!(
+            output::acquire(Some(&scope), &sibling.to_string(), "answer", Some(&stamp)).await,
+            Err(output::AcquireError::Withheld("output owner scope changed"))
+        ));
+
+        let mut other = scope.clone();
+        other.provider = if provider == "claude" {
+            "codex"
+        } else {
+            "claude"
+        }
+        .into();
+        assert!(matches!(
+            output::acquire(Some(&other), &child.to_string(), "answer", Some(&stamp)).await,
+            Err(output::AcquireError::Withheld("output owner scope changed"))
+        ));
+        if !reassign {
+            if provider == "claude" {
+                let report = json!({"status":"pending","reason":"검토 중","check_after_s":1});
+                world.report(&turn, report).await;
+                let run = world.site.get(&turn.run()).await;
+                let age =
+                    "UPDATE stage_runs SET check_after=NOW()-INTERVAL '6 minutes' WHERE id=$1";
+                world.sql(age, &run["run"]).await;
+                tick_engine(&world, Some(world.bots()))
+                    .tick(&config)
+                    .await
+                    .unwrap();
+                wake_worker(&world).await;
+                let next = world.try_turn().unwrap();
+                assert_eq!(next.origin, format!("{}:1", turn.origin));
+                assert_eq!(next.channel, child);
+                world.leave(&turn).await;
+                turn = next;
+            }
+            if provider == "codex" {
+                world
+                    .project("next", json!({"agent":"lab-agent","provider":provider}))
+                    .await;
+                let stop = json!({"mode":"finish","reason":"점검"});
+                world.site.done("POST", "/projects/next/stop", stop).await;
+                world
+                    .site
+                    .done("POST", "/projects/next/resume", json!({"reason":"재개"}))
+                    .await;
+                let path = "/projects/remote/items/design";
+                let revision = world.site.get(path).await["item"]["revision"].take();
+                let to = json!({"to_project":"next","expected_revision":revision,"reason":"이동"});
+                world.site.done("POST", &format!("{path}/move"), to).await;
+            }
+            world.write(&turn).await;
+            let original = turn.origin.clone();
+            turn.origin.push_str(":1");
+            world.leave(&turn).await;
+            turn.origin = original;
+        }
+        drop(first);
+        let _restart = boot();
+        cutover::record_thread_child(&info);
+        let kind = ProviderKind::from_str(provider).unwrap();
+        owner_execution::prepare(&kind, Some(&world.site.pool)).await;
+        assert_eq!(execution_of(child), scope.execution);
+        wake_worker(&world).await;
+        assert!(world.quiet());
+        if reassign {
+            let item = world.site.get("/projects/remote/items/design").await;
+            let uid = item["item"]["uid"].as_str().unwrap().parse().unwrap();
+            crate::db::projects::runs::change(
+                &world.site.pool,
+                &config.workspaces,
+                uid,
+                false,
+                "planner",
+                |open| {
+                    let run = open.case.runs.iter_mut().find(|run| run.open()).unwrap();
+                    run.node_id = Some("elsewhere".into());
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+        } else {
+            deliver_final_reply(child, &scope).await;
+            world.leave(&turn).await;
+        }
+        assert!(matches!(
+            output::acquire(Some(&scope), &child.to_string(), "late", Some(&stamp)).await,
+            Err(output::AcquireError::Withheld("output owner revoked"))
+        ));
+        assert!(matches!(
+            origin.start_prompt(&scope.pool).await,
+            Err(output::AcquireError::Withheld(_))
+        ));
+        owner_execution::prepare(&kind, Some(&world.site.pool)).await;
+        assert!(execution_of(child).is_none());
+        drop(
+            output::acquire(Some(&ordinary), &child.to_string(), "이어진 답변", None)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(home(), original);
+        world.site.close().await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn assigned_project_thread_waits_before_consuming_and_respects_existing_ownership_pg() {
+    use crate::services::cluster::intake_router_hook::owner_record::*;
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover};
+    for occupied in [false, true] {
+        let (mut world, config) = remote_stage("claude", 4242).await;
+        let _boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+        let _hosts =
+            crate::config::session_hosts::force_for_test(occupied.then_some(world.node), &[]);
+        let id = OwnerIdentity::new("claude", "5000");
+        if occupied {
+            let mut tx = world.site.pool.begin().await.unwrap();
+            custody::lock(&mut tx, &id).await.unwrap();
+            let owner = acquire_owner_in_tx(&mut tx, &id, "elsewhere")
+                .await
+                .unwrap();
+            assert!(matches!(owner, AcquireOutcome::AcquiredLocal { .. }));
+            tx.commit().await.unwrap();
+        }
+        wake_worker(&world).await;
+        assert!(world.quiet());
+        let item = world.site.get("/projects/remote/items/design").await;
+        let run = &world.runs(&item["item"]).await[0];
+        if occupied {
+            assert_eq!(
+                run["evidence"]["error"],
+                "다른 실행이 이 스레드를 사용하고 있습니다."
+            );
+            let mut tx = world.site.pool.begin().await.unwrap();
+            let owner = read_latest_owner_in_tx(&mut tx, &id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (owner.owner_instance_id.as_str(), owner.status.as_str()),
+                ("elsewhere", "active")
+            );
+            tx.rollback().await.unwrap();
+        } else {
+            assert_eq!(run["state"], "reserved");
+            assert_eq!(
+                run["evidence"]["error"],
+                "배정할 컴퓨터에서 이 스레드를 실행할 수 없다"
+            );
+            assert!(run["evidence"]["thread_id"].is_null());
+        }
+        world.site.close().await;
+    }
+    let (mut world, mut config) = remote_stage("claude", 4242).await;
+    config.tui_o.as_mut().unwrap().writer.all_tui = Some(false);
+    config.tui_o.as_mut().unwrap().turn.all_owned = Some(false);
+    install(config.clone());
+    let _boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    assert!(cutover::intake_route::configured_home("claude", 4242).is_none());
+    wake_worker(&world).await;
+    assert_eq!(world.try_turn().unwrap().channel, 5000);
+    world.site.close().await;
+}
+
 #[tokio::test]
 async fn project_thread_runs_on_its_registered_node_with_the_selected_model_pg() {
     use crate::services::cluster::node_registry::register_boot_for_tests;

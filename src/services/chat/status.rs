@@ -239,6 +239,7 @@ impl HealthRegistry {
         }
         providers.push(ProviderEntry { name, shared, role });
         self.registrations.fetch_add(1, Ordering::AcqRel);
+        super::pg_wakeup::wake_local(super::pg_wakeup::Topic::Handoff);
     }
 
     pub(super) async fn provider_entries_snapshot(&self) -> Vec<ProviderEntry> {

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "measured_at_sha": "c7d6f8e2314d5dac83019c924f1949075ca2674f",
+  "measured_at_sha": "43b05d47582651af8ce79c67dde275ed9e997962",
   "comment": "These counts are a growth-blocking baseline, not proof of safety.",
   "categories": {
     "tmux_bounded_runner_outside_adapter": {
@@ -67,6 +67,7 @@
         "src/runtime_layout/skill_sync.rs": 1,
         "src/server/dashboard_provision.rs": 1,
         "src/server/routes/agents_setup.rs": 2,
+        "src/server/routes/desktop_handoff/driver.rs": 2,
         "src/services/claude/hosted_turn.rs": 1,
         "src/services/claude_tui/hook_relay.rs": 2,
         "src/services/claude_tui/hook_relay/ordered_queue.rs": 8,
