@@ -916,6 +916,28 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn tailscale_status_reads_dns_name_when_app_requires_cli_mode() {
+        let _env = env_mutation_lock();
+        let _cli = ScopedEnv::unset("TAILSCALE_BE_CLI");
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("tailscale");
+        write_executable_stub(&app);
+        std::fs::write(
+            &app,
+            r#"#!/bin/sh
+[ "$TAILSCALE_BE_CLI" = 1 ] && [ "$*" = "status --json" ] || exit 1
+echo '{"Self":{"DNSName":"fixture.test.ts.net."}}'
+"#,
+        )
+        .unwrap();
+        let _path =
+            crate::config::TestEnvVarGuard::prepend_path_after_shared_test_env_lock(dir.path());
+        let status = tailscale_status().await.expect("Tailscale status JSON");
+        assert_eq!(status["Self"]["DNSName"], "fixture.test.ts.net.");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn version_runs_once_until_the_executable_is_replaced() {
         let dir = tempfile::tempdir().unwrap();
@@ -1244,6 +1266,7 @@ const TAILSCALE_CLI: &[&str] = &[
 pub async fn tailscale_status() -> Option<serde_json::Value> {
     for program in TAILSCALE_CLI {
         let mut command = tokio::process::Command::new(program);
+        command.env("TAILSCALE_BE_CLI", "1");
         command.args(["status", "--json"]).kill_on_drop(true);
         let Ok(Ok(output)) = tokio::time::timeout(TAILSCALE_TIMEOUT, command.output()).await else {
             continue;
