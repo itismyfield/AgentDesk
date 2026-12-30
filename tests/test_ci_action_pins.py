@@ -1,13 +1,135 @@
+from contextlib import redirect_stdout
+import io
+import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import yaml
 
+from scripts.ci import nextest_ci
 from scripts.ci.check_action_pins import action_pin, audit_pins, failures
 
 
 COMMIT = "1234567890abcdef" * 2 + "12345678"
+
+
+class CiWorkflowTests(unittest.TestCase):
+    def test_required_gate_accepts_windows_skip_only_without_rust_inputs(self):
+        workflow = yaml.safe_load(Path(".github/workflows/ci-pr.yml").read_text())
+        needs = {job: {"result": "success"} for job in workflow["jobs"]["required_contexts"]["needs"]}
+        outputs = dict.fromkeys(("rust_tests", "rust_build", "rust_or_policy", "relay_contract", "dashboard",
+                                 "relay_authority_mutations", "cross_os_rust", "high_risk_recovery"), "false")
+        needs["changes"]["outputs"] = outputs
+        needs["scripts_windows"]["result"] = "skipped"
+        with patch.dict(os.environ, {"PINS_OUTCOME": "success"}, clear=True), redirect_stdout(io.StringIO()):
+            for condition, expected in [(None, 1), ("true", 1), ("false", 0)]:
+                with self.subTest(rust_compile=condition):
+                    if condition:
+                        outputs["rust_compile"] = condition
+                    self.assertEqual(nextest_ci.main(["required-gate", "--needs-json", json.dumps(needs)]), expected)
+
+
+class MainBuildReuseTests(unittest.TestCase):
+    repo = "org/repo"
+
+    def build(self, rid, status, conclusion=None):
+        return {"id": rid, "event": "push", "head_branch": "main", "head_sha": COMMIT,
+                "path": ".github/workflows/ci-main-build.yml", "status": status, "conclusion": conclusion,
+                "repository": {"full_name": self.repo}, "head_repository": {"full_name": self.repo}}
+
+    def archive(self, runs, attempt="1"):
+        env = {"GITHUB_REPOSITORY": self.repo, "GITHUB_EVENT_NAME": "workflow_dispatch",
+               "GITHUB_WORKFLOW_REF": f"{self.repo}/.github/workflows/ci-main.yml@refs/heads/main",
+               "GITHUB_REF": "refs/heads/main", "GITHUB_JOB": "rust_build", "GITHUB_SHA": COMMIT,
+               "GITHUB_RUN_ATTEMPT": attempt, "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0"}
+        self.elapsed = 0
+
+        def advance(seconds):
+            self.elapsed += seconds
+            self.assertLessEqual(self.elapsed, 300)
+
+        def command(args, **kwargs):
+            if args[0] == "git":
+                stdout = COMMIT
+            elif args[:2] == ["gh", "api"]:
+                stdout = json.dumps({"workflow_runs": runs(self.elapsed)})
+            elif args[:3] == ["gh", "run", "download"]:
+                if args[3] != "42":
+                    return subprocess.CompletedProcess(args, 1)
+                shutil.copytree(source, args[args.index("--dir") + 1])
+                stdout = ""
+            elif args[0] in ("rustc", "cargo-nextest"):
+                stdout = f"{args[0]} 1.0"
+            elif args[:3] == ["cargo", "nextest", "archive"]:
+                Path(args[args.index("--archive-file") + 1]).write_text("local")
+                stdout = ""
+            elif args[:3] == ["cargo", "nextest", "list"]:
+                binary = Path(args[args.index("--archive-file") + 1]).name
+                suite = {"binary-id": binary, "testcases": {"example": {"ignored": False}}}
+                stdout = json.dumps({"rust-suites": {binary: suite}})
+            else:
+                self.fail(args)
+            return subprocess.CompletedProcess(args, 0, stdout)
+
+        with (
+            TemporaryDirectory() as directory,
+            patch.dict(os.environ, env, clear=True),
+            redirect_stdout(io.StringIO()),
+            patch("subprocess.run", command),
+            patch("time.monotonic", lambda: self.elapsed),
+            patch("time.sleep", advance),
+        ):
+            source, out = Path(directory) / "push", Path(directory) / "main"
+            with patch.dict(os.environ, GITHUB_EVENT_NAME="push"):
+                self.assertEqual(nextest_ci.main(["archive", "--output", str(source), "--workspace-remap", "."]), 0)
+                self.assertEqual(nextest_ci.main([
+                    "plan", "--universe", str(source / "universe.json"), "--workers", "1", "--sha", COMMIT,
+                    "--run-id", "42", "--rust-version", "1.0", "--nextest-version", "1.0", "--scope", "linux-lib",
+                    "--target", "x86_64-unknown-linux-gnu", "--build-option", "CARGO_PROFILE_DEV_DEBUG=0",
+                    "--build-option", "CARGO_PROFILE_TEST_DEBUG=0", "--output", str(source / "plan"),
+                    *(source / "archive-args").read_text().splitlines()]), 0)
+            self.assertEqual(nextest_ci.main(["archive", "--output", str(out), "--workspace-remap", "."]), 0)
+            return {row.get("reused_run_id") for row in json.loads((out / "archives.json").read_text())}
+
+    def test_running_push_supplies_main_archives_after_completion(self):
+        def runs(seconds):
+            if seconds < 15:
+                return [self.build(42, "in_progress"), self.build(41, "completed", "success")]
+            return [self.build(42, "completed", "success")]
+
+        self.assertEqual(self.archive(runs), {42})
+
+    def test_main_build_budget_and_terminal_fallback(self):
+        for conclusion in ("failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                def runs(seconds):
+                    return [self.build(42, "completed", conclusion) if seconds else self.build(42, "in_progress")]
+
+                self.assertEqual(self.archive(runs), {None})
+                self.assertTrue(0 < self.elapsed < 300)
+        self.assertEqual(self.archive(lambda _: [self.build(42, "queued")]), {None})
+        self.assertEqual(self.elapsed, 300)
+
+    def test_completed_build_must_still_belong_to_the_repository(self):
+        def runs(seconds):
+            if not seconds:
+                return [self.build(42, "in_progress")]
+            return [self.build(42, "completed", "success") | {"head_repository": {"full_name": "fork/repo"}}]
+
+        self.assertEqual(self.archive(runs), {None})
+
+    def test_completed_push_wins_without_waiting_and_main_reruns_build_locally(self):
+        def runs(_):
+            return [self.build(43, "in_progress"), self.build(42, "completed", "success")]
+
+        self.assertEqual(self.archive(runs), {42})
+        self.assertEqual(self.elapsed, 0)
+        self.assertEqual(self.archive(runs, attempt="2"), {None})
 
 
 class CiActionPinsTests(unittest.TestCase):

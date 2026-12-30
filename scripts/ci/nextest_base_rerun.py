@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 from nextest_archives import plan_archives
 from nextest_removal import PlanError
@@ -13,6 +14,7 @@ from nextest_removal import PlanError
 
 RECEIPT = "base-failed-tests.json"
 PUSH_WORKFLOW = "ci-main-build.yml"
+PUSH_REUSE_SECONDS = 300
 
 
 def failed_ids(problems, cases, row):
@@ -70,22 +72,52 @@ def summary(rows):
             for row in rows if (base := row.get("base_rerun")) for test in base["tests"]]
 
 
+def workflow_runs(repo, sha, workflow, timeout=30):
+    endpoint = f"repos/{repo}/actions/workflows/{workflow}/runs?branch=main&head_sha={sha}&per_page=20"
+    for run in json.loads(subprocess.check_output(["gh", "api", endpoint], timeout=timeout))["workflow_runs"]:
+        rid = run["id"]
+        if (run["event"] in ("push", "workflow_dispatch") and run["head_branch"] == "main"
+                and run["path"] == f".github/workflows/{workflow}" and run["head_sha"] == sha
+                and (run["repository"] or {}).get("full_name") == repo
+                and (run["head_repository"] or {}).get("full_name") == repo and type(rid) is int and rid > 0):
+            yield run
+
+
+def remaining(deadline, limit):
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise PlanError("CI Main Build reuse deadline reached")
+    return min(seconds, limit)
+
+
+def successful_pushes(repo, sha, deadline):
+    attempted = set()
+    while True:
+        pending = False
+        for run in workflow_runs(repo, sha, PUSH_WORKFLOW, remaining(deadline, 30)):
+            if run["event"] != "push":
+                continue
+            if run["status"] in ("queued", "in_progress", "requested", "waiting", "pending"):
+                pending = True
+            elif run["status"] == "completed" and run["conclusion"] == "success" and run["id"] not in attempted:
+                attempted.add(run["id"])
+                yield run["id"]
+        if not pending:
+            return
+        time.sleep(remaining(deadline, 10))
+
+
 def download(repo, sha, temp, *, push_only=False):
-    for workflow in ((PUSH_WORKFLOW,) if push_only else (PUSH_WORKFLOW, "ci-main.yml")):
-        endpoint = f"repos/{repo}/actions/workflows/{workflow}/runs?branch=main&head_sha={sha}&per_page=20"
-        for run in json.loads(subprocess.check_output(["gh", "api", endpoint], timeout=30))["workflow_runs"]:
-            rid = run["id"]
-            if (run["event"] not in ("push", "workflow_dispatch") or run["head_branch"] != "main"
-                    or run["path"] != f".github/workflows/{workflow}" or run["head_sha"] != sha
-                    or (run["repository"] or {}).get("full_name") != repo
-                    or (run["head_repository"] or {}).get("full_name") != repo or type(rid) is not int or rid <= 0):
-                continue
-            if push_only and (run["event"] != "push" or run["status"] != "completed" or run["conclusion"] != "success"):
-                continue
-            folder = temp / str(rid)
-            if subprocess.run(["gh", "run", "download", str(rid), "--repo", repo, "--name", "nextest-plan",
-                               "--dir", str(folder)], timeout=90 if push_only else 600).returncode == 0:
-                return rid, folder / "plan/plan.json"
+    if push_only:
+        deadline = time.monotonic() + PUSH_REUSE_SECONDS
+        ids = successful_pushes(repo, sha, deadline)
+    else:
+        ids = (run["id"] for workflow in (PUSH_WORKFLOW, "ci-main.yml") for run in workflow_runs(repo, sha, workflow))
+    for rid in ids:
+        folder = temp / str(rid)
+        if subprocess.run(["gh", "run", "download", str(rid), "--repo", repo, "--name", "nextest-plan",
+                           "--dir", str(folder)], timeout=remaining(deadline, 90) if push_only else 600).returncode == 0:
+            return rid, folder / "plan/plan.json"
     raise PlanError(f"no downloadable CI Main nextest-plan for base {sha}")
 
 
