@@ -1,7 +1,7 @@
 use std::{net::IpAddr, path::PathBuf, process::Command};
 
 use anyhow::{Result, anyhow, bail, ensure};
-use reqwest::{Client, Url, redirect::Policy};
+use reqwest::{Client, Response, Url, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -13,6 +13,10 @@ use super::{
 };
 
 const WEB: &str = "builtin/watch-web";
+const WEB_LIMIT_MIB: usize = 2;
+const WEB_PRIVATE: &str = "비공개 주소는 감시할 수 없어요.";
+const WEB_OPEN_ERROR: &str = "웹 페이지를 열 수 없어요.";
+const WEB_TIMEOUT: &str = "검사 시간이 초과됐어요.";
 const BUILD: &str = "builtin/watch-build";
 const MAIL: &str = "builtin/watch-mail";
 
@@ -122,8 +126,8 @@ pub async fn prepare(
                 Expect::Status(100..=599) => {}
                 Expect::Contains(text) if !text.is_empty() => {}
                 Expect::Changed(true) if once => {
-                    let (_, bytes) = read_web(url, true).await?;
-                    state["baseline"] = json!(hash(&bytes));
+                    let (_, digest) = read_web(url, &web.expect).await?;
+                    state["baseline"] = json!(digest);
                 }
                 _ => bail!("invalid expect or changed without one_shot"),
             }
@@ -158,26 +162,15 @@ pub async fn prepare(
     Ok(Some(state))
 }
 
-fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
 fn parse_url(raw: &str) -> Result<Url> {
-    let url = Url::parse(raw)?;
+    let url = Url::parse(raw).map_err(|_| anyhow!(WEB_OPEN_ERROR))?;
+    let host = url.host_str().ok_or_else(|| anyhow!(WEB_OPEN_ERROR))?;
     ensure!(
-        url.scheme() == "https"
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.host().is_some(),
-        "HTTPS URL without credentials required"
+        url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
+        "사용자 이름과 비밀번호가 없는 HTTPS 주소를 입력해 주세요."
     );
-    if let Ok(ip) = url
-        .host_str()
-        .unwrap_or_default()
-        .trim_matches(['[', ']'])
-        .parse()
-    {
-        ensure!(public(ip), "non-public address");
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse() {
+        ensure!(public(ip), WEB_PRIVATE);
     }
     Ok(url)
 }
@@ -201,81 +194,112 @@ fn public(ip: IpAddr) -> bool {
     }
 }
 
-async fn read_web(mut url: Url, body: bool) -> Result<(u16, Vec<u8>)> {
-    tokio::time::timeout(CHECK_TIMEOUT, async {
-        for _ in 0..=5 {
-            let host = url.host_str().ok_or_else(|| anyhow!("missing host"))?;
-            let addresses: Vec<_> = tokio::net::lookup_host((
-                host.trim_matches(['[', ']']),
-                url.port_or_known_default().unwrap_or(443),
-            ))
-            .await?
-            .collect();
-            ensure!(
-                !addresses.is_empty() && addresses.iter().all(|a| public(a.ip())),
-                "non-public address"
-            );
-            let client = Client::builder()
-                .no_proxy()
-                .redirect(Policy::none())
-                .resolve_to_addrs(host, &addresses)
-                .build()?;
-            let mut response = client.get(url.clone()).send().await?;
-            if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308)
-                && let Some(location) = response.headers().get("location")
-            {
-                url = parse_url(url.join(location.to_str()?)?.as_str())?;
-                continue;
-            }
-            let mut bytes = Vec::new();
-            if body {
-                ensure!(response.status().is_success(), "web body unavailable");
-                while let Some(chunk) = response.chunk().await? {
-                    ensure!(
-                        bytes.len() + chunk.len() <= CHECK_OUTPUT_LIMIT,
-                        "web body exceeds 4 KiB"
-                    );
-                    bytes.extend_from_slice(&chunk);
-                }
-            }
-            return Ok((response.status().as_u16(), bytes));
+fn web_error(error: reqwest::Error) -> anyhow::Error {
+    let timeout = error.is_timeout();
+    anyhow!(if timeout { WEB_TIMEOUT } else { WEB_OPEN_ERROR })
+}
+
+async fn request_web(url: Url) -> Result<Response> {
+    #[cfg(test)]
+    if let Ok(page) = tests::PAGE.try_with(std::cell::Cell::take) {
+        return page.ok_or_else(|| anyhow!("missing test response"));
+    }
+    let host = url.host_str().ok_or_else(|| anyhow!(WEB_OPEN_ERROR))?;
+    let addresses: Vec<_> = tokio::net::lookup_host((
+        host.trim_matches(['[', ']']),
+        url.port_or_known_default().unwrap_or(443),
+    ))
+    .await
+    .map_err(|e| match e.kind() {
+        std::io::ErrorKind::TimedOut => anyhow!(WEB_TIMEOUT),
+        _ => anyhow!(WEB_OPEN_ERROR),
+    })?
+    .collect();
+    ensure!(!addresses.is_empty(), WEB_OPEN_ERROR);
+    ensure!(addresses.iter().all(|a| public(a.ip())), WEB_PRIVATE);
+    let client = Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .resolve_to_addrs(host, &addresses)
+        .build()
+        .map_err(web_error)?;
+    client.get(url).send().await.map_err(web_error)
+}
+
+async fn fetch_web(mut url: Url) -> Result<Response> {
+    for _ in 0..=5 {
+        let response = request_web(url.clone()).await?;
+        if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308)
+            && let Some(location) = response.headers().get("location")
+        {
+            let target = location.to_str().ok().and_then(|s| url.join(s).ok());
+            url = parse_url(target.ok_or_else(|| anyhow!(WEB_OPEN_ERROR))?.as_str())?;
+            continue;
         }
-        bail!("redirect limit")
+        return Ok(response);
+    }
+    bail!(WEB_OPEN_ERROR)
+}
+
+async fn read_web(url: Url, expect: &Expect) -> Result<(u16, String)> {
+    tokio::time::timeout(CHECK_TIMEOUT, async {
+        let mut response = fetch_web(url).await?;
+        let status = response.status().as_u16();
+        if matches!(expect, Expect::Status(_)) {
+            return Ok((status, String::new()));
+        }
+        ensure!(
+            response.status().is_success(),
+            "{WEB_OPEN_ERROR} (HTTP {status})"
+        );
+        let mut size = 0;
+        let mut digest = Sha256::new();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(web_error)? {
+            size += chunk.len();
+            ensure!(
+                size <= WEB_LIMIT_MIB * 1024 * 1024,
+                "웹 페이지가 너무 커요. 본문은 {WEB_LIMIT_MIB} MiB까지 감시할 수 있어요."
+            );
+            if matches!(expect, Expect::Changed(_)) {
+                digest.update(chunk);
+            } else {
+                bytes.extend_from_slice(&chunk);
+            }
+        }
+        let content = match expect {
+            Expect::Changed(_) => format!("{:x}", digest.finalize()),
+            _ => String::from_utf8(bytes)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
+        };
+        Ok((status, content))
     })
-    .await?
-    .map_err(|_: anyhow::Error| anyhow!("web check failed"))
+    .await
+    .map_err(|_| anyhow!(WEB_TIMEOUT))?
 }
 
 pub(super) async fn evaluate(script: &str, name: &str, state: Value) -> Result<RoutineAction> {
-    evaluate_with_fetch(script, name, state, read_web).await
-}
-
-async fn evaluate_with_fetch(
-    script: &str,
-    name: &str,
-    state: Value,
-    fetch: impl AsyncFnOnce(Url, bool) -> Result<(u16, Vec<u8>)>,
-) -> Result<RoutineAction> {
     let input = &state["check_input"];
     if script == PROMPT {
         return RoutineAction::validate(json!({"action": "agent", "prompt": prompt_text(input)?}));
     }
+    let mut checkpoint = None;
     let matched = match script {
         WEB => {
             let web: Web = serde_json::from_value(input.clone())?;
             let url = parse_url(&web.url)?;
             let origin = url.origin().ascii_serialization();
-            let body = !matches!(web.expect, Expect::Status(_));
-            let (status, bytes) = fetch(url, body).await?;
+            let (status, content) = read_web(url, &web.expect).await?;
             let condition = match web.expect {
                 Expect::Status(code) => (status == code).then_some("status matched"),
-                Expect::Contains(text) => String::from_utf8_lossy(&bytes)
-                    .contains(&text)
-                    .then_some("text found"),
-                Expect::Changed(true) => state["baseline"]
-                    .as_str()
-                    .is_some_and(|s| s != hash(&bytes))
-                    .then_some("content changed"),
+                Expect::Contains(text) => content.contains(&text).then_some("text found"),
+                Expect::Changed(true) => {
+                    checkpoint = state["baseline"]
+                        .as_str()
+                        .filter(|s| *s != content)
+                        .map(|_| json!({"baseline": content}));
+                    checkpoint.as_ref().map(|_| "content changed")
+                }
                 _ => bail!("invalid web condition"),
             };
             condition.map(|reason| format!("Web origin {origin} (HTTP {status}): {reason}"))
@@ -321,22 +345,114 @@ async fn evaluate_with_fetch(
     let Some(detail) = matched else {
         return RoutineAction::validate(json!({"action":"skip","reason":"check_not_met"}));
     };
-    RoutineAction::validate(json!({"action":"agent","prompt":format!("{name}\n{detail}")}))
-        .map(|action| action.with_detection(&detail))
+    RoutineAction::validate(
+        json!({"action":"agent","prompt":format!("{name}\n{detail}"),"checkpoint":checkpoint}),
+    )
+    .map(|action| action.with_detection(&detail))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    tokio::task_local!(pub(super) static PAGE: Cell<Option<Response>>);
+
+    fn page(status: u16, body: impl Into<reqwest::Body>) -> Cell<Option<Response>> {
+        let body: reqwest::Body = body.into();
+        let response = axum::http::Response::builder()
+            .status(status)
+            .body(body)
+            .unwrap();
+        Cell::new(Some(response.into()))
+    }
+
+    fn chunks(first: Vec<u8>, last: Vec<u8>) -> reqwest::Body {
+        reqwest::Body::wrap_stream(futures::stream::iter([
+            Ok::<_, std::io::Error>(first),
+            Ok(last),
+        ]))
+    }
+
+    async fn register(url: &str, expect: Value) -> Result<Value> {
+        let input = json!({"url":url,"expect":expect});
+        prepare(WEB, Some(input), true, true)
+            .await?
+            .ok_or_else(|| anyhow!("missing watch"))
+    }
+
+    #[tokio::test]
+    async fn web_watch_accepts_large_pages_without_waking_existing_watches() {
+        let bytes = vec![0xff; 2 * 1024 * 1024];
+        let original = format!("{:x}", Sha256::digest(&bytes));
+        let body = chunks(bytes[..4096].to_vec(), bytes[4096..].to_vec());
+        let registration = register("https://example.org/", json!({"changed":true}));
+        let state = PAGE.scope(page(200, body), registration).await.unwrap();
+        assert_eq!(state["baseline"], original);
+        let quiet = PAGE
+            .scope(page(200, bytes), evaluate(WEB, "감시", state.clone()))
+            .await
+            .unwrap();
+        assert!(matches!(quiet, RoutineAction::Skip { .. }));
+        let alert = PAGE
+            .scope(page(200, "새 소식"), evaluate(WEB, "감시", state))
+            .await
+            .unwrap();
+        let RoutineAction::Agent {
+            checkpoint: Some(checkpoint),
+            ..
+        } = alert
+        else {
+            panic!("expected delivery with the new digest");
+        };
+        assert_eq!(
+            checkpoint["baseline"],
+            format!("{:x}", Sha256::digest("새 소식"))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn web_watch_registration_distinguishes_failures_without_leaking_secrets() {
+        let url = "https://example.org/?key=private-query";
+        let stalled =
+            reqwest::Body::wrap_stream(futures::stream::pending::<std::io::Result<Vec<u8>>>());
+        let too_large = chunks(vec![b'x'; 2 * 1024 * 1024], vec![b'y']);
+        let redirect = axum::http::Response::builder()
+            .status(302)
+            .header("location", "https://127.0.0.1/?key=private-query")
+            .body("private-body")
+            .unwrap();
+        for (response, reason) in [
+            (page(403, "private-body"), "HTTP 403"),
+            (page(200, too_large), "2 MiB"),
+            (Cell::new(Some(redirect.into())), "비공개 주소"),
+            (page(200, stalled), "시간이 초과"),
+        ] {
+            let result = PAGE
+                .scope(response, register(url, json!({"changed":true})))
+                .await;
+            let message = result.unwrap_err().to_string();
+            assert!(message.contains(reason), "{message}");
+            assert!(!message.contains("private"), "{message}");
+        }
+    }
 
     #[tokio::test]
     async fn web_watch_wakes_with_public_match_details_only() {
-        let state = json!({"check_input": {
-            "url": "https://example.org/private-path?key=private-query#private-fragment",
-            "expect": {"contains": "private-text"}
-        }});
-        let fetch = async |_: Url, _: bool| Ok((200_u16, b"private-text".to_vec()));
-        let action = evaluate_with_fetch(WEB, "요약해 알리기", state, fetch)
+        let url = "https://example.org/private-path?key=private-query#private-fragment";
+        let state = register(url, json!({"contains":"private-text"}))
+            .await
+            .unwrap();
+        let mut first = vec![b'a'; 4096];
+        first.extend_from_slice(b"private-");
+        let body = chunks(first, b"text".to_vec());
+        let oversized = chunks(b"private-text".to_vec(), vec![b'x'; 2 * 1024 * 1024]);
+        let rejected = PAGE
+            .scope(page(200, oversized), evaluate(WEB, "감시", state.clone()))
+            .await;
+        assert!(rejected.unwrap_err().to_string().contains("2 MiB"));
+        let action = PAGE
+            .scope(page(200, body), evaluate(WEB, "요약해 알리기", state))
             .await
             .unwrap();
         let RoutineAction::Agent {
