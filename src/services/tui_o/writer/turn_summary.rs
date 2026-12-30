@@ -18,8 +18,8 @@ use crate::services::tui_prompt_dedupe::{
     binding_context::verified_codex_execution_root, binding_events as p5,
 };
 use crate::services::turn_summary_line::{
-    Footer, Model, Outcome, claude_model_name, codex_terminal_notice, model_name, quota, recovery,
-    render, reset_notice,
+    Footer, Model, Outcome, claude_model_name, codex_terminal_notice, context_pct, model_name,
+    quota, recovery, render, reset_notice,
 };
 
 use super::translate::Thoughts;
@@ -42,25 +42,32 @@ pub(super) struct TurnSummaryRun {
     provider: ShadowProvider,
     open: Option<Turn>,
     parked: HashMap<PathBuf, Turn>,
-    current_source: Option<PathBuf>,
+    current_source: Option<SourceId>,
     pending_codex_model: Option<(String, summary_context::CodexModel)>,
 }
 
+#[derive(Default)]
 struct Turn {
     thoughts: Thoughts,
-    source: Option<PathBuf>,
-    codex_source: Option<SourceId>,
+    info: TurnInfo,
     id: Option<String>,
-    session_id: Option<String>,
     execution_nonce: Option<String>,
-    started: Option<DateTime<Utc>>,
     first: Option<UnitKey>,
     eligible: bool,
+    failure: Option<FailureEvidence>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TurnInfo {
+    pub source: Option<SourceId>,
+    pub offset: u64,
+    pub started: Option<DateTime<Utc>>,
+    claude_channel: Option<u64>,
+    session_id: Option<String>,
     used: Option<u128>,
     context_window: Option<u64>,
     model: Option<String>,
     effort: Option<String>,
-    failure: Option<FailureEvidence>,
 }
 
 fn codex_footer_root(
@@ -91,10 +98,14 @@ fn codex_footer_root(
 }
 
 impl TurnSummaryRun {
+    pub(super) fn info(&self) -> Option<TurnInfo> {
+        Some(self.open.as_ref()?.info.clone())
+    }
+
     pub(super) fn current_thoughts(&mut self) -> Option<&mut Thoughts> {
         self.open
             .as_mut()
-            .filter(|t| t.eligible && t.source == self.current_source)
+            .filter(|t| t.eligible && t.info.source == self.current_source)
             .map(|t| &mut t.thoughts)
     }
 
@@ -127,18 +138,18 @@ impl TurnSummaryRun {
         }
     }
 
-    pub(super) fn enter(&mut self, path: &Path) {
-        if self.current_source.as_deref() == Some(path) {
+    pub(super) fn enter(&mut self, source: &SourceId) {
+        if self.current_source.as_ref() == Some(source) {
             return;
         }
         self.pending_codex_model = None;
-        let previous = self.current_source.replace(path.to_owned());
+        let previous = self.current_source.replace(source.clone());
         if self.provider == ShadowProvider::Claude
             && let Some(previous) = previous
         {
-            let resumed = self.parked.remove(path);
+            let resumed = self.parked.remove(&source.path);
             if let Some(turn) = std::mem::replace(&mut self.open, resumed) {
-                self.parked.insert(previous, turn);
+                self.parked.insert(previous.path, turn);
             }
         }
     }
@@ -146,7 +157,7 @@ impl TurnSummaryRun {
     fn open_for(&self, path: &Path) -> Option<&Turn> {
         self.open
             .as_ref()
-            .filter(|turn| turn.source.as_deref() == Some(path))
+            .filter(|turn| turn.info.source.as_ref().is_some_and(|s| s.path == path))
     }
 
     pub(super) fn needs_source_history(&self, path: &Path) -> bool {
@@ -155,7 +166,8 @@ impl TurnSummaryRun {
         };
         self.open_for(path).is_some_and(required)
             || self.parked.get(path).is_some_and(required)
-            || (self.current_source.as_deref() == Some(path) && self.pending_codex_model.is_some())
+            || (self.current_source.as_ref().is_some_and(|s| s.path == path)
+                && self.pending_codex_model.is_some())
     }
 
     pub(super) fn has_pending_source(&self, path: &Path) -> bool {
@@ -167,7 +179,7 @@ impl TurnSummaryRun {
         &mut self,
         value: &Value,
         id: Option<String>,
-        codex_source: Option<&SourceId>,
+        offset: u64,
         execution_nonce: Option<String>,
     ) {
         let (model, effort) = self
@@ -177,25 +189,26 @@ impl TurnSummaryRun {
             .map(|(_, model)| (model.model, model.effort))
             .unwrap_or_default();
         self.open = Some(Turn {
-            thoughts: Default::default(),
-            source: self.current_source.clone(),
-            codex_source: codex_source.cloned(),
+            info: TurnInfo {
+                source: self.current_source.clone(),
+                offset,
+                context_window: value
+                    .pointer("/payload/model_context_window")
+                    .and_then(Value::as_u64)
+                    .or(self.context_window),
+                model,
+                effort,
+                started: timestamp(value),
+                claude_channel: (self.provider == ShadowProvider::Claude).then_some(self.channel),
+                session_id: value["sessionId"]
+                    .as_str()
+                    .filter(|_| value["type"] != "assistant")
+                    .map(str::to_owned),
+                used: None,
+            },
             id,
-            session_id: value["sessionId"]
-                .as_str()
-                .filter(|_| value["type"] != "assistant")
-                .map(str::to_owned),
             execution_nonce,
-            started: timestamp(value),
-            first: None,
-            eligible: false,
-            used: None,
-            context_window: value
-                .pointer("/payload/model_context_window")
-                .and_then(Value::as_u64),
-            model,
-            effort,
-            failure: None,
+            ..Default::default()
         });
     }
 
@@ -204,7 +217,7 @@ impl TurnSummaryRun {
             self.open = None;
         }
         self.parked.remove(path);
-        if self.current_source.as_deref() == Some(path) {
+        if self.current_source.as_ref().is_some_and(|s| s.path == path) {
             self.pending_codex_model = None;
         }
     }
@@ -212,14 +225,10 @@ impl TurnSummaryRun {
     pub(super) fn prompt(
         &mut self,
         value: &Value,
+        offset: u64,
         execution: impl FnOnce() -> Option<String>,
     ) -> Vec<Derived> {
-        if self.provider != ShadowProvider::Claude
-            || self
-                .open
-                .as_ref()
-                .is_some_and(|turn| turn.first.is_some() && turn.execution_nonce.is_none())
-        {
+        if self.provider != ShadowProvider::Claude {
             return Vec::new();
         }
         let execution_nonce = execution();
@@ -248,74 +257,64 @@ impl TurnSummaryRun {
                 });
             }
         }
-        self.open(value, None, None, execution_nonce);
+        self.open(value, None, offset, execution_nonce);
         work
     }
 
-    pub(super) fn start(&mut self, value: &Value, id: Option<String>, source: Option<&SourceId>) {
+    pub(super) fn start(&mut self, value: &Value, id: Option<String>, offset: u64) {
         if self.provider == ShadowProvider::Codex
             && self.open.as_ref().is_none_or(|turn| turn.id != id)
         {
-            self.open(value, id, source, None);
+            self.open(value, id, offset, None);
         }
     }
 
-    pub(super) fn assistant(&mut self, value: &Value) {
-        if self.provider != ShadowProvider::Claude {
+    pub(super) fn assistant(&mut self, value: &Value, offset: u64) {
+        if self.provider != ShadowProvider::Claude || value["isSidechain"] == true {
             return;
         }
-        if self.open.is_none() {
-            if claude_resume_chrome_row(value) {
-                return;
-            }
-            self.open(value, None, None, None);
+        if self.open.is_none() && !claude_resume_chrome_row(value) {
+            self.open(value, None, offset, None);
         }
-        let Some(turn) = self.open.as_mut() else {
-            return;
-        };
-        if value["isSidechain"] != true {
-            turn.failure = claude_failure(value);
-            let session = value["sessionId"].as_str();
-            if value["isMeta"] != true
-                && session
-                    .zip(turn.session_id.as_deref())
-                    .is_none_or(|(row, open)| row == open)
-            {
-                if turn.session_id.is_none() {
-                    turn.session_id = session.map(str::to_owned);
-                }
-                if turn.failure.is_none() && value["message"]["model"] != "<synthetic>" {
-                    if let Some(name) = value["message"]["model"].as_str().and_then(model_name)
-                        && turn.model.as_deref() != Some(name)
-                    {
-                        if turn.model.is_some() {
-                            turn.effort = None;
-                        }
-                        turn.model = Some(name.to_owned());
-                    }
-                    if let Some(effort) = ["perTurnEffort", "effort"]
-                        .into_iter()
-                        .find_map(|field| quota::claude_effort(value[field].as_str()?))
-                    {
-                        turn.effort = Some(effort.to_owned());
-                    }
-                }
-            }
-        }
-        if let Some(usage) = value
-            .pointer("/message/usage")
-            .filter(|usage| usage.is_object())
+        let Some(turn) = &mut self.open else { return };
+        turn.failure = claude_failure(value);
+        let info = &mut turn.info;
+        let session = value["sessionId"].as_str();
+        if value["isMeta"] == true
+            || session
+                .zip(info.session_id.as_deref())
+                .is_some_and(|(row, open)| row != open)
         {
-            turn.used = Some(
-                [
-                    "input_tokens",
-                    "cache_creation_input_tokens",
-                    "cache_read_input_tokens",
-                ]
-                .iter()
-                .map(|field| u128::from(usage.get(*field).and_then(Value::as_u64).unwrap_or(0)))
-                .sum(),
-            );
+            return;
+        }
+        if info.session_id.is_none() {
+            info.session_id = session.map(str::to_owned);
+        }
+        let message = &value["message"];
+        if turn.failure.is_some() || message["model"] == "<synthetic>" {
+            return;
+        }
+        if let Some(name) = message["model"].as_str().and_then(model_name) {
+            if info.model.as_deref().is_some_and(|old| old != name) {
+                info.effort = None;
+            }
+            info.model = Some(name.to_owned());
+        }
+        if let Some(effort) = ["perTurnEffort", "effort"]
+            .into_iter()
+            .find_map(|field| quota::claude_effort(value[field].as_str()?))
+        {
+            info.effort = Some(effort.to_owned());
+        }
+        if let Some(usage) = message.get("usage") {
+            info.used = [
+                "input_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+            ]
+            .into_iter()
+            .filter_map(|k| usage[k].as_u64().map(u128::from))
+            .reduce(std::ops::Add::add);
         }
     }
 
@@ -332,10 +331,10 @@ impl TurnSummaryRun {
             };
             if let Some(turn) = &mut self.open
                 && turn.id.as_deref() == Some(id)
-                && turn.source == self.current_source
+                && turn.info.source == self.current_source
             {
-                turn.model = model.model.or(turn.model.take());
-                turn.effort = model.effort.or(turn.effort.take());
+                turn.info.model = model.model.or(turn.info.model.take());
+                turn.info.effort = model.effort.or(turn.info.effort.take());
             } else {
                 self.pending_codex_model = Some((id.to_owned(), model));
             }
@@ -345,7 +344,7 @@ impl TurnSummaryRun {
         };
         match value.pointer("/payload/type").and_then(Value::as_str) {
             Some("error") => turn.failure = Some(FailureEvidence::Diagnostic(FailureCause::Other)),
-            Some("token_count") if turn.source == self.current_source => {
+            Some("token_count") if turn.info.source == self.current_source => {
                 let payload = &value["payload"];
                 if payload["turn_id"]
                     .as_str()
@@ -355,13 +354,13 @@ impl TurnSummaryRun {
                 }
                 let info = &payload["info"];
                 if let Some(input) = info["last_token_usage"]["input_tokens"].as_u64() {
-                    turn.used = Some(u128::from(input));
+                    turn.info.used = Some(u128::from(input));
                 }
                 if let Some(window) = info["model_context_window"]
                     .as_u64()
                     .filter(|window| *window > 0)
                 {
-                    turn.context_window = Some(window);
+                    turn.info.context_window = Some(window);
                 }
             }
             _ => {}
@@ -369,13 +368,10 @@ impl TurnSummaryRun {
     }
 
     pub(super) fn first(&mut self, key: &UnitKey) -> Vec<Derived> {
-        if !matches!(key.kind, UnitKind::Body | UnitKind::Tool) {
-            return Vec::new();
-        }
         let Some(turn) = &mut self.open else {
             return Vec::new();
         };
-        if turn.first.is_some() {
+        if turn.first.is_some() || !matches!(key.kind, UnitKind::Body | UnitKind::Tool) {
             return Vec::new();
         }
         let mut mark = key.clone();
@@ -406,26 +402,20 @@ impl TurnSummaryRun {
             impl Fn() -> Option<NoticeOrigin>,
         ),
     ) -> Vec<Derived> {
-        let error = (self.provider == ShadowProvider::Codex)
-            .then(|| {
-                let started = self.open.as_ref().and_then(|turn| turn.id.as_deref());
-                summary_context::terminal_error(value, started, id)
-            })
-            .flatten();
-        if self.provider == ShadowProvider::Codex
-            && self.open.as_ref().is_some_and(|turn| {
-                turn.id
-                    .as_deref()
-                    .zip(id)
-                    .is_some_and(|(ours, closing)| ours != closing)
-                    || error.as_ref().is_some_and(|(_, _, own)| {
-                        !own || source.is_none() || turn.codex_source.as_ref() != source
-                    })
-            })
-        {
-            return Vec::new();
-        }
-        let Some(turn) = self.open.take() else {
+        let mut error = None;
+        let Some(turn) = self.open.take_if(|turn| {
+            if self.provider != ShadowProvider::Codex {
+                return true;
+            }
+            let started = turn.id.as_deref();
+            error = summary_context::terminal_error(value, started, id);
+            started
+                .zip(id)
+                .is_none_or(|(ours, closing)| ours == closing)
+                && error.as_ref().is_none_or(|(_, _, own)| {
+                    *own && source.is_some() && turn.info.source.as_ref() == source
+                })
+        }) else {
             return Vec::new();
         };
         let mut work = Vec::new();
@@ -446,7 +436,7 @@ impl TurnSummaryRun {
             let observed = timestamp(value);
             let payload =
                 codex_terminal_notice([&error.message, &error.code], *cause, observed, || {
-                    let (source, started) = source.zip(turn.started)?;
+                    let (source, started) = source.zip(turn.info.started)?;
                     let root =
                         codex_footer_root(self.channel, source, started, &binding_origin()?)?;
                     let profile = (self.codex_profile_for_sessions)(&root)?;
@@ -468,10 +458,8 @@ impl TurnSummaryRun {
             }
         }
         let cancelled = match self.provider {
-            ShadowProvider::Claude => value.get("type").and_then(Value::as_str) == Some("user"),
-            ShadowProvider::Codex => {
-                value.pointer("/payload/type").and_then(Value::as_str) == Some("turn_aborted")
-            }
+            ShadowProvider::Claude => value["type"] == "user",
+            ShadowProvider::Codex => value["payload"]["type"] == "turn_aborted",
         };
         let key = match turn.first {
             Some(first) => turn.eligible.then_some(first),
@@ -497,11 +485,8 @@ impl TurnSummaryRun {
             (cause == FailureCause::Connection).then_some(FailureEvidence::Recorded(cause))
         });
         let failure = FailureEvidence::terminal(turn.failure, closing);
-        let failed = error.is_some()
-            || value.get("is_error") == Some(&Value::Bool(true))
-            || value
-                .pointer("/payload/error")
-                .is_some_and(|error| !error.is_null());
+        let failed =
+            error.is_some() || value["is_error"] == true || !value["payload"]["error"].is_null();
         let outcome = if cancelled {
             Outcome::Cancelled
         } else if let Some(failure) = failure {
@@ -511,21 +496,7 @@ impl TurnSummaryRun {
         } else {
             Outcome::Completed
         };
-        let ended = timestamp(value).filter(|end| turn.started.is_none_or(|start| start <= *end));
-        let elapsed = turn.started.zip(ended).and_then(|(start, end)| {
-            u64::try_from(end.signed_duration_since(start).num_milliseconds()).ok()
-        });
-        let percent = turn
-            .used
-            .zip(
-                turn.context_window
-                    .or(self.context_window)
-                    .filter(|window| *window > 0),
-            )
-            .map(|(used, window)| {
-                ((used.min(u128::from(window)) * 100) / u128::from(window)) as u8
-            });
-        let restored_pairs = turn.started.and_then(|started| {
+        let restored_pairs = turn.info.started.and_then(|started| {
             recovery::for_turn(
                 match self.provider {
                     ShadowProvider::Claude => "claude",
@@ -539,28 +510,10 @@ impl TurnSummaryRun {
         key.kind = UnitKind::Tool;
         key.native_key.push_str(TURN_SUMMARY_SUFFIX);
         let completed = outcome == Outcome::Completed;
-        let snapshot = (self.provider == ShadowProvider::Claude).then(|| {
-            let session_id = turn
-                .session_id
-                .as_deref()
-                .or_else(|| value.get("sessionId").and_then(Value::as_str));
-            let needs_quota = completed || outcome == Outcome::AccountLimited;
-            let logical_session = (needs_quota && session_id.is_some())
-                .then(logical_session)
-                .flatten();
-            quota::snapshot(
-                "claude",
-                key.channel_id,
-                turn.started.map(quota::Selected::Before),
-                session_id,
-                logical_session.as_deref(),
-                needs_quota,
-            )
-        });
         let quota = if self.provider == ShadowProvider::Codex
             && completed
-            && turn.codex_source.as_ref() == source
-            && let Some((source, started)) = source.zip(turn.started)
+            && turn.info.source.as_ref() == source
+            && let Some((source, started)) = source.zip(turn.info.started)
         {
             binding_origin()
                 .and_then(|origin| codex_footer_root(key.channel_id, source, started, &origin))
@@ -568,30 +521,82 @@ impl TurnSummaryRun {
                 .as_deref()
                 .and_then(|profile| quota::verified_codex_quota(profile, Utc::now()))
         } else {
-            snapshot.as_ref().and_then(|snapshot| snapshot.quota)
+            None
         };
-        let model = Model {
-            name: turn.model.as_deref(),
-            effort: turn.effort.as_deref(),
+        let mut info = turn.info;
+        info.session_id = info
+            .session_id
+            .or_else(|| value["sessionId"].as_str().map(str::to_owned));
+        let mut payload = info.render(outcome, timestamp(value), logical_session, quota);
+        use FailureCause::{Conversation, Safety};
+        use FailureEvidence::{Diagnostic, Excluded, Recorded};
+        let summary = (work.is_empty() && (!completed || restored_pairs.is_some())).then_some(
+            match failure {
+                Some(
+                    Excluded | Recorded(Conversation | Safety) | Diagnostic(Conversation | Safety),
+                ) if !cancelled => Outcome::InputRejected,
+                _ => outcome,
+            },
+        );
+        if let Some(pairs) = restored_pairs {
+            payload.push_str(&format!("\n-# {}", recovery::notice(pairs)));
+        }
+        work.push(piece(key, payload, summary));
+        work
+    }
+}
+
+impl TurnInfo {
+    pub fn render(
+        &self,
+        outcome: Outcome,
+        ended: Option<DateTime<Utc>>,
+        logical_session: impl FnOnce() -> Option<String>,
+        codex_quota: Option<quota::Quota>,
+    ) -> String {
+        let started = self.started;
+        let snapshot = self.claude_channel.map(|channel| {
+            let needs_quota = matches!(outcome, Outcome::Completed | Outcome::AccountLimited);
+            let logical = (needs_quota && self.session_id.is_some())
+                .then(logical_session)
+                .flatten();
+            quota::snapshot(
+                "claude",
+                channel,
+                started.map(quota::Selected::Before),
+                self.session_id.as_deref(),
+                logical.as_deref(),
+                needs_quota,
+            )
+        });
+        let quota = codex_quota.or_else(|| snapshot.as_ref()?.quota);
+        let ended = ended.filter(|end| started.is_none_or(|start| start <= *end));
+        let elapsed_ms = started
+            .zip(ended)
+            .and_then(|(start, end)| (end - start).num_milliseconds().try_into().ok());
+        let context_pct = self
+            .used
+            .zip(self.context_window)
+            .and_then(|(used, window)| context_pct(used, window));
+        let mut model = Model {
+            name: self.model.as_deref(),
+            effort: self.effort.as_deref(),
             ..Model::default()
         };
-        let model = match &snapshot {
-            Some(snapshot) => snapshot.model_between(turn.started.zip(ended), model),
-            None => model,
-        };
-        let claude_name = snapshot.as_ref().and(model.name).map(claude_model_name);
-        let model = Model {
-            name: claude_name.as_deref().or(model.name),
-            ..model
-        };
+        let claude_name;
+        if let Some(snapshot) = &snapshot {
+            model = snapshot.model_between(started.zip(ended), model);
+            claude_name = model.name.map(claude_model_name);
+            model.name = claude_name.as_deref();
+        }
         let mut payload = render(
             outcome,
             Footer {
-                elapsed_ms: elapsed,
-                started: turn.started,
+                elapsed_ms,
+                started,
                 ended,
                 model,
-                context_pct: percent,
+                context_pct,
                 quota,
             },
         );
@@ -600,26 +605,7 @@ impl TurnSummaryRun {
         {
             payload.push_str(&reset_notice(reset));
         }
-        let summary =
-            (work.is_empty() && (!completed || restored_pairs.is_some())).then_some(
-                match failure {
-                    Some(
-                        FailureEvidence::Excluded
-                        | FailureEvidence::Recorded(
-                            FailureCause::Conversation | FailureCause::Safety,
-                        )
-                        | FailureEvidence::Diagnostic(
-                            FailureCause::Conversation | FailureCause::Safety,
-                        ),
-                    ) if !cancelled => Outcome::InputRejected,
-                    _ => outcome,
-                },
-            );
-        if let Some(pairs) = restored_pairs {
-            payload.push_str(&format!("\n-# {}", recovery::notice(pairs)));
-        }
-        work.push(piece(key, payload, summary));
-        work
+        payload
     }
 }
 

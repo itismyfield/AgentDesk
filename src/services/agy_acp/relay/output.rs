@@ -641,11 +641,10 @@ impl TurnOutput {
             })
         });
         let effort = model.and_then(|model| model.effort.as_deref());
-        let context_pct = self.usage.as_ref().and_then(|usage| {
-            (u128::from(usage.used) * 100)
-                .checked_div(u128::from(usage.size))
-                .map(|pct| pct.min(100) as u8)
-        });
+        let context_pct = self
+            .usage
+            .as_ref()
+            .and_then(|usage| turn_summary_line::context_pct(usage.used.into(), usage.size));
         turn_summary_line::render(
             outcome,
             Footer {

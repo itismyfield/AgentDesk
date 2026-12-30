@@ -538,8 +538,9 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
 
     let transcript = dir.join("mid-turn.jsonl");
     let answer = json!({"type":"assistant","uuid":"answer","sessionId":"native","apiBlockIndex":0,
-        "message":{"id":"answer","role":"assistant",
-            "content":[{"type":"text","text":"output before the exit"}]}});
+        "message":{"id":"answer","role":"assistant","model":"claude-sonnet-4-6",
+            "usage":{"input_tokens":28000},"content":[{"type":"text","text":"output before the exit"},
+            {"type":"tool_use","id":"run","name":"Bash","input":{"command":"sleep 90"}}]}});
     fs::write(&transcript, format!("{OWN_ROW}\n")).unwrap();
     let meta = fs::metadata(&transcript).unwrap();
     let source = crate::domain::human_input::native_source::Source {
@@ -631,7 +632,9 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
 
     let path = &f.ticket.source.as_ref().unwrap().transcript;
     let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
-    write!(file, "{answer}\n{{\"type\":\"").unwrap();
+    let missing = json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"run",
+        "is_error":true,"content":"[Tool call interrupted: the session ended before this call's result was recorded]"}]}});
+    write!(file, "{answer}\n{missing}\n{{\"type\":\"").unwrap();
     file.write_all(&"한".as_bytes()[..2]).unwrap();
     if row == RowAtNotice::SaveFailedOnce {
         sqlx::raw_sql(
@@ -756,7 +759,11 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
             assert!(exits[0].contains(field), "{field}: {}", exits[0]);
         }
     }
-    assert_eq!(posts, ["output before the exit"]);
+    assert_eq!(posts.len(), 2, "{posts:?}");
+    assert_eq!(posts[0], "output before the exit");
+    if !restarted {
+        assert_interrupted(true, &notices[0], &posts[1]);
+    }
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert!(notices[0].contains("작업이 끝나 답변이 멈췄어요"));
     assert_eq!(

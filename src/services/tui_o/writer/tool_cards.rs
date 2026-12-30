@@ -791,7 +791,7 @@ impl<'a> From<&'a Row> for Line<'a> {
     fn from(row: &'a Row) -> Self {
         Self {
             meta: &row.meta,
-            status: row.status,
+            status: if row.status == '·' { '?' } else { row.status },
         }
     }
 }

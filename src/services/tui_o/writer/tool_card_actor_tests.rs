@@ -458,7 +458,7 @@ async fn a_command_that_fails_after_its_script_marks_the_posted_card() {
     }
     let posts = harness.port.posts();
     assert_eq!(posts.len(), 1);
-    let waiting = posts[0].strip_suffix('·').expect("no failure yet");
+    let waiting = posts[0].strip_suffix('?').expect("no failure yet");
 
     derive(
         &mut deriver,

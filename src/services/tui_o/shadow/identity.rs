@@ -198,19 +198,16 @@ pub fn record_is_compact_summary(record: &Value) -> bool {
 fn claude_user(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     let native = record.get("isMeta") != Some(&Value::Bool(true))
         && (identity_version < 7 || !record_is_compact_summary(record));
-    match record
-        .get("message")
-        .and_then(|message| message.get("content"))
-    {
+    match record.pointer("/message/content") {
         Some(Value::String(text)) if native => vec![RecordFact::Prompt(true, text.clone())],
         Some(Value::Array(items)) => {
             let is_result = |item: &&Value| str_at(item, "type") == Some("tool_result");
-            let results = items.iter().filter(is_result).map(claude_tool_result);
-            let mut facts: Vec<RecordFact> = results.collect();
+            let results = items.iter().filter(is_result);
+            let mut facts: Vec<_> = results.filter_map(claude_tool_result).collect();
             if native && !items.iter().all(|item| is_result(&item)) {
-                let texts: Vec<&str> = items
+                let texts: Vec<_> = items
                     .iter()
-                    .filter_map(|item| str_at(item, "text"))
+                    .filter_map(|item| item["text"].as_str())
                     .collect();
                 facts.push(RecordFact::Prompt(true, texts.join("\n")));
             }
@@ -220,9 +217,9 @@ fn claude_user(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     }
 }
 
-fn claude_tool_result(item: &Value) -> RecordFact {
+fn claude_tool_result(item: &Value) -> Option<RecordFact> {
     let Some(id) = str_at(item, "tool_use_id").filter(|id| !id.is_empty()) else {
-        return blocked("tool_result without tool_use_id");
+        return Some(blocked("tool_result without tool_use_id"));
     };
     let content = match (item.get("is_error"), item.get("content")) {
         (Some(Value::Bool(true)), Some(Value::String(text))) => payload(text),
@@ -236,7 +233,16 @@ fn claude_tool_result(item: &Value) -> RecordFact {
         (Some(Value::Bool(true)), _) => payload(""),
         _ => UnitContent::Excluded("normal_tool_result"),
     };
-    RecordFact::Unit(id.to_owned(), UnitKind::ToolResult, content)
+    const MISSING: &str =
+        "[Tool call interrupted: the session ended before this call's result was recorded]";
+    if matches!(&content, UnitContent::Payload(text) if text.trim() == MISSING) {
+        return None;
+    }
+    Some(RecordFact::Unit(
+        id.to_owned(),
+        UnitKind::ToolResult,
+        content,
+    ))
 }
 
 fn codex(record: &Value, identity_version: u32) -> Vec<RecordFact> {

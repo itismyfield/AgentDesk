@@ -2155,6 +2155,10 @@ async fn codex_exit_mid_turn(status_written: bool, core: Option<&FakeCore>) {
         json!({"type":"response_item","payload":{"type":"message","role":"user",
             "internal_chat_message_metadata_passthrough":{"turn_id":"one"},
             "content":[{"type":"input_text","text":"한국어 원본 입력"}]}}),
+        json!({"type":"turn_context","payload":{"turn_id":"one","model":"gpt-6.2-sol"}}),
+        json!({"type":"response_item","payload":{"type":"custom_tool_call","id":"c","call_id":"run",
+            "name":"exec","input":"await tools.exec_command({cmd:'sleep 90'})"}}),
+        json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"run"}}),
     ] {
         writeln!(file, "{row}").unwrap();
     }
@@ -2186,6 +2190,7 @@ async fn codex_exit_mid_turn(status_written: bool, core: Option<&FakeCore>) {
     let notices = exit_notices(&pool, channel).await;
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert!(notices[0].contains("작업이 끝나 답변이 멈췄어요"));
+    assert_interrupted(false, &notices[0], &capture.posts.to(channel)[0]);
     let next = NextCodexLaunch(hosted_resume(&shared, turn.channel_id).await.unwrap());
     let at = record.location.as_ref().unwrap();
     let launch = launch_of_for_test(

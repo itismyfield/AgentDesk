@@ -12,13 +12,15 @@ use crate::services::chat::session_transition::SessionTransitionLease;
 use crate::services::claude::hosted_turn::{HoldRelease, release_hold};
 use crate::services::codex::hosted_turn::restart_intent;
 use crate::services::session_host::registry::end_left;
+use crate::services::tui_o::writer::actor::TurnInfo;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, OriginalGroup,
 };
-use crate::services::turn_summary_line::{Footer, Outcome, quota::legacy_started, render};
+use crate::services::turn_summary_line::{Outcome, quota};
 
 pub(super) struct Exited<'a> {
     pub nonce: &'a str,
+    pub turn: Option<&'a TurnInfo>,
     pub current: Option<(&'a HostedObservation, &'a HostedExecution)>,
     pub attempts: Vec<(AttemptId, Ticket)>,
 }
@@ -73,11 +75,12 @@ impl Exited<'_> {
         let mut ended = Vec::new();
         let mut responding = false;
         let mut notify = false;
-        let mut footer = Footer::default();
+        let mut info = TurnInfo::default();
+        let mut ended_at = None;
         for (id, ticket) in self.attempts {
             if let Some(input) = settlement.attempt(&id)
                 && !settlement.native_control_ends(&id)
-                && state.native_ticket(&id) == Some(ticket)
+                && state.native_ticket(&id).as_ref() == Some(&ticket)
             {
                 let replied = match input.phase {
                     AttemptPhase::Receipted { .. } => true,
@@ -96,12 +99,20 @@ impl Exited<'_> {
                     if live.is_some()
                         && let Some(e) = episode
                         && e.generation == shared.restart.current_generation
-                        && let Some(ctx) = e.extra.get("execution")
-                        && let Some(raw) = ctx["started_at"].as_str()
-                        && let Some(start) = raw.parse().ok().or_else(|| legacy_started(raw))
                     {
-                        let elapsed = chrono::Utc::now() - start;
-                        footer.elapsed_ms = elapsed.num_milliseconds().try_into().ok();
+                        ended_at = Some(chrono::Utc::now());
+                        if let Some((source, turn)) = ticket.source.as_ref().zip(self.turn)
+                            && turn.offset >= source.offset
+                            && turn.source == Some(super::source_id(source))
+                        {
+                            info = turn.clone();
+                        }
+                        if info.started.is_none()
+                            && let Some(ctx) = e.extra.get("execution")
+                            && let Some(raw) = ctx["started_at"].as_str()
+                        {
+                            info.started = raw.parse().ok().or_else(|| quota::legacy_started(raw));
+                        }
                     }
                 }
                 ended.push((id, attr.original_group()));
@@ -111,7 +122,7 @@ impl Exited<'_> {
             return Ok(ended);
         }
         if notify {
-            let body = render(Outcome::Interrupted, footer);
+            let body = info.render(Outcome::Interrupted, ended_at, || None, None);
             retained_notice::provider_exit(pool, provider, channel.get(), nonce, &body).await?;
         }
         if let Some((row, record)) = live {

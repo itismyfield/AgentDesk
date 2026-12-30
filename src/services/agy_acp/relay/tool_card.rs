@@ -67,10 +67,8 @@ impl Tool {
                 && !self.input.contains_key("cmd")
         });
         let status = match self.status.as_deref() {
-            Some("completed") if script => '·',
-            Some("completed") => '✓',
+            Some("completed") if !script => '✓',
             Some("failed") => '✗',
-            Some("cancelled" | "canceled") => '·',
             _ => '?',
         };
         let listing = fallback_title.and_then(listing_summary);

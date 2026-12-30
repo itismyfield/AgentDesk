@@ -78,19 +78,12 @@ fn accuracy_codex_rollout_code_mode_and_spawn_launch_card() {
 #[test]
 fn code_mode_exec_status_line_resolves_the_card_result() {
     let failed_command = "{\"exit_code\":1,\"output\":\"error: could not compile\"}";
+    let completed = "Script completed\nWall time 0.1 seconds\nOutput:";
     for (header, is_error, expected) in [
-        (
-            "Script completed\nWall time 0.1 seconds\nOutput:",
-            None,
-            '·',
-        ),
-        (
-            "Script completed\nWall time 0.1 seconds\nOutput:",
-            Some(true),
-            '✗',
-        ),
+        (completed, None, '?'),
+        (completed, Some(true), '✗'),
         ("Script failed\nWall time 0.1 seconds\nOutput:", None, '✗'),
-        ("Script completed later", None, '·'),
+        ("Script completed later", None, '?'),
     ] {
         let mut derive = deriver();
         derive.derive(&record(json!({"type":"response_item","payload":{
@@ -177,32 +170,32 @@ fn a_failed_command_marks_the_script_that_started_it() {
             "passed",
             vec![command(1, "exec-a", 1, 0)],
             vec![],
-            ['·', '·'],
+            ['?', '?'],
         ),
         (
             "failed",
             vec![command(1, "exec-a", 1, 1)],
             vec![],
-            ['✗', '·'],
+            ['✗', '?'],
         ),
         (
             "failed then passed",
             vec![command(1, "exec-a", 1, 1), command(1, "exec-b", 1, 0)],
             vec![],
-            ['✗', '·'],
+            ['✗', '?'],
         ),
-        ("late", vec![], vec![command(4, "exec-a", 4, 1)], ['·', '✗']),
+        ("late", vec![], vec![command(4, "exec-a", 4, 1)], ['?', '✗']),
         (
             "late, after the next script",
             vec![],
             vec![command(4, "exec-a", 1, 1)],
-            ['✗', '·'],
+            ['✗', '?'],
         ),
         (
             "typed by the user",
             vec![command(1, "48466af3", 1, 1)],
             vec![command(4, "48466af3", 4, 1)],
-            ['·', '·'],
+            ['?', '?'],
         ),
     ];
     for (name, during, after, expected) in cases {

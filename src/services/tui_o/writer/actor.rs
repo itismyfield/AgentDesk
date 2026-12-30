@@ -10,6 +10,7 @@ use super::binding::BindingEvents;
 use super::deliver::{ChannelWriter, Step, StopCause};
 use super::pieces::{Derived, UnitDeriver};
 use super::rotation::{Owe, Sources};
+pub use super::turn_summary::TurnInfo;
 use super::{AlarmSink, DeliveryLease, DiscordPort, ReaderConfig, WriterAlarm, WriterConfig};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey};
 use crate::services::tui_o::store::rotation::Boundary;
@@ -38,6 +39,7 @@ where
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Undelivered {
+    pub turn: Option<TurnInfo>,
     pub unresolved: usize,
     pub cleared_rejection: bool,
     pub owed: usize,
@@ -50,6 +52,12 @@ pub struct Undelivered {
     pub asked: u64,
     pub posting: usize,
     pub captured: Vec<(std::path::PathBuf, (u64, u64), u64)>,
+}
+
+impl Undelivered {
+    pub fn remaining(&self) -> Option<usize> {
+        (!self.cleared_rejection).then_some(self.unresolved)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -621,6 +629,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     .retired_lineage_pending(store, &source_key(&link.source))
         });
         Some(Undelivered {
+            turn: self.deriver.summary.as_ref().and_then(|s| s.info()),
             unresolved: store.ledger().unresolved_count(),
             cleared_rejection: store.ledger().has_cleared_rejection(),
             owed,
