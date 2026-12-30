@@ -67,6 +67,7 @@ class Switch:
         self.commands = {}
         self.rows = {}
         self.times = {}
+        self.batch_reported = False
 
     def connect(self, restart=None):
         admitted = driver.admit(self.base, self.instance, deadline, acp_agents=True)
@@ -99,15 +100,16 @@ class Switch:
         box = self.mailbox(C)
         return box and str(box.get("active_user_message_id")) == msg and box.get("has_cancel_token")
 
+    def bound_session(self, provider, old=None):
+        binding = self.get(f"agents/{self.channel}/session-evidence")
+        require(binding["channel_id"] == self.channel and binding["agent_id"] == C
+                and binding["provider"] == provider, "selected-provider")
+        sid = binding.get("raw_provider_session_id")
+        if sid and sid != old and binding.get("session_key"):
+            return sid, binding["session_key"]
+
     def session(self, provider, old=None):
-        def read():
-            binding = self.get(f"agents/{self.channel}/session-evidence")
-            require(binding["channel_id"] == self.channel and binding["agent_id"] == C
-                    and binding["provider"] == provider, "selected-provider")
-            sid = binding.get("raw_provider_session_id")
-            if sid and sid != old and binding.get("session_key"):
-                return sid, binding["session_key"]
-        return until(read, "session-identity", 12)
+        return until(lambda: self.bound_session(provider, old), "session-identity", 12)
 
     def send(self, text):
         global last_message
@@ -124,20 +126,64 @@ class Switch:
         self.expected[marker] = (name, provider, result)
         return msg
 
+    def answer_body(self, row):
+        body = self.relay.relay_body(row)
+        if (body and row["author"]["id"] in (self.bots[C], self.bots[X]) and
+                (row.get("content") or "").startswith("-# 💭 생각\n") and
+                not (row.get("message_reference") or {}).get("message_id")):
+            return None
+        return body
+
+    def transcripts(self):
+        return self.get(f"agents/{C}/transcripts?channel_id={self.channel}&limit=20&events=summary")["transcripts"]
+
+    def batch_evidence(self, source, turns=None):
+        self.batch_reported = True
+        try:
+            markers = {name: key for key, (name, _, _) in self.expected.items()}
+
+            def counts(body):
+                return " ".join(f"{tag}={body.count(markers[name])}" for tag, name in
+                                (("H", "batch"), ("D", "batch-end"), ("S", "batch-a"), ("B", "batch-b"))
+                                if name in markers)
+
+            print(f"batch-a source={source} first={self.answers.get('batch-a', 0)}", flush=True)
+            for mid, row in sorted(self.rows.items(), key=lambda pair: int(pair[0])):
+                author = (row.get("author") or {}).get("id")
+                role = next((p for p in (C, X) if author == self.bots[p]), None)
+                if not role or int(mid) <= int(self.sent["batch"]):
+                    continue
+                ref = (row.get("message_reference") or {}).get("message_id") or 0
+                body = self.answer_body(row) or ""
+                raw = (row.get("content") or "").count(markers["batch-a"])
+                print(f"batch-a reply={mid} bot={role} ref={ref} edited={int(bool(row.get('edited_timestamp')))} "
+                      f"{counts(body)} raw_S={raw}", flush=True)
+            if turns is None:
+                turns = self.transcripts()
+            for name in ("batch", "batch-a", "batch-b"):
+                if name in self.sent:
+                    mid = self.sent[name]
+                    found = [t for t in turns if t["turn_id"] == f"discord:{self.channel}:{mid}"]
+                    body = "\n".join(t.get("assistant_message") or "" for t in found)
+                    print(f"batch-a turn={name} input={mid} rows={len(found)} {counts(body)}", flush=True)
+            for turn in turns:
+                body = turn.get("assistant_message") or ""
+                if turn["turn_id"].startswith("claude-run:") and any(
+                        markers[name] in body for name in ("batch-end", "batch-a")):
+                    print(f"batch-a turn=claude-run {counts(body)}", flush=True)
+        except Exception as error:
+            print("batch-a evidence unavailable", type(error).__name__, flush=True)
+
     def scan(self):
         global last_message
         rows = self.client.messages(self.channel, self.after)
         require(len(rows) < 100, "observation-overflow")
         self.rows.update((row["id"], row) for row in rows)
         for row in rows:
-            body = self.relay.relay_body(row)
+            body = self.answer_body(row)
             if not body:
                 continue
             author = row["author"]["id"]
-            if (author in (self.bots[C], self.bots[X]) and
-                    (row.get("content") or "").startswith("-# 💭 생각\n") and
-                    not (row.get("message_reference") or {}).get("message_id")):
-                continue
             for marker, (name, provider, result) in self.expected.items():
                 if marker not in body:
                     continue
@@ -147,8 +193,10 @@ class Switch:
                     print(f"answer {name} reply={row['id']} expected={provider} actual={role}", flush=True)
                     raise Failure("wrong-bot")
                 require(int(row["id"]) > int(self.sent[name]), "early-reply")
-                require(body.count(marker) == 1 and self.answers.get(name, row["id"]) == row["id"],
-                        "duplicate-" + name)
+                if body.count(marker) != 1 or self.answers.get(name, row["id"]) != row["id"]:
+                    if name in ("batch-a", "batch-end") and "batch-a" in self.sent:
+                        self.batch_evidence("scan")
+                    raise Failure("duplicate-" + name)
                 if result:
                     result(body.strip(), marker)
                 self.answers[name] = row["id"]
@@ -203,8 +251,8 @@ class Switch:
         last_message = self.sent[name]
         turn = f"discord:{self.channel}:{self.sent[name]}"
         def recorded():
-            data = self.get(f"agents/{C}/transcripts?channel_id={self.channel}&limit=20&events=summary")
-            found = [r for r in data["transcripts"] if r["turn_id"] == turn]
+            turns = self.transcripts()
+            found = [r for r in turns if r["turn_id"] == turn]
             if not found:
                 return False
             require(len(found) == 1 and found[0]["provider"] == provider and found[0]["channel_id"] == self.channel,
@@ -214,7 +262,9 @@ class Switch:
                 require(found[0]["assistant_message"].count(marker) == 1, "turn-body-" + key)
             if joined:
                 other = f"discord:{self.channel}:{self.sent[joined]}"
-                require(all(r["turn_id"] != other for r in data["transcripts"]), "duplicate-" + joined)
+                if any(r["turn_id"] == other for r in turns):
+                    self.batch_evidence("proof", turns)
+                    raise Failure("duplicate-" + joined)
             return background or self.idle(provider)
         until(recorded, "turn-unsettled-" + name, 15)
 
@@ -239,14 +289,17 @@ class Switch:
         global last_message
         name = "reboot" if restart else "batch"
         hold, done = "H" + word(), "D" + word()
-        seconds = 26 if restart else 19
+        waits = (6, 6, 7, 7) if restart else (6, 6, 7)
+        commands = ", ".join(f"'sleep {seconds}'" for seconds in waits)
         active = self.send(
             "I'm testing message delivery while this channel is busy. I need a real foreground task "
             "between two short status messages so I can check whether queued messages survive a switch. "
-            f"Output only the concatenation of 'H' and '{hold[1:]}' now. Then run Bash once in the foreground "
-            f"with run_in_background=false: sleep {seconds}. After it ends, output only the concatenation of "
-            f"'D' and '{done[1:]}'. If a follow-up requesting an S prefix arrives during the task, "
-            "include both the D and the S codes in your final reply. Do not start a background job.")
+            f"Output only the concatenation of 'H' and '{hold[1:]}' now. Then make {len(waits)} separate "
+            f"foreground Bash calls with run_in_background=false in this order: {commands}. "
+            "Wait for each result before making the next call. Never combine or parallelize calls. "
+            "Finish the sequence even if a follow-up arrives. No intermediate text. "
+            f"Only after the last call, output the concatenation of 'D' and '{done[1:]}'. "
+            "If a follow-up asks for an S code, include it once beside D in that same final reply.")
         self.sent[name] = active
         self.expected[hold] = (name, C, None)
         self.expected[done] = (name + "-end", C, None)
@@ -298,8 +351,8 @@ class Switch:
             with ThreadPoolExecutor(max_workers=1) as observer:
                 previous = observer.submit(switch_when_queued)
                 first = self.question(item, X,
-                    "nothing else for a standalone reply. If you are still running the foreground "
-                    "task, include this code alongside the requested D code at the end. No extra tools.",
+                    "nothing else for a standalone reply. During the foreground sequence, finish all "
+                    "remaining calls first and include this code only once alongside D at the end.",
                     exact(item, ""), marker=marker)
                 observed, command = previous.result()
             if observed is None:
@@ -342,6 +395,8 @@ class Switch:
         if joined:
             self.wait_answer(joined)
         self.proof(name + "-end", C, joined=joined)
+        require((self.times[name + "-end"] - self.times[name]).total_seconds() >= sum(waits),
+                "short-foreground-task")
         if restart:
             self.ask("still", X, "nothing. No tools.", "")
         self.old_x, _ = self.session(X)
@@ -412,7 +467,7 @@ class Switch:
         self.select(C)
         if stage == "idle":
             return
-        if stage == "clear":
+        if stage == "clear" or not self.bound_session(C):
             amber = word()
             self.ask("prepare-c", C, f"' AMBER {amber}'. Remember AMBER.", " AMBER " + amber)
         self.choose(C, X)
@@ -437,6 +492,8 @@ class Switch:
                 completed.append(stage)
             finally:
                 durations[stage] = time.monotonic() - begin
+                if stage == "busy" and "batch-a" in self.sent and not self.batch_reported:
+                    self.batch_evidence("audit" if stage in completed else "failure")
 
 
 def exact(name, suffix):
@@ -510,7 +567,8 @@ def one(instance, stage):
         label = "UNOBSERVED" if rc == 2 else "FAIL"
         failure = f"stage={stage} reason={reason(error)} part={phase}"
         print(f"{label} switch {failure} message={last_message or 'none'} {elapsed()}", flush=True)
-        server_tail(probe)
+        if str(error) not in ("duplicate-batch-a", "duplicate-batch-end"):
+            server_tail(probe)
     finally:
         signal.alarm(0)
         if original is not None:
