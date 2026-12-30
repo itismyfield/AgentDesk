@@ -841,9 +841,10 @@ mod pre_key {
                     "our input",
                 )
             };
-            let failure = failure
-                .finish_attempt(&turn, Err(Failure::before_key(HELD)), None)
-                .unwrap_err();
+            let failure = tokio::task::block_in_place(|| {
+                failure.finish_attempt(&turn, Err(Failure::before_key(HELD)), None)
+            })
+            .unwrap_err();
             assert!(failure.proof().surely_unsent());
             assert_eq!(failure.as_str(), HELD);
 

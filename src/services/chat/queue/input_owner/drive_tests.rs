@@ -136,6 +136,7 @@ fn handoff_through(
                         (
                             owner,
                             GrantFence::new(Default::default(), Default::default()),
+                            std::sync::Arc::new(|| false),
                         ),
                     )
                     .await?

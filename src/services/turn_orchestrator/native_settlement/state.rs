@@ -1944,6 +1944,16 @@ impl ChannelStore {
         mailbox: &ChannelMailboxHandle,
         key: &AttemptRef,
     ) -> Result<(), StoreError> {
+        self.finish_unissued(mailbox, key, false).await
+    }
+
+    #[cfg(unix)]
+    pub async fn finish_unissued(
+        &mut self,
+        mailbox: &ChannelMailboxHandle,
+        key: &AttemptRef,
+        stopped: bool,
+    ) -> Result<(), StoreError> {
         if self.settlement().pending.is_some() {
             self.resume_publication().await?;
         }
@@ -1963,7 +1973,7 @@ impl ChannelStore {
             return mailbox
                 .v2_request(move |slot| {
                     let queue = slot.as_mut().ok_or("native queue owner unavailable")?;
-                    queue.release_reserved(&key).map(drop)
+                    queue.finish_reserved(&key, stopped).map(drop)
                 })
                 .await
                 .map_err(StoreError::Reservation);
@@ -1972,9 +1982,18 @@ impl ChannelStore {
         match input.phase {
             Planned { .. } | Bound { .. } if attr.channel.is_some() => {
                 let restored = attr.planned_epoch != 0 && attr.planned_epoch < state.epoch();
-                self.abandon_unarmed(id.clone(), restored).await?;
+                if stopped && !restored && !state.control_holds_input(&id, input) {
+                    self.commit_event(SettlementEvent::ConfirmNativeRefusal(NativeRefusal {
+                        attempt: id.clone(),
+                        debt: NoKeyQueueDebt::Cancelled,
+                    }))
+                    .await?;
+                } else {
+                    self.abandon_unarmed(id.clone(), restored).await?;
+                }
             }
             Abandoned { .. } if attr.queue_refusal == Some(NoKeyQueueDebt::Interrupted) => (),
+            NotSent { .. } if attr.queue_refusal == Some(NoKeyQueueDebt::Cancelled) => (),
             _ => return Ok(()),
         }
         self.finish_return(mailbox, &id).await

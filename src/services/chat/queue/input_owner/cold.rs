@@ -14,10 +14,11 @@ use std::sync::{
 };
 
 pub(super) type NativeOwner = Arc<crate::services::chat::native_owners::ChannelOwner>;
+pub type UserStop = Arc<dyn Fn() -> bool + Send + Sync>;
 
 #[derive(Clone)]
 pub(super) enum Settler {
-    Native(NativeOwner, GrantFence),
+    Native(NativeOwner, GrantFence, UserStop),
     #[cfg(any(test, feature = "test-support"))]
     Unowned(std::sync::Arc<dyn Fn() -> u64 + Send + Sync>),
 }
@@ -139,7 +140,7 @@ pub(super) async fn observe<O: Send + 'static>(
         .await
         .map_err(|detail| ColdFailure::BeforeLeaf(BeforeEffect::Other(detail)))?;
     let (permit, settled, fence) = match settler {
-        Settler::Native(owner, shutdown) => {
+        Settler::Native(owner, shutdown, _) => {
             let mut store = owner.lock().await;
             let (id, permit) = store
                 .prepare_first_key(mailbox, &key, &original, now)

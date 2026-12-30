@@ -105,21 +105,11 @@ impl Producer {
                     &owner,
                 ))
             })();
-            let result = match prepared {
-                Ok(()) => leaf(frame),
-                Err(error) => {
-                    scope::vetoed(error.as_str());
-                    Ok(effect::Completion::NotSent(error))
-                }
-            };
-            if producer
-                .actor
-                .as_deref()
-                .is_some_and(CancelToken::user_stopped)
-            {
-                scope::observe_user_stop();
+            if let Err(error) = prepared {
+                scope::vetoed(error.as_str());
+                return Ok(effect::Completion::NotSent(error));
             }
-            result
+            leaf(frame)
         })
     }
 
@@ -143,6 +133,7 @@ impl Producer {
                 .channel(producer.key.channel_id.get())
                 .await
                 .map_err(Failure::before_key)?;
+            let actor = producer.actor.clone();
             pump::submit_channel_front(
                 mailbox,
                 front,
@@ -150,7 +141,11 @@ impl Producer {
                 producer.intent.clone(),
                 clock,
                 producer.wrap_channel(leaf, owner.clone()),
-                (owner, producer.shared.restart.grant_fence()),
+                (
+                    owner,
+                    producer.shared.restart.grant_fence(),
+                    Arc::new(move || actor.as_deref().is_some_and(CancelToken::user_stopped)),
+                ),
             )
             .await
         }

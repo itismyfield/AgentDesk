@@ -82,13 +82,13 @@ async fn release(
     failure: &ColdFailure,
 ) -> Result<(), String> {
     let died = matches!(failure, ColdFailure::Worker(_));
-    let owner = match settler {
-        Settler::Native(owner, _) => owner,
+    let (owner, stopped) = match settler {
+        Settler::Native(owner, _, stopped) => (owner, stopped),
         #[cfg(any(test, feature = "test-support"))]
         Settler::Unowned(clock) => return unowned::release(mailbox, key, died, clock()).await,
     };
     let mut store = owner.lock().await;
-    let mut ended = store.release_unissued(mailbox, &key).await;
+    let mut ended = store.finish_unissued(mailbox, &key, stopped()).await;
     if died && ended.is_ok() {
         ended = store.recover_no_first_keys(mailbox).await;
     }
@@ -139,9 +139,12 @@ pub(super) async fn run_with_owner(
             || outcome.refused_by_shutdown
             || matches!(&completion, Completion::Held(_));
         let refused = matches!(&completion, Completion::Refused(_));
-        let stopped = proof.hosted_user_stop();
         let native_ticket = if let Some(native) = outcome.settled.native() {
             let mut store = native.owner.lock().await;
+            let stopped = matches!(&settler, Settler::Native(_, _, stopped) if stopped());
+            if stopped {
+                proof.mark_user_stop();
+            }
             let ticket = store
                 .native_ticket(&native.id)
                 .ok_or("native no-key ticket unavailable")?;

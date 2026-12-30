@@ -25,7 +25,6 @@ struct Scope {
     known_before: AtomicBool,
     keyed: AtomicBool,
     stopped: AtomicBool,
-    hosted_stop: AtomicBool,
     holder: crate::services::tui_input::writer_lease::Holder,
     writer: Mutex<Option<String>>,
     refused: Mutex<Option<submission_fence::PreSubmitPersistenceRefused>>,
@@ -43,11 +42,6 @@ pub(crate) fn record_preparation_watch(probe: PreparationWatch) {
             .preparation_watch
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(probe);
-    }
-}
-pub fn observe_user_stop() {
-    if let Some(scope) = current() {
-        scope.hosted_stop.store(true, Ordering::SeqCst);
     }
 }
 
@@ -313,7 +307,6 @@ pub fn capture_owner_scope<R>(
         known_before: AtomicBool::new(false),
         keyed: AtomicBool::new(false),
         stopped: AtomicBool::new(false),
-        hosted_stop: AtomicBool::new(false),
         holder: Default::default(),
         writer: Mutex::new(None),
         refused: Mutex::new(None),
@@ -339,7 +332,7 @@ pub fn capture_owner_scope<R>(
                 .take()
                 .map(|probe| (scope.channel, probe)),
             attempt,
-            hosted_stop: scope.hosted_stop.load(Ordering::SeqCst),
+            hosted_stop: false,
             reason: scope
                 .refused
                 .lock()
@@ -421,6 +414,9 @@ impl NotSentProof {
         &self.reason
     }
 
+    pub fn mark_user_stop(&mut self) {
+        self.hosted_stop = true;
+    }
     pub fn hosted_user_stop(&self) -> bool {
         self.hosted_stop
     }

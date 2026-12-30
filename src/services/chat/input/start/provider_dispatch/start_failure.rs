@@ -355,7 +355,7 @@ impl Failure {
         }
         let proof = error.proof();
         let unsent = !self.recovery.repaired() && !bound && proof.no_key();
-        if !turn.cancel.is_completion_cleanup() && turn.cancel.user_stopped() {
+        if turn.cancel.user_stopped() {
             let settled = tokio::runtime::Handle::current()
                 .block_on(self.finish_claim(TerminalOutcome::Cancelled))?;
             return settled.map(drop).ok_or(error);
