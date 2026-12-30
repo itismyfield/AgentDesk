@@ -147,7 +147,7 @@ struct Segment {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct SourceSpool {
+pub(in crate::services::tui_o) struct SourceSpool {
     pub(super) cursor: Cursor,
     settled_replay: Option<super::ledger::settlement::SettledReplayProof>,
     spool_tip: Option<SpoolTip>,
@@ -156,6 +156,21 @@ pub(super) struct SourceSpool {
 }
 
 impl SourceSpool {
+    pub(in crate::services::tui_o) fn for_each_frame(
+        &self,
+        mut visit: impl FnMut(SpoolFrame, u32),
+    ) -> Result<(), StoreError> {
+        let through = self.cursor.captured_through;
+        for segment in &self.segments {
+            scan_segment(&segment.path, |frame| {
+                if frame.end() <= through {
+                    visit(frame, segment.identity_version);
+                }
+            })?;
+        }
+        Ok(())
+    }
+
     pub(super) fn cursor_document<'a>(&'a self, cursor: &'a Cursor) -> CursorDocument<'a> {
         CursorDocument {
             cursor,
@@ -842,16 +857,26 @@ impl ChannelStore {
                 .sources
                 .get(&source_key(source))
                 .ok_or_else(|| rejected("source not attached"))?;
-            let through = spool.cursor.captured_through;
-            for segment in &spool.segments {
-                scan_segment(&segment.path, |frame| {
-                    if frame.end() <= through {
-                        visit(frame, segment.identity_version, &store.ledger);
-                    }
-                })?;
-            }
-            Ok(())
+            spool.for_each_frame(|frame, version| visit(frame, version, &store.ledger))
         })
+    }
+
+    pub(in crate::services::tui_o) async fn read_spool<T: Send + 'static>(
+        &mut self,
+        source: &SourceId,
+        read: impl FnOnce(&SourceSpool) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
+        let spool = self.mutate(|store| {
+            store
+                .sources
+                .get(&source_key(source))
+                .cloned()
+                .ok_or_else(|| rejected("source not attached"))
+        })?;
+        let result = tokio::task::spawn_blocking(move || read(&spool))
+            .await
+            .map_err(|error| rejected(&error.to_string()))?;
+        self.mutate(|_| result)
     }
 
     pub(in crate::services::tui_o) fn settled_replay_allows_gc(&self, source: &SourceId) -> bool {

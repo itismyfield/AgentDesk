@@ -66,8 +66,8 @@ fn resume_time_live_replay_accepts_mtime_advanced_during_replay() {
     );
 }
 
-#[test]
-fn resume_time_long_replay_checks_the_eof_boundary_and_reports_future_times() {
+#[tokio::test]
+async fn resume_time_long_replay_checks_the_eof_boundary_and_reports_future_times() {
     for future in [false, true] {
         let (h, path, source, bindings) = retained();
         let sampled_at = SystemTime::now() - Duration::from_secs(60);
@@ -84,13 +84,15 @@ fn resume_time_long_replay_checks_the_eof_boundary_and_reports_future_times() {
             records: 0,
             owed: VecDeque::new(),
         };
-        let result = s.resume_with_clock(
-            &mut h.writer(),
-            &mut UnitDeriver::new(CHANNEL, ShadowProvider::Claude),
-            &mut owed,
-            sampled_at,
-            &|| checked_at,
-        );
+        let result = s
+            .resume_with_clock(
+                &mut h.writer(),
+                &mut UnitDeriver::new(CHANNEL, ShadowProvider::Claude),
+                &mut owed,
+                sampled_at,
+                &|| checked_at,
+            )
+            .await;
         assert!(owed.records >= 32);
         if future {
             let WriterAlarm::Halted { detail } = result.unwrap_err() else {

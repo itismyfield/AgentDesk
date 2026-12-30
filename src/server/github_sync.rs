@@ -12,7 +12,7 @@ const TRACING_TARGET: &str = "agentdesk::server";
 pub(super) async fn github_sync_loop(pg_pool: Arc<PgPool>, interval_minutes: u64) {
     use std::time::Duration;
 
-    if !crate::github::gh_available() {
+    if !crate::github::gh_available().await {
         tracing::warn!(target: TRACING_TARGET, "[github-sync] gh CLI not available — periodic sync disabled");
         return;
     }
@@ -68,7 +68,7 @@ pub(super) async fn github_sync_loop(pg_pool: Arc<PgPool>, interval_minutes: u64
                 continue;
             }
 
-            let issues = match crate::github::sync::fetch_issues(&repo.id) {
+            let issues = match crate::github::sync::fetch_issues(&repo.id).await {
                 Ok(i) => i,
                 Err(e) => {
                     tracing::warn!(target: TRACING_TARGET, "[github-sync] Fetch failed for {}: {e}", repo.id);

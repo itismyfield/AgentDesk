@@ -471,7 +471,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 self.owed.rotate_left(1);
             }
             progress.publish(self.progress());
-            self.exclude_released_backlog();
+            self.exclude_released_backlog().await;
             if self.writer.has_local_retry() {
                 return;
             }
@@ -639,7 +639,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         })
     }
 
-    fn read_sources(&mut self) -> Vec<UnitKey> {
+    async fn read_sources(&mut self) -> Vec<UnitKey> {
         if !super::restart_end::capture_current(
             &mut self.deriver,
             self.writer.channel(),
@@ -657,9 +657,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 .edits
                 .retain_visible(|key| ledger.excluded(key).is_none());
         }
-        let read = (self.sources.follow(writer))
-            .and_then(|()| self.sources.capture(writer, deriver, &mut self.owed))
-            .and_then(|()| self.sources.tend(writer));
+        let read = async {
+            self.sources.follow_async(writer).await?;
+            self.sources
+                .capture_async(writer, deriver, &mut self.owed)
+                .await?;
+            self.sources.tend(writer)
+        }
+        .await;
         if let Err(alarm) = read {
             self.writer.stop(alarm);
         }

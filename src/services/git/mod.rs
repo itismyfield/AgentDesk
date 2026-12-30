@@ -231,8 +231,22 @@ pub fn git_mainline_issue_numbers(repo_dir: &str) -> Result<Vec<i64>, String> {
     static ISSUE_RE: OnceLock<Regex> = OnceLock::new();
     let regex = ISSUE_RE.get_or_init(|| Regex::new(r"#(\d+)").expect("valid issue regex"));
     let branch = upstream_base_ref(repo_dir, BaseRefUse::IssueScan)?;
+    let tip = || {
+        GitCommand::new()
+            .repo(repo_dir)
+            .args(["rev-parse", "--verify", &branch])
+            .run_text()
+            .map_err(|error| error.to_string())
+    };
+    let revision = tip()?;
     let output = git_command()
-        .args(["log", "--format=%s", "--first-parent", &branch, "--"])
+        .args([
+            "log",
+            "--format=%s",
+            "--first-parent",
+            revision.trim(),
+            "--",
+        ])
         .current_dir(repo_dir)
         .output()
         .map_err(|error| format!("git log {branch}: {error}"))?;
@@ -245,6 +259,9 @@ pub fn git_mainline_issue_numbers(repo_dir: &str) -> Result<Vec<i64>, String> {
         .captures_iter(&subjects)
         .filter_map(|capture| capture[1].parse().ok())
         .collect();
+    if tip()? != revision {
+        return Err(format!("mainline changed during issue scan: {branch}"));
+    }
     Ok(issues.into_iter().collect())
 }
 
