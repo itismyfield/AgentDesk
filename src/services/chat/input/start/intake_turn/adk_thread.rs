@@ -1,5 +1,5 @@
+use super::race_loss::ChannelInput;
 use super::*;
-use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 
 pub(super) type Route = crate::services::turn_orchestrator::QueuedRoute;
 
@@ -12,7 +12,7 @@ pub(super) async fn turn_binding(
     deps: &IntakeDeps<'_>,
     (channel, route): (ChannelId, Route),
     parent: Option<&(ChannelId, Option<String>)>,
-    (uploads, taken): (&mut PendingUploads, Option<(usize, bool)>),
+    input: &mut ChannelInput,
 ) -> Result<ResolvedThreadRoleBinding, Mismatch> {
     let shared = deps.shared;
     let data = shared.core.lock().await;
@@ -39,13 +39,10 @@ pub(super) async fn turn_binding(
     if matches == [Some(true); 3] {
         return Ok(binding);
     }
-    if let Some((count, cleared)) = taken {
-        let queued = uploads.split_off(count);
-        let original = std::mem::replace(uploads, queued);
-        shared
-            .return_intake_input(channel, (original, Some(cleared)))
-            .await;
-    }
+    input
+        .restore(shared, channel)
+        .await
+        .map_err(|error| Mismatch::KeepFront(error.to_string()))?;
     let reject = matches.contains(&Some(false))
         && crate::services::chat::e2e_channels::is_e2e_channel(channel);
     let refusal = if reject {
@@ -155,7 +152,7 @@ mod route_claim_tests {
                 shared: &shared,
                 token: "route-fixture",
             };
-            let mut uploads = PendingUploads::default();
+            let mut input = ChannelInput::default();
             let uncertain = turn_binding(
                 &deps,
                 (
@@ -167,7 +164,7 @@ mod route_claim_tests {
                     },
                 ),
                 None,
-                (&mut uploads, None),
+                &mut input,
             )
             .await;
             assert!(matches!(uncertain, Err(Mismatch::KeepFront(_))));

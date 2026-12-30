@@ -380,9 +380,18 @@ fn anthropic_rate_limit_response(
     Ok(buckets)
 }
 
+fn usage_client() -> anyhow::Result<&'static reqwest::Client> {
+    static CLIENT: std::sync::LazyLock<Result<reqwest::Client, reqwest::Error>> =
+        std::sync::LazyLock::new(|| {
+            reqwest::Client::builder()
+                .timeout(CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT)
+                .build()
+        });
+    CLIENT.as_ref().map_err(|error| anyhow::anyhow!("{error}"))
+}
+
 async fn fetch_anthropic_rate_limits(api_key: &str) -> Result<Buckets, anyhow::Error> {
-    let client = reqwest::Client::new();
-    let resp = client
+    let resp = usage_client()?
         .post("https://api.anthropic.com/v1/messages/count_tokens")
         .header("x-api-key", api_key)
         .header("anthropic-version", "2023-06-01")
@@ -398,10 +407,7 @@ async fn fetch_anthropic_rate_limits(api_key: &str) -> Result<Buckets, anyhow::E
 }
 
 pub(super) async fn fetch_claude_oauth_usage(token: &str) -> Result<Buckets, anyhow::Error> {
-    let client = reqwest::Client::builder()
-        .timeout(CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT)
-        .build()?;
-    let resp = client
+    let resp = usage_client()?
         .get("https://api.anthropic.com/api/oauth/usage")
         .header("accept", "application/json")
         .header("authorization", format!("Bearer {token}"))
@@ -489,8 +495,7 @@ fn parse_claude_oauth_usage_buckets(data: &serde_json::Value) -> Buckets {
 }
 
 pub(super) async fn fetch_codex_oauth_usage(token: &str) -> anyhow::Result<Buckets> {
-    let client = reqwest::Client::new();
-    let resp = client
+    let resp = usage_client()?
         .get("https://chatgpt.com/backend-api/codex/usage")
         .header("authorization", format!("Bearer {token}"))
         .header("user-agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -546,15 +551,22 @@ fn parse_codex_oauth_usage_buckets(data: &serde_json::Value) -> Buckets {
 }
 
 async fn fetch_openai_rate_limits_from(origin: &str, api_key: &str) -> anyhow::Result<Buckets> {
-    let response = reqwest::Client::new()
+    let response = usage_client()?
         .get(format!("{origin}/v1/models"))
         .header("authorization", format!("Bearer {api_key}"))
         .send()
         .await?;
 
-    Ok(header_buckets(response.headers(), |name, field| {
+    if !response.status().is_success() {
+        bail!("OpenAI usage API returned {}", response.status());
+    }
+    let buckets = header_buckets(response.headers(), |name, field| {
         format!("x-ratelimit-{field}-{name}")
-    }))
+    });
+    if buckets.is_empty() {
+        bail!("OpenAI usage response has no rate limit buckets");
+    }
+    Ok(buckets)
 }
 
 fn header_buckets(
@@ -662,6 +674,58 @@ mod tests {
 
     fn secs(value: u64) -> Duration {
         Duration::from_secs(value)
+    }
+
+    async fn usage_server(status: StatusCode, limit: bool) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = axum::Router::new().fallback(move || async move {
+            let mut headers = HeaderMap::new();
+            if limit {
+                headers.insert("x-ratelimit-limit-requests", "42".parse().unwrap());
+            }
+            (status, headers)
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{address}")
+    }
+
+    #[tokio::test]
+    async fn stalled_usage_request_releases_the_next_lookup() {
+        use super::fetch_openai_rate_limits_from as fetch;
+        let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", stalled.local_addr().unwrap());
+        let good = usage_server(StatusCode::OK, true).await;
+        tokio::time::timeout(
+            super::CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT + secs(2),
+            async {
+                let error = fetch(&origin, "test").await.unwrap_err();
+                assert!(
+                    error
+                        .downcast_ref::<reqwest::Error>()
+                        .is_some_and(reqwest::Error::is_timeout)
+                );
+                assert_eq!(fetch(&good, "test").await.unwrap()[0]["limit"], 42);
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn openai_failed_or_empty_usage_cannot_replace_valid_buckets() {
+        use super::fetch_openai_rate_limits_from as fetch;
+        let good = usage_server(StatusCode::OK, true).await;
+        assert_eq!(fetch(&good, "test").await.unwrap()[0]["limit"], 42);
+        for status in [
+            StatusCode::UNAUTHORIZED,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::OK,
+        ] {
+            let origin = usage_server(status, status != StatusCode::OK).await;
+            assert!(fetch(&origin, "test").await.is_err(), "{status}");
+        }
     }
 
     fn claude_only_host() -> crate::config::snapshot_reader_support::Fixture {

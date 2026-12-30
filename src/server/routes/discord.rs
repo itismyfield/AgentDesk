@@ -141,18 +141,19 @@ async fn ensure_channel_read_allowed(
     let token = (read.token)().ok_or_else(not_role_mapped)?;
 
     let client = adk_runtime::services::discord_http::build_discord_reqwest_client();
-    let channel_info = fetch_discord_channel_info(&client, read.api_base, &token, channel_id).await;
-    let channel_name = channel_info.as_ref().and_then(discord_channel_name);
+    let channel_info =
+        fetch_discord_channel_info(&client, read.api_base, &token, channel_id).await?;
+    let channel_name = discord_channel_name(&channel_info);
 
     if (read.mapped)(channel_id, channel_name) {
         record_mapped_channel(channel_id, channel_info);
         return Ok(());
     }
 
-    if let Some(parent_id) = channel_info.as_ref().and_then(thread_parent_id) {
+    if let Some(parent_id) = thread_parent_id(&channel_info) {
         let parent_info =
-            fetch_discord_channel_info(&client, read.api_base, &token, parent_id).await;
-        let parent_name = parent_info.as_ref().and_then(discord_channel_name);
+            fetch_discord_channel_info(&client, read.api_base, &token, parent_id).await?;
+        let parent_name = discord_channel_name(&parent_info);
         if (read.mapped)(parent_id, parent_name) {
             record_mapped_channel(channel_id, channel_info);
             return Ok(());
@@ -185,10 +186,8 @@ fn not_role_mapped() -> AppError {
     discord_error(StatusCode::FORBIDDEN, "channel not in role-map")
 }
 
-fn record_mapped_channel(channel_id: ChannelId, info: Option<Value>) {
-    if let Some(info) = info
-        && let Ok(channel) = serde_json::from_value::<Channel>(info)
-    {
+fn record_mapped_channel(channel_id: ChannelId, info: Value) {
+    if let Ok(channel) = serde_json::from_value::<Channel>(info) {
         let _ = crate::services::tui_o::cutover::record_discord_channel_read(
             channel_id.get(),
             channel_read(&channel).checked(channel_id),
@@ -207,15 +206,16 @@ async fn fetch_discord_channel_info(
     api_base: &str,
     token: &str,
     channel_id: ChannelId,
-) -> Option<Value> {
+) -> AppResult<Value> {
     let url = format!("{api_base}/channels/{}", channel_id.get());
-    admitted("read", discord_get(client, &url, token).send())
+    let response = admitted("read", discord_get(client, &url, token).send())
         .await
-        .ok()
-        .filter(|resp| resp.status().is_success())?
-        .json::<Value>()
-        .await
-        .ok()
+        .map_err(|_| request_failed())?;
+    let value = discord_read_outcome(channel_id.get(), response).await?;
+    if !value.is_object() {
+        return Err(decode_failed());
+    }
+    Ok(value)
 }
 
 fn discord_channel_name(payload: &Value) -> Option<&str> {
@@ -303,21 +303,18 @@ async fn read_channel_messages(
     params: &MessagesQuery,
     message_read_channel_ids: &[NonZeroU64],
 ) -> AppResult<Reply> {
+    let mut query_params = vec![("limit", params.limit.unwrap_or(10).min(100).to_string())];
+    for (key, value) in [("before", &params.before), ("after", &params.after)] {
+        if let Some(raw) = value.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if !raw.bytes().all(|c| c.is_ascii_digit()) || raw.parse::<NonZeroU64>().is_err() {
+                return Err(AppError::bad_request(format!("invalid {key} message id")));
+            }
+            query_params.push((key, raw.to_owned()));
+        }
+    }
     let work = async {
         ensure_channel_read_allowed(read, channel_id, message_read_channel_ids).await?;
-
         let token = (read.token)().ok_or_else(token_missing)?;
-
-        let limit = params.limit.unwrap_or(10).min(100);
-
-        let mut query_params: Vec<(&str, String)> = vec![("limit", limit.to_string())];
-        if let Some(before) = params.before.as_ref().and_then(snowflake_or_none) {
-            query_params.push(("before", before));
-        }
-        if let Some(after) = params.after.as_ref().and_then(snowflake_or_none) {
-            query_params.push(("after", after));
-        }
-
         let url = format!("{}/channels/{}/messages", read.api_base, channel_id.get());
 
         tracing::info!(
@@ -352,7 +349,16 @@ async fn fetch_channel_messages(
         );
         request_failed()
     })?;
-    channel_messages_outcome(channel_id, response).await
+    let status = response.status();
+    let body = discord_read_outcome(channel_id, response).await?;
+    if !body.is_array() {
+        return Err(discord_error(
+            StatusCode::BAD_GATEWAY,
+            "discord returned a non-array message list",
+        )
+        .with_context("upstream_status", status.as_u16()));
+    }
+    Ok(body)
 }
 
 fn channel_messages_timed_out(channel_id: u64) -> AppError {
@@ -360,10 +366,7 @@ fn channel_messages_timed_out(channel_id: u64) -> AppError {
     discord_error(StatusCode::GATEWAY_TIMEOUT, "discord request timed out")
 }
 
-async fn channel_messages_outcome(
-    channel_id: u64,
-    response: reqwest::Response,
-) -> AppResult<Value> {
+async fn discord_read_outcome(channel_id: u64, response: reqwest::Response) -> AppResult<Value> {
     let upstream_status = response.status();
     let header = |name: &str| {
         response
@@ -403,10 +406,10 @@ async fn channel_messages_outcome(
         "[#2723] channel_messages ← upstream"
     );
 
-    interpret_channel_messages_response(upstream_status, retry_after.as_deref(), body)
+    interpret_discord_response(upstream_status, retry_after.as_deref(), body)
 }
 
-fn interpret_channel_messages_response(
+fn interpret_discord_response(
     upstream_status: StatusCode,
     retry_after: Option<&str>,
     body: Option<Value>,
@@ -431,19 +434,7 @@ fn interpret_channel_messages_response(
         return Err(error);
     }
 
-    let Some(body) = body else {
-        return Err(decode_failed());
-    };
-
-    if !body.is_array() {
-        return Err(discord_error(
-            StatusCode::BAD_GATEWAY,
-            "discord returned a non-array message list",
-        )
-        .with_context("upstream_status", upstream_status.as_u16()));
-    }
-
-    Ok(body)
+    body.ok_or_else(decode_failed)
 }
 
 fn retry_after_seconds(raw: &str) -> Option<f64> {
@@ -471,15 +462,6 @@ fn json_retry_after_seconds(value: &Value) -> Option<f64> {
     }
 }
 
-fn snowflake_or_none(value: &String) -> Option<String> {
-    let trimmed = value.trim();
-    if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
-        Some(trimmed.to_string())
-    } else {
-        None
-    }
-}
-
 pub async fn channel_info(
     Path(channel_id_raw): Path<String>,
 ) -> AppResult<Json<DiscordChannelInfo>> {
@@ -488,13 +470,9 @@ pub async fn channel_info(
     ensure_channel_read_allowed(&DiscordRead::live(&base), channel_id, &[]).await?;
 
     let token = live_command_token().ok_or_else(token_missing)?;
-    let url = format!("{base}/channels/{}", channel_id.get());
     let client = adk_runtime::services::discord_http::build_discord_reqwest_client();
-    admitted("read", discord_get(&client, &url, &token).send())
-        .await
-        .map_err(|_| request_failed())?
-        .json::<DiscordChannelInfo>()
-        .await
+    let info = fetch_discord_channel_info(&client, &base, &token, channel_id).await?;
+    serde_json::from_value(info)
         .map(Json)
         .map_err(|_| decode_failed())
 }
@@ -806,6 +784,62 @@ mod tests {
             }
         }
         assert!(leaks.is_empty(), "{leaks:?}");
+    }
+
+    #[tokio::test]
+    async fn discord_channel_lookup_preserves_upstream_status_and_retry_hint() {
+        let base = serve_routes(&[
+            ("/channels/11",0,THREAD),
+            ("/channels/22",0,b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1.5\r\nContent-Length: 2\r\n\r\n{}"),
+            ("/channels/33",0,b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"),
+        ]).await;
+        let read = DiscordRead {
+            api_base: &base,
+            deadline: Duration::from_secs(3),
+            token: || Some("token".into()),
+            mapped: |_, _| false,
+        };
+        let error = ensure_channel_read_allowed(&read, ChannelId::new(11), &[])
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(error.context()["retry_after"], 1.5);
+        assert_eq!(
+            read_status(&base, 33, 3000).await,
+            Some((StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Discord))
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_message_cursors_never_return_the_latest_page() {
+        let base = serve_routes(&[("/channels/22/messages", 0, MSGS)]).await;
+        let read = DiscordRead {
+            api_base: &base,
+            deadline: Duration::from_secs(3),
+            token: || Some("token".into()),
+            mapped: |_, _| true,
+        };
+        for (before, after, invalid) in [
+            ("abc", "", "before"),
+            ("", "0", "after"),
+            ("1", "18446744073709551616", "after"),
+            ("+1", "", "before"),
+            (" ", "18446744073709551615", ""),
+        ] {
+            let query = MessagesQuery {
+                limit: None,
+                before: Some(before.into()),
+                after: Some(after.into()),
+            };
+            let response = read_channel_messages(&read, ChannelId::new(22), &query, &[]).await;
+            if invalid.is_empty() {
+                assert_eq!(response.unwrap().1.0["messages"][0]["id"], "1");
+            } else {
+                let error = response.unwrap_err();
+                assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+                assert!(error.message().contains(invalid));
+            }
+        }
     }
 
     #[tokio::test]

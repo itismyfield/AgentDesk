@@ -95,6 +95,7 @@ impl MementoBackend {
     fn mcp_request(&self, config: &MementoRuntimeConfig) -> reqwest::RequestBuilder {
         MEMENTO_HTTP_CLIENT
             .post(mcp_url(&config.endpoint))
+            .timeout(std::time::Duration::from_secs(10))
             .header("Authorization", format!("Bearer {}", config.access_key))
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")

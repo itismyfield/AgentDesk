@@ -56,8 +56,10 @@ fn should_fallback_to_notify(
     source: &str,
     reason_code: Option<&str>,
 ) -> bool {
-    status != "200 OK"
-        && primary_bot == crate::services::message_outbox::ACTIONABLE_OPS_ALERT_BOT
+    !matches!(
+        status,
+        "200 OK" | "409 Conflict" | "422 Unprocessable Entity"
+    ) && primary_bot == crate::services::message_outbox::ACTIONABLE_OPS_ALERT_BOT
         && crate::services::message_outbox::is_actionable_ops_alert(source, reason_code)
 }
 
@@ -189,8 +191,8 @@ pub(super) fn failure_action(
     if status.starts_with("403 ")
         || status.starts_with("422 ")
         || retired(row)
-        || (row.source == crate::services::cluster::intake_router_hook::owner_record::event::SOURCE
-            && status == routing_notice::UNRESOLVED)
+        || (status == "409 Conflict"
+            && row.source != crate::services::message_outbox::routine_incident::DECISION_FOLLOWUP)
     {
         super::MessageOutboxFailureAction::Fail {
             retry_count: row.retry_count,
@@ -258,6 +260,14 @@ mod tests {
         assert!(matches!(
             super::failure_action(&row, "422 Unprocessable Entity"),
             super::super::MessageOutboxFailureAction::Fail { retry_count: 0 }
+        ));
+        assert!(matches!(
+            super::failure_action(&row, "409 Conflict"),
+            super::super::MessageOutboxFailureAction::Fail { .. }
+        ));
+        assert!(matches!(
+            super::failure_action(&row, "429 Too Many Requests"),
+            super::super::MessageOutboxFailureAction::Retry { .. }
         ));
         row.bot = "notify".into();
         assert!(delivery_options(&row).is_err());

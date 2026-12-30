@@ -23,6 +23,7 @@ pub fn check<'a>(
     turn: &'a ExecutionContext,
     cancel_token: &'a Arc<CancelToken>,
     owner: &'a mut Option<OwnerTurn>,
+    input: &'a mut super::race_loss::ChannelInput,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Checked> + Send + 'a>> {
     Box::pin(async move {
         let Some(pool) = shared
@@ -44,6 +45,11 @@ pub fn check<'a>(
             Err(refused) => {
                 let owned = owner.take();
                 let consumed = matches!(refused, StartStop::Consumed);
+                if !consumed {
+                    input
+                        .deferred(shared, ChannelId::new(turn.channel_id), cancel_token, None)
+                        .await;
+                }
                 crate::services::chat::mailbox_finish::release_unstarted_turn(
                     shared,
                     ChannelId::new(turn.channel_id),

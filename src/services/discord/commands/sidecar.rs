@@ -10,6 +10,7 @@ use super::super::{Error, formatting::Context};
 #[poise::command(slash_command, rename = "sidecar")]
 pub(in crate::services::chat) async fn cmd_sidecar(ctx: Context<'_>) -> Result<(), Error> {
     authorize_command!(ctx, "/sidecar");
+    ctx.defer_ephemeral().await?;
 
     let local_mac = sidecar_local_mac();
     let devices = match local_mac {

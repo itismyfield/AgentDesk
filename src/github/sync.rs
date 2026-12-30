@@ -198,6 +198,9 @@ pub async fn sync_projects(pool: &PgPool, repo: Option<&str>) {
     }
 }
 
+const MUTED_REPOS: &str = "SELECT lower(id) FROM github_repos
+    WHERE sync_enabled = false AND lower(id) IS DISTINCT FROM lower($1)";
+
 pub async fn sync_projects_with_adapter(
     pool: &PgPool,
     workspaces: &Workspaces,
@@ -205,14 +208,13 @@ pub async fn sync_projects_with_adapter(
     adapter: &dyn GitHubAdapter,
 ) {
     let listed = sqlx::query_as::<_, (sqlx::types::Json<Project>, Vec<String>)>(
-        "SELECT to_jsonb(p), ARRAY(SELECT lower(id) FROM github_repos
-                WHERE sync_enabled = false AND lower(id) IS DISTINCT FROM lower($1))
+        sqlx::AssertSqlSafe(format!("SELECT to_jsonb(p), ARRAY({MUTED_REPOS})
          FROM projects p
          WHERE (p.umbrella_issue IS NULL OR p.repo = lower($1) OR EXISTS (
                 SELECT FROM github_repos r WHERE lower(r.id) = p.repo AND r.sync_enabled IS NOT FALSE))
            AND ($1::TEXT IS NULL OR p.repo = lower($1) OR EXISTS (
                 SELECT FROM project_items i WHERE i.project_id = p.id AND i.repo = lower($1)))
-         ORDER BY p.id",
+         ORDER BY p.id")),
     ).bind(repo).fetch_all(pool).await.unwrap_or_else(|error| {
         tracing::warn!(%error, "projects not listed for sync");
         Vec::new()
@@ -229,8 +231,21 @@ pub async fn sync_project(
     workspaces: &Workspaces,
     id: &str,
 ) -> Result<(), anyhow::Error> {
+    sync_project_with_adapter(pool, workspaces, id, &GH).await
+}
+
+pub async fn sync_project_with_adapter(
+    pool: &PgPool,
+    workspaces: &Workspaces,
+    id: &str,
+    adapter: &dyn GitHubAdapter,
+) -> Result<(), anyhow::Error> {
     let project = projects::find(&mut *pool.acquire().await?, id).await?;
-    follow_project(pool, workspaces, &project, &GH, &[]).await
+    let muted = sqlx::query_scalar::<_, String>(MUTED_REPOS)
+        .bind(None::<&str>)
+        .fetch_all(pool)
+        .await?;
+    follow_project(pool, workspaces, &project, adapter, &muted).await
 }
 
 async fn follow_project(

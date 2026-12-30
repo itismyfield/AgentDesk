@@ -1513,6 +1513,17 @@ async fn periodic_sync_leaves_disabled_repositories_alone_pg() {
     .await;
     site.hub(|_, _| panic!("a disabled repository was read"))
         .await;
+    let disabled = |_: &str, _: &dyn Fn(&str) -> String| -> Value {
+        panic!("single-project sync accessed a disabled repository")
+    };
+    crate::github::sync::sync_project_with_adapter(
+        &site.pool,
+        &site.config.workspaces,
+        "code",
+        &Hub(disabled, None),
+    )
+    .await
+    .unwrap();
     site.close().await;
 }
 

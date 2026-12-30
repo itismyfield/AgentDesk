@@ -400,7 +400,8 @@ fn agy_start_failure_before_launch_frees_the_channel_pg() {
                 let mut core = host.shared.core.lock().await;
                 let session = core.sessions.get_mut(&channel).unwrap();
                 session.current_path = path;
-                session.pending_uploads = uploads;
+                session.pending_uploads = uploads.clone();
+                session.cleared = true;
             }
             let input: crate::services::turn_orchestrator::PendingQueueItem =
                 serde_json::from_value(serde_json::json!({
@@ -427,6 +428,15 @@ fn agy_start_failure_before_launch_frees_the_channel_pg() {
                 ),
                 "{stage}: {result:?}"
             );
+            {
+                let core = host.shared.core.lock().await;
+                let session = &core.sessions[&channel];
+                assert_eq!(
+                    (&session.pending_uploads, session.cleared),
+                    (&uploads, true),
+                    "{stage}"
+                );
+            }
             let after = crate::services::chat::mailbox_snapshot(&host.shared, channel).await;
             assert!(after.cancel_token.is_none(), "{stage}: {result:?}");
             let active = &host.shared.restart.global_active;
