@@ -17,6 +17,7 @@ import sys
 import tarfile
 import tempfile
 import textwrap
+import time
 import unittest
 import zipfile
 from unittest import mock
@@ -296,10 +297,12 @@ class ReleasePackagingTests(unittest.TestCase):
 
         self.log = io.StringIO()
         argv = ["-", str(script.parent)] + (["--refresh-assets"] if refresh else [])
+        follower_time = mock.Mock(wraps=time)
+        follower_time.sleep.side_effect = (self.events.append("wait") for _ in range(64))
         with (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "argv", argv),
               mock.patch.object(sys, "stdout", self.log),
               mock.patch.object(sys, "path", sys.path.copy()), mock.patch.object(sys, "stderr", io.StringIO()),
-              mock.patch("time.sleep", side_effect=(self.events.append("wait") for _ in range(64))),
+              mock.patch.dict(sys.modules, time=follower_time),
               mock.patch.object(subprocess, "run", command),
               self.assertRaisesRegex(SystemExit, failure) if failure else nullcontext()):
             exec(compile(program, str(script), "exec"), {})
