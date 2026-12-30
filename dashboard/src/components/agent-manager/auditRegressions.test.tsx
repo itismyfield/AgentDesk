@@ -70,7 +70,7 @@ async function openPreview(onDone = vi.fn()) {
   for (const input of wizard().querySelectorAll<HTMLInputElement>("input")) await type(input, "demo");
   await click("다음");
   await type(wizard().querySelector<HTMLInputElement>("input")!, "123456789012345678");
-  for (let step = 1; step < 5; step += 1) await click("다음");
+  for (let step = 1; step < 4; step += 1) await click("다음");
   return { wizard, click, type };
 }
 
@@ -82,9 +82,9 @@ it("lists a dry-run conflict, drops it after an edit and retries only the previe
   const listed = () => [...wizard().querySelectorAll("li")].map((li) => li.textContent);
   expect(listed()).toContain("template not found");
 
-  for (let step = 1; step < 5; step += 1) await click("이전");
+  for (let step = 1; step < 4; step += 1) await click("이전");
   await type(wizard().querySelector<HTMLInputElement>("input")!, "123456789012345679");
-  for (let step = 1; step < 5; step += 1) await click("다음");
+  for (let step = 1; step < 4; step += 1) await click("다음");
   expect(listed()).not.toContain("template not found");
 
   mocks.setup.mockReset().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ errors: [], result: "checked" });
@@ -104,7 +104,7 @@ it("discards obsolete previews and displays current validation problems after ed
   const edit = async (selector: string, value: string) => {
     await click("1. 역할");
     await type(wizard().querySelector<HTMLInputElement>(selector)!, value);
-    await click("6. 확인");
+    await click("5. 확인");
   };
   await edit('[placeholder="Researcher"]', "New name");
   expect(wizard().textContent).not.toContain("old preview");

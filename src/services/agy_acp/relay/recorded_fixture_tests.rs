@@ -185,6 +185,7 @@ impl TestRelay {
             system: None,
             model: None,
             effort: None,
+            cswap_account: None,
             fast: None,
             resume: None,
             cancel,

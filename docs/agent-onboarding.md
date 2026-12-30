@@ -35,12 +35,13 @@ Cross-references:
 
 ---
 
-## 2. The 6 Wizard Steps
+## 2. The 5 Wizard Steps
 
 The wizard is implemented in
 `dashboard/src/components/agent-manager/AgentSetupWizard.tsx` and the pure
 validation/body builders in `setupWizardHelpers.ts`. The step IDs are stable
-(`role`, `discord`, `prompt`, `workspace`, `cron`, `preview`).
+(`role`, `discord`, `prompt`, `workspace`, `preview`). To run the agent on a
+schedule, create a routine after setup.
 
 ### Step 1 — Role
 
@@ -76,18 +77,7 @@ the template path is informational.
 | Workspace dir | auto     | Always `~/.adk/release/workspaces/<agent_id>/`. Created empty.         |
 | `skills`      | no       | Comma- / newline-separated skill names. Each must already exist under `~/.adk/release/skills/<skill>`. The skills manifest gets a `(skill, agent)` mapping appended. |
 
-### Step 5 — Cron
-
-| Field         | Required | Notes                                                                              |
-|---------------|----------|------------------------------------------------------------------------------------|
-| `cronEnabled` | no       | Off by default.                                                                    |
-| `cronSpec`    | when enabled | At least 5 fields (standard 5-field cron). Validated client-side; runtime validation happens when the schedule actually fires. |
-
-Cron is wizard-only metadata in the current release; the LaunchAgent /
-scheduler integration is tracked separately and does **not** block agent
-creation.
-
-### Step 6 — Preview / Confirm
+### Step 5 — Preview / Confirm
 
 The Confirm step shows the aggregate validation result, then runs the
 endpoint twice:

@@ -219,9 +219,9 @@ describe("dashboard widgets under token authentication", () => {
 describe("settings under token authentication", () => {
   const entry = { key: "probe_label", value: "before", category: "system", label_ko: "프로브", label_en: "Probe label" };
 
-  it("loads and saves settings config with the tab token from the single save bar", async () => {
+  it("saves settings config with the tab token from the single save bar and stays saved when the reread fails", async () => {
     serve({
-      "GET /api/settings/config": ok({ entries: [entry] }),
+      "GET /api/settings/config": () => callsTo("PATCH /api/settings/config").length ? { status: 400, body: { error: "reread" } } : { body: { entries: [entry] } },
       "PATCH /api/settings/config": ok({ ok: true }),
       "GET /api/agents": ok({ agents: [] }),
     });
@@ -243,7 +243,9 @@ describe("settings under token authentication", () => {
     await settle();
     expectBearer("PATCH /api/settings/config");
     expect(callsTo("PATCH /api/settings/config")[0].body).toEqual({ probe_label: "after" });
+    expect(callsTo("GET /api/settings/config")).toHaveLength(2);
     expect(notify).toHaveBeenCalledWith("Saved settings.", "success");
+    expect(input!.value).toBe("after");
   });
 
   it("saves one runtime key without a read-modify-write and keeps local drafts through the response", async () => {

@@ -1,9 +1,7 @@
-import type { Dispatch, SetStateAction } from "react";
 import { Link, useLocation } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { PanelLeftClose, PanelLeftOpen, type LucideIcon } from "lucide-react";
 import { getServerVersion } from "../api/settingsRuntime";
-import type { AgentManagerTab } from "../components/agent-manager/useAgentManagerController";
 import { ROW_HOVER_CLASS, StatusDot, cn } from "../components/common/KitPrimitives";
 import { isTestDecision, useOpenDecisions } from "../components/decisions/decisionModel";
 import { WorkspaceSwitcher } from "../components/projects/WorkspaceSwitcher";
@@ -20,7 +18,6 @@ interface AppSidebarProps {
   isKo: boolean;
   routes: AppRouteEntry[];
   sections: AppSectionId[];
-  setAgentsPageTab: Dispatch<SetStateAction<AgentManagerTab>>;
   wsConnected: boolean;
 }
 
@@ -104,7 +101,6 @@ export function AppSidebar({
   isKo,
   routes,
   sections,
-  setAgentsPageTab,
   wsConnected,
 }: AppSidebarProps) {
   const tr = (ko: string, en: string) => (isKo ? ko : en);
@@ -161,9 +157,6 @@ export function AppSidebar({
                 <Link
                   key={route.id}
                   to={route.path}
-                  onClick={() => {
-                    if (route.id === "agents") setAgentsPageTab("agents");
-                  }}
                   className={cn(ITEM_CLASS, collapsed ? "relative justify-center" : "gap-2.5 px-2")}
                   title={collapsed ? label : (isKo ? route.descriptionKo : route.descriptionEn)}
                   aria-current={currentRouteId === route.id && !(route.id === "projects" && projectOpen) ? "page" : undefined}

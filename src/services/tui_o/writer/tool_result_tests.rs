@@ -1,3 +1,4 @@
+use super::super::tool_images::DEFAULT_IMAGE_LABEL;
 use super::*;
 use crate::services::tui_o::store::ledger::LocalRetryMark;
 
@@ -524,10 +525,11 @@ async fn codex_view_image_of_a_resized_upload_is_not_reposted() {
             .filter(|p| p.starts_with("-# 🖼️ "))
             .map(String::as_str)
             .collect();
+        let default_caption = format!("-# 🖼️ {DEFAULT_IMAGE_LABEL}");
         assert_eq!(
             captions,
             [
-                "-# 🖼️ 도구 이미지",
+                default_caption.as_str(),
                 r"-# 🖼️ view\_image · view\_image",
                 r"-# 🖼️ view\_image · view\_image"
             ]
@@ -641,9 +643,10 @@ async fn tool_image_post_attachment_refusal_skips_only_that_attachment() {
     assert_eq!(attachments.len(), 2);
     assert!(attachments[0].0.ends_with(".png"));
     assert!(attachments[1].0.ends_with(".jpeg"));
+    let default_caption = format!("-# 🖼️ {DEFAULT_IMAGE_LABEL}");
     assert_eq!(
         harness.port.posts(),
-        ["-# 🖼️ 도구 이미지", "-# 🖼️ 도구 이미지", "next body"]
+        [default_caption.as_str(), &default_caption, "next body"]
     );
 }
 

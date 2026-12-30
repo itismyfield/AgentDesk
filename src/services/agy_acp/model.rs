@@ -82,6 +82,12 @@ impl ModelOptions {
         current(&self.advertised, config).is_some_and(|current| value == current)
     }
 
+    pub(super) fn has_mode(&self, mode: &str) -> bool {
+        self.advertised
+            .iter()
+            .any(|option| option["id"] == "mode" && option["currentValue"] == mode)
+    }
+
     fn current(&self) -> Option<&str> {
         current(&self.advertised, MODEL_CONFIG)
     }

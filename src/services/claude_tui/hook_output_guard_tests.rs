@@ -55,7 +55,7 @@ fn invariant_4371_hook_ignores_control_data_in_user_and_tool_result_records() {
     );
 
     assert_eq!(
-        inspect_claude_transcript(&transcript, &root)
+        inspect_claude_transcript(&transcript, &root, None)
             .expect("inspection")
             .verdict,
         ProviderOutputVerdict::Clean
@@ -71,7 +71,7 @@ fn invariant_4371_hook_rejects_traversal_outside_projects_root() {
     std::fs::write(&outside, assistant("clean").to_string()).expect("outside transcript");
 
     assert_eq!(
-        inspect_claude_transcript(&outside, &root),
+        inspect_claude_transcript(&outside, &root, None),
         Err(HookOutputGuardError::OutsideProjectsRoot)
     );
     #[cfg(unix)]
@@ -79,7 +79,7 @@ fn invariant_4371_hook_rejects_traversal_outside_projects_root() {
         let escape = root.join("escape.jsonl");
         std::os::unix::fs::symlink(&outside, &escape).expect("symlink");
         assert_eq!(
-            inspect_claude_transcript(&escape, &root),
+            inspect_claude_transcript(&escape, &root, None),
             Err(HookOutputGuardError::OutsideProjectsRoot)
         );
     }
@@ -93,7 +93,7 @@ fn invariant_4371_hook_errors_fail_without_exposing_path_or_content() {
     let malformed = root.join("malformed.jsonl");
     std::fs::write(&malformed, "not-json\n").expect("malformed transcript");
 
-    let error = inspect_claude_transcript(&malformed, &root).unwrap_err();
+    let error = inspect_claude_transcript(&malformed, &root, None).unwrap_err();
     assert_eq!(error, HookOutputGuardError::MalformedJsonl);
     let rendered = error.as_str();
     assert!(!rendered.contains("malformed.jsonl"));
@@ -144,6 +144,76 @@ async fn invariant_4371_blocked_stop_and_subagent_stop_emit_no_terminal_signal()
                 | tokio::sync::broadcast::error::TryRecvError::Closed)
         ));
     }
+}
+
+#[tokio::test]
+async fn stop_checks_only_the_recorded_claude_projects_root() {
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        BINDING_HEADER, CONTEXT_ENV, CapturedContext, HookBindingEnvelope, PreparedIncarnation,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let _runtime = crate::config::set_agentdesk_root_for_test(temp.path());
+    let default = temp.path().join("projects");
+    let home = temp.path().join("account");
+    let blocked = [assistant(
+        "[SYSTEM NOTIFICATION - NOT USER INPUT] <task-id>x</task-id>",
+    )];
+    let own = write_transcript(&home.join("projects"), &blocked);
+    let other = write_transcript(&default, &blocked);
+    #[cfg(unix)]
+    let home = {
+        let link = temp.path().join("alias");
+        std::os::unix::fs::symlink(home, &link).unwrap();
+        link
+    };
+    let launch = PreparedIncarnation::prepare_at(
+        "claude",
+        "stop-profile",
+        None,
+        Some("4371"),
+        false,
+        Some(home.join("projects")),
+    )
+    .unwrap();
+    let mut binding = HookBindingEnvelope::capture_from_env("claude", |key| {
+        (key == CONTEXT_ENV).then(|| launch.path.clone().into_os_string())
+    });
+    let send = async |event: &str, id: &str, path: &Path, context: &HookBindingEnvelope| {
+        let state = HookServerState::new_with_claude_projects_root(default.clone());
+        let response = hook_receiver_router_with_state(state)
+            .oneshot(
+                Request::post(format!("/hooks/claude/{event}?session_id={id}"))
+                    .header("content-type", "application/json")
+                    .header(BINDING_HEADER, context.encode().unwrap())
+                    .body(Body::from(json!({"transcript_path":path}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        response_json(response).await["decision"] == "block"
+    };
+    for event in ["Stop", "SubagentStop"] {
+        assert!(send(event, "4371", &own, &binding).await);
+        assert!(!send(event, "4371", &other, &binding).await);
+    }
+    let another = own.with_file_name("another.jsonl");
+    std::fs::copy(&own, &another).unwrap();
+    assert!(!send("Stop", "4371", &another, &binding).await);
+    assert!(!send("Stop", "another", &another, &binding).await);
+    let CapturedContext::Captured(ctx) = &mut binding.context else {
+        panic!()
+    };
+    ctx.provider_root = Some(default.clone());
+    assert!(!send("Stop", "4371", &other, &binding).await);
+    let CapturedContext::Captured(ctx) = &mut binding.context else {
+        panic!()
+    };
+    ctx.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
+    ctx.provider_root = Some(home.join("projects"));
+    assert!(!send("Stop", "4371", &own, &binding).await);
+    assert!(send("Stop", "4371", &other, &binding).await);
 }
 
 #[tokio::test]

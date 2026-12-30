@@ -173,7 +173,6 @@ impl Drop for ReadinessClaim {
 struct Live {
     gate: Arc<OwnershipGate>,
     resumed: watch::Receiver<bool>,
-    unsettled: watch::Receiver<Option<usize>>,
     owed: OwedView,
     stopping: watch::Receiver<bool>,
     clear_blocked: Option<mpsc::Sender<ClearReply>>,
@@ -281,16 +280,10 @@ impl Readiness {
             .is_some_and(|live| Arc::ptr_eq(&live.gate, gate))
     }
 
-    fn track(
-        &self,
-        channel: u64,
-        gate: Arc<OwnershipGate>,
-        (resumed, unsettled, owed, stopping): Watched,
-    ) {
+    fn track(&self, channel: u64, gate: Arc<OwnershipGate>, (resumed, owed, stopping): Watched) {
         let live = Live {
             gate,
             resumed,
-            unsettled,
             owed,
             stopping,
             clear_blocked: None,
@@ -370,12 +363,7 @@ impl Readiness {
         self.track(
             channel,
             gate,
-            (
-                watch::channel(false).1,
-                watch::channel(None).1,
-                owed,
-                watch::channel(false).1,
-            ),
+            (watch::channel(false).1, owed, watch::channel(false).1),
         );
     }
 }
@@ -386,12 +374,7 @@ type Published = (
     watch::Receiver<bool>,
 );
 
-type Watched = (
-    watch::Receiver<bool>,
-    watch::Receiver<Option<usize>>,
-    OwedView,
-    watch::Receiver<bool>,
-);
+type Watched = (watch::Receiver<bool>, OwedView, watch::Receiver<bool>);
 
 static PROCESS: LazyLock<Arc<Readiness>> = LazyLock::new(|| {
     install_fresh_start_checks();
@@ -484,22 +467,6 @@ pub(crate) fn live_writer_can_resume(channel: u64) -> Option<bool> {
     locked(&PROCESS.live)
         .get(&channel)
         .map(|live| live.gate.current() != GatewayOwnership::Lost && live.running())
-}
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static FORCED_UNSETTLED: std::cell::Cell<Option<Option<usize>>> = const { std::cell::Cell::new(None) };
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn force_unsettled_for_test(unsettled: Option<usize>) -> impl Drop {
-    struct Restore(Option<Option<usize>>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            FORCED_UNSETTLED.with(|cell| cell.set(self.0));
-        }
-    }
-    Restore(FORCED_UNSETTLED.with(|cell| cell.replace(Some(unsettled))))
 }
 
 pub struct HostParts<I> {
@@ -753,7 +720,6 @@ impl<I: HostIo> Hosted<'_, I> {
         let writer = writer.with_repost_stop(self.stopping.clone());
         let (stop_tx, stop) = watch::channel(false);
         let (resumed_tx, resumed) = watch::channel(false);
-        let (unsettled_tx, unsettled) = watch::channel(None);
         let io = self.io.clone();
         let provider = self.provider;
         let owing = Owing {
@@ -776,7 +742,7 @@ impl<I: HostIo> Hosted<'_, I> {
             producer_absent,
         };
         let bindings = Arc::clone(&self.bindings);
-        let watches = (stop, resumed_tx, unsettled_tx, owing);
+        let watches = (stop, resumed_tx, owing);
         let readers = crate::services::tui_o::channel_policy::boot()
             .filter(|boot| boot.dormant(channel))
             .map(|_| ReaderConfig { dormant: true });
@@ -790,7 +756,7 @@ impl<I: HostIo> Hosted<'_, I> {
             watches,
             native,
         )?;
-        let watched = (resumed.clone(), unsettled, owed, self.stopping.clone());
+        let watched = (resumed.clone(), owed, self.stopping.clone());
         let readiness = &self.claim.readiness;
         readiness.track(channel, Arc::clone(gate), watched);
         let ready = AtomicBool::new(false);

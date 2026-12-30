@@ -1,6 +1,6 @@
 use super::{
-    TaskNotification, clamp_discord_message_content, decode_entities_once, extract_pr_urls,
-    format_duration_ms, render_result_preview, sanitize_oneline, status_icon,
+    BACKGROUND_COMMAND, TaskNotification, clamp_discord_message_content, decode_entities_once,
+    extract_pr_urls, format_duration_ms, render_result_preview, sanitize_oneline, status_icon,
 };
 
 pub fn format_task_notification_card(note: &TaskNotification, update_count: u64) -> String {
@@ -14,14 +14,9 @@ pub fn format_task_notification_card(note: &TaskNotification, update_count: u64)
     for url in extract_pr_urls(&result) {
         lines.push(url.to_string())
     }
-    lines.push(
-        if icon == "✅" {
-            "작업을 마쳤어요. 따로 하실 일은 없어요."
-        } else {
-            "작업 기록을 확인해 주세요."
-        }
-        .into(),
-    );
+    if icon != "✅" {
+        lines.push("작업 기록을 확인해 주세요.".into());
+    }
     let mut usage = Vec::new();
     if let Some(n) = note
         .agent_count
@@ -40,7 +35,7 @@ pub fn format_task_notification_card(note: &TaskNotification, update_count: u64)
         .and_then(format_duration_ms)
         .or_else(|| note.duration.as_deref().map(sanitize_oneline))
     {
-        usage.push(format!("걸린 시간 {elapsed}"))
+        usage.push(format!("소요 {elapsed}"))
     }
     if let Some(n) = note.subagent_tokens.as_deref().and_then(|n| n.parse().ok()) {
         usage.push(format!("{} 토큰", compact_tokens(n)))
@@ -53,21 +48,25 @@ pub fn format_task_notification_card(note: &TaskNotification, update_count: u64)
 
 pub fn note_title(note: &TaskNotification) -> (&'static str, String) {
     let summary = decode_entities_once(note.summary.as_deref().unwrap_or(""));
+    let anchors = [
+        "<task-notification>",
+        "<task-id>",
+        "<tool-use-id>",
+        "<output-file>",
+    ];
     let summary = summary
         .lines()
-        .filter(|line| {
-            ![
-                "<task-notification>",
-                "<task-id>",
-                "<tool-use-id>",
-                "<output-file>",
-            ]
-            .iter()
-            .any(|anchor| line.contains(anchor))
-        })
+        .filter(|line| !anchors.iter().any(|anchor| line.contains(anchor)))
         .collect::<Vec<_>>()
         .join("\n");
-    notice_title(note.status.as_deref().unwrap_or(""), summary.trim())
+    let status = note.status.as_deref().unwrap_or_default();
+    let summary = summary.trim();
+    if !summary.is_empty() && super::has_completion_body(note) {
+        let (icon, fallback) = notice_title(status, "");
+        return named_title(icon, summary)
+            .unwrap_or_else(|| (icon, format!("{fallback} · {summary}")));
+    }
+    notice_title(status, summary)
 }
 
 pub fn notice_title(status: &str, summary: &str) -> (&'static str, String) {
@@ -95,28 +94,31 @@ fn named_title(icon: &'static str, summary: &str) -> Option<(&'static str, Strin
         return None;
     }
     let (subject, done) = match kind {
-        "Background command" => ("", "끝남"),
+        BACKGROUND_COMMAND => ("", "끝남"),
         "Agent" | "Background agent" => ("에이전트 ", "완료"),
         "Dynamic workflow" => ("워크플로 ", "완료"),
         _ => return None,
     };
-    if kind == "Background command"
-        && icon == "❌"
-        && let Some(code) = ending
-            .strip_prefix("failed with exit code ")
-            .and_then(|code| code.parse::<u8>().ok())
-    {
-        return Some(if matches!(code, 130 | 137 | 143 | 144) {
-            ("🛑", format!("멈춤 · {name}"))
-        } else {
-            (icon, format!("실패 · {name} (코드 {code})"))
-        });
-    }
     let action = match (icon, ending) {
-        ("✅", "completed (exit code 0)") if kind == "Background command" => done,
         ("✅", "completed" | "finished") => done,
         ("🛑", _) => "멈춤",
         ("❌", "failed") => "실패",
+        ("✅", "completed (exit code 0)") if kind == BACKGROUND_COMMAND => done,
+        _ if kind == BACKGROUND_COMMAND => {
+            let code = match icon {
+                "✅" => ending
+                    .strip_prefix("completed (exit code ")?
+                    .strip_suffix(')')?,
+                "❌" => ending.strip_prefix("failed with exit code ")?,
+                _ => return None,
+            };
+            let (icon, action) = match (icon, code.parse::<i64>().ok()?) {
+                ("❌", 130 | 137 | 143 | 144) => ("🛑", "멈춤"),
+                ("❌", _) => (icon, "실패"),
+                _ => (icon, done),
+            };
+            return Some((icon, format!("{action} · {name} (코드 {code})")));
+        }
         _ => return None,
     };
     Some((icon, format!("{subject}{action} · {name}")))

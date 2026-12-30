@@ -193,7 +193,7 @@ export function HomeTodoCard({
                       )}
                     </div>
                     {alert.kind === "health" && healthOpen ? (
-                      <HealthReasonList reasons={detailReasons ?? alert.reasons ?? []} tr={tr} loading={detailLoading} />
+                      <HealthReasonList reasons={(alert.detailed ? null : detailReasons) ?? alert.reasons ?? []} tr={tr} loading={detailLoading} />
                     ) : null}
                   </li>
                 );
@@ -233,7 +233,7 @@ export function HomeSystemCard({ healthState: health, mementoState: memento, tr,
   const checked = clock && (health.failed ? tr(`마지막 확인 ${clock}`, `Last checked ${clock}`) : tr(`${clock} 확인`, `Checked ${clock}`));
   const serverRow = rows.find((row) => row.key === "server");
   const serverDegraded = serverRow?.tone === "warn" || serverRow?.tone === "err";
-  const reasons = describeHealthReasons(freshDetail ?? current, tr);
+  const reasons = describeHealthReasons(current && !publicOnly ? current : freshDetail ?? current, tr);
 
   const handleToggleReasons = () => {
     setReasonsOpen((prev) => {

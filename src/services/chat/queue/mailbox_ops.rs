@@ -1,9 +1,8 @@
 use std::time::{Instant, SystemTime};
 
 use super::{
-    ActiveTurnKind, Arc, CancelToken, ChannelId, ChannelMailboxSnapshot, HasPendingSoftQueueResult,
-    HashMap, Intervention, MailboxEnqueueOutcome, MessageId, ProviderKind, SharedData, UserId,
-    apply_queue_exit_feedback, queue, queue_persistence_context,
+    ActiveTurnKind, Arc, CancelToken, ChannelId, ChannelMailboxSnapshot, HashMap, Intervention,
+    MailboxEnqueueOutcome, MessageId, ProviderKind, SharedData, UserId, queue,
 };
 use crate::services::turn_orchestrator::{
     InterventionMode, SourceMessageQueuedGeneration, pending_queue_item_to_intervention,
@@ -144,19 +143,6 @@ pub async fn mailbox_enqueue_intervention(
     intervention: Intervention,
 ) -> MailboxEnqueueOutcome {
     queue::mailbox_enqueue_live_intervention(shared, provider, channel_id, intervention, None).await
-}
-
-pub async fn mailbox_has_pending_soft_queue(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> HasPendingSoftQueueResult {
-    let result = shared
-        .mailbox(channel_id)
-        .has_pending_soft_queue(queue_persistence_context(shared, provider, channel_id))
-        .await;
-    apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
-    result
 }
 
 pub async fn mailbox_restart_drain_all(
