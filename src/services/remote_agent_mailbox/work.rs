@@ -171,6 +171,7 @@ pub async fn handle(pool: &PgPool, Work { principal, action }: Work) -> Result<V
         campaign_wait: None,
         recipient: None,
         stage_run_id: None,
+        scope: "forum",
     };
     let decision = requests::create_on_tx(&mut tx, &new)
         .await?

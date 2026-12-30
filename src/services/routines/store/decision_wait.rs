@@ -85,6 +85,7 @@ impl RoutineStore {
             campaign_wait: None,
             recipient: None,
             stage_run_id: None,
+            scope: "both",
         };
         self.pause_run(run_id, saved, last_result, Some(&decision))
             .await
@@ -99,7 +100,7 @@ impl RoutineStore {
                         EXISTS (SELECT 1 FROM routine_runs rr
                                 WHERE rr.decision_request_id = r.request_id
                                   AND rr.status = 'paused') AS waiting,
-                        EXISTS (SELECT 1 FROM decision_publications p
+                        EXISTS (SELECT 1 FROM decision_publication_status p
                                 WHERE p.request_id = r.request_id
                                   AND p.state = 'post_failed') AS post_failed) s
              WHERE r.expires_at IS NOT NULL

@@ -18,12 +18,22 @@ pub(super) fn note_terminal_outbox_delivery_failure(
     error_text: &str,
 ) {
     let channel_id = row.target.strip_prefix("channel:").map(str::to_string);
-    let content_snippet = outbox_alert_snippet(&row.content);
+    let decision =
+        row.source == crate::services::message_outbox::routine_incident::DECISION_FOLLOWUP;
+    let (target, error_text, content_snippet) = if decision {
+        ("decision", "decision followup failed", String::new())
+    } else {
+        (
+            row.target.as_str(),
+            error_text,
+            outbox_alert_snippet(&row.content),
+        )
+    };
 
     tracing::warn!(
         outbox_id = row.id,
         source = %row.source,
-        target = %row.target,
+        target = %target,
         channel_id = channel_id.as_deref(),
         session_key = row.session_key.as_deref(),
         "[outbox] ❌ terminal delivery failure (silent-loss vector 3): {error_text}"
@@ -41,7 +51,7 @@ pub(super) fn note_terminal_outbox_delivery_failure(
             payload: serde_json::json!({
                 "outbox_id": row.id,
                 "source": row.source,
-                "target": row.target,
+                "target": target,
                 "reason": error_text,
                 "session_key": row.session_key,
                 "content_snippet": content_snippet,

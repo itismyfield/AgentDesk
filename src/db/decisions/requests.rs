@@ -43,6 +43,7 @@ pub struct NewRequest<'a> {
     pub expires_at: Option<DateTime<Utc>>,
     pub campaign_wait: Option<&'a CampaignWait>,
     pub recipient: Option<&'a str>,
+    pub scope: &'a str,
     pub stage_run_id: Option<Uuid>,
 }
 
@@ -63,8 +64,8 @@ pub async fn store_once(
     let held: Option<HeldRequest> = sqlx::query_as(
         "SELECT r.request_id, r.payload_sha256, r.capability_sha256,
                 COALESCE(p.state, 'pending') AS publication, p.forum_id, p.forum_thread_id,
-                p.forum_message_id, p.error AS publication_error, f.guild_id
-         FROM decision_requests r LEFT JOIN decision_publications p USING (request_id)
+                p.forum_message_id, p.error AS publication_error, p.dm_error, p.forum_error, p.dm_state, p.forum_state, f.guild_id
+         FROM decision_requests r JOIN decision_publication_status p USING (request_id)
          LEFT JOIN decision_forums f ON f.forum_id = p.forum_id
          WHERE r.requester_agent_id = $1 AND r.logical_channel_id = $2 AND r.idempotency_key = $3",
     )
@@ -93,8 +94,8 @@ pub async fn create_on_tx(
         "INSERT INTO decision_requests (request_id, requester_agent_id, logical_channel_id,
              target_channel_id, request_ref, idempotency_key, payload_sha256, capability_sha256,
              title, context, record_only, images, uploads, expires_at, campaign_wait,
-             recipient_user_id, stage_run_id, multiple)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+             recipient_user_id, stage_run_id, multiple, scope)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
          ON CONFLICT (requester_agent_id, logical_channel_id, idempotency_key) DO NOTHING",
     )
     .bind(request_id)
@@ -115,6 +116,7 @@ pub async fn create_on_tx(
     .bind(new.recipient)
     .bind(new.stage_run_id)
     .bind(new.multiple)
+    .bind(new.scope)
     .execute(&mut **tx)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -193,6 +195,14 @@ pub struct Publication {
     pub forum_message_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub publication_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dm_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dm_state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forum_state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forum_error: Option<String>,
 }
 
 pub async fn begin_publication(
@@ -203,20 +213,52 @@ pub async fn begin_publication(
     provider_application_id: u64,
     button_handles: &[String],
 ) -> Result<bool, sqlx::Error> {
+    claim(
+        pool,
+        request_id,
+        Some(forum_id),
+        None,
+        (provider_bot_id, provider_application_id),
+        button_handles,
+    )
+    .await
+}
+
+pub async fn claim(
+    pool: &PgPool,
+    request_id: Uuid,
+    forum: Option<u64>,
+    dm: Option<u64>,
+    (bot, app): (u64, u64),
+    handles: &[String],
+) -> Result<bool, sqlx::Error> {
+    let place = if forum.is_some() { "forum" } else { "dm" };
+    let rejected = dm.is_none() && forum.is_none();
+    let mut tx = pool.begin().await?;
     let inserted = sqlx::query(
         "INSERT INTO decision_publications (request_id, forum_id, provider_bot_id,
-             provider_application_id, button_handles)
-         SELECT request_id, $2, $3, $4, $5 FROM decision_requests
-         WHERE request_id = $1 AND closed_at IS NULL FOR SHARE
-         ON CONFLICT (request_id) DO NOTHING",
+             provider_application_id, button_handles, place, dm_channel_id, state, error)
+         SELECT request_id, $2, $3, $4, $5, $6, $7,
+                CASE WHEN $8 THEN 'post_failed' ELSE 'posting' END,
+                CASE WHEN $8 THEN 'decision_dm_forbidden' END
+         FROM decision_requests WHERE request_id = $1 AND closed_at IS NULL
+              AND scope IN ('both', $6) AND (expires_at IS NULL OR expires_at > clock_timestamp()) FOR UPDATE
+         ON CONFLICT (request_id, place) DO NOTHING",
     )
     .bind(request_id)
-    .bind(forum_id.to_string())
-    .bind(provider_bot_id.to_string())
-    .bind(provider_application_id.to_string())
-    .bind(button_handles)
-    .execute(pool)
+    .bind(forum.map(|id| id.to_string()))
+    .bind(bot.to_string())
+    .bind(app.to_string())
+    .bind(handles)
+    .bind(place)
+    .bind(dm.map(|id| id.to_string()))
+    .bind(rejected)
+    .execute(&mut *tx)
     .await?;
+    if rejected {
+        discard_uploads(&mut tx, request_id).await?;
+    }
+    tx.commit().await?;
     Ok(inserted.rows_affected() == 1)
 }
 
@@ -228,6 +270,15 @@ pub enum PublicationOutcome<'a> {
 pub async fn settle_publication(
     pool: &PgPool,
     request_id: Uuid,
+    outcome: PublicationOutcome<'_>,
+) -> Result<bool, sqlx::Error> {
+    settle_place(pool, request_id, "forum", outcome).await
+}
+
+pub async fn settle_place(
+    pool: &PgPool,
+    request_id: Uuid,
+    place: &str,
     outcome: PublicationOutcome<'_>,
 ) -> Result<bool, sqlx::Error> {
     let (state, thread, message, error) = match outcome {
@@ -242,28 +293,74 @@ pub async fn settle_publication(
         ),
         PublicationOutcome::Rejected(error) => ("post_failed", None, None, Some(error)),
     };
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT request_id FROM decision_requests WHERE request_id=$1 FOR UPDATE")
+        .bind(request_id)
+        .execute(&mut *tx)
+        .await?;
     let updated = sqlx::query(
-        "WITH receipt AS (UPDATE decision_publications SET state = $2, forum_thread_id = $3,
-             forum_message_id = $4, error = $5, scan_cursor = NULL WHERE request_id = $1 AND state = 'posting'
-         RETURNING request_id)
-         UPDATE decision_requests SET uploads = '{}' WHERE request_id IN (SELECT request_id FROM receipt)",
+        "UPDATE decision_publications SET state=$2,
+             forum_thread_id=CASE WHEN place='forum' THEN $3::TEXT END,
+             forum_message_id=CASE WHEN place='forum' THEN $4::TEXT END,
+             dm_message_id=CASE WHEN place='dm' THEN $4::TEXT END,
+             error=$5, scan_cursor=NULL
+         WHERE request_id=$1 AND state='posting' AND place=$6",
     )
     .bind(request_id)
     .bind(state)
     .bind(thread)
     .bind(message)
     .bind(error)
-    .execute(pool)
+    .bind(place)
+    .execute(&mut *tx)
     .await?;
+    discard_uploads(&mut tx, request_id).await?;
+    tx.commit().await?;
     Ok(updated.rows_affected() == 1)
+}
+
+async fn discard_uploads(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE decision_requests r SET uploads='{}' WHERE request_id=$1
+       AND cardinality(uploads)>0 AND (SELECT count(*) FROM decision_publications p
+       WHERE p.request_id=r.request_id AND state <> 'posting') = CASE scope WHEN 'both' THEN 2 ELSE 1 END")
+        .bind(id).execute(&mut **tx).await?;
+    finish_removed(tx, id).await
+}
+
+pub(super) async fn finish_removed(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "WITH choice AS (SELECT EXISTS (SELECT 1 FROM decision_input_events
+             WHERE request_id = $1 AND kind = 'selection') AS selected)
+         UPDATE decision_requests SET forum_deleted_at = NOW(),
+             closed_at = COALESCE(closed_at, CASE WHEN NOT selected THEN NOW() END),
+             conclusion = COALESCE(conclusion, CASE WHEN NOT selected THEN 'Discord 결정 글 삭제' END)
+         FROM choice WHERE request_id = $1 AND forum_deleted_at IS NULL
+           AND EXISTS (SELECT FROM decision_publications WHERE request_id=$1 AND deleted_at IS NOT NULL)
+           AND (SELECT count(*) FROM decision_publications p WHERE p.request_id = $1
+                AND (p.deleted_at IS NOT NULL OR p.state='post_failed'))=CASE scope WHEN 'both' THEN 2 ELSE 1 END",
+    )
+    .bind(id)
+    .execute(&mut **tx)
+    .await.map(drop)
+}
+
+pub async fn dm_absent(pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query("WITH first AS (UPDATE decision_publications SET scan_cursor=dm_channel_id, scanned_at=NOW()
+        WHERE request_id=$1 AND place='dm' AND state='posting' AND scan_cursor IS NULL)
+        DELETE FROM decision_publications WHERE request_id=$1 AND place='dm' AND state='posting'
+          AND scan_cursor IS NOT NULL AND scanned_at < NOW() - INTERVAL '60 seconds'")
+        .bind(id).execute(pool).await.map(drop)
 }
 
 pub async fn withdraw_unposted(pool: &PgPool, request_id: Uuid) -> Result<bool, sqlx::Error> {
     let withdrawn = sqlx::query(
         "WITH absent_once AS (UPDATE decision_publications SET scan_cursor = forum_id
-             WHERE request_id = $1 AND state = 'posting' AND scan_cursor IS NULL)
+             WHERE request_id = $1 AND place='forum' AND state = 'posting' AND scan_cursor IS NULL)
          DELETE FROM decision_publications p USING decision_requests r WHERE p.request_id = $1
-           AND p.state = 'posting' AND p.scan_cursor IS NOT NULL AND r.request_id = $1 AND r.closed_at IS NULL",
+           AND p.place='forum' AND p.state = 'posting' AND p.scan_cursor IS NOT NULL AND r.request_id = $1 AND r.closed_at IS NULL",
     )
     .bind(request_id)
     .execute(pool)
@@ -284,6 +381,13 @@ pub enum Lifecycle {
 
 #[derive(Clone, Debug, serde::Serialize, sqlx::FromRow)]
 pub struct RequestRow {
+    pub scope: String,
+    #[serde(skip)]
+    pub place: String,
+    #[serde(skip)]
+    pub dm_channel_id: Option<String>,
+    #[serde(skip)]
+    pub dm_message_id: Option<String>,
     pub request_id: Uuid,
     pub agent_id: String,
     pub logical_channel_id: String,
@@ -351,15 +455,42 @@ pub async fn load_owned(
     request_id: Uuid,
     capability_sha256: &str,
 ) -> Result<Option<RequestRow>, sqlx::Error> {
-    read(pool, (Some(request_id), Some(capability_sha256), None)).await
+    read(pool, Some(request_id), Some(capability_sha256), None, None).await
 }
 
 pub async fn load(pool: &PgPool, request_id: Uuid) -> Result<Option<RequestRow>, sqlx::Error> {
-    read(pool, (Some(request_id), None, None)).await
+    read(pool, Some(request_id), None, None, None).await
 }
 
 pub async fn of_thread(pool: &PgPool, thread: u64) -> Result<Option<RequestRow>, sqlx::Error> {
-    read(pool, (None, None, Some(thread))).await
+    read(pool, None, None, Some(thread), Some("forum")).await
+}
+
+pub async fn load_place(
+    pool: &PgPool,
+    id: Uuid,
+    place: &str,
+) -> Result<Option<RequestRow>, sqlx::Error> {
+    read(pool, Some(id), None, None, Some(place)).await
+}
+
+pub async fn of_dm(
+    pool: &PgPool,
+    channel: u64,
+    message: u64,
+) -> Result<Option<RequestRow>, sqlx::Error> {
+    let id = sqlx::query_scalar(
+        "SELECT request_id FROM decision_publications
+        WHERE dm_channel_id=$1 AND dm_message_id=$2 AND deleted_at IS NULL",
+    )
+    .bind(channel.to_string())
+    .bind(message.to_string())
+    .fetch_optional(pool)
+    .await?;
+    match id {
+        Some(id) => load_place(pool, id, "dm").await,
+        None => Ok(None),
+    }
 }
 
 macro_rules! lifecycle {
@@ -375,17 +506,22 @@ pub(super) use lifecycle;
 
 async fn read(
     pool: &PgPool,
-    (request_id, capability_sha256, thread): (Option<Uuid>, Option<&str>, Option<u64>),
+    request_id: Option<Uuid>,
+    capability_sha256: Option<&str>,
+    thread: Option<u64>,
+    place: Option<&str>,
 ) -> Result<Option<RequestRow>, sqlx::Error> {
     sqlx::query_as(concat!(
         "SELECT r.request_id, r.requester_agent_id AS agent_id, r.logical_channel_id,
                 r.target_channel_id, r.request_ref, r.title, COALESCE(w.request_text,r.context) AS context,
                 w.input_digest AS work_digest,w.work_owner,w.work_provider,r.images, r.uploads, r.record_only, r.multiple, r.created_at, r.expires_at,
                 r.recipient_user_id AS recipient,
-                r.closed_at, r.conclusion, COALESCE(p.state, 'pending') AS publication, p.forum_id,
-                p.forum_thread_id, p.forum_message_id, p.error AS publication_error, f.guild_id,
+                r.closed_at, r.conclusion, r.scope, COALESCE($4, q.preferred) AS place, p.dm_channel_id, p.dm_message_id,
+                CASE WHEN $4::TEXT IS NULL THEN q.state ELSE COALESCE(p.state, 'pending') END AS publication,
+                q.forum_id, q.forum_thread_id, q.forum_message_id,
+                q.error AS publication_error, q.dm_error, q.forum_error, q.dm_state, q.forum_state, f.guild_id,
                 p.provider_bot_id, p.provider_application_id, p.rendered, p.scan_cursor,
-                p.moderated_at, p.moderation_error, r.forum_deleted_at IS NOT NULL AS post_deleted,
+                p.moderated_at, p.moderation_error, (p.deleted_at IS NOT NULL OR r.forum_deleted_at IS NOT NULL) AS post_deleted,
                 COALESCE(p.button_handles, '{}') AS button_handles, COALESCE(p.draft, '{}') AS draft,
                 COALESCE(p.scanned_at < NOW() - INTERVAL '60 seconds', TRUE) AS scan_due,
                 COALESCE(p.moderation_tried_at < NOW() - INTERVAL '10 minutes', TRUE)
@@ -408,8 +544,9 @@ async fn read(
                             'recommended', o.recommended) ORDER BY o.ordinal), '[]')
                  FROM decision_options o WHERE o.request_id = r.request_id) AS options
          FROM decision_requests r
-         LEFT JOIN decision_publications p USING (request_id)
-         LEFT JOIN decision_forums f ON f.forum_id = p.forum_id
+         JOIN decision_publication_status q USING (request_id)
+         LEFT JOIN decision_publications p ON p.request_id=r.request_id AND p.place=COALESCE($4,q.preferred)
+         LEFT JOIN decision_forums f ON f.forum_id = q.forum_id
          LEFT JOIN remote_agent_requests w ON w.work_decision=r.request_id
          LEFT JOIN decision_input_events s
                 ON s.request_id = r.request_id AND s.kind = 'selection'
@@ -421,6 +558,7 @@ async fn read(
     .bind(request_id)
     .bind(capability_sha256)
     .bind(thread.map(|id| id.to_string()))
+    .bind(place)
     .fetch_optional(pool)
     .await
 }

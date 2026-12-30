@@ -48,9 +48,11 @@ impl Audience {
         let ctx = crate::services::chat::outbound::bot_http::context(&shared.http);
         let bot = ctx.map(|ctx| ctx.cache.current_user().id.to_string());
         let posts = request.provider_bot_id.is_none() || request.provider_bot_id == bot;
-        let recipient = request.recipient.as_deref().filter(|_| posts);
         let settings = shared.settings.read().await;
-        Self::named(&settings, recipient).or_else(|| Self::named(&settings, None))
+        if !posts {
+            return None;
+        }
+        Self::named(&settings, request.recipient.as_deref())
     }
 
     pub fn admits(&self, user: &discord::User) -> bool {
@@ -109,12 +111,6 @@ pub async fn publish(
         .http
         .application_id()
         .ok_or("decision bot unavailable")?;
-    let (guild, category) = target(&ctx.http, request).await?;
-    let config = config();
-    let command = command(bots)?;
-    let forum =
-        resolve_or_create(pool, &command, &config, guild, category, FORUM_NAME, None).await?;
-    super::ingress::remember(forum.id);
     let options = request.options.len();
     let controls = if request.multiple { 4 } else { options };
     let handles: Vec<String> = (0..controls)
@@ -127,6 +123,23 @@ pub async fn publish(
         })
         .collect();
     let bot = ctx.cache.current_user().id.get();
+    if request.place == "dm" {
+        return publish_dm(
+            pool,
+            &ctx.http,
+            request,
+            recipient,
+            (bot, app.get()),
+            &handles,
+        )
+        .await;
+    }
+    let (guild, category) = target(&ctx.http, request).await?;
+    let config = config();
+    let command = command(bots)?;
+    let forum =
+        resolve_or_create(pool, &command, &config, guild, category, FORUM_NAME, None).await?;
+    super::ingress::remember(forum.id);
     if !requests::begin_publication(pool, id, forum.id, bot, app.get(), &handles).await? {
         return Ok(());
     }
@@ -161,14 +174,73 @@ pub async fn publish(
     Ok(())
 }
 
-async fn post_images(
+fn silent(payload: &mut Value) {
+    payload["flags"] = json!(payload["flags"].as_u64().unwrap_or_default() | (1 << 12));
+}
+
+async fn publish_dm(
+    pool: &PgPool,
+    http: &Http,
+    request: &RequestRow,
+    recipient: UserId,
+    identity: (u64, u64),
+    handles: &[String],
+) -> Result<(), Error> {
+    let id = request.request_id;
+    let channel = match admitted(recipient.create_dm_channel(http)).await {
+        Ok(channel) => channel.id,
+        Err(error) if matches!(decision_forums::status(&error), Some(400 | 401 | 403 | 404)) => {
+            requests::claim(pool, id, None, None, identity, handles).await?;
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let parts = sections(request, None, "게시 준비 중");
+    let mut payload = json!(layout(
+        request,
+        &parts,
+        (handles, true),
+        discord::CreateAllowedMentions::new()
+    )?);
+    if request.scope == "both" {
+        silent(&mut payload);
+    }
+    if !requests::claim(pool, id, None, Some(channel.get()), identity, handles).await? {
+        return Ok(());
+    }
+    let sent = if request.images.is_empty() {
+        crate::services::chat::http::post_message(http, ids::channel_id(channel), payload)
+            .await
+            .map_err(|e| (decision_forums::status(&e), e.to_string()))
+    } else {
+        post_images::<discord::Message>(http, channel, &payload, request).await
+    };
+    let outcome = match sent {
+        Ok(message) => PublicationOutcome::Disabled {
+            thread_id: channel.get(),
+            message_id: message.id.get(),
+        },
+        Err((Some(400 | 401 | 403 | 404 | 413 | 422), _)) => {
+            PublicationOutcome::Rejected("decision_dm_forbidden")
+        }
+        Err(_) => return Ok(()),
+    };
+    requests::settle_place(pool, id, "dm", outcome).await?;
+    Ok(())
+}
+
+async fn post_images<T: serde::de::DeserializeOwned>(
     http: &discord::Http,
     channel_id: discord::ChannelId,
     body: &Value,
     request: &RequestRow,
-) -> Result<discord::GuildChannel, (Option<u16>, String)> {
+) -> Result<T, (Option<u16>, String)> {
     use reqwest::multipart::{Form, Part};
-    let route = Route::ChannelForumPosts { channel_id };
+    let route = if request.place == "dm" {
+        Route::ChannelMessages { channel_id }
+    } else {
+        Route::ChannelForumPosts { channel_id }
+    };
     let base = http.proxy.as_deref().unwrap_or("https://discord.com");
     let url = (route.path()).replacen("https://discord.com", base.trim_end_matches('/'), 1);
     let client = wire_client(http.proxy.is_some()).map_err(|error| (None, error))?;
@@ -225,6 +297,9 @@ pub async fn reconcile(
     http: &discord::Http,
     request: &RequestRow,
 ) -> Result<(), Error> {
+    if request.place == "dm" {
+        return reconcile_dm(pool, http, request).await;
+    }
     let forum: discord::ChannelId = parsed(&request.publication.forum_id)?;
     let discord::Channel::Guild(channel) = admitted(forum.to_channel(http)).await? else {
         return Err("decision forum unavailable".into());
@@ -265,14 +340,7 @@ pub async fn reconcile(
             all_read &= thread.id.created_at().unix_timestamp() < since;
             continue;
         };
-        let marker = marker(request.request_id);
-        let matches = |text: &str| text.ends_with(&marker);
-        let components = &starter["components"][0]["components"];
-        if components.as_array().is_some_and(|parts| {
-            parts
-                .iter()
-                .any(|part| part["content"].as_str().is_some_and(matches))
-        }) {
+        if marked(&starter, request.request_id) {
             requests::settle_publication(pool, request.request_id, receipt(thread.id)).await?;
             return Ok(());
         }
@@ -280,6 +348,60 @@ pub async fn reconcile(
     if !all_read || !requests::withdraw_unposted(pool, request.request_id).await? {
         discussion::scanned(pool, request.request_id, None).await?;
     }
+    Ok(())
+}
+
+fn marked(message: &Value, id: Uuid) -> bool {
+    let marker = marker(id);
+    message["components"][0]["components"]
+        .as_array()
+        .is_some_and(|parts| {
+            parts
+                .iter()
+                .any(|p| p["content"].as_str().is_some_and(|s| s.ends_with(&marker)))
+        })
+}
+
+async fn reconcile_dm(pool: &PgPool, http: &Http, request: &RequestRow) -> Result<(), Error> {
+    let channel_id: discord::ChannelId = parsed(&request.dm_channel_id)?;
+    let mut before = None;
+    loop {
+        let mut params = vec![("limit", "100".to_string())];
+        params.extend(before.map(|id: discord::MessageId| ("before", id.to_string())));
+        let query = Request::new(Route::ChannelMessages { channel_id }, LightMethod::Get)
+            .params(Some(params));
+        let page = admitted(http.fire::<Vec<Value>>(query)).await?;
+        let mut oldest = None;
+        for message in &page {
+            let id: discord::MessageId = message["id"]
+                .as_str()
+                .ok_or("missing message id")?
+                .parse()?;
+            oldest = Some(oldest.map_or(id, |last: discord::MessageId| last.min(id)));
+            if message["author"]["id"].as_str() == request.provider_bot_id.as_deref()
+                && marked(message, request.request_id)
+            {
+                let receipt = PublicationOutcome::Disabled {
+                    thread_id: channel_id.get(),
+                    message_id: id.get(),
+                };
+                requests::settle_place(pool, request.request_id, "dm", receipt).await?;
+                return Ok(());
+            }
+        }
+        if page.len() < 100
+            || oldest.is_some_and(|id| {
+                id.created_at().unix_timestamp() < request.created_at.timestamp() - CLOCK_SKEW_SECS
+            })
+        {
+            break;
+        }
+        if before.is_some_and(|last| oldest >= Some(last)) {
+            return Err("incomplete DM history".into());
+        }
+        before = oldest;
+    }
+    requests::dm_absent(pool, request.request_id).await?;
     Ok(())
 }
 
@@ -328,7 +450,7 @@ pub async fn project(
     }
     let projected = render(pool, bots, http, request, recipient).await;
     let projected = match projected {
-        Ok(thread) if closed => {
+        Ok(thread) if closed && request.place == "forum" => {
             let end = discord::EditThread::new().archived(true).locked(true);
             match command(bots) {
                 Ok(command) => (thread.edit_thread(&*command, end).await)
@@ -340,6 +462,13 @@ pub async fn project(
         projected => projected.map(drop),
     };
     let error = projected.as_ref().err();
+    if error
+        .and_then(|e| e.downcast_ref::<discord::Error>())
+        .is_some_and(crate::services::chat::http::is_missing_message_or_channel)
+    {
+        discussion::close_deleted_post(pool, request.request_id, &request.place).await?;
+        return Ok(());
+    }
     let refused = (error.and_then(|error| error.downcast_ref::<discord::Error>()))
         .is_some_and(|error| matches!(decision_forums::status(error), Some(403 | 404)));
     if closed || error.is_some() {
@@ -348,14 +477,7 @@ pub async fn project(
             .options
             .iter()
             .any(|o| o.recommendation_percent.is_some());
-        discussion::moderated(
-            pool,
-            request.request_id,
-            error.as_deref(),
-            refused,
-            showed_scores,
-        )
-        .await?;
+        discussion::moderated(pool, request, error.as_deref(), refused, showed_scores).await?;
     }
     projected
 }
@@ -368,6 +490,12 @@ async fn render(
     recipient: discord::UserId,
 ) -> Result<discord::ChannelId, Error> {
     let mut sections = sections(request, None, &status(request));
+    let dm = request.place == "dm";
+    let channel = if dm {
+        &request.dm_channel_id
+    } else {
+        &request.publication.forum_thread_id
+    };
     let prefix = mention(Some(recipient));
     let revision = request.work_digest.as_ref().map(|_| {
         blake3::hash(sections.join("\n").as_bytes())
@@ -378,14 +506,22 @@ async fn render(
         && previous.strip_prefix(&prefix).unwrap_or(previous)
             == revision.clone().unwrap_or_else(|| sections.join("\n"))
     {
-        return parsed(&request.publication.forum_thread_id);
+        return parsed(channel);
     }
-    if can_ping(http, request).await {
+    if !dm && can_ping(http, request).await {
         sections[0].insert_str(0, &prefix);
     }
-    let thread = open_thread(bots, read_thread(http, request).await?).await?;
+    let thread = if dm {
+        parsed(channel)?
+    } else {
+        open_thread(bots, read_thread(http, request).await?).await?
+    };
     let disabled = request.lifecycle != Lifecycle::Open;
-    let starter = parsed(&request.publication.forum_message_id)?;
+    let starter = parsed(if dm {
+        &request.dm_message_id
+    } else {
+        &request.publication.forum_message_id
+    })?;
     let mentions = discord::CreateAllowedMentions::new();
     let controls = (request.button_handles.as_slice(), disabled);
     let mut message = json!(layout(request, &sections, controls, mentions)?);
@@ -399,7 +535,7 @@ async fn render(
     .await?;
     discussion::rendered(
         pool,
-        request.request_id,
+        request,
         &revision.unwrap_or_else(|| sections.join("\n")),
     )
     .await?;
@@ -425,7 +561,8 @@ fn status(request: &RequestRow) -> String {
         } else {
             "요청자가 종료함"
         };
-        format!("{by} · <t:{}:f>", at.timestamp())
+        let conclusion = request.conclusion.as_deref().unwrap_or_default();
+        format!("{by} · <t:{}:f> · {conclusion}", at.timestamp())
     });
     let lines: Vec<String> = chosen.into_iter().chain(ended).collect();
     match (lines.is_empty(), request.expires_at) {
@@ -482,15 +619,32 @@ fn sections(request: &RequestRow, recipient: Option<UserId>, status: &str) -> Ve
         )
     });
     let asker = format!("{} · ref={}", request.agent_id, request.request_ref);
-    let footer = (asker.lines().chain(status.lines()))
-        .map(|line| format!("-# {line}\n"))
-        .chain([marker(request.request_id)])
-        .collect();
-    std::iter::once(context)
+    let mut parts: Vec<_> = std::iter::once(context)
         .chain(options)
-        .chain([footer])
         .map(|section| section.trim().to_owned())
-        .collect()
+        .collect();
+    let mut footer: String = (asker.lines().chain(status.lines()))
+        .map(|line| format!("-# {line}\n"))
+        .collect();
+    let marker = marker(request.request_id);
+    let used: usize = parts.iter().map(|s| s.encode_utf16().count()).sum();
+    let limit = 4000usize.saturating_sub(used + marker.len() + 24);
+    if footer.encode_utf16().count() > limit {
+        let mut left = limit.saturating_sub(2);
+        footer = footer
+            .chars()
+            .take_while(|c| {
+                let Some(rest) = left.checked_sub(c.len_utf16()) else {
+                    return false;
+                };
+                left = rest;
+                true
+            })
+            .collect();
+        footer.push_str("…\n");
+    }
+    parts.push(footer + &marker);
+    parts
 }
 
 fn layout(

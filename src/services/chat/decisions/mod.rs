@@ -31,6 +31,13 @@ pub struct Target {
     pub channel_id: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Recipient {
+    User(String),
+    Direct { dm_only: String },
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub struct Ask {
     pub agent_id: String,
@@ -40,7 +47,7 @@ pub struct Ask {
     #[serde(default)]
     pub multiple: bool,
     pub provider_hint: Option<String>,
-    pub recipient: Option<String>,
+    pub recipient: Option<Recipient>,
     #[serde(rename = "ref")]
     pub request_ref: String,
     pub idempotency_key: Option<String>,
@@ -74,8 +81,10 @@ impl Ask {
     }
 
     pub fn recipient(&self) -> Option<&str> {
-        let recipient = self.recipient.as_deref().map(str::trim);
-        recipient.filter(|id| !id.is_empty())
+        match self.recipient.as_ref()? {
+            Recipient::User(id) => Some(id.trim()).filter(|id| !id.is_empty()),
+            Recipient::Direct { dm_only } => Some(dm_only.trim()),
+        }
     }
 
     pub fn fits(&self) -> bool {
@@ -181,6 +190,8 @@ async fn store_on(
     items.extend((!images.is_empty()).then(|| ask.images.clone()));
     items.extend(campaign_wait.as_ref().map(|wait| json!(wait)));
     items.extend(ask.recipient().map(|id| json!({ "recipient": id })));
+    let direct = matches!(ask.recipient, Some(Recipient::Direct { .. }));
+    items.extend(direct.then(|| json!({"dm_only": true})));
     items.extend(ask.multiple.then(|| json!({ "multiple": true })));
     let payload_sha256 = hex::encode(Sha256::digest(Value::Array(items).to_string()));
     let expires_at = match &campaign_wait {
@@ -207,6 +218,7 @@ async fn store_on(
         expires_at,
         campaign_wait: campaign_wait.as_ref(),
         recipient: ask.recipient(),
+        scope: if direct { "dm" } else { "both" },
         stage_run_id: ask.stage_run_id,
     };
     match requests::store_once(tx, &new).await {

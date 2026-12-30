@@ -39,7 +39,7 @@ pub async fn result_ready(
 macro_rules! result_due {
     () => {
         concat!(
-            "r.closed_at IS NULL AND r.forum_deleted_at IS NULL AND p.state = 'disabled' AND ",
+            "r.closed_at IS NULL AND r.scope <> 'dm' AND r.forum_deleted_at IS NULL AND p.deleted_at IS NULL AND p.place='forum' AND p.state = 'disabled' AND ",
             settled_selection!(
                 "AND e.created_at <= NOW() - INTERVAL '24 hours'
                   AND e.created_at > (SELECT value::timestamptz FROM kv_meta
@@ -126,17 +126,19 @@ pub async fn result_due<'e>(db: impl sqlx::PgExecutor<'e>, id: Uuid) -> Result<b
 pub async fn live_requests(pool: &PgPool, bot: u64, app: u64) -> Result<Vec<Uuid>, sqlx::Error> {
     crate::db::postgres::shared_config::seed_decision_notices(pool).await?;
     sqlx::query_scalar(concat!(
-        "SELECT r.request_id FROM decision_requests r
+        "SELECT DISTINCT r.request_id, r.created_at FROM decision_requests r
          LEFT JOIN decision_publications p USING (request_id)
-         WHERE (p.request_id IS NULL AND r.closed_at IS NULL)
+         WHERE (r.closed_at IS NULL AND (p.request_id IS NULL OR (r.scope='both'
+                  AND NOT EXISTS (SELECT FROM decision_publications other
+                    WHERE other.request_id = r.request_id AND other.place <> p.place))))
             OR (p.provider_bot_id = $1 AND p.provider_application_id = $2 AND (
                 p.state = 'posting'
-                OR (p.state = 'disabled' AND p.moderated_at IS NULL AND r.forum_deleted_at IS NULL)
+                OR (p.state = 'disabled' AND p.deleted_at IS NULL AND p.moderated_at IS NULL AND r.forum_deleted_at IS NULL)
                 OR EXISTS (SELECT 1 FROM decision_input_events e
                            JOIN decision_delivery_attempts a USING (event_id)
                            WHERE e.request_id = r.request_id
                              AND (a.state NOT IN ('delivered', 'failed', 'unknown_closed')
-                                  OR (r.forum_deleted_at IS NULL AND e.kind = 'opinion'
+                                  OR (r.forum_deleted_at IS NULL AND p.place='forum' AND p.state='disabled' AND p.deleted_at IS NULL AND e.kind = 'opinion'
                                       AND a.detail IS DISTINCT FROM 'request_closed'
                                       AND NOT EXISTS (SELECT 1 FROM decision_followups f
                                                       WHERE f.request_id = r.request_id
@@ -161,50 +163,63 @@ pub async fn live_requests(pool: &PgPool, bot: u64, app: u64) -> Result<Vec<Uuid
     .await
 }
 
-pub async fn rendered(pool: &PgPool, id: Uuid, text: &str) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE decision_publications SET rendered = $2, moderation_error = NULL WHERE request_id = $1")
-        .bind(id)
-        .bind(text)
+pub async fn rendered(pool: &PgPool, request: &RequestRow, text: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE decision_publications SET rendered = $2, moderation_error = NULL WHERE request_id = $1 AND place=$3")
+        .bind(request.request_id)
+        .bind(text).bind(&request.place)
         .execute(pool)
         .await
         .map(drop)
 }
 
-pub async fn draft(pool: &PgPool, id: Uuid, picks: &[i16]) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE decision_publications SET draft = $2 WHERE request_id = $1")
-        .bind(id)
-        .bind(picks)
-        .execute(pool)
-        .await
-        .map(drop)
+pub async fn draft(
+    pool: &PgPool,
+    request: &RequestRow,
+    picks: &[i16],
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    lock_request(&mut tx, request.request_id).await?;
+    let saved = sqlx::query("UPDATE decision_publications p SET draft = $2 FROM decision_requests r
+        WHERE p.request_id = $1 AND p.place=$3 AND p.deleted_at IS NULL AND p.state='disabled'
+        AND r.request_id=p.request_id AND r.closed_at IS NULL
+        AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
+        AND NOT EXISTS (SELECT FROM decision_input_events WHERE request_id=$1 AND kind='selection')")
+        .bind(request.request_id)
+        .bind(picks).bind(&request.place)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(saved.rows_affected() == 1)
 }
 
 pub async fn moderated(
     pool: &PgPool,
-    id: Uuid,
+    request: &RequestRow,
     error: Option<&str>,
     refused: bool,
     showed_scores: bool,
 ) -> Result<(), sqlx::Error> {
+    let id = request.request_id;
     let mut tx = pool.begin().await?;
     sqlx::query(
         "UPDATE decision_publications
          SET moderation_tried_at = CASE WHEN $3 THEN NOW() END, moderation_error = $2,
              moderated_at = CASE WHEN $2::TEXT IS NULL THEN NOW() END
-         WHERE request_id = $1",
+         WHERE request_id = $1 AND place=$4 AND EXISTS (
+            SELECT FROM decision_requests WHERE request_id=$1 AND closed_at IS NOT DISTINCT FROM $5)",
     )
     .bind(id)
     .bind(error)
-    .bind(refused)
+    .bind(refused).bind(&request.place).bind(request.closed_at)
     .execute(&mut *tx)
     .await?;
     if error.is_none() && !showed_scores {
         sqlx::query(
-            "UPDATE decision_publications SET moderated_at = NULL WHERE request_id = $1
+            "UPDATE decision_publications SET moderated_at = NULL WHERE request_id = $1 AND place=$2
              AND EXISTS (SELECT 1 FROM decision_options WHERE request_id = $1
                          AND recommendation_percent IS NOT NULL)",
         )
-        .bind(id)
+        .bind(id).bind(&request.place)
         .execute(&mut *tx)
         .await?;
     }
@@ -214,7 +229,7 @@ pub async fn moderated(
 pub async fn reopen_moderation(pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE decision_publications SET moderated_at = NULL, moderation_tried_at = NULL
-         WHERE request_id = $1",
+         WHERE request_id = $1 AND place='forum'",
     )
     .bind(id)
     .execute(pool)
@@ -230,20 +245,18 @@ async fn lock_request(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<()
         .map(drop)
 }
 
-pub async fn close_deleted_post(pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {
+pub async fn close_deleted_post(pool: &PgPool, id: Uuid, place: &str) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     lock_request(&mut tx, id).await?;
     sqlx::query(
-        "WITH choice AS (SELECT EXISTS (SELECT 1 FROM decision_input_events
-             WHERE request_id = $1 AND kind = 'selection') AS selected)
-         UPDATE decision_requests SET forum_deleted_at = NOW(),
-             closed_at = COALESCE(closed_at, CASE WHEN NOT selected THEN NOW() END),
-             conclusion = COALESCE(conclusion, CASE WHEN NOT selected THEN 'Discord 결정 글 삭제' END)
-         FROM choice WHERE request_id = $1 AND forum_deleted_at IS NULL",
+        "UPDATE decision_publications SET deleted_at=NOW()
+        WHERE request_id=$1 AND place=$2 AND state='disabled' AND deleted_at IS NULL",
     )
     .bind(id)
+    .bind(place)
     .execute(&mut *tx)
     .await?;
+    super::requests::finish_removed(&mut tx, id).await?;
     tx.commit().await
 }
 
@@ -252,7 +265,7 @@ pub async fn scanned(pool: &PgPool, id: Uuid, cursor: Option<u64>) -> Result<(),
         "UPDATE decision_publications
          SET scan_cursor = COALESCE($2, scan_cursor),
              scanned_at = CASE WHEN $2::TEXT IS NULL THEN NOW() ELSE scanned_at END
-         WHERE request_id = $1",
+         WHERE request_id = $1 AND place='forum'",
     )
     .bind(id)
     .bind(cursor.map(|id| id.to_string()))
@@ -336,8 +349,9 @@ pub async fn admit(
     let (selected, closed, published): (Option<Vec<i16>>, bool, bool) = sqlx::query_as(
         "SELECT (SELECT s.option_ordinals FROM decision_input_events s
                         WHERE s.request_id = r.request_id AND s.kind = 'selection'),
-                r.closed_at IS NOT NULL, COALESCE(p.state = 'disabled', FALSE)
-         FROM decision_requests r LEFT JOIN decision_publications p USING (request_id)
+                r.closed_at IS NOT NULL OR COALESCE(r.expires_at <= clock_timestamp(),false),
+                p.state = 'disabled'
+         FROM decision_requests r JOIN decision_publication_status p USING (request_id)
          WHERE r.request_id = $1",
     )
     .bind(id)
@@ -433,8 +447,8 @@ pub async fn end_if_decided(
         return Ok(None);
     };
     let chosen: Option<(Option<String>, String)> = sqlx::query_as(
-        "SELECT o.option_key, o.label FROM decision_input_events e
-         JOIN decision_options o ON o.request_id = e.request_id AND o.ordinal = ANY(e.option_ordinals)
+        "SELECT o.option_key, COALESCE(o.label, '모두 제외') FROM decision_input_events e
+         LEFT JOIN decision_options o ON o.request_id = e.request_id AND o.ordinal = ANY(e.option_ordinals)
          WHERE e.request_id = $1 AND e.kind = 'selection'",
     )
     .bind(id)
@@ -444,7 +458,7 @@ pub async fn end_if_decided(
         return Ok(Some(Ending::Chosen { key, label }));
     }
     let post_failed: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM decision_publications
+        "SELECT EXISTS (SELECT 1 FROM decision_publication_status
                         WHERE request_id = $1 AND state = 'post_failed')",
     )
     .bind(id)
