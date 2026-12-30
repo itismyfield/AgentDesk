@@ -36,7 +36,7 @@ export function openVoiceDb(dir: string, exclusive = false) {
       CREATE TABLE IF NOT EXISTS voice_log(
         ref TEXT PRIMARY KEY, speaker TEXT, transcript TEXT, confidence REAL, created INTEGER DEFAULT (voice_now())) STRICT;
       CREATE TABLE IF NOT EXISTS voice_requests(
-        ref TEXT PRIMARY KEY, owner TEXT, channel TEXT, agent TEXT, content TEXT, decision TEXT UNIQUE,
+        ref TEXT PRIMARY KEY, owner TEXT, channel TEXT, room TEXT NOT NULL, agent TEXT, content TEXT, decision TEXT UNIQUE,
         state TEXT, message TEXT, created INTEGER DEFAULT (voice_now())) STRICT;
       DROP TABLE IF EXISTS voice_timing;
       CREATE TABLE IF NOT EXISTS voice_answers(
@@ -71,6 +71,14 @@ export function openVoiceDb(dir: string, exclusive = false) {
     }
     if (!db.prepare("SELECT 1 FROM pragma_table_info('voice_log') WHERE name='title'").get())
       db.exec('ALTER TABLE voice_log ADD COLUMN title TEXT')
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('voice_requests') WHERE name='room'").get()) {
+      db.exec(`BEGIN IMMEDIATE;
+        ALTER TABLE voice_requests ADD COLUMN room TEXT;
+        UPDATE voice_requests SET room=(
+          SELECT min(channel) FROM voice_posts WHERE created<=voice_requests.created HAVING count(DISTINCT channel)=1
+        ) WHERE state IN ('accepted','held','judging') AND created>voice_now()-86400;
+        COMMIT`)
+    }
     prune(db)
     return db
   } catch (error) { db.close(); throw error }

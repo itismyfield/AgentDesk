@@ -513,6 +513,73 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
+async fn provider_switch_delivers_live_and_recovered_input_once_without_replaying_previous_input() {
+    use super::super::scanner_progress_tests::gateway;
+    use chat::connect::{register_candidates, restore_queued_work};
+    use chat::status::HostedReadyChannel;
+
+    let mut fx = Fixture::new().await;
+    let channel = ChannelId::new(id(1, 3600).get());
+    let (first, reply, live) = (id(2, 120), id(3, 90), id(4, 30));
+    let (_log, _rest) = chat::outbound::test_rest::recording_mock(7_800_401, channel.get()).await;
+    for (provider, expected) in [(ProviderKind::Claude, first), (ProviderKind::Codex, live)] {
+        let _generation =
+            chat::runtime_store::allocate_and_publish_process_generation_for_tests(true);
+        fx.provider = provider;
+        write_role_map(fx.root.path(), &fx.provider, channel);
+        fx.restart().await;
+        let _ready = if expected == first {
+            HostedReadyChannel::claude(channel.get())
+        } else {
+            HostedReadyChannel::codex(channel.get())
+        };
+        let (_hook, mut deliveries, _) = recording_boot_delivery(&fx.shared, channel);
+        let mut api = StrictApi::new(&fx.shared).with_history(channel, vec![human(channel, first)]);
+        if expected == live {
+            api = api.with_history(
+                channel,
+                vec![foreign_bot(channel, reply), human(channel, live)],
+            );
+            let shared = fx.shared.clone();
+            *api.before_fetch.lock().unwrap() = Some((
+                channel,
+                Box::pin(async move {
+                    let sent = ingress::intake(
+                        &shared,
+                        &shared.provider,
+                        &live_request(channel, live, None),
+                        vec![],
+                        ingress::IntakeSource::Live,
+                    )
+                    .await;
+                    assert_eq!(sent, Some(Intake::Accepted));
+                }),
+            ));
+        }
+        let http = chat::outbound::bot_http::bot(&fx.shared.http).unwrap();
+        chat::catch_up::boot_catch_up_with_api(
+            &http,
+            &gateway(&[(channel, Some(expected))], &[]),
+            &fx.shared,
+            &fx.provider,
+            register_candidates,
+            &api,
+            restore_queued_work(&fx.shared, &fx.provider),
+        )
+        .await;
+        assert!(api.before_fetch.lock().unwrap().is_none());
+        let sent =
+            crate::test_support::wait::await_within(deliveries.recv(), Duration::from_secs(10))
+                .await;
+        assert_eq!(sent, Some(vec![expected.get()]));
+        fx.sweep(&api).await;
+        assert!(deliveries.try_recv().is_err());
+        assert!(queued_sources(&fx.shared, channel).await.is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
 async fn boot_delivers_an_unsaved_thread_message_before_the_later_one_saved_ahead_of_it() {
     use chat::connect::{register_candidates, restore_queued_work};
     use chat::queue::cancel_backstop_test_support::set_owner_wake_for_tests;

@@ -54,7 +54,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         consumed_retry_states_this_cycle.insert(channel_id, state);
     }
     let retry_checkpoint = retry_state.map(|state| state.checkpoint);
-    let stored = scan_progress::read_with_origin(provider, channel_id);
+    let stored = scan_progress::read_with_origin(channel_id);
     let progress = stored.map(|(after, _)| after);
     let fetch_mode = catch_up_fetch_mode_for_scan(progress, retry_checkpoint);
     let scan_checkpoint = fetch_mode.checkpoint();
@@ -113,16 +113,11 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     } else {
         None
     };
-    let max_age = if recovery_after == Some(0) {
-        RECOVERY_WINDOW
-    } else {
-        context.max_age
-    };
     let messages = match fetch_messages(
         context,
         channel_id,
         fetch_mode,
-        max_age,
+        recovery_after == Some(0),
         retry_state.is_some(),
         incomplete_recent_channels,
     )
@@ -130,6 +125,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     {
         Ok(messages) => messages,
         Err(error) if error.deleted => {
+            scan_progress::remove_deleted_channel(channel_id);
             state.retire(context, candidate, channel_scan);
             return Phase1ChannelOutcome::default();
         }
@@ -156,7 +152,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     .await
     else {
         incomplete_recent_channels.insert(channel_id);
-        channel_scan.rearm_after_receipt_failure(provider, |progress| {
+        channel_scan.rearm_after_receipt_failure(|progress| {
             let read_through = scan_checkpoint.max(progress);
             let newest = messages.last()?.id.get();
             if read_through.is_some_and(|after| newest <= after) {
@@ -307,74 +303,106 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     }
 }
 
+fn recent_window_cursor<A: CatchUpDiscordApi + ?Sized>(
+    context: &SweepContext<'_, A>,
+    channel_id: ChannelId,
+) -> u64 {
+    const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
+    let reference = tenure_gate::credited_reference(
+        context.deps.shared,
+        context.scan_wall_time,
+        channel_id.created_at(),
+    );
+    let start = reference - context.max_age - chrono::Duration::seconds(1);
+    let millis = u64::try_from(start.timestamp_millis() - DISCORD_EPOCH_MS).unwrap_or(0);
+    (millis << 22).max(1)
+}
+
 async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
     context: &SweepContext<'_, A>,
     channel_id: ChannelId,
     fetch_mode: CatchUpFetchMode,
-    max_age: Duration,
+    new_channel: bool,
     retry: bool,
     incomplete_recent_channels: &mut HashSet<ChannelId>,
 ) -> Result<Vec<serenity::Message>, api::FetchError> {
+    use api::CatchUpFetchCursor::{After, Before};
+
     let api = context.deps.api;
-    let shared = context.deps.shared;
-    let scan_wall_time = context.scan_wall_time;
-    let mut request = CatchUpFetchRequest::new(CATCH_UP_FETCH_LIMIT);
-    if let CatchUpFetchMode::After(last_id) = fetch_mode {
-        request = request.after(last_id);
-    }
-    let mut messages = api.fetch_messages(channel_id, request).await?;
-    if matches!(fetch_mode, CatchUpFetchMode::After(_)) && retry {
-        messages = held_range::complete(api, channel_id, messages)
+    let request = CatchUpFetchRequest::new(CATCH_UP_FETCH_LIMIT);
+    let mut query = match fetch_mode {
+        CatchUpFetchMode::After(id) => request.after(id),
+        CatchUpFetchMode::Recent if new_channel => {
+            request.after(channel_id.get().saturating_sub(1).max(1))
+        }
+        CatchUpFetchMode::Recent => request,
+    };
+    let mut messages = Vec::new();
+    for page in 1..=CATCH_UP_RECENT_MAX_PAGES {
+        if page > 1 {
+            context.deps.clock.scan_gap(catch_up_scan_pace()).await;
+        }
+        let mut batch = api
+            .fetch_messages(channel_id, query)
             .await
             .inspect_err(|_| {
-                incomplete_recent_channels.insert(channel_id);
-            })?;
-    }
-
-    if matches!(fetch_mode, CatchUpFetchMode::Recent) {
-        let mut pages_fetched: u8 = 1;
-        loop {
-            let Some(oldest) = messages.iter().min_by_key(|msg| msg.id.get()) else {
-                break;
-            };
-            let oldest_id = oldest.id;
-            let oldest_at = *oldest_id.created_at();
-            let oldest_age_secs =
-                tenure_gate::credited_reference(shared, scan_wall_time, oldest_at)
-                    .signed_duration_since(oldest_at)
-                    .num_seconds();
-            match recent_page_decision(
-                pages_fetched,
-                Some(oldest_age_secs),
-                max_age.as_secs() as i64,
-            ) {
-                RecentPageDecision::Complete => break,
-                RecentPageDecision::IncompleteBudget => {
-                    return Err(
-                        "Recent pagination budget exhausted; preserving the unbounded gap"
-                            .to_owned()
-                            .into(),
-                    );
+                if page > 1 {
+                    incomplete_recent_channels.insert(channel_id);
                 }
-                RecentPageDecision::FetchOlder => {}
-            }
-            context.deps.clock.scan_gap(catch_up_scan_pace()).await;
-            let older_request =
-                CatchUpFetchRequest::new(CATCH_UP_FETCH_LIMIT).before(oldest_id.get());
-            let mut older = api.fetch_messages(channel_id, older_request).await?;
-            if older.is_empty() {
+            })?;
+        if retry {
+            messages = held_range::complete(api, channel_id, batch)
+                .await
+                .inspect_err(|_| {
+                    incomplete_recent_channels.insert(channel_id);
+                })?;
+            break;
+        }
+        if batch.is_empty() {
+            break;
+        }
+        let full = batch.len() >= usize::from(CATCH_UP_FETCH_LIMIT);
+        batch.retain(|message| match query.cursor {
+            Some(After(id)) => message.id.get() > id,
+            Some(Before(id)) => message.id.get() < id,
+            None => true,
+        });
+        let ids = batch.iter().map(|message| message.id);
+        let forward = matches!(query.cursor, Some(After(_)));
+        let Some(edge) = (if forward { ids.max() } else { ids.min() }) else {
+            incomplete_recent_channels.insert(channel_id);
+            return Err("catch-up pagination cursor did not advance"
+                .to_owned()
+                .into());
+        };
+        if forward {
+            messages.extend(batch);
+            if !full {
                 break;
             }
-            older.retain(|message| message.id.get() < oldest_id.get());
-            if older.is_empty() {
-                return Err(
-                    "Recent pagination cursor did not advance; preserving the unbounded gap"
-                        .to_owned()
-                        .into(),
-                );
+            query = request.after(edge.get());
+            if page == CATCH_UP_RECENT_MAX_PAGES {
+                incomplete_recent_channels.insert(channel_id);
             }
-            pages_fetched += 1;
-            messages.extend(older);
+            continue;
+        }
+        let created = *edge.created_at();
+        let reference =
+            tenure_gate::credited_reference(context.deps.shared, context.scan_wall_time, created);
+        let age = reference.signed_duration_since(created).num_seconds();
+        match recent_page_decision(page + 1, Some(age), context.max_age.as_secs() as i64) {
+            RecentPageDecision::Complete => {
+                messages.extend(batch);
+                break;
+            }
+            RecentPageDecision::FetchOlder if !full => {
+                messages.extend(batch);
+                query = request.before(edge.get());
+            }
+            _ => {
+                messages.clear();
+                query = request.after(recent_window_cursor(context, channel_id));
+            }
         }
     }
     messages.sort_by_key(|msg| msg.id.get());

@@ -20,7 +20,7 @@ async fn i7441_failed_dlq_preserves_frontier_and_retry() {
     api.fail_dead_letter = true;
     run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
     assert_eq!(
-        super::super::scan_progress::read(&provider, channel),
+        super::super::scan_progress::read(channel),
         Some(old.get() - 1)
     );
     assert!(

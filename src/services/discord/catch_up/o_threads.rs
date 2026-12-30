@@ -149,7 +149,7 @@ pub(super) fn candidate_allowed(
         .is_ok();
     }
     if candidate.disk_checkpoint.is_some()
-        || scan_progress::has_file(provider, candidate.channel_id)
+        || scan_progress::has_local_file(provider, candidate.channel_id)
     {
         return settings::bot_settings_allow_channel(settings, candidate.channel_id);
     }

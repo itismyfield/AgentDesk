@@ -276,8 +276,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
     let hold_expired = retry.is_some_and(|s| s.hold_expired_at(context.scan_instant));
     for msg in messages {
         let mid = msg.id.get();
-        if unanswered.is_some()
-            && scan_progress::read(provider, channel_id).is_some_and(|after| mid <= after)
+        if unanswered.is_some() && scan_progress::read(channel_id).is_some_and(|after| mid <= after)
         {
             continue;
         }
