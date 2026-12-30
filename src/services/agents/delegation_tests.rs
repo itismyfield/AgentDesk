@@ -899,7 +899,7 @@ async fn background_delegation_waits_for_its_own_last_tool_and_reply_pg() {
 async fn claude_background_followup_closed_before_parent_persist_completes_delegation_pg() {
     use crate::db::session_transcripts::{
         PersistSessionTranscript, SessionTranscriptEvent as Event,
-        SessionTranscriptEventKind as Kind, persist_ticketless_run_pg, persist_turn_db,
+        SessionTranscriptEventKind as Kind, begin_ticketless_run_pg, persist_turn_db,
     };
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -937,13 +937,17 @@ async fn claude_background_followup_closed_before_parent_persist_completes_deleg
         duration_ms: Some(100),
         turn_started_at_millis: None,
     };
-    persist_ticketless_run_pg(
+    begin_ticketless_run_pg(
         &pool,
         next.clone(),
         "uuid-1",
         chrono::Utc::now() - chrono::Duration::seconds(2),
         Default::default(),
     )
+    .await
+    .unwrap()
+    .expect("new transcript")
+    .commit()
     .await
     .unwrap();
     let turn = "discord:7340901:501";

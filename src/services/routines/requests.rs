@@ -18,10 +18,10 @@ use super::provider_choice::{AgentProviderChannels, ProviderChoice, ProviderRout
 use super::run_diagnostics::{self, RunEntryPath};
 use super::runtime::{RoutineRunOutcome, execute_claimed_script_run};
 use super::store::{
-    ClaimedRoutineRun, HookClaim, NewRoutine, RoutineLifecycle, RoutinePatch, RoutineRecord,
-    RoutineRequester, RoutineRunDayCounts, RoutineRunRecord, RoutineRunSearchRecord, RoutineStore,
-    RunPlacement, hook_token_hash, is_resume_routine_requires_next_due_at, source_message_channel,
-    validate_routine_schedule,
+    ClaimedRoutineRun, DetachOutcome, HookClaim, NewRoutine, RoutineLifecycle, RoutinePatch,
+    RoutineRecord, RoutineRequester, RoutineRunDayCounts, RoutineRunRecord, RoutineRunSearchRecord,
+    RoutineRunSummary, RoutineStore, RunPlacement, hook_token_hash,
+    is_resume_routine_requires_next_due_at, source_message_channel, validate_routine_schedule,
 };
 use super::{builtin_check, script_refs};
 use crate::config::RoutinesConfig;
@@ -273,7 +273,8 @@ pub struct RoutineListItem {
     #[cfg_attr(feature = "dashboard-ts", ts(skip))]
     #[serde(flatten)]
     execution: Option<ExecutionProjection>,
-    last_run: Option<RoutineRunRecord>,
+    #[cfg_attr(feature = "dashboard-ts", ts(inline))]
+    last_run: Option<RoutineRunSummary>,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -333,7 +334,7 @@ impl<'a> Routines<'a> {
     ) -> RequestResult<Vec<RoutineListItem>> {
         let routines = self.store.list_routines(agent_id, status, caller).await?;
         let ids: Vec<String> = routines.iter().map(|routine| routine.id.clone()).collect();
-        let mut last_runs: HashMap<String, RoutineRunRecord> = self
+        let mut last_runs: HashMap<String, RoutineRunSummary> = self
             .store
             .latest_runs(&ids)
             .await?
@@ -767,12 +768,13 @@ impl<'a> Routines<'a> {
     }
 
     pub async fn detach(&self, routine_id: &str, caller: RoutineRequester) -> RequestResult<()> {
-        if !self.store.detach_routine(routine_id, caller).await? {
-            return Err(RoutineRequestError::Conflict(format!(
-                "routine {routine_id} is missing, already detached, or currently running"
-            )));
-        }
-        Ok(())
+        let reason = match self.store.detach_routine(routine_id, caller).await? {
+            DetachOutcome::Detached => return Ok(()),
+            DetachOutcome::Missing => "routine_missing",
+            DetachOutcome::AlreadyDetached => "routine_already_detached",
+            DetachOutcome::Running => "routine_running",
+        };
+        Err(RoutineRequestError::Conflict(reason.into()))
     }
 
     pub async fn run_now_placement(&self, routine_id: &str) -> RequestResult<RunPlacement> {

@@ -6,10 +6,6 @@ use crate::db::{
 };
 use crate::domain::memory::{MemoryBackendKind, ResolvedMemorySettings};
 use crate::domain::provider::ProviderKind;
-use crate::services::api_friction::{
-    ApiFrictionExtraction, ApiFrictionRecordContext, PendingFrictionMemory,
-    capture_api_friction_reports, remember_api_friction,
-};
 use crate::services::chat::finish::execution_context::ExecutionContext;
 use crate::services::chat::finish::recall_feedback::{
     analyze_recall_feedback_turn, transcript_contains_explicit_memento_tool_call,
@@ -90,7 +86,7 @@ pub(in crate::services::chat::finish) async fn record_metadata(
     session: &str,
     (outcome, closed_at): (TerminalOutcome, Option<DateTime<Utc>>),
     usage: TurnTokenUsage,
-    friction: Option<ApiFrictionExtraction>,
+    answer: Option<String>,
     events: &[SessionTranscriptEvent],
 ) -> Result<(), String> {
     if turn.user_msg_id == 0 || turn.turn_nonce.as_deref().is_none_or(str::is_empty) {
@@ -105,7 +101,7 @@ pub(in crate::services::chat::finish) async fn record_metadata(
     let key = turn.session_key.as_deref();
     let duration = closed_at.and_then(|at| turns::completed_duration_ms(&turn.started_at, at));
     let turn_id = turns::discord_turn_id(turn.channel_id, turn.user_msg_id);
-    let role = if friction.is_some() || turn.agent_id.is_none() {
+    let role = if answer.is_some() || turn.agent_id.is_none() {
         Some(turn_role(Some(pool), channel, turn.channel_name.as_deref(), key).await)
     } else {
         None
@@ -140,7 +136,7 @@ pub(in crate::services::chat::finish) async fn record_metadata(
     let at = closed_at
         .filter(|_| duration.is_some())
         .unwrap_or_else(Utc::now);
-    if friction.is_some() {
+    if answer.is_some() {
         note_last_turn(shared, Utc::now());
     }
     crate::services::observability::emit_turn_finished(
@@ -158,30 +154,10 @@ pub(in crate::services::chat::finish) async fn record_metadata(
         agent.as_deref(),
         (outcome, duration),
     ));
-    let memory = if let Some(friction) = friction
+    let memory = if let Some(answer) = answer
         && let Some(role) = role.as_ref().filter(|role| role.agent_id == agent)
     {
-        let context = ApiFrictionRecordContext {
-            channel_id: turn.channel_id,
-            session_key: key,
-            provider: provider.as_str(),
-            turn_id: None,
-        };
-        let pending = capture_api_friction_reports(Some(pool), &context, &friction.reports)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "writer API friction capture failed");
-                Vec::new()
-            });
-        record_effects(
-            shared,
-            turn,
-            role,
-            Some(session),
-            (friction, pending),
-            events,
-        )
-        .await
+        record_effects(shared, turn, role, Some(session), answer, events).await
     } else {
         TokenUsage::default()
     };
@@ -283,11 +259,11 @@ pub async fn record_effects(
     turn: &ExecutionContext,
     role: &TurnRole,
     session: Option<&str>,
-    friction: (ApiFrictionExtraction, Vec<PendingFrictionMemory>),
+    answer: String,
     events: &[SessionTranscriptEvent],
 ) -> TokenUsage {
     let turn_id = turns::discord_turn_id(turn.channel_id, turn.user_msg_id);
-    let memory = writer_memory(shared, turn, session, role, &turn_id, friction, events).await;
+    let memory = writer_memory(shared, turn, session, role, &turn_id, answer, events).await;
     store_writer_reminders(shared.pg_pool.as_ref(), &shared.provider, turn).await;
     memory
 }
@@ -298,28 +274,18 @@ async fn writer_memory(
     session: Option<&str>,
     role: &TurnRole,
     turn_id: &str,
-    (friction, pending): (ApiFrictionExtraction, Vec<PendingFrictionMemory>),
+    answer: String,
     events: &[SessionTranscriptEvent],
 ) -> TokenUsage {
     let settings = settings::memory_settings_for_binding(role.binding.as_ref());
     let pool = shared.pg_pool.as_ref();
     let provider = &shared.provider;
     let channel = ChannelId::new(turn.channel_id);
-    for error in friction.parse_errors {
-        tracing::warn!(%error, "invalid API friction marker");
-    }
     let mut memory = TokenUsage::default();
-    if let Some(pool) = pool {
-        let result = remember_api_friction(pool, &settings, pending).await;
-        memory = result.token_usage;
-        for error in result.memory_errors {
-            tracing::warn!(%error, "writer API friction memory failed");
-        }
-    }
     let role_id = resolve_memory_role_id(role.agent_id.as_deref());
     record_writer_feedback(pool, provider, turn_id, &role_id, events).await;
     if let Some(session) = session
-        && !friction.cleaned_response.trim().is_empty()
+        && !answer.trim().is_empty()
     {
         let mut core = shared.core.lock().await;
         if let Some(current) = core
@@ -335,7 +301,7 @@ async fn writer_memory(
                 },
                 HistoryItem {
                     item_type: HistoryType::Assistant,
-                    content: friction.cleaned_response.clone(),
+                    content: answer.clone(),
                 },
             ]);
             if transcript_contains_explicit_memento_tool_call(events) {
@@ -349,7 +315,7 @@ async fn writer_memory(
                     channel_id: turn.channel_id,
                     session_id: session.to_owned(),
                     user_text: turn.user_text.clone(),
-                    assistant_text: friction.cleaned_response,
+                    assistant_text: answer,
                 };
                 let captured = capture_memory(channel, settings, request).await;
                 memory.input_tokens = memory.input_tokens.saturating_add(captured.input_tokens);

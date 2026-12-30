@@ -214,6 +214,57 @@ fn missing_mailbox(reason: &'static str, provider: Option<&str>) -> Response {
     (StatusCode::NOT_FOUND, Json(body)).into_response()
 }
 
+pub(crate) async fn delete_owned_message(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    principal: Option<axum::Extension<crate::api_caller_observability::RequestPrincipal>>,
+    axum::extract::Path((channel, message)): axum::extract::Path<(String, String)>,
+) -> axum::response::Result<super::respond::Reply> {
+    use crate::domain::ids::MessageId;
+    use crate::services::automation::list::{Automations, forbidden};
+    let registry =
+        discord_control_registry(&state, peer, &headers).map_err(|response| *response)?;
+    let channel = channel
+        .parse::<ChannelId>()
+        .map_err(|_| AppError::bad_request("invalid channel id"))?;
+    let message = message
+        .parse::<MessageId>()
+        .map_err(|_| AppError::bad_request("invalid message id"))?;
+    let principal = principal.ok_or_else(|| forbidden("caller_required"))?.0;
+    let agent = principal
+        .claimed_agent_id
+        .ok_or_else(|| forbidden("caller_agent_required"))?;
+    let origin = principal
+        .claimed_channel_id
+        .ok_or_else(|| forbidden("caller_channel_required"))?;
+    let caller = Automations::new(&state)?
+        .routine_requester(&agent, &origin, true)
+        .await?;
+    let parent = caller
+        .registered_channel
+        .ok_or_else(|| forbidden("channel_not_owned"))?;
+    let origin = caller
+        .channel_id
+        .ok_or_else(|| forbidden("caller_channel_required"))?;
+    if origin != parent.to_string() && origin != channel.get().to_string() {
+        return Err(forbidden("channel_not_owned").into());
+    }
+    crate::services::chat::button_cards::delete_owned_message(
+        registry,
+        state.require_pg_pool()?,
+        &agent,
+        ChannelId::new(parent),
+        channel,
+        message,
+    )
+    .await
+    .map_err(|(status, reason)| AppError::new(status, ErrorCode::Discord, reason))?;
+    Ok(super::respond::ok(
+        serde_json::json!({"ok": true, "channel_id":channel.get().to_string(), "message_id":message.get().to_string()}),
+    ))
+}
+
 fn discord_control_registry<'a>(
     state: &'a AppState,
     peer_addr: SocketAddr,
@@ -533,8 +584,15 @@ pub async fn card_handler(
         let error = serde_json::json!({"error":"invalid_channel"});
         return (StatusCode::BAD_REQUEST, Json(error)).into_response();
     };
+    let bot = match body.get("bot") {
+        None => None,
+        Some(serde_json::Value::String(bot)) => Some(bot.as_str()),
+        Some(_) => {
+            return super::respond::fail(StatusCode::BAD_REQUEST, "invalid_bot").into_response();
+        }
+    };
     card_response(
-        crate::services::chat::button_cards::post(registry, pool, id, &body["card"]).await,
+        crate::services::chat::button_cards::post(registry, pool, id, &body["card"], bot).await,
     )
 }
 
@@ -544,6 +602,11 @@ fn card_response(
     use crate::services::chat::button_cards::PostError;
     match result {
         Ok(receipt) => Json(receipt).into_response(),
+        Err(PostError::InteractiveBotMismatch) => super::respond::fail(
+            StatusCode::BAD_REQUEST,
+            "interactive_card_requires_channel_bot",
+        )
+        .into_response(),
         Err(PostError::Invalid(reason)) => {
             let body =
                 serde_json::json!({"ok":false,"error":"invalid_card","detail":reason.to_string()});

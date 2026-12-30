@@ -1,4 +1,6 @@
 use super::ids;
+#[path = "button_cards/owned_messages.rs"]
+mod owned_messages;
 use crate::db::chat_cards as cards;
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::a2ui::{Control, Phase, Surface, SurfaceError};
@@ -43,6 +45,35 @@ fn binding(id: ChannelId) -> Option<(String, ProviderKind)> {
     Some((agent.id.clone(), binding_provider(agent, key, ch)?))
 }
 
+pub async fn delete_owned_message(
+    registry: &HealthRegistry,
+    pool: &PgPool,
+    agent: &str,
+    parent: ChannelId,
+    channel: ChannelId,
+    message: MessageId,
+) -> Result<(), (Code, &'static str)> {
+    let denied = (Code::FORBIDDEN, "channel_not_owned");
+    let (_, provider) = binding(parent)
+        .filter(|(owner, _)| owner == agent)
+        .ok_or(denied)?;
+    let http = registry
+        .shared_for_provider_on_channel(&provider, parent)
+        .await
+        .and_then(|s| bot_http::bot(&s.http))
+        .ok_or((Code::SERVICE_UNAVAILABLE, "bot_unavailable"))?;
+    if channel != parent
+        && (binding(channel).is_some()
+            || session_runtime::checked_thread_parent(&turn_io(&http), channel)
+                .await
+                .map_err(|_| (Code::FORBIDDEN, "thread_parent_unverified"))?
+                != Some(parent))
+    {
+        return Err(denied);
+    }
+    owned_messages::delete_verified(&http, pool, channel, message).await
+}
+
 async fn logical(registry: &HealthRegistry, id: ChannelId) -> Option<ChannelId> {
     if let Some(parent) = session_runtime::known_thread_parent(id) {
         return Some(parent.into());
@@ -64,6 +95,7 @@ async fn logical(registry: &HealthRegistry, id: ChannelId) -> Option<ChannelId> 
 #[derive(Debug)]
 pub enum PostError {
     Invalid(SurfaceError),
+    InteractiveBotMismatch,
     Status(Code),
 }
 
@@ -78,19 +110,31 @@ pub async fn post(
     pool: &PgPool,
     id: ChannelId,
     card: &Value,
+    bot: Option<&str>,
 ) -> Result<Value, PostError> {
     let parent = logical(registry, id).await.ok_or(Code::FORBIDDEN)?;
     let (agent, provider) = binding(parent).ok_or(Code::FORBIDDEN)?;
-    let http = registry
-        .shared_for_provider_on_channel(&provider, parent)
+    let http = match bot {
+        Some(bot) => super::outbound::send_gate::resolve_manual_bot_http(
+            registry,
+            bot,
+            id,
+            &Default::default(),
+        )
         .await
-        .and_then(|s| bot_http::bot(&s.http))
-        .ok_or(Code::SERVICE_UNAVAILABLE)?;
+        .map_err(|(status, _)| crate::utils::http_status::parse_health_status_code(status))?,
+        None => registry
+            .shared_for_provider_on_channel(&provider, parent)
+            .await
+            .and_then(|s| bot_http::bot(&s.http))
+            .ok_or(Code::SERVICE_UNAVAILABLE)?,
+    };
     let target = (agent.as_str(), provider.as_str());
-    let result = publish(pool, &http, (id, parent), target, card).await;
+    let result = publish(pool, &http, (id, parent), target, card, bot).await;
     if let Err(error) = &result {
         let reason = match error {
             PostError::Invalid(_) => "invalid_card",
+            PostError::InteractiveBotMismatch => "interactive_card_requires_channel_bot",
             PostError::Status(code) => code.as_str(),
         };
         tracing::warn!(
@@ -110,9 +154,10 @@ async fn publish(
     channels: (ChannelId, ChannelId),
     target: (&str, &str),
     card: &Value,
+    bot: Option<&str>,
 ) -> Result<Value, PostError> {
     let token = uuid::Uuid::new_v4().simple().to_string();
-    publish_card(pool, http, channels, target, card, &token).await
+    publish_card(pool, http, channels, target, card, &token, bot).await
 }
 
 const RESEND: u64 = 1;
@@ -304,6 +349,7 @@ impl SharedData {
             (&agent, provider.as_str()),
             &card,
             &token,
+            None,
         )
         .await
         .map(drop)
@@ -318,6 +364,7 @@ async fn publish_card(
     (agent, provider): (&str, &str),
     card: &Value,
     token: &str,
+    bot: Option<&str>,
 ) -> Result<Value, PostError> {
     let surface = Surface::publication(card).map_err(PostError::Invalid)?;
     let mut ids = Vec::new();
@@ -342,6 +389,9 @@ async fn publish_card(
     match rendered {
         Ok(rendered) => {
             controls = !rendered.controls.is_empty();
+            if controls && bot.is_some_and(|name| !bot_http::bot_names_match(provider, name)) {
+                return Err(PostError::InteractiveBotMismatch);
+            }
             let message = if rendered.charts.is_empty() {
                 send(json!(rendered.message)).await?
             } else {

@@ -11,3 +11,4 @@
 - #11415 agy 화면의 추가 입력과 멈춤 · [차트](i11415/AgyAcpScreen.chart.mmd) · [모델](i11415/AgyAcpScreen.tla)
 - [#7438 결정 글 게시 전 확인](../decision-forum.design.md#상태-모델) · [창 공유와 완료 전달](i7438/Handoff.chart.mmd)
 - #12569 Rex 상태 조회와 재연결 · [차트](i12569/RexRead.chart.mmd) · [모델](i12569/RexRead.tla)
+- [#12963 API 불편 신고의 저장과 발행](i12963/ApiFriction.report.md) · [차트](i12963/ApiFriction.chart.mmd)

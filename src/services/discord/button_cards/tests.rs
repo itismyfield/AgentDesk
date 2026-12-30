@@ -19,6 +19,7 @@ struct Mock {
     originals: Vec<Value>,
     sent: Vec<Value>,
     sent_paths: Vec<String>,
+    deleted: Vec<String>,
     multipart: Vec<u8>,
     callbacks: Vec<Value>,
     inputs: Vec<Value>,
@@ -141,6 +142,10 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
               bytes: axum::body::Bytes| {
             let events = events.clone();
             async move {
+                if method == Method::DELETE {
+                    events.lock().unwrap().deleted.push(uri.path().to_owned());
+                    return (Code::NO_CONTENT, Json(Value::Null));
+                }
                 if method == Method::GET {
                     if let Some(id) = uri.path().strip_prefix("/api/v10/channels/42/messages/") {
                         let m = events.lock().unwrap();
@@ -150,6 +155,7 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
                         };
                     }
                     return match uri.path() {
+                        "/api/v10/users/@me" => (Code::OK, Json(json!({"id":"99","username":"bot","discriminator":"0","bot":true}))),
                         "/api/v10/channels/42/messages" => (Code::OK, Json(json!([]))),
                         "/api/v10/channels/42" => (Code::OK, Json(json!({"id":"42","type":11,"name":"thread","guild_id":"12","parent_id":"41"}))),
                         "/api/v10/channels/86030061" => (Code::OK, Json(json!({"id":"86030061","type":0,"name":"desk","guild_id":"12"}))),
@@ -241,7 +247,7 @@ async fn fixture_for(card: Value) -> Fixture {
     let (http, port, server, mock) = mock_http().await;
     let channels = (ChannelId::new(42), ChannelId::new(41));
     let binding = ("relay", "claude");
-    let receipt = publish(&pool, &http, channels, binding, &card)
+    let receipt = publish(&pool, &http, channels, binding, &card, None)
         .await
         .unwrap();
     assert_eq!(receipt["message_ids"], json!(["8"]));
@@ -286,12 +292,22 @@ fn cards_post_for_mapped_channel_and_verified_thread_only() {
                 registry.register("claude".into(), shared).await;
                 let card = json!({"version":"1.0","createSurface":{"surfaceId":"report","catalogId":OPENUI,"components":[{"id":"root","component":"Header","text":"Summary"}]}});
                 for id in [860301, 860302] {
-                    let receipt = post(&registry, &f.pool, ChannelId::new(id), &card).await.unwrap();
+                    let receipt = post(&registry, &f.pool, ChannelId::new(id), &card, None).await.unwrap();
                     assert_eq!(receipt["ok"], true, "{id}");
                 }
                 for id in [860303, 860304] {
-                    assert!(matches!(post(&registry, &f.pool, ChannelId::new(id), &card).await, Err(PostError::Status(Code::FORBIDDEN))), "{id}");
+                    assert!(matches!(post(&registry, &f.pool, ChannelId::new(id), &card, None).await, Err(PostError::Status(Code::FORBIDDEN))), "{id}");
                 }
+                let role = crate::domain::bot_role::UtilityBotRole::Notify;
+                let (notify, _, server, sent) = mock_http().await;
+                bot_http::clients(&registry).set_utility_bot_http_for_tests(role, Arc::new(notify)).await;
+                let interactive = sample().snapshot();
+                let refused = post(&registry, &f.pool, ChannelId::new(860301), &interactive, Some("notify")).await;
+                assert!(matches!(refused, Err(PostError::InteractiveBotMismatch)));
+                assert!(sent.lock().unwrap().sent_paths.is_empty());
+                post(&registry, &f.pool, ChannelId::new(860301), &card, Some("notify")).await.unwrap();
+                assert_eq!(sent.lock().unwrap().sent_paths, ["/api/v10/channels/860301/messages"]);
+                server.abort();
                 assert_eq!(f.mock.lock().unwrap().sent_paths, [
                     "/api/v10/channels/42/messages",
                     "/api/v10/channels/860301/messages",
@@ -300,6 +316,41 @@ fn cards_post_for_mapped_channel_and_verified_thread_only() {
                 drop(registry);
                 f.finish().await;
             });
+    });
+}
+
+#[test]
+fn only_own_bot_posts_in_a_verified_thread_can_be_deleted_pg() {
+    crate::config::snapshot_reader_support::isolated(|| {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            use crate::services::chat::{make_shared_data_for_tests_with_storage, outbound::test_rest};
+            let mut config = crate::config::Config::default();
+            config.agents = serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channels: {claude: '41'}}]").unwrap();
+            crate::config_live_reload::install(config);
+            let f = fixture().await;
+            let _rest = test_rest::install(f.http.clone());
+            let registry = crate::services::chat::outbound::registry::new_registry();
+            let shared = make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
+            shared.settings.write().await.allowed_channel_ids = vec![41];
+            registry.register("claude".into(), shared).await;
+            let own = json!({"bot":true,"id":"99"});
+            f.mock.lock().unwrap().originals = vec![
+                json!({"id":"8","channel_id":"42","author":own}),
+                json!({"id":"9","channel_id":"42","author":{"id":"71"}}),
+                json!({"id":"10","channel_id":"42","author":{"bot":true,"id":"72"}}),
+                json!({"id":"11","channel_id":"42","author":own,"components":[{"components":[{"custom_id":"allow"}]}]}),
+                json!({"id":"12","channel_id":"42","author":own}),
+            ];
+            let delete = |channel, id| delete_owned_message(&registry, &f.pool, "relay", ChannelId::new(41), ChannelId::new(channel), MessageId::new(id));
+            assert_eq!(delete(860302,12).await.unwrap_err().0, Code::FORBIDDEN);
+            for (id, reason) in [(8,"awaiting_input"),(9,"human_message"),(10,"other_bot_message"),(11,"awaiting_input"),(13,"message_not_found")] {
+                assert_eq!(delete(42,id).await.unwrap_err().1, reason);
+            }
+            delete(42,12).await.unwrap();
+            assert_eq!(f.mock.lock().unwrap().deleted, ["/api/v10/channels/42/messages/12"]);
+            drop(registry);
+            f.finish().await;
+        });
     });
 }
 
@@ -415,6 +466,7 @@ async fn a2ui_openui_card_post_and_single_delivery() {
         (42.into(), 41.into()),
         ("relay", "claude"),
         &text,
+        None,
     )
     .await
     .unwrap();
@@ -428,6 +480,7 @@ async fn a2ui_openui_card_post_and_single_delivery() {
         (42.into(), 41.into()),
         ("relay", "claude"),
         &envelope,
+        None,
     )
     .await
     .unwrap();
@@ -1227,6 +1280,7 @@ async fn a2ui_chart_png_multipart_publication() {
         (42.into(), 41.into()),
         ("relay", "claude"),
         &card,
+        None,
     )
     .await
     .unwrap();
@@ -1289,6 +1343,7 @@ async fn a2ui_chart_png_multipart_publication() {
             (42.into(), 41.into()),
             ("relay", "claude"),
             &card,
+            None,
         )
         .await
         .unwrap_err();
