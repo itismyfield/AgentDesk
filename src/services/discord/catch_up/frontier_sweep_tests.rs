@@ -39,9 +39,8 @@ struct StrictApi {
     unowned: bool,
     discovery_http: Option<Arc<serenity::Http>>,
     binding_http: Option<Arc<serenity::Http>>,
-    fetch_failure: Option<(bool, String)>,
+    fetch_failure: Option<String>,
     before_scan: Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
-    before_recent: Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
     before_fetch: Mutex<Option<(ChannelId, futures::future::BoxFuture<'static, ()>)>>,
     bindings: Mutex<Vec<ChannelId>>,
     shared: Arc<SharedData>,
@@ -59,7 +58,6 @@ impl StrictApi {
             binding_http: None,
             fetch_failure: None,
             before_scan: Mutex::new(None),
-            before_recent: Mutex::new(None),
             before_fetch: Mutex::new(None),
             bindings: Mutex::new(Vec::new()),
             shared: Arc::clone(shared),
@@ -161,15 +159,7 @@ impl CatchUpDiscordApi for StrictApi {
             if let Some((_, before)) = before {
                 before.await;
             }
-            if request.cursor.is_none() {
-                let before_recent = self.before_recent.lock().unwrap().take();
-                if let Some(before_recent) = before_recent {
-                    before_recent.await;
-                }
-            }
-            if let Some((recent_only, error)) = &self.fetch_failure
-                && (!recent_only || request.cursor.is_none())
-            {
+            if let Some(error) = &self.fetch_failure {
                 return Err(error.clone().into());
             }
             let mut fetches = self.fetches.lock().unwrap();
@@ -673,9 +663,6 @@ async fn imessage_waits_only_for_its_own_history_and_is_admitted_once_pg() {
     db.drop().await;
 }
 
-#[path = "phase2_age_tests.rs"]
-mod phase2_age_tests;
-
 #[path = "frontier_sweep_tests/exhausted_recovery_tests"]
 pub(super) mod exhausted_recovery_tests {
     use super::super::super::clock::CatchUpClock;
@@ -713,7 +700,7 @@ pub(super) mod exhausted_recovery_tests {
         outcomes: Mutex<Vec<(u64, bool, bool)>>,
         dead_letters: Mutex<Vec<crate::db::relay_dead_letter::RelayDeadLetterRecord>>,
         entry_barrier: Option<Arc<tokio::sync::Barrier>>,
-        blocked_fetch: Option<(usize, Arc<tokio::sync::Notify>)>,
+        blocked_fetch: Option<Arc<tokio::sync::Notify>>,
         utility_ids: Option<(UtilityBotUserIdResolution, UtilityBotUserIdResolution)>,
         first_binding_unknown: std::sync::atomic::AtomicBool,
         fail_after_cursor: Option<u64>,
@@ -799,9 +786,7 @@ pub(super) mod exhausted_recovery_tests {
                     self.failed_fetches.lock().unwrap().push(request);
                     return Err("temporary held-gap fetch failure".to_owned().into());
                 }
-                if let Some((call, entered)) = &self.blocked_fetch
-                    && self.strict.fetch_log().len() == *call
-                {
+                if let Some(entered) = &self.blocked_fetch {
                     entered.notify_one();
                     std::future::pending::<()>().await;
                 }
@@ -851,18 +836,12 @@ pub(super) mod exhausted_recovery_tests {
     fn api(
         shared: &Arc<SharedData>,
         channel_id: ChannelId,
-        checkpoint: MessageId,
         messages: &[MessageId],
-        phase2: bool,
     ) -> RecordingApi {
-        let mut strict = StrictApi::new(shared);
-        if phase2 {
-            strict = strict.with_history(channel_id, vec![own_reply(channel_id, checkpoint)]);
-        }
-        for message_id in messages {
-            strict = strict.arriving_at(usize::from(phase2), human(channel_id, *message_id));
-        }
-        RecordingApi::new(strict)
+        RecordingApi::new(StrictApi::new(shared).with_history(
+            channel_id,
+            messages.iter().map(|&id| human(channel_id, id)).collect(),
+        ))
     }
 
     async fn periodic_sweep(
@@ -907,7 +886,6 @@ pub(super) mod exhausted_recovery_tests {
         channel_id: ChannelId,
         a: MessageId,
         messages: &[MessageId],
-        phase2: bool,
         attempts: u8,
     ) -> std::path::PathBuf {
         fx.seed_checkpoint(channel_id, a);
@@ -921,7 +899,7 @@ pub(super) mod exhausted_recovery_tests {
             if attempt > 1 {
                 clock.advance(60);
             }
-            let scan = api(&fx.shared, channel_id, a, messages, phase2);
+            let scan = api(&fx.shared, channel_id, messages);
             periodic_sweep(&scan, &fx.shared, &fx.provider, clock).await;
             assert_eq!(
                 *scan.outcomes.lock().unwrap(),
@@ -948,9 +926,8 @@ pub(super) mod exhausted_recovery_tests {
         channel_id: ChannelId,
         a: MessageId,
         messages: &[MessageId],
-        phase2: bool,
     ) -> std::path::PathBuf {
-        let path = fail_actual_queue_writes(fx, clock, channel_id, a, messages, phase2, 9).await;
+        let path = fail_actual_queue_writes(fx, clock, channel_id, a, messages, 9).await;
         assert_hold_excluded(fx, channel_id);
         path
     }
@@ -996,16 +973,16 @@ pub(super) mod exhausted_recovery_tests {
         (fx, db, pool)
     }
 
-    pub(in super::super) async fn assert_hold_ttl_and_cancel_pg(phase2: bool) {
+    pub(in super::super) async fn assert_hold_ttl_and_cancel_pg() {
         let (fx, db, pool) = recovery_pg_fixture("exhausted hold TTL and cancellation").await;
         let clock = RecoveryClock::new();
-        let channel_id = ChannelId::new(6_813_220 + u64::from(phase2));
+        let channel_id = ChannelId::new(6_813_220);
         let (a, b) = (clock.message_id(1, 600), clock.message_id(2, 30));
-        exhaust_actual_failures(&fx, &clock, channel_id, a, &[b], phase2).await;
+        exhaust_actual_failures(&fx, &clock, channel_id, a, &[b]).await;
         let origin = fx.pending(channel_id).unwrap().armed_at;
         let logs = LogWriter::capture();
         clock.advance(24 * 60 * 60 - 480 - 1);
-        let before = api(&fx.shared, channel_id, a, &[b], phase2);
+        let before = api(&fx.shared, channel_id, &[b]);
         periodic_sweep(&before, &fx.shared, &fx.provider, &clock).await;
         assert_eq!(*before.outcomes.lock().unwrap(), [(b.get(), false, true)]);
         assert!(before.dead_letters.lock().unwrap().is_empty());
@@ -1016,8 +993,8 @@ pub(super) mod exhausted_recovery_tests {
 
         clock.advance(1);
         let entered = Arc::new(tokio::sync::Notify::new());
-        let mut parked = api(&fx.shared, channel_id, a, &[b], phase2);
-        parked.blocked_fetch = Some((usize::from(phase2), Arc::clone(&entered)));
+        let mut parked = api(&fx.shared, channel_id, &[b]);
+        parked.blocked_fetch = Some(Arc::clone(&entered));
         let mut in_flight = Box::pin(periodic_sweep(&parked, &fx.shared, &fx.provider, &clock));
         tokio::time::timeout(Duration::from_secs(5), async {
             tokio::select! {
@@ -1034,7 +1011,7 @@ pub(super) mod exhausted_recovery_tests {
                 .catch_up_scan_in_progress
                 .contains_key(&channel_id)
         );
-        let busy = api(&fx.shared, channel_id, a, &[b], phase2);
+        let busy = api(&fx.shared, channel_id, &[b]);
         let handed_retry = CatchUpRetryState {
             deferred_rearms: 8,
             ..held
@@ -1082,8 +1059,8 @@ pub(super) mod exhausted_recovery_tests {
         assert_eq!(dead_letter_count(&pool, b).await, 0);
 
         let barrier = Arc::new(tokio::sync::Barrier::new(2));
-        let mut first = api(&fx.shared, channel_id, a, &[b], phase2);
-        let mut second = api(&fx.shared, channel_id, a, &[b], phase2);
+        let mut first = api(&fx.shared, channel_id, &[b]);
+        let mut second = api(&fx.shared, channel_id, &[b]);
         first.entry_barrier = Some(Arc::clone(&barrier));
         second.entry_barrier = Some(barrier);
         tokio::join!(
@@ -1114,13 +1091,13 @@ pub(super) mod exhausted_recovery_tests {
         assert_eq!(first.accepted(b) + second.accepted(b), 0);
 
         clock.advance(1);
-        let after = api(&fx.shared, channel_id, a, &[b], phase2);
+        let after = api(&fx.shared, channel_id, &[b]);
         periodic_sweep(&after, &fx.shared, &fx.provider, &clock).await;
         assert!(after.dead_letters.lock().unwrap().is_empty());
         assert_eq!(dead_letter_count(&pool, b).await, 1);
         assert_eq!(fx.surfaces(channel_id), (Some(b.get()), Some(b.get())));
         assert!(fx.pending(channel_id).is_none());
-        let late_drain = api(&fx.shared, channel_id, a, &[b], phase2);
+        let late_drain = api(&fx.shared, channel_id, &[b]);
         let late_handed = HashMap::from([(channel_id, handed_retry)]);
         let deps = CatchUpDeps::new(&late_drain, &fx.shared, &fx.provider).with_clock(&clock);
         run_catch_up_sweep(deps.with_retry_checkpoints(&late_handed)).await;
@@ -1138,12 +1115,12 @@ pub(super) mod exhausted_recovery_tests {
         db.drop().await;
     }
 
-    pub(in super::super) async fn assert_exhausted_recovery_sender_authorization_pg(phase2: bool) {
+    pub(in super::super) async fn assert_exhausted_recovery_sender_authorization_pg() {
         let (fx, db, pool) = recovery_pg_fixture("exhausted hold sender authorization").await;
         let clock = RecoveryClock::new();
-        let channel_id = ChannelId::new(6_813_260 + u64::from(phase2));
+        let channel_id = ChannelId::new(6_813_260);
         let (a, b) = (clock.message_id(1, 600), clock.message_id(2, 30));
-        exhaust_actual_failures(&fx, &clock, channel_id, a, &[b], phase2).await;
+        exhaust_actual_failures(&fx, &clock, channel_id, a, &[b]).await;
         {
             let mut settings = fx.shared.settings.write().await;
             settings.allow_all_users = false;
@@ -1156,7 +1133,7 @@ pub(super) mod exhausted_recovery_tests {
         clock.advance(24 * 60 * 60 - 480);
         for offset in 0..=1 {
             clock.advance(offset);
-            let scan = api(&fx.shared, channel_id, a, &[b], phase2);
+            let scan = api(&fx.shared, channel_id, &[b]);
             periodic_sweep(&scan, &fx.shared, &fx.provider, &clock).await;
             if offset == 0 {
                 assert!(
@@ -1181,23 +1158,17 @@ pub(super) mod exhausted_recovery_tests {
     fn unresolved_dispatch_api(
         shared: &Arc<SharedData>,
         channel_id: ChannelId,
-        a: MessageId,
         b: MessageId,
-        phase2: bool,
     ) -> RecordingApi {
-        let mut strict = StrictApi::new(shared);
-        if phase2 {
-            strict = strict.with_history(channel_id, vec![own_reply(channel_id, a)]);
-        }
-        strict = strict.arriving_at(
-            usize::from(phase2),
-            discord_message(
+        let strict = StrictApi::new(shared).with_history(
+            channel_id,
+            vec![discord_message(
                 channel_id,
                 b,
                 INFO_BOT_ID,
                 true,
                 "DISPATCH:6813-unresolved-announce",
-            ),
+            )],
         );
         let mut api = RecordingApi::new(strict);
         api.utility_ids = Some((
@@ -1207,11 +1178,11 @@ pub(super) mod exhausted_recovery_tests {
         api
     }
 
-    pub(in super::super) async fn assert_exhausted_recovery_fresh_dispatch_ttl_pg(phase2: bool) {
+    pub(in super::super) async fn assert_exhausted_recovery_fresh_dispatch_ttl_pg() {
         let (fx, db, pool) =
             recovery_pg_fixture("exhausted hold does not authorize fresh DISPATCH").await;
         let clock = RecoveryClock::new();
-        let channel_id = ChannelId::new(6_813_320 + u64::from(phase2));
+        let channel_id = ChannelId::new(6_813_320);
         let (a, b) = (clock.message_id(1, 600), clock.message_id(2, 30));
         fx.seed_checkpoint(channel_id, a);
         {
@@ -1224,7 +1195,7 @@ pub(super) mod exhausted_recovery_tests {
             if attempt > 1 {
                 clock.advance(60);
             }
-            let scan = unresolved_dispatch_api(&fx.shared, channel_id, a, b, phase2);
+            let scan = unresolved_dispatch_api(&fx.shared, channel_id, b);
             periodic_sweep(&scan, &fx.shared, &fx.provider, &clock).await;
             assert!(scan.outcomes.lock().unwrap().is_empty());
             assert_eq!(fx.pending(channel_id).unwrap().deferred_rearms, attempt);
@@ -1232,7 +1203,7 @@ pub(super) mod exhausted_recovery_tests {
         let hold = fx.pending(channel_id).unwrap();
         clock.advance(24 * 60 * 60 - 480);
         let c = clock.message_id(3, 30);
-        let fresh = unresolved_dispatch_api(&fx.shared, channel_id, a, c, phase2);
+        let fresh = unresolved_dispatch_api(&fx.shared, channel_id, c);
         periodic_sweep(&fresh, &fx.shared, &fx.provider, &clock).await;
         assert!(
             fresh
@@ -1261,12 +1232,12 @@ pub(super) mod exhausted_recovery_tests {
         db.drop().await;
     }
 
-    async fn assert_failed_phase1_keeps_hold_without_phase2(binding_unknown: bool) {
+    async fn assert_failed_scan_preserves_hold(binding_unknown: bool) {
         let fx = Fixture::new().await;
         let clock = RecoveryClock::new();
         let channel_id = ChannelId::new(6_813_294 + u64::from(binding_unknown));
         let (a, b) = (clock.message_id(1, 600), clock.message_id(2, 30));
-        let path = exhaust_actual_failures(&fx, &clock, channel_id, a, &[b], false).await;
+        let path = exhaust_actual_failures(&fx, &clock, channel_id, a, &[b]).await;
         let hold = fx
             .pending(channel_id)
             .expect("nine actual failures retain B");
@@ -1276,7 +1247,7 @@ pub(super) mod exhausted_recovery_tests {
             clock.sample().1.duration_since(hold.armed_at) >= Duration::from_secs(480),
             "the failure sequence crosses eight real periodic intervals"
         );
-        std::fs::remove_dir(path).expect("C could now be accepted durably if phase 2 ran");
+        std::fs::remove_dir(path).expect("restore queue writes");
         clock.advance(60);
         let (reply, c) = (clock.message_id(3, 20), clock.message_id(4, 10));
         assert!(a < b && b < reply && reply < c);
@@ -1306,7 +1277,7 @@ pub(super) mod exhausted_recovery_tests {
         );
         assert!(
             scan.strict.fetch_log().is_empty(),
-            "phase 2 performs zero actual recent fetches after the held gap was unread"
+            "a failed scan must not read past the held gap"
         );
         assert!(scan.outcomes.lock().unwrap().is_empty());
         assert_eq!(scan.accepted(c), 0);
@@ -1329,7 +1300,7 @@ pub(super) mod exhausted_recovery_tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn exhausted_recovery_failed_phase1_fetch_preserves_unread_hold_gap() {
-        assert_failed_phase1_keeps_hold_without_phase2(false).await;
-        assert_failed_phase1_keeps_hold_without_phase2(true).await;
+        assert_failed_scan_preserves_hold(false).await;
+        assert_failed_scan_preserves_hold(true).await;
     }
 }

@@ -7,13 +7,14 @@ pub(super) const RECOVERY_WINDOW: Duration = Duration::from_secs(24 * 3600);
 pub(super) struct Phase1ChannelOutcome {
     pub(super) recovered: usize,
     pub(super) recent: Option<Vec<serenity::Message>>,
+    pub(super) consumed_retry: Option<CatchUpRetryState>,
+    pub(super) retained: Option<RetainedBarrier>,
+    pub(super) fully_read: bool,
 }
 
 pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     context: &SweepContext<'_, A>,
     candidate: &CatchUpChannelCandidate,
-    state: &mut SweepState,
-    binding: &mut Option<RuntimeChannelBindingStatus>,
     bots: &SweepBotIds,
 ) -> Phase1ChannelOutcome {
     let CatchUpDeps {
@@ -23,22 +24,12 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         pending_retry_channels,
         ..
     } = context.deps;
-    let SweepState {
-        consumed_retry_states_this_cycle,
-        incomplete_recent_channels,
-        ttl_retired_channels,
-        open_barriers,
-        phase1_read_through,
-        fully_read_channels,
-        ..
-    } = state;
     let channel_id = candidate.channel_id;
     let Some(mut channel_scan) = try_channel_scan(
         shared,
         channel_id,
         retry_checkpoints.get(&channel_id).copied(),
     ) else {
-        incomplete_recent_channels.insert(channel_id);
         return Phase1ChannelOutcome::default();
     };
     let retry_state = match consume_catch_up_retry_state_for_scan(
@@ -50,27 +41,24 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         CatchUpRetryScanDecision::Proceed(retry_state) => retry_state,
         CatchUpRetryScanDecision::SkipConsumed => return Phase1ChannelOutcome::default(),
     };
-    if let Some(state) = retry_state {
-        consumed_retry_states_this_cycle.insert(channel_id, state);
-    }
     let retry_checkpoint = retry_state.map(|state| state.checkpoint);
     let stored = scan_progress::read_with_origin(channel_id);
     let progress = stored.map(|(after, _)| after);
     let fetch_mode = catch_up_fetch_mode_for_scan(progress, retry_checkpoint);
     let scan_checkpoint = fetch_mode.checkpoint();
 
-    let failed = |incomplete: &mut HashSet<ChannelId>| {
-        if matches!(fetch_mode, CatchUpFetchMode::Recent)
-            || retry_state.is_some_and(|state| state.is_exhausted_hold())
-        {
-            incomplete.insert(channel_id);
-        }
+    let failed = || {
         if let Some(retry_state) = retry_state {
             rearm_catch_up_retry_after_fetch_failure(shared, channel_id, retry_state);
         }
         Phase1ChannelOutcome::default()
     };
-    match resolve_scan_binding(context, channel_id, binding).await {
+    match context
+        .deps
+        .api
+        .resolve_runtime_channel_binding_status(provider, channel_id)
+        .await
+    {
         RuntimeChannelBindingStatus::Owned => {}
         RuntimeChannelBindingStatus::Unowned => {
             let ts = chrono::Local::now().format("%H:%M:%S");
@@ -83,10 +71,10 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
                     .map(|path| path.display().to_string())
                     .unwrap_or_else(|| "no checkpoint".to_string())
             );
-            state.retire(context, candidate, channel_scan);
+            retire_unowned_candidate(shared, provider, candidate, channel_scan);
             return Phase1ChannelOutcome::default();
         }
-        RuntimeChannelBindingStatus::Unknown => return failed(incomplete_recent_channels),
+        RuntimeChannelBindingStatus::Unknown => return failed(),
     }
 
     let recovery_after = if matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
@@ -113,33 +101,31 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     } else {
         None
     };
+    let mut incomplete = false;
     let messages = match fetch_messages(
         context,
         channel_id,
         fetch_mode,
         recovery_after == Some(0),
         retry_state.is_some(),
-        incomplete_recent_channels,
+        &mut incomplete,
     )
     .await
     {
         Ok(messages) => messages,
         Err(error) if error.deleted => {
             scan_progress::remove_deleted_channel(channel_id);
-            state.retire(context, candidate, channel_scan);
+            retire_unowned_candidate(shared, provider, candidate, channel_scan);
             return Phase1ChannelOutcome::default();
         }
         Err(error) => {
             tracing::warn!(target: "agentdesk::services::discord::catch_up", "catch-up: failed to fetch messages for channel {channel_id}: {error}");
-            return failed(incomplete_recent_channels);
+            return failed();
         }
     };
     if messages.is_empty() {
-        if retry_state.is_none() {
-            fully_read_channels.insert(channel_id);
-        }
         return Phase1ChannelOutcome {
-            recent: matches!(fetch_mode, CatchUpFetchMode::Recent).then_some(messages),
+            fully_read: retry_state.is_none(),
             ..Phase1ChannelOutcome::default()
         };
     }
@@ -151,7 +137,6 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     )
     .await
     else {
-        incomplete_recent_channels.insert(channel_id);
         channel_scan.rearm_after_receipt_failure(|progress| {
             let read_through = scan_checkpoint.max(progress);
             let newest = messages.last()?.id.get();
@@ -165,9 +150,6 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         });
         return Phase1ChannelOutcome::default();
     };
-    if let Some(newest) = messages.last() {
-        phase1_read_through.insert(channel_id, newest.id.get());
-    }
 
     let mut progress = recovery::Scan {
         scan_checkpoint,
@@ -197,12 +179,8 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         retry_exhausted,
         stats,
         actionable_too_old_count,
-        ttl_retired,
         ..
     } = progress;
-    if ttl_retired {
-        ttl_retired_channels.insert(channel_id);
-    }
 
     let ts = chrono::Local::now().format("%H:%M:%S");
     if stats.recovered > 0 {
@@ -288,12 +266,12 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
             "  [{ts}] ⚠ catch-up: dropped too-old message(s)"
         );
     }
-    if let Some(retained) = retained {
-        open_barriers.insert(channel_id, retained);
-    }
     Phase1ChannelOutcome {
         recovered: stats.recovered,
-        recent: matches!(fetch_mode, CatchUpFetchMode::Recent).then(|| {
+        retained,
+        consumed_retry: retry_state,
+        fully_read: false,
+        recent: (matches!(fetch_mode, CatchUpFetchMode::Recent) && !incomplete).then(|| {
             messages
                 .into_iter()
                 .rev()
@@ -324,7 +302,7 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
     fetch_mode: CatchUpFetchMode,
     new_channel: bool,
     retry: bool,
-    incomplete_recent_channels: &mut HashSet<ChannelId>,
+    incomplete: &mut bool,
 ) -> Result<Vec<serenity::Message>, api::FetchError> {
     use api::CatchUpFetchCursor::{After, Before};
 
@@ -342,20 +320,9 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
         if page > 1 {
             context.deps.clock.scan_gap(catch_up_scan_pace()).await;
         }
-        let mut batch = api
-            .fetch_messages(channel_id, query)
-            .await
-            .inspect_err(|_| {
-                if page > 1 {
-                    incomplete_recent_channels.insert(channel_id);
-                }
-            })?;
+        let mut batch = api.fetch_messages(channel_id, query).await?;
         if retry {
-            messages = held_range::complete(api, channel_id, batch)
-                .await
-                .inspect_err(|_| {
-                    incomplete_recent_channels.insert(channel_id);
-                })?;
+            messages = held_range::complete(api, channel_id, batch).await?;
             break;
         }
         if batch.is_empty() {
@@ -370,7 +337,6 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
         let ids = batch.iter().map(|message| message.id);
         let forward = matches!(query.cursor, Some(After(_)));
         let Some(edge) = (if forward { ids.max() } else { ids.min() }) else {
-            incomplete_recent_channels.insert(channel_id);
             return Err("catch-up pagination cursor did not advance"
                 .to_owned()
                 .into());
@@ -382,7 +348,7 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
             }
             query = request.after(edge.get());
             if page == CATCH_UP_RECENT_MAX_PAGES {
-                incomplete_recent_channels.insert(channel_id);
+                *incomplete = true;
             }
             continue;
         }

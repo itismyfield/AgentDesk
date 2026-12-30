@@ -291,32 +291,24 @@ fn write_v2_file<const Q: usize, const R: usize, const S: usize>(
 
 #[tokio::test(flavor = "current_thread")]
 async fn catch_up_never_retakes_a_message_a_v2_queue_holds() {
-    for held_visible_at in [0, 1] {
-        let fx = Fixture::new().await;
-        let channel_id = ChannelId::new(7_272_504);
-        let (checkpoint, q) = (id(1, 600), id(2, 150));
-        fx.seed_checkpoint(channel_id, checkpoint);
-        let path = write_v2_queue(&fx, channel_id, q);
-        let before = std::fs::read(&path).unwrap();
-        let api = StrictApi::new(&fx.shared)
-            .with_history(channel_id, vec![own_reply(channel_id, checkpoint)])
-            .arriving_at(held_visible_at, human(channel_id, q));
-        fx.sweep(&api).await;
-        let fetches = api.fetch_log();
-        assert_eq!(fetches[0].2.contains(&q.get()), held_visible_at == 0);
-        assert!(fetches[1].1.cursor.is_none());
-        assert!(fetches[1].2.contains(&q.get()));
-        assert_eq!(
-            api.enqueue_log(),
-            Vec::<EnqueueRecord>::new(),
-            "the V2 file keeps it"
-        );
-        assert_eq!(
-            fx.surfaces(channel_id),
-            (Some(checkpoint.get()), Some(checkpoint.get()))
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-    }
+    let fx = Fixture::new().await;
+    let channel_id = ChannelId::new(7_272_504);
+    let (checkpoint, q) = (id(1, 600), id(2, 150));
+    fx.seed_checkpoint(channel_id, checkpoint);
+    let path = write_v2_queue(&fx, channel_id, q);
+    let before = std::fs::read(&path).unwrap();
+    let api = StrictApi::new(&fx.shared).with_history(channel_id, vec![human(channel_id, q)]);
+    fx.sweep(&api).await;
+    assert_eq!(
+        api.enqueue_log(),
+        Vec::<EnqueueRecord>::new(),
+        "the V2 file keeps it"
+    );
+    assert_eq!(
+        fx.surfaces(channel_id),
+        (Some(checkpoint.get()), Some(checkpoint.get()))
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
 #[tokio::test(flavor = "current_thread")]

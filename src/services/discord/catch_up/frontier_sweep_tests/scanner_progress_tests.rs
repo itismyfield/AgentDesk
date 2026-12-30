@@ -80,7 +80,7 @@ async fn phase1_open_retry_pages_past_terminal_noise_to_new_inputs() {
     let arrivals = history.split_off(40);
     let api = arrivals.into_iter().fold(
         StrictApi::new(&fx.shared).with_history(channel, history),
-        |api, message| api.arriving_at(2, message),
+        |api, message| api.arriving_at(1, message),
     );
     fx.sweep(&api).await;
     assert!(
@@ -179,16 +179,9 @@ async fn i7441_scanner_progress_survives_restart_and_newer_intake_checkpoint() {
     assert_eq!(accepted(&api), vec![fresh.get()]);
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn transferred_checkpoint_thread_is_retired_by_either_sweep_phase() {
-    use super::super::super::{
-        SweepBotIds, SweepContext, SweepState, collect_catch_up_channel_candidates, o_threads,
-        phase1_sweep, phase2_sweep,
-    };
-
-    let fx = Fixture::new().await;
-    let parent = ChannelId::new(8_808_100);
-    write_role_map(fx.root.path(), &ProviderKind::Antigravity, parent);
+async fn thread_binding_http(
+    parent: ChannelId,
+) -> (Arc<serenity::Http>, tokio::task::JoinHandle<()>) {
     let app = axum::Router::new().fallback(move |uri: axum::http::Uri| async move {
         let id = uri.path().rsplit('/').next().unwrap();
         axum::Json(if id == parent.to_string() {
@@ -210,92 +203,32 @@ async fn transferred_checkpoint_thread_is_retired_by_either_sweep_phase() {
             .build(),
     );
 
-    let bindings = chat::settings::list_registered_channel_bindings();
-    let foreign = crate::services::channel_roles::channels_owned_by_other_providers(
-        &bindings,
-        fx.provider.as_str(),
+    (http, server)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn transferred_checkpoint_thread_is_retired_before_reading_history() {
+    let fx = Fixture::new().await;
+    let parent = ChannelId::new(8_808_100);
+    write_role_map(fx.root.path(), &ProviderKind::Antigravity, parent);
+    let (http, server) = thread_binding_http(parent).await;
+    let channel = ChannelId::new(8_808_101);
+    let checkpoint = id(1, 120);
+    fx.seed_checkpoint(channel, checkpoint);
+    let retry = new_retry_state(checkpoint.get());
+    fx.shared.catch_up_retry_pending.insert(channel, retry);
+    let mut api = StrictApi::new(&fx.shared).with_history(
+        channel,
+        vec![own_reply(channel, checkpoint), human(channel, id(2, 30))],
     );
-    let mut results = Vec::new();
-    for (phase, raw) in [(1, 8_808_101), (2, 8_808_102)] {
-        let channel = ChannelId::new(raw);
-        let checkpoint = id(1, 120);
-        fx.seed_checkpoint(channel, checkpoint);
-        progress::advance(
-            &fx.provider,
-            channel,
-            checkpoint.get(),
-            progress::Origin::ObservedFrontier,
-        );
-        let retry = new_retry_state(checkpoint.get());
-        fx.shared.catch_up_retry_pending.insert(channel, retry);
-        let retries = HashMap::from([(channel, retry)]);
-        if phase == 2 {
-            fx.shared
-                .catch_up_scan_in_progress
-                .insert(channel, (false, Some(retry)));
-        }
-        let mut api = StrictApi::new(&fx.shared).with_history(
-            channel,
-            vec![own_reply(channel, checkpoint), human(channel, id(2, 30))],
-        );
-        api.binding_http = Some(Arc::clone(&http));
-        let path = checkpoint_path(fx.root.path(), &fx.provider, channel);
-        let candidates = collect_catch_up_channel_candidates(
-            path.parent().unwrap(),
-            &fx.provider,
-            bindings.clone(),
-        );
-        let mut state = SweepState::default();
-        let context = SweepContext {
-            deps: CatchUpDeps::new(&api, &fx.shared, &fx.provider).with_retry_checkpoints(&retries),
-            scan_wall_time: chrono::Utc::now(),
-            scan_instant: Instant::now(),
-            max_age: Duration::from_secs(300),
-            current_bot_user_id: Some(CURRENT_BOT_ID),
-            foreign_channels: foreign.clone(),
-        };
-        let bots = SweepBotIds::resolve(&context).await;
-        for candidate in candidates.values() {
-            if o_threads::candidate_allowed(
-                &*context.deps.shared.settings.read().await,
-                context.deps.provider,
-                candidate,
-                &context.foreign_channels,
-            ) {
-                if phase == 1 {
-                    phase1_sweep::scan_channel(&context, candidate, &mut state, &mut None, &bots)
-                        .await;
-                } else {
-                    phase2_sweep::scan_channel(
-                        &context, candidate, &mut state, &mut None, &bots, None,
-                    )
-                    .await;
-                }
-            }
-        }
-        results.push((
-            chat::resolve_runtime_channel_binding_status(&turn_io(&http), &fx.provider, channel)
-                .await,
-            api.enqueue_log().len(),
-            api.fetch_log().len(),
-            fx.surfaces(channel),
-            progress::read(channel) == Some(checkpoint.get()),
-            fx.pending(channel).is_some(),
-        ));
-    }
+    api.binding_http = Some(http);
+    fx.retry_sweep(&api, channel).await;
     server.abort();
-    assert_eq!(
-        results,
-        [(
-            RuntimeChannelBindingStatus::Unowned,
-            0,
-            0,
-            (None, None),
-            true,
-            false
-        ); 2],
-        "both phases retire the old owner's work and preserve the thread's read position"
-    );
+    assert!(api.enqueue_log().is_empty());
+    assert!(api.fetch_log().is_empty());
+    assert_eq!(fx.surfaces(channel), (None, None));
+    assert_eq!(progress::read(channel), Some(checkpoint.get()));
+    assert!(fx.pending(channel).is_none());
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1204,69 +1137,101 @@ async fn restart_recovers_thread_input_while_another_channel_waits_for_discord()
     }
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
-async fn restart_reads_dirty_channels_before_deferred_recent_and_recovers_each_input_once() {
+async fn periodic_sweeps_read_only_new_gateway_messages_and_recover_each_once() {
+    use chat::terminal::relay_e2e::discord_mock;
+    use chat::test_fixtures::gateway_context_for_test;
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-        let [first, second, third] = [1, 2, 3].map(|n| ChannelId::new(8_620_500 + n));
-        let (fx, _, last) = settled_channels(provider, &[first, second, third]).await;
-        let (bot_first, bot_second, missed, late) = (id(3, 30), id(4, 40), id(5, 50), id(6, 20));
+        let [channel, thread] = [8_620_501, 8_620_502].map(ChannelId::new);
+        let (fx, _, last) = settled_channels(provider, &[channel, thread]).await;
+        let (offline, dropped) = (id(3, 50), id(4, 20));
         let api = StrictApi::new(&fx.shared)
-            .with_history(
-                first,
-                vec![own_reply(first, last), own_reply(first, bot_first)],
-            )
-            .with_history(
-                second,
-                vec![own_reply(second, last), own_reply(second, bot_second)],
-            )
-            .with_history(third, vec![own_reply(third, last), human(third, missed)])
-            .arriving_at(1, human(first, late));
-        *api.before_recent.lock().unwrap() = Some(Box::pin(async move {
-            assert_eq!(
-                progress::read(third),
-                Some(missed.get()),
-                "the third input must be committed before any phase2 fetch"
-            );
-        }));
-        let cache = gateway(
-            &[(first, Some(bot_first)), (second, Some(bot_second))],
-            &[(third, Some(missed))],
-        );
+            .with_history(channel, vec![own_reply(channel, last)])
+            .with_history(thread, vec![human(thread, offline)])
+            .arriving_at(1, human(channel, dropped));
+        let cache = Arc::new(gateway(
+            &[(channel, Some(last))],
+            &[(thread, Some(offline))],
+        ));
+        let (_, url, server) = discord_mock::start(discord_mock::DiscordMockState::new()).await;
+        let mut ctx =
+            gateway_context_for_test(Arc::new(serenity::Http::new("Bot test-token")), url).await;
+        ctx.cache = cache.clone();
+        fx.shared
+            .http
+            .gateway
+            .set(chat::outbound::bot_http::connection(ctx))
+            .unwrap();
         boot(&fx, &api, &cache).await;
+        let sweep =
+            || chat::catch_up::catch_up_missed_messages_with_api(&api, &fx.shared, &fx.provider);
+        sweep().await;
+        assert_eq!(
+            api.fetch_log(),
+            [(thread, after(last), vec![offline.get()])]
+        );
+        assert_eq!(accepted(&api), [offline.get()]);
 
-        let reads = api.fetch_log();
-        assert_eq!(
-            reads[..3]
-                .iter()
-                .map(|(channel, _, _)| *channel)
-                .collect::<Vec<_>>(),
-            [first, second, third]
-        );
-        assert!(
-            reads[..3]
-                .iter()
-                .all(|(_, request, _)| *request == after(last))
-        );
-        assert!(!reads[0].2.contains(&late.get()));
-        for channel in [first, second] {
-            assert!(
-                reads[3..].iter().any(|(ch, request, returned)| {
-                    *ch == channel
-                        && request.cursor.is_none()
-                        && (channel != first || returned.contains(&late.get()))
-                }),
-                "deferred phase2 missing for {channel}"
-            );
-            assert!(!fx.shared.channel_restart_recovery_pending(channel));
-        }
-        assert_eq!(accepted(&api), [missed.get(), late.get()]);
-        fx.sweep(&api).await;
-        assert_eq!(
-            accepted(&api),
-            [missed.get(), late.get()],
-            "both inputs are admitted only once"
-        );
+        let mut message = human(channel, dropped);
+        message.guild_id = Some(serenity::GuildId::new(42000));
+        let mut event: serenity::model::event::MessageCreateEvent =
+            serde_json::from_value(serde_json::to_value(message).unwrap()).unwrap();
+        cache.update(&mut event);
+        sweep().await;
+        sweep().await;
+        server.abort();
+        assert_eq!(api.fetch_log().len(), 2);
+        assert_eq!(accepted(&api), [offline.get(), dropped.get()]);
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn periodic_sweeps_skip_archived_threads_until_reopened_and_keep_unlisted_channels() {
+    let [parent, thread, unlisted] = [8_620_511, 8_620_512, 8_620_513].map(ChannelId::new);
+    let (fx, _, last) = settled_channels(ProviderKind::Claude, &[parent, thread, unlisted]).await;
+    write_role_map(fx.root.path(), &fx.provider, parent);
+    let (http, server) = thread_binding_http(parent).await;
+    assert_eq!(
+        chat::resolve_runtime_channel_binding_status(&turn_io(&http), &fx.provider, thread).await,
+        RuntimeChannelBindingStatus::Owned
+    );
+    server.abort();
+    let cache = gateway(&[(parent, Some(last))], &[]);
+    let missed = id(3, 30);
+    let api = StrictApi::new(&fx.shared)
+        .with_history(unlisted, vec![own_reply(unlisted, last)])
+        .with_history(thread, vec![own_reply(thread, last)])
+        .arriving_at(2, human(thread, missed));
+    boot(&fx, &api, &cache).await;
+    assert_eq!(fetched(&api), HashSet::from([thread, unlisted]));
+    let sweep = || {
+        let mut deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider);
+        deps.gateway = Some(&cache);
+        run_catch_up_sweep(deps)
+    };
+    sweep().await;
+    assert_eq!(api.fetch_log().len(), 3);
+    assert_eq!(api.fetch_log()[2], (unlisted, after(last), Vec::new()));
+    assert!(accepted(&api).is_empty());
+    let mut opened: serenity::model::event::ThreadUpdateEvent =
+        serde_json::from_value(serde_json::json!({
+            "id": thread.to_string(), "guild_id": "42000", "parent_id": parent.to_string(),
+            "name": "reopened", "type": 11, "position": 0, "permission_overwrites": [],
+            "last_message_id": missed.to_string()
+        }))
+        .unwrap();
+    cache.update(&mut opened);
+    sweep().await;
+    sweep().await;
+    assert_eq!(
+        api.fetch_log()
+            .iter()
+            .filter(|(ch, _, _)| *ch == thread)
+            .count(),
+        2
+    );
+    assert_eq!(accepted(&api), [missed.get()]);
 }
 
 #[cfg(unix)]
@@ -1316,7 +1281,7 @@ async fn restart_rescans_when_progress_is_damaged_a_retry_is_owed_or_the_last_bo
         &[],
     );
     let mut refused = StrictApi::new(&fx.shared);
-    refused.fetch_failure = Some((false, "429 Too Many Requests".into()));
+    refused.fetch_failure = Some("429 Too Many Requests".into());
     boot(&fx, &refused, &gateway).await;
     assert!(accepted(&refused).is_empty());
 
