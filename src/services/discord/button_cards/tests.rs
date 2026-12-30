@@ -3586,6 +3586,31 @@ const CODEX_MODELS: &str = r#"Select Model and Effort
   enter select · esc back"#;
 
 #[cfg(unix)]
+const CODEX_LIMIT: &str = r#"  Approaching rate limits
+  Switch to gpt-6-luna for lower credit usage?
+
+
+› 1. Switch to gpt-6-luna                   Fast and affordable model for easier
+                                            tasks.
+  2. Keep current model
+  3. Keep current model (never show again)  Hide future rate limit reminders
+                                            about switching models
+
+  enter select · esc back"#;
+
+#[cfg(unix)]
+const CODEX_SAFEGUARD: &str = r#"  You can choose a rewrite to start a new chat with your earlier context:
+
+
+› 1. Overview
+  2. Recovery
+  3. Prevention
+  4. Enable Daybreak
+  5. Give feedback
+
+  enter select · esc back"#;
+
+#[cfg(unix)]
 const EFFORT: &str = r#"Select Reasoning Level for GPT-6.2 Sol
 › 1. Low (default)    Fast responses with lighter reasoning
   2. Medium           Balances speed and reasoning depth for everyday tasks
@@ -3795,6 +3820,18 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
         "6. Claude Opus 5.5",
         "7. Claude Sonnet 5.5",
     ][..];
+    let limit = &[
+        "1. Switch to gpt-6-luna",
+        "2. Keep current model",
+        "3. Keep current model (never show again)",
+    ][..];
+    let safeguard = &[
+        "1. Overview",
+        "2. Recovery",
+        "3. Prevention",
+        "4. Enable Daybreak",
+        "5. Give feedback",
+    ][..];
     for (offset, (provider, screen, labels, description)) in [
         (ProviderKind::Antigravity, AGY_MODELS, agy, "Switch Model"),
         (
@@ -3809,12 +3846,24 @@ fn visible_menu_buttons_send_only_the_chosen_number_once_pg() {
             gpt,
             "Fast and affordable model for easier tasks.",
         ),
+        (
+            ProviderKind::Codex,
+            CODEX_LIMIT,
+            limit,
+            "Hide future rate limit reminders about switching models",
+        ),
+        (
+            ProviderKind::Codex,
+            CODEX_SAFEGUARD,
+            safeguard,
+            "You can choose a rewrite to start a new chat with your earlier context:",
+        ),
     ]
     .into_iter()
     .enumerate()
     {
         for thread in [false, true] {
-            let id = 86_032_710 + offset as u64 * 10 + u64::from(thread);
+            let id = 86_032_710 + offset as u64 * 4 + u64::from(thread);
             let parent = thread.then_some(id + 1);
             provider_desk(
                 Some(provider.clone()),
