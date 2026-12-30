@@ -156,10 +156,7 @@ fn boot_role(test: &str, roles: &[&str]) -> Option<String> {
 }
 
 fn boot_config(selected: &[u64], registered: &[u64], cluster: serde_json::Value) -> Config {
-    let agent = |id: &u64| {
-        let binding = serde_json::json!({"claude": {"id": id.to_string(), "runtime": "tui"}});
-        serde_json::json!({"id": format!("a{id}"), "name": "A", "channels": binding})
-    };
+    let agent = |id: &u64| serde_json::json!({"id": format!("a{id}"), "name": "A", "provider": "claude", "channel": {"id": id.to_string(), "runtime": "tui"}});
     let agents: Vec<_> = registered.iter().map(agent).collect();
     serde_json::from_value(serde_json::json!({
         "server": {}, "cluster": cluster, "agents": agents,

@@ -250,7 +250,7 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
                 id = async { switches.as_mut().unwrap().changed().await }, if switches.is_some() => {
                     shared.resume_switches(id).await;
                     if id.is_none() {
-                        reconcile_all_ready_idle_queues(&shared, &provider, "channel_switch_reconnect").await;
+                        queue_dispatch::kickoff::kickoff_waiting_queues(&shared, &provider).await;
                     }
                     continue;
                 }

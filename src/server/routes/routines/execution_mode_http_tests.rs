@@ -1902,7 +1902,7 @@ mod placement {
             .execute(&f.pool).await.unwrap();
         let registry = crate::services::chat::outbound::registry::new_registry();
         register_inject_runtime(&registry, &[8484052], None).await;
-        let owner = register_inject_runtime(&registry, &[8484051], None).await;
+        let owner = register_inject_runtime(&registry, &[8484053], None).await;
         let alternate = crate::services::chat::status::register_inject_runtime_for_provider(
             &registry,
             &[8484053],

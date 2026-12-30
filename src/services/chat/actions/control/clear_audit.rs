@@ -40,6 +40,7 @@ pub(super) struct ClearAudit<'a> {
     reason: Option<String>,
     session_key: Option<String>,
     target_upgraded: bool,
+    pub(super) offline: Vec<crate::domain::provider::ProviderKind>,
     #[cfg(unix)]
     hosted_session_id: Option<i64>,
 }
@@ -60,6 +61,7 @@ impl<'a> ClearAudit<'a> {
             reason: None,
             session_key: None,
             target_upgraded: false,
+            offline: Vec::new(),
             #[cfg(unix)]
             hosted_session_id: None,
         }
@@ -215,6 +217,20 @@ impl<'a> ClearAudit<'a> {
     }
 }
 
+pub(super) async fn check_offline(
+    pool: &PgPool,
+    channel: ChannelId,
+    offline: &[crate::domain::provider::ProviderKind],
+) -> anyhow::Result<()> {
+    for p in offline {
+        let open = crate::db::agents::has_open_session(pool, channel.get(), p.as_str())
+            .await
+            .map_err(|_| ClearOwnerRefused("세션 소유 노드를 확인하지 못했어요.".into()))?;
+        anyhow::ensure!(!open, "대화가 있는 AI의 연결을 확인해 주세요.");
+    }
+    Ok(())
+}
+
 mod command {
     use super::super::clear_report::{ClearReport, RemoteClear};
     use super::super::{clear_channel_session_state, clear_with_audit as clear};
@@ -228,7 +244,8 @@ mod command {
     impl ClearCommand {
         fn history_floor(&self, floor: u64, last: u64) -> u64 {
             floor.max(match self {
-                Self::Slash(id) | Self::Text(id) => *id,
+                Self::Slash(id) => last.max(*id),
+                Self::Text(id) => *id,
                 Self::Http { .. } | Self::Forwarded(_) => last,
             })
         }
@@ -243,10 +260,11 @@ mod command {
             let (shared, provider) = (&data.shared, &data.provider);
             let actor = user.id.get();
             let Some(pool) = &shared.pg_pool else {
-                return self.run(io, shared, provider, channel, actor).await;
+                return Box::pin(self.run(io, shared, provider, channel, actor)).await;
             };
-            use crate::db::agents::{has_open_session, update_channel};
+            use crate::db::agents::update_channel;
             let mut targets = Vec::new();
+            let mut offline = Vec::new();
             for p in super::super::super::session::PROVIDERS {
                 if p == *provider {
                     continue;
@@ -255,10 +273,7 @@ mod command {
                 let Some((target, port)) =
                     target.and_then(|t| t.shared.turn_io().map(|io| (t, io)))
                 else {
-                    anyhow::ensure!(
-                        !has_open_session(pool, channel.get(), p.as_str()).await?,
-                        "대화가 있는 AI의 연결을 확인해 주세요."
-                    );
+                    offline.push(p);
                     continue;
                 };
                 anyhow::ensure!(
@@ -267,18 +282,23 @@ mod command {
                 );
                 targets.push((target, port));
             }
-            let report = self
-                .clone()
-                .run(io, shared, provider, channel, &actor)
-                .await?;
+            let report = Box::pin(
+                self.clone()
+                    .run_checked(io, shared, provider, channel, &actor, offline),
+            )
+            .await?;
             if !report.selector_cleared() {
                 return Ok(report);
             }
             for (target, io) in targets {
-                let result = self
-                    .clone()
-                    .run(&io, &target.shared, &target.provider, channel, &actor)
-                    .await?;
+                let result = Box::pin(self.clone().run(
+                    &io,
+                    &target.shared,
+                    &target.provider,
+                    channel,
+                    &actor,
+                ))
+                .await?;
                 if !result.selector_cleared() {
                     return Ok(result);
                 }
@@ -308,6 +328,19 @@ mod command {
             channel: ChannelId,
             actor: impl std::fmt::Display,
         ) -> anyhow::Result<ClearReport> {
+            self.run_checked(io, shared, provider, channel, actor, Vec::new())
+                .await
+        }
+
+        async fn run_checked(
+            self,
+            io: &TurnIo,
+            shared: &Arc<SharedData>,
+            provider: &ProviderKind,
+            channel: ChannelId,
+            actor: impl std::fmt::Display,
+            offline: Vec<ProviderKind>,
+        ) -> anyhow::Result<ClearReport> {
             use crate::services::chat::actions::{
                 channel_control::{self, ChannelClearBody},
                 node::{choice::UNCLEAR, movement},
@@ -331,6 +364,7 @@ mod command {
                 .await
                 .map_err(|error| ClearOwnerRefused(error.to_string()))?
             {
+                super::check_offline(pool, channel, &offline).await?;
                 if let Some(event) = event {
                     let body = ChannelClearBody {
                         provider: Some(provider.as_str().into()),
@@ -375,6 +409,7 @@ mod command {
             }
             let mut audit = ClearAudit::new(pool, channel, actor, command);
             audit.reason = reason;
+            audit.offline = offline;
             let result = clear(
                 io,
                 shared,
@@ -383,7 +418,7 @@ mod command {
                 Some(command),
                 Some(&mut audit),
             );
-            let report = result.await?;
+            let report = Box::pin(result).await?;
             audit.finish(&report).await;
             Ok(report)
         }

@@ -369,6 +369,18 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     json!({(THREAD_ID.to_string()):"local"});
             }
             configure(&mut config);
+            if matches!(name, "upgrade" | "upgrade-thread") {
+                fs::write(
+                    r.join("upgrade.yaml"),
+                    serde_yaml::to_string(&config).unwrap(),
+                )
+                .unwrap();
+                for agent in config["agents"].as_array_mut().unwrap() {
+                    let provider = agent["provider"].as_str().unwrap().to_owned();
+                    let channel = agent.as_object_mut().unwrap().remove("channel").unwrap();
+                    agent["channels"] = json!({(provider): channel});
+                }
+            }
             fs::write(
                 r.join("agentdesk.yaml"),
                 serde_yaml::to_string(&config).unwrap(),
@@ -513,6 +525,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
 
         pub(crate) async fn drain_and_upgrade(&mut self) {
             self.drain().await;
+            let root = self.root.path();
+            fs::rename(root.join("upgrade.yaml"), root.join("agentdesk.yaml")).unwrap();
             if self.channel == THREAD_ID {
                 let path = self.evidence.join("script.json");
                 let mut control: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -1797,7 +1811,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .path()
                 .join("o_store")
                 .join(self.channel.to_string())
-                .join("agy-delivery")
+                .join("agy-delivery/antigravity")
         }
 
         fn agy_journal_path(&self, event: &Value) -> PathBuf {

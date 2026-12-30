@@ -64,6 +64,7 @@ pub(super) fn deserialize_agents<'de, D: Deserializer<'de>>(
             if let Some(mapping) = row.as_mapping_mut() {
                 for key in [
                     "aliases",
+                    "keywords",
                     "wake_word",
                     "voice_enabled",
                     "sensitivity_mode",

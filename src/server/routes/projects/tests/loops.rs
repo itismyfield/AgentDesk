@@ -1418,7 +1418,7 @@ async fn a_blocked_project_account_hands_the_repair_to_another_model_pg() {
                 .unwrap();
         };
         sample(10, 10).await;
-        world.channels(json!({"codex":"4343"})).await;
+        world.channel("4343").await;
         world
             .shaped("code", thread(), |body| {
                 world::commits(body);
@@ -1578,7 +1578,7 @@ async fn thread_handoff_waits_for_all_channel_accounts_and_then_for_reset_pg() {
 async fn a_thread_older_than_the_project_accounts_hands_off_at_the_work_line_pg() {
     let mut world = World::open().await;
     let repo = world.repository();
-    world.channels(json!({"codex":"4343"})).await;
+    world.channel("4343").await;
     world
         .shaped("code", thread(), |body| {
             world::commits(body);

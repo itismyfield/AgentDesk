@@ -166,11 +166,19 @@ pub(super) async fn recover(
         Recovery::Screen(screen) => screen.turn.execution,
     };
     let mut settled = true;
-    for state in survey_for(
-        root,
-        channel,
-        port.channel_store().map_or("antigravity", |v| v.1),
-    )? {
+    let states = match port.channel_store() {
+        Some((_, provider)) => survey_for(root, channel, provider)?,
+        None => survey(root, channel)?
+            .into_iter()
+            .filter(|state| {
+                state
+                    .live
+                    .as_ref()
+                    .is_some_and(|live| live.execution_nonce == execution)
+            })
+            .collect(),
+    };
+    for state in states {
         if state.autonomous() || state.is_terminal() {
             continue;
         }

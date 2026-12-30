@@ -115,7 +115,7 @@ impl Fixture {
     }
 
     fn dir(&self) -> PathBuf {
-        self.root.path().join("o_store/7/agy-delivery")
+        self.root.path().join("o_store/7/agy-delivery/antigravity")
     }
 }
 

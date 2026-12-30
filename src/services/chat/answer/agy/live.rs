@@ -307,7 +307,11 @@ impl<'a> LiveReplay<'a> {
                 lease,
                 (execution, inputs, transcript),
                 origin,
-                Some("antigravity"),
+                Some(
+                    crate::services::tui_o::store::agy_delivery::recorded_provider(
+                        origin, transcript,
+                    ),
+                ),
             )
         })
     }

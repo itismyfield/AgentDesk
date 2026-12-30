@@ -16,6 +16,7 @@ struct Network {
 }
 
 struct Rig {
+    binding: (u64, &'static str),
     node: Option<&'static str>,
     extra: Option<fn() -> poise::Command<Data, Error>>,
     ctx: serenity::Context,
@@ -167,6 +168,18 @@ impl Rig {
             Value::Null
         };
         Self {
+            binding: (
+                if network.thread {
+                    parent
+                } else {
+                    discord_mock::CHANNEL_ID
+                },
+                match name {
+                    "example-cdx" => "codex",
+                    "example-ag" => "antigravity",
+                    _ => "claude",
+                },
+            ),
             node: None,
             extra: None,
             ctx,
@@ -242,6 +255,24 @@ impl Rig {
         focused: Option<(&str, &str)>,
         autocomplete: bool,
     ) -> Value {
+        if self.node.is_none() {
+            let mut config = crate::config_live_reload::current()
+                .as_deref()
+                .cloned()
+                .unwrap_or_default();
+            if config
+                .agents
+                .iter()
+                .all(|agent| agent.id == "slash-fixture")
+            {
+                config.agents = serde_json::from_value(json!([{
+                    "id":"slash-fixture", "name":"Slash", "provider":self.binding.1,
+                    "channel":self.binding.0.to_string()
+                }]))
+                .unwrap();
+                crate::config_live_reload::install(config);
+            }
+        }
         let mut commands = actions::registration::slash_commands();
         commands.extend(self.extra.map(|command| command()));
         let options = run_bot_framework_options(commands);
@@ -416,8 +447,10 @@ fn isolated(work: impl std::future::Future<Output = ()>) {
 }
 
 fn data(provider: ProviderKind) -> Data {
+    let mut shared = crate::services::chat::make_shared_data_for_tests();
+    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
     Data {
-        shared: crate::services::chat::make_shared_data_for_tests(),
+        shared,
         token: "fixture-token".into(),
         provider,
     }

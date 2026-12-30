@@ -86,13 +86,14 @@ async fn family(
         "SELECT channel_id, bool_or(policy=$2) FILTER (WHERE channel_id<>policy) FROM (
            SELECT channel_id, routing_plan #>> '{home_proof,policy_channel}' AS policy, FALSE AS external FROM intake_outbox WHERE provider=ANY($1)
            UNION ALL SELECT s.channel_id, s.hosted_execution #>> '{ownership,external_owned,parent_channel_id}',
-             COALESCE(e.bind_state IN ('registered','managed'), FALSE)
+             COALESCE(s.discord_token_hash=$4 AND e.bind_state IN ('registered','managed'), FALSE)
              FROM sessions s LEFT JOIN external_threads e ON e.thread_id=s.channel_id WHERE s.provider=ANY($1)
          ) routes WHERE external OR (channel_id<>policy AND policy ~ '^[1-9][0-9]*$' AND (policy=$2 OR channel_id=ANY($3))) GROUP BY channel_id",
     )
     .bind(["claude","codex","antigravity"].as_slice())
     .bind(parent.to_string())
     .bind(threads.iter().map(|(id, ..)| id.to_string()).collect::<Vec<_>>())
+    .bind(&runtime.1.token_hash)
     .fetch_all(&mut *db)
     .await?;
     for (id, ours) in routed {

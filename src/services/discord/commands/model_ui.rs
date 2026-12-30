@@ -105,7 +105,11 @@ pub(super) fn build_model_picker_options(
             },
         );
         for entry in entries.into_iter().take(8) {
-            let value = format!("{}|{}", p.as_str(), entry.value);
+            let value = if active {
+                entry.value.to_string()
+            } else {
+                format!("{}|{}", p.as_str(), entry.value)
+            };
             if !is_valid_discord_select_option_value(&value) {
                 continue;
             }

@@ -234,7 +234,8 @@ fn matches_provider(boot: &super::BootChannels, provider: &str, channel: u64) ->
 }
 
 pub(super) fn matches_target(boot: &super::BootChannels, provider: &str, channel: u64) -> bool {
-    matches_provider(boot, provider, channel) && boot.relay_target(channel).is_some()
+    matches_provider(boot, provider, channel)
+        && (boot.kind(channel).is_some() || boot.agy_target(channel).is_some())
 }
 
 pub(super) fn remote_in(
@@ -317,7 +318,10 @@ fn held_with(
 ) -> Vec<String> {
     let owned = super::owned_channels();
     let held = |&(channel, _): &(u64, RuntimeHandoffKind)| {
-        let held = route_parsed_with(provider, Some(channel), judge) != IntakeRoute::Gateway;
+        let held = matches!(
+            route_parsed_with(provider, Some(channel), judge),
+            IntakeRoute::Hold(_)
+        );
         held.then_some(channel)
     };
     let mut channels: std::collections::BTreeSet<_> = owned.iter().filter_map(held).collect();
@@ -359,7 +363,9 @@ fn route_parsed_with(
                 b.is_some_and(|b| b.pane(channel, provider) == Some(false))
             }) =>
         {
-            if relay_admits(provider, channel) {
+            if prelaunch_reserved(channel) && provider != "claude" {
+                IntakeRoute::Unselected
+            } else if relay_admits(provider, channel) {
                 IntakeRoute::Gateway
             } else {
                 writer_unready(channel)
@@ -487,14 +493,16 @@ pub fn relay_gate(
     provider: &str,
     channel: u64,
 ) -> Option<std::sync::Arc<ownership::OwnershipGate>> {
-    boot.relay_target(channel)?;
     match boot.execution_for(channel, provider) {
         Some(view) => view
             .permit
             .ok()
             .filter(|permit| permit.identity == OwnerIdentity::new(provider, &channel.to_string()))
             .map(|permit| permit.gate()),
-        None => (*boot.site(channel) == super::Site::Home).then(|| ownership::gate(provider)),
+        None => {
+            boot.relay_target(channel)?;
+            (*boot.site(channel) == super::Site::Home).then(|| ownership::gate(provider))
+        }
     }
 }
 

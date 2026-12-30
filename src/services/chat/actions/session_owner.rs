@@ -12,7 +12,7 @@ use crate::services::cluster::node_registry::{
 };
 
 const CLEAR_INSTRUCTION: &str = "세션을 초기화하세요";
-const CLEAR_SESSIONS_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+pub(super) const CLEAR_SESSIONS_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub async fn remote_clear_owner(
     shared: &SharedData,

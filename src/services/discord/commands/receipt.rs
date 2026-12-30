@@ -41,14 +41,15 @@ pub(in crate::services::chat) async fn cmd_usage(
         }
     };
 
-    let label_owned = format!("{} · {label}", provider.display_name());
+    let name = provider.display_name().to_owned();
     let data = tokio::task::spawn_blocking(move || {
-        receipt::collect_for(start, now, &label_owned, provider.as_str())
+        receipt::collect_for(start, now, label, provider.as_str())
     })
     .await
     .map_err(|e| format!("사용량을 집계하지 못했어요. {}", command_reason(e)))?;
 
-    reply(ctx, &build_usage_report(&data), None, vec![]).await?;
+    let report = build_usage_report(&data).replacen('\n', &format!("\n{name} · "), 1);
+    reply(ctx, &report, None, vec![]).await?;
     Ok(())
 }
 

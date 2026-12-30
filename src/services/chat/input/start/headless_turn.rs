@@ -545,6 +545,9 @@ pub async fn start_reserved_headless_turn_admitted(
             }
             return Err(match refused {
                 Unprepared::Retry(error) => HeadlessTurnStartError::Internal(error),
+                Unprepared::Rejected(reason @ Unprepared::UPLOAD_REJECTED) => {
+                    HeadlessTurnStartError::SetupFailed(reason.into())
+                }
                 Unprepared::Rejected(reason) => {
                     HeadlessTurnStartError::InvalidTarget(reason.into())
                 }

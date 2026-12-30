@@ -129,9 +129,9 @@ pub(super) async fn handle_model_picker_interaction(
                 return private_followup(ctx, component, UNSUPPORTED).await;
             };
 
-            let Some((id, value)) = selected.split_once('|') else {
-                return private_followup(ctx, component, UNSUPPORTED).await;
-            };
+            let (id, value) = selected
+                .split_once('|')
+                .unwrap_or((provider.as_str(), selected.as_str()));
             let Some(target) = ProviderKind::from_str(id).filter(ProviderKind::is_supported) else {
                 return private_followup(ctx, component, UNSUPPORTED).await;
             };

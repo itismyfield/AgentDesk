@@ -312,8 +312,9 @@ pub async fn handle_event(
             }
             let receiver_data=data;
             let receiver=&data.provider;
-            use crate::services::tui_o::ownership::{gate as gateway_gate, GatewayOwnership};
-            if gateway_gate(receiver.as_str()).current()==GatewayOwnership::Lost{return Ok(())}
+            if data.shared.receiver_gate.current() == crate::services::tui_o::ownership::GatewayOwnership::Lost {
+                return Ok(());
+            }
             if observation.validate(receiver,&*data.shared.settings.read().await,Some(false)).is_err(){return Ok(())}
             let selected=data.selected(channel_id,observation.effective_channel_id(),new_message.content.trim().eq_ignore_ascii_case("!stop")).await?;
             let data=selected.as_ref().unwrap_or(data);

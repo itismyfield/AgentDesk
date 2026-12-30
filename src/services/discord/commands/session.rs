@@ -56,10 +56,16 @@ pub(in crate::services::chat) async fn cmd_resume(
         return Ok(());
     }
     ctx.defer().await?;
-    let target = ctx
-        .data()
-        .authorized_target(channel_id, user_id, user_name, &provider)
-        .await?;
+    let alternate;
+    let target = if provider == ctx.data().provider {
+        ctx.data()
+    } else {
+        alternate = ctx
+            .data()
+            .authorized_target(channel_id, user_id, user_name, &provider)
+            .await?;
+        &alternate
+    };
     let shared = &target.shared;
     let provider = &target.provider;
     let session_key = resume_key(shared, channel_id, provider).await;

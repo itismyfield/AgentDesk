@@ -163,7 +163,7 @@ impl ManagedPromptFixture {
         let config = Arc::make_mut(&mut state.config);
         config.agents.push(
             serde_json::from_value(serde_json::json!({
-                "id": "x", "name": "Source", "provider": "claude", "department": department,
+                "id": "x", "name": "Source", "provider": "claude",
                 "channel":{"id": "101", "prompt_file": prompt.display().to_string()}
             }))
             .unwrap(),

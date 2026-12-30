@@ -85,7 +85,15 @@ pub async fn clear_channel_session_state(
     channel_id: ChannelId,
     clear_source: &str,
 ) -> anyhow::Result<ClearReport> {
-    clear_with_audit(&io, shared, provider, channel_id, Some(clear_source), None).await
+    Box::pin(clear_with_audit(
+        &io,
+        shared,
+        provider,
+        channel_id,
+        Some(clear_source),
+        None,
+    ))
+    .await
 }
 
 async fn clear_with_audit(
@@ -131,43 +139,83 @@ async fn clear_with_audit(
         .as_ref()
         .is_some_and(|s| s.cancel_token.is_some() && s.active_turn_kind.is_background())
         || super::super::agy_delivery::autonomous::has_running(id, p);
-    let pool = shared.pg_pool.as_ref();
-    #[cfg(unix)]
-    let background = if !background
-        && *provider == ProviderKind::Claude
-        && let Some(pool) = pool
-        && !uses_relay(provider, id)
-    {
-        use crate::services::chat::finish::active_supply::canonical_host;
-        let host = canonical_host(shared, pool, channel_id).await;
-        let idle =
-            snapshot.is_none_or(|s| s.cancel_token.is_none() && s.active_user_message_id.is_none());
-        native::settlement::pending_child(host, channel_id, idle).await?
-    } else {
-        background
+    let pool = shared
+        .pg_pool
+        .as_ref()
+        .filter(|pool| !pool.is_closed() || audit.is_some() || pending);
+    let idle = snapshot
+        .as_ref()
+        .is_none_or(|s| s.cancel_token.is_none() && s.active_user_message_id.is_none());
+    let checked = {
+        let mut lookup = std::pin::pin!(async {
+            if let (Some(audit), Some(pool)) = (audit.as_deref(), pool) {
+                clear_audit::check_offline(pool, channel_id, &audit.offline).await?;
+            }
+            #[cfg(unix)]
+            let background = if !background
+                && *provider == ProviderKind::Claude
+                && let Some(pool) = pool
+                && !uses_relay(provider, id)
+            {
+                use crate::services::chat::finish::active_supply::canonical_host;
+                let host = canonical_host(shared, pool, channel_id).await;
+                native::settlement::pending_child(host, channel_id, idle).await?
+            } else {
+                background
+            };
+            Ok::<_, anyhow::Error>(
+                background
+                    || match pool {
+                        Some(pool) => crate::db::agents::background(pool, id, p).await?,
+                        None => false,
+                    },
+            )
+        });
+        #[cfg(unix)]
+        let result = if idle && !background && !pending && audit.is_some() {
+            match tokio::time::timeout(super::session_owner::CLEAR_SESSIONS_READ_LIMIT, &mut lookup)
+                .await
+            {
+                Ok(done) => done,
+                Err(_) => {
+                    retired_clear::discard_waiting(shared, provider, channel_id, &mut report).await;
+                    lookup.await
+                }
+            }
+        } else {
+            lookup.await
+        };
+        #[cfg(not(unix))]
+        let result = lookup.await;
+        result?
     };
-    if let Some(pool) = pool
-        && (background || crate::db::agents::background(pool, id, p).await?)
-    {
+    let waiting_discarded = report.discarded.take();
+    if checked {
         anyhow::ensure!(!pending, "작업 종료 대기 중");
+        let pool = pool.ok_or_else(|| anyhow::anyhow!("작업 종료 대기 중"))?;
         crate::db::agents::update_channel(pool, id, |s| s["reset"][p] = true.into()).await?;
         let mut core = shared.core.lock().await;
         let session = core.session_entry(channel_id);
         session.clear_provider_session();
         session.history.clear();
         session.cleared = true;
-        report.discarded = Some(Default::default());
+        report.discarded = Some(waiting_discarded.unwrap_or_default());
         report.conversation_reset = true;
         return Ok(report);
     }
-    anyhow::ensure!(!background, "작업 종료 대기 중");
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(id);
     #[cfg(unix)]
     use native::settlement::route_clear;
     #[cfg(unix)]
     if !pending
-        && let Some(result) =
-            route_clear(shared, provider, channel_id, false, audit.as_deref_mut()).await
+        && let Some(result) = Box::pin(route_clear(
+            shared,
+            provider,
+            channel_id,
+            false,
+            audit.as_deref_mut(),
+        ))
+        .await
     {
         match result {
             Ok(progress) => {
@@ -250,6 +298,9 @@ async fn clear_with_audit(
             saturating_decrement_global_active(shared);
         }
         report.absorb(&cleared);
+        if let (Some(ids), Some(waiting)) = (&mut report.discarded, waiting_discarded) {
+            ids.extend(waiting);
+        }
         cleared.removed_token
     };
     #[cfg(unix)]

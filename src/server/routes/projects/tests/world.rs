@@ -786,6 +786,11 @@ impl World {
     }
 
     pub async fn channel(&self, channel: &str) {
+        sqlx::query("UPDATE agents SET discord_channel_id = NULL WHERE id = 'loose' AND discord_channel_id = $1")
+            .bind(channel)
+            .execute(&self.site.pool)
+            .await
+            .unwrap();
         sqlx::query("UPDATE agents SET discord_channel_id = $1 WHERE id = 'lab-agent'")
             .bind(channel)
             .execute(&self.site.pool)

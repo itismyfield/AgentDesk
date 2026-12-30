@@ -165,17 +165,15 @@ pub fn ensure_agent_setup_config(
     agent.channel = Some(channel);
     if let Ok(id) = input.channel_id.parse::<u64>() {
         for (name, bot) in &mut config.discord.bots {
-            if (matches!(name.as_str(), "provider" | "provider_2")
-                || ProviderKind::from_str(name).is_some())
-                && bot
-                    .provider
-                    .as_deref()
-                    .and_then(ProviderKind::from_str)
-                    .is_some_and(|p| p.is_supported())
-                && bot
-                    .agent
-                    .as_deref()
-                    .is_none_or(|id| id.trim().is_empty() || id.eq_ignore_ascii_case(&agent.id))
+            let owner = bot.provider.as_deref().and_then(ProviderKind::from_str);
+            let shared = matches!(name.as_str(), "provider" | "provider_2")
+                || ProviderKind::from_str(name).is_some();
+            if owner.is_some_and(|p| {
+                p.is_supported() && (shared || Some(p) == ProviderKind::from_str(&input.provider))
+            }) && bot
+                .agent
+                .as_deref()
+                .is_none_or(|id| id.trim().is_empty() || id.eq_ignore_ascii_case(&agent.id))
                 && let Some(ids) = &mut bot.auth.allowed_channel_ids
                 && !ids.is_empty()
                 && !ids.contains(&id)

@@ -845,6 +845,9 @@ pub(super) enum Unprepared {
 }
 
 impl Unprepared {
+    pub(super) const UPLOAD_REJECTED: &'static str =
+        "첨부 파일을 확인하지 못했어요. 수와 크기를 확인한 뒤 다시 보내 주세요.";
+
     pub(super) async fn settle(
         &self,
         owner: OwnerTurn,
@@ -971,11 +974,16 @@ impl TurnStart<'_> {
                     provider.as_str(),
                     crate::services::chat::outbound::bot_http::bot(&shared.http).as_deref(),
                     channel,
-                    if session.expired || session.cleared {
-                        None
-                    } else {
-                        agy_resume.as_deref().or(session.session_id.as_deref())
-                    },
+                    (
+                        if session.expired || session.cleared {
+                            None
+                        } else {
+                            agy_resume.as_deref().or(session.session_id.as_deref())
+                        },
+                        session.cleared
+                            && !session.expired
+                            && session.dispatch == DispatchProfile::Full,
+                    ),
                     (message.get(), &turn.source_message_ids),
                     crate::services::chat::actions::text_command_match::is_text_command,
                 )
@@ -1010,9 +1018,7 @@ impl TurnStart<'_> {
             .await
             .map_err(|error| match error {
                 crate::services::cluster::attachment_transfer::store::ReadError::Rejected(_) => {
-                    Unprepared::Rejected(
-                        "첨부 파일을 확인하지 못했어요. 수와 크기를 확인한 뒤 다시 보내 주세요.",
-                    )
+                    Unprepared::Rejected(Unprepared::UPLOAD_REJECTED)
                 }
                 other => Unprepared::Retry(other.to_string()),
             })?;

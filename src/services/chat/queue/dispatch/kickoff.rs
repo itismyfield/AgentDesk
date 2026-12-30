@@ -76,10 +76,23 @@ pub(in crate::services::chat) async fn wake_owner(
 }
 
 pub async fn kickoff_idle_queues(shared: &Arc<SharedData>, provider: &ProviderKind) {
+    kickoff_queues(shared, provider, false).await;
+}
+
+pub(in crate::services::chat) async fn kickoff_waiting_queues(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+) {
+    kickoff_queues(shared, provider, true).await;
+}
+
+async fn kickoff_queues(shared: &Arc<SharedData>, provider: &ProviderKind, waiting_only: bool) {
     for (channel, snapshot) in shared.mailboxes.snapshot_all().await {
         if (snapshot.cancel_token.is_none() || snapshot.active_turn_kind.is_background())
             && snapshot.recovery_started_at.is_none()
-            && snapshot.v2_queue.is_some_and(|(_, held)| held)
+            && snapshot
+                .v2_queue
+                .is_some_and(|(depth, held)| held && (!waiting_only || depth > 0))
         {
             wake_owner(shared, provider, channel).await;
         }

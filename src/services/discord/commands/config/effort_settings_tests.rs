@@ -123,7 +123,8 @@ fn fixture(check: impl FnOnce(&Arc<SharedData>, ChannelId, &Path)) {
     })).unwrap()).unwrap();
     let _restore =
         crate::services::chat::status::test_support::HostingConfig::tui(&["claude", "codex"]);
-    let shared = make_shared_data_for_tests();
+    let mut shared = make_shared_data_for_tests();
+    std::sync::Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
     check(&shared, ChannelId::new(8109101), &home);
 }
 
@@ -857,7 +858,7 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
             }
             let path = crate::config::resolved_config_path();
             let yaml = std::fs::read_to_string(&path).unwrap();
-            let stopped = yaml.replace("model:", "thread_inherit: false, model:");
+            let stopped = yaml.replace("providers:", "thread_inherit: false, providers:");
             std::fs::write(&path, stopped).unwrap();
             let unbound = ChannelId::new(8109112);
             assert_eq!(

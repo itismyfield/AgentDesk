@@ -1069,7 +1069,7 @@ async fn recorded_sealed_exit(
     increment_global_active(&shared, "recorded AGY fixture");
     let delivery_dir = root
         .path()
-        .join(format!("o_store/{channel_name}/agy-delivery"));
+        .join(format!("o_store/{channel_name}/agy-delivery/antigravity"));
     let source = completion_key.map(|_| TranscriptSource {
         typing_bot: Some("fixture".into()),
         session_key: "agy-recorded-fixture".into(),
@@ -1869,7 +1869,7 @@ async fn check_capped_setup(failure: Option<&str>) {
             .path()
             .join("o_store")
             .join(channel.to_string())
-            .join("agy-delivery");
+            .join("agy-delivery/antigravity");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("1.json"), b"{").unwrap();
         target

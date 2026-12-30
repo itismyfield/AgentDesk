@@ -77,8 +77,18 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
         }
         poise::CommandInteractionType::Command => {
             let content = match route {
-                Route::Rejected(_) => "이 채널에서 이 명령을 사용할 권한이 없어요.",
-                _ => "이 채널 담당 여부를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.",
+                Route::Rejected(channel) => {
+                    let target = settings::direct_role_binding(
+                        channel.binding,
+                        channel.provider_name.as_deref(),
+                    )
+                    .and_then(|r| r.provider)
+                    .or_else(crate::config_live_reload::default_channel_provider);
+                    guidance(ctx, target.filter(|p| p != &ctx.data().provider))
+                }
+                _ => {
+                    "이 채널 담당 여부를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.".to_owned()
+                }
             };
             text_reply::send(
                 ctx,
@@ -90,6 +100,25 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
         }
     }
     Ok(false)
+}
+
+fn guidance(ctx: Context<'_>, target: Option<ProviderKind>) -> String {
+    let command = ctx
+        .parent_commands()
+        .iter()
+        .map(|command| command.name.as_ref())
+        .chain(std::iter::once(ctx.command().name.as_ref()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    match target {
+        Some(provider) => format!(
+            "이 채널에서는 `{}` 봇의 `/{command}` 명령을 선택해 주세요.",
+            provider.as_str()
+        ),
+        None => format!(
+            "이 봇은 이 채널의 명령을 처리할 수 없어요. 이 채널 담당 봇의 `/{command}` 명령을 선택해 주세요."
+        ),
+    }
 }
 
 async fn route(ctx: Context<'_>, interaction: &serenity::CommandInteraction) -> Route {
@@ -106,7 +135,13 @@ async fn route(ctx: Context<'_>, interaction: &serenity::CommandInteraction) -> 
         return Route::Unverified;
     };
     let settings = ctx.data().shared.settings.read().await.clone();
-    if validates(&settings, &ctx.data().provider, &channel) {
+    if validates(&settings, &ctx.data().provider, &channel)
+        && settings::receives(
+            channel.binding,
+            channel.provider_name.as_deref(),
+            &ctx.data().provider,
+        )
+    {
         Route::Allowed(channel.provider_name.map(|name| {
             if channel.binding == ids::channel_id(ctx.channel_id()) {
                 name
@@ -450,6 +485,19 @@ impl Data {
         let Some(pool) = self.shared.pg_pool.as_ref() else {
             return Ok(None);
         };
+        if stop
+            && self
+                .shared
+                .observed_mailbox(channel)
+                .await
+                .is_ok_and(|snapshot| {
+                    snapshot.is_some_and(|s| {
+                        s.cancel_token.is_some() && !s.active_turn_kind.is_background()
+                    })
+                })
+        {
+            return Ok(None);
+        }
         let provider =
             crate::db::agents::channel_ai(pool, channel.get(), parent.get(), &self.provider, None)
                 .await?;

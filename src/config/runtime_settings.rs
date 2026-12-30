@@ -170,12 +170,13 @@ pub(crate) fn tui_binding_ids(
             crate::domain::provider::ProviderKind::from_str(&a.provider)
                 .is_some_and(|p| p.is_supported())
         })
-        .filter_map(|a| a.channel.as_ref())
-        .filter(move |c| {
-            acp && cfg!(unix)
-                || ["claude", "codex"]
-                    .iter()
-                    .any(|p| channel_effective_tui_request(config, c, p))
+        .filter_map(move |agent| {
+            let channel = agent.channel.as_ref()?;
+            let provider = crate::domain::provider::ProviderKind::from_str(&agent.provider)?;
+            (acp && cfg!(unix)
+                || matches!(provider.as_str(), "claude" | "codex")
+                    && channel_effective_tui_request(config, channel, provider.as_str()))
+            .then_some(channel)
         })
         .map(|c| c.channel_id()?.parse().ok())
 }

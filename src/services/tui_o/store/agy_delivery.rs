@@ -814,6 +814,17 @@ fn read_state(path: &Path) -> Result<Option<State>, StoreError> {
     }
 }
 
+pub fn recorded_provider<'a>(
+    origin: Option<&'a Origin>,
+    transcript: Option<&'a TranscriptSource>,
+) -> &'a str {
+    origin
+        .map(Origin::provider)
+        .or_else(|| transcript?.session_key.split_once('/').map(|x| x.0))
+        .filter(|p| PROVIDERS.contains(p))
+        .unwrap_or("antigravity")
+}
+
 const PROVIDERS: [&str; 3] = ["antigravity", "claude", "codex"];
 fn existing(root: &Path, key: TurnKey) -> Result<Option<PathBuf>, StoreError> {
     let mut found = None;
@@ -928,19 +939,7 @@ pub fn journal_channels(root: &Path) -> Result<Vec<u64>, StoreError> {
                 for state in read_dir_states(&old, channel.get())? {
                     let Some(live) = &state.live else { continue };
                     let _lock = Journal::lock(&old, state.key)?;
-                    let p = live
-                        .origin
-                        .as_ref()
-                        .map(Origin::provider)
-                        .or_else(|| {
-                            live.transcript
-                                .as_ref()?
-                                .session_key
-                                .split_once('/')
-                                .map(|x| x.0)
-                        })
-                        .filter(|p| PROVIDERS.contains(p))
-                        .unwrap_or("antigravity");
+                    let p = recorded_provider(live.origin.as_ref(), live.transcript.as_ref());
                     let new = scoped(root, channel.get(), p, true)?
                         .ok_or_else(|| damage("missing journal directory"))?;
                     let name = format!("{}.json", state.key.id);

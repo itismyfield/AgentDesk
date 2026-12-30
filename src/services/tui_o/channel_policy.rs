@@ -31,6 +31,7 @@ pub struct BootChannels {
     init_scope: Arc<OnceLock<Arc<crate::services::session_host::surface_policy::InitScope>>>,
     selected: BTreeSet<u64>,
     agy: agy::AgySelection,
+    agy_acp_enabled: bool,
     tui_bindings: BTreeSet<u64>,
     dormant_channels: BTreeSet<u64>,
     late_adopt_capable: bool,
@@ -127,6 +128,7 @@ impl BootChannels {
         let channels = kinds.keys().copied().collect::<BTreeSet<_>>();
         Ok(Self {
             routes,
+            agy_acp_enabled: config.agy_acp.enabled,
             selected: channels.clone(),
             agy,
             bindings: config.agent_bindings().map(|(id, ..)| id).collect(),

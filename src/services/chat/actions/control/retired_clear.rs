@@ -165,7 +165,7 @@ async fn original_execution(shared: &Arc<SharedData>, channel: ChannelId) -> Res
     Ok(())
 }
 
-async fn discard_waiting(
+pub(super) async fn discard_waiting(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,

@@ -65,8 +65,7 @@ impl BootChannels {
     }
 
     pub fn agy_acp_enabled(&self) -> bool {
-        !self.routes.is_empty()
-            && crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+        !self.routes.is_empty() && self.agy_acp_enabled
     }
 
     pub fn agy_home(&self) -> bool {

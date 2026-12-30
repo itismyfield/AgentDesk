@@ -430,7 +430,7 @@ impl ChannelRecentContextManifestInput {
         p: &str,
         http: Option<&poise::serenity_prelude::Http>,
         channel: ChannelId,
-        session: Option<&str>,
+        (session, cleared): (Option<&str>, bool),
         (id, sources): (u64, &[u64]),
         is_command: fn(&str) -> bool,
     ) -> anyhow::Result<Option<Self>> {
@@ -514,6 +514,20 @@ impl ChannelRecentContextManifestInput {
         let mut result = Self::disabled("channel_history");
         result.rendered_context = quoted(&rows, ch, &guild, reset || session.is_none());
         result.pair_count = rows.len();
+        if cleared && floor != 0 && state["read"].is_null() && rows.is_empty() {
+            let count = configured_recent_pairs();
+            if count > 0
+                && let Ok((pairs, Some(boundary))) =
+                    fetch_recent_channel_prompt_context(pool, &ch.to_string(), count).await
+                && matches!(boundary.kind, RecentContextBoundaryKind::Cleared)
+                && let Some(previous) = boundary
+                    .previous_session
+                    .as_ref()
+                    .filter(|s| s.provider == p)
+            {
+                result = render_recent_context(&pairs, "cleared", Some(previous));
+            }
+        }
         let pending = serde_json::json!({"id":id,"session":session,"revision":r["revision"],"high":high.max(id).max(seen)});
         anyhow::ensure!(
             update_channel(pool, ch, |s| {
