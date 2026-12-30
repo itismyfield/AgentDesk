@@ -171,7 +171,7 @@ impl Wire {
         });
     }
 
-    fn posts(&self) -> usize {
+    pub(crate) fn posts(&self) -> usize {
         self.calls.load(Ordering::Relaxed)
     }
 }

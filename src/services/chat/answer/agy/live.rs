@@ -541,6 +541,9 @@ impl<'a> LiveReplay<'a> {
                 });
             }
             if old.payload == write.payload {
+                if old.activity_end != activity_end {
+                    return self.commit(|state| state.card_mut(index).activity_end = activity_end);
+                }
                 return Ok(Progress::Complete);
             }
         }
@@ -1267,9 +1270,10 @@ pub(super) fn visible_cards(
     let tool_level = level(Display::Tool);
     let tools = tool_level != Level::Off;
     let thoughts = level(Display::Thinking) != Level::Off;
-    let join = |first, next| {
+    let join = |first, next, fits| {
         known.tool_ends.get(&first).is_some_and(|end| next <= *end)
-            || (tools
+            || (fits
+                && tools
                 && known.hidden_through.is_none_or(|end| first > end)
                 && known.seen.get(&(first, 0)) != Some(&None)
                 && !known.seen.contains_key(&(next, 0)))

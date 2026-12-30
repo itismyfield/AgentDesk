@@ -186,23 +186,24 @@ impl State {
 
     fn ready(&mut self, mut record: Record) -> Ready {
         let frame = self.prompts.frame(&mut record);
+        let agy = self.idle.dialect() == super::dialect::Dialect::Agy;
         let update = frame
             .as_ref()
             .filter(|frame| {
-                self.idle.dialect() == super::dialect::Dialect::Agy
-                    && matches!(record, Record::Inbound { .. })
-                    && frame["method"] == "session/update"
+                matches!(record, Record::Inbound { .. }) && frame["method"] == "session/update"
             })
             .map(|frame| &frame["params"]["update"]);
-        let tool_ended = update.is_some_and(|update| {
-            update["sessionUpdate"] == "tool_call_update"
-                && super::wire::tool_open(false, update["status"].as_str()) == Some(false)
-        });
+        let tool_ended = agy
+            && update.is_some_and(|update| {
+                update["sessionUpdate"] == "tool_call_update"
+                    && super::wire::tool_open(false, update["status"].as_str()) == Some(false)
+            });
         let observed_ms = (matches!(record, Record::Accepted { .. })
             || tool_ended
             || update.is_some_and(|update| update["sessionUpdate"] == "tool_call"))
         .then(|| chrono::Utc::now().timestamp_millis());
-        if observed_ms.is_some()
+        if agy
+            && observed_ms.is_some()
             && let Record::Inbound { tool_images, .. } = &mut record
             && let Some(frame) = &frame
         {
