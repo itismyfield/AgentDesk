@@ -1309,6 +1309,10 @@ fn record_agy_models(channel: u64, opening: &str, families: &[&str], ids: &[&str
 #[cfg(unix)]
 #[test]
 fn agy_model_and_effort_choices_come_from_the_recorded_opening() {
+    use crate::domain::ids::{MessageId, UserId};
+    use crate::services::chat::actions::channel_settings::{AFTER_REPLY, NEXT};
+    use crate::services::provider::CancelToken;
+
     effort_fixture(async {
         let rig = Rig::new_for_channel("example-ag").await;
         let data = data(ProviderKind::Antigravity);
@@ -1348,10 +1352,7 @@ fn agy_model_and_effort_choices_come_from_the_recorded_opening() {
             assert_eq!(rig.effort_choices(&data, "").await, offered, "{model}");
         }
         let said = rig.effort(&data, "xhigh").await;
-        assert!(
-            said.contains("지금 답이 끝난 뒤 보내는 글부터 적용돼요."),
-            "{said}"
-        );
+        assert!(said.contains(NEXT), "{said}");
         let read = crate::services::chat::actions::channel_model_and_effort;
         let channel = ChannelId::new(discord_mock::CHANNEL_ID);
         let provider = ProviderKind::Antigravity;
@@ -1364,6 +1365,18 @@ fn agy_model_and_effort_choices_come_from_the_recorded_opening() {
         assert_eq!(effort_state(&data).await, before);
         let (_, launched) = read(&data.shared, &provider, channel).await;
         assert_eq!(launched, None);
+        assert!(
+            data.shared
+                .mailbox(channel)
+                .try_start_turn(
+                    Arc::new(CancelToken::new()),
+                    UserId::new(42),
+                    MessageId::new(channel.get() + 1),
+                )
+                .await
+        );
+        let said = rig.effort(&data, "low").await;
+        assert!(said.contains(AFTER_REPLY), "{said}");
     });
 }
 

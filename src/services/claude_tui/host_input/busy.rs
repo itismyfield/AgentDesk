@@ -209,10 +209,14 @@ impl BusyObservation {
     pub fn probe(&self) -> BusyProbe {
         let context = self.context.clone();
         Box::new(move || {
-            if context.as_ref().is_some_and(|context| {
-                let read = context.read();
-                read.source.is_some() || read.idle_verified
-            }) {
+            let Some(context) = &context else {
+                return Screen::Unknown;
+            };
+            if context.target.waiting_for_choice(false) {
+                return Screen::Blocked;
+            }
+            let read = context.read();
+            if read.source.is_some() || read.idle_verified {
                 Screen::Ready
             } else {
                 Screen::Unknown

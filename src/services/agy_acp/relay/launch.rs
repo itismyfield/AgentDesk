@@ -2,8 +2,8 @@
 mod recorded_turn;
 pub use recorded_turn::{
     PromptFailure, RecordedObserver, RecordedRequest, Screen, ScreenHost, TYPING_CHANGED,
-    TurnDisplay, last_model_options, prompt_on, prompt_recorded, recorded_channels, recorded_state,
-    recorded_typing, recover_prompt,
+    TurnDisplay, TurnProgress, last_model_options, prompt_on, prompt_recorded, recorded_channels,
+    recorded_state, recorded_typing, recover_prompt,
 };
 
 use std::fs;

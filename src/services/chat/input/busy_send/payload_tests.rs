@@ -135,8 +135,8 @@ pub fn acp_child(
     while IFS= read -r line; do
         printf '%s\n' "$line" >> "$4"
         case "$line" in
-            *"bot update"*) ack="$2";;
-            *"admitted person steering"*) person="$3";;
+            *'"id":2,'*) ack="$2";;
+            *'"id":3,'*) person="$3";;
             *"fixture/complete"*) printf '%s%s%s' "$1" "$ack" "$person"; break;;
         esac
     done"#;

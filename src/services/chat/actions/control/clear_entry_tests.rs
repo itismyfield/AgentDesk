@@ -1420,6 +1420,7 @@ async fn discord_audit_spool_handles_corrupt_utf8_pool_timeout_and_host_alias_pg
     use std::io::Write;
     use std::time::{Duration, Instant};
 
+    let root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let owner = OWNER.to_string();
@@ -1446,16 +1447,13 @@ async fn discord_audit_spool_handles_corrupt_utf8_pool_timeout_and_host_alias_pg
         .unwrap(),
         crate::db::discord_audit::StageOutcome::Spooled,
     );
-    let spool_dir = crate::config::runtime_root()
+    let [spool_file]: [_; 1] = std::fs::read_dir(root.path().join("runtime/discord_audit_spool"))
         .unwrap()
-        .join("runtime")
-        .join("discord_audit_spool");
-    let spool_file = std::fs::read_dir(&spool_dir)
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
-        .expect("spool file created");
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("one audit spool before the interrupted write");
     {
         let mut f = std::fs::OpenOptions::new()
             .append(true)
@@ -2176,7 +2174,7 @@ async fn text_stop_remote_owner_answers_once_through_forwarding_pg() {
         .collect();
     assert_eq!(replies.len(), 1, "{calls:?}");
     assert!(
-        replies[0].contains("holder 노드가 중지 키를 보냈어요"),
+        replies[0].contains(crate::services::chat::stop::STOPPING_RESPONSE),
         "{calls:?}"
     );
     assert_eq!(received.load(Ordering::SeqCst), 1);
