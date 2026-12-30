@@ -34,7 +34,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const posts: { bot: string; content: string; channel_id: string }[] = [], spoken: string[] = []
   const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = []
   const state = {
-    allowed: true, effect: undefined as string | undefined, effectWait: Promise.resolve(), effectFailures: 0, effectConfidence: 1, stops: [] as string[], unstoppable: false, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
+    allowed: true, effect: undefined as string | undefined, effectWait: Promise.resolve(), effectFailures: 0, effectAsked: [] as string[], effectConfidence: 1, stops: [] as string[], unstoppable: false, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
     decision: {} as Record<string, unknown>, probabilities: {}, failedSend: '', pending: false, listing: Promise.resolve(), deciding: Promise.resolve(), approvals: 0, watcherWait: Promise.resolve(),
     reply: '테스트 대답.', compose: undefined as ((tasks: Task[]) => string) | undefined, replyWait: Promise.resolve(), agents: [{ id: 'agent', name: '비서방' }, { id: 'helper', name: '오비서' }, { id: 'archive', name: '서고지기' }] as Agent[], route: 'agent', routed: [] as string[], agentsDown: false, handoffs: [] as { to: string; origin_id: string; prompt: string; from_agent_id: string; requester_channel_id: string; requester_key?: string; routing_prompt?: string; turn_id: string; refused: boolean }[], handoffStatus: 200, workerRuns: false, foreground: false, lost: false, known: new Set<string>(), chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', classificationWait: Promise.resolve(), asrMs: 0, classifyMs: 0, scenes: [] as { recent: { role: string; text: string }[]; assistant_asked: boolean; agents: string[] }[], classificationSignals: [] as (AbortSignal | null | undefined)[], askedAt: [] as number[], results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
@@ -43,6 +43,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     const body = init.body && JSON.parse(String(init.body))
     const url = new URL(path, 'http://localhost')
     if (url.pathname === '/api/decision' && body.options.some(([key]: string[]) => key === 'pay')) {
+      state.effectAsked.push(body.state.utterance)
       await state.effectWait
       if (state.effectFailures-- > 0) throw new Error()
       return Response.json({ answer: state.effect ?? (/지워|지우|삭제|결제/.test(body.state.utterance) ? 'delete' : 'none'), confidence: state.effectConfidence })
@@ -346,6 +347,9 @@ test('voice_request_is_acknowledged_at_once_and_handed_over_once_after_a_slow_ve
   await f.drain()
   t.mock.timers.tick(2000)
   await setImmediate()
+  assert.equal(f.state.effectAsked.filter(text => text.includes('초안')).length, 2)
+  t.mock.timers.tick(1000)
+  await setImmediate()
   assert.deepEqual([f.played.at(-1), f.state.handoffs], [f.state.reply, []])
   verdict.resolve()
   await setImmediate()
@@ -383,6 +387,9 @@ test('voice_cancel_reaches_a_request_that_still_waits_for_its_verdict', async t 
   await f.say('회의록 초안을 고쳐 줘')
   f.state.answer = 'stop'
   await f.say('취소해')
+  t.mock.timers.tick(3000)
+  await setImmediate()
+  assert.equal(f.state.effectAsked.filter(text => text.includes('초안')).length, 1)
   verdict.resolve()
   await setImmediate()
   for (let i = 0; i < 2; i++) { await f.poll(); await f.drain() }
@@ -390,22 +397,21 @@ test('voice_cancel_reaches_a_request_that_still_waits_for_its_verdict', async t 
 })
 
 test('voice_request_waiting_for_its_verdict_when_the_call_ends_is_settled_exactly_once', async t => {
-  for (const [name, setup, expected] of [['harmless', { effect: 'none' }, [1, 0, 0]], ['one of the four', { effect: 'delete' }, [0, 1, 0]],
-    ['nobody to hand it to', { effect: 'none', agentsDown: true }, [0, 0, 1]]] as const) await t.test(name, async child => {
+  for (const [name, pending, setup, expected] of [['harmless', 'effectWait', { effect: 'none' }, [1, 0, 0]], ['one of the four', 'effectWait', { effect: 'delete' }, [0, 0, 1]],
+    ['nobody to hand it to', 'effectWait', { effect: 'none', agentsDown: true }, [0, 0, 1]], ['decision post still being written', 'posting', { effect: 'delete' }, [0, 1, 1]]] as const) await t.test(name, async child => {
     const f = await room(child), verdict = Promise.withResolvers<void>()
-    Object.assign(f.state, { answer: 'work', route: 'helper', effectWait: verdict.promise }, setup)
+    Object.assign(f.state, { answer: 'work', route: 'helper', [pending]: verdict.promise }, setup)
     await f.say('회의록 초안을 손봐 줘')
     const left = f.leave()
     await setImmediate()
-    assert.deepEqual([f.state.handoffs, f.state.approvals], [[], 0])
+    assert.deepEqual(f.state.handoffs, [])
     verdict.resolve()
     await left
     const cards: string[] = []
     const read = async <T>(path: string) => (path === '/api/agents' ? { agents: f.state.agents } : null) as T
     for (let i = 0; i < 2; i++) await leftover(f.db, read, 'none', 'agent', async (_, title, text) => { cards.push(title + text) })
     assert.deepEqual([f.state.handoffs.length, f.state.approvals, cards.length], expected)
-    assert.deepEqual(f.closed, [])
-    if (f.state.approvals) assert.equal(f.state.decision.record_only, false)
+    assert.equal(f.closed.length, f.state.approvals)
     if (cards.length) assert.match(cards[0], /회의록 초안을 손봐 줘[^]*통화가 끝나서 보내지 않았어/)
   })
 })
