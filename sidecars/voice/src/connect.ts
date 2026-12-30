@@ -13,7 +13,7 @@ import { voiceTransport } from './transport.ts'
 import { synthesize, type SpokenClip } from './tts.ts'
 
 interface Binding extends Target {
-  callId: string; generation: number; guildId: string; ownerId: string; ownerVerified: boolean; externalConsent: boolean
+  callId: string; generation: number; guildId: string; roomId: string; ownerId: string; ownerVerified: boolean; externalConsent: boolean
 }
 interface Ports {
   config?: ModelConfig; split?: boolean; lateMs?: number; budget: VoiceBudget; call: VoiceCall; api: Api; interaction: VoiceTransport['interaction']; speech: VoiceTransport['speech']
@@ -40,10 +40,10 @@ const actions = ['research', 'work', 'approval', 'stop']
 
 export function connectVoice(input: Binding, ports: Ports) {
   const binding = Object.freeze({ ...input })
-  const { ownerId, generation, channelId, parentId, agentId, guildId, callId } = binding
+  const { ownerId, generation, channelId, parentId, agentId, guildId, roomId, callId } = binding
   const { call, failed } = ports
   const { db } = ports.budget
-  if (!callId || !agentId || ![ownerId, channelId, guildId, parentId ?? channelId].every(snowflake)) throw new Error('invalid voice binding')
+  if (!callId || !agentId || ![ownerId, channelId, guildId, roomId, parentId ?? channelId].every(snowflake)) throw new Error('invalid voice binding')
   const scope = new VoiceScope(binding, ports.budget)
   const capability = randomBytes(32).toString('hex')
   const log = recording(db, callId, generation, ports.changed)
@@ -265,7 +265,8 @@ export function connectVoice(input: Binding, ports: Ports) {
     const job: Job = asking ?? work.add({ ref: reference(u), origin: reference(u), agent: '', to: '', name: u.text, content: '', state: 'judging', told: 'full' })
     const { ref } = job
     job.state = 'judging'
-    db.prepare(`INSERT OR IGNORE INTO voice_requests(ref,owner,channel,agent,content,state) VALUES(?,?,?,'',?,'judging')`).run(ref, ownerId, channelId, u.text)
+    db.prepare(`INSERT OR IGNORE INTO voice_requests(ref,owner,channel,room,agent,content,state)
+      VALUES(?,?,?,?,'',?,'judging')`).run(ref, ownerId, channelId, roomId, u.text)
     void say(entrusting, 'progress', player.stream(generation, ownerId, { kind: 'progress', refs: [reference(u)] }))
     const [list, judged] = await Promise.all([read<{ agents: Agent[] }>('/api/agents').catch(failed), action && grave(() => !job.halted)])
     if (job.state !== 'judging') return

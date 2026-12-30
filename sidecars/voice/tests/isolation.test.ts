@@ -551,62 +551,94 @@ test('voice_expired_post_delete_limit_does_not_delay_the_next_call', async t => 
 test('voice_result_after_the_call_becomes_one_card_in_the_voice_room', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
   const said = t.mock.method(console, 'error', () => {}), waits = () => said.mock.calls.filter(call => /최대 두 시간/.test(String(call.arguments[0]))).length
-  for (const ending of ['left', 'left and restarted', 'stopped', 'disconnected']) {
+  for (const ending of ['left', 'left and restarted', 'stopped', 'disconnected', 'expired']) {
     using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
-    const cards: string[] = []
-    let origin = '', finished = false
-    const run = async () => {
-      const f = lab(dir.path)
-      const voice = await startAssistant(settings, f.gateway, async (url, init) => {
+    const original = `/api/v10/channels/${settings.VOICE_CHANNEL_ID}/messages`
+    const oldRoom = lab(dir.path)
+    type Card = { id: string; channel_id: string; components: unknown }
+    const cards: Card[] = []
+    const origins: string[] = []
+    let finished = false
+    const run = async (room = settings.VOICE_CHANNEL_ID) => {
+      const f = lab(dir.path, room)
+      const voice = await startAssistant({ ...settings, VOICE_CHANNEL_ID: room }, f.gateway, async (url, init) => {
         const { pathname, searchParams } = new URL(url), body = init.body ? JSON.parse(String(init.body)) : {}
         if (pathname === '/api/agents') return Response.json({ agents: [{ id: 'helper', name: '오비서', peer_keywords: [] }] })
-        if (pathname.endsWith('/handoff')) return Response.json({ ok: true, to_agent_id: 'helper', origin_id: origin = body.origin_id })
-        if (pathname.endsWith('/input-result')) {
-          if (!finished || searchParams.get('origin_id') !== origin) return new Response(null, { status: 404 })
-          const turn_id = 'discord:1:2'
-          return Response.json({ ok: true, contract: 'input-result-v1', origin_id: origin, agent_id: 'helper', channel_id: '1', turn_id, consumption: 'consumed',
-            terminal: { outcome: 'completed', status: 'success', final_answer_boundary: { turn_id }, final_answer_text: '보고서는 두 개야.' } })
+        if (pathname.endsWith('/handoff')) {
+          origins.push(body.origin_id)
+          return Response.json({ ok: true, to_agent_id: 'helper', origin_id: body.origin_id })
         }
-        if (body.components) cards.push(JSON.stringify(body.components))
-        return f.http(url, init)
-      }, f.models, f.speech)
+        if (pathname.endsWith('/input-result')) {
+          const origin = searchParams.get('origin_id')!
+          if (!finished || !origins.includes(origin)) return new Response(null, { status: 404 })
+          const previous = origin === origins[0], turn_id = previous ? 'discord:1:2' : 'discord:1:3'
+          const final_answer_text = previous ? '보고서는 두 개야.' : '오늘 보고서는 세 개야.'
+          return Response.json({ ok: true, contract: 'input-result-v1', origin_id: origin, agent_id: 'helper', channel_id: '1', turn_id, consumption: 'consumed',
+            terminal: { outcome: 'completed', status: 'success', final_answer_boundary: { turn_id }, final_answer_text } })
+        }
+        const response = await (pathname === original && body.components ? oldRoom : f).http(url, init)
+        if (body.components && response.ok) cards.push(await response.clone().json() as Card)
+        return response
+      }, f.models, () => async function* () { yield { type: 'audio', pcm16: Buffer.alloc(ttsFrameBytes) } })
       return { f, voice: voice! }
     }
     const pass = async () => { for (let i = 0; i < 4; i++) { t.mock.timers.tick(10_000); await setImmediate(); await setImmediate() } }
+    const request = async (f: ReturnType<typeof lab>) => {
+      await f.join()
+      f.speak()
+      await setImmediate()
+      f.endSpeech()
+      t.mock.timers.tick(1000)
+      await setImmediate()
+    }
     const { f, voice } = await run()
-    await f.join()
-    f.speak()
-    await setImmediate()
-    t.mock.timers.tick(1000)
-    await setImmediate()
-    assert.ok(origin)
+    await request(f)
+    assert.equal(origins.length, 1)
     const before = waits()
-    if (ending === 'stopped') await voice.stop()
+    if (ending === 'stopped' || ending === 'expired') await voice.stop()
     else if (ending === 'disconnected') f.disconnect()
     else f.depart()
     await voice.finished
     await setImmediate()
     assert.equal(waits() - before, ending.startsWith('left') ? 1 : 0)
-    if (ending === 'left and restarted') await voice.stop()
+    const restart = ending === 'left and restarted'
+    if (restart) await voice.stop()
     await pass()
+    if (ending === 'expired') t.mock.timers.tick(2 * 86_400_000)
+    if (ending === 'stopped' || ending === 'disconnected') {
+      finished = true
+      await pass()
+    }
+    const next = ending === 'left' ? undefined : await run(restart ? String(BigInt(settings.VOICE_CHANNEL_ID) + 1n) : undefined)
+    if (restart) {
+      await request(next!.f)
+      assert.equal(new Set(origins).size, 2)
+    }
+    assert.equal(cards.length, 0)
     finished = true
-    if (ending !== 'left') await pass()
-    assert.deepEqual(cards, [])
-    const next = ending === 'left' ? undefined : await run()
     await pass()
     await pass()
-    assert.equal(cards.length, 1)
-    assert.match(cards[0], /오비서한테 맡긴 일이 끝났어.*보고서 찾아줘.*보고서는 두 개야/)
+    const expected = ending === 'expired' ? 0 : 1
+    assert.equal(cards.length, expected, ending)
+    if (expected) {
+      assert.ok(cards[0].channel_id === settings.VOICE_CHANNEL_ID, ending)
+      assert.match(JSON.stringify(cards[0].components), /오비서한테 맡긴 일이 끝났어.*보고서 찾아줘.*보고서는 두 개야/)
+    }
+    if (restart) {
+      const current = [...next!.f.chat.values()].join('\n')
+      assert.match(current, /오늘 보고서는 세 개야/)
+      assert.doesNotMatch(current, /보고서는 두 개야/)
+    }
+    const messages = [...oldRoom.chat.keys()]
     await next?.voice.stop()
-    if (!next) continue
-    using db = openVoiceDb(dir.path)
-    db.prepare("INSERT INTO voice_requests(ref,owner,channel,agent,content,state,created) VALUES('old','','','helper','','accepted',?)").run(Date.now() / 1000 - 2 * 86400)
-    db.close()
     const last = await run(), count = waits()
     await last.f.join()
+    await pass()
     last.f.depart()
     await last.voice.finished
     await setImmediate()
     assert.equal(waits(), count)
+    assert.equal(cards.length, expected)
+    assert.deepEqual(cards.map(card => card.id), messages)
   }
 })
