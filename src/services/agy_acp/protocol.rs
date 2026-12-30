@@ -177,14 +177,6 @@ pub(super) fn first_text<'v>(sources: &[(&'v Value, &[&str])]) -> Option<&'v str
     })
 }
 
-pub(super) const CWD_KEYS: [&str; 5] = [
-    "Cwd",
-    "WorkingDirectory",
-    "working_dir",
-    "workingDir",
-    "cwd",
-];
-
 pub(super) fn native_command_with_exit(
     call: &ToolCall<'_>,
     prior_exit: Option<i64>,
@@ -197,10 +189,13 @@ pub(super) fn native_command_with_exit(
     .map(str::trim)
     .filter(|command| !command.is_empty())
     .map(|command| bound_command_line(command, TOOL_TEXT_LIMIT));
-    let cwd = first_text(&[(input, &CWD_KEYS), (output, &["workingDir", "working_dir"])])
-        .map(str::trim)
-        .filter(|cwd| !cwd.is_empty())
-        .map(|cwd| bound_text(cwd, TOOL_TEXT_LIMIT));
+    let cwd = first_text(&[
+        (input, &wire::CWD_KEYS),
+        (output, &["workingDir", "working_dir"]),
+    ])
+    .map(str::trim)
+    .filter(|cwd| !cwd.is_empty())
+    .map(|cwd| bound_text(cwd, TOOL_TEXT_LIMIT));
     let exit_code = ["exitCode", "exit_code"]
         .iter()
         .find_map(|key| output.get(*key).and_then(json_int))

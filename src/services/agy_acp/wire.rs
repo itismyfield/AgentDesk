@@ -110,6 +110,13 @@ pub(super) fn parse_stop_reason(result: &Value) -> StopReason {
 
 pub(super) const COMMAND_KEYS: [&str; 4] =
     ["CommandLine", "command_line", "commandLine", "command"];
+pub(super) const CWD_KEYS: [&str; 5] = [
+    "Cwd",
+    "WorkingDirectory",
+    "working_dir",
+    "workingDir",
+    "cwd",
+];
 pub(super) const PATH_KEYS: [&str; 6] = [
     "AbsolutePath",
     "TargetFile",
@@ -235,8 +242,8 @@ pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::Ch
     let input = json!({
         "command":unique(&COMMAND_KEYS),
         "file_path":unique(&PATH_KEYS),
-        "description":super::protocol::first_text(&[(raw, &["description", "toolSummary"])]),
-        "cwd":unique(&super::protocol::CWD_KEYS)
+        "description":unique(&["description", "toolSummary"]),
+        "cwd":unique(&CWD_KEYS)
     });
     let kind = call["kind"].as_str().unwrap_or_default();
     let name = p["_meta"]["claudeCode"]["toolName"]
@@ -251,7 +258,9 @@ pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::Ch
         name,
         &input,
         "",
-        super::protocol::first_text(&[(raw, &["justification"]), (p, &["permission_reason"])]),
+        raw["justification"]
+            .as_str()
+            .or_else(|| p["permission_reason"].as_str()),
         once("allow_once").filter(|_| identified),
         once("reject_once"),
     )
