@@ -20,6 +20,12 @@ pub struct SnapshotCatalog {
     pub(crate) scan_errors: Vec<String>,
 }
 
+impl SnapshotCatalog {
+    pub fn has_read_error(&self, visible: impl Fn(ChannelId) -> bool) -> bool {
+        !self.scan_errors.is_empty() || self.quarantined.iter().any(|(id, _)| visible(*id))
+    }
+}
+
 pub fn boot_queue_channels(
     provider: &ProviderKind,
     token_hash: &str,

@@ -206,8 +206,9 @@ function BreakdownChartBody({ records, dimensions, measures, title: titleProp, d
   const segmentKey = aggregation.segments.map(value => value.id).join('\u0000');
   const hidden = excluded.filter(id => aggregation.segments.some(value => value.id === id));
   useEffect(() => {
+    if (measure.segmented === false) return;
     setExcluded(previous => { const kept = previous.filter(id => aggregation.segments.some(value => value.id === id)); return kept.length === previous.length ? previous : kept; });
-  }, [segmentKey]);
+  }, [segmentKey, measure.segmented]);
   const visible = aggregation.segments.filter(value => !hidden.includes(value.id));
   const rows = aggregation.rows.map(row => ({ ...row, total: segment ? visible.reduce((sum, value) => sum + row.values[value.id], 0) : row.values[''] }));
   const total = rows.reduce((sum, row) => sum + row.total, 0);
@@ -280,7 +281,7 @@ function BreakdownChartBody({ records, dimensions, measures, title: titleProp, d
         <div className="aui-breakdown-chart-pickers">
           <Picker label={text.measurePicker} value={measure?.id ?? ''} options={measures} onChange={setMeasureId} disabled={!configured} unconfiguredLabel={text.unconfiguredValue} closeLabel={text.closePicker} />
           <Picker label={text.slicePicker} value={slice?.id ?? ''} options={dimensions} onChange={next => { setSliceId(next); if (next === segment?.id) { setSegmentId(''); setExcluded([]); } }} disabled={!configured} unconfiguredLabel={text.unconfiguredValue} closeLabel={text.closePicker} />
-          <Picker label={text.segmentPicker} value={segment?.id ?? ''} options={[{ id: '', label: text.noSegment }, ...dimensions.filter(value => value.id !== slice?.id)]} onChange={next => { if (next !== (segment?.id ?? '')) { setSegmentId(next); setExcluded([]); } }} disabled={!configured} unconfiguredLabel={text.unconfiguredValue} closeLabel={text.closePicker} />
+          <Picker label={text.segmentPicker} value={segment?.id ?? ''} options={[{ id: '', label: text.noSegment }, ...dimensions.filter(value => value.id !== slice?.id)]} onChange={next => { if (next !== (segment?.id ?? '')) { setSegmentId(next); setExcluded([]); } }} disabled={!configured || measure.segmented === false} unconfiguredLabel={text.unconfiguredValue} closeLabel={text.closePicker} />
         </div>
         {!configured ? <div className="aui-breakdown-chart-empty" role="status"><BarChart3 size={28} aria-hidden="true" /><strong>{text.emptySetupTitle}</strong><p>{text.emptySetupBody}</p></div> : rows.length ? <>
           {!records.length && <p className="aui-breakdown-chart-zero-note">{text.zeroRecordsNote}</p>}
@@ -303,13 +304,13 @@ function BreakdownChartBody({ records, dimensions, measures, title: titleProp, d
                 <div className="aui-breakdown-chart-axis" aria-hidden="true">{rows.map(row => <div key={row.id} title={row.label}><span className="aui-breakdown-chart-axis-base" dir="auto">{row.icon ? <span className="aui-breakdown-chart-icon">{row.icon}</span> : row.label}</span>{selected === row.id && <span className="aui-breakdown-chart-axis-pill">{row.icon && <span className="aui-breakdown-chart-icon">{row.icon}</span>}<span className="aui-breakdown-chart-name" dir="auto">{row.label}</span></span>}</div>)}</div>
               </div>
             </div>
-            <div className="aui-breakdown-chart-ticks" aria-hidden="true">{Array.from({ length: 6 }, (_, index) => <span key={index} style={{ top: (index * 40 - 8) + 'px' }}>{formatTick(ceiling * (5 - index) / 5)}</span>)}</div>
+            <div className="aui-breakdown-chart-ticks" aria-hidden="true">{Array.from({ length: 6 }, (_, index) => <span key={index} style={{ top: (index * 40 - 8) + 'px' }}>{(measure.format ?? formatTick)(ceiling * (5 - index) / 5)}</span>)}</div>
           </div>
           <div className="aui-breakdown-chart-readout" role="status" aria-live="polite">{active ? <>{detailContent}<button type="button" onClick={clear}>{text.clearSelection}</button></> : <span>{text.readoutHint}</span>}</div>
           <div className="aui-breakdown-chart-table-shell" style={{ height: tableHeight }} data-ready={heightReady}>
             <div ref={tableContent}>
               <div className="aui-breakdown-chart-table-scroll"><table className="aui-breakdown-chart-table">
-                <caption className="aui-breakdown-chart-sr">{text.tableCaption(title)}</caption>
+                <caption className="aui-breakdown-chart-sr">{measure.segmented === false ? text.unsegmentedHint : text.tableCaption(title)}</caption>
                 <thead><tr><th scope="col">{slice.label}</th><th scope="col">{measure.label}</th>{aggregation.segments.map(value => <th scope="col" key={value.id} data-hidden={hidden.includes(value.id)} title={value.label}><span><i style={{ background: value.color }} /><span className="aui-breakdown-chart-name" dir="auto">{value.label}</span></span></th>)}</tr></thead>
                 <tbody>{rows.map(row => <tr key={row.id} data-breakdown-target={row.id} data-active={selected === row.id} onPointerEnter={event => { if (event.pointerType === 'mouse' && !pinned) setSelected(row.id); }} onPointerLeave={() => { if (!pinned) setSelected(null); }} onClick={() => { if (lastPointer.current === 'touch') toggleTarget(row.id); }}><th scope="row" title={row.label}><span>{row.icon && <span className="aui-breakdown-chart-icon" aria-hidden="true">{row.icon}</span>}<span className="aui-breakdown-chart-name" dir="auto">{row.label}</span></span></th><td>{show(row.total)}</td>{aggregation.segments.map(value => <td key={value.id} data-hidden={hidden.includes(value.id)}>{show(row.values[value.id])}</td>)}</tr>)}</tbody>
               </table></div>

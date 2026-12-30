@@ -1,4 +1,4 @@
-use super::super::{Arc, SharedData};
+use super::super::{Arc, SharedData, native_control::cancel_attempt};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedState,
 };
@@ -15,6 +15,7 @@ use crate::services::session_host::registry::end_left;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, OriginalGroup,
 };
+use crate::services::turn_summary_line::{Footer, Outcome, quota::legacy_started, render};
 
 pub(super) struct Exited<'a> {
     pub nonce: &'a str,
@@ -71,7 +72,7 @@ impl Exited<'_> {
         }
         let mut ended = Vec::new();
         let mut responding = false;
-        let mut notify = std::collections::HashSet::new();
+        let mut notices = std::collections::HashMap::new();
         for (id, ticket) in self.attempts {
             if let Some(input) = settlement.attempt(&id)
                 && !settlement.native_control_ends(&id)
@@ -88,10 +89,22 @@ impl Exited<'_> {
                     .ok_or("missing exit attribution")?;
                 if replied {
                     responding = true;
+                    let episode = attr.owning_episode.as_ref();
                     if !attr.followers.is_empty()
-                        || !super::super::native_effects::ops_episode(attr.owning_episode.as_ref())
+                        || !super::super::native_effects::ops_episode(episode)
                     {
-                        notify.insert(id.clone());
+                        let mut footer = Footer::default();
+                        if live.is_some()
+                            && let Some(e) = episode
+                            && e.generation == shared.restart.current_generation
+                            && let Some(ctx) = e.extra.get("execution")
+                            && let Some(raw) = ctx["started_at"].as_str()
+                            && let Some(start) = raw.parse().ok().or_else(|| legacy_started(raw))
+                        {
+                            let elapsed = chrono::Utc::now() - start;
+                            footer.elapsed_ms = elapsed.num_milliseconds().try_into().ok();
+                        }
+                        notices.insert(id.clone(), footer);
                     }
                 }
                 ended.push((id, attr.original_group()));
@@ -99,6 +112,34 @@ impl Exited<'_> {
         }
         if ended.is_empty() {
             return Ok(ended);
+        }
+        drop(state);
+        let effects = shared.native_effects();
+        for (id, _) in &ended {
+            effects.settle_terminal(owner, id, super::Run::Ended).await;
+        }
+        let mut state = owner.lock().await;
+        let settlement = state.settlement();
+        if settlement
+            .clear_fence()
+            .is_some_and(|clear| !clear.confirmed())
+        {
+            return Ok(Vec::new());
+        }
+        let mut pending = Vec::new();
+        for (id, _) in &ended {
+            let input = settlement.attempt(id).ok_or("ended input missing")?;
+            if !input.phase.unresolved() || settlement.native_control_ends(id) {
+                continue;
+            }
+            if state.native_ticket(id).is_none() {
+                return Err("native control ticket missing".into());
+            }
+            pending.push(id);
+        }
+        if let Some(footer) = pending.iter().find_map(|id| notices.remove(*id)) {
+            let body = render(Outcome::Interrupted, footer);
+            retained_notice::provider_exit(pool, provider, channel.get(), nonce, &body).await?;
         }
         if let Some((row, record)) = live {
             end_left(record)
@@ -108,24 +149,8 @@ impl Exited<'_> {
                 .await
                 .map_err(|error| format!("{error:?}"))?;
         }
-        drop(state);
-        let mut interrupted = false;
-        for (id, _) in &ended {
-            let cancelled = shared
-                .native_effects()
-                .resolve_ended(owner, id, |store| {
-                    let state = store.settlement();
-                    !state.native_control_ends(id)
-                        && state.clear_fence().is_none_or(|clear| clear.confirmed())
-                })
-                .await?;
-            interrupted |= cancelled && notify.contains(id);
-        }
-        if interrupted
-            && let Err(detail) =
-                retained_notice::provider_exit(pool, provider, channel.get(), nonce).await
-        {
-            tracing::warn!(channel_id = channel.get(), %detail, "provider exit notice unavailable");
+        for id in pending {
+            cancel_attempt(&mut state, id).await?;
         }
         let process = self
             .current

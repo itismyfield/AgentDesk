@@ -47,8 +47,10 @@ pub fn config_path_in(root: &Path) -> PathBuf {
 }
 
 pub fn load_config_file(path: &Path) -> Result<Option<Config>> {
-    if !path.is_file() {
-        return Ok(None);
+    match path.symlink_metadata() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
     }
     super::load_from_path(path)
         .map(Some)
