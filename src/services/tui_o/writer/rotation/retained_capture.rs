@@ -473,10 +473,11 @@ impl<B: BindingEvents> Sources<B> {
         if self.defer_replay(store, deriver, source) {
             return Ok(());
         }
-        if let Some(index) = self
+        let reader_index = self
             .readers
             .iter()
-            .position(|reader| reader.capture.is_none() && &reader.source == source)
+            .position(|reader| reader.capture.is_none() && &reader.source == source);
+        if let Some(index) = reader_index
             && let Some(cursor) = store.cursor(source)
             && !cursor.retired
             && Fingerprint::path(source).is_ok()
