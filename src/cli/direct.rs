@@ -157,7 +157,11 @@ pub(super) fn prepare_runner(
         config.cluster.lease_ttl_secs,
     ))?;
     install_runner_config(&path, &config)?;
-    println!("Runner configuration prepared. Starting the normal registry heartbeat.");
+    println!(
+        "Runner configuration prepared. Starting the normal registry heartbeat.\n\
+         On every computer that can become the gateway (runtime_profile: full), including standbys, \
+         set cluster.nodes.<runner-id>.trusted_forward_origin to the runner's approved HTTPS origin."
+    );
     Ok(token)
 }
 

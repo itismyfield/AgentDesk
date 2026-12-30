@@ -192,3 +192,5 @@ pub use restart::{SayProbe, restart_channel_probed_for_tests};
 pub use restart::{probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests};
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use restart::{restart_channel_for_tests, switch_mode_for_tests, switch_terminal_for_tests};
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use tuimode::native::admit_with as admit_mode_for_tests;
