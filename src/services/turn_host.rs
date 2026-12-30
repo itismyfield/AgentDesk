@@ -194,6 +194,11 @@ pub async fn for_key(
     session_key: Option<&str>,
     mode: ExecutionMode,
 ) -> TurnHost {
+    if crate::services::tui_o::cutover::with_boot_channels(|boot| boot?.execution(channel_id))
+        .is_some_and(|view| view.temporary)
+    {
+        return TurnHost::Refused(HostedRefusal::OWriterNotReady);
+    }
     let unsupported = || {
         TurnHost::Refused(HostedRefusal::ProviderUnsupported {
             provider: provider.as_str().into(),

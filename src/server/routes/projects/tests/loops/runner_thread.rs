@@ -353,9 +353,9 @@ async fn repeated_project_thread_activation_failure_stops_with_a_reason_pg() {
     }
 }
 
-fn claude_fixture(root: &Path) -> crate::config::TestEnvVarGuard {
+fn claude_fixture(root: &Path) -> (crate::config::TestEnvVarGuard, impl FnOnce() + '_) {
     use crate::services::claude_command::ClaudeBinary;
-    let program = |name: &str, body: &str| {
+    let program = move |name: &str, body: &str| {
         let path = root.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -367,16 +367,19 @@ fn claude_fixture(root: &Path) -> crate::config::TestEnvVarGuard {
         r#"if [ "$1" = "--version" ]; then echo 9.9.9; exit; fi
 IFS= read -r request && printf '%s\n' "$request" >> "$0.started""#,
     );
-    program(
-        "acp-agents/node_modules/.bin/claude-agent-acp",
-        r#"exec "$CLAUDE_CODE_EXECUTABLE""#,
-    );
+    let install = move || {
+        program(
+            "acp-agents/node_modules/.bin/claude-agent-acp",
+            r#"exec "$CLAUDE_CODE_EXECUTABLE""#,
+        );
+    };
     crate::services::agy_acp::CLAUDE_CLI
         .get_or_init(|| || ClaudeBinary::resolve().map(|(_, cli)| cli));
-    crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+    let guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
         "AGENTDESK_CLAUDE_PATH",
         &cli,
-    )
+    );
+    (guard, install)
 }
 
 async fn resume_thread(fail_activation: bool) {
@@ -423,7 +426,7 @@ async fn resume_thread(fail_activation: bool) {
     drop(first);
     let _restarted = boot();
     let root = crate::config::runtime_root().unwrap();
-    let _cli = claude_fixture(&root);
+    let (_cli, install) = claude_fixture(&root);
     let _rest = chat::test_fixtures::rest_for_test(world.discord.http.clone());
     let registry = Arc::new(chat::outbound::registry::new_registry());
     let mut shared = chat::make_shared_data_for_tests_with_storage(Some(world.site.pool.clone()));
@@ -461,6 +464,7 @@ async fn resume_thread(fail_activation: bool) {
     };
     if fail_activation {
         use crate::services::tui_o::writer::activation::test_hook::{self, Step};
+        install();
         world.busy.store(true, Ordering::SeqCst);
         wake_worker(&world).await;
         for _ in 0..3 {
@@ -502,6 +506,17 @@ async fn resume_thread(fail_activation: bool) {
     assert_eq!(runs.len(), 2);
     assert_eq!(runs[1]["evidence"]["thread_id"], thread);
     let writer = writer.unwrap();
+    assert!(runs[1]["evidence"]["turn_id"].is_null());
+    assert!(runs[1]["evidence"]["error"].is_string());
+    let mailbox = shared.mailbox(child.into());
+    assert!(
+        chat::queue::waiting_inputs::list_waiting_inputs(&mailbox)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    install();
+    wake_engine(&world, tick_engine(&world, Some(registry.clone()))).await;
     poll_within(
         async || {
             host::channel_accepts(child)

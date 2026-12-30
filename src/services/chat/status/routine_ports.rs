@@ -305,6 +305,12 @@ pub(super) async fn start_routine_turn(
     {
         Some((turn_id, status)) => (turn_id, status),
         None => {
+            if crate::services::session_host::surface_policy::uses_relay(&provider, channel.get()) {
+                use crate::services::chat::agy_delivery::official_ready;
+                tokio::task::spawn_blocking(move || official_ready(&provider, channel.get()))
+                    .await?
+                    .map_err(anyhow::Error::msg)?;
+            }
             let outcome = start
                 .preserving_prompt_whitespace()
                 .start_after_ready(request.prompt, async {
