@@ -1308,6 +1308,12 @@ test('voice_unclear_agent_name_is_asked_once_and_nothing_is_sent_until_it_is_res
   await f.say('아무나')
   await f.say('헬퍼 투')
   Object.assign(f.state, { answer: 'research' })
+  for (const answer of ['서고지기 말고', '서고지기는 요즘 뭐 해?']) {
+    await f.say('홍길동한테 회의록 조사 맡겨 줘')
+    Object.assign(f.state, { answer: 'chat' })
+    await f.say(answer)
+    Object.assign(f.state, { answer: 'research' })
+  }
   await f.say('홍길동한테 회의록 조사 맡겨 줘')
   assert.match(f.played.at(-1)!, /누구한테 맡길까\?/)
   assert.deepEqual([f.state.handoffs, f.commands()], [[], []])
@@ -1315,6 +1321,10 @@ test('voice_unclear_agent_name_is_asked_once_and_nothing_is_sent_until_it_is_res
   await f.say('서고지기')
   assert.deepEqual(f.state.handoffs.map(job => job.to), ['archive'])
   assert.match(f.state.handoffs[0].prompt, /회의록 조사 맡겨 줘/)
+  Object.assign(f.state, { answer: 'research' })
+  await f.say('김서고지기한테 온 글 찾아줘')
+  assert.equal(f.state.handoffs.length, 1)
+  assert.match(f.played.at(-1)!, /김서고지기한테 온 글 찾아줘, 하고 맡겼어/)
 })
 
 test('voice_general_research_goes_to_the_configured_agent_and_a_change_still_needs_the_decision', async t => {

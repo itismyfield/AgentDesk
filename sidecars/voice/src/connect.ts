@@ -163,7 +163,7 @@ export function connectVoice(input: Binding, ports: Ports) {
         if (!r.ok || r.origin_id !== job.ref) throw new Error('no receipt')
         work.sent(job)
       }
-      void respond(job, `${job.to}한테 ${brief(job.name)}, 하고 맡겼어.`)
+      void respond(job, `${job.to}한테 ${brief(job.name, job.to)}, 하고 맡겼어.`)
     } catch (error) {
       const status = error instanceof Error ? Number(error.cause) : 0
       const refused = job.agent !== agentId && status >= 400 && status < 500

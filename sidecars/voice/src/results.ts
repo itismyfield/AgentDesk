@@ -27,8 +27,8 @@ export const snowflake = (id: unknown): id is string =>
   typeof id === 'string' && /^[1-9]\d{14,18}$/.test(id) && BigInt(id) < 8_000_000_000_000_000_000n
 const agentPath = (id: string) => '/api/agents/' + encodeURIComponent(id)
 export const inputOf = (channel: string, message: string) => `dlg:discord:${channel}:${message}#delivered`
-export const brief = (request = '') => {
-  const text = request.replace(/^\S+?(?:한테|에게|께)\s+/, '').replace(/[\s.!?]+$/, '')
+export const brief = (request = '', to = '') => {
+  const text = request.replace(new RegExp(`^${escaped(to)}(?:한테|에게|께)\\s+`), '').replace(/[\s.!?]+$/, '')
   return text.length > 60 ? text.slice(0, 60) + '…' : text
 }
 
@@ -36,7 +36,7 @@ export function report({ state, to, name, message, result }: Pick<Job, 'state' |
   const sentences = new Intl.Segmenter('ko', { granularity: 'sentence' }).segment((result ?? '').slice(0, 400))
   const text = Array.from(sentences, s => s.segment).slice(0, 2).join('').trim()
   if (!name) return state === 'done' ? text : ''
-  if (state === 'failed') return `${to}한테 맡긴 일은 실패했어. ${text || brief(name) + ', 하고 부탁한 일이야.'}`
+  if (state === 'failed') return `${to}한테 맡긴 일은 실패했어. ${text || brief(name, to) + ', 하고 부탁한 일이야.'}`
   if (message && text) return text
   return `${to}한테 맡긴 일이 끝났어. ${text || '남긴 답은 없어.'}`
 }
@@ -73,8 +73,8 @@ export async function leftover(db: DatabaseSync, read: Read, live: string, card:
     const finished = end?.state === 'done' || end?.state === 'failed'
     const posted = finished && await (async () => {
       const list = await read<{ agents: Agent[] } | null>('/api/agents')
-      const title = `${label(list?.agents ?? [], agent)}한테 맡긴 일이 ${end.state === 'done' ? '끝났어' : '실패했어'}`
-      await card(ref, title, brief(content.split('\n').at(-1)) + '\n\n' + (end.result || '남긴 답은 없어.'))
+      const to = label(list?.agents ?? [], agent), title = `${to}한테 맡긴 일이 ${end.state === 'done' ? '끝났어' : '실패했어'}`
+      await card(ref, title, brief(content.split('\n').at(-1), to) + '\n\n' + (end.result || '남긴 답은 없어.'))
       return true
     })().catch(() => false)
     if (posted) db.prepare("UPDATE voice_requests SET state='carded' WHERE ref=?").run(ref)
@@ -87,15 +87,17 @@ export const label = (agents: Agent[], id: string) => {
   const agent = agents.find(agent => agent.id === id)
   return agent?.name_ko || agent?.name || id
 }
-const plain = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}.,!?]/gu, '')
+const letters = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const declined = /말고|(?:하지|보내지|맡기지)\s*(?:마|말)|아니(?:야|고|라)|취소|됐어|[?？]\s*$/
 
 export function called(text: string, agents: Agent[], answering = false) {
-  const heard = plain(text)
+  if (answering && declined.test(text)) return { agents: [], unknown: true }
+  const heard = text.normalize('NFKC').toLowerCase()
   const hits = agents.flatMap(agent => [agent.name_ko, agent.name, agent.id].flatMap(name => {
-    const key = plain(name ?? '')
-    const address = new RegExp(`${escaped(key)}(?:님|씨)?(?:한테|에게|께|더러|보고(?!서))|^${escaped(key)}(?:님|씨|야|아)?[.,!?]`)
-    return key.length > 1 && (answering ? heard.includes(key) : address.test(heard)) ? [{ agent, key }] : []
+    const key = letters(name ?? ''), spoken = `(?<![\\p{L}\\p{N}])${[...key].join('[\\s_-]*')}`
+    const address = new RegExp(answering ? spoken : `${spoken}\\s*(?:님|씨)?(?:한테|에게|께|더러|보고(?!서))|^\\s*${spoken}(?:님|씨|야|아)?\\s*[.,!?]`, 'u')
+    return key.length > 1 && address.test(heard) ? [{ agent, key }] : []
   }))
   const longest = hits.filter(hit => !hits.some(other => other.key !== hit.key && other.key.includes(hit.key)))
   const agent = [...new Set(longest.map(hit => hit.agent))]
