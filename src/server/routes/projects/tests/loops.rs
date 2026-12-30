@@ -449,7 +449,6 @@ async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() 
     let pool = &world.site.pool;
     let channel = child.to_string();
     let ids = [940000007438101, 940000007438102, 940000007438103];
-    // Only the middle source has a routed delivery. Neither the primary nor the newest ID covers it.
     let mut input = output::tests::payload(&channel, &ids[1].to_string(), "gateway");
     input.agent_id = "lab-agent".into();
     input.user_text = "b".into();
