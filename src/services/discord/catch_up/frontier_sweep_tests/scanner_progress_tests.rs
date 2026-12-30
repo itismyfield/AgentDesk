@@ -5,6 +5,61 @@ use crate::services::chat::connect::register_candidates;
 use crate::services::chat::outbound::channel::turn_io;
 
 #[tokio::test(flavor = "current_thread")]
+async fn restart_after_provider_change_resumes_at_the_channels_last_read_message() {
+    let mut fx = Fixture::new().await;
+    let channel = ChannelId::new(id(1, 3600).get());
+    let (read, missed) = (id(2, 1800), id(3, 900));
+    write_role_map(fx.root.path(), &fx.provider, channel);
+    let first = StrictApi::new(&fx.shared).with_history(channel, vec![own_reply(channel, read)]);
+    boot(&fx, &first, &gateway(&[(channel, Some(read))], &[])).await;
+    assert_eq!(progress::read(channel), Some(read.get()));
+
+    fx.provider = ProviderKind::Codex;
+    write_role_map(fx.root.path(), &fx.provider, channel);
+    fx.restart().await;
+    #[cfg(unix)]
+    let _host = chat::status::HostedReadyChannel::codex(channel.get());
+    let next = StrictApi::new(&fx.shared).with_history(
+        channel,
+        vec![foreign_bot(channel, read), human(channel, missed)],
+    );
+    boot(&fx, &next, &gateway(&[(channel, Some(missed))], &[])).await;
+    assert_phase1_read(&next, after(read), &[missed]);
+    assert_eq!(accepted(&next), [missed.get()]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn busy_channel_resumes_past_the_page_budget_without_losing_the_oldest_input() {
+    let mut fx = Fixture::new().await;
+    let channel = ChannelId::new(id(1, 3600).get());
+    write_role_map(fx.root.path(), &fx.provider, channel);
+    let ids: Vec<_> = (1..=221).map(|n| id(n, 1800 - n)).collect();
+    let history = || {
+        ids.iter()
+            .map(|&mid| {
+                if mid == ids[0] || mid == ids[220] {
+                    human(channel, mid)
+                } else {
+                    own_reply(channel, mid)
+                }
+            })
+            .collect()
+    };
+    let first = StrictApi::new(&fx.shared).with_history(channel, history());
+    fx.sweep(&first).await;
+    let through = progress::read(channel);
+    fx.restart().await;
+    let next = StrictApi::new(&fx.shared).with_history(channel, history());
+    fx.sweep(&next).await;
+
+    assert_eq!(accepted(&first), [ids[0].get()]);
+    assert_eq!(through, Some(ids[199].get()));
+    assert_phase1_read(&next, after(ids[199]), &[ids[200], ids[220]]);
+    assert_eq!(accepted(&next), [ids[220].get()]);
+    assert_eq!(progress::read(channel), Some(ids[220].get()));
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn phase1_open_retry_pages_past_terminal_noise_to_new_inputs() {
     let fx = Fixture::new().await;
     let channel = ChannelId::new(8_006_001);
@@ -22,9 +77,16 @@ async fn phase1_open_retry_pages_past_terminal_noise_to_new_inputs() {
     }));
     history.push(human(channel, fresh));
     history.extend((101..125).map(|seq| own_reply(channel, id(seq, 20))));
-    let api = StrictApi::new(&fx.shared).with_history(channel, history);
+    let arrivals = history.split_off(40);
+    let api = arrivals.into_iter().fold(
+        StrictApi::new(&fx.shared).with_history(channel, history),
+        |api, message| api.arriving_at(2, message),
+    );
     fx.sweep(&api).await;
-    assert!(accepted(&api).is_empty(), "B is outside both initial pages");
+    assert!(
+        accepted(&api).is_empty(),
+        "B arrives after the initial sweep"
+    );
     for _ in 0..2 {
         fx.retry_sweep(&api, channel).await;
     }
@@ -37,7 +99,7 @@ async fn phase1_open_retry_pages_past_terminal_noise_to_new_inputs() {
         }),
         "the After query advances beyond the Open's first page"
     );
-    assert_eq!(progress::read(&fx.provider, channel), Some(before.get()));
+    assert_eq!(progress::read(channel), Some(before.get()));
     assert!(fx.pending(channel).unwrap().checkpoint < open.get());
     assert_eq!(
         fetches
@@ -66,7 +128,7 @@ async fn i7441_upgrade_does_not_seed_scanner_from_legacy_intake() {
     fx.sweep(&api).await;
     assert_phase1_read(&api, CatchUpFetchRequest::new(50), &[before, missed]);
     assert_eq!(accepted(&api), vec![missed.get()]);
-    assert_eq!(progress::read(&fx.provider, channel), Some(missed.get()));
+    assert_eq!(progress::read(channel), Some(missed.get()));
 }
 
 fn saved_after(root: &std::path::Path, provider: &ProviderKind, channel: ChannelId) -> u64 {
@@ -217,7 +279,7 @@ async fn transferred_checkpoint_thread_is_retired_by_either_sweep_phase() {
             api.enqueue_log().len(),
             api.fetch_log().len(),
             fx.surfaces(channel),
-            path.with_extension("sweep.json").exists(),
+            progress::read(channel) == Some(checkpoint.get()),
             fx.pending(channel).is_some(),
         ));
     }
@@ -229,10 +291,10 @@ async fn transferred_checkpoint_thread_is_retired_by_either_sweep_phase() {
             0,
             0,
             (None, None),
-            false,
+            true,
             false
         ); 2],
-        "both sweep phases must retire the transferred thread before fetching history"
+        "both phases retire the old owner's work and preserve the thread's read position"
     );
 }
 
@@ -1159,10 +1221,9 @@ async fn restart_reads_dirty_channels_before_deferred_recent_and_recovers_each_i
             )
             .with_history(third, vec![own_reply(third, last), human(third, missed)])
             .arriving_at(1, human(first, late));
-        let provider = fx.provider.clone();
         *api.before_recent.lock().unwrap() = Some(Box::pin(async move {
             assert_eq!(
-                progress::read(&provider, third),
+                progress::read(third),
                 Some(missed.get()),
                 "the third input must be committed before any phase2 fetch"
             );
@@ -1244,7 +1305,7 @@ async fn restart_rescans_when_progress_is_damaged_a_retry_is_owed_or_the_last_bo
     let missed = id(3, 40);
     let progress = checkpoint_path(fx.root.path(), &fx.provider, damaged)
         .with_file_name(format!("{damaged}.sweep.json"));
-    assert_eq!(progress::read(&fx.provider, damaged), Some(last.get()));
+    assert_eq!(progress::read(damaged), Some(last.get()));
     std::fs::write(progress, "{").unwrap();
     let gateway = gateway(
         &[

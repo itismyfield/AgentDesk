@@ -174,28 +174,14 @@ impl CatchUpDiscordApi for StrictApi {
             }
             let mut fetches = self.fetches.lock().unwrap();
             let call = fetches.len();
-            let mut visible: Vec<serenity::Message> = (self.channels.get(&channel_id))
+            let visible = self
+                .channels
+                .get(&channel_id)
                 .into_iter()
                 .flatten()
                 .filter(|(_, from)| call >= *from)
-                .map(|(message, _)| message.clone())
-                .collect();
-            visible.sort_by_key(|message| std::cmp::Reverse(message.id.get()));
-            let limit = usize::from(request.limit.min(100));
-            let page: Vec<serenity::Message> = match request.cursor {
-                Some(CatchUpFetchCursor::After(after)) => {
-                    let mut past: Vec<_> =
-                        visible.into_iter().filter(|m| m.id.get() > after).collect();
-                    let skip = past.len().saturating_sub(limit);
-                    past.drain(..skip);
-                    past
-                }
-                Some(CatchUpFetchCursor::Before(before)) => (visible.into_iter())
-                    .filter(|m| m.id.get() < before)
-                    .take(limit)
-                    .collect(),
-                None => visible.into_iter().take(limit).collect(),
-            };
+                .map(|(message, _)| message);
+            let page = history_page(visible, request);
             fetches.push(FetchRecord {
                 channel_id,
                 request,

@@ -1,0 +1,43 @@
+stateDiagram-v2
+    %% src/services/discord/catch_up.rs:697
+    [*] --> Candidate: 시작하거나 주기적으로 놓친 글을 찾음
+    %% src/services/discord/catch_up.rs:737, src/services/discord/catch_up/phase1_sweep.rs:86, src/services/discord/catch_up/phase2_sweep.rs:45
+    Candidate --> Released: 담당이 바뀌면 이전 담당의 수신 기록과 재시도를 정리하고 읽은 위치는 보존
+    %% src/services/discord/catch_up.rs:735, src/services/discord/catch_up/o_threads.rs:118
+    Released --> Candidate: 새 담당이 같은 채널이나 스레드를 발견
+    %% src/services/chat/state/parts/catch_up_retry.rs:162, src/services/discord/catch_up/phase1_sweep.rs:57
+    Candidate --> Inherited: 같은 채널의 유효한 읽기 위치를 이어받음
+    %% src/services/discord/catch_up.rs:885, src/services/discord/catch_up/boot_scan.rs:19
+    Inherited --> [*]: 시작할 때 마지막 번호가 같고 재시도가 없음
+    %% src/services/discord/catch_up/phase1_sweep.rs:335
+    Candidate --> Reading: 표가 없는 새 채널은 첫 글부터 읽음
+    %% src/services/discord/catch_up/phase1_sweep.rs:338, src/services/discord/catch_up/phase1_sweep.rs:393
+    Candidate --> Reading: 표가 없는 기존 채널은 최근 복구 범위를 확인
+    %% src/services/discord/catch_up.rs:111, src/services/discord/catch_up/phase1_sweep.rs:334
+    Inherited --> Reading: 읽은 위치와 재시도 위치 중 앞선 곳 다음부터 이어 읽음
+    %% src/services/discord/catch_up/phase1_sweep.rs:341, src/services/discord/catch_up/phase1_sweep.rs:383
+    Reading --> Reading: 한 쪽이 가득 차면 마지막 번호 다음부터 조회
+    %% src/services/discord/catch_up/phase1_sweep.rs:384
+    Reading --> Capped: 네 번째 쪽도 가득 차서 상한에 도달
+    %% src/services/discord/catch_up/phase1_sweep.rs:146, src/services/discord/catch_up/phase1_sweep.rs:181
+    Capped --> Classifying: 확보한 구간만 오래된 글부터 판정
+    %% src/services/discord/catch_up/phase1_sweep.rs:380, src/services/discord/catch_up/phase1_sweep.rs:408
+    Reading --> Classifying: 끝까지 읽은 구간을 오래된 글부터 판정
+    %% src/services/discord/catch_up/phase1_sweep.rs:134, src/services/discord/catch_up/phase1_sweep.rs:155
+    Reading --> Pending: 조회나 전달 확인 실패 시 표를 전진시키지 않음
+    %% src/services/discord/catch_up/settled_frontier.rs:36, src/services/discord/catch_up/phase1_sweep.rs:241
+    Classifying --> Saved: 첫 미확정 글 앞까지 연속으로 처리한 위치를 기록
+    %% src/services/discord/catch_up/phase1_sweep.rs:250, src/services/discord/catch_up.rs:941
+    Classifying --> Pending: 첫 글부터 보류하면 다시 읽을 시작점만 유지
+    %% src/services/discord/catch_up/phase2_sweep.rs:33, src/services/discord/catch_up.rs:941
+    Saved --> Pending: 상한이면 최신 글 확인을 생략하고 보류한 글은 재시도
+    %% src/services/discord/catch_up/phase1_sweep.rs:57, src/services/discord/catch_up.rs:111
+    Pending --> Candidate: 다음 회차에 채널의 위치를 다시 확인
+    %% src/services/discord/catch_up/phase2_sweep.rs:98, src/services/discord/catch_up/recovery.rs:226
+    Saved --> [*]: 최근 글을 확인할 때 이미 읽은 글은 제외
+    %% src/services/discord/catch_up/phase1_sweep.rs:139, src/services/discord/catch_up.rs:931
+    Reading --> [*]: 빈 조회로 끝을 확인하고 최신 번호가 유효하면 기록
+    %% src/services/chat/state/parts/catch_up_retry.rs:289
+    Pending --> Saved: 명시적으로 비운 글까지 기록
+    %% src/services/discord/catch_up/phase1_sweep.rs:128, src/services/discord/catch_up/phase2_sweep.rs:59
+    Reading --> [*]: 채널 삭제가 확인되면 해당 채널의 표를 제거

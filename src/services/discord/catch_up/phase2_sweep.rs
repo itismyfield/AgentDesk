@@ -56,6 +56,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         {
             Ok(msgs) => msgs,
             Err(error) if error.deleted => {
+                scan_progress::remove_deleted_channel(channel_id);
                 state.retire(context, candidate, channel_scan);
                 return 0;
             }
@@ -71,7 +72,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     };
 
     let newest = recent.first().map(|message| message.id.get());
-    if newest > scan_progress::read(provider, channel_id) {
+    if newest > scan_progress::read(channel_id) {
         fully_read_channels.remove(&channel_id);
     }
     let Some(last_bot_idx) = recent.iter().position(|m| {
@@ -94,7 +95,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     }
     let last_bot_response_id = recent[last_bot_idx].id.get();
     let unanswered_slice = &recent[..slice_end];
-    let scan_after = scan_progress::read(provider, channel_id);
+    let scan_after = scan_progress::read(channel_id);
     let receipt_end =
         unanswered_slice.partition_point(|msg| scan_after.is_none_or(|after| msg.id.get() > after));
     let Some(shared_delivered_ids) = settled_ledger_consult::shared_delivered_ids(
@@ -105,7 +106,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     )
     .await
     else {
-        channel_scan.rearm_after_receipt_failure(provider, |progress| {
+        channel_scan.rearm_after_receipt_failure(|progress| {
             let read_through = progress.max(scan_after).max(phase1_read);
             let first_unread = unanswered_slice[..receipt_end]
                 .iter()
