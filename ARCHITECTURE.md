@@ -28,32 +28,34 @@ When top-level files or directories change, update `TOP_LEVEL_MODULE_PURPOSES` i
 Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current module map.
 <!-- END GENERATED: TOP LEVEL MODULE MAP -->
 
-### Discord Runtime
+### Discord and shared chat runtime
 
 | Path | Purpose |
 | --- | --- |
-| `src/services/discord/mod.rs` | Shared bot state, boot wiring, cross-module exports. |
-| `src/services/discord/router/` | Message intake, thread binding, dispatch guard, control intent parsing. |
-| `src/services/discord/turn_finalizer/` | Turn settlement: claim of the active turn, receipts, stored transcripts, memory capture. |
-| `src/services/tui_o/writer/` | The answer writer: posts transcript pieces under a delivery lease and settles unclear results from the channel history. |
-| `src/services/discord/session_runtime.rs` | Session bootstrap, path/worktree resolution, per-channel session state. |
-| [pre-T3 tmux](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux.rs) | Watcher lifecycle and restore. |
-| `src/services/discord/recovery_engine.rs` | Restart-time reattachment and retirement of hosted executions. |
-| `src/services/discord/gateway.rs` / `discord_io.rs` / `queue_io.rs` | Discord gateway bridge and outbound/inbound message plumbing. |
-| `src/services/discord/commands/` | Slash command handlers for session, config, diagnostics, models, receipts, skills. |
-| `src/services/discord/agentdesk_config.rs` | YAML/DB/legacy config source-of-truth handling. |
-| `src/services/discord/prompt_builder/` / `shared_memory.rs` | Turn prompt assembly and org/shared memory context. |
+| `src/services/discord/connect.rs` | Bot startup and gateway ownership. |
+| `src/services/discord/receive.rs` | Discord events, including message and thread intake. |
+| `src/services/discord/gateway.rs` and `src/services/discord/outbound/` | Gateway operations and delivery of notifications and edits. |
+| `src/services/discord/commands/` and `src/services/chat/actions/` | Slash command adapters and shared actions. |
+| `src/services/chat/state.rs` | Shared runtime state. |
+| `src/services/chat/input/` and `src/services/chat/queue/input_owner/` | Input admission, ownership and provider handoff. |
+| `src/services/chat/session/runtime.rs` | Session bootstrap, workspace and thread worktree selection. |
+| `src/services/chat/settings/agentdesk_config.rs` | Bot configuration and settings sources. |
+| `src/services/chat/prompt/` | System prompt assembly and shared memory context. |
+| `src/services/chat/watch/` and `src/services/chat/recovery/` | Activity observations and restart recovery. |
+| `src/services/tui_o/writer/` | Post transcript pieces under a delivery lease and reconcile uncertain results against channel history. |
+| `src/services/chat/finish.rs` | Turn settlement and cleanup. |
 
-### Provider and Execution Services
+### Provider and execution services
 
 | Path | Purpose |
 | --- | --- |
-| `src/services/claude.rs`, `codex.rs`, `src/services/agy_acp/mod.rs` | Provider-specific session execution and stream handling. |
-| `src/services/provider.rs` / `provider_exec.rs` | Provider abstraction, dispatch, runtime metadata. |
-| `src/services/session_backend.rs` | Child-process session backend for non-tmux execution paths. |
-| `src/services/claude.rs`, `src/services/codex.rs` | Launch provider TUIs in tmux via `execute_streaming_local_tui_tmux`. |
-| `src/services/process.rs` / `platform/` | Process-tree control, shell helpers, binary resolution, tmux/platform utilities. |
-| `src/services/queue.rs` / `turn_orchestrator.rs` / `turn_lifecycle.rs` | Per-channel queueing, cancellation, active turn bookkeeping. |
+| `src/services/session_host/hosted_turn_launch.rs` | Launch Claude and Codex on the selected hc or rex host. |
+| `src/services/claude/hosted_turn.rs` and `src/services/codex/hosted_turn.rs` | Provider-specific interactive turns and native transcript handling. |
+| `src/services/agy_acp/` and `src/services/chat/answer/agy/` | Antigravity ACP sessions, recorded turns and answer delivery. |
+| `src/services/provider.rs` and `src/services/provider_exec.rs` | Provider abstraction and bounded calls. |
+| `src/services/session_backend.rs` | Child-process session backend. |
+| `src/services/process.rs` and `src/services/platform/` | Process-tree control, shell helpers and binary resolution. |
+| `src/services/turn_orchestrator.rs` and `src/services/turn_lifecycle.rs` | Per-channel mailbox, cancellation and active turn bookkeeping. |
 
 ### Server and API
 
@@ -75,20 +77,20 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 
 ### Discord turn did not start
 
-1. `src/services/discord/router/message_handler.rs` — intake, session/worktree selection, dispatch context hints.
-2. `src/services/discord/router/message_handler/writer_turn.rs` — hands the input to the provider and waits for the end of the turn; `src/services/tui_o/writer/` posts the answer.
-3. Provider file: `src/services/claude.rs`, `codex.rs`, or `src/services/agy_acp/mod.rs`.
+1. `src/services/discord/receive.rs` (`handle_event`) accepts the Discord event.
+2. `src/services/chat/input/start/intake_turn.rs` (`handle_text_message`) handles the text and prepares the turn.
+3. `src/services/chat/input/start/provider_dispatch.rs` dispatches the input. For writer-owned turns, `src/services/chat/input/start/writer_turn.rs` checks submission and waits for token release when requested.
 
 ### Session died or output stopped
 
-1. `src/services/discord/recovery_engine/session_reader.rs` — exact execution reattachment and retirement.
-2. `src/services/discord/turn_stop/mod.rs` — active turn cancellation and provider interruption.
-3. `src/services/discord/session_termination.rs` — Session termination and durable row retirement.
+1. `src/services/chat/recovery/session_reader.rs` — exact execution reattachment and retirement.
+2. `src/services/chat/stop/mod.rs` — active turn cancellation and provider interruption.
+3. `src/services/chat/session/terminate.rs` — Session termination and durable row retirement.
 4. `src/services/process.rs` — nonterminal provider process-tree cleanup.
 
 ### Worktree or cwd is wrong
 
-See `src/services/discord/session_runtime.rs` for session path and worktree creation.
+See `src/services/chat/session/runtime.rs` for session path and worktree creation.
 
 ### API endpoint is missing or behaving unexpectedly
 
@@ -112,7 +114,7 @@ See `src/services/discord/session_runtime.rs` for session path and worktree crea
 
 ### Interactive and headless providers
 
-1. Message intake: `src/services/discord/router/message_handler.rs`.
+1. Message intake: `src/services/discord/receive.rs`.
 2. Interactive turns launch the provider directly on hc or rex. Claude and Codex read native transcripts and send input through the verified host.
 3. Antigravity uses its ACP or existing headless path. Explicit headless execution uses the provider process and structured output, not a persistent wrapper or FIFO.
 

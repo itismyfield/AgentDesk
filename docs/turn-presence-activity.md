@@ -7,10 +7,10 @@ replaces a session.
 
 ## Tail switch and size boundary
 
-`ADK_TURN_PRESENCE_TAIL` is read once per process. Unset and exactly `1` enable
-Tail; exactly `0` disables it. Other values, including invalid UTF-8, disable Tail
-and produce a warning. Changing the value requires a process restart. Direct
-reads and supervisor startup use the same frozen value.
+`ADK_TURN_PRESENCE_TAIL` is read once per process. Tail defaults to enabled.
+Use `0`, `false`, `no` or `off` to disable it. The shared boolean parser trims
+whitespace and ignores case. Invalid values warn and use the default.
+Restart the process after changing the value.
 
 A cold transcript at or below 256 MiB uses Full. A cold transcript above that
 boundary uses a 32 MiB observation window when Tail is enabled. Tail disabled
@@ -31,29 +31,19 @@ provider uses a ready pane to turn an unproven Tail into Idle.
 
 ## Unbound and expected Unknown results
 
-Watcher absence first invalidates the old observation and pending worker.
-Unbound then collects channel-name candidates, binding evidence,
-host evidence, and an inventory of the namespace a start would use. A missing
-watcher alone is insufficient evidence of absence.
+A missing watcher alone does not prove that a channel is idle. For hc and rex,
+[hosted_bound.rs](../src/services/chat/watch/activity/unbound/hosted_bound.rs)
+checks the current reattachment route and the recorded hosted execution.
+A thread can have a different route from its parent. Keep its channel identity
+when checking the binding and ownership evidence.
 
-A local first start requires a complete inventory: a verified missing socket,
-a verified server absence, or a complete session list whose ownership can be
-accounted for. A registered local target with no name additionally requires an
-empty inventory and no previous execution evidence. Missing binaries, timeouts,
-unreadable sockets, ambiguous ownership, and contradictory host evidence hold
-the channel. Herdr first-create and Retired cases use their host evidence and
-retain related tmux/owner conflicts.
+When no watcher is bound, `collect` in
+[live_read.rs](../src/services/chat/watch/activity/unbound/live_read.rs)
+compares two snapshots. A stable `Absent` verdict produces Idle with
+`no_session`. This can cover a missing or retired execution when there is no
+conflicting ownership evidence. A changed snapshot invalidates the observation.
 
-Completed Unbound observations have a publication stamp. Before publication,
-the adapter rechecks its file/host inputs, exact and canonical DB reads, and a
-fresh inventory in the same namespace, then checks the Watch generation and
-revision. Runtime-kind restoration keeps canonical-first, legacy-on-NotFound
-reads; host-kind stays canonical-only. Historical Process, foreign host, or
-unreadable marker evidence remains a hold. Superseded work
-cannot publish or install an old result. An Unbound result supplies no source
-identity or Busy effect permission.
-
-Expected Unknown reasons include:
+Keep the input queued while the observation is Unknown.
 
 - `catching_up`: the reader has not reached the current EOF.
 - `facts_resumed`: a typed handoff is awaiting sufficient new evidence.
@@ -62,84 +52,22 @@ Expected Unknown reasons include:
 - `watcher_unbound`: related execution evidence still exists.
 - `session_identity_unresolved`: candidates, ownership, or host inputs disagree.
 - `session_probe_failed`: absence could not be observed reliably.
-- `superseded`: a newer observation or changed input invalidated this reading.
-
-These holds preserve the input or queued head. Elapsed time alone does not
-convert them to Idle. `no_session` may describe verified local absence, Herdr
-first-create, or Herdr Retired; the diagnostic classification distinguishes them.
+- `superseded` means a newer observation or changed input invalidated this reading.
 
 ## Verification before deployment
 
-The coordinator must record both Macs separately. Passing WSL tests or one Mac
-does not establish the other Mac's binary, namespace, or host configuration.
-Use the final PR's named T11/T16 tests and raw evidence; a filter selecting zero
-tests, a skipped PG case, or `Started` without the selected execution I/O count
-is not a passing result.
+Check both hc and rex in an isolated channel and a thread. Record the selected
+host, binding, result and input count without copying transcript or pane content.
+For a missing or retired execution, confirm that only the selected host gets
+the new input after admission. With conflicting ownership, verify that the
+queued head remains in place and no host gets input.
 
-| Check | Mac 1 | Mac 2 |
-|---|---|---|
-| Actual tmux absolute path/version and `-N` support | pending | pending |
-| UID and default/explicit namespace match actual start | pending | pending |
-| C-locale missing socket and stale socket classifications | pending | pending |
-| Probe leaves an absent socket uncreated; no server starts | pending | pending |
-| Local first start reaches selected execution I/O exactly once | pending | pending |
-| Exact-local key, canonical row, marker, locator, host configuration agree | pending | pending |
-| Herdr first-create and Retired select Herdr I/O once, tmux I/O zero | pending | pending |
-| Related live/restored-owner conflicts preserve input and queue | pending | pending |
-
-T11 must cover both an explicit isolated namespace and a fresh default namespace
-under an isolated `TMUX_TMPDIR`, with `TMUX` and `TMUX_PANE` unset for the default
-case. Observation and actual start must use the same binary, UID, namespace, and
-target name. Observe before and after the probe, then verify creation occurs
-only at the start boundary. The client may create the private parent directory;
-the socket and server are the creation witnesses.
-
-Run the local first-start proof with the pipeline skill installed on that host:
-
-```sh
-unset TMUX TMUX_PANE
-export CARGO_PROFILE_DEV_STRIP=none CARGO_PROFILE_TEST_STRIP=none
-bash "$PIPELINE_SKILL/scripts/pg_throwaway.sh" cargo nextest run --lib \
-  s1_real_missing_namespace_reaches_selected_tmux_start_pg --no-capture
-```
-
-Require a nonzero selection and the selected driver I/O count, in addition to
-`Started`. The fixture uses a private socket and FIFO-controlled session lifetime;
-it sends no keys to an operational pane. Keep the full command, binary checksum,
-counts, environment, and raw log with the PR evidence.
-
-T16 uses actual queued kickoff, intake, and host selection. Human headless
-delivery has an existing configured-Herdr refusal, so it is not the Herdr
-positive path. Keep the existing injection and queued-head policies unchanged.
-Record the positive execution count beside every negative zero-effect case.
-
-```sh
-unset TMUX TMUX_PANE
-export CARGO_PROFILE_DEV_STRIP=none CARGO_PROFILE_TEST_STRIP=none
-bash "$PIPELINE_SKILL/scripts/pg_throwaway.sh" cargo nextest run --lib \
-  s1_herdr_first_create_and_retired_use_herdr_pg --no-capture
-```
-
-The automated fixture uses the production Herdr executor and native Unix peer
-provenance over a private scripted socket. It installs the boot registry on the
-actual blocking worker, with consistent O ownership and writer-readiness
-fixtures. First-create and Retired each require one pane input and no tmux
-execution. Related live, restored-owner, historical, Pending/Bound, and marker
-conflicts preserve the queued head with no pane input. The socket fixture does
-not run a provider process; the two Mac checks still require the deployed Herdr
-server and provider runtime.
-
-For a large operational transcript, use read-only metadata and existing activity
-diagnostics to record SourceId, binding seq, length, window start, read-through,
-current EOF, and whether a new opener or partial EOF remains. Do not change the
-file, binding, queue, or execution row to manufacture Idle. Do not dump transcript
-or pane contents into the verification record.
-
-I/O evidence has three independent parts: initial/resume whole-prefix hash
-count zero, observed tail/guard/partial and bounded Codex-header read ranges,
-and no bootstrap-budget refill on resume. Keep the Full hash positive control.
-Do not claim the file header is never read or total physical I/O is exactly
-32 MiB; guards, partial revalidation, and the Codex parent header are separate.
+The [hosted activity tests](../src/services/chat/watch/activity/unbound/hosted_bound_tests.rs)
+cover restart with a missing or retired execution
+(`restarted_hosted_channel_drains_only_an_admitted_bound_run_without_a_watcher_pg`)
+and a legacy row that may still be running
+(`restarted_hosted_legacy_row_holds_only_while_it_may_run_pg`).
+Record a skipped database case separately from a live host observation.
 
 ## Queue progress and rollback
 
