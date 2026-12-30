@@ -18,7 +18,6 @@ pub struct CatchUpRetryState {
     pub fetch_failures: u8,
     pub deferred_rearms: u8,
     pub armed_at: Instant,
-    pub phase2_range: Option<(u64, u64)>,
 }
 
 impl CatchUpRetryState {
@@ -36,18 +35,14 @@ impl CatchUpRetryState {
             fetch_failures: 0,
             deferred_rearms: 0,
             armed_at,
-            phase2_range: None,
         }
     }
 
     pub fn after_fetch_failure(self) -> Option<Self> {
         let fetch_failures = self.fetch_failures.saturating_add(1);
         (fetch_failures <= CATCH_UP_RETRY_FETCH_FAILURE_LIMIT).then_some(Self {
-            checkpoint: self.checkpoint,
             fetch_failures,
-            deferred_rearms: self.deferred_rearms,
-            armed_at: self.armed_at,
-            phase2_range: self.phase2_range,
+            ..self
         })
     }
 
@@ -55,10 +50,8 @@ impl CatchUpRetryState {
         let deferred_rearms = self.deferred_rearms.saturating_add(1);
         (deferred_rearms <= CATCH_UP_RETRY_DEFERRED_REARM_LIMIT).then_some(Self {
             checkpoint,
-            fetch_failures: self.fetch_failures,
             deferred_rearms,
-            armed_at: self.armed_at,
-            phase2_range: self.phase2_range,
+            ..self
         })
     }
 }

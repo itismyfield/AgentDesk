@@ -1,35 +1,18 @@
 use super::*;
 
-fn phase2_only(fx: &Fixture, channel_id: ChannelId, ids: &[MessageId]) -> StrictApi {
-    let checkpoint = MessageId::new(*fx.shared.last_message_ids.get(&channel_id).unwrap());
-    let api = StrictApi::new(&fx.shared)
-        .with_history(channel_id, vec![own_reply(channel_id, checkpoint)]);
-    ids.iter()
-        .fold(api, |api, id| api.arriving_at(1, human(channel_id, *id)))
-}
-
-fn assert_phase2_page(api: &StrictApi, b: MessageId, page: &[MessageId]) {
-    let reads: Vec<_> = (api.fetch_log().into_iter())
-        .map(|(_, request, returned)| (request, returned))
-        .collect();
-    let page = page.iter().map(|id| id.get()).collect();
-    let phase2 = (CatchUpFetchRequest::new(20), page);
-    assert_eq!(reads, [(after(b), Vec::new()), phase2]);
-}
-
 #[tokio::test(flavor = "current_thread")]
-async fn t14_phase2_queued_race_refusal_keeps_the_retry_at_b() {
+async fn t14_queued_race_refusal_keeps_the_retry_at_b() {
     let fx = Fixture::new().await;
     let channel_id = ChannelId::new(4_605_114);
     let (b, m, n) = (id(1, 400), id(2, 150), id(3, 130));
     fx.seed_checkpoint(channel_id, b);
-    let api = phase2_only(&fx, channel_id, &[m, n])
+    let api = StrictApi::new(&fx.shared)
+        .with_history(channel_id, vec![human(channel_id, m), human(channel_id, n)])
         .with_hooks(m, &[Hook::PreQueue])
         .with_hooks(n, &[Hook::Defer]);
 
     fx.sweep(&api).await;
 
-    assert_phase2_page(&api, b, &[n, m, b]);
     let queued = (
         m.get(),
         false,
@@ -43,21 +26,20 @@ async fn t14_phase2_queued_race_refusal_keeps_the_retry_at_b() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn an_unanswered_input_both_scans_can_read_is_enqueued_once() {
+async fn a_message_after_an_empty_read_is_recovered_once_on_the_next_sweep() {
     let fx = Fixture::new().await;
     let channel_id = ChannelId::new(4_605_115);
     let (b, m) = (id(1, 400), id(2, 150));
     fx.seed_checkpoint(channel_id, b);
-    let missed_by_phase1 = phase2_only(&fx, channel_id, &[m]);
-    fx.sweep(&missed_by_phase1).await;
-    let seen_by_both = StrictApi::new(&fx.shared).with_history(
-        channel_id,
-        vec![own_reply(channel_id, b), human(channel_id, m)],
-    );
-    fx.sweep(&seen_by_both).await;
-
-    assert_eq!(accepted(&missed_by_phase1), [m.get()]);
-    assert!(accepted(&seen_by_both).is_empty());
+    let api = StrictApi::new(&fx.shared)
+        .arriving_at(1, human(channel_id, m))
+        .arriving_at(1, own_reply(channel_id, id(3, 120)));
+    fx.sweep(&api).await;
+    assert_eq!(api.fetch_log(), [(channel_id, after(b), Vec::new())]);
+    assert!(accepted(&api).is_empty());
+    fx.sweep(&api).await;
+    fx.sweep(&api).await;
+    assert_eq!(accepted(&api), [m.get()]);
     let snapshot =
         crate::services::chat::catch_up::fixtures::queued_items_for_tests(&fx.shared, channel_id)
             .await;
