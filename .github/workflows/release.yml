@@ -5,6 +5,7 @@ on:
     tags: ['v*']
   pull_request:
     paths:
+      - '.github/actions/release-native/**'
       - '.github/workflows/release.yml'
       - 'scripts/build-release.sh'
       - 'scripts/package_release.py'
@@ -16,6 +17,10 @@ on:
     inputs:
       publish:
         description: Publish the existing version tag after all native builds pass
+        type: boolean
+        default: false
+      linux_only:
+        description: Build just the Linux x64 artifact without publishing
         type: boolean
         default: false
       tag:
@@ -35,13 +40,18 @@ env:
   CARGO_BUILD_JOBS: '2'
 
 jobs:
-  validate:
+  native:
+    name: Prepare native release
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       version: ${{ steps.release.outputs.version }}
       tag: ${{ steps.release.outputs.tag }}
       publish: ${{ steps.release.outputs.publish }}
+      ci_run: ${{ steps.source_ci.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,6 +65,7 @@ jobs:
         shell: bash
         env:
           REQUEST_PUBLISH: ${{ inputs.publish }}
+          REQUEST_LINUX_ONLY: ${{ inputs.linux_only }}
           REQUEST_TAG: ${{ inputs.tag }}
         run: |
           python - <<'PY'
@@ -62,6 +73,9 @@ jobs:
           version = tomllib.loads(pathlib.Path('Cargo.toml').read_text())['package']['version']
           is_tag = os.environ['GITHUB_EVENT_NAME'] == 'push' and os.environ['GITHUB_REF_TYPE'] == 'tag'
           publish = is_tag or os.environ.get('REQUEST_PUBLISH') == 'true'
+          linux_only = os.environ.get('REQUEST_LINUX_ONLY') == 'true'
+          if publish and linux_only:
+              raise SystemExit('linux_only cannot be combined with publish')
           tag = os.environ['GITHUB_REF_NAME'] if is_tag else os.environ.get('REQUEST_TAG', '')
           if publish:
               if not re.fullmatch(r'v' + re.escape(version) + r'(?:-[0-9A-Za-z.-]+)?', tag):
@@ -74,9 +88,24 @@ jobs:
           PY
           bash -n scripts/build-release.sh
           python -m unittest tests.test_package_release
+      - name: Find CI Main evidence for this source
+        id: source_ci
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PYTHONPATH=scripts python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from package_release import ci_main_run
+          run = ci_main_run(Path.cwd(), os.environ["GITHUB_SHA"])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"run={json.dumps(run)}\n")
+          PY
 
   dashboard:
-    needs: validate
+    needs: native
     runs-on: ubuntu-24.04
     timeout-minutes: 7
     steps:
@@ -97,11 +126,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  native:
-    permissions:
-      contents: read
-      actions: read
-    needs: [validate, dashboard]
+  linux:
+    needs: [native, dashboard]
     outputs:
       previous_sha256: ${{ steps.comparison.outputs.digest }}
       rollback_commit: ${{ steps.comparison.outputs.rollback_commit }}
@@ -109,10 +135,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
-            target: aarch64-apple-darwin
-          - runner: windows-latest
-            target: x86_64-pc-windows-msvc
           - runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.runner }}
@@ -122,80 +144,17 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      - uses: ./.github/actions/release-native
         with:
-          python-version: '3.12'
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: '1.94.1'
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cache-targets: false
-          cache-bin: false
-          shared-key: cargo-dependencies-v2
-      - name: Verify native Rust target
-        shell: bash
-        env:
-          EXPECTED_TARGET: ${{ matrix.target }}
-        run: |
-          test "$(rustc -vV | sed -n 's/^host: //p')" = "$EXPECTED_TARGET"
-      - name: Install macOS build libraries
-        if: runner.os == 'macOS'
-        run: |
-          brew install pkg-config postgresql@16
-          echo "$(brew --prefix postgresql@16)/bin" >> "$GITHUB_PATH"
-      - name: Locate Windows PostgreSQL
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $pg = Get-ChildItem 'C:\Program Files\PostgreSQL\*\bin\initdb.exe' |
-            Sort-Object FullName -Descending | Select-Object -First 1
-          if (!$pg) { throw 'Missing PostgreSQL for native startup' }
-          "PGBIN=$($pg.DirectoryName)" >> $env:GITHUB_ENV
-      - name: Install Linux build libraries
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libclang-dev pkg-config postgresql tmux
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-dashboard
-          path: dashboard/dist/
-      - name: Find CI Main evidence for this source
-        id: source_ci
-        continue-on-error: true
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          PYTHONPATH=scripts python - <<'PY'
-          import json, os
-          from pathlib import Path
-          from package_release import ci_main_run
-          run = ci_main_run(Path.cwd(), os.environ["GITHUB_SHA"])
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"run={json.dumps(run)}\n")
-          PY
-      - name: Package native release with the shared build script
-        shell: bash
-        env:
-          RELEASE_TARGET: ${{ matrix.target }}
-          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
-          AGENTDESK_RELEASE_CI_RUN: ${{ steps.source_ci.outputs.run }}
-        run: |
-          python -m unittest tests.test_package_release
-          bash scripts/build-release.sh --target "$RELEASE_TARGET" --profile release-fast --prebuilt-dashboard
-          binary="target/$RELEASE_TARGET/release-fast/agentdesk"
-          if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; fi
-          "$binary" --version
-          python scripts/verify_release_artifacts.py dist --commit "$GITHUB_SHA" --version "$RELEASE_VERSION" --target "$RELEASE_TARGET" --profile release-fast
+          target: ${{ matrix.target }}
+          version: ${{ needs.native.outputs.version }}
+          ci_run: ${{ needs.native.outputs.ci_run }}
       - name: Build the pinned Linux comparison from an ancestor
-        if: runner.os == 'Linux'
         id: comparison
         shell: bash
         env:
           RELEASE_TARGET: ${{ matrix.target }}
-          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          RELEASE_VERSION: ${{ needs.native.outputs.version }}
         run: |
           echo "comparison for $RELEASE_VERSION"
           previous=$(PYTHONPATH=scripts python -c 'from verify_release_artifacts import PREVIOUS_COMMIT; print(PREVIOUS_COMMIT)')
@@ -212,14 +171,12 @@ jobs:
           digest=$(sha256sum "$RUNNER_TEMP/comparison"/agentdesk-*.tar.gz)
           echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: runner.os == 'Linux'
         with:
           name: comparison-linux
           path: ${{ runner.temp }}/comparison/
           if-no-files-found: error
           retention-days: 14
       - name: Prepare isolated Linux runtime
-        if: runner.os == 'Linux'
         shell: bash
         run: |
           python -m pip install PyYAML==6.0.3 aiohttp==3.12.15
@@ -230,26 +187,61 @@ jobs:
           echo "10efdba04b80f46be9c13a68fc28f9293084456f778f60c49f1ed0e4e6eedbee  hc" | sha256sum -c -
           chmod 700 hc
       - name: Install and exercise the archived candidate
-        timeout-minutes: ${{ runner.os == 'Linux' && 6 || 3 }}
+        timeout-minutes: 6
         shell: bash
         env:
           RELEASE_TARGET: ${{ matrix.target }}
-          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          RELEASE_VERSION: ${{ needs.native.outputs.version }}
           PREVIOUS_SHA256: ${{ steps.comparison.outputs.digest }}
           ROLLBACK_COMMIT: ${{ steps.comparison.outputs.rollback_commit }}
-        run: |
-          args=(dist --commit "$GITHUB_SHA" --version "$RELEASE_VERSION" --target "$RELEASE_TARGET")
-          if [ "$RUNNER_OS" = Linux ]; then
-            sudo unshare --net -- bash -ec '
-              ip link set lo up
-              exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs env -i \
-                PATH=/usr/bin:/bin GITHUB_RUN_ID="$3" ADK_TEST_HC_BIN="$4/hc" \
-                "$5" scripts/verify_release_candidate.py "${@:6}" --previous "$4/comparison"
-            ' _ "$(id -u)" "$(id -g)" "$GITHUB_RUN_ID" "$RUNNER_TEMP" "$(command -v python)" "${args[@]}"
-          else
-            python scripts/verify_release_candidate.py "${args[@]}"
-          fi
-          python scripts/verify_release_artifacts.py "${args[@]}" --profile release-fast --require-results
+        run: bash -eo pipefail .github/actions/release-native/verify.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure() || cancelled()
+        with:
+          name: candidate-failure-${{ matrix.target }}-${{ github.run_attempt }}
+          path: dist/candidate-*.json
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: agentdesk-${{ matrix.target }}
+          path: |
+            dist/agentdesk-*.tar.gz
+            dist/agentdesk-*.zip
+            dist/agentdesk-*.sha256
+            dist/candidate-*.json
+          if-no-files-found: error
+          retention-days: 14
+
+  desktop:
+    if: ${{ !inputs.linux_only }}
+    needs: [native, dashboard]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/release-native
+        with:
+          target: ${{ matrix.target }}
+          version: ${{ needs.native.outputs.version }}
+          ci_run: ${{ needs.native.outputs.ci_run }}
+      - name: Install and exercise the archived candidate
+        timeout-minutes: 3
+        shell: bash
+        env:
+          RELEASE_TARGET: ${{ matrix.target }}
+          RELEASE_VERSION: ${{ needs.native.outputs.version }}
+        run: bash -eo pipefail .github/actions/release-native/verify.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: failure() || cancelled()
         with:
@@ -268,8 +260,8 @@ jobs:
           retention-days: 14
 
   publish:
-    needs: [validate, native]
-    if: github.event_name != 'pull_request' && needs.validate.outputs.publish == 'true'
+    needs: [native, linux, desktop]
+    if: github.event_name != 'pull_request' && needs.native.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -290,10 +282,10 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          PREVIOUS_SHA256: ${{ needs.native.outputs.previous_sha256 }}
-          ROLLBACK_COMMIT: ${{ needs.native.outputs.rollback_commit }}
-          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
-          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          PREVIOUS_SHA256: ${{ needs.linux.outputs.previous_sha256 }}
+          ROLLBACK_COMMIT: ${{ needs.linux.outputs.rollback_commit }}
+          RELEASE_TAG: ${{ needs.native.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.native.outputs.version }}
         run: |
           python scripts/verify_release_artifacts.py dist --commit "$GITHUB_SHA" --version "$RELEASE_VERSION" --profile release-fast --require-results \
             --target aarch64-apple-darwin --target x86_64-pc-windows-msvc --target x86_64-unknown-linux-gnu
