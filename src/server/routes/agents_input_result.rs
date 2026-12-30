@@ -38,6 +38,14 @@ pub async fn input_result(
     }
     let pool = turn_pool(state.pg_pool_ref())?;
     let unavailable = || fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable");
+    let id = if id == "auto" {
+        crate::services::agents::delegation::bound_worker(pool, origin)
+            .await
+            .map_err(|_| unavailable())?
+            .ok_or_else(|| fail(StatusCode::NOT_FOUND, "origin_not_found"))?
+    } else {
+        id
+    };
     let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, &id)
         .await
         .map_err(|_| unavailable())?

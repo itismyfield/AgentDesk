@@ -65,10 +65,8 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
         if only.is_some() {
             signal_screen(channel, true);
         }
-        let (seat, _, _) = seat(channel, scope.provider.as_str(), execution, signal)?;
-        let directory = watch_directory(window.path.parent()?, tx.clone())
-            .inspect_err(|error| tracing::warn!(channel,%error,"agy screen watch unavailable"))
-            .ok()?;
+        let (seat, _, activity) = seat(channel, scope.provider.as_str(), execution, signal, None)?;
+        let parent = window.path.parent()?.to_owned();
         let (pool, port) = (scope.pool.clone(), connect.clone().await?);
         let (delivery, projection) = ports();
         let watcher = Watcher {
@@ -81,7 +79,14 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
             projection,
         };
         tokio::spawn(async move {
-            let _directory = directory;
+            let observe = || {
+                watch_directory(&parent, tx.clone())
+                    .inspect_err(
+                        |error| tracing::warn!(channel,%error,"agy screen watch unavailable"),
+                    )
+                    .ok()
+            };
+            let mut directory = observe()?;
             let shared = &watcher.projection.0;
             let mut owner = watcher.gate.subscribe();
             let (mut shown, mut listening) = (None, None);
@@ -94,6 +99,16 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                     _ = changed.changed() => false,
                     _ = tokio::time::sleep(Duration::from_secs(30)), if pending => true,
                 };
+                if directory.1 != parent {
+                    if !*changed.borrow_and_update() {
+                        return None;
+                    }
+                    if parent.ancestors().find(|at| at.is_dir()) != Some(directory.1.as_path()) {
+                        directory = observe()?;
+                        changed.mark_changed();
+                    }
+                    continue;
+                }
                 let transition = shared.session_transition_locks.lock(dest.into());
                 let _lock = transition.lock_owned().await;
                 let expired = expired && !changed.has_changed().unwrap_or(true);
@@ -104,9 +119,9 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 if !pending && active.await.unwrap_or(true) {
                     continue;
                 }
-                let (rest, gone) = if let Some((host, _)) = &host {
+                let (rest, gone, working) = if let Some((host, _)) = &host {
                     match host.status().await {
-                        Ok(Exited) => (true, true),
+                        Ok(Exited) => (true, true, false),
                         Ok(Reported(status)) => {
                             let blocked = status.state == Osc7501State::Blocked;
                             warned &= blocked;
@@ -115,13 +130,13 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                                 let notice = shared.say_notice(dest.into(), why, true, "응답 대기");
                                 warned = notice.await.is_ok();
                             }
-                            (status.rests(), false)
+                            (status.rests(), false, status.state == Osc7501State::Working)
                         }
-                        _ => (false, false),
+                        _ => (false, false, false),
                     }
                 } else {
                     let ended = external_probe::available(channel, "antigravity").await;
-                    (true, ended)
+                    (true, ended, !ended)
                 };
                 let timeout = expired
                     && (host.is_some() || external::detached(&pool, &id).await.unwrap_or(false));
@@ -151,6 +166,11 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 let read = Screen::typed(at, source, &sent, (rest, timeout, gone), limit);
                 let (end, prompts) = read.await.ok()?;
                 pending = prompts.last().is_some_and(|p| p.terminal.is_none());
+                activity.send_modify(|state| {
+                    state
+                        .progress
+                        .observe(prompts.last().filter(|_| working && !gone), Some(end))
+                });
                 for prompt in &prompts {
                     if !watcher.post(prompt, &mut shown).await.ok()? && prompt.terminal.is_some() {
                         return None;

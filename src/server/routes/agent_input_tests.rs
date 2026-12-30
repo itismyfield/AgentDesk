@@ -60,7 +60,7 @@ async fn create_rejects_invalid_ids_before_database_access() {
     let root = tempfile::tempdir().unwrap();
     let state = state(root.path());
     for id in [
-        "", ".", "..", "../bad", "a/b", "a\\b", "a.b", "a b", "한글", "a\0b",
+        "auto", "", ".", "..", "../bad", "a/b", "a\\b", "a.b", "a b", "한글", "a\0b",
     ] {
         let body = serde_json::from_value(serde_json::json!({"id": id, "name": "test"})).unwrap();
         let response = agents_crud::create_agent(State(state.clone()), Json(body))
@@ -241,7 +241,7 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
     config.agents.extend(
         serde_json::from_value::<Vec<_>>(json!([
             {"id": "desk", "name": "Desk", "provider": "codex",
-             "channels": {"codex": {"id": "7340001", "name": "desk-room"}}},
+             "channel": {"id": "7340001", "name": "desk-room"}},
             {"id": "hidden", "name": "Hidden", "provider": "claude", "peer_directory": false},
             {"id": "plain", "name": "Plain", "provider": "claude", "peer_keywords": ["minutes"]}
         ]))
@@ -251,7 +251,7 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
     crate::services::settings::startup::sync_agents_from_config_pg(&pool, &config.agents)
         .await
         .unwrap();
-    sqlx::query("UPDATE agents SET discord_channel_id = NULL, discord_channel_cdx = 'desk-room' WHERE id = 'desk'")
+    sqlx::query("UPDATE agents SET discord_channel_id = 'desk-room' WHERE id = 'desk'")
         .execute(&pool)
         .await
         .unwrap();

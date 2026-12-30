@@ -1,6 +1,15 @@
 pub const ROUTINE_SOURCE: &str = "routine-runtime";
 pub const OPS_ORIGIN_PREFIX: &str = "workspace_ops:";
 
+pub fn is_routine_input(source: Option<&str>, metadata: Option<&serde_json::Value>) -> bool {
+    source == Some(ROUTINE_SOURCE)
+        || metadata.is_some_and(|fields| {
+            ["routine_id", "routine_run_id", "routine_run_mode"]
+                .iter()
+                .any(|key| fields.get(*key).is_some())
+        })
+}
+
 pub fn is_ops_origin(id: &str) -> bool {
     id.strip_prefix(OPS_ORIGIN_PREFIX).is_some_and(|hash| {
         hash.len() == 64

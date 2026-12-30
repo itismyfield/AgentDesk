@@ -70,7 +70,7 @@ async fn restarted_unresolved_clear(
         actions::clear_channel_session_state, host_teardown_gate::test_support::channel_key,
         krx_session_host_test_host::hosted_termination_rig as hosted,
     };
-    use crate::services::turn_orchestrator::persisted_holds_input;
+    use crate::services::turn_orchestrator::{persisted_holds_input, v2_held_sources};
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 
     let fixture = CompletionFixture::in_runtime(TestRuntimeRootGuard::with_isolated_config()).await;
@@ -285,22 +285,32 @@ async fn restarted_unresolved_clear(
     if variant == 5 {
         delete_session().await;
     }
-    if matches!(variant, 2 | 5) {
+    let recover_previous = async || {
+        let discord = chat::test_fixtures::discord_http::MockDiscord::channel(channel).await;
+        let _rest = chat::outbound::test_rest::install(discord.http.clone());
         retry(&shared).await;
-        let owner = r3_channel(&shared, channel).await;
-        let state = owner.lock().await;
-        let phase = &state.settlement().attempt(&old).unwrap().phase;
+        let sent = discord.successful_requests_for(channel);
+        let notices: Vec<_> = sent
+            .iter()
+            .filter(|r| r.starts_with("POST ") && r.contains("이 글에 대한 답을 마치지 못했어요"))
+            .collect();
+        assert_eq!(notices.len(), 1, "variant {variant}: {sent:?}");
         assert!(
-            matches!(
-                phase,
-                AttemptPhase::Retired {
-                    disposition: Disposition::Cancelled,
-                    ..
-                }
-            ),
-            "variant {variant} after retry: {phase:?}"
+            notices[0].contains(&recent.to_string()) && notices[0].contains("already submitted")
         );
-        assert!(!state.settlement().queue_eligible(&old));
+        let sources = v2_held_sources(
+            &shared.provider,
+            &shared.token_hash,
+            ChannelId::new(channel),
+        );
+        assert!(
+            sources.delivered.contains(&recent),
+            "variant {variant} did not release the previous input"
+        );
+        sources.owed
+    };
+    if matches!(variant, 2 | 5) {
+        assert!(recover_previous().await.is_empty());
         assert!(rig.writes().is_empty());
     }
     if variant == 5 {
@@ -368,7 +378,7 @@ async fn restarted_unresolved_clear(
         };
         let (key, actor) = b2b_active(&entry, &shared).await;
         assert_eq!(key.generation, shared.restart.current_generation);
-        retry(&shared).await;
+        assert_eq!(recover_previous().await, [message]);
         let current = shared.mailbox(key.channel_id).try_snapshot().await.unwrap();
         assert!(
             current
@@ -380,10 +390,6 @@ async fn restarted_unresolved_clear(
         assert!(matches!(
             state.settlement().attempt(&attempt).unwrap().phase,
             AttemptPhase::Keyed { .. }
-        ));
-        assert!(matches!(
-            state.settlement().attempt(&old).unwrap().phase,
-            AttemptPhase::Retired { .. }
         ));
         drop(state);
         if variant == 10 {

@@ -738,10 +738,15 @@ pub async fn handle_event(
                 Ok(false) => "not_owned",
                 Err(_) => "unreadable",
             });
+            let ordered = data.provider == crate::domain::provider::ProviderKind::Antigravity;
+            let preceding = position.as_ref().filter(|_| attachment_local_permit.is_none());
+            if ordered && let Some(position) = preceding {
+                position.wait().await;
+            }
             if busy_inject::offered((receiver_data, data), &live).await {
                 return Ok(());
             }
-            if attachment_local_permit.is_none() && let Some(position) = &position {
+            if !ordered && let Some(position) = preceding {
                 position.wait().await;
             }
 

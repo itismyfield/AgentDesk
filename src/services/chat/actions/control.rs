@@ -383,12 +383,21 @@ impl clear_audit::ClearAudit<'_> {
     }
 }
 
-use crate::services::turn_orchestrator::native_settlement::{IdleBlock, IdleFailure, IdleResult};
+use crate::services::turn_orchestrator::native_settlement::{
+    IdleBlock, IdleFailure, IdleOutcome, IdleResult,
+};
 
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::domain::ids::ChannelId;
-use crate::services::chat::session_idle_cleanup as idle;
+use crate::services::chat::session_idle_cleanup::{self as idle, MovePhase};
 use clear_audit::ClearAudit;
+
+fn keep_busy_thread(channels: &[u64], id: u64, reason: &'static str) -> Result<(), IdleFailure> {
+    if channels.first() == Some(&id) {
+        return Err(blocked(id, reason));
+    }
+    Ok(())
+}
 
 fn blocked(channel: u64, reason: &'static str) -> IdleFailure {
     refused(channel, reason, false)
@@ -444,8 +453,15 @@ pub(super) async fn clear_idle(
         let lock = owner.clear_driver.try_lock();
         let driver = lock.map_err(|_| blocked(id, "clear_driver"))?;
         let ready = prepare(shared, channel, owner, false, true);
-        let ready = Box::pin(ready).await.map_err(|e| blocked(id, e.0))?;
-        held.insert(id, (order, driver, ready));
+        match Box::pin(ready).await {
+            Ok(ready) => {
+                held.insert(id, (order, driver, ready));
+            }
+            Err(e) if matches!(e.0, "host busy" | "active attempt") => {
+                keep_busy_thread(channels, id, e.0)?
+            }
+            Err(e) => return Err(blocked(id, e.0)),
+        }
     }
     for (&id, (_, _, ready)) in &held {
         if uses_relay(provider, id) && !idle::agy_delivery_idle(shared, id.into(), true) {
@@ -460,13 +476,16 @@ pub(super) async fn clear_idle(
     for &id in channels {
         let channel = ChannelId::new(id);
         let mut partial = !ended.is_empty();
-        let (_order, _driver, ready) = held.remove(&id).ok_or(partial)?;
+        let Some((_order, _driver, ready)) = held.remove(&id) else {
+            ended.push(IdleOutcome::Stayed { stayed: id });
+            continue;
+        };
         let mut audit = ClearAudit::new(pool, channel, actor, "/node");
         if let Some(host) = ready.fence.as_ref().and_then(|f| f.host.as_ref())
             && host.execution.is_recorded()
             && host.execution.state == HostedState::Bound
         {
-            idle::release_for_move(&host.execution, false)
+            idle::move_relay(&host.execution, false, MovePhase::Release)
                 .await
                 .map_err(|why| refused(id, why, partial || why == "retiring"))?;
             partial = true;
@@ -493,7 +512,7 @@ pub(super) async fn clear_idle(
                 .await
                 .map_err(|_| true)?;
         }
-        ended.push(host);
+        ended.push(IdleOutcome::Cleared(host.map(Box::new)));
     }
     Ok(ended)
 }
@@ -573,7 +592,15 @@ pub async fn clear_idle_direct(
                             let Ok(Some(ids)) = row.provider_session_ids(pool).await else {
                                 return Err(blocked(id, "provider_session"));
                             };
-                            setup = Some(ids.raw_provider_session_id.is_none());
+                            let setup_only = ids.raw_provider_session_id.is_none();
+                            match idle::move_relay(record, setup_only, MovePhase::Check).await {
+                                Ok(()) => setup = Some(setup_only),
+                                Err(why @ "host busy") => {
+                                    keep_busy_thread(channels, id, why)?;
+                                    continue;
+                                }
+                                Err(why) => return Err(blocked(id, why)),
+                            }
                         }
                         (HostedState::Retired, false)
                             if matches!(hosted_launch::relay_inactive(record), Ok(true)) => {}
@@ -590,7 +617,10 @@ pub async fn clear_idle_direct(
     for &id in channels {
         let partial = !results.is_empty();
         let channel = ChannelId::new(id);
-        let (_, _, row, setup) = &held[&id];
+        let Some((_, _, row, setup)) = held.get(&id) else {
+            results.push(IdleOutcome::Stayed { stayed: id });
+            continue;
+        };
         let mut audit = ClearAudit::new(pool, channel, actor, "/node");
         let key = row.as_ref().and_then(|row| row.session_key());
         audit.checkpoint(key).await;
@@ -598,7 +628,7 @@ pub async fn clear_idle_direct(
             && let HostedRecord::Known(record) = &row.record
         {
             if let Some(setup_only) = setup {
-                idle::release_for_move(record, *setup_only)
+                idle::move_relay(record, *setup_only, MovePhase::Release)
                     .await
                     .map_err(|why| refused(id, why, partial || why == "retiring"))?;
                 let retire = retire_pg(pool, row, &record.owner, &record.execution_nonce);
@@ -653,7 +683,7 @@ pub async fn clear_idle_direct(
         };
         let done = clear_teardown::finish(shared, &shared.provider, channel, report);
         finish_idle(id, audit, done.await).await?;
-        results.push(proof);
+        results.push(IdleOutcome::Cleared(proof.map(Box::new)));
     }
     Ok(results)
 }

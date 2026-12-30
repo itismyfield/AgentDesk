@@ -1435,6 +1435,8 @@ async fn stopping_before_a_receipt_releases_the_thread_for_parent_node_selection
     ] {
         let parent = crate::test_support::synthetic_channel_id();
         let channel = crate::test_support::synthetic_channel_id();
+        let _discord =
+            crate::services::chat::outbound::test_rest::recording_mock(7000, channel).await;
         let shared =
             with_root_routes(receipt_boot(&pool, &root, provider.clone(), 1, channel).await);
         let (first, id, owner) = registered_primary(&shared, &root, channel, "stopped").await;
@@ -1846,8 +1848,28 @@ impl RunningTurn {
         retired(owner, id, ResultKind::Cancelled).await;
     }
 
-    pub(in crate::services::chat) async fn settling(mut self, shared: &Arc<SharedData>) {
+    pub(in crate::services::chat) async fn log_at(&self, root: &Path) -> BindingLogRoot {
+        let log = BindingLogRoot::enter(root);
+        let ticket = self.owner.lock().await.native_ticket(&self.id).unwrap();
+        bound_in_log(ticket.channel_id, ticket.source.as_ref().unwrap());
+        log
+    }
+
+    pub(in crate::services::chat) fn answered(&mut self) {
         writeln!(self.transcript, "{CLOSE}").unwrap();
+    }
+
+    pub(in crate::services::chat) async fn assert_retired(self, answered: bool) {
+        let result = if answered {
+            ResultKind::Executed
+        } else {
+            ResultKind::Cancelled
+        };
+        retired(&self.owner, &self.id, result).await;
+    }
+
+    pub(in crate::services::chat) async fn settling(mut self, shared: &Arc<SharedData>) {
+        self.answered();
         let (owner, id) = (&self.owner, &self.id);
         let committed = async {
             loop {
@@ -1868,9 +1890,9 @@ impl RunningTurn {
     }
 
     pub(in crate::services::chat) async fn end(mut self, shared: &Arc<SharedData>) {
-        writeln!(self.transcript, "{CLOSE}").unwrap();
+        self.answered();
         native_poll(&mut self.capture, shared).await;
-        retired(&self.owner, &self.id, ResultKind::Executed).await;
+        self.assert_retired(true).await;
     }
 }
 

@@ -36,17 +36,12 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const state = {
     allowed: true, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
     decision: {} as Record<string, unknown>, probabilities: {}, failedSend: '', pending: false, listing: Promise.resolve(), deciding: Promise.resolve(), approvals: 0, watcherWait: Promise.resolve(),
-    reply: '테스트 대답.', compose: undefined as ((tasks: Task[]) => string) | undefined, replyWait: Promise.resolve(), agents: [{ id: 'agent', name: '비서방' }, { id: 'helper', name: '오비서', peer_keywords: ['회의록', '일정'] }, { id: 'archive', name: '서고지기', peer_keywords: null }] as Agent[], route: { answer: 'none', p: 1 }, routed: [] as [string, string][][], agentsDown: false, handoffs: [] as { to: string; origin_id: string; prompt: string; from_agent_id: string; requester_channel_id: string; requester_key?: string; turn_id: string; refused: boolean }[], handoffStatus: 200, workerRuns: false, foreground: false, lost: false, known: new Set<string>(), chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', classificationWait: Promise.resolve(), asrMs: 0, classifyMs: 0, scenes: [] as { recent: { role: string; text: string }[]; assistant_asked: boolean; agents: string[] }[], classificationSignals: [] as (AbortSignal | null | undefined)[], askedAt: [] as number[], results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
+    reply: '테스트 대답.', compose: undefined as ((tasks: Task[]) => string) | undefined, replyWait: Promise.resolve(), agents: [{ id: 'agent', name: '비서방' }, { id: 'helper', name: '오비서' }, { id: 'archive', name: '서고지기' }] as Agent[], route: 'agent', routed: [] as string[], agentsDown: false, handoffs: [] as { to: string; origin_id: string; prompt: string; from_agent_id: string; requester_channel_id: string; requester_key?: string; turn_id: string; refused: boolean }[], handoffStatus: 200, workerRuns: false, foreground: false, lost: false, known: new Set<string>(), chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', classificationWait: Promise.resolve(), asrMs: 0, classifyMs: 0, scenes: [] as { recent: { role: string; text: string }[]; assistant_asked: boolean; agents: string[] }[], classificationSignals: [] as (AbortSignal | null | undefined)[], askedAt: [] as number[], results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
   }
   let key = '', playing: number | undefined
   async function api(path: string, init: RequestInit) {
     const body = init.body && JSON.parse(String(init.body))
     const url = new URL(path, 'http://localhost')
-    if (url.pathname === '/api/decision' && body.options.some(([key]: string[]) => key === 'none')) {
-      state.routed.push(body.options)
-      const { answer, p } = state.route
-      return Response.json({ answer, confidence: p, probabilities: { [answer]: p } })
-    }
     if (url.pathname === '/api/decision') {
       classified.push(body.state.utterance)
       state.scenes.push(body.state)
@@ -98,17 +93,25 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
     if (path === '/api/agents' && state.agentsDown) return new Response(null, { status: 503 })
     if (path === '/api/agents') return Response.json({ agents: state.agents })
     if (path.endsWith('/handoff')) {
-      await state.posting
+      const selecting = body.select_only && body.prompt === undefined && body.origin_id === undefined
+      if (!selecting) await state.posting
       init.signal?.throwIfAborted()
       const turn_id = `discord:${parent}:${snow(50 + state.handoffs.length)}`
-      const to = path.split('/')[3], key = body.requester_key, down = state.handoffStatus !== 200
+      const key = body.requester_key, down = state.handoffStatus !== 200
       const refused = down || !state.foreground && state.workerRuns && !state.known.has(key)
-      state.handoffs.push({ to, turn_id, refused, ...body })
+      let to = path.split('/')[3]
+      if (to === 'auto' && !refused) {
+        state.routed.push(body.routing_prompt)
+        if (['undecided', 'unlisted'].includes(state.route)) return Response.json({ ok: false, reason: state.route })
+        to = state.route
+        if (selecting) return Response.json({ ok: true, to_agent_id: to })
+      }
+      if (!selecting) state.handoffs.push({ to, turn_id, refused, ...body })
       if (refused) return Response.json({ error: 'delegation_worker_cannot_delegate' }, { status: down ? state.handoffStatus : 403 })
       if (to === 'agent') state.workerRuns = true
       if (key && !state.foreground) state.known.add(key)
       if (state.lost) throw new Error('reply lost')
-      return Response.json({ ok: true, origin_id: body.origin_id, turn_id })
+      return Response.json({ ok: true, to_agent_id: to, origin_id: body.origin_id, turn_id })
     }
     if (url.pathname.endsWith('/input-result')) {
       const result = state.results.get(url.searchParams.get('origin_id')!)
@@ -458,13 +461,26 @@ test('voice_answer_waits_for_record', async t => {
   assert.equal(f.spoken.filter(x => x === '늦은 답.').length, 1)
 })
 
+test('voice_lost_auto_receipt_recovers_the_assigned_worker_without_resending', async t => {
+  const f = await room(t)
+  Object.assign(f.state, { route: 'helper', lost: true })
+  await f.say('지난주 회의록을 찾아 줘')
+  await f.drain()
+  f.settle(f.state.handoffs[0], '회의록은 두 개야.')
+  await f.poll()
+  await f.poll()
+  await f.drain()
+  assert.equal(f.state.handoffs.length, 1)
+  assert.equal(f.played.filter(text => text.includes('오비서') && text.includes('회의록은 두 개야.')).length, 1)
+})
+
 test('voice_uncertain_send_never_replays', async t => {
   const f = await room(t)
   f.state.handoffStatus = 503
   await f.say('자료 찾아줘')
   await f.restart()
   await f.poll()
-  assert.equal(f.commands().length, 1)
+  assert.equal(f.state.handoffs.length, 1)
   assert.ok(f.posts.some(p => p.bot === 'notify' && p.content.includes('보냈는지')))
   assert.ok(!f.spoken.includes('찾아볼게.'))
 })
@@ -1047,8 +1063,6 @@ test('voice_denied_classification_ends_the_call_before_answering', async t => {
     const voice = await startAssistant(settings, f.gateway, async (url, init) => {
       if (url.endsWith(path)) { denied = true; return new Response(null, { status }) }
       if (url.endsWith('/api/agents')) return Response.json({ agents: [{ id: 'helper', name: '오비서' }] })
-      if (url.endsWith('/api/decision') && JSON.parse(String(init.body)).options.some(([key]: string[]) => key === 'none'))
-        return Response.json({ answer: 'helper', confidence: 0.95, probabilities: { helper: 0.95 } })
       if (url.includes('/v1beta/interactions') && JSON.parse(String(init.body)).response_format.type === 'text') answers++
       return f.http(url, init)
     }, f.models, f.speech)
@@ -1149,9 +1163,11 @@ test('voice_handoff_quotes_recent_call_and_preserves_the_approved_request', asyn
   f.state.decisionFailure = true
   f.state.reply = '분류를 못한 내용이야?'
   await f.say('분류를 못한 내용')
-  Object.assign(f.state, { decisionFailure: false, answer: 'work' })
+  Object.assign(f.state, { decisionFailure: false, answer: 'work', route: 'undecided' })
   await f.say('그 둘을 합쳐')
   const d = f.state.decision
+  assert.equal(d.title, '이 음성 요청을 실행할까요?')
+  f.state.route = 'helper'
   assert.match(String(d.context), /첫째 후보.*둘째 후보.*어느 쪽이야.*그 둘을 합쳐/s)
   assert.doesNotMatch(String(d.context), /오래된 내용|분류를 못한 내용/)
   f.state.answer = 'chat'
@@ -1160,6 +1176,7 @@ test('voice_handoff_quotes_recent_call_and_preserves_the_approved_request', asyn
   Object.assign(d, { lifecycle: 'closed', selected_option: 1, selected_options: [1] })
   await f.poll()
   assert.deepEqual(f.commands().map(x => x.content), [d.context])
+  assert.deepEqual(f.state.routed, ['그 둘을 합쳐'])
 })
 
 test('voice_handoff_is_claimed_only_after_the_receipt', async t => {
@@ -1330,7 +1347,8 @@ test('voice_named_agent_gets_the_request_and_its_progress_and_result_come_back_t
   assert.deepEqual([task()!.state, task()!.result], ['done', '회의록은 두 개야.'])
   await f.drain()
   f.state.answer = 'research'
-  await f.say('오비서한테 날씨도 물어봐 줘')
+  await f.say('오비서 시켜서 회의록 정리해 줘')
+  assert.equal(f.state.routed.length, 0)
   await f.drain()
   f.settle(f.state.handoffs[1], '', 'failed')
   await f.poll()
@@ -1349,7 +1367,7 @@ test('voice_unclear_agent_name_is_asked_once_and_nothing_is_sent_until_it_is_res
   Object.assign(f.state, { answer: 'chat', answerStatus: 0 })
   await f.say('아무나')
   await f.say('헬퍼 투')
-  Object.assign(f.state, { answer: 'research', route: { answer: 'unlisted', p: 0.6 } })
+  Object.assign(f.state, { answer: 'research', route: 'unlisted' })
   for (const text of ['홍길동한테 지난주 회의록 찾아달라고 해 줘', '홍길동, 회의록 찾아 줘']) {
     await f.say(text)
     assert.match(f.played.at(-1)!, /누구한테 맡길까\?/)
@@ -1383,38 +1401,74 @@ test('voice_unclear_agent_name_is_asked_once_and_nothing_is_sent_until_it_is_res
   assert.ok(f.state.scenes.at(-1)!.agents.includes('archive'))
   assert.deepEqual(f.state.handoffs.map(job => job.to), ['archive'])
   assert.match(f.state.handoffs[0].prompt, /회의록 조사 맡겨 줘/)
-  Object.assign(f.state, { answer: 'research', route: { answer: 'none', p: 1 } })
+  f.settle(f.state.handoffs[0], '서고에 있는 회의록이야.')
+  await f.drain()
+  await f.poll()
+  await f.drain()
+  assert.equal(f.played.filter(text => text.includes('서고에 있는 회의록이야.')).length, 1)
+  Object.assign(f.state, { answer: 'research', route: 'agent' })
   await f.say('김서고지기한테 온 글 찾아줘')
   assert.deepEqual(f.state.handoffs.map(job => job.to), ['archive', 'agent'])
   assert.match(f.played.at(-1)!, /^김서고지기한테 온 글 찾아줘, 하는 건 내가 직접/)
 })
 
+test('voice_change_request_picks_the_worker_before_asking_for_approval', async t => {
+  const f = await room(t)
+  Object.assign(f.state, { answer: 'work', route: 'unlisted' })
+  await f.say('홍길동한테 초안을 지우라고 해 줘')
+  await f.drain()
+  assert.equal(f.state.approvals, 0)
+  assert.match(f.played.at(-1)!, /누구한테 맡길까\?/)
+  f.state.answer = 'chat'
+  await f.say('오비서')
+  assert.equal(f.state.approvals, 1)
+  assert.equal(f.state.handoffs.length, 0)
+  const d = f.state.decision
+  assert.match(String(d.title), /오비서에게 맡길까요\?/)
+  Object.assign(d, { lifecycle: 'closed', selected_option: 1, selected_options: [1] })
+  await f.poll()
+  assert.deepEqual(f.state.handoffs.map(h => [h.to, h.origin_id, h.prompt]), [['helper', d.ref, d.context]])
+})
+
+test('voice_approval_names_the_picked_worker', async t => {
+  const f = await room(t)
+  Object.assign(f.state, { answer: 'work', route: 'helper' })
+  await f.say('회의록 초안을 고쳐 줘')
+  assert.match(String(f.state.decision.title), /오비서에게 맡길까요\?/)
+  assert.equal(f.state.handoffs.length, 0)
+  f.state.route = 'archive'
+  Object.assign(f.state.decision, { lifecycle: 'closed', selected_option: 1, selected_options: [1] })
+  await f.poll()
+  assert.deepEqual(f.state.handoffs.map(h => h.to), ['helper'])
+  assert.deepEqual(f.state.routed, ['회의록 초안을 고쳐 줘'])
+})
+
 test('voice_nameless_request_goes_to_a_sure_specialist_and_otherwise_stays_with_the_bound_agent', async t => {
   const f = await room(t)
-  f.state.route = { answer: 'helper', p: 0.61 }
+  f.state.route = 'helper'
   await f.say('지난주 회의록을 찾아 줘')
   assert.deepEqual([f.state.handoffs.map(job => job.to), f.commands()], [['helper'], []])
   await f.drain()
   assert.match(f.played.at(-1)!, /^오비서한테 .*맡겼어\.$/)
-  assert.deepEqual(f.state.routed[0].map(([key]) => key), ['helper', 'none', 'unlisted'])
-  assert.match(f.state.routed[0][0][1], /오비서.*회의록/)
-  for (const route of [{ answer: 'helper', p: 0.6 }, { answer: 'none', p: 0.99 }, { answer: 'archive', p: 0.99 }]) {
+  assert.deepEqual(f.state.routed, ['지난주 회의록을 찾아 줘'])
+  for (const route of ['agent', 'undecided']) {
     f.state.route = route
     await f.say('내일 비가 오는지 조사해 줘')
     await f.drain()
     assert.equal(f.played.at(-1), '내일 비가 오는지 조사해 줘, 하는 건 내가 직접 찾아볼게.')
   }
-  assert.deepEqual([f.state.handoffs.map(job => job.to), f.posts], [['helper', 'agent', 'agent', 'agent'], []])
+  assert.deepEqual([f.state.handoffs.map(job => job.to), f.posts], [['helper', 'agent', 'agent'], []])
   f.state.answer = 'chat'
   await f.say('누가 맡았어?')
-  assert.deepEqual(f.state.contexts.at(-1)!.tasks.map(task => task.to), ['오비서', '나', '나', '나'])
+  assert.deepEqual(f.state.contexts.at(-1)!.tasks.map(task => task.to), ['오비서', '나', '나'])
   f.state.answer = 'work'
   await f.say('서고지기한테 초안을 지우라고 해 줘')
-  assert.deepEqual([f.state.handoffs.length, f.state.approvals], [4, 1])
+  assert.deepEqual([f.state.handoffs.length, f.state.approvals], [3, 1])
   await f.drain()
   Object.assign(f.state.decision, { lifecycle: 'closed', selected_option: 1, selected_options: [1] })
   await f.poll()
   await f.drain()
+  assert.equal(f.state.routed.length, 3)
   assert.deepEqual([f.state.handoffs.at(-1)!.to, f.state.handoffs.at(-1)!.prompt], ['archive', f.state.decision.context])
   assert.match(f.played.at(-1)!, /^서고지기한테 .*맡겼어\.$/)
 })
@@ -1490,6 +1544,7 @@ test('voice_work_still_kept_when_the_call_ends_is_reported', async t => {
   const card = async (_: string, title: string, text: string) => { cards.push(title + ' ' + text) }
   for (let i = 0; i < 2; i++) await leftover(f.db, async <T>() => ({ agents: f.state.agents }) as T, 'none', 'agent', card)
   assert.equal(cards.length, 1)
+  assert.doesNotMatch(cards[0], /auto/)
   assert.match(cards[0], /날씨 찾아줘[^]*통화가 끝나서 보내지 않았어/)
 })
 
@@ -1517,6 +1572,8 @@ test('voice_keeps_one_requester_key_through_lost_replies_races_and_another_room'
   await f.say('뉴스 찾아줘')
   assert.deepEqual(f.state.handoffs.map(job => job.refused), [false, false, false, false, false])
   assert.equal(f.state.handoffs.at(-1)!.requester_channel_id, parent)
+  const keys = f.state.handoffs.map(job => job.requester_key)
+  assert.ok(keys[0] && new Set(keys).size === 1)
 })
 
 test('voice_stop_also_closes_kept_work', async t => {

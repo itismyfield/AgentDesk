@@ -13,7 +13,7 @@ use sqlx::postgres::PgRow;
 
 use super::respond::{POOL_UNAVAILABLE, require_db_pool};
 use super::{AppState, agents_setup};
-use crate::config::{Config, channel_snowflake, runtime_config_optional};
+use crate::config::{Config, runtime_config_optional};
 use crate::db::agents::{self, AgentPatch};
 use crate::db::session_status::presence_status;
 use crate::error::{AppError, AppResult, ErrorCode};
@@ -150,16 +150,8 @@ fn agent_row(row: &PgRow, request_id: Option<&str>, config: Option<&Config>) -> 
         turn_busy(text("runtime_channel_id").as_deref()),
         row.try_get("current_active_children").unwrap_or(0),
     );
-    let peer_keywords = config
-        .filter(|config| {
-            let channel = text("discord_channel_id").and_then(|id| channel_snowflake(&id));
-            config
-                .secretary_scope(channel.unwrap_or_default(), Some(id))
-                .is_none()
-        })
-        .and_then(|config| config.agents.iter().find(|agent| agent.id == id))
-        .filter(|agent| agent.peer_directory)
-        .map(|agent| agent.peer_keywords.clone());
+    let peer_keywords =
+        crate::db::agent_read::directory_entry(row, config).map(|(_, keywords)| keywords.to_vec());
     AgentListItem {
         id: id.to_owned(),
         name: name.to_owned(),

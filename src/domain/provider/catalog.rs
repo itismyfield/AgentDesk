@@ -187,7 +187,7 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
             effort: Ok(AcpOption),
             compact: Ok(ProviderCompactionAdapter::AgyRecorded),
             resume: Ok(Conversations),
-            fast: Err("Antigravity ACP에는 빠른 모드 설정이 없습니다."),
+            fast: Err("이 AI에는 빠른 모드가 없어요."),
             usage: Ok(Conversations),
             thinking: VISIBLE_THINKING,
         },

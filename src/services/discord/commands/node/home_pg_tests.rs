@@ -1253,7 +1253,7 @@ mod movement_tests {
             blocked
         };
         let answering = "지금 답이 끝난 뒤에 다시 골라 주세요.";
-        assert_eq!(while_answering(channel).await, Some((channel, answering)));
+        assert_eq!(while_answering(parent).await, Some((parent, answering)));
         while_answering(unknown).await;
         let opening = matches!(scenario, Waiting | Exited | TextClear);
         let prompt = rig.prompt;
@@ -1300,14 +1300,11 @@ mod movement_tests {
             let switching = "대화를 시작하거나 끝내는 중이에요. 잠시 뒤에 다시 골라 주세요.";
             assert_eq!(refused(&shared, &pick).await, Some((channel, switching)));
             drop(launching);
-            assert_eq!(while_answering(channel).await, Some((channel, answering)));
+            assert_eq!(while_answering(parent).await, Some((parent, answering)));
         }
         if child.is_some() {
-            let _siblings = boot(&config);
-            let busy = parent + 20;
-            register_thread(parent, busy);
             let before = detached_rows(&rig.pool, [parent, channel]).await;
-            assert_eq!(while_answering(busy).await, Some((busy, answering)));
+            assert_eq!(while_answering(parent).await, Some((parent, answering)));
             assert_eq!(detached_rows(&rig.pool, [parent, channel]).await, before);
             assert!(rig.core(kind).world().sessions[0].live);
         }
@@ -1424,6 +1421,21 @@ mod movement_tests {
         );
         let detached = detached_rows(&rig.pool, threads).await;
         assert_eq!(detached.len(), 4);
+        let busy = parent + 20;
+        if child.is_some() {
+            register_thread(parent, busy);
+            acquire(&rig.pool, busy, NODE).await;
+            assert!(
+                chat::mailbox_try_start_turn(
+                    &shared,
+                    busy.into(),
+                    Arc::new(chat::CancelToken::new()),
+                    pick.owner,
+                    89.into()
+                )
+                .await
+            );
+        }
         let gate = shared.dispatch.admission_gate(channel);
         let scope;
         {
@@ -1445,6 +1457,16 @@ mod movement_tests {
             assert!(matches!(moving.await.unwrap(), WriteOutcome::Applied(_)));
             let admitted = incoming.await;
             placement(&rig.pool, &pick, channel, B).await;
+            if child.is_some() {
+                let owner: String = sqlx::query_scalar("SELECT owner_instance_id FROM intake_session_owners WHERE raw_channel_id=$1 AND status='active'")
+                    .bind(busy.to_string()).fetch_one(&rig.pool).await.unwrap();
+                assert_eq!(owner, NODE);
+                assert!(shared.has_active_recorded_mailbox(busy).await.unwrap());
+                shared
+                    .mailbox(busy.into())
+                    .finish_turn(shared.queue_persistence_context(&provider))
+                    .await;
+            }
             let owners = shared.restart.native_channel_owners.get().unwrap();
             let name = &first.owner.logical_key;
             assert_eq!(read_host_kind_marker(name), HostKindMarker::Absent);
@@ -1563,7 +1585,7 @@ mod movement_tests {
         exercise(Rex, Codex, 7930720, None, RoundTrip).await;
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn busy_child_blocks_parent_then_reopens_at_inherited_home_pg() {
+    async fn busy_child_stays_while_idle_sibling_reopens_at_inherited_home_pg() {
         exercise(HerdrCore, Claude, 7930703, Some(7930704), RoundTrip).await;
     }
 
@@ -1738,7 +1760,11 @@ mod movement_tests {
         let _id = local("mac-a");
         let fixture = Fixture::new(&parent.to_string()).await;
         let pool = &fixture.pool;
-        let delivery = execution::tests::thread_admission(&fixture, child, "mac-b").await;
+        let completed = execution::tests::thread_admission(&fixture, child, "mac-a").await;
+        assert_eq!(spawn(pool, "mac-a", "claude").await.id, completed);
+        assert!(outbox::mark_done(pool, completed, "worker").await.unwrap());
+        let independent = parent + 18;
+        let delivery = execution::tests::thread_admission(&fixture, independent, "mac-b").await;
         assert_eq!(spawn(pool, "mac-b", "claude").await.id, delivery);
 
         let mut config = boot_config(("mac-a", &parent.to_string(), &Claude), HerdrCore, &[]);
@@ -1762,21 +1788,15 @@ mod movement_tests {
         register_thread(parent, empty);
         acquire(pool, parent, "mac-a").await;
         let runtime = IdleClear(&turn_io(&http), &shared);
-        assert!(
-            movement::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
-                .await
-                .is_err()
-        );
-        assert!(!cleared);
-        assert!(outbox::mark_done(pool, delivery, "worker").await.unwrap());
         {
             let _unresolved = force_boot(BootChannels::validate(&config).unwrap());
             assert!(record_discord_channel_read(child, Err("unavailable".into())).is_err());
-            assert!(
-                movement::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
-                    .await
-                    .is_err()
-            );
+            let error = movement::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
+                .await
+                .unwrap_err();
+            let blocked = error.downcast_ref::<IdleBlock>().unwrap();
+            assert_eq!(blocked.channel, child);
+            assert_eq!(blocked.reason, "unresolved");
             assert!(!cleared);
         }
         let result = movement::apply(runtime, &pick, Some("mac-b"), false, &mut cleared)
@@ -1786,6 +1806,8 @@ mod movement_tests {
         placement(pool, &pick, parent, "mac-b").await;
         placement(pool, &pick, child, "mac-b").await;
         placement(pool, &pick, empty, "mac-b").await;
+        placement(pool, &pick, independent, "mac-b").await;
+        assert!(outbox::mark_done(pool, delivery, "worker").await.unwrap());
         assert_only_parent_cleared(pool, parent).await;
         let _id = local("mac-b");
         config.cluster.instance_id = Some("mac-b".into());

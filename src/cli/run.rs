@@ -236,18 +236,25 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             {
                 body["from_channel_id"] = id.into();
             }
-            let endpoint = if args.start_turn {
+            let auto = args.to_agent_id.trim() == "auto";
+            if auto || !args.start_turn {
+                let event = match semantic_event_id(args.delivery_id) {
+                    Ok(event) => event,
+                    Err(error) => return exit_for_cli(Err(error)),
+                };
+                body[if auto {
+                    "origin_id"
+                } else {
+                    "semantic_event_id"
+                }] = event.into();
+            }
+            let endpoint = if args.start_turn || auto {
                 body["source"] = "cli:send-to-agent".into();
                 body["delegation"] = true.into();
                 body["prompt"] = args.message.into();
                 "handoff"
             } else {
-                let event = match semantic_event_id(args.delivery_id) {
-                    Ok(event) => event,
-                    Err(error) => return exit_for_cli(Err(error)),
-                };
                 body["message"] = args.message.into();
-                body["semantic_event_id"] = event.into();
                 body["correlation_id"] = "cli:send-to-agent".into();
                 "message"
             };

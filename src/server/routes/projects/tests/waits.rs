@@ -2358,7 +2358,7 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     use crate::server::maintenance::check_ops_alerts;
     use crate::services::channel_roles::config_projection::remember_channel_name;
     use crate::services::chat::queue::retained_notice;
-    use crate::services::chat::status::register_inject_runtime;
+    use crate::services::chat::status::register_inject_runtime_for_provider;
     use crate::services::cluster::node_registry::ClusterRuntime;
     use crate::services::turn_orchestrator::{
         queued_head::root_test_support::human, test_support::admit_v2_fixture,
@@ -2409,7 +2409,14 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     );
     remember_channel_name(ChannelId::new(4343), "일감");
     remember_channel_name(channel, "점검 @스레드 API_KEY=private-sample");
-    let shared = register_inject_runtime(&registry, &[channel.get()], Some(pool.clone())).await;
+    let provider = crate::domain::provider::ProviderKind::Antigravity;
+    let shared = register_inject_runtime_for_provider(
+        &registry,
+        &[channel.get()],
+        Some(pool.clone()),
+        provider.clone(),
+    )
+    .await;
     shared.bot_connected.store(true, Ordering::Release);
     let clock = |seconds| start + TimeDelta::seconds(seconds);
     let on_node = async |name: &str, seconds, leader| {
@@ -2504,20 +2511,72 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     );
     assert!(!resolved.prompt.contains(&cold.to_string()));
     world.leave(&resolved).await;
+    use crate::services::chat::agy_delivery::{LiveReplay, TurnLease};
+    use crate::services::tui_o::{ownership, store::agy_delivery::TurnKey};
+    let gate = ownership::gate(provider.as_str());
+    let execution = uuid::Uuid::new_v4();
+    LiveReplay::reserve_for_test(
+        &crate::config::runtime_root().unwrap(),
+        &gate,
+        gate.acquired(),
+        TurnLease {
+            key: TurnKey {
+                destination: channel.into(),
+                id: std::num::NonZeroU64::new(
+                    crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE + 30,
+                )
+                .unwrap(),
+                nonce: uuid::Uuid::new_v4(),
+            },
+            revision: std::num::NonZeroU64::MIN,
+        },
+        (execution, &[], None),
+    );
+    assert!(
+        adk_chat::services::chat::mailbox_try_start_turn_kinded(
+            &shared,
+            channel,
+            Arc::new(crate::services::provider::CancelToken::new()),
+            crate::domain::ids::UserId::new(7),
+            crate::domain::ids::MessageId::new(30),
+            crate::services::turn_orchestrator::ActiveTurnKind::Background,
+        )
+        .await
+    );
+    assert!(crate::services::chat::agy_delivery::custody_open(
+        channel.get()
+    ));
     tick(5, true).await;
     assert!(world.quiet());
 
     let mailbox = shared.mailbox(channel);
-    let persistence = adk_chat::services::chat::queue_dispatch::persistence_context(
-        &shared,
-        &crate::domain::provider::ProviderKind::Claude,
-        channel,
-    );
+    let persistence =
+        adk_chat::services::chat::queue_dispatch::persistence_context(&shared, &provider, channel);
     let enqueue = async |id| {
         admit_v2_fixture(&mailbox, channel, human(id, 7, "waiting"), &persistence)
             .await
             .unwrap();
     };
+    mailbox
+        .v2_ensure_channel(&persistence, channel)
+        .await
+        .unwrap();
+    let routine = crate::services::turn_orchestrator::test_support::queue_item(
+        channel.get(),
+        34,
+        7,
+        1,
+        "scheduled",
+    );
+    mailbox
+        .v2_admit_ticket_with_context(
+            routine,
+            "fixture-34".into(),
+            json!({"origin":"headless","metadata":{"routine_id":"scheduled"}}),
+        )
+        .await
+        .unwrap();
+    tick(6, true).await;
     enqueue(31).await;
     tick(60, false).await;
     enqueue(32).await;
@@ -2531,8 +2590,11 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     );
     world.leave(&unresolved).await;
     tick(359, false).await;
-    assert!(world.quiet());
-    tick(360, false).await;
+    assert!(
+        world.quiet(),
+        "a routine by itself must not start the five-minute clock"
+    );
+    tick(361, false).await;
     tick(420, false).await;
     let first = world.turn().await;
     world.leave(&first).await;

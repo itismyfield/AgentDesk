@@ -390,6 +390,46 @@ impl Projection for AgyProjection {
                 return Err("agy completion transcript was not stored".into());
             }
         }
+        if !steered.is_empty() && (stopped || outcome == crate::db::turns::TerminalOutcome::Failed)
+        {
+            use crate::services::chat::queue::retained_notice::{ResendInput, excerpt};
+            use crate::services::tui_input::human_frame::author_and_body;
+            let originals = steering::screen_inputs(pool, lease.key, execution)
+                .await
+                .map_err(|error| error.to_string())?;
+            let mut failure = None;
+            for (message, original) in originals {
+                if !steered.contains(&message) {
+                    continue;
+                }
+                let (body, input) = if let Some((author, text)) = author_and_body(&original) {
+                    let bot = self
+                        .0
+                        .settings
+                        .read()
+                        .await
+                        .allowed_bot_ids
+                        .contains(&author.get());
+                    (
+                        text,
+                        (!bot && !text.trim().is_empty())
+                            .then(|| ResendInput::Text(text.to_owned())),
+                    )
+                } else {
+                    (original.as_str(), None)
+                };
+                if let Err(error) = self
+                    .0
+                    .unanswered_notice(ChannelId::new(channel), message, excerpt(body), input)
+                    .await
+                {
+                    failure.get_or_insert(error);
+                }
+            }
+            if let Some(error) = failure {
+                return Err(error);
+            }
+        }
         let messages = std::iter::once(id)
             .chain(steered.iter().copied())
             .filter(|id| {

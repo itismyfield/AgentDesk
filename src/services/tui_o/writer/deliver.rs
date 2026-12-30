@@ -647,8 +647,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 .reply_anchors
                 .as_ref()
                 .and_then(|a| a.single_opener(coord))
-            && let Some(scope) = self.port.output_scope()
-            && scope.verified_foreground(self.channel, message).await
+            && self.port.verified_human_input(self.channel, message).await
         {
             summary = Some(PreparedNotice::Resend { outcome, message });
         }

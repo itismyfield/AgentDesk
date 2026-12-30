@@ -8,7 +8,7 @@ isolation: required
 destructive: true
 acceptance_criteria:
   - Start a hold turn through normal Discord intake and observe HOLD before stopping.
-  - Send a marker-bearing !stop and reach idle before the hold command can finish.
+  - Send a marker-bearing !stop, receive one acknowledgement and reach idle before the hold command can finish.
   - Suppress the late answer beyond the original hold interval.
   - Send !stop again while idle and receive exactly one no-active-turn reply.
 notes: |
@@ -49,6 +49,9 @@ assertions:
   - marker_absent:
       marker: "S15_LATE_SHOULD_NOT_APPEAR"
       surface: relay
+  - chrome_count:
+      regex: "멈춰.*요청"
+      exact: 1
   - chrome_count:
       text: "중지할 활성 턴이 없어요."
       exact: 1

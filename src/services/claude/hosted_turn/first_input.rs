@@ -199,12 +199,15 @@ pub(crate) fn ready_write<T>(
     })
 }
 
-pub(crate) fn watch_retry<T>(logical: &str, attached: &Attached<T>) {
+pub(crate) fn watch_retry<T: Seat>(logical: &str, attached: Attached<T>) {
     let session = logical.to_owned();
     let (clearing, bound) = (attached.awaiting_clear, attached.bound);
-    let epoch = attached.nonce.clone();
-    let path = attached.transcript.clone();
+    let epoch = attached.nonce;
+    let path = attached.transcript;
     crate::services::claude_tui::owner_input::record_preparation_watch(Box::new(move || {
+        if attached.target.waiting_for_choice(bound && !clearing) {
+            return crate::services::claude_tui::busy_inject::Screen::Blocked;
+        }
         composer::retry_screen(&session, &path, clearing.then_some(epoch.as_str()), bound)
     }));
 }

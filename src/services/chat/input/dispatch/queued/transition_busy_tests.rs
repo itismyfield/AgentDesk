@@ -129,7 +129,9 @@ impl Fixture {
             "disabled".as_ref(),
         );
         let config = local_admission_config_after_shared_test_env_lock(root.path());
-        let hosted = HostedReadyChannel::codex(channel);
+        let local =
+            crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+        let hosted = HostedReadyChannel::codex_on(channel, &local);
         let channel = ChannelId::new(channel);
         let app = axum::Router::new().route("/gateway", axum::routing::get(
             |ws: axum::extract::ws::WebSocketUpgrade| async {

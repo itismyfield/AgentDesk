@@ -703,35 +703,55 @@ async fn boot_promotes_live_human_during_scan_without_replaying_queue_or_promoti
         .await
         .allowed_bot_ids
         .push(INFO_BOT_ID);
+    use super::super::super::super::clock::{CatchUpClock, SystemClock};
+
+    struct FirstGap(Mutex<Option<BoxFuture<'static, ()>>>);
+
+    impl CatchUpClock for FirstGap {
+        fn sample(&self) -> (chrono::DateTime<chrono::Utc>, Instant) {
+            SystemClock.sample()
+        }
+
+        fn scan_gap(&self, _: Duration) -> BoxFuture<'_, ()> {
+            self.0
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or_else(|| Box::pin(std::future::ready(())))
+        }
+    }
+
     let shared = fx.shared.clone();
-    *api.before_fetch.lock().unwrap() = Some((
-        first,
-        Box::pin(async move {
-            for channel in [bot, late, late] {
-                assert!(ingress::restart_held(&shared, channel));
-                let mut request = live_request(channel, live, None);
-                if channel == bot {
-                    request.request_owner = UserId::new(INFO_BOT_ID);
-                }
-                assert_eq!(
-                    ingress::intake(
-                        &shared,
-                        &shared.provider,
-                        &request,
-                        vec![],
-                        ingress::IntakeSource::Live
-                    )
-                    .await,
-                    Some(Intake::Accepted)
-                );
+    let clock = FirstGap(Mutex::new(Some(Box::pin(async move {
+        for channel in [bot, late, late] {
+            assert!(ingress::restart_held(&shared, channel));
+            let mut request = live_request(channel, live, None);
+            if channel == bot {
+                request.request_owner = UserId::new(INFO_BOT_ID);
             }
-        }),
-    ));
-    let mut deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider);
+            assert_eq!(
+                ingress::intake(
+                    &shared,
+                    &shared.provider,
+                    &request,
+                    vec![],
+                    ingress::IntakeSource::Live
+                )
+                .await,
+                Some(Intake::Accepted)
+            );
+        }
+    }))));
+    let mut deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider).with_clock(&clock);
     deps.boot = Some(chat::connect::register_candidates);
     run_catch_up_sweep(deps).await;
-    let mut order: Vec<_> = api.fetch_log().into_iter().map(|entry| entry.0).collect();
-    order.dedup();
+    let mut seen = std::collections::HashSet::new();
+    let order: Vec<_> = api
+        .fetch_log()
+        .into_iter()
+        .map(|entry| entry.0)
+        .filter(|id| seen.insert(*id))
+        .collect();
     assert_eq!(order, [first, late, idle, bot]);
     assert_eq!(
         snapshot(&fx, late).await["items"]
@@ -742,14 +762,10 @@ async fn boot_promotes_live_human_during_scan_without_replaying_queue_or_promoti
             .collect::<Vec<_>>(),
         [missed.get(), live.get()]
     );
-    assert!(
-        fx.shared
-            .restart
-            .boot_live_history
-            .lock()
-            .unwrap()
-            .is_empty()
-    );
+    let bot_queue = snapshot(&fx, bot).await;
+    let items = bot_queue["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["message_id"].as_u64(), Some(live.get()));
     drop(hooks);
 }
 

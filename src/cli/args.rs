@@ -561,6 +561,7 @@ echo '{"structuredContent":{"windows":[{"pid":41,"window_id":93,"title":"Editor 
             tx.send(json!({"path":uri.path(), "body":body, "source_header":headers.contains_key("x-agentdesk-source"),"media":headers["content-type"].to_str().unwrap()})).unwrap();
             match profile {
                 "handoff" => (StatusCode::CREATED, r#"{"ok":true}"#),
+                "undecided" => (StatusCode::OK, r#"{"ok":false,"reason":"undecided"}"#),
                 "settings" => (StatusCode::OK, r#"{"outcome":"deferred","notice":"next launch"}"#),
                 "runner" => (StatusCode::FORBIDDEN, r#"{"error":"loopback Full server required"}"#),
                 "grok-idle" => (StatusCode::OK, r#"{"service":"grokbot","state":"timed_out","reason":"not_started"}"#),
@@ -1766,6 +1767,15 @@ esac
                 assert!(requests.try_recv().is_err(), "{command}");
             }
         }
+        let auto = "agentdesk send-to-agent --from a --to auto --message hi --expect-reply true --delivery-id pick-one";
+        assert_cli_success(invoke(&base, auto));
+        let post = requests.try_recv().unwrap();
+        assert_eq!(post["path"], "/api/agents/auto/handoff");
+        assert_eq!(post["body"]["origin_id"], "pick-one");
+        let (_api, url, _rx) = isolated_api("undecided");
+        let denied = invoke(&url, auto);
+        assert_eq!(denied.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&denied.stdout).contains("undecided"));
         let omitted = "agentdesk send-to-agent --from a --to b/c --message hi --expect-reply true";
         assert_cli_success(invoke(&base, omitted));
         let next = requests.try_recv().unwrap();

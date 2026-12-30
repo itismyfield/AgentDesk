@@ -8,9 +8,11 @@ use crate::services::cluster::intake_router_hook::owner_record::*;
 use crate::services::session_host::surface_policy::uses_relay;
 use crate::services::tui_o::cutover;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
-use crate::services::turn_orchestrator::native_settlement::{IdleBlock, IdleFailure, IdleResult};
+use crate::services::turn_orchestrator::native_settlement::{
+    IdleBlock, IdleFailure, IdleOutcome, IdleResult,
+};
 use anyhow::{Context as _, Result, ensure};
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 pub fn message(reason: &str) -> &'static str {
     match reason {
@@ -122,7 +124,9 @@ async fn family(
                     anyhow::bail!(IdleBlock::new(id, "unresolved"))
                 }
                 (None, None) => {
-                    check_idle(db, runtime, id, None, false).await?;
+                    check_idle(db, runtime, id, None, false)
+                        .await?
+                        .ok_or_else(|| IdleBlock::new(id, "answering"))?;
                 }
                 _ => {}
             }
@@ -143,6 +147,7 @@ const ATTACHED: &str = "SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 A
 pub struct IdleTargets {
     rows: Vec<(u64, OwnerIdentity, Option<i64>)>,
     clear: Vec<u64>,
+    staying: BTreeSet<u64>,
     queued: BTreeMap<u64, (ChannelMailboxHandle, String)>,
     deliveries: BTreeMap<u64, Vec<i64>>,
     gates: BTreeMap<u64, tokio::sync::OwnedRwLockWriteGuard<()>>,
@@ -213,7 +218,7 @@ impl IdleTargets {
     }
 
     pub async fn forwarded(
-        self,
+        mut self,
         runtime: IdleClear<'_>,
         actor: &str,
         operation: Option<uuid::Uuid>,
@@ -246,9 +251,11 @@ impl IdleTargets {
         Ok(ended)
     }
 
-    async fn run(&self, runtime: IdleClear<'_>, actor: &str) -> IdleResult {
+    async fn run(&mut self, runtime: IdleClear<'_>, actor: &str) -> IdleResult {
         use crate::services::session_host::terminal_choice::switch_mode;
-        let needed = |id: &u64| self.clear.contains(id) || switch_mode(*id).is_some();
+        let needed = |id: &u64| {
+            !self.staying.contains(id) && (self.clear.contains(id) || switch_mode(*id).is_some())
+        };
         let clear: Vec<_> = self.rows.iter().map(|r| r.0).filter(needed).collect();
         let routed = |id| self.queued.contains_key(&id);
         #[cfg(all(unix, any(test, feature = "test-support")))]
@@ -265,6 +272,7 @@ impl IdleTargets {
         };
         #[cfg(not(all(unix, any(test, feature = "test-support"))))]
         let ended = clear_idle(runtime, &clear, actor, routed).await?;
+        let ordered = self.ordered(clear, ended)?;
         for (&channel, (mailbox, expected)) in &self.queued {
             let proof = mailbox
                 .v2_request(|slot| slot.as_ref().ok_or("no queue")?.routed_items().map(|p| p.0));
@@ -275,12 +283,36 @@ impl IdleTargets {
                 }));
             }
         }
-        if ended.len() != clear.len() {
+        Ok(ordered)
+    }
+
+    fn ordered(&mut self, ids: Vec<u64>, proofs: Vec<IdleOutcome>) -> IdleResult {
+        if ids.len() != proofs.len() {
             return Err(true.into());
         }
-        let mut proofs: BTreeMap<_, _> = clear.into_iter().zip(ended).collect();
-        let ordered = self.rows.iter().map(|r| proofs.remove(&r.0).flatten());
-        Ok(ordered.collect())
+        let mut results = BTreeMap::new();
+        for (id, proof) in ids.into_iter().zip(proofs) {
+            if let IdleOutcome::Stayed { stayed } = proof {
+                if stayed != id || id == self.rows[0].0 {
+                    return Err(true.into());
+                }
+                self.staying.insert(id);
+                self.queued.remove(&id);
+                self.deliveries.remove(&id);
+            }
+            results.insert(id, proof);
+        }
+        Ok(self
+            .rows
+            .iter()
+            .map(|(id, ..)| {
+                if self.staying.contains(id) {
+                    IdleOutcome::Stayed { stayed: *id }
+                } else {
+                    results.remove(id).unwrap_or(IdleOutcome::Cleared(None))
+                }
+            })
+            .collect())
     }
 }
 
@@ -320,7 +352,7 @@ async fn check_idle(
     channel: u64,
     old: Option<&str>,
     moving: bool,
-) -> Result<(bool, bool)> {
+) -> Result<Option<(bool, bool)>> {
     let open = crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
     let (queued, busy, attached, answering, external): (bool, bool, bool, bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "WITH activity AS (SELECT * FROM sessions WHERE provider IN ('claude','codex','antigravity') AND (channel_id=$2 OR thread_channel_id=$2))
@@ -332,7 +364,7 @@ async fn check_idle(
            OR replay_session_held(current_replay_receipt_id, active_dispatch_id)
            OR $3::text IS NOT NULL AND (status IS NULL OR status NOT IN ('idle','aborted','disconnected'))
            OR $4 AND (hosted_execution->'owner'->>'owner_node' <> $3 OR status='idle' AND instance_id <> $3)), ({ATTACHED}),
-         EXISTS(SELECT 1 FROM activity WHERE status IN ('turn_active','working') OR active_dispatch_id IS NOT NULL)
+         EXISTS(SELECT 1 FROM activity WHERE status IN ('turn_active','working','awaiting_bg') OR active_dispatch_id IS NOT NULL)
          OR EXISTS(SELECT 1 FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id
            WHERE d.provider IN ('claude','codex','antigravity') AND d.channel_id=$2 AND d.status IN ({open}) AND r.replay_disposition='started_unclassified'),
          $3 IS NOT NULL AND (EXISTS(SELECT 1 FROM activity WHERE hosted_execution->'ownership' IS NOT NULL AND hosted_execution->>'state' IS DISTINCT FROM 'retired')
@@ -345,8 +377,10 @@ async fn check_idle(
         .fetch_one(db)
         .await?;
     let blocked = |item| IdleBlock::new(channel, item);
-    ensure!(!answering, blocked("answering"));
     ensure!(!external, blocked("external"));
+    if answering || old.is_some() && !moving {
+        return Ok(None);
+    }
     ensure!(!queued, blocked("queued"));
     ensure!(!busy, blocked("busy"));
     let channel = crate::domain::ids::ChannelId::new(channel);
@@ -369,6 +403,7 @@ async fn check_idle(
             .map_err(|_| blocked("queue_load"))?;
         match mailbox_idle(&mailbox, None, false).await {
             Ok(()) => {}
+            Err("cancel_token") => return Ok(None),
             Err("v2_queue")
                 if local
                     && peer.provider == shared.provider
@@ -378,13 +413,12 @@ async fn check_idle(
             }
             Err(why) => return Err(blocked(why).into()),
         }
-        ensure!(
-            !crate::services::chat::agy_delivery::autonomous::has_running(
-                channel.get(),
-                peer.provider.as_str()
-            ),
-            blocked("busy")
-        );
+        if crate::services::chat::agy_delivery::autonomous::has_running(
+            channel.get(),
+            peer.provider.as_str(),
+        ) {
+            return Ok(None);
+        }
         ensure!(
             old.is_none()
                 || peer
@@ -395,7 +429,7 @@ async fn check_idle(
             blocked("transition")
         );
     }
-    Ok((attached, waiting))
+    Ok(Some((attached, waiting)))
 }
 
 async fn idle_targets(
@@ -412,8 +446,11 @@ async fn idle_targets(
         let moving = owner
             .as_ref()
             .is_none_or(|o| o.status == "active" && o.owner_instance_id == old);
-        let (attached, waiting) = check_idle(tx, runtime, channel, Some(old), moving).await?;
-        if moving {
+        let idle = check_idle(tx, runtime, channel, Some(old), moving).await?;
+        if !moving {
+            continue;
+        }
+        if let Some((attached, waiting)) = idle {
             if waiting {
                 let (mailbox, snapshot, deliveries) = routed_queue(tx, runtime, channel, old)
                     .await
@@ -424,9 +461,13 @@ async fn idle_targets(
             if targets.rows.is_empty() || attached || waiting {
                 targets.clear.push(channel);
             }
-            let generation = owner.map(|o| o.generation);
-            targets.rows.push((channel, id, generation));
+        } else {
+            ensure!(channel != channels[0], IdleBlock::new(channel, "answering"));
+            targets.staying.insert(channel);
         }
+        targets
+            .rows
+            .push((channel, id, owner.map(|o| o.generation)));
     }
     ensure!(targets.rows.first().is_some_and(|row| row.0 == channels[0]));
     Ok(targets)
@@ -450,7 +491,10 @@ pub async fn verify_family(
     let known = family(&mut tx, runtime, parent).await?;
     all.extend(known.into_iter().filter(|id| !sent.contains(id)));
     targets.lock(runtime, &all[ids.len()..])?;
-    let targets = idle_targets(targets, &mut tx, runtime, &all, local).await?;
+    let mut targets = idle_targets(targets, &mut tx, runtime, &all, local).await?;
+    targets
+        .rows
+        .retain(|row| sent.contains(&row.0) || !targets.staying.contains(&row.0));
     ensure!(targets.rows.iter().map(|row| row.0).eq(ids.iter().copied()));
     Ok(targets)
 }
@@ -469,10 +513,16 @@ async fn clear(
         return targets.run(runtime, &pick.owner.to_string()).await;
     }
     let channel = pick.target_channel_id;
+    let ids: Vec<_> = targets
+        .rows
+        .iter()
+        .map(|row| row.0)
+        .filter(|id| !targets.staying.contains(id))
+        .collect();
     let body = ChannelClearBody {
         reason: "/node".into(),
         provider: Some(shared.provider.as_str().into()),
-        idle_family: Some(targets.rows.iter().map(|row| row.0).collect()),
+        idle_family: Some(ids.clone()),
         discord_actor: None,
     };
     let blocked = |reason: &str| {
@@ -510,7 +560,7 @@ async fn clear(
         .transpose()
         .map_err(|_| true)?
         .unwrap_or_default();
-    Ok(proofs)
+    targets.ordered(ids, proofs)
 }
 
 pub async fn apply(
@@ -563,7 +613,10 @@ pub async fn apply(
         cutover::intake_route::configured_home(provider, parent).ok_or_else(|| blocked("home"))?;
         let saved = surfaces(pool).await.map_err(anyhow::Error::msg)?;
         let moves = terminal_moves(pool).await.map_err(anyhow::Error::msg)?;
-        for &channel in &channels {
+        for &(channel, ..) in &targets.rows {
+            if targets.staying.contains(&channel) {
+                continue;
+            }
             let blocked = |why| IdleBlock::new(channel, why);
             let pending = match moves.iter().find(|(id, _)| *id == channel) {
                 Some((_, Err(_))) => return Err(blocked("unread").into()),
@@ -597,7 +650,14 @@ pub async fn apply(
     let rows = &targets.rows;
     ensure!(proofs.len() == rows.len() && family(&mut tx, runtime, parent).await? == channels);
     for ((_, id, generation), proof) in rows.iter().zip(proofs) {
-        if let Some(host) = proof {
+        let IdleOutcome::Cleared(host) = proof else {
+            if generation.is_none() {
+                let pinned = acquire_owner_in_tx(&mut tx, id, old).await?;
+                ensure!(matches!(pinned, AcquireOutcome::AcquiredLocal { .. }));
+            }
+            continue;
+        };
+        if let Some(host) = host {
             let record = &host.execution;
             let at = &record.owner;
             ensure!(at.owner_node == old && at.provider == *provider);
@@ -625,6 +685,9 @@ pub async fn apply(
         anyhow::bail!("home conflict")
     };
     for (key, channel, generation) in rows {
+        if targets.staying.contains(key) {
+            continue;
+        }
         let policy = id.raw_channel_id();
         let deliveries = targets.deliveries.remove(key).unwrap_or_default();
         plan::move_unstarted_on_tx(

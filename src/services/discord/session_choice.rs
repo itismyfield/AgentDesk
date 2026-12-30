@@ -146,10 +146,7 @@ fn preview(text: &str, limit: usize) -> String {
     }
 }
 
-fn reason_text(reason: Option<&str>, private: bool, changes: &mut CardChanges) -> String {
-    let Some(reason) = reason.filter(|s| !s.trim().is_empty()) else {
-        return "요청에 이유가 없어요.".into();
-    };
+fn reason_text(reason: &str, private: bool, changes: &mut CardChanges) -> String {
     let lower = reason.to_ascii_lowercase();
     if lower.contains("shell")
         && (lower.contains("pars") || lower.contains("interpret"))
@@ -442,8 +439,11 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 let dir = preview(&permission_text(&dir, &mut changes), 300);
                 intro.push_str(&format!("작업 폴더 · {dir}\n"));
             }
-            let why = reason_text(reason.as_deref(), private, &mut changes);
-            intro.push_str(&format!("묻는 이유 · {why}\n{}", changes.summary()));
+            if let Some(reason) = reason.as_deref().filter(|s| !s.trim().is_empty()) {
+                let why = reason_text(reason, private, &mut changes);
+                intro.push_str(&format!("묻는 이유 · {why}\n"));
+            }
+            intro.push_str(&changes.summary());
             if allow.is_some() {
                 prompt.choices.push(Answer::AllowOnce);
                 if private {
@@ -520,6 +520,26 @@ impl SharedData {
             shared: self.clone(),
             io: self.turn_io()?,
         })
+    }
+
+    pub(super) async fn permission_hook_end(
+        &self,
+        channel: ChannelId,
+        nonce: &str,
+    ) -> &'static str {
+        if let Some(mailbox) = self.mailbox_peek(channel)
+            && let Ok(Some(token)) = mailbox.cancel_token().await
+            && let Some(stop) = token.hosted_interrupt_state()
+            && stop.stop_sent.get().is_some()
+            && stop
+                .turn_start
+                .get()
+                .is_some_and(|turn| turn.execution_nonce == nonce)
+        {
+            crate::services::turn_summary_line::CANCELLED_MARK
+        } else {
+            DISCONNECTED
+        }
     }
 }
 
@@ -659,10 +679,22 @@ impl Card {
         Ok(body)
     }
 
-    fn attached(&self, message: &poise::serenity_prelude::Message) -> bool {
-        self.prompt.file.as_ref().is_none_or(|text| {
-            matches!(message.attachments.as_slice(), [file] if file.filename == COMMAND && file.size as usize == text.len())
-        })
+    fn attached(message: &Value, text: &str) -> bool {
+        let Some(parts) = message["components"][0]["components"].as_array() else {
+            return false;
+        };
+        let mut files = parts.iter().filter(|part| part["type"] == 13);
+        let Some(file) = files.next() else {
+            return false;
+        };
+        files.next().is_none()
+            && file["file"]["attachment_id"]
+                .as_str()
+                .is_some_and(|id| id.parse::<std::num::NonZeroU64>().is_ok())
+            && file.get("name").is_none_or(|name| name == COMMAND)
+            && file
+                .get("size")
+                .is_none_or(|size| size.as_u64() == Some(text.len() as u64))
     }
 
     fn hook(&self) -> Option<&str> {
@@ -863,8 +895,7 @@ pub(super) async fn click(
         && card.guild == i.guild_id.map(|id| id.get())
         && card.message == i.message.id.get()
         && card.provider == provider.as_str()
-        && index < card.prompt.choices.len()
-        && (card.prompt.choices[index] != Answer::AllowOnce || card.attached(&i.message));
+        && index < card.prompt.choices.len();
     let Some(access) = access else {
         return Ok(false);
     };
@@ -876,6 +907,17 @@ pub(super) async fn click(
             .unwrap_or(false)
     {
         return Ok(false);
+    }
+    if card.prompt.choices[index] == Answer::AllowOnce
+        && let Some(text) = &card.prompt.file
+    {
+        let http = super::outbound::bot_http::owner_bot(&access.shared.http)?;
+        let message =
+            super::http::channel_message_value(&http, channel, MessageId::new(card.message))
+                .await?;
+        if !Card::attached(&message, text) {
+            return Ok(false);
+        }
     }
     let selected = match (&card.prompt.choices[index], &i.data.kind) {
         (Answer::Select(options), Kind::StringSelect { values }) if !values.is_empty() => {
@@ -1426,13 +1468,13 @@ impl Worker {
         };
         let uploaded = if let Some(text) = &card.prompt.file {
             let files = vec![(COMMAND.into(), text.as_bytes().to_vec(), "text/plain")];
-            let sent = dispatch_channel_files(http, channel, card.body()?, files)
+            let sent = dispatch_channel_files::<Value>(http, channel, card.body()?, files)
                 .await
                 .ok();
-            if sent.as_ref().is_none_or(|m| !card.attached(m)) {
+            if sent.as_ref().is_none_or(|m| !Card::attached(m, text)) {
                 card.prompt.attachment_failed();
             }
-            sent
+            sent.map(serde_json::from_value).transpose()?
         } else {
             None
         };
@@ -1489,7 +1531,11 @@ impl Worker {
                     _ if row.card.prompt.missing_start => "시작 대기가 끝났어요.",
                     _ if recorded && !ours => self.recorded_end(&row.card.nonce).await?,
                     (.., State::Sending) => DELIVERY_UNKNOWN,
-                    _ if row.card.hook().is_some() => DISCONNECTED,
+                    _ if row.card.hook().is_some() => {
+                        self.shared
+                            .permission_hook_end(self.channel.into(), &row.card.nonce)
+                            .await
+                    }
                     (false, ..) => RESTARTED,
                     (_, false, _) => "창을 더 확인할 수 없어 닫았어요. 터미널에서 답해 주세요.",
                     (.., State::Clicked) => MOVED,

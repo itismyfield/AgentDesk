@@ -42,7 +42,7 @@ pub fn remote_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
     super::with_boot_channels(|snapshot| remote_in(snapshot?, provider, channel))
 }
 
-pub(super) fn relay_executor(channel: u64, provider: Option<&str>) -> Option<String> {
+pub(super) fn current_executor(channel: u64, provider: Option<&str>) -> Option<String> {
     let permit = super::with_boot_channels(|boot| {
         let boot = boot?;
         match provider {
@@ -53,14 +53,7 @@ pub(super) fn relay_executor(channel: u64, provider: Option<&str>) -> Option<Str
         .ok()
     })?;
     permit.gate().current().epoch()?;
-    let relay = match provider {
-        Some(p) => crate::services::session_host::surface_policy::uses_relay(
-            &crate::domain::provider::ProviderKind::from_str(p)?,
-            channel,
-        ),
-        None => super::relayed(channel),
-    };
-    relay.then(|| permit.executor.clone())
+    Some(permit.executor.clone())
 }
 
 pub fn configured_home(provider: &str, channel: u64) -> Option<(u64, String, bool)> {
@@ -119,7 +112,7 @@ pub async fn routed_home_ready(
     if !configured_home(provider, channel).is_some_and(|(policy, home, _)| {
         parent == policy
             && (home == target
-                || relay_executor(channel, Some(provider)).as_deref() == Some(target))
+                || current_executor(channel, Some(provider)).as_deref() == Some(target))
     }) {
         return false;
     }

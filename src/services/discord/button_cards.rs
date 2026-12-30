@@ -4,6 +4,7 @@ use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::a2ui::{Control, Phase, Surface, SurfaceError};
 use crate::services::chat::outbound::bot_http;
 use crate::services::chat::outbound::channel::turn_io;
+use crate::services::chat::queue::retained_notice::ResendInput;
 use axum::http::StatusCode as Code;
 use poise::serenity_prelude::{
     ActionRowComponent, ComponentInteraction, ComponentInteractionDataKind as Kind, Context, Http,
@@ -163,15 +164,35 @@ impl ResendAttachments {
     }
 }
 
-#[cfg(unix)]
 impl SharedData {
+    #[cfg(unix)]
     pub(crate) async fn unanswered_input_notice(
         &self,
         channel: ChannelId,
         message: u64,
         original: Option<crate::services::turn_orchestrator::PendingQueueItem>,
     ) -> Result<(), String> {
-        use crate::services::chat::{input::input_payload, queue::retained_notice};
+        use crate::services::chat::queue::retained_notice;
+        let (excerpt, item) = original
+            .map(|item| retained_notice::original(item, channel, message))
+            .unwrap_or_default();
+        self.unanswered_notice(
+            channel,
+            message,
+            excerpt,
+            item.map(Box::new).map(ResendInput::Queued),
+        )
+        .await
+    }
+
+    pub(crate) async fn unanswered_notice(
+        &self,
+        channel: ChannelId,
+        message: u64,
+        excerpt: String,
+        item: Option<ResendInput>,
+    ) -> Result<(), String> {
+        use crate::services::chat::input::input_payload;
         use crate::services::tui_input::input_key::is_real_discord_message_id_value;
         let pool = self.pg_pool.as_ref().ok_or("missing card storage")?;
         let token = resend_token(message);
@@ -207,19 +228,26 @@ impl SharedData {
             .or_else(|| session_runtime::known_thread_parent(channel).map(ChannelId::new))
             .unwrap_or(channel);
         let reference = is_real_discord_message_id_value(message).then_some(message);
-        let (excerpt, item) = original
-            .map(|item| retained_notice::original(item, channel, message))
-            .unwrap_or_default();
-        let mut notice = "대화를 옮기느라 답을 받지 못했어요.".to_owned();
+        let mut notice = "이 글에 대한 답을 마치지 못했어요.".to_owned();
         if !excerpt.is_empty() {
             notice.push_str(&format!("\n> {excerpt}"));
         }
         notice.push_str("\n이미 시작한 일을 두 번 할 수 있어 자동으로 다시 보내지 않아요.");
         let target = binding(parent).filter(|(_, p)| *p == self.provider);
         let mut model = json!({});
-        if let Some(mut item) = item.filter(|_| target.is_some()) {
-            let uploads = std::mem::take(&mut item.pending_uploads);
-            let prompt = input_payload::busy_body(channel.get(), &item, Some(pool)).await?;
+        if let Some(item) = item.filter(|_| target.is_some()) {
+            let (prompt, uploads) = match item {
+                #[cfg(unix)]
+                ResendInput::Queued(mut item) => {
+                    let uploads = std::mem::take(&mut item.pending_uploads);
+                    let prompt = input_payload::busy_body(channel.get(), &item, Some(pool)).await?;
+                    (prompt, uploads)
+                }
+                ResendInput::Text(text) => {
+                    use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
+                    (text, PendingUploads::new())
+                }
+            };
             if uploads.is_empty() {
                 model["input"] = json!(prompt);
             } else {
@@ -461,29 +489,23 @@ async fn original_input(
 ) -> Result<Value, Refusal> {
     use super::input::dispatch::attachment::prepare_catch_up_uploads;
     use super::input::input_payload::render_input_chunks;
-    let missing = || Refusal("원래 글이 삭제됐거나 읽을 수 없어요.");
-    let value = super::http::channel_message_value(http, channel, MessageId::new(message))
+    let original = super::http::human_original(http, channel, message)
         .await
-        .map_err(|_| missing())?;
-    let original: poise::serenity_prelude::Message =
-        serde_json::from_value(value).map_err(|_| missing())?;
-    if original.id.get() != message
-        || original.channel_id.get() != channel.get()
-        || !ids::prompt_origin(&original).verified_human()
-        || !data
-            .shared
-            .settings
-            .read()
-            .await
-            .allows_human_input(original.author.id.get())
+        .map_err(Refusal)?;
+    if !data
+        .shared
+        .settings
+        .read()
+        .await
+        .allows_human_input(original.author.id.get())
     {
-        return Err(Refusal("원래 글을 다시 보낼 권한이 없어요."));
+        return Err(Refusal(super::http::UNAUTHORIZED_ORIGINAL));
     }
     use super::input::receive::{build_reply_context, forwarded_message};
     let forwarded = forwarded_message(&original);
     let original = forwarded.as_deref().unwrap_or(&original);
     if original.attachments.is_empty() && original.content.trim().is_empty() {
-        return Err(missing());
+        return Err(Refusal(super::http::MISSING_ORIGINAL));
     }
     let context = build_reply_context(http, channel, original).await;
     let prompt = render_input_chunks(&[], context, original.content.clone());

@@ -37,6 +37,10 @@ pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
     let mut owners = BTreeMap::new();
     let mut agents = BTreeSet::new();
     for agent in &config.agents {
+        ensure!(
+            agent.id.trim() != "auto",
+            "agent id auto is reserved for delegation"
+        );
         ensure!(agents.insert(&agent.id), "duplicate agent {}", agent.id);
         if let Some(c) = &agent.channel {
             ensure!(
@@ -394,6 +398,14 @@ pub(crate) mod tests {
     use crate::config::{AgentChannelConfig, Config};
     use crate::domain::provider::ProviderKind;
     use crate::services::provider_hosting::{self, ProviderSessionDriver};
+
+    #[test]
+    fn config_rejects_reserved_auto_agent_id() {
+        let mut config = fixture(None, true, "claude");
+        config.agents[0].id = "auto".into();
+        let err = super::validate(&config).unwrap_err();
+        assert!(err.to_string().contains("agent id auto is reserved"));
+    }
 
     #[test]
     fn load_rejects_the_same_discord_address_for_two_agents() {

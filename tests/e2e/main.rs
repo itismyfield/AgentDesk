@@ -1177,7 +1177,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             .await;
             assert_eq!(t.receipts("starts").len(), 1);
             let stop = t.slash("stop", "fixture-agy-restarted-stop").await;
-            assert!(stop.starts_with("중지하고 있어요..."), "{stop}");
+            assert!(stop.starts_with("작업을 멈춰 달라고 요청했어요."), "{stop}");
             t.until("provider cancelled the running turn", || {
                 t.evidence.join("cancelled.json").is_file()
             })

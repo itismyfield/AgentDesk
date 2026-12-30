@@ -31,6 +31,8 @@ pub struct Refused {
 pub enum Hold {
     OpenTurn,
     Binding,
+    Mailbox,
+    Intake,
     Retry,
     Final,
 }

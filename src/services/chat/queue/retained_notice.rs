@@ -38,6 +38,12 @@ async fn enqueue_notice(
 
 type Lookup<'a> = Option<(&'a SharedData, Instant)>;
 
+pub(crate) enum ResendInput {
+    #[cfg(unix)]
+    Queued(Box<PendingQueueItem>),
+    Text(String),
+}
+
 #[cfg(unix)]
 pub(crate) fn original(
     mut item: PendingQueueItem,
@@ -45,7 +51,7 @@ pub(crate) fn original(
     message: u64,
 ) -> (String, Option<PendingQueueItem>) {
     use crate::services::cluster::attachment_transfer::uploads::Upload;
-    if item.author_is_bot || item.channel_id.is_some_and(|c| c != channel.get()) {
+    if item.channel_id.is_some_and(|c| c != channel.get()) {
         return (String::new(), None);
     }
     let mut complete = true;
@@ -78,11 +84,13 @@ pub(crate) fn original(
     if text.is_empty() && (!item.pending_uploads.is_empty() || !complete) {
         text = "첨부 파일".into();
     }
-    let available = complete && (!item.text.trim().is_empty() || !item.pending_uploads.is_empty());
+    let available = !item.author_is_bot
+        && complete
+        && (!item.text.trim().is_empty() || !item.pending_uploads.is_empty());
     (text, available.then_some(item))
 }
 
-fn excerpt(content: &str) -> String {
+pub(crate) fn excerpt(content: &str) -> String {
     use crate::services::chat::{session_notice::preview, tui_task_card::truncate_chars_ascii};
     let raw = crate::utils::redact::redact_known_secrets(content);
     let visible = raw.split("||").next().unwrap_or_default();
@@ -99,7 +107,6 @@ async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Opti
         .filter(|id| is_real_discord_message_id_value(*id))?;
     if target == 0
         || Instant::now() >= until
-        || original["author_is_bot"] == true
         || original["channel_id"].as_u64().is_some_and(|c| c != target)
         || original["message_id"].as_u64().is_some_and(|m| m != id)
     {
@@ -111,7 +118,9 @@ async fn original_detail(input: &Value, target: u64, lookup: Lookup<'_>) -> Opti
     let msg = timeout_at(until, read).await.ok()?.ok()?;
     if msg.channel_id != channel
         || msg.id.get() != id
-        || msg.author_is_bot
+        || original["author_is_bot"]
+            .as_bool()
+            .is_some_and(|bot| bot != msg.author_is_bot)
         || original["author_id"]
             .as_u64()
             .is_some_and(|a| a != msg.author_id.get())

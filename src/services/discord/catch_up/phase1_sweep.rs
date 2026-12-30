@@ -358,7 +358,7 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
                 }
                 RecentPageDecision::FetchOlder => {}
             }
-            catch_up_scan_pace_gap().await;
+            context.deps.clock.scan_gap(catch_up_scan_pace()).await;
             let older_request =
                 CatchUpFetchRequest::new(CATCH_UP_FETCH_LIMIT).before(oldest_id.get());
             let mut older = api.fetch_messages(channel_id, older_request).await?;

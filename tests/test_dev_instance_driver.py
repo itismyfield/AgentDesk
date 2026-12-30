@@ -671,6 +671,9 @@ class DriverTests(unittest.TestCase):
             ('claude', 'stop', 'author', {}),
             ('claude', 'stop', 'text', {'stop_text': '지금 멈출 턴을 찾지 못했어요. 방금 끝났거나 곧 시작할 수 있으니, 계속 돌면 다시 눌러 주세요.'}),
             ('claude', 'stop', 'text', {'stop_text': '중단 미확인: 중지하고 있어요...'}),
+            ('claude', 'stop', 'text', {'stop_text': '중지하고 있어요...'}),
+            ('codex', 'stop', 'text', {'stop_text': 'holder 노드가 중지 키를 보냈어요.'}),
+            ('codex', 'stop', 'text', {'stop_text': 'holder 노드가 중지 키를 보냈어요. 작업 종료 기록을 기다려요.'}),
             ('claude', 'clear', 'absent', {}),
             ('claude', 'clear', 'reference', {}),
             ('claude', 'clear', 'text', {
@@ -699,11 +702,9 @@ class DriverTests(unittest.TestCase):
 
     def test_thread_lifecycle_records_all_success_steps(self):
         cases = (
-            ('claude', '중지하고 있어요...', '세션을 초기화했어요.'),
             ('claude', '이미 중지 중이에요.', '대화는 초기화했어요.'),
             ('codex', '중지할 활성 턴이 없어요.', '세션을 초기화했어요.'),
             ('codex', '작업을 멈춰 달라고 요청했어요. 멈추면 알려 드릴게요.', '대화는 초기화했어요.'),
-            ('codex', 'holder 노드가 중지 키를 보냈어요. 작업 종료 기록을 기다려요.', '대화는 초기화했어요.'),
         )
         for provider, stop, clear in cases:
             with self.subTest(provider=provider, stop=stop, clear=clear):

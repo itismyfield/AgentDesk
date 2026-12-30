@@ -295,7 +295,7 @@ async fn retire_idle_agy(
     {
         return Ok(());
     }
-    if end_agy_relay(record, selector.is_none(), false).await? != IdleRelay::Sealed
+    if end_agy_relay(record, selector.is_none()).await? != IdleRelay::Sealed
         || !idle_agy_local(shared, dialect, channel).await
     {
         return Ok(());
@@ -328,14 +328,52 @@ pub async fn agy_custody_settled(record: &HostedExecution, setup_only: bool) -> 
     matches!(tokio::task::spawn_blocking(check).await, Ok(Some(true)))
 }
 
-pub async fn release_for_move(record: &HostedExecution, setup: bool) -> Result<(), &'static str> {
-    match end_agy_relay(record, setup, true).await {
-        Ok(IdleRelay::Sealed) => Ok(()),
-        Ok(IdleRelay::Retiring) => Err("retiring"),
-        Ok(IdleRelay::Pending) => Err("custody"),
-        Err(e) if e == "host busy" => Err("host busy"),
-        Err(_) => Err("relay_unavailable"),
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MovePhase {
+    Check,
+    Release,
+}
+
+pub async fn move_relay(
+    record: &HostedExecution,
+    setup: bool,
+    phase: MovePhase,
+) -> Result<(), &'static str> {
+    use crate::services::hosted_launch::relay_inactive;
+    if record.source_ref.initial_source.is_none() || !agy_custody_settled(record, setup).await {
+        return Err("custody");
     }
+    let check = phase == MovePhase::Check;
+    let end = async {
+        if relay_ended_for_move(record).await
+            || !record.direct && matches!(relay_inactive(record), Ok(true))
+        {
+            return Ok(());
+        }
+        let ready = if check {
+            agy_acp::can_leave_quiet(record).await
+        } else {
+            agy_acp::leave_quiet(record).await
+        };
+        match ready {
+            Ok(true) if check => return Ok(()),
+            Ok(true) => registry::wait_ended(record).await,
+            _ if relay_ended_for_move(record).await => (),
+            Ok(false) => return Err("host busy"),
+            Err(_) => return Err("relay_unavailable"),
+        }
+        agy_custody_settled(record, setup)
+            .await
+            .then_some(())
+            .ok_or("custody")
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(6), end)
+        .await
+        .unwrap_or(Err(if check {
+            "relay_unavailable"
+        } else {
+            "retiring"
+        }))
 }
 
 async fn relay_ended_for_move(record: &HostedExecution) -> bool {
@@ -358,42 +396,19 @@ async fn relay_ended_for_move(record: &HostedExecution) -> bool {
     matches!(tokio::task::spawn_blocking(released).await, Ok(Some(true)))
 }
 
-pub async fn end_agy_relay(
-    record: &HostedExecution,
-    setup: bool,
-    moving: bool,
-) -> Result<IdleRelay, String> {
+pub async fn end_agy_relay(record: &HostedExecution, setup: bool) -> Result<IdleRelay, String> {
     use IdleRelay::*;
     if record.source_ref.initial_source.is_none() || !agy_custody_settled(record, setup).await {
         return Ok(Pending);
     }
     let end = async {
-        if moving {
-            use crate::services::hosted_launch::relay_inactive;
-            let inactive = || !record.direct && matches!(relay_inactive(record), Ok(true));
-            if relay_ended_for_move(record).await || inactive() {
-                return Ok(Sealed);
-            }
-            match agy_acp::leave_quiet(record).await {
-                Ok(true) => registry::wait_ended(record).await,
-                _ if relay_ended_for_move(record).await => (),
-                Ok(false) => return Err("host busy".into()),
-                Err(e) => return Err(e.to_string()),
-            }
-        } else {
-            let idle = agy_acp::end_relay(record, true)
-                .await
-                .map_err(|e| e.to_string())?;
-            if idle != Sealed {
-                return Ok(idle);
-            }
+        let idle = agy_acp::end_relay(record, true)
+            .await
+            .map_err(|e| e.to_string())?;
+        if idle == Sealed {
             registry::wait_ended(record).await;
         }
-        Ok(if !moving || agy_custody_settled(record, setup).await {
-            Sealed
-        } else {
-            Pending
-        })
+        Ok(idle)
     };
     let result = tokio::time::timeout(std::time::Duration::from_secs(6), end);
     result.await.unwrap_or(Ok(Retiring))
