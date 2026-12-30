@@ -14,7 +14,8 @@ use std::sync::{
 };
 
 pub(super) type NativeOwner = Arc<crate::services::chat::native_owners::ChannelOwner>;
-pub type UserStop = futures::future::Shared<futures::future::BoxFuture<'static, bool>>;
+pub type UserStop =
+    futures::future::Shared<futures::future::BoxFuture<'static, Result<bool, String>>>;
 
 #[derive(Clone)]
 pub(super) enum Settler {

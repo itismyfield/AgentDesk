@@ -137,7 +137,7 @@ fn handoff_through(
                         (
                             owner,
                             GrantFence::new(Default::default(), Default::default()),
-                            futures::future::ready(false).boxed().shared(),
+                            futures::future::ready(Ok(false)).boxed().shared(),
                         ),
                     )
                     .await?
