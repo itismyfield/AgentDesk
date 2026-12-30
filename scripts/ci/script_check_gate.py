@@ -14,11 +14,10 @@ RUNNER = "./scripts/ci-script-checks.sh"
 
 
 def inventory(root, env):
-    selection = json.loads(subprocess.check_output(
-        [sys.executable, "scripts/ci/script_check_inputs.py", "--gate-selection"], cwd=root, env=env))
     rows = subprocess.check_output([RUNNER], cwd=root, env={**env, "SCRIPT_CHECK_LIST": "1"}, text=True)
-    checks = (row.split("\t", 1) for row in rows.splitlines())
-    return [(shard, title) for shard, title in checks if title not in selection["excluded"]], set(selection["skipped"])
+    skips = subprocess.check_output([sys.executable, "scripts/ci/script_check_inputs.py"], cwd=root, env=env, text=True)
+    checks = [row.split("\t", 1) for row in rows.splitlines()]
+    return checks, {row.partition("\t")[0] for row in skips.splitlines()}
 
 
 def run_shard(root, env, shard, titles):
@@ -89,10 +88,7 @@ def main():
                 "ADK_LIB_TEST_ARTIFACT"):
         env.pop(key, None)
     if env.get("SCRIPT_CHECK_LIST"):
-        checks, _ = inventory(".", env)
-        for row in checks:
-            print(*row, sep="\t")
-        return 0
+        os.execve(RUNNER, [RUNNER], env)
     try:
         with tempfile.TemporaryDirectory(prefix="script-gate-") as temp:
             failed = gate(env, Path(temp))
