@@ -62,7 +62,7 @@ impl ReactionLifecycleError {
             serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) => {
                 ReactionStatus {
                     http: Some(response.status_code.as_u16()),
-                    thread_archived: response.error.code == 50083,
+                    thread_archived: super::http::is_archived_thread(&error),
                 }
             }
             _ => ReactionStatus::default(),

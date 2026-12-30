@@ -31,6 +31,7 @@ struct Fixture {
     db: TestPostgresDb,
     pool: PgPool,
     http: Arc<Http>,
+    cache: RuntimeHttpCache,
     token: String,
     port: u16,
     server: tokio::task::JoinHandle<()>,
@@ -214,7 +215,8 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
                     _ => panic!("unexpected request {uri}"),
                 }
                 if !status.is_success() {
-                    return (status, Json(json!({"message":"edit failed","code":10008})));
+                    let code = if status == Code::BAD_REQUEST { 50083 } else { 10008 };
+                    return (status, Json(json!({"message":"edit failed","code":code})));
                 }
                 let mut posted = message();
                 posted["id"] = json!((7 + m.sent.len()).to_string());
@@ -244,6 +246,7 @@ async fn fixture_for(card: Value) -> Fixture {
         db,
         pool,
         http: Arc::new(http),
+        cache: RuntimeHttpCache::default(),
         token,
         port,
         server,
@@ -316,7 +319,7 @@ impl Fixture {
         super::super::local_api::with_scoped_for_tests(
             self.port,
             Some(self.pool.clone()),
-            resume(&self.pool, &self.http, &self.token),
+            resume(&self.pool, &self.http, &self.token, &self.cache),
         )
         .await
     }
@@ -1093,7 +1096,12 @@ async fn recovery_during_inflight_delivery_keeps_click_confirmed_pg() {
 
 #[tokio::test]
 async fn confirmed_card_edit_retries_without_redelivery_pg() {
-    for code in [Code::OK, Code::FORBIDDEN, Code::NOT_FOUND] {
+    for code in [
+        Code::OK,
+        Code::FORBIDDEN,
+        Code::NOT_FOUND,
+        Code::BAD_REQUEST,
+    ] {
         let f = fixture().await;
         assert!(f.press(0, 1).await);
         f.mock.lock().unwrap().patch = Some(Code::INTERNAL_SERVER_ERROR);
@@ -1103,13 +1111,23 @@ async fn confirmed_card_edit_retries_without_redelivery_pg() {
         f.recover().await.unwrap();
         let edits = f.mock.lock().unwrap().edits.len();
         f.recover().await.unwrap();
-        if code == Code::OK {
+        if code == Code::BAD_REQUEST {
+            f.check("confirmed", 0, "active").await;
+        } else if code == Code::OK {
             f.check("confirmed", 1, "active").await;
         } else {
             f.check("confirmed", 0, "closed").await;
         }
         assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
         assert_eq!(f.mock.lock().unwrap().edits.len(), edits);
+        if code == Code::BAD_REQUEST {
+            f.mock.lock().unwrap().patch = None;
+            pg_wakeup::thread_opened(&f.pool, 42).await;
+            f.recover().await.unwrap();
+            f.check("confirmed", 1, "active").await;
+            assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
+            assert!(f.press(1, 1).await);
+        }
         f.finish().await;
     }
 }
@@ -2797,36 +2815,109 @@ fn partial_tool_details_allow_refusal_without_disclosing_inputs_pg() {
 }
 
 #[cfg(unix)]
+async fn retire_question(desk: &Desk<'_>) {
+    desk.core.world().sessions[0].report("idle");
+    desk.tick().await;
+    let settled = async {
+        while !crate::db::postgres::shared_config::choices(desk.rig.pool())
+            .await
+            .unwrap()
+            .is_empty()
+        {
+            tokio::task::yield_now().await;
+        }
+    };
+    await_within(settled, WAIT_CAP).await;
+}
+
+#[cfg(unix)]
 #[test]
-fn a_deleted_thread_needs_no_further_card_edit_pg() {
-    let kind = crate::services::session_host::HostKind::HerdrCore;
-    on_desk(kind, (86_030_022, Some(86_030_023)), async |desk| {
-        desk.folder().await;
-        let old = desk.shown(1).await;
-        desk.discord.lock().unwrap().patch = Some(Code::NOT_FOUND);
-        desk.core.world().sessions[0].report("idle");
-        desk.tick().await;
-        let settled = async {
-            let query =
-                "SELECT NOT EXISTS(SELECT 1 FROM kv_meta WHERE key LIKE 'session_choice:%')";
-            while !sqlx::query_scalar::<_, bool>(query)
-                .fetch_one(desk.rig.pool())
+fn an_archived_choice_waits_for_its_thread_to_reopen_pg() {
+    use crate::services::chat::{input, terminal::relay_e2e::discord_mock};
+    use crate::services::session_host::HostKind;
+    use poise::serenity_prelude::FullEvent;
+
+    on_desk(
+        HostKind::HerdrCore,
+        (86_031_102, Some(86_031_103)),
+        async |desk| {
+            let (proxy, url, server) =
+                discord_mock::start(discord_mock::DiscordMockState::new()).await;
+            let ctx = discord_mock::serenity_context(proxy, url).await;
+            let data = Data {
+                shared: desk.rig.shared.clone(),
+                provider: ProviderKind::Claude,
+                token: String::new(),
+            };
+            let mut attempts = desk.discord.lock().unwrap().patches.subscribe();
+            desk.discord.lock().unwrap().patch = Some(Code::BAD_REQUEST);
+            desk.folder().await;
+            await_within(attempts.changed(), WAIT_CAP).await.unwrap();
+            let new = serde_json::from_value(json!({
+                "id":desk.rig.channel.to_string(),"guild_id":"12","parent_id":"86031103",
+                "type":11,"name":"desk","thread_metadata":{"archived":false,"auto_archive_duration":60}
+            })).unwrap();
+            let event = FullEvent::ThreadUpdate { old: None, new };
+            Box::pin(input::handle_event(&ctx, &event, &data))
                 .await
-                .unwrap()
+                .unwrap();
+            let card = desk.shown(1).await;
+            let checked = Arc::new(Notify::new());
+            desk.discord.lock().unwrap().archive_after_read = Some(checked.clone());
+            assert!(desk.press(1, &card, 1).await);
+            await_within(checked.notified(), WAIT_CAP).await;
+            assert!(desk.keys().is_empty());
             {
-                tokio::task::yield_now().await;
+                let mut discord = desk.discord.lock().unwrap();
+                discord.archive_after_read = None;
+                discord.archived = false;
             }
-        };
-        await_within(settled, WAIT_CAP).await;
-        assert!(!desk.press(1, &old, 1).await);
-        assert!(
-            !desk
-                .sent
-                .borrow()
-                .iter()
-                .any(|(how, _, body)| *how == Method::PATCH
-                    && body.to_string().contains("창이 닫혔어요"))
-        );
+            Box::pin(input::handle_event(&ctx, &event, &data))
+                .await
+                .unwrap();
+            await_within(desk.keyed.notified(), WAIT_CAP).await;
+            desk.closed_with(1, "거절").await;
+            assert_eq!(desk.keys(), ["esc"]);
+            assert_eq!(desk.posts(), 1);
+            server.abort();
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_closed_choice_in_a_deleted_or_archived_thread_needs_no_further_edit_pg() {
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    for (channel, code) in [
+        (86_030_022, Code::NOT_FOUND),
+        (86_031_101, Code::BAD_REQUEST),
+    ] {
+        on_desk(kind, (channel, Some(86_030_023)), async |desk| {
+            desk.folder().await;
+            let old = desk.shown(1).await;
+            let attempts = desk.discord.lock().unwrap().patches.subscribe();
+            let before = *attempts.borrow();
+            desk.discord.lock().unwrap().patch = Some(code);
+            retire_question(desk).await;
+            assert_eq!(*attempts.borrow() - before, 1, "{code}");
+            assert!(!desk.press(1, &old, 1).await);
+            assert!(
+                !desk
+                    .sent
+                    .borrow()
+                    .iter()
+                    .any(|(how, _, body)| *how == Method::PATCH
+                        && body.to_string().contains("창이 닫혔어요"))
+            );
+        });
+    }
+    on_desk(kind, (86_031_104, Some(86_030_023)), async |desk| {
+        let mut attempts = desk.discord.lock().unwrap().patches.subscribe();
+        desk.discord.lock().unwrap().patch = Some(Code::BAD_REQUEST);
+        desk.folder().await;
+        await_within(attempts.changed(), WAIT_CAP).await.unwrap();
+        retire_question(desk).await;
+        assert_eq!(*attempts.borrow(), 1);
     });
 }
 
