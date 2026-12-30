@@ -14,7 +14,7 @@ from nextest_removal import PlanError
 
 RECEIPT = "base-failed-tests.json"
 PUSH_WORKFLOW = "ci-main-build.yml"
-PUSH_REUSE_SECONDS = 300
+PUSH_REUSE_SECONDS = 600
 
 
 def failed_ids(problems, cases, row):
