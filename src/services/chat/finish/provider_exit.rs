@@ -116,7 +116,7 @@ impl Exited<'_> {
         drop(state);
         let effects = shared.native_effects();
         for (id, _) in &ended {
-            effects.settle_terminal(owner, id, super::Run::Ended).await;
+            effects.settle_ended_output(owner, id).await;
         }
         let mut state = owner.lock().await;
         let settlement = state.settlement();

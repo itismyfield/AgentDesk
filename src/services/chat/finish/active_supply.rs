@@ -586,13 +586,17 @@ impl NativeEffectPorts<'_> {
         self.drive(owner, id).await
     }
 
+    async fn settle_ended_output(&self, owner: &ChannelOwner, id: &AttemptId) {
+        self.settle_terminal(owner, id, Run::Ended).await;
+    }
+
     async fn resolve_ended(
         &self,
         owner: &ChannelOwner,
         id: &AttemptId,
         still_owned: impl FnOnce(&ChannelStore) -> bool,
     ) -> Result<bool, String> {
-        self.settle_terminal(owner, id, Run::Ended).await;
+        self.settle_ended_output(owner, id).await;
         let mut store = owner.lock().await;
         let input = store
             .settlement()
