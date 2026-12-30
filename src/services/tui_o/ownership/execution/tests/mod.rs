@@ -11,6 +11,7 @@ pub fn fresh_permit(provider: &str, channel: u64, executor: &str) -> Arc<OwnerPe
         identity: OwnerIdentity::new(provider, &channel.to_string()),
         executor: executor.into(),
         generation: 1,
+        project_run: None,
         session_ref: SessionRef::Fresh,
         gate: OwnershipGate::for_execution(1).shared(),
     })

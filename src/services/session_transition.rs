@@ -114,7 +114,7 @@ impl UnplacedLease {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct SessionTransitionLocks(
     dashmap::DashMap<ChannelId, std::sync::Weak<tokio::sync::Mutex<()>>>,
 );

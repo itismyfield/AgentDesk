@@ -4,6 +4,7 @@ use super::{
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::queue::input_owner::refusal::{Cause, Failure, NoKey};
 use crate::services::chat::{Intervention, queue::QueueReleaseWatch};
+use adk_engine::services::turn_cancel_queue_guard::close_unstarted;
 
 #[cfg(unix)]
 pub async fn fail_unstartable_front(
@@ -48,7 +49,8 @@ pub async fn fail_unstartable_front(
                 input,
                 sources.clone().map(MessageId::new),
             );
-            let posted = if resend_requested {
+            let ids = std::iter::once(input.get()).chain(sources.clone());
+            let mut posted = if resend_requested {
                 Ok(())
             } else {
                 let notice = if released {
@@ -59,6 +61,9 @@ pub async fn fail_unstartable_front(
                 super::notice::notify_refusal(shared, provider, channel, input, sources, notice)
                     .await
             };
+            if posted.is_ok() {
+                posted = close_unstarted(shared.pg_pool.as_ref(), channel.get(), ids).await;
+            }
             mailbox
                 .v2_request(move |slot| {
                     let owner = slot.as_mut().ok_or("V2 not adopted")?;
@@ -122,6 +127,15 @@ pub async fn start_owner_front(
             if super::notify_blocked_intake(deps, &submission, &reason, notice).await
                 == super::SourceDisposition::Refused
             {
+                let ids = std::iter::once(&intervention.message_id)
+                    .chain(&intervention.source_message_ids)
+                    .map(|id| id.get());
+                if let Err(error) =
+                    close_unstarted(deps.shared.pg_pool.as_ref(), channel_id.get(), ids).await
+                {
+                    owner.hold_before_submit("refusal_not_closed").await;
+                    return Err(error.into());
+                }
                 owner.fail_locally().await;
                 return Ok(super::super::IntakeExecution::Executed);
             }
