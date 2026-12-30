@@ -195,9 +195,14 @@ async fn returning_claude_and_codex_receive_the_other_ais_recorded_requests_pg()
     let state = mock::DiscordMockState::new();
     let (proxy, gateway, server) = mock::start(state.clone()).await;
     let ctx = mock::serenity_context(proxy, gateway).await;
-    let post = |n, author: u64, text| {
+    let post = |n, author: u64, text, reply_to: Option<u64>| {
         let mut msg = mock::history_message_json(n, text, true);
         msg["author"]["id"] = author.to_string().into();
+        if let Some(target) = reply_to {
+            msg["message_reference"] = serde_json::json!({
+                "type":0, "channel_id":id.to_string(), "message_id":target.to_string()
+            });
+        }
         state.seed_history_message(msg);
     };
     let turns = [
@@ -214,7 +219,7 @@ async fn returning_claude_and_codex_receive_the_other_ais_recorded_requests_pg()
             "parcel A 정정 서부만. 검수 원장 채택",
             "원장 A, 실패 A, 다음 A",
         ),
-        (Codex, "recall parcel A", "원장 A, 실패 A, 다음 A"),
+        (Codex, "recall parcel A", "회수한 원장 A, 실패 A, 다음 A"),
         (
             Codex,
             "parcel B 배송 예외 TSV-B\narchive/b 금지\n검수자 B 대조 전 전송 금지",
@@ -262,8 +267,8 @@ async fn returning_claude_and_codex_receive_the_other_ais_recorded_requests_pg()
             }
             .build(),
         );
-        post(n, mock::USER_ID, request);
-        post(n + 1, mock::USER_ID, "unrecorded bot post");
+        post(n, mock::USER_ID, request, None);
+        post(n + 1, mock::USER_ID, "unrecorded bot post", None);
         let receipt = TurnReceipt {
             turn_id: &discord_turn_id(id, n),
             channel_id: &id.to_string(),
@@ -282,7 +287,7 @@ async fn returning_claude_and_codex_receive_the_other_ais_recorded_requests_pg()
         } else {
             mock::BOT_ID + 1
         };
-        post(n + 2, bot, answer);
+        post(n + 2, bot, answer, Some(n));
         visible(&pool, id, p, &[n + 2], Some(bot)).await?;
     }
     server.abort();
@@ -294,7 +299,8 @@ async fn returning_claude_and_codex_receive_the_other_ais_recorded_requests_pg()
         for line in initial.lines().chain(turns[i - 1].1.lines()) {
             assert_eq!(prompt.matches(line).count(), 1, "{prompt}");
         }
-        assert!(prompt.contains(&format!("> AI({}) ", ai.as_str())));
+        let revision = id + 3 * (i as u64 - 1);
+        assert!(prompt.contains(&format!("> AI({}) #{revision}에 대한 답글", ai.as_str())));
         assert!(prompt.contains("> 사용자 입력(봇 경유) "));
         assert!(prompt.contains(turns[i - 1].2));
         assert!(prompt.ends_with(turns[i].1));
