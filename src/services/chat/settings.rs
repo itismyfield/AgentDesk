@@ -25,6 +25,7 @@ use crate::domain::memory::ResolvedMemorySettings;
 pub use crate::services::channel_roles::resolve_agent_memory_settings;
 pub use crate::services::channel_roles::{SettingsChannel, resolve_workspace};
 use crate::utils::discord::discord_token_hash;
+use crate::utils::secret_file::ConfigLock;
 pub use authorization::{author_authorized, check_auth, check_owner, user_is_authorized};
 pub(super) use content::render_secretary_delegation;
 pub use content::{
@@ -107,6 +108,17 @@ pub struct DiscordBotLaunchConfig {
     pub hash_key: String,
     pub token: String,
     pub provider: ProviderKind,
+}
+
+pub(super) fn lock_bot_settings() -> std::io::Result<(PathBuf, ConfigLock)> {
+    const SETTINGS_LOCK_WAIT: Duration = Duration::from_secs(15);
+    let json_path = bot_settings_path()
+        .ok_or_else(|| std::io::Error::other("settings runtime 경로를 찾을 수 없습니다"))?;
+    if let Some(parent) = json_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let saving = ConfigLock::acquire(&json_path, SETTINGS_LOCK_WAIT)?;
+    Ok((json_path, saving))
 }
 
 fn config_path_for_write() -> Option<PathBuf> {

@@ -1905,6 +1905,7 @@ async fn check_capped_setup(failure: Option<&str>) {
                     &shared,
                     state,
                     Input {
+                        resident: None,
                         prompt: "preserved input",
                         system: "",
                         model: None,
@@ -2239,6 +2240,7 @@ fn official_setup_retry_preserves_the_same_front_pg() {
             candidate.stamp_target(state);
             candidate.prompt_selector(shared, Some(&key), false).await;
             let input = Input {
+                resident: None,
                 prompt: "first input",
                 system: "",
                 model: None,
@@ -2933,6 +2935,7 @@ async fn prepare_again(
     };
     candidate.stamp_target(state);
     let input = Input {
+        resident: None,
         prompt: "same input",
         system: "",
         model: None,

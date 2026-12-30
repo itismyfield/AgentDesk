@@ -9,6 +9,8 @@ mod translate;
 pub use live::{LatePort, LiveReplay, LiveTransport};
 
 mod producer;
+#[cfg(unix)]
+pub(in crate::services::chat) use producer::resident_ready;
 pub use producer::{
     ApprovedTurn, Placement, ProduceFailure, PromptHandedOff, can_reattach, footer_quota,
     for_discord_turn, keeps_own_conversation, number_conversation, official_ready, open_recorded,

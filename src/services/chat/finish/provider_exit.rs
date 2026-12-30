@@ -15,6 +15,7 @@ use crate::services::session_host::registry::end_left;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, OriginalGroup,
 };
+use crate::services::turn_summary_line::{Footer, Outcome, quota::legacy_started, render};
 
 pub(super) struct Exited<'a> {
     pub nonce: &'a str,
@@ -71,7 +72,7 @@ impl Exited<'_> {
         }
         let mut ended = Vec::new();
         let mut responding = false;
-        let mut notify = std::collections::HashSet::new();
+        let mut notify = std::collections::HashMap::new();
         for (id, ticket) in self.attempts {
             if let Some(input) = settlement.attempt(&id)
                 && !settlement.native_control_ends(&id)
@@ -88,10 +89,22 @@ impl Exited<'_> {
                     .ok_or("missing exit attribution")?;
                 if replied {
                     responding = true;
+                    let episode = attr.owning_episode.as_ref();
                     if !attr.followers.is_empty()
-                        || !super::super::native_effects::ops_episode(attr.owning_episode.as_ref())
+                        || !super::super::native_effects::ops_episode(episode)
                     {
-                        notify.insert(id.clone());
+                        let mut footer = Footer::default();
+                        if live.is_some()
+                            && let Some(e) = episode
+                            && e.generation == shared.restart.current_generation
+                            && let Some(ctx) = e.extra.get("execution")
+                            && let Some(raw) = ctx["started_at"].as_str()
+                            && let Some(start) = raw.parse().ok().or_else(|| legacy_started(raw))
+                        {
+                            let elapsed = chrono::Utc::now() - start;
+                            footer.elapsed_ms = elapsed.num_milliseconds().try_into().ok();
+                        }
+                        notify.insert(id.clone(), footer);
                     }
                 }
                 ended.push((id, attr.original_group()));
@@ -109,7 +122,7 @@ impl Exited<'_> {
                 .map_err(|error| format!("{error:?}"))?;
         }
         drop(state);
-        let mut interrupted = false;
+        let mut interrupted = None;
         for (id, _) in &ended {
             let cancelled = shared
                 .native_effects()
@@ -119,13 +132,17 @@ impl Exited<'_> {
                         && state.clear_fence().is_none_or(|clear| clear.confirmed())
                 })
                 .await?;
-            interrupted |= cancelled && notify.contains(id);
+            if cancelled && let Some(footer) = notify.remove(id) {
+                interrupted = Some(footer);
+            }
         }
-        if interrupted
-            && let Err(detail) =
-                retained_notice::provider_exit(pool, provider, channel.get(), nonce).await
-        {
-            tracing::warn!(channel_id = channel.get(), %detail, "provider exit notice unavailable");
+        if let Some(footer) = interrupted {
+            let body = render(Outcome::Interrupted, footer);
+            if let Err(detail) =
+                retained_notice::provider_exit(pool, provider, channel.get(), nonce, &body).await
+            {
+                tracing::warn!(channel_id = channel.get(), %detail, "provider exit notice unavailable");
+            }
         }
         let process = self
             .current

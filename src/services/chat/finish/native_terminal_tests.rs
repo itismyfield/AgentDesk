@@ -558,6 +558,34 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     owners.bind_source(channel, &id, source, 1).await.unwrap();
     let mut owner = r3_channel(&shared, channel).await;
     let ticket = owner.lock().await.native_ticket(&id).unwrap();
+    if row == RowAtNotice::PaneClosed {
+        use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
+        use crate::services::chat::stop::codex_stop_delivery::{
+            HostedNotSent, HostedStop, hosted_command_stop,
+        };
+        use crate::services::chat::stop::codex_stop_delivery_test_support::Switch;
+        use crate::services::provider::CancelToken;
+        let _switch = Switch::on();
+        let HostedRecord::Known(current) = hosted_row(&shared, &pool, channel).await.record else {
+            panic!("missing live Claude session")
+        };
+        let stale = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
+            "earlier".into(),
+        )));
+        stale.prepare_hosted_interrupt(shared.provider.clone(), &current.owner);
+        let stop = hosted_command_stop(
+            &shared,
+            &shared.provider,
+            ChannelId::new(channel),
+            &stale,
+            "!stop",
+        )
+        .await;
+        assert!(
+            matches!(stop, Some(HostedStop::Refused(HostedNotSent::Generation))),
+            "{stop:?}"
+        );
+    }
     let f = Fixture {
         history: crate::services::tui_input::human_frame::history::v2::Registry::at(
             dir.join("frames.json"),
@@ -731,6 +759,11 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     assert_eq!(posts, ["output before the exit"]);
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert!(notices[0].contains("작업이 끝나 답변이 멈췄어요"));
+    assert_eq!(
+        notices[0].matches("-# 작업 정보 · ").count(),
+        usize::from(!restarted),
+        "{notices:?}"
+    );
     for recovery in ["재시작", "restart", "끝까지 전달하지 못했습니다"] {
         assert!(!notices[0].contains(recovery), "{}", notices[0]);
     }
