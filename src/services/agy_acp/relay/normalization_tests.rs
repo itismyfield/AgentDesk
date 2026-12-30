@@ -844,6 +844,32 @@ fn official_and_screen_turns_post_the_same_cards_thoughts_and_footer() {
 }
 
 #[test]
+fn codex_quoted_shell_cards_mask_assignments_and_withhold_ambiguous_input() {
+    let official = |command: &str| {
+        let mut log = agent("codex-acp");
+        payloads(log.append(&[
+            prompt(1),
+            update(
+                json!({"sessionUpdate":"tool_call","toolCallId":"exec-a","name":"exec_command",
+                "kind":"execute","status":"completed","rawInput":{"command":command}}),
+            ),
+            done(1),
+        ]))
+    };
+    let masked = official(r#"/bin/bash -lc "MODE=\"Fixture Value\" printf ok""#);
+    assert_eq!(masked.len(), 1);
+    assert!(masked[0].contains("printf ok") && masked[0].contains("MODE="));
+    assert!(!masked[0].contains("Fixture") && !masked[0].contains("Value"));
+    for command in [
+        r#"/bin/bash -lc "TOKEN=\"Fixture Value\" printf ok""#,
+        r#"/bin/bash -lc "printf \"unclosed""#,
+        r#"/bin/bash -lc "printf \"unsupported\q\"""#,
+    ] {
+        assert_eq!(official(command), ["-# ▸ Bash  Bash  ?"]);
+    }
+}
+
+#[test]
 fn official_and_screen_cards_group_repeats_until_the_same_boundary() {
     use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider};
     use crate::services::tui_o::writer::pieces::{Derived, ToolCardInputs, UnitDeriver};
@@ -878,13 +904,14 @@ fn official_and_screen_cards_group_repeats_until_the_same_boundary() {
                 }
             }
         };
+        let quoted = r#"git status -- "two words""#;
         for (id, command, ms) in [
             ("exec-a", "pwd", 0),
             ("exec-b", "pwd", 1999),
             ("exec-c", "pwd", 2000),
-            ("exec-d", "git status", 2100),
-            ("exec-e", "git status", 2200),
-            ("exec-f", "git status", 2300),
+            ("exec-d", quoted, 2100),
+            ("exec-e", quoted, 2200),
+            ("exec-f", quoted, 2300),
         ] {
             if id == "exec-e" {
                 let thought = if claude {
@@ -923,6 +950,11 @@ fn official_and_screen_cards_group_repeats_until_the_same_boundary() {
             };
             feed(call, ms);
             feed(result, ms);
+            let command = if !claude && command == quoted {
+                r#"/bin/bash -lc "git status -- \"two words\"""#
+            } else {
+                command
+            };
             log.append_at(&[
                 update(json!({"sessionUpdate":"tool_call","toolCallId":id,"kind":"execute",
                     "rawInput":{"command":command},"status":"in_progress"})),
@@ -937,7 +969,7 @@ fn official_and_screen_cards_group_repeats_until_the_same_boundary() {
         feed(end, 2400);
         assert_eq!(screen.len(), 4);
         assert!(screen[0].contains("×2") && screen[0].contains("pwd"));
-        assert!(screen[1].contains("pwd") && screen[1].contains("git status"));
+        assert!(screen[1].contains("pwd") && screen[1].contains(quoted));
         assert!(screen[1..].iter().all(|card| !card.contains('×')));
         let turn = log.append(&[done(1)]);
         let official: Vec<_> = turn

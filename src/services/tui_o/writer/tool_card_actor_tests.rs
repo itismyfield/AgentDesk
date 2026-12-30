@@ -403,10 +403,30 @@ async fn a_card_edit_waits_for_an_unfinished_post_and_ends_when_it_cannot_apply(
 
 #[tokio::test(start_paused = true)]
 async fn a_command_that_fails_after_its_script_marks_the_posted_card() {
+    late_command_exit(8_800_014, None, false, '✗').await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_user_interrupt_of_the_same_turn_keeps_a_late_exit_unknown() {
+    let interrupt = |turn: &str| serde_json::json!({"type":"turn_aborted","turn_id":turn,"reason":"interrupted"});
+    let mut automatic = interrupt("turn-1");
+    automatic["error"] = serde_json::json!({"message":"session budget exceeded"});
+    late_command_exit(8_800_021, Some(interrupt("turn-1")), true, '?').await;
+    late_command_exit(8_800_022, Some(interrupt("another-turn")), true, '✗').await;
+    late_command_exit(8_800_023, Some(automatic), true, '✗').await;
+    late_command_exit(8_800_024, Some(interrupt("turn-1")), false, '?').await;
+}
+
+async fn late_command_exit(
+    channel: u64,
+    interrupt: Option<serde_json::Value>,
+    developer_marker: bool,
+    expected: char,
+) {
     use std::time::Duration;
     use tokio::time::{Instant, advance};
 
-    let (harness, _path, _bindings) = live_card_fixture(8_800_014);
+    let (harness, _path, _bindings) = live_card_fixture(channel);
     let mut writer = harness.writer();
     let mut deriver = UnitDeriver::new(harness.channel_id, ShadowProvider::Codex).with_tool_cards(
         pieces::ToolCardInputs {
@@ -416,9 +436,10 @@ async fn a_command_that_fails_after_its_script_marks_the_posted_card() {
         },
     );
     let at = chrono::Utc::now();
+    let start = Instant::now();
     let derive = |deriver: &mut UnitDeriver, kind: &str, payload: serde_json::Value| {
         let line = native(serde_json::json!({
-            "type": kind, "timestamp": at.to_rfc3339(), "payload": payload,
+            "type": kind, "timestamp": (at + start.elapsed()).to_rfc3339(), "payload": payload,
         }));
         let end = line.len() as u64;
         deriver.derive(&CapturedRecord {
@@ -440,14 +461,19 @@ async fn a_command_that_fails_after_its_script_marks_the_posted_card() {
             "input": "await tools.exec_command({cmd: \"cargo check\"});",
         }),
     );
-    derive(
-        &mut deriver,
-        "response_item",
+    let result = |text: &str| {
         serde_json::json!({
             "type": "custom_tool_call_output", "call_id": "script",
-            "output": [{"type": "input_text", "text": "Script completed\nOutput:"}],
-        }),
-    );
+            "output": [{"type": "input_text", "text": text}],
+        })
+    };
+    if interrupt.is_none() {
+        derive(
+            &mut deriver,
+            "response_item",
+            result("Script completed\nOutput:"),
+        );
+    }
     let cards = deriver.cards.as_mut().unwrap();
     advance(Duration::from_secs(2)).await;
     let closed = cards.expire(Instant::now());
@@ -463,6 +489,29 @@ async fn a_command_that_fails_after_its_script_marks_the_posted_card() {
     assert_eq!(posts.len(), 1);
     let waiting = posts[0].strip_suffix('?').expect("no failure yet");
 
+    if interrupt.is_some() {
+        advance(Duration::from_secs(8)).await;
+        derive(
+            &mut deriver,
+            "response_item",
+            result("Script running with cell ID 1\nWall time 10.0 seconds\nOutput:"),
+        );
+        advance(Duration::from_secs(1)).await;
+    }
+    if developer_marker {
+        derive(
+            &mut deriver,
+            "response_item",
+            serde_json::json!({
+                "type":"message","role":"developer",
+                "content":[{"type":"input_text","text":"<turn_aborted>\nThe previous turn was interrupted on purpose.\n</turn_aborted>"}],
+                "internal_chat_message_metadata_passthrough":{"content_item_kinds":["generic.turn_aborted"]}
+            }),
+        );
+    }
+    if let Some(abort) = interrupt {
+        derive(&mut deriver, "event_msg", abort);
+    }
     derive(
         &mut deriver,
         "event_msg",
@@ -475,13 +524,15 @@ async fn a_command_that_fails_after_its_script_marks_the_posted_card() {
     let cards = deriver.cards.as_mut().unwrap();
     advance(Duration::from_secs(2)).await;
     let due = cards.edits.due(Instant::now());
-    assert_eq!(due.len(), 1, "a late failure must edit the posted card");
-    assert!(writer.edit_card(&due[0], cards.edits.edit(&due[0])).await);
-    cards.edits.ack(&due[0]);
+    for key in due {
+        assert!(writer.edit_card(&key, cards.edits.edit(&key)).await);
+        cards.edits.ack(&key);
+    }
     assert_eq!(cards.projection_debt(), 0);
     let edits = harness.port.edits.lock().unwrap().clone();
-    assert_eq!(edits.len(), 1);
-    assert_eq!(edits[0].1, format!("{waiting}✗"));
+    assert!(edits.len() <= 1, "{edits:?}");
+    let final_card = edits.last().map_or(&posts[0], |edit| &edit.1);
+    assert_eq!(final_card, &format!("{waiting}{expected}"));
     drop(writer);
     assert_eq!(harness.channel().ledger().violation(), None);
 }
