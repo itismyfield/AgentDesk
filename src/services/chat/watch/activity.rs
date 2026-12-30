@@ -758,6 +758,7 @@ struct HostReading {
     owner: crate::db::dispatched_sessions::hosted_execution::HostedOwner,
     location: Option<crate::db::dispatched_sessions::hosted_execution::HostedLocation>,
     status: Option<Osc7501Record>,
+    menu: Option<choice_window::WindowQuestion>,
     liveness: SessionLiveness,
 }
 
@@ -777,14 +778,20 @@ impl HostReading {
     ) -> Self {
         use HostStatusObservation::*;
         use SessionLiveness::*;
-        let read = |core: CoreExecution| match core.observed_status(tick) {
+        let read = |core: &CoreExecution| match core.observed_status(tick) {
             Reported(status) => (Some(status), Alive),
             Exited => (None, Missing),
             Unavailable(_) => (None, ProbeFailed),
             Silent | Unsupported => (None, Unknown),
         };
-        let (status, liveness) = CoreExecution::of(&record).map_or((None, Unknown), read);
+        let core = CoreExecution::of(&record);
+        let (status, liveness) = core.as_ref().map_or((None, Unknown), read);
+        let menu = status.as_ref().and_then(|s| {
+            (record.state == HostedState::Bound && record.external().is_none()).then_some(())?;
+            choice_window::screen_question(&record.owner.provider, core.as_ref()?, s)
+        });
         Self {
+            menu,
             first_screen: record.state == HostedState::Pending
                 && (record.owner.provider == "claude"
                     || status

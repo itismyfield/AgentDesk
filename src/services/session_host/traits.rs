@@ -179,6 +179,10 @@ pub trait InteractiveSessionHost: Send + Sync {
         }
     }
 
+    fn visible_screen(&self, _session: HostSessionRef<'_>) -> Option<String> {
+        None
+    }
+
     fn observe_resume_command(&self, _session: HostSessionRef<'_>) -> HostResumeObservation {
         HostResumeObservation::Unsupported
     }

@@ -6,7 +6,9 @@ use std::time::Duration;
 use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::chat::a2ui::{OPENUI, Phase, Surface};
 use crate::services::chat::watch::activity::choice_window::{
-    CHOICE_WINDOWS, ChoiceWindow, TRUST, WindowQuestion, admitted_execution, channel_execution,
+    CHOICE_WINDOWS, ChoiceWindow,
+    QuestionInput::{Direct, NumberAndEnter, Text},
+    TRUST, WindowQuestion, admitted_execution, channel_execution,
 };
 use adk_runtime::services::agy_acp::relay::launch::{recorded_channels, recorded_state};
 use poise::serenity_prelude::{
@@ -389,7 +391,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         first_screen: window.first_screen,
         title: format!("{provider} {kind_name}"),
         reported_at: record
-            .filter(|_| !window.answers_by_text())
+            .filter(|_| !window.answers_with(Text))
             .and_then(|r| r.window_stamp()),
         ..Default::default()
     };
@@ -632,7 +634,7 @@ impl Card {
                 .borrow()
                 .get(&self.channel)
                 .and_then(Option::as_ref)
-                .is_some_and(|w| w.nonce == self.nonce && w.answers_by_text())
+                .is_some_and(|w| w.nonce == self.nonce && w.answers_with(Text))
     }
 
     async fn authorized(
@@ -777,7 +779,7 @@ impl Card {
         if self.boot != boot || self.opened != window.opened {
             return matches!(self.state, State::Sending | State::Closed)
                 && self.picked.is_some()
-                && (((window.answers_by_text() || window.location.is_none())
+                && (((window.answers_with(Text) || window.location.is_none())
                     && self.prompt.request == prompt.request)
                     || self
                         .hook()
@@ -1114,7 +1116,7 @@ fn send<W: FnOnce()>(
         return Sent::Changed;
     };
     let text = match choice {
-        Answer::Option(_, label) if window.answers_by_text() => Some(label.as_str()),
+        Answer::Option(_, label) if window.answers_with(Text) => Some(label.as_str()),
         _ => None,
     };
     let waiting = HostStatusObservation::Reported(record.clone());
@@ -1147,7 +1149,7 @@ fn send<W: FnOnce()>(
                         == Some(&card.prompt);
             }
             if !same || window.question.is_some() {
-                return same && window.current_question(card.channel) == Some(true);
+                return same && window.current_question(card.channel, &core) == Some(true);
             }
             choice_request(&window.nonce, |asked| asked_in(window, asked))
                 .map(|(seq, id, ..)| (seq, id))
@@ -1155,7 +1157,8 @@ fn send<W: FnOnce()>(
         };
         let down = choice == &Answer::Trust && card.prompt.down;
         let keys = [if down { HostKey::Down } else { key }, HostKey::Enter];
-        let keys = &keys[..1 + usize::from(down || window.question.is_some())];
+        let enter = window.answers_with(NumberAndEnter);
+        let keys = &keys[..1 + usize::from(down || enter)];
         use crate::services::tui_prompt_dedupe as inputs;
         let session = (card.provider.as_str(), window.owner.logical_key.as_str());
         let nonce = card.opened.to_string();
@@ -1240,7 +1243,7 @@ impl Worker {
             record: None,
             question: Some(WindowQuestion {
                 request,
-                by_text: false,
+                input: Direct,
             }),
         };
         let channel = self.channel.into();
@@ -1346,7 +1349,7 @@ impl Worker {
             let wait = self.advance(&mut row, same, now.is_none()).await?;
             let keep = row.card.permission_window.is_some()
                 || row.card.result.as_deref() == Some(DELIVERY_UNKNOWN);
-            let retain = same.is_some_and(|(window, _)| window.answers_by_text() || keep)
+            let retain = same.is_some_and(|(window, _)| window.answers_with(Text) || keep)
                 || (keep && seen.is_none());
             if !row
                 .settle(&self.pool, &http, retain, &mut self.archived)
@@ -1464,7 +1467,7 @@ impl Worker {
             let same = at.is_some() && card.prompt.reported_at == at;
             if let Some(kept) = card.prompt.kept.clone().filter(|_| same) {
                 restore_choice_request(&window.nonce, kept);
-            } else if !window.answers_by_text()
+            } else if !window.answers_with(Text)
                 && !same
                 && ((!project && !window.first_screen) || card.prompt.request.is_some())
             {
@@ -1968,7 +1971,7 @@ pub(super) mod tests {
             record: None,
             question: Some(WindowQuestion {
                 request: turn.question.unwrap(),
-                by_text: false,
+                input: Direct,
             }),
         };
         let mut card = Card {
