@@ -376,7 +376,7 @@ pub fn conclude(
     conclusion: DecisionConclusion,
 ) -> DecisionClose {
     Box::pin(async move {
-        use crate::db::decisions::discussion;
+        use crate::db::decisions::discussion::{self, Ending};
         let closed = match conclusion {
             DecisionConclusion::Hold(agent_id, channel, question) => {
                 let ask = Ask {
@@ -398,10 +398,13 @@ pub fn conclude(
                 return Ok(());
             }
             DecisionConclusion::Unanswered(why) => {
-                if discussion::end_if_decided(&mut tx, id).await?.is_some() {
-                    return Ok(());
+                match discussion::end_if_decided(&mut tx, id).await? {
+                    Some(Ending::Chosen { .. }) => return Ok(tx.rollback().await?),
+                    Some(Ending::PostFailed | Ending::Expired | Ending::Closed) => {
+                        return Ok(tx.commit().await?);
+                    }
+                    None => settlement::close_locked(tx, id, why, true).await,
                 }
-                settlement::close_locked(tx, id, why, true).await
             }
             DecisionConclusion::Result(body) => {
                 let published = sqlx::query(
