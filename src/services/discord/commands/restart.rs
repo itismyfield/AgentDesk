@@ -305,9 +305,8 @@ pub async fn switch_mode_for_tests(
         replies.lock().unwrap().push(text);
         async { Ok(()) }
     };
-    let loses = super::tuimode::native::STOPS_ANSWER;
     let by = (id, "/tuimode", "mode-fixture");
-    run_switch(data, channel, (switch, Ok(gate)), by, loses, say).await?;
+    run_switch(data, channel, (switch, Ok(gate)), by, say).await?;
     Ok(replies.into_inner().unwrap())
 }
 
