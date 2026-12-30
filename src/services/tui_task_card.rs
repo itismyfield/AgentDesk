@@ -215,7 +215,7 @@ struct MarkdownPreviewState {
 }
 
 #[derive(Clone, Copy)]
-struct MarkdownFence {
+pub struct MarkdownFence {
     ch: char,
     len: usize,
     can_close: bool,
@@ -280,14 +280,18 @@ fn normalize_markdown_preview_line(
     }
 }
 
-fn markdown_fence_marker(line: &str) -> Option<MarkdownFence> {
+pub fn markdown_fence_marker(line: &str) -> Option<MarkdownFence> {
     let trimmed = line.trim_start();
     let ch = trimmed.chars().next()?;
     if ch != '`' && ch != '~' {
         return None;
     }
     let len = trimmed.chars().take_while(|current| *current == ch).count();
-    let can_close = trimmed[len..].trim().is_empty();
+    let rest = &trimmed[len..];
+    if ch == '`' && rest.contains('`') {
+        return None;
+    }
+    let can_close = rest.trim().is_empty();
     (len >= 3).then_some(MarkdownFence { ch, len, can_close })
 }
 
@@ -304,7 +308,7 @@ fn is_markdown_heading_line(line: &str) -> bool {
             .is_none_or(char::is_whitespace)
 }
 
-fn strip_markdown_line_prefix(line: &str) -> &str {
+pub fn strip_markdown_line_prefix(line: &str) -> &str {
     let mut text = line.trim_start();
     while let Some(rest) = text.strip_prefix('>') {
         text = rest.trim_start();

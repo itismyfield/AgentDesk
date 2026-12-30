@@ -616,7 +616,7 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
         {"kind": "assistant", "status": "success", "content": "progress"},
         {"kind": "tool_use", "tool_name": "Read"},
         {"kind": "assistant", "status": "success", "content": concat!(
-            "Calculation\nSix times seven\nFinal: 42\n```json\n",
+            "Calculation\n~~~txt\nSix times seven\n~~~\n```txt\nFinal: 42\n```\n```json\n",
             r#"{"status":"failed","summary":"Save failed","next_human_action":"Retry save"}"#,
             "\n```"
         )},
@@ -641,7 +641,7 @@ async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg(
     assert_eq!(edits[0].2["preview"], "Six times seven\nFinal: 42");
     assert_eq!(
         edits[0].2["result"],
-        "Calculation\nSix times seven\nFinal: 42"
+        "Calculation\n~~~txt\nSix times seven\n~~~\n```txt\nFinal: 42\n```"
     );
     let attempts = waker.ids.into_inner().unwrap();
     assert_eq!(attempts.len(), 2);
@@ -1080,9 +1080,13 @@ async fn mixed_delegations_never_relay_another_answer_pg() {
     crate::db::agents::insert_agent_channels_for_tests(&pool, "requester", Some("7000001"), None)
         .await;
     let mut keys = Vec::new();
-    for i in 1..=3 {
+    for (i, prompt) in (1..).zip([
+        "## **Review item 1** a/**/*.rs b/**/*.rs 2*3*4",
+        "- **Review item 2 with a very long bold title that clips**",
+        "1. **Review item 3** **done**",
+    ]) {
         let terms = DelegationTerms {
-            title: request_title(&format!("Review item {i}")),
+            title: request_title(prompt),
             ..Default::default()
         };
         let origin = delegated(&pool, &terms).await;
@@ -1117,7 +1121,12 @@ async fn mixed_delegations_never_relay_another_answer_pg() {
             .iter()
             .all(|e| !e.2.to_string().contains("unrelated answer"))
     );
-    for i in 1..=3 {
+    for (i, title) in (1..).zip([
+        "위임 · Review item 1 a/**/*.rs b/**/*.rs 2*3*4",
+        "위임 · Review item 2 with a very long bold titl",
+        "위임 · Review item 3 done",
+    ]) {
+        assert!(edits.iter().any(|e| e.2["title"] == title));
         assert_eq!(
             wakes
                 .iter()

@@ -65,7 +65,7 @@ export function googleSpeech(key: string, origin = 'https://texttospeech.googlea
       stream.setTimeout(5000, () => stream.destroy(new Error('speech stalled')))
       let status = '', heard = false, pending: Buffer = Buffer.alloc(0)
       const settled = (headers: http2.IncomingHttpHeaders) => { status = String(headers['grpc-status'] ?? status) }
-      stream.on('response', settled).on('trailers', settled)
+      stream.on('response', settled).on('trailers', settled).on('error', () => {})
       stream.write(opening)
       stream.end(message(field(2, field(1, text))))
       for await (const chunk of stream) {
