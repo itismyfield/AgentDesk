@@ -5,8 +5,10 @@ use futures::{StreamExt, stream::FuturesUnordered};
 use poise::serenity_prelude::{self as serenity, Http};
 
 use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
-use crate::services::chat::discord_io::ApiSlots;
+
+pub type ApiSlots = dashmap::DashMap<ChannelId, tokio::time::Instant>;
 
 pub struct BotHandles {
     pub(in crate::services::chat) api_timestamps: Arc<ApiSlots>,
