@@ -155,7 +155,7 @@ impl DiscordPort for FakePort {
         >,
         reply_to: Option<u64>,
         nonce: Option<String>,
-        _: (bool, Option<&'static str>),
+        _: (bool, Option<&'static str>, Option<u64>),
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         if let Some(sent) = self.enforced_nonces.get() {
             sent.lock().unwrap().push(nonce);

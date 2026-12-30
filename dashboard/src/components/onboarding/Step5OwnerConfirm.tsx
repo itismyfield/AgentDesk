@@ -100,8 +100,8 @@ export function Step5OwnerConfirm({
         {ownerError && <Cap id="owner-id-error" className="text-[var(--err-fg)]">{ownerError}</Cap>}
         <Cap className="leading-[18px] break-keep">
           {tr(
-            "비워 두면 처음 메시지를 보낸 사람이 소유자가 돼요. 17~20자리 숫자이고, Discord 설정 → 고급에서 개발자 모드를 켠 뒤 내 이름을 우클릭하면 복사할 수 있어요.",
-            "Leave blank to make the first message sender the owner. It is a 17-20 digit number: turn on Developer Mode in Discord Settings, Advanced, then right-click your name and copy the user ID.",
+            "비워 두면 처음 메시지를 보낸 사람이 소유자가 돼요. ID는 Discord 설정 → 고급에서 개발자 모드를 켠 뒤 내 이름을 우클릭하면 복사할 수 있어요.",
+            "If blank, the first person to send a message becomes the owner. To copy your ID, turn on Developer Mode in Discord Settings → Advanced, then right-click your name.",
           )}
         </Cap>
       </WizardSection>
@@ -134,10 +134,10 @@ export function Step5OwnerConfirm({
       {hasExistingSetup && (
         <section className="flex min-w-0 flex-col gap-2 border-t border-[var(--line-soft)] pt-4">
           <SettingsNotice tone="warn">
-            <span className="font-medium">{tr("이미 설정이 있어요.", "You are re-running onboarding on top of an existing setup.")}</span>{" "}
+            <span className="font-medium">{tr("이미 설정이 있어요.", "You already have a setup.")}</span>{" "}
             {tr(
               "지금 구성은 이 화면에 불러오지 않아요. ID가 같은 에이전트와 채널 연결은 새 내용으로 바뀔 수 있어요.",
-              "The current API does not prefill the existing agent/channel layout in this screen. Re-applying the same role IDs can update existing agent rows and channel mappings, so review the summary before running completion.",
+              "It is not loaded on this screen. Agents with the same ID and their channel links may change.",
             )}
           </SettingsNotice>
           <label className="flex min-h-11 items-start gap-2.5 py-1.5 text-[13px] leading-5 break-keep text-[var(--fg)]">
@@ -149,8 +149,8 @@ export function Step5OwnerConfirm({
             />
             <span>
               {tr(
-                "기존 에이전트와 채널 연결이 바뀔 수 있다는 걸 알고 다시 설정할게요.",
-                "I understand that existing role-based agents and channel mappings may be applied again, and I want to re-run onboarding with the current summary.",
+                "기존 에이전트와 채널 연결이 바뀌어도 괜찮아요.",
+                "I accept that existing agents and channel links may change.",
               )}
             </span>
           </label>

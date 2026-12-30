@@ -341,7 +341,11 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn agy_card_origin_delivers_once_pg() {
-    for (channel, prefix) in [(7_896_459, "a2ui"), (7_896_460, "a2ui-modal")] {
+    for (channel, prefix, resend) in [
+        (7_896_459, "a2ui", false),
+        (7_896_460, "a2ui-modal", false),
+        (7_896_461, "a2ui", true),
+    ] {
         let fixture = Fixture::new(channel).await;
         let _busy = hold_busy_channel(&fixture.shared, fixture.destination).await;
         let mut body = if prefix == "a2ui" {
@@ -363,8 +367,46 @@ async fn agy_card_origin_delivers_once_pg() {
             .bind(&token).bind(channel as i64).bind(AGENT).bind(&origin).bind(&body).execute(&fixture.pool).await.unwrap();
             body
         };
+        if resend {
+            use crate::services::cluster::attachment_transfer as files;
+            let identity = files::AttachmentMessageIdentity {
+                provider: "antigravity".into(),
+                channel_id: channel.to_string(),
+                user_msg_id: "90123".into(),
+            };
+            let bundle = files::validate_attachment_bundle_v1(
+                files::AttachmentBundleV1 {
+                    version: files::ATTACHMENT_BUNDLE_V1,
+                    identity: identity.clone(),
+                    source_attachment_count: 1,
+                    entries: vec![files::AttachmentEntryV1 {
+                        filename: "note.txt".into(),
+                        bytes: b"note".to_vec(),
+                        sha256: files::attachment_sha256_hex(b"note"),
+                    }],
+                },
+                &identity,
+            )
+            .unwrap();
+            let reference = files::store::put_checked(&fixture.pool, &bundle)
+                .await
+                .unwrap();
+            body["text"] = json!("[Attachments] 1 file(s), message 90123\n\n인용한 글");
+            body["resend"] = json!({"uploads":[reference],"prompt":"인용한 글"});
+            let mut missing = body.clone();
+            missing["resend"]["uploads"][0]["bundle_id"] = json!(uuid::Uuid::new_v4().to_string());
+            for pending in [&missing, &body] {
+                sqlx::query("UPDATE discord_chat_cards SET pending_payload=$1 WHERE pending_origin=$1::jsonb->>'origin_id'")
+                    .bind(pending).execute(&fixture.pool).await.unwrap();
+                if pending == &missing {
+                    let (status, error) = fixture.request(missing.clone()).await;
+                    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+                    assert_eq!(error["error"], "attachment_unavailable");
+                    assert!(queue_texts(&fixture.shared, channel).await.is_empty());
+                }
+            }
+        }
         let origin = body["origin_id"].as_str().unwrap();
-        let text = body["text"].as_str().unwrap();
         let probe = DeliveryProbe::default();
         let first = DELIVERY_PROBE_FOR_TEST
             .scope(probe.clone(), fixture.request(body.clone()))
@@ -377,10 +419,17 @@ async fn agy_card_origin_delivers_once_pg() {
             first
         );
         assert_eq!(probe.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(
-            queue_texts(&fixture.shared, fixture.destination).await,
-            [text]
-        );
+        let queued = queue_texts(&fixture.shared, fixture.destination).await;
+        assert_eq!(queued.len(), 1);
+        let text = queued[0].as_str();
+        if resend {
+            assert!(
+                text.contains("[File uploaded]") && text.ends_with("인용한 글"),
+                "{text}"
+            );
+        } else {
+            assert_eq!(text, body["text"].as_str().unwrap());
+        }
         let row = crate::db::imsg_reply::read_obligation(&fixture.pool, origin)
             .await
             .unwrap()

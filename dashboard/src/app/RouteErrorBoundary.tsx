@@ -1,6 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
-import { Desc, KitCard, Well } from "../components/common/KitPrimitives";
+import { KitCard, Well } from "../components/common/KitPrimitives";
 import { Button } from "../kit/free/button-clean";
 import { cancelRouteRetry, enterRouteBoundary, leaveRouteBoundary, retryFailedRoutes } from "./staleChunkReload";
 
@@ -74,11 +74,6 @@ export class RouteErrorBoundary extends Component<RouteErrorBoundaryProps, Route
                 <h2 className="m-0 text-base leading-6 font-semibold text-[var(--fg)]">
                   {isKo ? "화면을 표시하지 못했어요." : "Could not render this page."}
                 </h2>
-                <Desc className="mt-1 block">
-                  {isKo
-                    ? "라우트 렌더링 중 오류가 발생했어요. 다시 시도하거나 홈으로 이동해 주세요."
-                    : "An error occurred while rendering this route. Try again or return to Home."}
-                </Desc>
               </div>
             </div>
             {message ? (

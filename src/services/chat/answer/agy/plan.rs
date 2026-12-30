@@ -281,6 +281,22 @@ impl Plan {
             _ if notices().any(restored) => Some("새 대화"),
             _ => None,
         };
+        if footer.title == Some("답변 확인") && seal.steered.is_empty() {
+            use crate::domain::provider_error::FailureCause::*;
+            use crate::services::turn_summary_line::failure_notice;
+            if [Limit, Model, Authentication, Connection, Other]
+                .into_iter()
+                .any(|cause| {
+                    let notice = failure_notice(cause, None);
+                    notice
+                        .lines()
+                        .next()
+                        .is_some_and(|summary| lines().any(|line| line.starts_with(summary)))
+                })
+            {
+                footer.reply_to = seal.key.discord_message();
+            }
+        }
 
         let mut fingerprint = Sha256::new();
         fingerprint.update(terminal);
