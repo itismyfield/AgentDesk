@@ -870,6 +870,9 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
 
 #[test]
 fn default_settings_round_trip_without_a_session() {
+    use crate::services::chat::connect::{restore_model_overrides, restored_model_overrides};
+    use crate::services::chat::settings::load_bot_settings;
+
     for (provider, chosen) in [
         (ProviderKind::Codex, ASTRA),
         (ProviderKind::Claude, "claude-opus-4-8"),
@@ -885,14 +888,22 @@ fn default_settings_round_trip_without_a_session() {
                     .await
                     .try_save_bot_settings(TOKEN)
                     .unwrap();
-                let file = || {
-                    std::fs::read(
-                        crate::services::chat::runtime_store::bot_settings_path().unwrap(),
-                    )
-                    .unwrap()
+                let launch = async || {
+                    let current = channel_model_and_effort(shared, &provider, channel).await;
+                    let saved = load_bot_settings(TOKEN);
+                    let restored = make_shared_data_for_tests();
+                    restore_model_overrides(
+                        &restored.overrides.model_overrides,
+                        &restored_model_overrides(&saved),
+                    );
+                    *restored.settings.write().await = saved;
+                    assert_eq!(
+                        channel_model_and_effort(&restored, &provider, channel).await,
+                        current,
+                        "{provider:?}"
+                    );
+                    current
                 };
-                let initial = file();
-                let launch = || channel_model_and_effort(shared, &provider, channel);
                 let before = launch().await;
                 let model =
                     |next| update_channel_model_override(shared, TOKEN, channel, &provider, next);
@@ -929,7 +940,6 @@ fn default_settings_round_trip_without_a_session() {
                 assert_eq!(launch().await, (Some(chosen.into()), None));
                 assert!(!model(None).await.unwrap().unwrap().effort_reset);
                 assert_eq!(launch().await, before);
-                assert_eq!(file(), initial);
             });
         });
     }
