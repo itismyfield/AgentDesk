@@ -464,7 +464,7 @@ decide_retry() {
     printf 'no-op:unknown'
   elif (( regression_count > 0 )); then
     printf 'no-op:regression'
-  elif (( timeout_count && independent_failures )); then
+  elif (( (timeout_count || retry_count > 1) && independent_failures )); then
     printf 'no-op:independent-failure'
   elif (( worker_failed_count == 0 && retry_count > 0 )); then
     printf 'would-rerun:infra'
@@ -627,16 +627,17 @@ run_classifier() {
         worker_classified_count=$((worker_classified_count + 1))
       else
         job_class="unclassified-worker-failure"
+        independent_failures=$((independent_failures + 1))
       fi
       worker_entries+=("$worker_index")
     elif [[ "$job_class" == infra-timeout ]]; then
       worker_job_ids+=("$job_id")
+    elif [[ "$job_name" != "CI required" && "$job_name" != "Win32 build-token required context" ]]; then
+      independent_failures=$((independent_failures + 1))
     fi
 
     if [[ "$job_class" == infra-timeout ]]; then
       timeout_count=$((timeout_count + 1))
-    elif [[ "$job_name" != "CI required" && "$job_name" != "Win32 build-token required context" ]]; then
-      independent_failures=$((independent_failures + 1))
     fi
     append_summary_row "$job_id" "$job_class"
   done < <(failed_job_rows "$jobs_payload")
@@ -658,22 +659,24 @@ run_classifier() {
     return 0
   fi
 
-  for job_id in ${worker_job_ids[@]+"${worker_job_ids[@]}"}; do
-    if ! latest_attempt_is_still_failed "$repo" "$run_id" "$run_attempt"; then
-      report_noop "$run_id" "$run_attempt" "no-op:stale-attempt"
-      return 0
-    fi
-    if ! python3 "$SCRIPT_DIR/pr_head_current.py" "$repo" "$attempt_payload"; then
-      report_noop "$run_id" "$run_attempt" "no-op:stale-head"
-      return 0
-    fi
-    if ! gh run rerun "$run_id" --repo "$repo" --job "$job_id"; then
-      decision="no-op:rerun-request-failed"
-      write_summary "$run_id" "$run_attempt" "$decision"
-      echo "decision=$decision worker_job_id=$job_id" >&2
-      return 1
-    fi
-  done
+  if ! latest_attempt_is_still_failed "$repo" "$run_id" "$run_attempt"; then
+    report_noop "$run_id" "$run_attempt" "no-op:stale-attempt"
+    return 0
+  fi
+  if ! python3 "$SCRIPT_DIR/pr_head_current.py" "$repo" "$attempt_payload"; then
+    report_noop "$run_id" "$run_attempt" "no-op:stale-head"
+    return 0
+  fi
+  local -a target=(--failed)
+  if (( ${#worker_job_ids[@]} == 1 )); then
+    target=(--job "${worker_job_ids[0]}")
+  fi
+  if ! gh run rerun "$run_id" --repo "$repo" "${target[@]}"; then
+    decision="no-op:rerun-request-failed"
+    write_summary "$run_id" "$run_attempt" "$decision"
+    echo "decision=$decision worker_job_ids=${worker_job_ids[*]}" >&2
+    return 1
+  fi
   decision="rerun-requested:infra"
   write_summary "$run_id" "$run_attempt" "$decision"
   echo "decision=$decision worker_job_ids=${worker_job_ids[*]}"
