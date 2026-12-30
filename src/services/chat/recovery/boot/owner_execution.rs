@@ -210,7 +210,7 @@ async fn read_authority(
                AND routing_receipt_id IS NOT NULL
                AND (routing_state='admitted' OR EXISTS(SELECT 1 FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=d.channel_id))
          )
-         SELECT c.ch, m.channel_id IS NOT NULL OR (h.home_instance_id IS NOT NULL AND o.generation IS NOT NULL),
+         SELECT c.ch, m.channel_id IS NOT NULL OR p.project_run_id IS NOT NULL OR (h.home_instance_id IS NOT NULL AND o.generation IS NOT NULL),
                 x.record -> 'ownership' IS NOT NULL,
                 o.owner_instance_id, o.generation, x.record
          FROM UNNEST($2::TEXT[], $3::TEXT[]) AS c(ch, policy)
@@ -222,7 +222,9 @@ async fn read_authority(
                AND (provider=$1 OR hosted_execution -> 'ownership' IS NOT NULL)
              ORDER BY (hosted_execution -> 'ownership' IS NOT NULL) DESC, id DESC LIMIT 1
          ) x ON TRUE
-         LEFT JOIN LATERAL adk_latest_owner($1,c.ch) o ON o.status='active'",
+         LEFT JOIN LATERAL adk_latest_owner($1,c.ch) o ON o.status='active'
+         LEFT JOIN intake_session_owners p ON p.provider=$1 AND p.raw_channel_id=c.ch
+            AND p.generation=o.generation AND p.project_run_id IS NOT NULL AND p.routing_cleanup IS NULL",
     )
     .bind(provider)
     .bind(&ids)

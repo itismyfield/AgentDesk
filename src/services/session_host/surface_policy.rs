@@ -9,6 +9,13 @@ pub fn mode(provider: &ProviderKind, channel: u64) -> Result<Mode, String> {
     resolve_mode(channel, *provider == ProviderKind::Antigravity)
 }
 
+pub(super) fn project_execution(channel: u64) -> bool {
+    crate::services::tui_o::cutover::with_boot_channels(|boot| {
+        boot?.execution(channel)?.permit.ok()
+    })
+    .is_some_and(|permit| permit.project_run.is_some() && permit.gate().current().epoch().is_some())
+}
+
 fn resolve_mode(channel: u64, agy: bool) -> Result<Mode, String> {
     let relation = relation(channel);
     let policy = match relation {
@@ -20,6 +27,7 @@ fn resolve_mode(channel: u64, agy: bool) -> Result<Mode, String> {
         Some(home) => core_on(policy, home).is_none(),
         None => !has_core_assignment(policy, None),
     };
+    let project = project_execution(channel);
     let choices = choices();
     if let Some(error) = &choices.unread {
         return Err(error.clone());
@@ -28,6 +36,9 @@ fn resolve_mode(channel: u64, agy: bool) -> Result<Mode, String> {
     let moving = |id| choices.switching.get(&id)?.mode;
     let own = saved(channel)?.filter(|mode| !direct || *mode == Mode::Stream);
     let live = choices.live.get(&channel).map(|(_, mode)| *mode);
+    if project {
+        return Ok(moving(channel).or(live).unwrap_or(Mode::Stream));
+    }
     let automatic = direct && (cfg!(windows) || !explicit && home.is_some());
     let default = Mode::running(agy || automatic);
     match (moving(channel).or(live).or(own), relation) {

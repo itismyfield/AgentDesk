@@ -145,12 +145,21 @@ pub fn resolve_recorded_seat(
 pub static DIRECT_FOR_TEST: std::sync::Mutex<std::collections::BTreeSet<u64>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
+pub fn project_seat(parent: u64, node: &str) -> bool {
+    local_node().as_deref() == Some(node)
+        && !held(parent)
+        && (cfg!(any(windows, target_os = "linux"))
+            || core_endpoint(parent)
+                .and_then(|endpoint| endpoint.on_node(node))
+                .is_some())
+}
+
 pub(crate) fn allows_direct(_channel: u64) -> bool {
     #[cfg(any(test, feature = "test-support"))]
     if DIRECT_FOR_TEST.lock().unwrap().contains(&_channel) {
         return true;
     }
-    cfg!(windows)
+    cfg!(windows) || cfg!(target_os = "linux") && super::surface_policy::project_execution(_channel)
 }
 
 fn execution_home(channel: u64, policy: u64) -> Option<String> {

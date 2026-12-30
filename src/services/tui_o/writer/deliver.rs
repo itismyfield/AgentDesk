@@ -619,7 +619,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 }
             }
             Some((serial, _)) => ledger.output_origin(serial).cloned(),
-            None => self.port.output_scope().and_then(|scope| scope.stamp()),
+            None => self
+                .port
+                .output_scope()
+                .and_then(|scope| scope.stamp_for(self.channel)),
         };
         if !self.executed(origin.as_ref()) {
             return self.record_stale(&piece.unit_key, settled_coord);

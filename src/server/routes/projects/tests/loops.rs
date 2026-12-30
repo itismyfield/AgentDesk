@@ -302,6 +302,258 @@ fn claude() -> Value {
     json!({"agent": "lab-agent", "provider": "claude", "model": "claude-opus-5-6", "effort": "max"})
 }
 
+#[cfg(target_os = "linux")]
+async fn wake_worker(world: &World) {
+    use futures::stream;
+    let (done, received) = tokio::sync::oneshot::channel();
+    let wake = stream::once(async move {
+        let _ = done.send(());
+        std::future::pending::<()>().await
+    });
+    let work = crate::services::project_engine::planner::runner_loop(
+        world.runner(),
+        tick_engine(world, Some(world.bots())),
+        (stream::pending(), wake),
+        SOON,
+    );
+    tokio::select! {
+        _ = work => unreachable!(),
+        result = received => result.unwrap(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn remote_stage(provider: &str, parent: u64) -> (World, Config) {
+    use crate::services::cluster::node_registry::register_boot_for_tests;
+    let node = "worker";
+    let mut world = World::with(|s| s["workspaces"]["lab"]["nodes"] = json!([node])).await;
+    world
+        .channels(json!({"codex":"4343", "antigravity":"4444"}))
+        .await;
+    world
+        .project("remote", json!({"agent":"lab-agent","provider":provider}))
+        .await;
+    world.add("remote", "design", "초안").await;
+    let mut config = (*world.site.config).clone();
+    let binding: Config = serde_json::from_value(json!({
+        "server": {},
+        "cluster": {"enabled": true, "role": "runner", "runtime_profile": "runner",
+            "instance_id": node, "gateway_preferred_instance_id": "gateway",
+            "intake_routing": {"enabled": true, "mode": "enforce"}},
+        "agents": [{"id":"lab-agent","name":"Lab","channels":{(provider):{"id":parent.to_string(),"thread_inherit":true}}}],
+        "tui_o": {"turn": {"all_owned": true}, "writer": {"late_adopt": true}}
+    })).unwrap();
+    config.cluster = binding.cluster;
+    config.agents = binding.agents;
+    config.tui_o = binding.tui_o;
+    install(config.clone());
+
+    register_boot_for_tests(
+        &world.site.pool,
+        &config,
+        crate::config::ClusterRole::Runner,
+    )
+    .await
+    .unwrap();
+    let leader = tick_engine(&world, Some(world.bots()));
+    leader.tick(&config).await.unwrap();
+    leader.tick(&config).await.unwrap();
+    assert!(world.quiet());
+    world.node = node;
+    (world, config)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
+    use crate::domain::{channel::ChannelInfo, provider::ProviderKind};
+    use crate::services::chat::connect::owner_execution;
+    use crate::services::chat::{
+        agy_delivery::projection::execution_of, routine_delivery::routine_http_target,
+        test_fixtures::recorder::Recorder,
+    };
+    use crate::services::cluster::intake_router_hook::owner_record::output;
+    use crate::services::routines::discord_port::RoutineNotice;
+    use crate::services::session_host::thread_host::{RecordedSeat, recorded_seat};
+    use crate::services::tui_o::{
+        channel_policy::BootChannels,
+        cutover::{self, intake_route},
+    };
+
+    for (provider, parent) in [("claude", 4242), ("codex", 4343), ("antigravity", 4444)] {
+        let (mut world, config) = remote_stage(provider, parent).await;
+        let node = world.node;
+        let _agy = (provider == "antigravity")
+            .then(crate::services::agy_acp::relay::steering_tests::enable);
+        let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+        let boot = || cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+        let first = boot();
+        let home = || intake_route::configured_home(provider, parent);
+        let original = home();
+        assert_eq!(original, Some((parent, "gateway".to_owned(), false)));
+        wake_worker(&world).await;
+        wake_worker(&world).await;
+        let turn = world.try_turn().unwrap();
+        assert!(world.quiet());
+        assert_eq!(turn.session.as_ref().unwrap().node_id, node);
+        let child = turn.channel;
+        let info = ChannelInfo::thread_for_test(child, turn.parent);
+        cutover::record_thread_child(&info);
+        let sibling = child + 1;
+        cutover::record_thread_child(&ChannelInfo::thread_for_test(sibling, parent));
+        assert!(execution_of(sibling).is_none());
+        assert_eq!(intake_route::configured_home(provider, sibling), original);
+        assert_eq!(home(), original);
+        assert_eq!(
+            intake_route::route(&turn.provider, child),
+            intake_route::IntakeRoute::Gateway
+        );
+        assert!(matches!(
+            recorded_seat(child, turn.parent),
+            Some(RecordedSeat::Direct)
+        ));
+        {
+            let _core = crate::config::session_hosts::force_for_test(Some(node), &[(parent, node)]);
+            assert!(
+                matches!(recorded_seat(child, parent), Some(RecordedSeat::Core(core)) if core.execution_node == node)
+            );
+        }
+        let scope = output::Scope {
+            pool: world.site.pool.clone(),
+            provider: turn.provider.clone(),
+            execution: execution_of(child),
+        };
+        assert_eq!(scope.execution.as_ref().unwrap().0, node);
+        let origin = scope.execution_origin(child).unwrap();
+        origin.start_prompt(&scope.pool).await.unwrap();
+        let stamp = origin.seal("answer");
+        let guard = output::acquire(Some(&scope), &child.to_string(), "answer", Some(&stamp))
+            .await
+            .unwrap();
+        let recorder = Recorder::start().await;
+        let bot = routine_http_target(recorder.http.clone());
+        guard
+            .run(bot.post_notice(child, RoutineNotice::Text("answer".into())))
+            .await
+            .unwrap()
+            .unwrap();
+        let posted = recorder.take();
+        assert_eq!(posted.len(), 1);
+        assert!(posted[0].contains("answer") && posted[0].contains(&format!("/{child}/messages")));
+        assert!(matches!(
+            output::acquire(Some(&scope), &sibling.to_string(), "answer", Some(&stamp)).await,
+            Err(output::AcquireError::Withheld("output owner scope changed"))
+        ));
+
+        let other = output::Scope {
+            provider: if provider == "claude" {
+                "codex"
+            } else {
+                "claude"
+            }
+            .to_owned(),
+            ..scope.clone()
+        };
+        assert!(matches!(
+            output::acquire(Some(&other), &child.to_string(), "answer", Some(&stamp)).await,
+            Err(output::AcquireError::Withheld("output owner scope changed"))
+        ));
+        drop(first);
+        let _restart = boot();
+        cutover::record_thread_child(&info);
+        let kind = ProviderKind::from_str(provider).unwrap();
+        owner_execution::prepare(&kind, Some(&world.site.pool)).await;
+        assert_eq!(execution_of(child), scope.execution);
+        wake_worker(&world).await;
+        assert!(world.quiet());
+        if provider == "codex" {
+            let uid = world.site.get("/projects/remote/items/design").await["item"]["uid"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            crate::db::projects::runs::change(
+                &world.site.pool,
+                &config.workspaces,
+                uid,
+                false,
+                "planner",
+                |open| {
+                    let run = open.case.runs.iter_mut().find(|run| run.open()).unwrap();
+                    run.node_id = Some("elsewhere".into());
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+        } else {
+            world.write(&turn).await;
+        }
+        assert!(matches!(
+            output::acquire(Some(&scope), &child.to_string(), "late", Some(&stamp)).await,
+            Err(output::AcquireError::Withheld(_))
+        ));
+        assert!(matches!(
+            origin.start_prompt(&scope.pool).await,
+            Err(output::AcquireError::Withheld(_))
+        ));
+        owner_execution::prepare(&kind, Some(&world.site.pool)).await;
+        assert!(execution_of(child).is_none());
+        assert_eq!(home(), original);
+        world.site.close().await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn assigned_project_thread_waits_before_consuming_and_respects_existing_ownership_pg() {
+    use crate::services::cluster::intake_router_hook::owner_record::*;
+    use crate::services::tui_o::{channel_policy::BootChannels, cutover};
+    for occupied in [false, true] {
+        let (mut world, config) = remote_stage("claude", 4242).await;
+        let _boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+        let _hosts =
+            crate::config::session_hosts::force_for_test(occupied.then_some(world.node), &[]);
+        let id = OwnerIdentity::new("claude", "5000");
+        if occupied {
+            let mut tx = world.site.pool.begin().await.unwrap();
+            custody::lock(&mut tx, &id).await.unwrap();
+            assert!(matches!(
+                acquire_owner_in_tx(&mut tx, &id, "elsewhere")
+                    .await
+                    .unwrap(),
+                AcquireOutcome::AcquiredLocal { .. }
+            ));
+            tx.commit().await.unwrap();
+        }
+        wake_worker(&world).await;
+        assert!(world.quiet());
+        let item = world.site.get("/projects/remote/items/design").await;
+        let run = &world.runs(&item["item"]).await[0];
+        if occupied {
+            assert_eq!(run["evidence"]["error"], "thread_owner_unavailable");
+            let mut tx = world.site.pool.begin().await.unwrap();
+            let owner = read_latest_owner_in_tx(&mut tx, &id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (owner.owner_instance_id.as_str(), owner.status.as_str()),
+                ("elsewhere", "active")
+            );
+            tx.rollback().await.unwrap();
+        } else {
+            assert_eq!(run["state"], "reserved");
+            assert_eq!(
+                run["evidence"]["error"],
+                "배정할 컴퓨터에서 이 스레드를 실행할 수 없다"
+            );
+            assert!(run["evidence"]["thread_id"].is_null());
+        }
+        world.site.close().await;
+    }
+}
+
 #[tokio::test]
 async fn project_thread_runs_on_its_registered_node_with_the_selected_model_pg() {
     use crate::services::cluster::node_registry::register_boot_for_tests;

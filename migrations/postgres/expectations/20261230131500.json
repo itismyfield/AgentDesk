@@ -1,0 +1,6 @@
+[
+  "column:intake_session_owners.project_run_id",
+  "index:project_thread_owner",
+  "function:release_project_thread_owner",
+  "trigger:stage_runs:release_project_thread_owner"
+]

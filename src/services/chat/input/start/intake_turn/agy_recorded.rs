@@ -342,10 +342,17 @@ impl Candidate {
             &key.id.to_string(),
             state.intake_outbox_id,
         )
-        .await?;
+        .await?
+        .or_else(|| {
+            crate::services::tui_o::cutover::with_boot_channels(|boot| {
+                let permit = boot?.execution(channel)?.permit.ok()?;
+                permit.project_run?;
+                scope.execution_origin(channel)
+            })
+        });
         let artifact = match &origin {
             Some(origin) => Some(origin.seal("")),
-            None => scope.stamp(),
+            None => scope.stamp_for(channel),
         };
         drop(
             output::acquire(Some(&scope), &channel.to_string(), "", artifact.as_ref())

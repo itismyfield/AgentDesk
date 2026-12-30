@@ -61,7 +61,7 @@ impl GatewayPort {
         piece.output_origin.clone().or_else(|| {
             let scope = self.owner.clone()?;
             let execution = execution_of(channel);
-            Scope { execution, ..scope }.stamp()
+            Scope { execution, ..scope }.stamp_for(channel)
         })
     }
 }
