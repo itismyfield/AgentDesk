@@ -2721,6 +2721,7 @@ fn screen_prompt<'a>(
         system: None,
         model: None,
         effort: None,
+        cswap_account: None,
         fast: None,
     }
 }

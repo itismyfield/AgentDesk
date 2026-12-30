@@ -19,7 +19,7 @@ fn captured_nonce(envelope: Option<&HookBindingEnvelope>) -> Option<String> {
     }
 }
 
-pub(super) fn released(context: BindingContext) -> bool {
+pub(super) fn released(context: &BindingContext) -> bool {
     session_host::execution_detached(&context.execution_nonce)
 }
 

@@ -1343,6 +1343,7 @@ fn recorded_request<'a>(
         model: request.model.as_deref(),
         effort: request.effort.as_deref(),
         fast: request.fast,
+        cswap_account: request.auth_overlay.cswap_account.as_deref(),
         resume: placement.selector.as_deref(),
         cancel: None,
         budget: request.timeout,

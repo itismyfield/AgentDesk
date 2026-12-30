@@ -3,6 +3,7 @@ use crate::domain::tool_summary::{safe_section, safe_tool_summary};
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::chat::subagent_events::read_complete_lines;
 use crate::services::provider_stream::codex_error_result;
+use adk_runtime::services::tui_task_card::{BACKGROUND_COMMAND, BACKGROUND_COMMAND_LABEL};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -81,22 +82,11 @@ fn background_completion(
         return None;
     }
     let item_id = tool_id(&item["id"])?;
-    let (status, ending, exit) = match item["exit_code"].as_i64() {
-        Some(0) => (
-            "completed",
-            "completed (exit code 0)".to_owned(),
-            "0".into(),
-        ),
-        Some(code @ 1..=255) => (
-            "failed",
-            format!("failed with exit code {code}"),
-            code.to_string(),
-        ),
-        code => (
-            "failed",
-            "failed".to_owned(),
-            code.map_or_else(|| "없음".to_owned(), |code| code.to_string()),
-        ),
+    let exit = item["exit_code"].as_i64();
+    let (status, ending) = match exit {
+        Some(0) => ("completed", "completed (exit code 0)".to_owned()),
+        Some(code) => ("failed", format!("failed with exit code {code}")),
+        None => ("failed", "failed".to_owned()),
     };
     let output = safe_section(item["aggregated_output"].as_str().unwrap_or_default());
     let output = output.unwrap_or_default();
@@ -105,13 +95,19 @@ fn background_completion(
         .filter(|line| !line.trim().is_empty())
         .collect();
     let tail = lines[lines.len().saturating_sub(OUTPUT_TAIL_LINES)..].join("\n");
+    let detail = match exit {
+        Some(0) => "종료 코드 0",
+        None => "종료 코드 없음",
+        _ if tail.is_empty() => "표시할 출력 없음",
+        _ => "마지막 출력",
+    };
     let ran_ms = payload["started_at_ms"]
         .as_i64()
         .map_or(0, |started| completed.saturating_sub(started).max(0));
     let notification = format!(
         "<task-notification><tool-use-id>{}</tool-use-id><status>{status}</status>\
-         <summary>Background command \"{}\" {ending}</summary>\
-         <result>종료 코드 {exit}\n{}</result>\
+         <summary>{BACKGROUND_COMMAND} \"{}\" {ending}</summary>\
+         <result>{detail}\n{}</result>\
          <usage><duration_ms>{ran_ms}</duration_ms></usage></task-notification>",
         escape_entities(item_id),
         escape_entities(&command_label(item)),
@@ -132,7 +128,7 @@ fn command_label(item: &serde_json::Value) -> String {
     };
     let input = serde_json::json!({"cmd": script}).to_string();
     safe_tool_summary("exec_command", &input, item["cwd"].as_str())
-        .unwrap_or_else(|| "명령".to_owned())
+        .unwrap_or_else(|| BACKGROUND_COMMAND_LABEL.to_owned())
 }
 
 fn escape_entities(text: &str) -> String {

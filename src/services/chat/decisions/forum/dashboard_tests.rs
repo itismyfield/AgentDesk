@@ -1,3 +1,4 @@
+use crate::services::chat::decisions::followup::OPINION_DELIVERED;
 use crate::services::chat::outbound::bot_http;
 use std::time::Duration;
 
@@ -744,7 +745,7 @@ async fn dashboard_opinion_is_noticed_once_and_a_choice_closes_the_post_pg() {
         let forum = rig.mock.lock().unwrap();
         assert!(forum.references.is_empty());
         let notice = &forum.messages.last().unwrap().2;
-        assert!(notice.starts_with("의견 전달됨"), "{notice}");
+        assert!(notice.starts_with(OPINION_DELIVERED), "{notice}");
     }
     let settled = "SELECT COUNT(*) FROM decision_followups WHERE kind = 'notice'";
     assert_eq!(rig.count(settled).await, 1);
