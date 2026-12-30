@@ -1,0 +1,235 @@
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+use super::*;
+use crate::domain::{ids::ChannelId, provider::ProviderKind};
+use crate::services::chat::{self, connect::answer_host};
+use crate::services::tui_o::{
+    channel_policy::BootChannels, cutover, shadow::ShadowProvider, store::OStore, writer::host,
+};
+
+const PARENT: u64 = 4242;
+
+#[tokio::test]
+async fn unverified_project_thread_ends_once_with_a_reason_pg() {
+    let (mut world, config) = remote_stage("claude", PARENT).await;
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let _boot = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    world.deleted.store(5000, Ordering::SeqCst);
+    wake_worker(&world).await;
+    wake_worker(&world).await;
+    let item = world.site.get("/projects/remote/items/design").await;
+    let runs = world.runs(&item["item"]).await;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["outcome"], "errored");
+    assert_eq!(
+        runs[0]["evidence"]["error"],
+        "이 스레드가 배정된 부모 채널에 속하는지 확인하지 못했습니다."
+    );
+    assert!(world.quiet());
+    world.site.close().await;
+}
+
+#[test]
+fn resumed_project_thread_relay_started_without_a_terminal_pg() {
+    if let Some(served) = crate::services::agy_acp::relay::launch::run_from_env(|_, _| {}) {
+        served.unwrap();
+        return;
+    }
+    if cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::resumed_project_thread_relay_started_without_a_terminal_pg"
+    )) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(resume_thread(false));
+    }
+}
+
+#[tokio::test]
+async fn repeated_project_thread_activation_failure_stops_with_a_reason_pg() {
+    if cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::repeated_project_thread_activation_failure_stops_with_a_reason_pg"
+    )) {
+        resume_thread(true).await;
+    }
+}
+
+fn claude_fixture(root: &Path) -> crate::config::TestEnvVarGuard {
+    use crate::services::claude_command::ClaudeBinary;
+    let program = |name: &str, body: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    let cli = program(
+        "claude",
+        r#"if [ "$1" = "--version" ]; then echo 9.9.9; exit; fi
+IFS= read -r request && printf '%s\n' "$request" >> "$0.started""#,
+    );
+    program(
+        "acp-agents/node_modules/.bin/claude-agent-acp",
+        r#"exec "$CLAUDE_CODE_EXECUTABLE""#,
+    );
+    crate::services::agy_acp::CLAUDE_CLI
+        .get_or_init(|| || ClaudeBinary::resolve().map(|(_, cli)| cli));
+    crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_CLAUDE_PATH",
+        &cli,
+    )
+}
+
+async fn resume_thread(fail_activation: bool) {
+    let (mut world, config) = remote_stage("claude", PARENT).await;
+    chat::local_api::init(world.port, Some(world.site.pool.clone()));
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let boot = || cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+    let first = boot();
+    world.busy.store(true, Ordering::SeqCst);
+    wake_worker(&world).await;
+    let path = "/projects/remote";
+    let item = world.site.get("/projects/remote/items/design").await["item"].take();
+    let run = &world.runs(&item).await[0];
+    assert_eq!(run["state"], "consumed");
+    let thread = run["evidence"]["thread_id"].as_str().unwrap();
+    let child = thread.parse::<u64>().unwrap();
+    let leader = Engine {
+        node: "here".into(),
+        ..tick_engine(&world, Some(world.bots()))
+    };
+    world
+        .site
+        .done(
+            "POST",
+            "/projects/remote/stop",
+            json!({"mode":"immediate","reason":"점검"}),
+        )
+        .await;
+    poll_within(
+        async || {
+            leader.tick(&config).await.unwrap();
+            wake_worker(&world).await;
+            let project = world.site.get(path).await;
+            (project["project"]["control"] == "stopped")
+                .then_some(())
+                .ok_or_else(|| project.to_string())
+        },
+        WAIT_CAP,
+        "stop before the first turn",
+    )
+    .await
+    .unwrap();
+    assert_eq!(world.runs(&item).await[0]["outcome"], "cancelled");
+    drop(first);
+    let _restarted = boot();
+    let root = crate::config::runtime_root().unwrap();
+    let _cli = claude_fixture(&root);
+    let _rest = chat::test_fixtures::rest_for_test(world.discord.http.clone());
+    let registry = Arc::new(chat::outbound::registry::new_registry());
+    let mut shared = chat::make_shared_data_for_tests_with_storage(Some(world.site.pool.clone()));
+    let data = Arc::get_mut(&mut shared).unwrap();
+    data.health_registry = Arc::downgrade(&registry);
+    data.api_port = world.port;
+    data.settings.get_mut().allowed_channel_ids = vec![PARENT];
+    data.http.cached_bot_token.set("test-token".into()).unwrap();
+    chat::host_defer_gate::tests::map_channel(&shared, ChannelId::new(PARENT), "일감").await;
+    chat::agy_delivery::boot_recovery::scan_journal_custody(&ProviderKind::Claude).unwrap();
+    registry
+        .register_worker("claude".into(), shared.clone())
+        .await;
+    world
+        .site
+        .done("POST", "/projects/remote/resume", json!({"reason":"재개"}))
+        .await;
+    leader.tick(&config).await.unwrap();
+    leader.tick(&config).await.unwrap();
+    let start_writer = || {
+        host::start_managed(
+            ShadowProvider::Claude,
+            false,
+            answer_host::execution_candidates(),
+            || {
+                answer_host::parts_with_rest(
+                    &shared,
+                    &ProviderKind::Claude,
+                    config.tui_o.as_ref(),
+                    Some(world.discord.http.clone()),
+                )
+            },
+        )
+        .pop()
+    };
+    if fail_activation {
+        use crate::services::tui_o::writer::activation::test_hook::{self, Step};
+        world.busy.store(true, Ordering::SeqCst);
+        wake_worker(&world).await;
+        for _ in 0..3 {
+            test_hook::set(child, Step::BeforeWrite, || Err("write unavailable".into()));
+            let writer = start_writer().unwrap();
+            tokio::time::timeout(WAIT_CAP, writer.into_detached())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        assert!(start_writer().is_none());
+        wake_worker(&world).await;
+        wake_worker(&world).await;
+        let runs = world.runs(&item).await;
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[1]["evidence"]["thread_id"], thread);
+        assert_eq!(runs[1]["outcome"], "errored");
+        assert_eq!(
+            runs[1]["evidence"]["error"],
+            "스레드의 답변 게시 기록을 초기화하지 못해 세 번 시도한 뒤 멈췄습니다."
+        );
+        assert!(world.quiet());
+        world.site.close().await;
+        return;
+    }
+    let worker = wake_engine(&world, tick_engine(&world, Some(registry.clone())));
+    let writer = poll_within(
+        async || start_writer().ok_or_else(|| "no thread writer".to_string()),
+        WAIT_CAP,
+        "start the runner writer",
+    );
+    let ((), writer) = tokio::join!(worker, writer);
+    let runs = world.runs(&item).await;
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[1]["evidence"]["thread_id"], thread);
+    let writer = writer.unwrap();
+    poll_within(
+        async || {
+            host::channel_accepts(child)
+                .then_some(())
+                .ok_or_else(|| format!("{:?}", host::channel_startup_failure(child)))
+        },
+        WAIT_CAP,
+        "runner writer readiness",
+    )
+    .await
+    .unwrap();
+    let store = OStore::existing(&root).unwrap();
+    assert_eq!(
+        store.read_init(child).unwrap().unwrap().policy_parent,
+        Some(PARENT)
+    );
+    let received = poll_within(
+        async || {
+            let line = std::fs::read_to_string(root.join("claude.started"))
+                .map_err(|e| format!("{e}: {}", runs[1]["evidence"]["error"]))?;
+            serde_json::from_str::<Value>(&line).map_err(|e| e.to_string())
+        },
+        WAIT_CAP,
+        "Claude process start",
+    )
+    .await
+    .unwrap();
+    assert_eq!(received["method"], "initialize");
+    writer.stop_and_join().await.unwrap();
+    world.site.close().await;
+}

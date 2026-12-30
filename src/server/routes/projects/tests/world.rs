@@ -362,12 +362,12 @@ pub(super) struct World {
     pub closed_as: Value,
     pub event_at: Option<DateTime<Utc>>,
     pub body: &'static str,
-    discord: MockDiscord,
+    pub discord: MockDiscord,
     started: UnboundedSender<Turn>,
     reviews: UnboundedSender<Turn>,
     turns: UnboundedReceiver<Turn>,
     pub rules: UnboundedReceiver<Turn>,
-    port: u16,
+    pub port: u16,
     _root: TestEnvVarGuard,
     _gh: TestEnvVarGuard,
     _live: TestLiveGuard,
@@ -479,7 +479,16 @@ impl World {
         let deleted: Arc<AtomicU64> = Arc::default();
         let gone = deleted.clone();
         let discord = MockDiscord::start_with(Arc::new(move |method, path| {
+            if path.ends_with("/users/@me") {
+                return Some((
+                    200,
+                    json!({"id":"1","username":"fixture","discriminator":"0001","avatar":null,"bot":true}),
+                ));
+            }
             let path = path.strip_prefix("/api/v10/channels/")?;
+            if path.ends_with("/messages") {
+                return (*method == Method::GET).then(|| (200, json!([])));
+            }
             let mut parents = parents.lock().unwrap();
             let (id, kind, parent) = match path.strip_suffix("/threads") {
                 Some("4040") => {
@@ -503,8 +512,14 @@ impl World {
                 None if path == "9000" => (path.to_owned(), 4, None),
                 None => (path.to_owned(), 0, Some("9000").filter(|_| path == "4242")),
             };
-            let channel = json!({
+            let mut channel = json!({
                 "id": id, "type": kind, "name": "일감", "guild_id": "1234", "parent_id": parent});
+            if kind == 11 {
+                channel["thread_metadata"] = json!({
+                    "archived":false,"locked":false,"auto_archive_duration":1440,
+                    "archive_timestamp":"2026-10-02T00:00:00Z"
+                });
+            }
             Some((200, channel))
         }));
         let (started, turns) = unbounded_channel();

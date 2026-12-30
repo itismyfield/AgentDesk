@@ -144,10 +144,16 @@ pub struct Readiness {
     hosted: Mutex<BTreeMap<u64, HostSlot>>,
     ready: Mutex<BTreeSet<u64>>,
     live: Mutex<BTreeMap<u64, Live>>,
-    startup_failures: Mutex<BTreeMap<u64, String>>,
+    startup_failures: Mutex<BTreeMap<u64, StartupFailure>>,
     claims: AtomicU64,
     #[cfg(any(test, feature = "test-support"))]
     publication_pauses: Mutex<BTreeMap<u64, managed_start::PublicationPause>>,
+}
+
+struct StartupFailure {
+    detail: String,
+    project: Option<(uuid::Uuid, &'static str)>,
+    attempts: u8,
 }
 
 struct HostSlot {
@@ -168,8 +174,21 @@ impl ReadinessClaim {
         self.clear(true);
     }
 
-    fn record_startup_failure(&self, detail: &str) {
-        locked(&self.readiness.startup_failures).insert(self.channel, detail.to_owned());
+    fn record_startup_failure(&self, detail: &str, project: Option<(uuid::Uuid, &'static str)>) {
+        let mut failures = locked(&self.readiness.startup_failures);
+        let attempts = failures
+            .get(&self.channel)
+            .filter(|last| last.project == project && last.detail == detail)
+            .map_or(1, |last| last.attempts.saturating_add(1));
+        failures.insert(
+            self.channel,
+            StartupFailure {
+                detail: detail.to_owned(),
+                project,
+                attempts,
+            },
+        );
+        drop(failures);
         crate::services::tui_o::store::wake_writer(self.channel);
     }
 }
@@ -216,6 +235,13 @@ pub(crate) enum WriterState {
 }
 
 impl Readiness {
+    pub fn project_start_failure(&self, channel: u64, run: uuid::Uuid) -> Option<&'static str> {
+        let failures = locked(&self.startup_failures);
+        let failure = failures.get(&channel)?;
+        let (id, why) = failure.project?;
+        (id == run && failure.attempts >= 3).then_some(why)
+    }
+
     pub fn hosted_by(&self, channel: u64) -> Option<u64> {
         locked(&self.hosted)
             .get(&channel)
@@ -469,7 +495,9 @@ pub(crate) async fn claude_missing_can_start(channel: u64) -> bool {
 }
 
 pub fn channel_startup_failure(channel: u64) -> Option<String> {
-    locked(&PROCESS.startup_failures).get(&channel).cloned()
+    locked(&PROCESS.startup_failures)
+        .get(&channel)
+        .map(|failure| failure.detail.clone())
 }
 
 pub(crate) fn live_writer_can_resume(channel: u64) -> Option<bool> {
@@ -632,9 +660,6 @@ async fn host_channel<I: HostIo>(
     let Some(recovered) = recovered else {
         return;
     };
-    if recovered.is_ok() {
-        locked(&claim.readiness.startup_failures).remove(&channel);
-    }
     let store = match recovered {
         Ok(Recovered::Store(_)) if !candidate.confirm_store() => {
             return hold(
@@ -664,6 +689,7 @@ async fn host_channel<I: HostIo>(
         }
         Err(error) => return claim.quarantine_boot(&*io, &stopping, &error.detail).await,
     };
+    locked(&claim.readiness.startup_failures).remove(&channel);
     if cutover::with_boot_channels(|boot| boot.is_some_and(|b| b.take_first_wake(channel))) {
         io.adopted(channel, provider);
     }

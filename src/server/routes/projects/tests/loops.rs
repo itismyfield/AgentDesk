@@ -11,6 +11,9 @@ use crate::services::chat::pg_wakeup::FALLBACK;
 use crate::services::project_engine::Engine;
 use crate::services::provider_usage::snapshots::refresh_provider_pressure_from_db;
 
+#[cfg(target_os = "linux")]
+mod runner_thread;
+
 const MISSED: [&str; 4] = [
     "make rejected",
     "check passed",
@@ -304,6 +307,11 @@ fn claude() -> Value {
 
 #[cfg(target_os = "linux")]
 async fn wake_worker(world: &World) {
+    wake_engine(world, tick_engine(world, Some(world.bots()))).await;
+}
+
+#[cfg(target_os = "linux")]
+async fn wake_engine(world: &World, engine: Engine) {
     use futures::stream;
     let (done, received) = tokio::sync::oneshot::channel();
     let wake = stream::once(async move {
@@ -312,7 +320,7 @@ async fn wake_worker(world: &World) {
     });
     let work = crate::services::project_engine::planner::runner_loop(
         world.runner(),
-        tick_engine(world, Some(world.bots())),
+        engine,
         (stream::pending(), wake),
         SOON,
     );
@@ -340,7 +348,7 @@ async fn remote_stage(provider: &str, parent: u64) -> (World, Config) {
         "cluster": {"enabled": true, "role": "runner", "runtime_profile": "runner",
             "instance_id": node, "gateway_preferred_instance_id": "gateway",
             "intake_routing": {"enabled": true, "mode": "enforce"}},
-        "agents": [{"id":"lab-agent","name":"Lab","channels":{(provider):{"id":parent.to_string(),"thread_inherit":true}}}],
+        "agents": [{"id":"lab-agent","name":"Lab","channels":{(provider):{"id":parent.to_string(),"thread_inherit":true,"workspace":world.tools.path()}}}],
         "tui_o": {"turn": {"all_owned": true}, "writer": {"late_adopt": true}}
     })).unwrap();
     config.cluster = binding.cluster;
@@ -429,7 +437,7 @@ async fn deliver_final_reply(
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() {
-    use crate::domain::{channel::ChannelInfo, provider::ProviderKind};
+    use crate::domain::provider::ProviderKind;
     use crate::services::chat::{
         self, agy_delivery::projection::execution_of, queue::waiting_inputs,
     };
@@ -444,7 +452,6 @@ async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() 
     wake_worker(&world).await;
     let turn = world.try_turn().unwrap();
     let child = turn.channel;
-    cutover::record_thread_child(&ChannelInfo::thread_for_test(child, turn.parent));
     let (node, generation) = execution_of(child).unwrap();
     let pool = &world.site.pool;
     let channel = child.to_string();
@@ -547,9 +554,10 @@ async fn cleared_merged_input_releases_the_project_thread_for_the_next_run_pg() 
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
-    use crate::domain::{channel::ChannelInfo, provider::ProviderKind};
+    use crate::domain::{ids::ChannelId, provider::ProviderKind};
     use crate::services::chat::agy_delivery::projection::execution_of;
     use crate::services::chat::connect::owner_execution;
+    use crate::services::chat::{outbound::channel::turn_io, session_runtime::read_thread_parent};
     use crate::services::cluster::intake_router_hook::owner_record::output;
     use crate::services::session_host::thread_host::{RecordedSeat, recorded_seat};
     use crate::services::tui_o::{
@@ -579,10 +587,15 @@ async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
         assert!(world.quiet());
         assert_eq!(turn.session.as_ref().unwrap().node_id, node);
         let child = turn.channel;
-        let info = ChannelInfo::thread_for_test(child, turn.parent);
-        cutover::record_thread_child(&info);
-        let sibling = child + 1;
-        cutover::record_thread_child(&ChannelInfo::thread_for_test(sibling, parent));
+        let target = world
+            .bots()
+            .input_target(provider, parent, true)
+            .await
+            .unwrap();
+        let sibling = target.open_thread(parent, "다른 일감").await.unwrap();
+        let io = turn_io(&world.discord.http);
+        let check = async |id| read_thread_parent(&io, ChannelId::new(id)).await.unwrap();
+        assert_eq!(check(sibling).await, Some(ChannelId::new(parent)));
         assert!(execution_of(sibling).is_none());
         assert_eq!(intake_route::configured_home(provider, sibling), original);
         assert_eq!(home(), original);
@@ -677,7 +690,7 @@ async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
         }
         drop(first);
         let _restart = boot();
-        cutover::record_thread_child(&info);
+        assert_eq!(check(child).await, Some(ChannelId::new(parent)));
         let kind = ProviderKind::from_str(provider).unwrap();
         owner_execution::prepare(&kind, Some(&world.site.pool)).await;
         assert_eq!(execution_of(child), scope.execution);
