@@ -92,6 +92,7 @@ pub mod channel_settings {
         pub const COMPACT: &str = "/compact";
         pub const COMPACT_STARTED: &str = "압축을 시작했어요.";
         pub const SESSION_CHANGED: &str = "채널의 세션이 바뀌었어요.";
+        pub const SESSION_CLEARED: &str = "초기화된 세션이에요.";
         pub const NO_SESSION: &str = "실행 중인 세션이 없어요.";
         pub const NO_RECORD: &str = "현재 세션의 실행 기록을 확인하지 못했어요.";
         pub const NO_NUMBER: &str = "실행 중인 세션의 번호를 찾지 못했어요.";
