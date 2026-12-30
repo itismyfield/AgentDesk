@@ -30,7 +30,7 @@ fn hosted_delivery_sends_once_for_both_providers() {
         assert!(after_hosted_intent().now_or_never().is_some());
         assert!(before_late_stop().now_or_never().is_some());
         let state = case.token.hosted_interrupt_state().unwrap();
-        let end = |nonce| runtime.block_on(case.shared.permission_hook_end(case.channel, nonce));
+        let end = |nonce| runtime.block_on(case.permission_hook_end(nonce));
         let nonce = "claude-stop-cleanup";
         if matches!(case.provider, ProviderKind::Claude) {
             use crate::services::provider::cancel_token_claude_interrupt::HostedTurnStart;
