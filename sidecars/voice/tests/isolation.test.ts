@@ -24,6 +24,7 @@ test('voice_startup_isolated and voice_external_opt_out', async () => {
   await assert.rejects(start({ VOICE_MODELS: '{"model":"unpriced"}' }))
   await assert.rejects(start({ VOICE_EXPERIMENT_APPROVED: '' }))
   await assert.rejects(start({ VOICE_API_TOKEN: '' }))
+  await assert.rejects(start({ VOICE_HANDOFF_TOKEN: '' }))
   for (const VOICE_LATE_MS of ['-1', '1.5', '']) await assert.rejects(start({ VOICE_LATE_MS }))
   await assert.rejects(prepareVoicePhrases({ ...settings, VOICE_EXTERNAL: '0' }, dir.path, f.speech))
   await assert.rejects(prepareVoicePhrases({ ...settings, VOICE_EXPERIMENT_APPROVED: '' }, dir.path, f.speech))
@@ -181,6 +182,7 @@ test('voice_kill_keeps_text and voice_gateway_failure_isolated', { timeout: 1000
   const answers: string[] = []
   const text = createServer(async (req, res) => {
     if (req.url === '/api/agents/agent/handoff') {
+      assert.equal(req.headers['x-agentdesk-voice-token'], settings.VOICE_HANDOFF_TOKEN)
       let data = ''
       for await (const chunk of req) data += chunk
       accepted.resolve(JSON.parse(data).prompt)

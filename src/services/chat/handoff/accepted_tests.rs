@@ -90,7 +90,11 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     let secret = ["ghp", "0123456789abcdefABCDEF0123456789abcd"].join("_");
     let first_line = format!("환불 {secret} 내역 {}", "가".repeat(60));
     let prompt = format!("{first_line}\n시험 표식");
-    let delegate = async |to: &str, origin: &str, channel: Option<u64>, check: Option<bool>| {
+    let send = async |to: &str,
+                      origin: &str,
+                      channel: Option<u64>,
+                      check: Option<bool>,
+                      token: Option<&str>| {
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = AppState {
             pg_pool: Some(host.pool.clone()),
@@ -103,20 +107,25 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
         let body = serde_json::from_value(serde_json::json!({
             "from_agent_id":AGENT, "prompt":prompt, "delegation":true,
             "origin_id":origin, "requester_channel_id":channel.map(|id| id.to_string()),
-            "message_kind":"user_decision",
+            "message_kind":"user_decision", "expect_reply":token.map(|_| false),
             "next_check_at":check.map(|_| due.to_rfc3339())
         }))
         .unwrap();
+        let mut headers = axum::http::HeaderMap::new();
+        if let Some(token) = token {
+            headers.insert("x-agentdesk-voice-token", token.parse().unwrap());
+        }
         let handoff = Box::pin(agent_handoff(
             State(state),
             Path(to.into()),
-            Default::default(),
+            headers,
             Json(body),
         ));
         let (status, Json(value)) = handoff.await;
         (status.as_u16(), value)
     };
 
+    let delegate = |to, origin, channel, check| send(to, origin, channel, check, None);
     let without_worker = delegate("expert", "G-0", Some(parent.get()), None).await;
     host.mock.close_thread(thread.get(), false);
     let (status, unstarted) = delegate(AGENT, "G-1", Some(requester), Some(true)).await;
@@ -148,6 +157,13 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     assert_eq!(first["channel_id"], thread.to_string());
     assert_eq!(first["status"], "accepted");
     assert_eq!(retry_status, 200, "{retry}");
+    use sha2::{Digest, Sha256};
+    let token = "a".repeat(64);
+    let digest = hex::encode(Sha256::digest(&token));
+    let scope = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        "VOICE_HANDOFF_TOKEN_SHA256",
+        digest.as_ref(),
+    );
     let (status, refused) = delegate(AGENT, "G-2", Some(parent.get()), None).await;
     assert_eq!(status, 403, "{refused}");
     assert_eq!(refused["error"], "delegation_worker_cannot_delegate");
@@ -187,8 +203,6 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
         assert!(!card.contains("G-1") && !card.contains(&secret));
         assert!(cards.next().is_none());
     }
-    mailbox_finish_turn(&host.shared, &ProviderKind::Claude, thread).await;
-    let (_, ended_worker) = delegate("expert", "G-4", Some(thread.get()), None).await;
     let kept: Option<i64> = sqlx::query_scalar(
         "SELECT (detail->>'next_check_at_ms')::BIGINT FROM audit_logs
           WHERE entity_type = 'delegation_target'",
@@ -196,6 +210,16 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     .fetch_one(&host.pool)
     .await
     .unwrap();
+    let voice =
+        |to, id, channel: ChannelId, key| send(to, id, Some(channel.get()), None, Some(key));
+    assert_eq!(voice(AGENT, "V-1", parent, &digest).await.0, 403);
+    assert_eq!(voice("expert", "V-2", thread, &token).await.0, 403);
+    assert_eq!(voice("expert", "V-3", parent, &token).await, without_worker);
+    let (status, accepted) = voice(AGENT, "V-4", parent, &token).await;
+    assert_eq!(status, 200, "{accepted}");
+    assert_eq!(accepted["origin_id"], "V-4");
+    mailbox_finish_turn(&host.shared, &ProviderKind::Claude, thread).await;
+    let (_, ended_worker) = delegate("expert", "G-4", Some(thread.get()), None).await;
     assert_eq!(
         (beside_worker, &ended_worker["error"], kept),
         (
@@ -205,6 +229,6 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
         )
     );
     outbox.abort();
-    drop((tui, hosts));
+    drop((scope, tui, hosts));
     host.close().await;
 }

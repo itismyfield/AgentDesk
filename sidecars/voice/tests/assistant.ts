@@ -12,7 +12,7 @@ export const settings = {
   VOICE_ENABLED: '1', VOICE_EXTERNAL: '1', VOICE_HOST: hostname(), VOICE_OWNER_ID: owner, VOICE_GUILD_ID: guild,
   VOICE_TEXT_CHANNEL_ID: channel, VOICE_CHANNEL_ID: room, VOICE_AGENT_ID: 'agent', VOICE_MODE: 'experiment',
   VOICE_EXPERIMENT_APPROVED: '1', VOICE_PREVIOUS_MICROS: '0', GEMINI_API_KEY: 'model', GOOGLE_TTS_KEY: 'speech', DISCORD_BOT_TOKEN: 'gateway',
-  VOICE_API_ORIGIN: 'https://voice.invalid', VOICE_API_TOKEN: 'server',
+  VOICE_API_ORIGIN: 'https://voice.invalid', VOICE_API_TOKEN: 'server', VOICE_HANDOFF_TOKEN: 'a'.repeat(64),
 }
 
 export function lab(stateDir: string) {

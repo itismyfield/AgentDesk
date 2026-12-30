@@ -1423,7 +1423,7 @@ test('voice_refused_or_unanswered_handoff_is_never_claimed', async t => {
       f.state.handoffStatus = 403
       await f.say('날씨 찾아줘')
       await f.drain()
-      assert.match(f.played.at(-1)!, /내가 맡은 일이 끝나면 다시 말해 줘/)
+      assert.match(f.played.at(-1)!, /새 일을 시작하지 못했어/)
     }
     await f.leave()
     t.mock.timers.reset()
