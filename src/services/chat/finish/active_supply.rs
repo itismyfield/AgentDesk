@@ -292,7 +292,8 @@ async fn restart_inputs(
         return Ok(HashSet::new());
     };
     let mailbox = shared.mailbox(channel);
-    let inputs = shared.native_effects().untold_inputs(channel, None).await?;
+    let ports = shared.native_effects();
+    let inputs = ports.untold_inputs(channel, None).await?;
     let view = &shared.turn_view_reconciler;
     let queued = |msg: u64| view.native_marker(shared, channel, msg.into(), Queued);
     let mut markers = Vec::new();
@@ -326,8 +327,7 @@ async fn restart_inputs(
                     continue;
                 }
                 drop(store);
-                shared
-                    .native_effects()
+                ports
                     .resolve_ended(&owner, &id, |store| {
                         store
                             .restart_group(&id, nonce)
@@ -348,7 +348,7 @@ async fn restart_inputs(
                 }
                 drop(store);
             }
-            let error = match settle_ended(shared, &owner, &id, None).await {
+            let error = match ports.settle_ended(&owner, &id, None).await {
                 Ok(EffectProgress::Settled) => continue,
                 Ok(EffectProgress::NoticePending(_, detail)) => {
                     tracing::warn!(channel_id = channel.get(), attempt = %id.key, %detail, "native resend notice pending");
@@ -537,6 +537,7 @@ pub async fn recover_ended(
             Ok((ended, deferred))
         })
         .await?;
+    let ports = shared.native_effects();
     let mut complete = true;
     let mut failure = None;
     for (id, cancel) in ended {
@@ -545,7 +546,10 @@ pub async fn recover_ended(
         } else {
             Cancellation::Discard
         };
-        match settle_ended(shared, owner, &id, cancel.then_some(reason)).await {
+        match ports
+            .settle_ended(owner, &id, cancel.then_some(reason))
+            .await
+        {
             Ok(EffectProgress::Settled) => {}
             Ok(EffectProgress::Pending) => complete = false,
             Ok(EffectProgress::NoticePending(_, detail)) | Err(detail) => {
@@ -561,42 +565,6 @@ pub async fn recover_ended(
     }
 }
 
-pub async fn settle_clear_follower(
-    shared: &Arc<SharedData>,
-    owner: &ChannelOwner,
-    id: &AttemptId,
-    cancel: bool,
-) -> Result<bool, String> {
-    let cause = cancel.then_some(Cancellation::Discard);
-    Ok(matches!(
-        settle_ended(shared, owner, id, cause).await?,
-        EffectProgress::Settled
-    ))
-}
-
-async fn settle_ended(
-    shared: &Arc<SharedData>,
-    owner: &ChannelOwner,
-    id: &AttemptId,
-    cancel: Option<Cancellation>,
-) -> Result<EffectProgress, String> {
-    let ports = shared.native_effects();
-    if let Some(cause) = cancel {
-        let clearing = owner
-            .lock()
-            .await
-            .settlement()
-            .clear_fence()
-            .is_some_and(|fence| fence.covers(id));
-        if clearing {
-            cancel_captured(owner, id).await?;
-        } else {
-            ports.resolve_ended(owner, id, |_| Some(cause)).await?;
-        }
-    }
-    ports.drive_effects(owner, id, true).await
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Run {
     Idle,
@@ -606,6 +574,41 @@ enum Run {
 }
 
 impl NativeEffectPorts<'_> {
+    pub async fn settle_clear_follower(
+        &self,
+        owner: &ChannelOwner,
+        id: &AttemptId,
+        cancel: bool,
+    ) -> Result<bool, String> {
+        let cause = cancel.then_some(Cancellation::Discard);
+        Ok(matches!(
+            self.settle_ended(owner, id, cause).await?,
+            EffectProgress::Settled
+        ))
+    }
+
+    async fn settle_ended(
+        &self,
+        owner: &ChannelOwner,
+        id: &AttemptId,
+        cancel: Option<Cancellation>,
+    ) -> Result<EffectProgress, String> {
+        if let Some(cause) = cancel {
+            let clearing = owner
+                .lock()
+                .await
+                .settlement()
+                .clear_fence()
+                .is_some_and(|fence| fence.covers(id));
+            if clearing {
+                cancel_captured(owner, id).await?;
+            } else {
+                self.resolve_ended(owner, id, |_| Some(cause)).await?;
+            }
+        }
+        self.drive_effects(owner, id, true).await
+    }
+
     pub async fn settle_idle(&self, channel: ChannelId, token: &Arc<super::CancelToken>) -> bool {
         self.settle_current(channel, token, Run::Idle).await
     }
