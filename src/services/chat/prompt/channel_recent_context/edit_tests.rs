@@ -379,6 +379,14 @@ async fn switch_does_not_rebase_edits_onto_another_worktree_pg() -> anyhow::Resu
         ),
     ];
     for (previous, current, from, rows) in cases {
+        let continued =
+            handoff(previous, previous, &from, &record(&from, &rows), "continue").await?;
+        assert!(continued.contains("앞 AI가 고친 파일"), "{continued}");
+        assert!(continued.contains("src/a.rs"), "{continued}");
+        assert!(
+            !continued.contains("앞 AI는 다른 작업 폴더에서 일했습니다"),
+            "{continued}"
+        );
         let prompt = handoff(current, previous, &from, &record(&from, &rows), "continue").await?;
         assert_eq!(
             prompt

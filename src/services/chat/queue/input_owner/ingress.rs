@@ -845,7 +845,8 @@ impl SharedData {
 
     async fn advance_switch(&self, channel: ChannelId, notice: bool) -> Result<bool, Error> {
         use crate::db::agents::{
-            channel_selection, channel_snapshot, finish_switch, retire_transferred, selection_from,
+            channel_selection, channel_snapshot, finish_switch_with_background, retire_transferred,
+            selection_from,
         };
         use crate::services::channel_roles::config_projection::remember_thread_parent;
         let Some(pool) = &self.pg_pool else {
@@ -984,7 +985,14 @@ impl SharedData {
             && !crate::db::agents::answering(pool, channel.get(), previous.as_str()).await?
         {
             if prior.is_some() && owned() && !remote {
-                finish_switch(pool, channel.get(), &previous, &next).await?;
+                finish_switch_with_background(
+                    pool,
+                    channel.get(),
+                    &previous,
+                    &next,
+                    snapshot.cancel_token.is_some(),
+                )
+                .await?;
             }
             if channel_selection(pool, channel.get()).await? == Some((next, None)) {
                 target.owner_wake(channel);

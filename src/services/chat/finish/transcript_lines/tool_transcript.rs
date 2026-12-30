@@ -253,7 +253,12 @@ impl ClaudeTools {
         owner
     }
 
-    fn observe_results(&mut self, record: &Value, events: &mut Vec<SessionTranscriptEvent>) {
+    fn observe_results(
+        &mut self,
+        record: &Value,
+        events: &mut Vec<SessionTranscriptEvent>,
+        live: bool,
+    ) {
         use crate::services::claude_tui::activity::events::{
             TaskResult, agent_id_from_tool_use_result, background_task_id, task_result,
         };
@@ -285,13 +290,17 @@ impl ClaudeTools {
                 continue;
             };
             let result = task_result(block, aggregate);
-            if result != TaskResult::Running {
-                finish_tool(
+            let nested = event.parent_span_id.is_some();
+            if result != TaskResult::Running
+                && let Some(outcome) = super::finish_call(
                     event,
                     result == TaskResult::Refused || record["is_error"] == true,
-                );
+                    live,
+                )
+            {
+                events.push(outcome);
             }
-            if event.parent_span_id.is_some() {
+            if nested {
                 continue;
             }
             let key = || {
@@ -770,7 +779,7 @@ impl WatcherToolState {
             return true;
         }
         if record["type"] == "user" {
-            tools.observe_results(record, &mut self.transcript_events);
+            tools.observe_results(record, &mut self.transcript_events, self.live);
         }
         tools.observe_notice(record, &mut self.transcript_events);
         false

@@ -14,6 +14,8 @@ use crate::services::turn_orchestrator::ResetStart;
 use race_loss::ChannelInput;
 
 mod adk_thread;
+#[cfg(test)]
+mod thread_worktree_tests;
 use super::agy_recorded;
 pub mod claim_bootstrap;
 mod host_refusal;
@@ -217,7 +219,7 @@ pub(super) async fn handle_text_message(
                                 };
                                 (wt_info, provider_isolation_required && fresh_worktree)
                             };
-                            let selected_worktree = wt_info.is_some();
+                            let selected_worktree = wt_info.is_some() || thread.workspace.is_some();
                             let eff_path = wt_info
                                 .as_ref()
                                 .map(|wt| wt.worktree_path.clone())
@@ -563,6 +565,8 @@ pub(super) async fn handle_text_message(
 pub struct ThreadStart {
     pub(super) cwd: Option<String>,
     project: Option<ThreadSession>,
+    workspace: Option<String>,
+    notify: bool,
 }
 
 impl ThreadStart {
@@ -616,7 +620,55 @@ impl Selection {
         } else {
             bound_cwd(pool, channel.get(), provider.as_str(), token_hash).await?
         };
-        Ok(ThreadStart { cwd, project })
+        let mut start = ThreadStart {
+            cwd,
+            project,
+            ..Default::default()
+        };
+        if start.cwd.is_none()
+            && start.project.is_none()
+            && parent.is_some()
+            && let Some(repo) = resolve_thread_workspace(channel, None, parent)
+        {
+            use crate::db::agents::{allows_channel_input, channel_snapshot, update_channel};
+            let id = channel.get();
+            let state = channel_snapshot(pool, id).await?;
+            let tree = &state["worktree"];
+            if allows_channel_input(&state, provider.as_str())
+                && let Some(cwd) = tree["cwd"].as_str()
+            {
+                let node = crate::config::session_hosts::local_node().unwrap_or_else(
+                    crate::services::platform::resolve_self_instance_id_without_config,
+                );
+                start.cwd = Some(
+                    if tree["node"] == node
+                        && tree["busy"] != true
+                        && session_runtime::db_cwd_is_reusable_worktree(Some(&repo), Some(cwd))
+                    {
+                        start.notify = tree["notice"] == true;
+                        cwd.to_owned()
+                    } else {
+                        start.notify = true;
+                        update_channel(pool, id, |current| -> anyhow::Result<String> {
+                            anyhow::ensure!(
+                                current["worktree"] == *tree
+                                    && allows_channel_input(current, provider.as_str()),
+                                "thread selection changed"
+                            );
+                            let (path, _) =
+                                create_git_worktree(&repo, &id.to_string(), provider.as_str())
+                                    .map_err(anyhow::Error::msg)?;
+                            current["worktree"] = serde_json::json!({"cwd":path,"node":node,
+                            "notice":true,"at":chrono::Utc::now().timestamp()});
+                            Ok(path)
+                        })
+                        .await??
+                    },
+                );
+                start.workspace = Some(repo);
+            }
+        }
+        Ok(start)
     }
 
     pub async fn settle(
@@ -629,11 +681,40 @@ impl Selection {
     ) -> Self {
         let channel_name = session_channel_name(shared, channel).await;
         let isolation = if let Some(cwd) = thread.cwd {
+            use crate::db::agents::{allows_channel_input, update_channel};
+            if thread.notify
+                && let Some(pool) = &shared.pg_pool
+                && update_channel(pool, channel.get(), |state| {
+                    allows_channel_input(state, provider.as_str())
+                        && state["worktree"]["cwd"] == cwd
+                        && state["worktree"]["notice"].take() == true
+                })
+                .await
+                .unwrap_or(false)
+            {
+                let _ = shared
+                    .say(
+                        channel,
+                        "앞 AI의 작업 폴더를 이어받을 수 없어 새 작업 폴더에서 시작합니다.",
+                        false,
+                    )
+                    .await;
+            }
             let mut core = shared.core.lock().await;
             let session = core.session_entry(channel);
             path = cwd;
             session.current_path = Some(path.clone());
-            session.worktree = None;
+            if thread.workspace.is_none()
+                || session
+                    .worktree
+                    .as_ref()
+                    .is_some_and(|wt| wt.worktree_path != path)
+            {
+                session.worktree = None;
+            }
+            if let Some(repo) = thread.workspace.as_deref() {
+                session_runtime::reconstruct_managed_worktree_metadata(session, &path, Some(repo));
+            }
             Default::default()
         } else {
             let name = channel_name.as_deref();

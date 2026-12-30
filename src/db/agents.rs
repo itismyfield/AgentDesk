@@ -565,8 +565,37 @@ pub async fn finish_switch(
     old: &ProviderKind,
     new: &ProviderKind,
 ) -> Result<()> {
+    finish_switch_with_background(pool, id, old, new, false).await
+}
+
+pub async fn finish_switch_with_background(
+    pool: &PgPool,
+    id: u64,
+    old: &ProviderKind,
+    new: &ProviderKind,
+    running: bool,
+) -> Result<()> {
+    let state = channel_snapshot(pool, id).await?;
+    let mut tree = state["worktree"].clone();
+    if state["parent"].is_u64() && tree.is_null()
+        && let Some((node, cwd)) = sqlx::query_as::<_, (String, String)>(
+            "SELECT COALESCE(NULLIF(hosted_execution#>>'{location,execution_node}',''),instance_id,''), COALESCE(cwd,'')
+             FROM sessions WHERE provider=$1 AND COALESCE(NULLIF(thread_channel_id,''),channel_id)=$2
+             ORDER BY COALESCE(last_heartbeat,created_at) DESC, session_key DESC LIMIT 1",
+        )
+        .bind(old.as_str()).bind(id.to_string()).fetch_optional(pool).await?
+    {
+        tree = serde_json::json!({"node":node, "cwd":cwd});
+    }
+    if !tree.is_null() {
+        tree["busy"] = (running || background(pool, id, old.as_str()).await?).into();
+        tree["at"] = chrono::Utc::now().timestamp().into();
+    }
     update_channel(pool, id, |state| {
         if state["previous"] == old.as_str() && state["provider"] == new.as_str() {
+            if !tree.is_null() {
+                state["worktree"] = tree;
+            }
             state["previous"] = Value::Null;
         }
     })

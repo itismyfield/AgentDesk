@@ -255,6 +255,7 @@ pub(super) fn process_native_codex_messages(
                 is_error,
                 tool_use_id,
             } => {
+                let live = tools.live;
                 if let Some(span) = tool_use_id.as_deref()
                     && let Some(event) = tools.tool_call(span)
                 {
@@ -262,13 +263,17 @@ pub(super) fn process_native_codex_messages(
                     let patch = matches!(name, "apply_patch" | "functions.apply_patch")
                         || matches!(name, "exec" | "functions.exec")
                             && event.content.contains("apply_patch");
-                    if patch && !is_error {
+                    let failed = if patch && !is_error {
                         let confirmed = payload["is_error"] == false || payload["isError"] == false;
-                        if let Some(ok) = edit_outcome(name, &content, confirmed) {
-                            finish_tool(event, !ok);
-                        }
+                        let Some(ok) = edit_outcome(name, &content, confirmed) else {
+                            continue;
+                        };
+                        !ok
                     } else {
-                        finish_tool(event, is_error);
+                        is_error
+                    };
+                    if let Some(outcome) = finish_call(event, failed, live) {
+                        tools.transcript_events.push(outcome);
                     }
                 }
                 continue;

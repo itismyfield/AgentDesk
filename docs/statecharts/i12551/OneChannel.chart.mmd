@@ -28,6 +28,12 @@ stateDiagram-v2
         Draining --> Draining: 이전 AI의 로그인 대기와 미전송 재시작 요청을 정리하고 대기 글을 순서대로 이관
         %% src/services/chat/queue/input_owner/ingress.rs:975, src/db/agents.rs:497
         Draining --> Idle: 채널별 완료 신호로 수신 노드가 이관을 마치고 각 노드의 새 AI 대기열 깨우기
+        %% src/db/agents.rs:571, src/services/chat/input/start/intake_turn.rs:596
+        Idle --> ThreadFolder: 담당이 바뀐 일반 스레드의 첫 입력 또는 재시작
+        %% src/services/chat/input/start/intake_turn.rs:640, src/services/maintenance/jobs/worktree_orphan_sweep.rs:234
+        ThreadFolder --> Running: 같은 컴퓨터에서 앞 AI의 일이 끝나고 폴더가 남으면 미커밋 파일과 함께 이어받음
+        %% src/services/chat/input/start/intake_turn.rs:658, src/services/chat/input/start/intake_turn.rs:685
+        ThreadFolder --> Running: 컴퓨터가 다르거나 일이 남거나 폴더가 없으면 새 폴더를 만들고 한 번 알림
         %% src/services/chat/recovery/boot/queued.rs:137
         Draining --> Recovering: 전환 중 수신 연결 교체
         %% src/services/chat/recovery/session_reader.rs:162
