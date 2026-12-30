@@ -707,9 +707,15 @@ async fn prepare_resume_target(
         let stage = thread_session(&current.pool, thread, (agent, provider.as_str()))
             .await
             .map_err(|_| resume_refusal())?;
-        if stage.is_some() {
-            let profile =
-                project_profile(&current.pool, &shared.token_hash, provider, channel).await;
+        if let Some(stage) = stage {
+            let profile = project_profile(
+                &current.pool,
+                &shared.token_hash,
+                provider,
+                channel,
+                stage.project_profile,
+            )
+            .await;
             project = Some((parent, profile));
         }
     }

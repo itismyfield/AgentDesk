@@ -1352,6 +1352,7 @@ fn check_combined_codex_slot(name: &str) {
         assert!(crate::services::claude_command::ClaudeBinary::resolve().is_ok());
         let codex_home = environment::provider_home("codex").unwrap().unwrap();
         let mut overlay = ProviderAuthOverlay {
+            cswap_account: None,
             profile_id: "test-codex".into(),
             provider: ProviderKind::Codex,
             home: Some(codex_home.clone()),

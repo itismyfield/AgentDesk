@@ -37,7 +37,14 @@ pub(super) async fn upsert_rate_limit_cache_entry(
 pub(super) async fn sync_named_profile_rate_limits(pg_pool: &PgPool) {
     let catalog = crate::services::provider_auth_profile::queries::provider_auth_catalog();
     let now = chrono::Utc::now().timestamp();
-    for (profile_id, def) in catalog {
+    let accounts = crate::services::chat::org_schema::refresh_project_accounts().await;
+    for (profile_id, def) in &catalog {
+        if let Some(alias) = &def.cswap_account {
+            if let Some((at, buckets)) = accounts.as_ref().and_then(|a| a.project_usage(alias)) {
+                cache_named_profile_result(pg_pool, "claude", profile_id, Ok(buckets), at).await;
+            }
+            continue;
+        }
         let Ok(provider) = crate::services::provider_auth_profile::intern_provider(&def.provider)
         else {
             continue;
@@ -47,9 +54,9 @@ pub(super) async fn sync_named_profile_rate_limits(pg_pool: &PgPool) {
         }
         let Ok(overlay) = crate::services::provider_auth_profile::resolve(
             provider.clone(),
-            Some(&profile_id),
+            Some(profile_id),
             None,
-            &crate::services::provider_auth_profile::queries::provider_auth_catalog(),
+            &catalog,
         ) else {
             continue;
         };
@@ -83,7 +90,7 @@ pub(super) async fn sync_named_profile_rate_limits(pg_pool: &PgPool) {
             }
             _ => continue,
         };
-        cache_named_profile_result(pg_pool, provider.as_str(), &profile_id, buckets, now).await;
+        cache_named_profile_result(pg_pool, provider.as_str(), profile_id, buckets, now).await;
     }
 }
 
