@@ -307,10 +307,22 @@ fn terminal_child(
 
 async fn terminal_node(
     rig: &hosted::P11TerminationRig,
-    [hc, rex]: &Cores,
+    cores: &Cores,
     parent: Option<u64>,
 ) -> (Node, impl Drop) {
-    let node = Node::bind(rig, hosted::HostedState::Bound, None).await;
+    let (node, hosts) = bound_hc_node(rig, cores, parent, 0).await;
+    node.start(51, "terminal-turn").await;
+    (node, hosts)
+}
+
+async fn bound_hc_node(
+    rig: &hosted::P11TerminationRig,
+    [hc, rex]: &Cores,
+    parent: Option<u64>,
+    generation: u64,
+) -> (Node, impl Drop) {
+    let bound = Some(hosted::HostedState::Bound);
+    let node = Node::bind_booted(rig, bound, None, &ProviderKind::Claude, generation).await;
     seed_selector(&node).await;
     let row = (&*node.shared.token_hash, &*node.key);
     let mut record = rig.record_as(row, hosted::HostedState::Bound, "claude");
@@ -320,7 +332,6 @@ async fn terminal_node(
         hc.thread_installer((hosted::NODE, &parent, &ProviderKind::Claude), &[rex])();
     }
     install_owner(&node).await;
-    node.start(51, "terminal-turn").await;
     (node, hosts)
 }
 
@@ -2569,14 +2580,18 @@ async fn refusing_gateway(
 }
 
 fn told_once(discord: &discord_mock::DiscordMockState) {
+    assert_notices(discord, 1);
+}
+
+fn assert_notices(discord: &discord_mock::DiscordMockState, count: usize) {
     let posts = discord.channel_posts.lock().unwrap();
     let told = posts
         .iter()
         .filter(|(_, text)| text.contains("이 글에 대한 답을 마치지 못했어요"));
     assert_eq!(
         told.count(),
-        1,
-        "only the answered input is told to resend: {posts:?}"
+        count,
+        "only unanswered inputs should have a resend notice: {posts:?}"
     );
 }
 
@@ -3026,32 +3041,93 @@ async fn left_rex(node: &Node, [_, rex]: &Cores, told: &[String]) {
     end_switch(CHANNEL, false);
 }
 
+enum FirstPost {
+    Open,
+    Answered,
+    Unreadable,
+    Refused,
+}
+
 #[test]
 fn terminal_moves_running_hc_to_rex_and_tells_first_post_once_pg() {
+    move_first_post(
+        "restart_channel_tests::terminal_moves_running_hc_to_rex_and_tells_first_post_once_pg",
+        FirstPost::Open,
+        1,
+    );
+}
+
+#[test]
+fn terminal_preserves_the_answer_before_the_writer_polls_pg() {
+    move_first_post(
+        "restart_channel_tests::terminal_preserves_the_answer_before_the_writer_polls_pg",
+        FirstPost::Answered,
+        0,
+    );
+}
+
+#[test]
+fn terminal_tells_the_first_post_if_its_log_disappears_pg() {
+    move_first_post(
+        "restart_channel_tests::terminal_tells_the_first_post_if_its_log_disappears_pg",
+        FirstPost::Unreadable,
+        1,
+    );
+}
+
+#[test]
+fn terminal_moves_and_retries_a_refused_first_notice_pg() {
+    move_first_post(
+        "restart_channel_tests::terminal_moves_and_retries_a_refused_first_notice_pg",
+        FirstPost::Refused,
+        1,
+    );
+}
+
+fn move_first_post(name: &str, case: FirstPost, expected: usize) {
     use crate::services::chat::dl_turn_finalizer_unix_test_host::native_root_tests::RunningTurn;
-    let name =
-        "restart_channel_tests::terminal_moves_running_hc_to_rex_and_tells_first_post_once_pg";
     let Some((rig, cores, runtime, root)) = terminal_child(name, None) else {
         return;
     };
     runtime.block_on(async {
-        let (node, _hosts) = terminal_node(&rig, &cores, None).await;
+        let (node, _hosts) = bound_hc_node(&rig, &cores, None, 1).await;
         let root = root.path().canonicalize().unwrap();
         let stored = StoredRuntime::at(&root);
         stored.attach(&node.shared);
         let (discord, server) = refusing_gateway(&node).await;
-        discord.allow_channel(CHANNEL);
+        if !matches!(case, FirstPost::Refused) {
+            discord.allow_channel(CHANNEL);
+        }
         node.shared
             .turn_view_reconciler
             .record_test_reactions(test_outbound(Arc::new(serenity::Http::new(""))));
         let target = json!({"host":"herdr_core", "root":crate::config::runtime_root().unwrap(),
             "owner":node.key.rsplit_once(':').unwrap().1, "execution_nonce":hosted::EXECUTION});
-        let turn = RunningTurn::start(&node.shared, &root, CHANNEL, target).await;
+        let mut turn = RunningTurn::start(&node.shared, &root, CHANNEL, target).await;
+        let _log = turn.log_at(&root).await;
+        match case {
+            FirstPost::Answered => turn.answered(),
+            FirstPost::Unreadable => {
+                std::fs::remove_file(root.join("runtime/running.jsonl")).unwrap()
+            }
+            FirstPost::Open | FirstPost::Refused => {}
+        }
         let told = switch_terminal_for_tests(&data(&node), channel(), "rex", "900812845")
             .await
             .unwrap();
         assert_eq!(switching(CHANNEL), Some(HostKind::Rex), "{told:?}");
-        told_once(&discord);
+        assert_eq!(hosted::row(&node.pool, &node.key).await, retired());
+        assert!(!cores[0].world().sessions[0].live);
+        assert!(test_turn::active(&node.shared, channel()).await.is_none());
+        if matches!(case, FirstPost::Refused) {
+            assert_notices(&discord, 0);
+            discord.allow_channel(CHANNEL);
+            assert!(writer_check(&node).await);
+        }
+        writer_check(&node).await;
+        assert_notices(&discord, expected);
+        turn.assert_retired(matches!(case, FirstPost::Answered))
+            .await;
         drop(turn);
         server.abort();
         node.finish().await;

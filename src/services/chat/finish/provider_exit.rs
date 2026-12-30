@@ -1,4 +1,4 @@
-use super::super::{SharedData, native_control::cancel_attempt};
+use super::super::{Arc, SharedData};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedState,
 };
@@ -25,7 +25,7 @@ pub(super) struct Exited<'a> {
 impl Exited<'_> {
     pub async fn end(
         self,
-        shared: &SharedData,
+        shared: &Arc<SharedData>,
         pool: &sqlx::PgPool,
         channel: ChannelId,
         owner: &ChannelOwner,
@@ -61,7 +61,7 @@ impl Exited<'_> {
                 tracing::warn!(channel_id = channel.get(), execution_nonce = nonce, %error, "ended Codex thread owes no resume");
             }
         }
-        let mut state = owner.lock().await;
+        let state = owner.lock().await;
         let settlement = state.settlement();
         if settlement
             .clear_fence()
@@ -71,7 +71,7 @@ impl Exited<'_> {
         }
         let mut ended = Vec::new();
         let mut responding = false;
-        let mut notify = false;
+        let mut notify = std::collections::HashSet::new();
         for (id, ticket) in self.attempts {
             if let Some(input) = settlement.attempt(&id)
                 && !settlement.native_control_ends(&id)
@@ -88,17 +88,17 @@ impl Exited<'_> {
                     .ok_or("missing exit attribution")?;
                 if replied {
                     responding = true;
-                    notify |= !attr.followers.is_empty()
-                        || !super::super::native_effects::ops_episode(attr.owning_episode.as_ref());
+                    if !attr.followers.is_empty()
+                        || !super::super::native_effects::ops_episode(attr.owning_episode.as_ref())
+                    {
+                        notify.insert(id.clone());
+                    }
                 }
                 ended.push((id, attr.original_group()));
             }
         }
         if ended.is_empty() {
             return Ok(ended);
-        }
-        if notify {
-            retained_notice::provider_exit(pool, provider, channel.get(), nonce).await?;
         }
         if let Some((row, record)) = live {
             end_left(record)
@@ -108,8 +108,24 @@ impl Exited<'_> {
                 .await
                 .map_err(|error| format!("{error:?}"))?;
         }
+        drop(state);
+        let mut interrupted = false;
         for (id, _) in &ended {
-            cancel_attempt(&mut state, id).await?;
+            let cancelled = shared
+                .native_effects()
+                .resolve_ended(owner, id, |store| {
+                    let state = store.settlement();
+                    !state.native_control_ends(id)
+                        && state.clear_fence().is_none_or(|clear| clear.confirmed())
+                })
+                .await?;
+            interrupted |= cancelled && notify.contains(id);
+        }
+        if interrupted
+            && let Err(detail) =
+                retained_notice::provider_exit(pool, provider, channel.get(), nonce).await
+        {
+            tracing::warn!(channel_id = channel.get(), %detail, "provider exit notice unavailable");
         }
         let process = self
             .current

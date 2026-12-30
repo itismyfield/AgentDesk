@@ -307,7 +307,7 @@ impl NativeEffectPorts<'_> {
         &self,
         claim: &EffectClaim,
         original: &OriginalGroup,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         let channel = ChannelId::new(claim.channel());
         let inputs = self
             .untold_inputs(channel, Some(claim.attempt().key.clone()))
@@ -328,7 +328,7 @@ impl NativeEffectPorts<'_> {
                 }
             }
         }
-        failure.map_or(Ok(()), Err)
+        Ok(failure)
     }
 
     pub async fn drive(&self, channel: &ChannelOwner, id: &AttemptId) -> Result<bool, String> {
@@ -401,8 +401,10 @@ impl NativeEffectPorts<'_> {
                 claim.step(),
                 EffectStep::TerminalReceipt | EffectStep::ObserveAck
             );
-            if can_receive
-                && !cleared
+            if matches!(
+                claim.step(),
+                EffectStep::ReleaseLease | EffectStep::ObserveAck
+            ) && !cleared
                 && matches!(
                     claim.outcome().disposition,
                     Disposition::Cancelled | Disposition::Failed
@@ -410,8 +412,15 @@ impl NativeEffectPorts<'_> {
                 && claim.capture().reason == EffectReason::Outcome
                 && (claim.episode().is_none() || claim.capture().proof.is_none())
                 && !ops_episode(claim.episode())
+                && let Some(detail) = self.notify_unanswered(&claim, &original).await?
             {
-                self.notify_unanswered(&claim, &original).await?;
+                if claim.step() == EffectStep::ObserveAck {
+                    return Err(detail);
+                }
+                super::native_control::release_lease(self.shared, &claim, &original, ended, true)
+                    .await?;
+                tracing::warn!(channel_id, %detail, "native resend notice pending");
+                return Ok(false);
             }
             let result = if ended
                 && matches!(
@@ -627,7 +636,8 @@ impl NativeEffectPorts<'_> {
                 Ok(Confirm::Done)
             }
             Step::ReleaseLease => {
-                super::native_control::release_lease(self.shared, claim, original, ended).await
+                super::native_control::release_lease(self.shared, claim, original, ended, false)
+                    .await
             }
         }
     }

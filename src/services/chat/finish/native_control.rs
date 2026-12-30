@@ -176,6 +176,7 @@ pub(super) async fn release_lease(
     claim: &EffectClaim,
     original: &OriginalGroup,
     ended: bool,
+    pending_notice: bool,
 ) -> Result<EffectConfirmation, String> {
     let episode = claim.episode().ok_or("native release without a primary")?;
     use EffectConfirmation::{LeaseReleased, LeaseSuperseded};
@@ -229,6 +230,7 @@ pub(super) async fn release_lease(
         .finish_native_primary(
             claim.clone(),
             original.clone(),
+            pending_notice,
             active,
             std::time::Instant::now(),
             persistence,
