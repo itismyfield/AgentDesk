@@ -132,3 +132,43 @@ fn observe(harness: &Harness, bindings: Arc<FakeBindings>) -> RecordingOwe {
         .unwrap();
     owed
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn parent_growth_during_scan_defers_the_child_until_reclassification() {
+    let first = prompt("a", "adopted");
+    let shared = row("shared", "both sources");
+    let fresh = row("fresh", "child only");
+    let (harness, path, parent, bindings) = started(&first);
+    let mut writer = harness.writer();
+    let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone());
+    let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+    let mut owed = RecordingOwe::default();
+    sources
+        .resume(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    sources.follow(&mut writer).unwrap();
+    let from = (first.len() + shared.len()) as u64;
+    let end = from + fresh.len() as u64;
+    let (_, child) = transcript(
+        &path,
+        "child.jsonl",
+        "child",
+        &[first, shared.clone(), fresh].concat(),
+    );
+    bindings.commit(rotate(2, &parent, &child, BindingCause::Fork));
+    sources.follow(&mut writer).unwrap();
+    Sources::<FakeBindings>::with_boundary_pause(
+        "lineage",
+        move || append(&path, &shared),
+        || sources.capture(&mut writer, &mut deriver, &mut owed),
+    )
+    .unwrap();
+    assert_eq!(writer.store().cursor(&child).unwrap().captured_through, 0);
+    assert_eq!(boundary(&harness, &child), Boundary::Undecided);
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    assert_eq!(boundary(&harness, &child), Boundary::Owed { from });
+    assert!(owed.saw(&child, from, end));
+}

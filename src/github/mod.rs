@@ -19,8 +19,6 @@ const GH_PATH_OVERRIDE_ENV: &str = "AGENTDESK_GH_PATH";
 type GitHubFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub trait GitHubAdapter: Send + Sync {
-    fn is_available(&self) -> bool;
-    fn run(&self, args: &[&str]) -> Result<String, String>;
     fn run_async<'a>(
         &'a self,
         args: Vec<String>,
@@ -73,46 +71,36 @@ fn gh_output(output: std::process::Output) -> Result<String, String> {
     String::from_utf8(output.stdout).map_err(|e| format!("invalid utf8 from gh: {e}"))
 }
 
-impl GitHubAdapter for GhCliAdapter {
-    fn is_available(&self) -> bool {
-        let Ok(mut command) = gh_command() else {
-            return false;
-        };
-        command
-            .arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    }
-
-    fn run(&self, args: &[&str]) -> Result<String, String> {
-        let output = gh_command()?
-            .args(args)
+async fn run_gh(
+    args: &[impl AsRef<std::ffi::OsStr>],
+    limit: Option<(Duration, String)>,
+) -> Result<String, String> {
+    let command = tokio::task::spawn_blocking(gh_command)
+        .await
+        .map_err(|error| format!("gh command: {error}"))??;
+    let mut command = tokio::process::Command::from(command);
+    command.kill_on_drop(true).args(args);
+    let output = match limit {
+        Some((timeout, context)) => tokio::time::timeout(timeout, command.output())
+            .await
+            .map_err(|_| context)?
+            .map_err(|err| format!("gh exec: {err}"))?,
+        None => command
             .output()
-            .map_err(|e| format!("gh command failed to execute: {e}"))?;
+            .await
+            .map_err(|err| format!("gh command failed to execute: {err}"))?,
+    };
+    gh_output(output)
+}
 
-        gh_output(output)
-    }
-
+impl GitHubAdapter for GhCliAdapter {
     fn run_async<'a>(
         &'a self,
         args: Vec<String>,
         timeout: Duration,
         timeout_context: String,
     ) -> GitHubFuture<'a, Result<String, String>> {
-        Box::pin(async move {
-            let mut command = tokio::process::Command::from(gh_command()?);
-            command.kill_on_drop(true);
-            command.args(&args);
-            let output = tokio::time::timeout(timeout, command.output())
-                .await
-                .map_err(|_| timeout_context)?
-                .map_err(|err| format!("gh exec: {err}"))?;
-
-            gh_output(output)
-        })
+        Box::pin(async move { run_gh(&args, Some((timeout, timeout_context))).await })
     }
 }
 
@@ -124,19 +112,23 @@ pub fn run_async(
     GH.run_async(args, timeout, timeout_context)
 }
 
-pub fn issue_state(repo: &str, issue_number: i64) -> Result<String, String> {
+pub async fn issue_state(repo: &str, issue_number: i64) -> Result<String, String> {
     let issue_number = issue_number.to_string();
-    GH.run(&[
-        "issue",
-        "view",
-        &issue_number,
-        "--repo",
-        repo,
-        "--json",
-        "state",
-        "--jq",
-        ".state",
-    ])
+    run_gh(
+        &[
+            "issue",
+            "view",
+            &issue_number,
+            "--repo",
+            repo,
+            "--json",
+            "state",
+            "--jq",
+            ".state",
+        ],
+        None,
+    )
+    .await
     .map(|value| value.trim().to_string())
 }
 
@@ -206,8 +198,8 @@ fn write_issue_body_temp_file(body: &str) -> Result<PathBuf, String> {
     Err("gh body temp file: unable to allocate unique path".to_string())
 }
 
-pub fn gh_available() -> bool {
-    GH.is_available()
+pub async fn gh_available() -> bool {
+    run_gh(&["--version"], None).await.is_ok()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -261,6 +253,24 @@ pub struct RepoRow {
 #[cfg(all(test, unix))]
 mod gh_command_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn slow_gh_leaves_the_runtime_free() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let gh = dir.path().join("gh");
+        let done = dir.path().join("gh.done");
+        std::fs::write(&gh, "#!/bin/sh\nsleep 0.3\ntouch \"$0.done\"\n").unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _gh = crate::config::TestEnvVarGuard::set_path(GH_PATH_OVERRIDE_ENV, &gh);
+        let (available, progressed) = tokio::join!(biased; gh_available(), async {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            !done.exists()
+        });
+        assert!(available && done.exists());
+        assert!(progressed);
+    }
 
     #[test]
     fn gh_missing_then_installed_is_resolved_again() {

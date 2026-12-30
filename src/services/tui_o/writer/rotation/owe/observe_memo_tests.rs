@@ -33,8 +33,8 @@ fn fresh(seed: &Seed, registrations: &[Registration], raw: Option<&RawWitness>) 
     ))
 }
 
-#[test]
-fn a_membership_row_yields_cancellation_or_a_foreign_barrier_only_after_its_receipt() {
+#[tokio::test]
+async fn a_membership_row_yields_cancellation_or_a_foreign_barrier_only_after_its_receipt() {
     use crate::services::tui_input::human_frame::history::v2::native::Disposition;
     use crate::services::tui_o::writer::input_facts::native::tests::terminal_tests::MARK;
 
@@ -57,12 +57,19 @@ fn a_membership_row_yields_cancellation_or_a_foreign_barrier_only_after_its_rece
             }
             f.append(&[user("closing", closing)]);
             let seed = whole(&f);
-            let observed = || {
+            let observed = async || {
                 let regs = f.history.native_classification_registrations().unwrap();
-                seed.analyzed(|| &regs, spelled(&regs).map(Arc::from), None)
-                    .unwrap()
+                seed.analyzed(
+                    &f.binding.source,
+                    regs.clone().into(),
+                    spelled(&regs).map(Arc::from),
+                    None,
+                    || true,
+                )
+                .await
+                .unwrap()
             };
-            let (evidence, _, barriers, receipts) = observed();
+            let (evidence, _, barriers, receipts) = observed().await;
             assert!(
                 evidence.is_empty() && barriers.is_empty(),
                 "{closing:?}, {body:?}"
@@ -79,7 +86,7 @@ fn a_membership_row_yields_cancellation_or_a_foreign_barrier_only_after_its_rece
             );
             f.receipt(&ticket, "own", "old request");
             if command {
-                let (evidence, _, barriers, receipts) = observed();
+                let (evidence, _, barriers, receipts) = observed().await;
                 assert!(evidence.is_empty() && barriers.is_empty());
                 let [receipt] = receipts.as_slice() else {
                     panic!("{receipts:?}")
@@ -96,7 +103,7 @@ fn a_membership_row_yields_cancellation_or_a_foreign_barrier_only_after_its_rece
                     )
                     .unwrap();
             }
-            let (evidence, _, barriers, receipts) = observed();
+            let (evidence, _, barriers, receipts) = observed().await;
             assert!(receipts.is_empty());
             if closing == MARK {
                 assert!(barriers.is_empty());
@@ -117,8 +124,8 @@ fn a_membership_row_yields_cancellation_or_a_foreign_barrier_only_after_its_rece
     }
 }
 
-#[test]
-fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
+#[tokio::test]
+async fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
     let f = Fixture::new();
     let ticket = f.register("ours", "our input");
     let rows = [
@@ -142,7 +149,7 @@ fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
         super::super::open_native(native, channel, ShadowProvider::Claude, &cursor).unwrap();
         assert_eq!(native.as_ref().unwrap().seeds[source].reduced(), 0);
     };
-    let observe = |native: &Option<super::super::NativeSources>, source: &SourceId| {
+    let observe = async |native: &Option<super::super::NativeSources>, source: &SourceId| {
         let record = SourceRange {
             source: source.clone(),
             start: 0,
@@ -165,16 +172,18 @@ fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
             has_open_barrier: false,
         };
         let native = native.as_ref().unwrap();
-        let observed = native.observe((channel, &[]), source, &origin, snapshot, None);
+        let observed = native
+            .observe((channel, &[]), source, &origin, &snapshot, None, |_| true)
+            .await;
         (observed.unwrap().0.evidence, native.seeds[source].reduced())
     };
     let old = f.binding.source.clone();
     let mut native = Some(super::super::NativeSources::default());
     open(&mut native, &old);
-    let (first, _) = observe(&native, &old);
-    assert_eq!((first.len(), observe(&native, &old).1), (1, 1));
+    let (first, _) = observe(&native, &old).await;
+    assert_eq!((first.len(), observe(&native, &old).await.1), (1, 1));
     open(&mut native, &old);
-    assert_eq!(observe(&native, &old), (first.clone(), 1));
+    assert_eq!(observe(&native, &old).await, (first.clone(), 1));
     std::fs::hard_link(path, path.with_extension("held")).unwrap();
     for grown in [false, true] {
         let next = path.with_extension("next");
@@ -190,7 +199,15 @@ fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
         };
         assert_ne!((new.dev, new.ino), (old.dev, old.ino), "grown={grown}");
         open(&mut native, &new);
-        assert_eq!(observe(&native, &new), (Vec::new(), 1), "grown={grown}");
-        assert_eq!(observe(&native, &old), (first.clone(), 1), "grown={grown}");
+        assert_eq!(
+            observe(&native, &new).await,
+            (Vec::new(), 1),
+            "grown={grown}"
+        );
+        assert_eq!(
+            observe(&native, &old).await,
+            (first.clone(), 1),
+            "grown={grown}"
+        );
     }
 }

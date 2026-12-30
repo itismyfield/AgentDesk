@@ -21,14 +21,6 @@ struct Delay {
 struct Hub<F>(F, Option<Delay>);
 
 impl<F: Fn(&str, &dyn Fn(&str) -> String) -> Value + Send + Sync> GitHubAdapter for Hub<F> {
-    fn is_available(&self) -> bool {
-        true
-    }
-
-    fn run(&self, _: &[&str]) -> Result<String, String> {
-        Err("projects are read through GraphQL".to_owned())
-    }
-
     fn run_async<'a>(
         &'a self,
         args: Vec<String>,

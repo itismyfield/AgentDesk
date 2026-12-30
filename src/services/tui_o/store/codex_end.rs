@@ -189,29 +189,25 @@ fn valid_seal(record: &CodexEnd, seal: &SuccessorSeal) -> bool {
         }
 }
 
-pub fn read(root: &Path, channel: u64) -> Result<Vec<CodexEnd>, String> {
-    read_records(root, channel).map(|(records, _)| records)
-}
-
 pub fn read_durable(root: &Path, channel: u64) -> Result<Vec<CodexEnd>, String> {
     let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
-    let (records, bytes) = read_records(root, channel)?;
+    let records = read(root, channel)?;
     if records.iter().any(|record| record.successor.is_some())
-        && let Appended::PublishedUnsynced(error) = publish(root, channel, &bytes)?
+        && let Appended::PublishedUnsynced(error) = confirm(root, channel)
     {
         return Err(error);
     }
     Ok(records)
 }
 
-fn read_records(root: &Path, channel: u64) -> Result<(Vec<CodexEnd>, Vec<u8>), String> {
+pub fn read(root: &Path, channel: u64) -> Result<Vec<CodexEnd>, String> {
     let Some(bytes) = durable::read_limited(
         &path(root, channel),
         MAX_BYTES,
         "Codex ends exceed their size limit",
     )?
     else {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(Vec::new());
     };
     let raw: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
@@ -235,7 +231,7 @@ fn read_records(root: &Path, channel: u64) -> Result<(Vec<CodexEnd>, Vec<u8>), S
     {
         return Err("Codex ends identity mismatch".into());
     }
-    Ok((records.records, bytes))
+    Ok(records.records)
 }
 
 fn encode(records: &[CodexEnd]) -> Result<Vec<u8>, String> {
@@ -264,9 +260,9 @@ pub fn append(root: &Path, record: &CodexEnd) -> Result<Appended, String> {
         if identity != *record {
             return Err("Codex end id already names another record".into());
         }
-    } else {
-        records.push(record.clone());
+        return Ok(confirm(root, record.channel));
     }
+    records.push(record.clone());
     let excess = records.len().saturating_sub(MAX_RECORDS);
     records.drain(..excess);
     let bytes = encode_fitting(&records, None)?;
@@ -292,7 +288,7 @@ pub(crate) fn seal(
         Some(existing) if existing != successor => {
             return Err("Codex end already names another successor".into());
         }
-        Some(_) => {}
+        Some(_) => return Ok(confirm(root, channel)),
         None => record.successor = Some(successor.clone()),
     }
     if encode(std::slice::from_ref(record))?.len() as u64 > MAX_BYTES {
@@ -312,6 +308,13 @@ fn encode_fitting(mut records: &[CodexEnd], protected: Option<&str>) -> Result<V
             return Err("Codex successor seal would evict its End".into());
         }
         records = &records[1..];
+    }
+}
+
+fn confirm(root: &Path, channel: u64) -> Appended {
+    match durable::sync_replacement(&path(root, channel)) {
+        Ok(()) => Appended::Durable,
+        Err(error) => Appended::PublishedUnsynced(error.to_string()),
     }
 }
 
@@ -337,8 +340,12 @@ impl ChannelStore {
         read(self.runtime_root()?, self.init.channel)
     }
 
-    pub(crate) fn durable_codex_ends(&self) -> Result<Vec<CodexEnd>, String> {
-        read_durable(self.runtime_root()?, self.init.channel)
+    pub(crate) async fn durable_codex_ends(&self) -> Result<Vec<CodexEnd>, String> {
+        let root = self.runtime_root()?.to_owned();
+        let channel = self.init.channel;
+        tokio::task::spawn_blocking(move || read_durable(&root, channel))
+            .await
+            .map_err(|error| error.to_string())?
     }
 }
 

@@ -344,7 +344,7 @@ impl<B: BindingEvents> Sources<B> {
         Ok(Some(checkpoint))
     }
 
-    pub fn follow<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+    pub(super) async fn follow_async<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
     ) -> Result<(), WriterAlarm> {
@@ -356,7 +356,7 @@ impl<B: BindingEvents> Sources<B> {
             },
         };
         if *self.notice.borrow() <= checkpoint {
-            return self.settle_ends(writer);
+            return self.settle_ends(writer).await;
         }
         let Some((events, _)) = self.read_log(writer, checkpoint)? else {
             return Ok(());
@@ -396,10 +396,10 @@ impl<B: BindingEvents> Sources<B> {
             }
             self.clear_due |= matches!(event.record, BindingRecord::Bound { .. });
         }
-        self.settle_ends(writer)
+        self.settle_ends(writer).await
     }
 
-    fn settle_ends<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+    async fn settle_ends<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
     ) -> Result<(), WriterAlarm> {
@@ -408,7 +408,7 @@ impl<B: BindingEvents> Sources<B> {
         }
         self.settle_cleared(writer)?;
         #[cfg(unix)]
-        self.settle_codex_ends(writer)?;
+        self.settle_codex_ends(writer).await?;
         Ok(())
     }
 
@@ -787,7 +787,7 @@ impl<B: BindingEvents> Sources<B> {
         Ok(())
     }
 
-    fn reconcile_boundary_pending<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+    async fn reconcile_boundary_pending<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
         deriver: &mut UnitDeriver,
@@ -862,7 +862,7 @@ impl<B: BindingEvents> Sources<B> {
             self.rotation = writer.store().rotation().map_err(halted("rotation"))?;
             for (source, replay) in closed {
                 if replay {
-                    self.replay_boundary(writer, deriver, owed, &source)?;
+                    self.replay_boundary(writer, deriver, owed, &source).await?;
                 }
             }
         }
@@ -881,6 +881,34 @@ impl<B: BindingEvents> Sources<B> {
         Ok(())
     }
 }
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn run_for_test<F: std::future::Future>(future: F) -> F::Output {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        futures::executor::block_on(future)
+    } else {
+        crate::test_support::serial_runtime::run(|| (), future)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl<B: BindingEvents> Sources<B> {
+    pub fn follow<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+        &mut self,
+        writer: &mut ChannelWriter<P, L, A>,
+    ) -> Result<(), WriterAlarm> {
+        run_for_test(self.follow_async(writer))
+    }
+
+    pub fn capture<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+        &mut self,
+        writer: &mut ChannelWriter<P, L, A>,
+        deriver: &mut UnitDeriver,
+        owed: &mut impl Owe,
+    ) -> Result<(), WriterAlarm> {
+        run_for_test(self.capture_async(writer, deriver, owed))
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub mod probe {
     use super::{Instant, SourceId, Sources};

@@ -128,6 +128,10 @@ fn replace_with(
     let temp = write_synced(&tmp, bytes, create)?;
     fs::rename(&tmp, path)?;
     temp.published();
+    sync_replacement(path)
+}
+
+pub(super) fn sync_replacement(path: &Path) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     fault::strike(path, fault::Step::ReplaceDirSync)?;
     fsync_parent_dir(path)
