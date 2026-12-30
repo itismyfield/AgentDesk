@@ -221,13 +221,16 @@ pub(crate) async fn delete_owned_message(
     principal: Option<axum::Extension<crate::api_caller_observability::RequestPrincipal>>,
     axum::extract::Path((channel, message)): axum::extract::Path<(String, String)>,
 ) -> axum::response::Result<super::respond::Reply> {
-    use super::e2e_control::parse_snowflake;
     use crate::domain::ids::MessageId;
     use crate::services::automation::list::{Automations, forbidden};
     let registry =
         discord_control_registry(&state, peer, &headers).map_err(|response| *response)?;
-    let channel = parse_snowflake(&channel, "channel id", ChannelId::new)?;
-    let message = parse_snowflake(&message, "message id", MessageId::new)?;
+    let channel = channel
+        .parse::<ChannelId>()
+        .map_err(|_| AppError::bad_request("invalid channel id"))?;
+    let message = message
+        .parse::<MessageId>()
+        .map_err(|_| AppError::bad_request("invalid message id"))?;
     let principal = principal.ok_or_else(|| forbidden("caller_required"))?.0;
     let agent = principal
         .claimed_agent_id
