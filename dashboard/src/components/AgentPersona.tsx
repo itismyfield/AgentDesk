@@ -9,7 +9,7 @@ import { useWorkspaceAgents } from "../contexts/WorkspaceContext";
 export type PersonaState = "idle" | "working" | "waiting" | "stuck" | "offline";
 
 type PersonaAgent = Pick<Agent, "id" | "name"> &
-  Partial<Pick<Agent, "name_ko" | "name_ja" | "name_zh" | "status">>;
+  Partial<Pick<Agent, "name_ko" | "status">>;
 
 interface AgentPersonaProps {
   agent: PersonaAgent | undefined;

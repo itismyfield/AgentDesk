@@ -147,8 +147,6 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name alignment", () => {
       id: "agent-ada",
       name: "Ada Dashboard",
       name_ko: "아다",
-      name_ja: null,
-      name_zh: null,
       avatar_emoji: "🤖",
       personality: null,
       status: "working",

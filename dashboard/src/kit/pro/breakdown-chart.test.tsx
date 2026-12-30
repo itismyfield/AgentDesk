@@ -65,6 +65,14 @@ describe("BreakdownChart picker option focus visibility", () => {
     expect(tip.isConnected).toBe(false);
   });
 
+  it("shows an unsegmented measure as one formatted total", async () => {
+    const cost: BreakdownMeasure = { id: "cost", label: "Cost", field: "tokens", segmented: false, format: (value) => `$${value.toFixed(2)}` };
+    await act(async () => { root.render(<BreakdownChart records={RECORDS} dimensions={DIMENSIONS} measures={[cost]} title="Cost" />); });
+    expect(container.querySelector("button[data-breakdown-target]")?.getAttribute("aria-label")).toContain("$120.00");
+    expect(container.querySelector(".aui-breakdown-chart-legend")).toBeNull();
+    expect(container.querySelectorAll("thead th")).toHaveLength(2);
+  });
+
   it("does not suppress focus outlines on picker options and defines an inset 2px focus-visible ring", async () => {
     await act(async () => {
       root.render(

@@ -52,6 +52,16 @@ describe("connection status rows", () => {
     ]);
   });
 
+  it("hides only the provider reasons a metric row already shows", () => {
+    const rows = buildConnectionSignalRows({
+      status: "unhealthy",
+      deferred_hooks: 50,
+      providers: [{ name: "claude", connected: false }],
+      degraded_reasons: ["provider:claude:disconnected", "provider:claude:deferred_hooks_backlog:50", "provider:codex:native_boot_refused"],
+    } as HealthResponse, true);
+    expect(rows.map((row) => row.rawKey).sort()).toEqual(["deferred_hooks", "provider:codex:native_boot_refused", "provider_disconnects"]);
+  });
+
   it("aggregates identical degraded labels into a single signal row with joined rawKey tooltip", () => {
     expect(describeDegradedReason("db_slow", true)).toBe("데이터베이스 응답 지연");
     const health: HealthResponse = {
