@@ -1230,17 +1230,35 @@ fn screen_of(
     if !placement.launch.screen() {
         return Ok(None);
     }
-    hosted_screen(record, gate)
+    hosted_screen(record, gate, None)
         .map(Some)
         .ok_or_else(|| "setup_incomplete".into())
 }
 
-pub(super) fn hosted_screen(record: &HostedExecution, gate: &Arc<OwnershipGate>) -> Option<Screen> {
+type ScreenWatch = (u64, tokio::sync::watch::Receiver<bool>);
+
+pub(super) fn hosted_screen(
+    record: &HostedExecution,
+    gate: &Arc<OwnershipGate>,
+    _watch: Option<ScreenWatch>,
+) -> Option<Screen> {
     let core = registry::CoreExecution::of(record)?;
-    Some(Screen(Arc::new(Hosted(core, gate.clone(), record.clone()))))
+    let host = Hosted(
+        core,
+        gate.clone(),
+        record.clone(),
+        #[cfg(unix)]
+        _watch,
+    );
+    Some(Screen(Arc::new(host)))
 }
 
-struct Hosted(registry::CoreExecution, Arc<OwnershipGate>, HostedExecution);
+struct Hosted(
+    registry::CoreExecution,
+    Arc<OwnershipGate>,
+    HostedExecution,
+    #[cfg(unix)] Option<ScreenWatch>,
+);
 
 impl ScreenHost for Hosted {
     fn status(&self) -> HostStatusObservation {
@@ -1259,6 +1277,13 @@ impl ScreenHost for Hosted {
                 HostStatusObservation::Unavailable(_) => return observed,
                 _ => (None, None),
             };
+            let epoch = self.1.current().epoch();
+            if epoch.is_none()
+                || matches!(&self.3, Some((e, open)) if Some(*e) != epoch || !*open.borrow())
+                || crate::services::session_host::execution_closing(&self.2.execution_nonce)
+            {
+                return observed;
+            }
             choice_window::observe(
                 channel,
                 &self.2.owner,

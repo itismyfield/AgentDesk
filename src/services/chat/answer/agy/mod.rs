@@ -22,7 +22,9 @@ pub use producer::{
 pub async fn observe_screen_for_tests(
     record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
 ) {
-    let screen = producer::hosted_screen(record, &Default::default()).unwrap();
+    let gate = std::sync::Arc::new(crate::services::tui_o::ownership::OwnershipGate::default());
+    gate.acquired();
+    let screen = producer::hosted_screen(record, &gate, None).unwrap();
     screen.status().await.unwrap();
 }
 

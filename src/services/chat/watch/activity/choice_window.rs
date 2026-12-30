@@ -295,8 +295,19 @@ fn question(facts: &InputFacts, status: &Osc7501Record) -> Option<WindowQuestion
     })
 }
 
-pub(super) fn clear(channel: u64) {
-    CHOICE_WINDOWS.send_if_modified(|windows| windows.insert(channel, None) != Some(None));
+pub(super) fn clear(channel: u64, nonce: &str) {
+    CHOICE_WINDOWS.send_if_modified(|windows| {
+        let current = windows.get(&channel).and_then(Option::as_ref);
+        current.is_none_or(|window| window.nonce == nonce)
+            && windows.insert(channel, None) != Some(None)
+    });
+}
+
+pub(in crate::services::chat) fn forget_execution(channel: u64, nonce: &str) {
+    CHOICE_WINDOWS.send_if_modified(|windows| {
+        matches!(windows.get(&channel), Some(Some(w)) if w.nonce == nonce)
+            && windows.remove(&channel).is_some()
+    });
 }
 
 pub(super) fn starting(channel: u64, run: &HostReading) {
@@ -344,7 +355,7 @@ pub(in crate::services::chat) fn observe(
 ) {
     let active = |r: &&Osc7501Record| r.state == Osc7501State::Blocked || question.is_some();
     let Some(record) = status.filter(active) else {
-        clear(channel);
+        clear(channel, nonce);
         return;
     };
     show(

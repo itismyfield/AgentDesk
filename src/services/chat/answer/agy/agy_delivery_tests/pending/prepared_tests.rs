@@ -2875,7 +2875,7 @@ fn screen_host(
     let mut record = test_support::record(&owner, &nonce.simple().to_string(), HostedState::Bound);
     let host = FakeCore::start(kind);
     let config = host.take_over(&mut record, &[]);
-    let screen = hosted_screen(&record, gate).unwrap();
+    let screen = hosted_screen(&record, gate, None).unwrap();
     (host, config, screen)
 }
 

@@ -6,7 +6,7 @@ use crate::services::{
     chat::{
         external_sessions::binding::{Change, Window, screen_window, settle_ended},
         queue_dispatch::canary_workspace::watch_directory,
-        watch::supervisor::TICK,
+        watch::{activity::choice_window, supervisor::TICK},
     },
     session_host::{
         hosted::external_probe,
@@ -16,6 +16,14 @@ use crate::services::{
     },
     tui_o::{cutover, store::agy_delivery::Terminal},
 };
+
+struct ScreenMenu<'a>(u64, &'a str);
+
+impl Drop for ScreenMenu<'_> {
+    fn drop(&mut self) {
+        choice_window::forget_execution(self.0, self.1);
+    }
+}
 
 pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
     scope: &RecoveryScope<'_>,
@@ -41,12 +49,13 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
         selected_destination(&boot, channel).await.then_some(())?;
         let (gate, epoch) = fence(&boot, scope.provider, channel)?;
         let registered = || registration(channel).is_some_and(|r| r.native_session == raw);
+        let (tx, mut changed) = watch::channel(true);
         let (execution, host, mut window) = match HostedRecord::decode(record.as_ref()) {
             HostedRecord::Known(r)
                 if scope.owns(&r, channel, node.as_deref()) && recovery::screen_record(&r) =>
             {
                 let key = Uuid::parse_str(&r.execution_nonce).ok()?;
-                let host = producer::hosted_screen(&r, &gate)?;
+                let host = producer::hosted_screen(&r, &gate, Some((epoch, changed.clone())))?;
                 let window = screen_window(scope.pool, channel, &raw).await.ok()?;
                 (key, Some((host, r)), window)
             }
@@ -61,7 +70,6 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
         };
         let mut start = window.cursor();
         (start < window.limit()).then_some(())?;
-        let (tx, mut changed) = watch::channel(true);
         let signal = Some(((conversation, epoch), tx.clone()));
         if only.is_some() {
             signal_screen(channel, true);
@@ -80,6 +88,9 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
             projection,
         };
         tokio::spawn(async move {
+            let _menu = host
+                .as_ref()
+                .map(|(_, r)| ScreenMenu(channel, &r.execution_nonce));
             let observe = || {
                 watch_directory(&parent, tx.clone())
                     .inspect_err(
@@ -94,20 +105,14 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
             let (mut pending, mut warned) = (false, false);
             changed.mark_changed();
             'wake: loop {
-                let expired = tokio::select! {
+                let (expired, tick) = tokio::select! {
                     biased;
                     _ = owner.wait_for(|now| now.epoch()!=Some(epoch)) => return None,
-                    _ = changed.changed() => Some(false),
-                    _ = tokio::time::sleep(Duration::from_secs(30)), if pending => Some(true),
-                    _ = tokio::time::sleep(TICK), if !pending && host.is_some() => None,
+                    _ = changed.changed() => (false, false),
+                    _ = tokio::time::sleep(Duration::from_secs(30)), if pending => (true, false),
+                    _ = tokio::time::sleep(TICK), if !pending && host.is_some() => (false, true),
                 };
-                let Some(expired) = expired else {
-                    if let Some((host, _)) = &host {
-                        let _ = host.status().await;
-                    }
-                    continue;
-                };
-                if directory.1 != parent {
+                if !tick && directory.1 != parent {
                     if !*changed.borrow_and_update() {
                         return None;
                     }
@@ -120,7 +125,7 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 let transition = shared.session_transition_locks.lock(dest.into());
                 let _lock = transition.lock_owned().await;
                 let expired = expired && !changed.has_changed().unwrap_or(true);
-                if !*changed.borrow_and_update() || watcher.gate.current().epoch() != Some(epoch) {
+                if !*changed.borrow() || watcher.gate.current().epoch() != Some(epoch) {
                     return None;
                 }
                 let active = shared.has_active_recorded_mailbox(channel);
@@ -129,7 +134,9 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 }
                 let (rest, gone, working) = if let Some((host, _)) = &host {
                     match host.status().await {
+                        Ok(Exited) if directory.1 != parent => return None,
                         Ok(Exited) => (true, true, false),
+                        _ if tick => continue,
                         Ok(Reported(status)) => {
                             let blocked = status.state == Osc7501State::Blocked;
                             warned &= blocked;

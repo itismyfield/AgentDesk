@@ -301,7 +301,7 @@ where
             if !still_owned(&record, None).await {
                 continue;
             }
-            let Some(host) = super::producer::hosted_screen(&record, &gate) else {
+            let Some(host) = super::producer::hosted_screen(&record, &gate, None) else {
                 continue;
             };
             let screen = ScreenRecovery {
