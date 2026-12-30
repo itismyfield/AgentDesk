@@ -1,5 +1,87 @@
 param([Parameter(Mandatory)][string]$Work)
 $ErrorActionPreference = 'Stop'
+& {
+    $installer = Get-Content "$PSScriptRoot/../scripts/install-windows-runtime-task.ps1" -Raw
+    $begin = $installer.IndexOf('if ($env:OS')
+    $installer = [scriptblock]::Create($installer.Remove($begin, $installer.IndexOf('$principal =') - $begin))
+    $identity = 'owner'
+    $runtimeRoot = $Work
+    $binary = Join-Path $Work 'agentdesk.exe'
+    $tasks = @{}
+    function Get-Command($Name) { @{ Source = $Name } }
+    function New-ScheduledTaskPrincipal($UserId) { @{ UserId = $UserId } }
+    function New-ScheduledTaskTrigger([switch]$AtLogOn, [switch]$Once, $At, $RepetitionInterval) {
+        if ($AtLogOn) { 'login' } elseif ($Once) { $RepetitionInterval }
+    }
+    function New-ScheduledTaskSettingsSet($MultipleInstances) { $MultipleInstances }
+    function New-ScheduledTaskAction($Execute, $Argument) {
+        $action = @{ Execute = $Execute; Arguments = $Argument }
+        if ($Execute -eq 'ssh.exe') { $fixture.Legacy = $action }
+        $action
+    }
+    function Get-ScheduledTask($TaskName) { $tasks[$TaskName] }
+    function Register-ScheduledTask($TaskName, $Action, $Trigger, $Settings, $Principal) {
+        $tasks[$TaskName] = @{ Actions = @($Action); Trigger = $Trigger; Policy = $Settings; Principal = $Principal }
+    }
+    $install = @{ TaskName = 'runtime'; DatabaseSshAlias = 'tunnel' }
+    $fixture = @{}
+    $null = & $installer @install
+    foreach ($name in 'runtime-DatabaseTunnel','runtime') {
+        $task = $tasks[$name]
+        if ($task.Trigger -notcontains 'login' -or $task.Trigger -notcontains [timespan]::FromMinutes(5) -or $task.Policy -ne 'IgnoreNew') {
+            throw "$name must retry every five minutes after login without overlapping (triggers=$($task.Trigger), policy=$($task.Policy))"
+        }
+    }
+    $action = $tasks['runtime-DatabaseTunnel'].Actions[0]
+    if ($action.Execute -ne 'powershell.exe' -or $tasks.runtime.Actions[0].Execute -ne $binary) {
+        throw 'unexpected runtime or tunnel executable'
+    }
+    $payload = ($action.Arguments -split ' ')[-1]
+    $run = [scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($payload)))
+    $simulation = @{ Checks = 0; Ready = $false; Attempts = 0; Early = $false; WrongTarget = $false }
+    function tailscale.exe {
+        $simulation.Checks++
+        Set-Variable LASTEXITCODE 0 -Scope 1
+        switch ($simulation.Checks) {
+            1 { Set-Variable LASTEXITCODE 1 -Scope 1; return }
+            2 { return '{"BackendState":"Starting","Self":{"Online":true}}' }
+            3 { return '{"BackendState":"Running","Self":{"Online":false}}' }
+            default {
+                $simulation.Ready = $true
+                return '{"BackendState":"Running","Self":{"Online":true}}'
+            }
+        }
+    }
+    function ssh.exe {
+        if (!$simulation.Ready) { $simulation.Early = $true }
+        if ($args[-1] -ne $install.DatabaseSshAlias -or $args -notcontains 'StrictHostKeyChecking=yes') {
+            $simulation.WrongTarget = $true
+        }
+        $simulation.Attempts++
+        $simulation.Ready = $false
+        Set-Variable LASTEXITCODE 255 -Scope 1
+    }
+    function Start-Sleep {
+        if (!$simulation.Checks) { throw 'delayed first connection check' }
+        if ($simulation.Attempts -ge 2 -or $simulation.Checks -gt 8) { throw 'end simulation' }
+    }
+    try { & $run } catch { if ($_.Exception.Message -ne 'end simulation') { throw } }
+    if ($simulation.Attempts -lt 2 -or $simulation.Early -or $simulation.WrongTarget) {
+        throw "unexpected tunnel attempts: $($simulation | ConvertTo-Json -Compress)"
+    }
+    'PASS runtime triggers and Tailscale recovery'
+    $tasks['runtime-DatabaseTunnel'].Actions = @($fixture.Legacy)
+    $null = & $installer @install
+    if ($tasks['runtime-DatabaseTunnel'].Actions[0].Arguments -cne $action.Arguments) { throw 'legacy tunnel not upgraded' }
+    $null = & $installer @install
+    foreach ($foreign in $fixture.Legacy, $action) {
+        $foreign.Arguments = 'other destination'
+        $tasks['runtime-DatabaseTunnel'].Actions = @($foreign)
+        try { $null = & $installer @install; throw 'replaced an unrelated task' }
+        catch { if ($_.Exception.Message -notlike '*different command*') { throw } }
+    }
+    'PASS tunnel upgrade ownership'
+}
 $script = (Resolve-Path "$PSScriptRoot/../scripts/update-windows-runtime.ps1").Path
 $program = [Management.Automation.Language.Parser]::ParseFile($script, [ref]$null, [ref]$null)
 foreach ($statement in $program.EndBlock.Statements) {

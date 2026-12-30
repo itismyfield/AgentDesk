@@ -53,8 +53,8 @@ replace the three native CI builds.
 
 `scripts/install-windows-runtime-task.ps1`은 기존 `%USERPROFILE%\.adk\release` 레이아웃의
 `bin\agentdesk.exe`와 `config\agentdesk.yaml`을 확인하고, 해당 사용자로 로그온할 때
-`agentdesk dcserver`를 직접 실행하는 작업을 등록한다. PowerShell launcher를 상주시키지
-않는다. 중복 시작은 무시하고, 비정상 종료 후 1분 간격으로 최대 999회 재시도한다.
+`agentdesk dcserver`를 직접 실행하는 작업을 등록한다. 실행 노드와 터널 작업은 로그온할 때와
+5분마다 시작을 요청한다. 실행 중인 작업은 중복으로 시작하지 않는다.
 제한된 권한의 `Interactive` principal을 사용하며 암호나 provider 인증 파일을 복사하지 않는다.
 
 ```powershell
@@ -65,12 +65,19 @@ replace the three native CI builds.
 ```
 
 `agentdesk-db`는 예시 이름이며 사용자의 SSH 설정에 등록한 별칭으로 바꾼다.
-SSH alias를 지정하면 PostgreSQL 터널도 별도 작업으로 등록한다. 기본값은 Windows의
+SSH alias를 지정하면 PostgreSQL 터널도 별도 작업으로 등록한다. 설치할 때 `tailscale.exe`와
+`ssh.exe`를 찾을 수 있어야 한다. 터널 작업은 시작하자마자 Tailscale 상태를 확인하고
+연결이 확인된 경우에만 SSH를 실행한다. 준비되지 않았거나 SSH가 끝나면 5초 뒤에 다시 확인한다.
+기존 SSH 작업을 바꿀 때는 등록했던 것과 같은 별칭과 전달 설정을 사용한다. 기본값은 Windows의
 `127.0.0.1:15433`에서 SSH 서버의 `127.0.0.1:5432`로 전달하는 연결이다. DB가 다른 루프백 주소에서만
 들으면 `-DatabaseRemoteHost`로 바꾼다. SSH는 기존
 사용자 설정과 고정된 host key를 사용하며, 비대화식 인증 실패와 포트 충돌 시 종료한다.
 실행 노드 DB 설정은 이 로컬 포트를 가리켜야 한다. 터널과 실행 노드 시작 순서의 일시적인
 경쟁은 실행 노드의 실패 후 재시도로 복구한다. PostgreSQL LAN listen/HBA 변경은 필요 없다.
+
+이미 등록한 노드가 시작할 때 데이터베이스에 더 새로운 마이그레이션이 적용된 것을 확인하면
+해당 노드의 오프라인 사유를 보고한다. 컴퓨터 설정과 `/node`에 ‘옛 판이라 붙지 못함’이
+표시되면 배포한 판으로 실행 파일을 갱신한다. 정상 등록되면 사유는 사라진다.
 
 이 방식은 사용자가 로그인한 Windows PC의 실행 노드에 적합하다. 재부팅 후 로그온 전이나
 로그아웃 상태에서의 실행은 제공하지 않는다. 항상 무인 실행해야 하는 Windows 서버는
