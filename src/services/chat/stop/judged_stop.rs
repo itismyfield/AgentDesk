@@ -6,7 +6,7 @@ use super::{Arc, CancelToken, ChannelId, ProviderKind, SharedData, TmuxCleanupPo
 use super::{StopOutcome, StopTarget, stop_active_turn_on};
 #[cfg(unix)]
 use crate::services::agents::turn::AgentHostedStop;
-use crate::services::chat::shared_state::RuntimeHttpCache;
+use crate::services::chat::queue::settle_cancelled;
 use crate::services::provider::{CancelSource, cancel_token_claude_interrupt::StopCancel};
 use crate::services::turn_orchestrator::{
     CancelActiveTurnResult, ChannelMailboxHandle, fenced_execution,
@@ -86,8 +86,7 @@ impl ChannelStop {
         let Some(token) = token else {
             return Ok(None);
         };
-        let name = token.tmux_session_name();
-        let stop = Self::judge_token(shared, provider, channel, handle, token, approved, name);
+        let stop = Self::judge_token(shared, provider, channel, handle, token, approved);
         Ok(Some(stop))
     }
 
@@ -98,20 +97,19 @@ impl ChannelStop {
         }
     }
 
-    pub(in crate::services::chat) fn judge_token(
+    fn judge_token(
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
         channel: ChannelId,
         mailbox: ChannelMailboxHandle,
         token: Arc<CancelToken>,
         approved: Option<Option<&str>>,
-        name: Option<String>,
     ) -> Self {
         Self {
             shared: shared.clone(),
             provider: provider.clone(),
             channel,
-            target: StopTarget::judge(name, approved),
+            target: StopTarget::judge(token.tmux_session_name(), approved),
             token,
             mailbox,
         }
@@ -198,6 +196,7 @@ pub enum CommandStop {
     NoActiveTurn,
     SubagentCardsClosed,
     ContinuationWithdrawn,
+    StoppedBeforeStart,
     Observed(bool),
     HostRefused,
     ActiveTurnRefused,
@@ -213,9 +212,7 @@ pub async fn begin_user_stop(
     channel: ChannelId,
     reason: &str,
 ) -> CommandStop {
-    let until = command_deadline(provider).filter(|_| user_command(reason));
-    let judgement = ChannelStop::judge(shared, provider, channel, None).await;
-    begin_judged_stop(shared, provider, channel, reason, judgement, until).await
+    begin_local_stop(shared, provider, channel, reason).await.0
 }
 
 pub async fn begin_slash_stop(
@@ -223,16 +220,7 @@ pub async fn begin_slash_stop(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> (CommandStop, Option<Arc<CancelToken>>) {
-    let until = command_deadline(provider);
-    let judgement = ChannelStop::judge(shared, provider, channel, None).await;
-    #[cfg(unix)]
-    let cancelled_hosted = hosted_turn(&judgement)
-        .filter(|token| token.cancelled.load(Ordering::Acquire))
-        .cloned();
-    #[cfg(not(unix))]
-    let cancelled_hosted = None;
-    let stop = begin_judged_stop(shared, provider, channel, "/stop", judgement, until).await;
-    (stop, cancelled_hosted)
+    begin_local_stop(shared, provider, channel, "/stop").await
 }
 
 impl ChannelStop {
@@ -283,44 +271,72 @@ impl ChannelStop {
         channel: ChannelId,
         until: Option<Instant>,
     ) -> Option<CommandStop> {
-        let judgement = Self::judge(shared, provider, channel, None).await;
-        if withdraw_continuation(&shared.http, shared.pg_pool.as_ref(), channel, &judgement).await {
-            return Some(CommandStop::ContinuationWithdrawn);
-        }
+        let forwarded = until.is_some();
         let until = until.filter(|_| *provider == ProviderKind::Codex);
-        #[cfg(unix)]
-        if let Some(token) = hosted_turn(&judgement) {
-            return Some(deferred_stop(shared, provider, channel, token, "/stop", until).await);
+        match command_target(shared, provider, channel, forwarded).await {
+            Err(CommandStop::HostRefused) if !forwarded => None,
+            Err(answer) => Some(answer),
+            Ok(None) => restarted_stop(shared, provider, channel, None, until).await,
+            #[cfg(unix)]
+            Ok(Some(stop)) if stop.hosted() => {
+                Some(deferred_stop(shared, provider, channel, &stop.token, "/stop", until).await)
+            }
+            Ok(Some(_)) => None,
         }
-        if matches!(judgement, Ok(None)) {
-            return restarted_stop(shared, provider, channel, None, until).await;
-        }
-        None
+    }
+
+    #[cfg(unix)]
+    fn hosted(&self) -> bool {
+        use crate::services::provider::cancel_token_claude_interrupt::hosted_stop_settlement_available;
+        hosted_stop_settlement_available() && self.token.hosted_interrupt_state().is_some()
     }
 }
 
-async fn withdraw_continuation(
-    cache: &RuntimeHttpCache,
-    pool: Option<&sqlx::PgPool>,
+async fn command_target(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
     channel: ChannelId,
-    judgement: &ChannelJudgement,
-) -> bool {
-    if judgement.is_err() {
-        return false;
-    }
-    cache.claude_turns.remove(&channel);
-    let idle = matches!(judgement, Ok(None)) || finished(judgement);
-    let Some(pool) = pool.filter(|_| idle) else {
-        return false;
+    stop_waiting: bool,
+) -> Result<Option<ChannelStop>, CommandStop> {
+    let stop = if !stop_waiting || fenced_execution().is_some() {
+        ChannelStop::judge(shared, provider, channel, None)
+            .await
+            .map_err(|_| CommandStop::HostRefused)?
+    } else if let Some(mailbox) = shared.mailbox_peek(channel) {
+        let (token, events) = mailbox.user_stop_target().await.map_err(|error| {
+            tracing::warn!(%channel, %error, "user stop target unavailable");
+            CommandStop::HostRefused
+        })?;
+        if !events.is_empty() {
+            shared.http.claude_turns.remove(&channel);
+            let mut error = None;
+            let settle = settle_cancelled(shared, &mailbox, provider, channel, &events, &mut error);
+            let missing = Box::pin(settle).await;
+            if error.is_some() || !missing.is_empty() {
+                tracing::warn!(%channel, ?error, missing = missing.len(), "stopped input settlement incomplete");
+            }
+            return Err(CommandStop::StoppedBeforeStart);
+        }
+        token.map(|token| ChannelStop::judge_token(shared, provider, channel, mailbox, token, None))
+    } else {
+        None
     };
-    crate::db::chat_cards::withdraw_continuation(pool, channel.get())
-        .await
-        .inspect_err(|error| tracing::warn!(%channel, %error, "continuation not withdrawn"))
-        .unwrap_or(false)
-}
-
-fn finished(judgement: &ChannelJudgement) -> bool {
-    matches!(judgement, Ok(Some(stop)) if stop.token.is_completion_cleanup())
+    shared.http.claude_turns.remove(&channel);
+    if stop
+        .as_ref()
+        .is_some_and(|stop| !stop.token.is_completion_cleanup())
+    {
+        return Ok(stop);
+    }
+    if let Some(pool) = shared.pg_pool.as_ref()
+        && crate::db::chat_cards::withdraw_continuation(pool, channel.get())
+            .await
+            .inspect_err(|error| tracing::warn!(%channel, %error, "continuation not withdrawn"))
+            .unwrap_or(false)
+    {
+        return Err(CommandStop::ContinuationWithdrawn);
+    }
+    Ok(stop)
 }
 
 async fn restarted_stop(
@@ -397,47 +413,52 @@ async fn restarted_stop(
     }
 }
 
-async fn begin_judged_stop(
+async fn begin_local_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     reason: &str,
-    judgement: ChannelJudgement,
-    until: Option<Instant>,
-) -> CommandStop {
-    if withdraw_continuation(&shared.http, shared.pg_pool.as_ref(), channel, &judgement).await {
-        return CommandStop::ContinuationWithdrawn;
-    }
-    if finished(&judgement) {
-        return CommandStop::NoActiveTurn;
-    }
-    #[cfg(unix)]
-    if let Some(token) = hosted_turn(&judgement) {
-        return deferred_stop(shared, provider, channel, token, reason, until).await;
-    }
-    if matches!(judgement, Ok(None)) {
-        return restarted_stop(shared, provider, channel, None, until)
-            .await
-            .unwrap_or(CommandStop::NoActiveTurn);
-    }
-    if keeps_turn(&judgement) {
-        return match judgement {
-            Ok(Some(stop)) if stop.turn_in_progress() => CommandStop::ActiveTurnRefused,
-            _ => CommandStop::HostRefused,
-        };
-    }
-    let Ok(Some(stop)) = judgement else {
-        return CommandStop::NoActiveTurn;
-    };
-    let decision = stop.cancel_user().await;
-    match decision {
-        StopCancel::NotCurrent => CommandStop::NoActiveTurn,
-        StopCancel::AlreadyStopping(_) => CommandStop::AlreadyStopping,
-        StopCancel::Published(_) => CommandStop::Stop(stop),
-        StopCancel::Hosted(token) => {
-            deferred_stop(shared, provider, channel, &token, reason, until).await
+) -> (CommandStop, Option<Arc<CancelToken>>) {
+    let until = command_deadline(provider).filter(|_| user_command(reason));
+    let stop_waiting = matches!(reason, "!stop" | "/stop");
+    let stop = match command_target(shared, provider, channel, stop_waiting).await {
+        Err(answer) => return (answer, None),
+        Ok(Some(stop)) if stop.token.is_completion_cleanup() => {
+            return (CommandStop::NoActiveTurn, None);
         }
+        Ok(Some(stop)) => stop,
+        Ok(None) => {
+            let answer = restarted_stop(shared, provider, channel, None, until).await;
+            return (answer.unwrap_or(CommandStop::NoActiveTurn), None);
+        }
+    };
+    #[cfg(unix)]
+    if stop.hosted() {
+        let cancelled = stop
+            .token
+            .cancelled
+            .load(Ordering::Acquire)
+            .then(|| stop.token.clone());
+        let answer = deferred_stop(shared, provider, channel, &stop.token, reason, until).await;
+        return (answer, cancelled);
     }
+    let answer = if stop.refused() {
+        if stop.turn_in_progress() {
+            CommandStop::ActiveTurnRefused
+        } else {
+            CommandStop::HostRefused
+        }
+    } else {
+        match stop.cancel_user().await {
+            StopCancel::NotCurrent => CommandStop::NoActiveTurn,
+            StopCancel::AlreadyStopping(_) => CommandStop::AlreadyStopping,
+            StopCancel::Published(_) => CommandStop::Stop(stop),
+            StopCancel::Hosted(token) => {
+                deferred_stop(shared, provider, channel, &token, reason, until).await
+            }
+        }
+    };
+    (answer, None)
 }
 
 async fn deferred_stop(
@@ -463,16 +484,4 @@ async fn deferred_stop(
 #[cfg(unix)]
 fn hosted_answer(stop: Option<super::codex_stop_delivery::HostedStop>) -> CommandStop {
     stop.map_or(CommandStop::NoActiveTurn, CommandStop::Hosted)
-}
-
-#[cfg(unix)]
-fn hosted_turn(judgement: &ChannelJudgement) -> Option<&Arc<CancelToken>> {
-    use crate::services::provider::cancel_token_claude_interrupt::hosted_stop_settlement_available;
-    if !hosted_stop_settlement_available() {
-        return None;
-    }
-    let Ok(Some(stop)) = judgement else {
-        return None;
-    };
-    stop.token.hosted_interrupt_state().map(|_| &stop.token)
 }
