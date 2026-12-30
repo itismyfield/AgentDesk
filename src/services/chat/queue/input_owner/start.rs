@@ -27,11 +27,6 @@ pub async fn original(
             .as_u64()
             .ok_or("person owner missing")?;
         original.author_is_bot = false;
-        original.reply_context = crate::services::imsg_reply::with_started_contract(
-            None,
-            context["source"].as_str(),
-            context.get("metadata"),
-        );
     }
     if let Some((_, raw)) = identity {
         ticket = AdmissionTicket::stored(&raw);

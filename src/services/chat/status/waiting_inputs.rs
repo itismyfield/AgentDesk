@@ -266,7 +266,7 @@ impl HealthRegistry {
                 let (result, audit_missing) =
                     cancel_queued_with_audit(&shared, &kind, channel_id, target).await;
                 report.audit_missing = audit_missing.iter().map(u64::to_string).collect();
-                report.error = result.persistence_error;
+                report.error = result.refused.map(Into::into).or(result.persistence_error);
                 report.removed = (result.removed.into_iter())
                     .map(|item| {
                         let author = item.author_id.get();

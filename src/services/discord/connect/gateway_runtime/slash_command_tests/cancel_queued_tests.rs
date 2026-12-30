@@ -87,17 +87,49 @@ async fn queued_choices(rig: &Rig, data: &Data, typed: &str) -> Value {
 }
 
 async fn ambiguous_cancel() {
+    use crate::services::chat::status::queue_texts;
+
     let rig = Rig::new().await;
     let data = authorized().await;
     ambiguous(&data).await;
-    let reply = content(&rig.invoke_cancel(&data, Some(&S.to_string())).await);
+    let originals = ["alpha".to_owned(), "beta".to_owned(), item(C).text];
+    assert_eq!(queue_texts(&data.shared, channel().get()).await, originals);
+    let assert_refused = async |reserved: bool| {
+        let reply = content(&rig.invoke_cancel(&data, Some(&S.to_string())).await);
+        assert_eq!(
+            queue_texts(&data.shared, channel().get()).await,
+            originals,
+            "reserved={reserved}"
+        );
+        assert_eq!(
+            reply.trim(),
+            "같은 ID로 취소할 수 있는 원본이 여러 개라 하나만 취소할 수 없어요.",
+            "reserved={reserved}"
+        );
+    };
+    assert_refused(false).await;
+    let handle = data.shared.mailbox(channel());
+    let key = handle
+        .v2_request(|slot| {
+            slot.as_mut().ok_or("no owner")?.reserve(
+                serde_json::from_value(attempt(S)).unwrap(),
+                serde_json::from_value(payload(vec![])).unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+    assert_refused(true).await;
+    handle
+        .v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            drop(owner.arm(&key, 0)?);
+            owner.settle(&key, true, 1)
+        })
+        .await
+        .unwrap();
     assert_eq!(
-        crate::services::chat::status::queue_texts(&data.shared, channel().get()).await,
-        ["alpha".to_owned(), "beta".to_owned(), item(C).text]
-    );
-    assert!(
-        reply.contains("같은 ID로 취소할 수 있는 원본이 여러 개라 하나만 취소할 수 없어요."),
-        "{reply}"
+        queue_texts(&data.shared, channel().get()).await,
+        ["beta".to_owned(), item(C).text]
     );
 }
 #[test]
