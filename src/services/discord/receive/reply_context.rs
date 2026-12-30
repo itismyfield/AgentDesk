@@ -8,11 +8,18 @@ use poise::serenity_prelude::http::{LightMethod, Request, Route};
 
 pub(in crate::services::chat) async fn build_reply_context(
     http: &serenity::Http,
+    pool: Option<&sqlx::PgPool>,
     channel_id: ChannelId,
     new_message: &serenity::Message,
 ) -> Option<String> {
     new_message.message_reference.as_ref()?;
     let ref_msg = new_message.referenced_message.as_ref()?;
+    let floor = crate::db::agents::quote_floor(pool, channel_id.get())
+        .await
+        .ok()?;
+    if ref_msg.id.get() <= floor {
+        return None;
+    }
     let history = Span::start(new_message.id.get(), "reply_history_http");
     let page = serenity::builder::GetMessages::new()
         .before(ref_msg.id)
@@ -26,6 +33,7 @@ pub(in crate::services::chat) async fn build_reply_context(
     let preceding = preceding.unwrap_or_default();
     let preceding = preceding
         .iter()
+        .filter(|m| m.id.get() > floor)
         .map(|m| (m.author.name.as_str(), message_text(m)))
         .collect::<Vec<_>>();
     message_context(ref_msg, &preceding)
@@ -295,6 +303,49 @@ mod tests {
                 "[End of reply context — the user's reply follows]"
             )
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reply_target_and_preceding_messages_obey_the_clear_floor_pg() -> anyhow::Result<()> {
+        use crate::db::session_transcripts::{
+            clear_fence_pg_tests::CLEARED, record_recent_context_boundary,
+        };
+        use crate::services::chat::terminal::relay_e2e::discord_mock as mock;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let channel = ChannelId::new(mock::CHANNEL_ID);
+        let pg = Some(&pool);
+        record_recent_context_boundary(pg, &channel.to_string(), &CLEARED).await?;
+        let old = mock::CHANNEL_ID + 1;
+        let new = (chrono::Utc::now().timestamp_millis() as u64 + 60_000 - 1_420_070_400_000) << 22;
+        let state = mock::DiscordMockState::new();
+        state.seed_history_message(mock::history_message_json(old, "cleared-walnut", false));
+        state.seed_history_message(mock::history_message_json(new, "fresh-apricot", false));
+        let (proxy, gateway, server) = mock::start(state).await;
+        let ctx = mock::serenity_context(proxy, gateway).await;
+        let reply = |target| -> serde_json::Result<serenity::Message> {
+            let mut message = mock::history_message_json(new + 2, "current", false);
+            message["message_reference"] = serde_json::json!({
+                "type":0, "channel_id":channel.to_string(), "message_id":format!("{target}")
+            });
+            message["referenced_message"] = mock::history_message_json(target, "target", false);
+            serde_json::from_value(message)
+        };
+        assert!(
+            build_reply_context(&ctx.http, pg, channel, &reply(old)?)
+                .await
+                .is_none()
+        );
+        let text = build_reply_context(&ctx.http, pg, channel, &reply(new + 1)?)
+            .await
+            .unwrap();
+        assert!(text.contains("target") && text.contains("fresh-apricot"));
+        assert!(!text.contains("cleared-walnut"));
+        server.abort();
+        pool.close().await;
+        db.drop().await;
+        Ok(())
     }
 
     #[cfg(unix)]

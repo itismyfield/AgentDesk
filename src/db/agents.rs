@@ -391,6 +391,39 @@ pub fn channel_history_floor(state: &Value) -> Option<u64> {
     state["floor"].as_u64().filter(|&floor| floor > 0)
 }
 
+pub async fn channel_clear_floor(
+    db: impl sqlx::PgExecutor<'_>,
+    channel: u64,
+    state: &Value,
+) -> Result<u64> {
+    if state["floor_from_input"] == false
+        && let Some(floor) = channel_history_floor(state)
+    {
+        return Ok(floor);
+    }
+    let cleared = sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
+        "SELECT cleared_at FROM channel_session_clear_boundaries
+         WHERE channel_id = $1 AND cleared_at > TIMESTAMPTZ 'epoch'",
+    )
+    .bind(channel.to_string())
+    .fetch_optional(db)
+    .await?;
+    let Some(at) = cleared else { return Ok(0) };
+    let millis = u64::try_from(at.timestamp_millis() - 1_420_070_400_000).unwrap_or_default();
+    Ok((millis << 22) | ((1 << 22) - 1))
+}
+
+pub async fn quote_floor(pool: Option<&PgPool>, channel: u64) -> Result<u64> {
+    let Some(pool) = pool else { return Ok(0) };
+    let state = channel_snapshot(pool, channel).await?;
+    let cleared = channel_clear_floor(pool, channel, &state).await?;
+    Ok(if state["floor_from_input"] == true {
+        cleared
+    } else {
+        cleared.max(channel_history_floor(&state).unwrap_or_default())
+    })
+}
+
 pub fn record_initial_message(state: &mut Value, id: u64) -> bool {
     if let Some(floor) = channel_history_floor(state)
         && (state["floor_from_input"] != true || id > floor)
@@ -440,6 +473,13 @@ pub async fn resolve_channel_ai(
         state["parent"] = parent.into();
     }
     let earlier = message_id.is_some_and(|id| record_initial_message(&mut state, id));
+    if earlier {
+        let cleared = channel_clear_floor(&mut *tx, id, &state).await?;
+        if cleared > 0 && cleared >= channel_history_floor(&state).unwrap_or_default() {
+            state["floor"] = cleared.into();
+            state["floor_from_input"] = false.into();
+        }
+    }
     if change.is_some() || missing || remember_parent || earlier {
         address.put(&mut *tx, &state.to_string(), true).await?;
     }

@@ -43,28 +43,36 @@ fn card_channel_binding_tracks_validated_reload() {
     isolated(|| {
         let fixture = Fixture::new();
         let initial = "agents:\n  - id: relay\n    name: Relay\n    provider: claude\n    channel: {id: '42'}\n  - id: second\n    name: second\n    provider: codex\n    channel: '43'\n";
-        fixture.install(initial, &initial.replace("name: Relay", "name: Relay2"));
+        let renamed = initial.replace("name: Relay", "name: Relay2");
+        fixture.install(initial, &renamed);
 
         let bound = |id| channel_has_agent_binding(ChannelId::new(id), None);
         assert!(bound(42));
         assert!(bound(43));
         assert!(!bound(44));
-        let reload = || {
+        let reload = |restart_required| {
             let outcome = crate::config_live_reload::reload_from_path(
                 &fixture.path,
                 crate::services::tui_o::channel_policy::writer_boot,
             );
-            assert!(
-                matches!(outcome, crate::config_live_reload::ReloadOutcome::Applied { restart_required } if restart_required.is_empty())
+            assert_eq!(
+                outcome,
+                crate::config_live_reload::ReloadOutcome::Applied { restart_required }
             );
         };
-        reload();
+        reload(vec!["agents.*.name"]);
+        let updated = renamed.replace("id: '42'", "id: '42', owner_id: 7");
+        fixture.write(&updated);
+        reload(vec![]);
         assert!(bound(42));
         assert!(bound(43));
         assert!(!bound(44));
-        fixture.write(&initial.replace("'42'", "'44'"));
+        fixture.write(&updated.replace("'42'", "'44'"));
+        assert!(bound(42));
+        assert!(!bound(44));
         fixture.reload();
         assert!(!bound(42));
+        assert!(bound(43));
         assert!(bound(44));
     });
 }

@@ -160,6 +160,23 @@ pub async fn fetch_recent_channel_prompt_context(
     channel_id: &str,
     limit: u64,
 ) -> Result<(Vec<ChannelTranscriptPair>, Option<RecentContextBoundary>)> {
+    fetch_channel_context(pool, channel_id, limit, false).await
+}
+
+pub async fn fetch_channel_prompt_since_clear(
+    pool: &PgPool,
+    channel_id: &str,
+    limit: u64,
+) -> Result<(Vec<ChannelTranscriptPair>, Option<RecentContextBoundary>)> {
+    fetch_channel_context(pool, channel_id, limit, true).await
+}
+
+async fn fetch_channel_context(
+    pool: &PgPool,
+    channel_id: &str,
+    limit: u64,
+    since_clear: bool,
+) -> Result<(Vec<ChannelTranscriptPair>, Option<RecentContextBoundary>)> {
     type Row = (
         Option<Json<RecentContextBoundary>>,
         Option<String>,
@@ -168,9 +185,19 @@ pub async fn fetch_recent_channel_prompt_context(
     let rows: Vec<Row> = sqlx::query_as(concat!(
         "WITH scope AS (
              SELECT boundary.cleared_at, boundary.cleared_through_id,
-                    CASE WHEN ",
+                    CASE WHEN $3 AND boundary.cleared_at > TIMESTAMPTZ 'epoch'
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM transcript_records AS later
+                                  WHERE later.channel_id = boundary.channel_id AND later.channel_context
+                                    AND later.id > boundary.cleared_through_id
+                                    AND later.created_at > boundary.cleared_at
+                              )
+                         THEN jsonb_build_object('kind', 'cleared')
+                         WHEN ",
         pending_context!(),
-        " THEN boundary.recent_context END AS recent_context
+        " THEN CASE WHEN $3 AND boundary.recent_context->>'carry_clear' = 'true'
+                     THEN jsonb_build_object('kind', 'cleared')
+                     ELSE boundary.recent_context END END AS recent_context
              FROM (VALUES ($1::text)) AS channel(id)
              LEFT JOIN channel_session_clear_boundaries AS boundary
                ON boundary.channel_id = channel.id
@@ -185,7 +212,7 @@ pub async fn fetch_recent_channel_prompt_context(
                AND BTRIM(transcript.assistant_message) <> ''
                AND CASE WHEN scope.recent_context->>'kind' = 'cleared'
                           OR scope.recent_context->>'carry_clear' = 'true'
-                   THEN transcript.id <= scope.cleared_through_id
+                   THEN NOT $3 AND transcript.id <= scope.cleared_through_id
                    ELSE (scope.cleared_through_id IS NULL OR transcript.id > scope.cleared_through_id)
                      AND (scope.cleared_at IS NULL OR transcript.created_at > scope.cleared_at)
                      AND (scope.recent_context IS NULL
@@ -198,6 +225,7 @@ pub async fn fetch_recent_channel_prompt_context(
     ))
     .bind(channel_id)
     .bind(limit.min(i64::MAX as u64) as i64)
+    .bind(since_clear)
     .fetch_all(pool)
     .await
     .map_err(|error| anyhow!("recent channel prompt context lookup failed: {error}"))?;

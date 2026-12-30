@@ -64,7 +64,7 @@ pub(super) async fn handle_text_message(
             preserve_on_cancel: _,
         } = request;
         let verified_human_origin = prompt_origin.verified_human() && !turn_kind.is_background_trigger();
-        let retry_prompt_context = retry_prompt::ingress(reply_context, _queued_drain, durable_reply_context);
+        let mut retry_prompt_context = retry_prompt::ingress(reply_context, _queued_drain, durable_reply_context);
         let request_owner_name = request_owner_name_owned.as_str();
         let user_text = user_text_owned.as_str();
         use crate::services::chat::shared_state::channel::ReadMode;
@@ -433,6 +433,13 @@ pub(super) async fn handle_text_message(
         let recorded_candidate =
             agy_recorded::candidate(shared, &provider, (channel_id, user_msg_id));
         let recorded_selected = recorded_candidate.is_some();
+        if retry_prompt_context.raw.is_some()
+            && (_queued_drain || durable_reply_context)
+            && !crate::db::agents::quote_floor(shared.pg_pool.as_ref(), channel_id.get()).await
+                .is_ok_and(|floor| user_msg_id.get() > floor)
+        {
+            retry_prompt_context.raw = None;
+        }
         let prepared_prompt = retry_prompt::prepare(shared, &provider, channel_id, retry_prompt_context).await;
         crate::services::chat::increment_global_active(shared, "intake_after_mailbox_slot");
         let mut turn = ExecutionContext::new(
@@ -776,6 +783,22 @@ impl Selection {
     }
 }
 
+async fn thread_starter_visible(
+    pool: Option<&sqlx::PgPool>,
+    parent: ChannelId,
+    thread: ChannelId,
+) -> bool {
+    for channel in [thread, parent] {
+        if !crate::db::agents::quote_floor(pool, channel.get())
+            .await
+            .is_ok_and(|floor| thread.get() > floor)
+        {
+            return false;
+        }
+    }
+    true
+}
+
 pub(super) async fn session_channel_name(
     shared: &SharedData,
     channel: ChannelId,
@@ -927,7 +950,11 @@ impl TurnStart<'_> {
         let injection =
             build_memory_injection_plan(provider, session.session_id.is_some(), session.dispatch);
         let agy_resume = match self.recorded.as_mut() {
-            Some(candidate) if !session.expired && !session.cleared => {
+            Some(candidate) if session.expired || session.cleared => {
+                candidate.planned_resume = Some(false);
+                None
+            }
+            Some(candidate) => {
                 let known = session.session_id.is_some();
                 candidate
                     .prompt_selector(shared, session.key.as_deref(), known)
@@ -943,8 +970,10 @@ impl TurnStart<'_> {
         let starter = match self.parent {
             Some((parent, _))
                 if context.thread_starter
+                    && !session.cleared
                     && session.session_id.is_none()
-                    && agy_resume.is_none() =>
+                    && agy_resume.is_none()
+                    && thread_starter_visible(pool, *parent, channel).await =>
             {
                 (shared.runtime_ports.thread_starter)(&shared.http, (*parent, channel, message))
                     .await
@@ -1375,7 +1404,7 @@ impl TurnStart<'_> {
                     native_fast_mode: fast_mode,
                     effort: effort.as_deref(),
                     compact_token_limit,
-                    force_fresh: session.expired,
+                    force_fresh: session.expired || session.cleared,
                 };
                 provider_dispatch::execute(turn, tx.clone(), owner)
             };

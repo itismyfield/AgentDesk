@@ -175,6 +175,51 @@ async fn antigravity_switch_prepares_unread_channel_history_pg() {
     }
 }
 
+#[tokio::test]
+async fn a_clear_takes_precedence_over_a_cached_selector() {
+    let shared = make_shared_data_for_tests_with_storage(None);
+    let channel = ChannelId::new(8452);
+    let mut id = Some("cleared-native".to_string());
+    let mut loaded = true;
+    let mut reason = "cached";
+    let state = session_preparation::Restore {
+        selector_generation: None,
+        session_id: &mut id,
+        memento_context_loaded: &mut loaded,
+        reason: &mut reason,
+        cleared: true,
+        session_key: None,
+        tmux: None,
+    };
+    session_preparation::restore(&shared, &ProviderKind::Claude, channel, state).await;
+    assert_eq!(
+        (id, loaded, reason),
+        (None, false, "session_cleared_by_user")
+    );
+}
+
+#[tokio::test]
+async fn a_thread_starter_must_follow_both_clear_boundaries_pg() -> anyhow::Result<()> {
+    use crate::db::session_transcripts::{
+        clear_fence_pg_tests::CLEARED, record_recent_context_boundary,
+    };
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let pg = Some(&pool);
+    let parent = ChannelId::new(8452);
+    let thread = ChannelId::new(8453);
+    let sibling = ChannelId::new(8454);
+    assert!(thread_starter_visible(pg, parent, thread).await);
+    record_recent_context_boundary(pg, "8453", &CLEARED).await?;
+    assert!(!thread_starter_visible(pg, parent, thread).await);
+    assert!(thread_starter_visible(pg, parent, sibling).await);
+    record_recent_context_boundary(pg, "8452", &CLEARED).await?;
+    assert!(!thread_starter_visible(pg, parent, sibling).await);
+    pool.close().await;
+    db.drop().await;
+    Ok(())
+}
+
 #[cfg(unix)]
 async fn unread_after_switch(config_change: bool) {
     use crate::db::agents::{
@@ -196,46 +241,64 @@ async fn unread_after_switch(config_change: bool) {
     data.settings.get_mut().provider = Antigravity;
     let id = mock::CHANNEL_ID;
     let channel = ChannelId::new(id);
-    let state = mock::DiscordMockState::new();
-    state.seed_history_message(mock::history_message_json(id - 5, "cleared-walnut", true));
-    state.seed_history_message(mock::history_message_json(id + 1, "unread-apricot", true));
-    let (proxy, gateway, server) = mock::start(state).await;
-    ready_gateway_for_test(&shared, mock::serenity_context(proxy, gateway).await);
     record_recent_context_boundary(Some(&pool), &id.to_string(), &CLEARED)
         .await
         .unwrap();
+    let first_id =
+        (chrono::Utc::now().timestamp_millis() as u64 + 60_000 - 1_420_070_400_000) << 22;
+    let state = mock::DiscordMockState::new();
+    state.seed_history_message(mock::history_message_json(id - 5, "cleared-walnut", true));
+    state.seed_history_message(mock::history_message_json(
+        first_id + 1,
+        "unread-apricot",
+        true,
+    ));
+    let (proxy, gateway, server) = mock::start(state).await;
+    ready_gateway_for_test(&shared, mock::serenity_context(proxy, gateway).await);
     if config_change {
         channel_ai(&pool, id, id, &Claude, None).await.unwrap();
-        resolve_channel_ai(&pool, id, id, &Claude, None, Some(id + 5))
+        resolve_channel_ai(&pool, id, id, &Claude, None, Some(first_id + 5))
             .await
             .unwrap();
-        assert_eq!(channel_snapshot(&pool, id).await.unwrap()["floor"], id + 4);
+        assert_eq!(
+            channel_snapshot(&pool, id).await.unwrap()["floor"],
+            first_id + 4
+        );
     }
-    resolve_channel_ai(&pool, id, id, &Claude, None, Some(id))
+    resolve_channel_ai(&pool, id, id, &Claude, None, Some(first_id))
         .await
         .unwrap();
-    assert_eq!(channel_snapshot(&pool, id).await.unwrap()["floor"], id - 1);
+    assert_eq!(
+        channel_snapshot(&pool, id).await.unwrap()["floor"],
+        first_id - 1
+    );
     let first = crate::services::chat::prompt::ChannelRecentContextManifestInput::unread(
         Some(&pool),
         Claude.as_str(),
         None,
         channel,
         None,
-        (id, &[]),
+        (first_id, &[]),
         crate::services::chat::actions::text_command_match::is_text_command,
     )
     .await
     .unwrap();
-    assert!(first.is_none());
-    visible(&pool, id, Claude.as_str(), &[id], None)
+    assert!(first.unwrap().rendered_context.is_empty());
+    visible(&pool, id, Claude.as_str(), &[first_id], None)
         .await
         .unwrap();
     let first = channel_snapshot(&pool, id).await.unwrap();
-    assert_eq!(first["consumed"], id);
-    assert_eq!(first["read"][Claude.as_str()]["seen"], id);
-    visible(&pool, id, Claude.as_str(), &[id + 1], Some(mock::BOT_ID))
-        .await
-        .unwrap();
+    assert_eq!(first["consumed"], first_id);
+    assert_eq!(first["read"][Claude.as_str()]["seen"], first_id);
+    visible(
+        &pool,
+        id,
+        Claude.as_str(),
+        &[first_id + 1],
+        Some(mock::BOT_ID),
+    )
+    .await
+    .unwrap();
     if config_change {
         use crate::db::agents::{AgentDefinition, insert_agent_channels_for_tests};
         insert_agent_channels_for_tests(&pool, "switch", Some(&id.to_string()), "claude").await;
@@ -266,11 +329,16 @@ async fn unread_after_switch(config_change: bool) {
         .await
         .unwrap();
     assert_eq!(
-        resolve_channel_ai(&pool, id, id, &Claude, None, Some(id + 2))
+        resolve_channel_ai(&pool, id, id, &Claude, None, Some(first_id + 2))
             .await
             .unwrap(),
         Antigravity
     );
+    if config_change {
+        resolve_channel_ai(&pool, id, id, &Claude, None, Some(id - 10))
+            .await
+            .unwrap();
+    }
     let io = shared.turn_io().unwrap();
     let session = Selection::settle(
         (&io, &shared, &Antigravity),
@@ -281,7 +349,7 @@ async fn unread_after_switch(config_change: bool) {
         None,
     )
     .await;
-    let message = MessageId::new(id + 2);
+    let message = MessageId::new(first_id + 2);
     let profiles = PromptProfiles::for_intake(session.dispatch, message, true);
     let mut start = TurnStart {
         io: &io,
@@ -327,15 +395,27 @@ async fn unread_after_switch(config_change: bool) {
         Err(Unprepared::Rejected(reason)) => panic!("short handoff rejected: {reason}"),
         Err(Unprepared::Retry(reason)) => panic!("history failed: {reason}"),
     }
-    visible(&pool, id, Claude.as_str(), &[id + 3], Some(mock::BOT_ID))
-        .await
-        .unwrap();
+    visible(
+        &pool,
+        id,
+        Claude.as_str(),
+        &[first_id + 3],
+        Some(mock::BOT_ID),
+    )
+    .await
+    .unwrap();
     visible(&pool, id, Antigravity.as_str(), &[message.get()], None)
         .await
         .unwrap();
     let snapshot = channel_snapshot(&pool, id).await.unwrap();
-    assert_eq!(snapshot["floor"], id - 1);
-    assert_eq!(snapshot["read"][Antigravity.as_str()]["from"], id + 2);
+    if config_change {
+        let floor = snapshot["floor"].as_u64().unwrap();
+        assert!(floor > id && floor < first_id);
+        assert_eq!(snapshot["floor_from_input"], false);
+    } else {
+        assert_eq!(snapshot["floor"], first_id - 1);
+    }
+    assert_eq!(snapshot["read"][Antigravity.as_str()]["from"], first_id + 2);
     server.abort();
     pool.close().await;
     db.drop().await;

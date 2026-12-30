@@ -743,17 +743,14 @@ mod greeting {
                 .unwrap();
             let fallback = matches!(
                 case,
-                "mismatch"
-                    | "expired"
-                    | "cleared"
-                    | "behind"
-                    | "ordinary"
-                    | "unplanned"
-                    | "missing"
-                    | "pruned"
+                "mismatch" | "expired" | "behind" | "ordinary" | "unplanned" | "missing" | "pruned"
             );
             if case == "idle" {
                 assert!(argv.contains("resume") && argv.contains(&source.session_id));
+            }
+            if case == "cleared" {
+                assert!(!argv.contains(&source.session_id));
+                assert!(!argv.contains(source.path.to_str().unwrap()));
             }
             let history = fallback || case == "vacant";
             assert_eq!(argv.contains("[직전 세션"), fallback, "{case}");
