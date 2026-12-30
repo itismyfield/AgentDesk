@@ -175,6 +175,33 @@ async fn persist_context_boundary_tx(
             }
             Origin::Request => floor,
         };
+        // clear_all clears the selected AI first. Siblings share its command and generation.
+        if requested == prior
+            && state["floor"] == requested
+            && CLEAR_REQUEST.try_with(|_| ()).is_ok()
+        {
+            if matches!(origin, Origin::Deferred(_)) {
+                address.put(&mut **tx, &state.to_string(), true).await?;
+            }
+            if !context["previous_session"].is_null() {
+                sqlx::query(
+                    "UPDATE channel_session_clear_boundaries b
+                     SET recent_context = b.recent_context || ($2::jsonb - 'kind')
+                     WHERE b.channel_id = $1 AND b.recent_context->>'kind' = 'cleared'
+                       AND b.recent_context->>'previous_session' IS NULL
+                       AND $2::jsonb #>> '{previous_session,provider}' = (
+                           SELECT provider FROM transcript_records
+                           WHERE channel_id = $1 AND channel_context AND id <= b.cleared_through_id
+                             AND BTRIM(assistant_message) <> ''
+                           ORDER BY created_at DESC, id DESC LIMIT 1)",
+                )
+                .bind(channel_id)
+                .bind(context)
+                .execute(&mut **tx)
+                .await?;
+            }
+            return Ok(());
+        }
         state["floor"] = prior.max(requested).into();
         state["floor_from_input"] = false.into();
         state["read"] = serde_json::Value::Null;

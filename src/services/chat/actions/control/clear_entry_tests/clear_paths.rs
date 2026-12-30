@@ -17,7 +17,6 @@ use crate::services::chat::{
         ChannelRecentContextManifestInput as History, DispatchProfile, load_channel_recent_context,
     },
     ready_gateway_for_test,
-    shared_state::HistoryFloor,
     terminal::clears,
 };
 use crate::services::tui_prompt_dedupe::binding_events as events;
@@ -29,6 +28,8 @@ enum Path {
     Notice,
     Scheduled,
     Failed,
+    Retry,
+    Providers(bool),
     Text,
     Http,
     NewSession,
@@ -69,18 +70,22 @@ fn terminal(channel_id: u64, provider: &str, pending: bool) {
     events::forget_channel_for_tests(channel_id);
 }
 
-async fn native(pool: &sqlx::PgPool, id: u64, present: bool) -> anyhow::Result<()> {
+const CLAUDE_ID: &str = "aabf50ce-282f-4570-bb50-ac7b26391121";
+const CODEX_ID: &str = "fc3532b5-a423-433d-9987-4dd62d643b41";
+
+async fn native(pool: &sqlx::PgPool, id: u64, p: &str, present: bool) -> anyhow::Result<()> {
     let request = uuid::Uuid::new_v4();
     let channel = id.to_string();
     if !present {
-        let clear = clear_absent_selector_pg(pool, "claude", "matrix", id, request);
+        let clear = clear_absent_selector_pg(pool, p, "matrix", id, request);
         assert!(clear.await.map_err(anyhow::Error::msg)?);
         return Ok(());
     }
     let row = sqlx::query_scalar("INSERT INTO sessions(session_key,provider,discord_token_hash,channel_id,identity_kind,status,claude_session_id)
-        VALUES ($1,'claude','matrix',$1,'discord_channel','idle','first') RETURNING id")
-        .bind(&channel).fetch_one(pool).await?;
-    let snapshot = capture_selector_pg(pool, row, "claude", "matrix", &channel, None)
+        VALUES ($1,$2,'matrix',$3,'discord_channel','idle',$4) RETURNING id")
+        .bind(format!("{p}:{id}")).bind(p).bind(&channel)
+        .bind(if p == "claude" { CLAUDE_ID } else { CODEX_ID }).fetch_one(pool).await?;
+    let snapshot = capture_selector_pg(pool, row, p, "matrix", &channel, None)
         .await
         .map_err(anyhow::Error::msg)?
         .expect("seeded session must have a selector");
@@ -91,7 +96,11 @@ async fn native(pool: &sqlx::PgPool, id: u64, present: bool) -> anyhow::Result<(
     Ok(())
 }
 
-async fn record_previous_turn(pool: &sqlx::PgPool, channel: ChannelId) -> anyhow::Result<()> {
+async fn record_previous_turn(
+    pool: &sqlx::PgPool,
+    channel: ChannelId,
+    path: Path,
+) -> anyhow::Result<()> {
     use crate::db::session_transcripts::{
         capture_channel_clear_fence_for_test, clear_fence_pg_tests::entry,
         persist_turn_db_with_clear_fence_for_test,
@@ -109,6 +118,9 @@ async fn record_previous_turn(pool: &sqlx::PgPool, channel: ChannelId) -> anyhow
         let turn = format!("old-{key}-{word}");
         let mut pair = entry(&turn, &key, 0);
         pair.user_message = word;
+        if matches!(path, Path::Providers(_)) && word != "one-walnut" {
+            pair.provider = Some("codex");
+        }
         let saved = persist_turn_db_with_clear_fence_for_test(pg, pair, Some(fence.clone()));
         assert!(saved.await?);
     }
@@ -131,7 +143,7 @@ async fn exercise(rig: &Rig, path: Path, id: u64, command: u64) -> anyhow::Resul
     let run =
         |cmd: ClearCommand| cmd.run(&io, shared, &rig.data.provider, channel, OWNER, Vec::new());
     match path {
-        Slash | Text | Background | Notice | Scheduled | Failed => {
+        Slash | Text | Background | Notice | Scheduled | Failed | Retry => {
             if path == Background {
                 let token = Arc::new(CancelToken::new());
                 let user = UserId::new(OWNER);
@@ -161,7 +173,11 @@ async fn exercise(rig: &Rig, path: Path, id: u64, command: u64) -> anyhow::Resul
             assert!(report?.selector_cleared());
         }
         Terminal(provider) => terminal(id, provider, provider != "antigravity"),
-        Native(present) => native(&rig.pool, id, present).await?,
+        Native(present) => native(&rig.pool, id, "claude", present).await?,
+        Providers(present) => {
+            at_clear_request(command, native(&rig.pool, id, "claude", present)).await?;
+            at_clear_request(command, native(&rig.pool, id, "codex", true)).await?;
+        }
         Forwarded => assert!(
             at_clear_request(command, run(ClearCommand::Forwarded("/clear")))
                 .await?
@@ -198,6 +214,9 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
         Notice,
         Scheduled,
         Failed,
+        Retry,
+        Providers(true),
+        Providers(false),
     ];
     let mut failures = Vec::new();
     for (i, path) in paths.into_iter().enumerate() {
@@ -208,7 +227,7 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
         channel_ai(pool, id, id, &Claude, None).await?;
         rig.clear(Entry::Slash, channel).await;
         assert_eq!(channel_snapshot(pool, id).await?["floor"], 60_163_003);
-        record_previous_turn(pool, channel).await?;
+        record_previous_turn(pool, channel, path).await?;
         let command = id + 2;
         let first = ((chrono::Utc::now().timestamp_millis() as u64 + 60_000 - 1_420_070_400_000)
             << 22)
@@ -272,6 +291,7 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
         let http = Some(ctx.http.as_ref());
         let read = |p, n| History::unread(pg, p, http, channel, None, (n, &[]), |_| false);
         post(first - 2).await?;
+        let synthetic = crate::domain::human_input::SYNTHETIC_KEY_BASE + 42;
         let prepared = match path {
             Notice => {
                 let mut msg = message(first, "reply");
@@ -284,7 +304,7 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
                 assert!(quote.contains("notice-card"), "{quote}");
                 false
             }
-            Scheduled => HistoryFloor::prepare_without_message(pg, id).await?,
+            Scheduled => read(provider, synthetic).await?.0,
             Terminal("codex") => clears::prepare(pool, id).await?,
             _ => false,
         };
@@ -298,6 +318,11 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
                 assert_eq!(window.pair_count, 3, "{path:?}");
                 let text = &window.rendered_context;
                 assert!(!text.contains("outside-window"));
+                if let Providers(present) = path {
+                    let expected = if present { CLAUDE_ID } else { CODEX_ID };
+                    assert_eq!(text.matches("[직전 세션").count(), 1, "{text}");
+                    assert!(text.contains(expected), "{text}");
+                }
                 for word in ["one-walnut", "two-walnut", "cleared-walnut"] {
                     assert_eq!(text.matches(word).count(), 1, "{path:?}");
                 }
@@ -308,6 +333,10 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
         if direct {
             check(prepared).await;
             visible(pool, id, provider, &[fresh], Some(BOT_ID)).await?;
+            if path == Scheduled {
+                assert_eq!(read(provider, synthetic).await?, (true, None));
+                assert_eq!(read(provider, synthetic + 1).await?, (false, None));
+            }
         } else {
             post(first + 1).await?;
         }
@@ -316,8 +345,16 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
         check(restore).await;
         if direct {
             assert!(initial.unwrap().rendered_context.contains("fresh-apricot"));
-        } else {
+        } else if path != Providers(true) {
             visible(pool, id, provider, &[fresh], Some(BOT_ID)).await?;
+            if path == Retry {
+                let before = channel_snapshot(pool, id).await?;
+                at_clear_request(command, native(pool, id, "codex", true)).await?;
+                assert_eq!(channel_snapshot(pool, id).await?, before);
+                let (retry, history) = read(provider, first).await?;
+                assert!(retry && history.is_none());
+                check(retry).await;
+            }
         }
         let receipt = TurnReceipt {
             turn_id: &discord_turn_id(id, first),
@@ -338,6 +375,13 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
         if path != Failed {
             visible(pool, id, provider, &[first], None).await?;
         }
+        if path == Providers(true) {
+            // This delayed input shares the original high, even on retry.
+            for _ in 0..2 {
+                assert!(!read(provider, first - 3).await?.0);
+            }
+            post(fresh).await?;
+        }
         if matches!(path, Scheduled | Failed) {
             switch(current.clone(), Codex).await?;
             provider = "codex";
@@ -347,6 +391,9 @@ async fn clear_paths_keep_only_later_input_pg() -> anyhow::Result<()> {
         let (again, input) = read(provider, next).await?;
         assert!(!again);
         check(again).await;
+        if path == Retry {
+            assert!(!read(provider, next).await?.0);
+        }
         let input = input.unwrap();
         server.abort();
         if let Terminal(p) = path

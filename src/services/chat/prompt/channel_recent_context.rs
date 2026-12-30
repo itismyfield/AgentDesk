@@ -510,13 +510,27 @@ impl ChannelRecentContextManifestInput {
         };
         let ch = channel.get();
         let state = channel_snapshot(pool, ch).await?;
-        if state["provider"].is_null() {
-            return Ok((
-                HistoryFloor::prepare_without_message(Some(pool), ch).await?,
-                None,
-            ));
-        }
         let r = &state["read"][p];
+        let pending = &r["pending"];
+        // Only ordinary history reads have a revision to acknowledge. A later queued
+        // message can have the same high as the first input after a clear.
+        let discord = !state["provider"].is_null()
+            && crate::domain::human_input::is_real_discord_message_id_value(id);
+        if pending["id"] == id
+            && pending.get("revision").is_none()
+            && state["floor_from_input"].is_u64()
+            && pending["high"] == state["floor_from_input"]
+        {
+            anyhow::ensure!(
+                !discord || (state["provider"] == p && state["previous"].is_null()),
+                "채널 담당이 변경됐습니다."
+            );
+            return Ok((true, None));
+        }
+        let restoring = state["floor_from_input"] == false;
+        if !discord && !restoring {
+            return Ok((false, None));
+        }
         let previous = r["session"].as_str();
         let reset = session.is_none() || previous.is_some_and(|old| Some(old) != session);
         let floor = channel_history_floor(&state).unwrap_or_else(|| id.saturating_sub(1));
@@ -526,7 +540,7 @@ impl ChannelRecentContextManifestInput {
         let mut rows = History::new();
         let mut guild = "@me".to_string();
         let wanted = reset || r["seen"].is_null() || !r["from"].is_null();
-        if wanted && after < high {
+        if !restoring && wanted && after < high {
             let boundary = HistoryFloor::from_state(pool, ch, &state).await?;
             after = after.max(boundary.human);
             while after < high {
@@ -575,17 +589,23 @@ impl ChannelRecentContextManifestInput {
                 after = next;
             }
         }
-        let through = high.max(id).max(seen);
-        let pending = serde_json::json!({"id":id, "session":session, "revision":r["revision"], "high":through});
+        let through = if discord {
+            high.max(id).max(seen)
+        } else {
+            high
+        };
+        let mut pending = serde_json::json!({"id":id, "session":session, "high":through});
+        if !restoring {
+            pending["revision"] = r["revision"].clone();
+        }
         let first = update_channel(pool, ch, |s| {
             if s["floor"] != state["floor"]
                 || s["floor_from_input"] != state["floor_from_input"]
-                || s["provider"] != p
-                || !s["previous"].is_null()
+                || discord && (s["provider"] != p || !s["previous"].is_null())
             {
                 return None;
             }
-            if channel_history_floor(s).is_none() {
+            if discord && channel_history_floor(s).is_none() {
                 crate::db::agents::record_initial_message(s, id);
             }
             if s["last"] != state["last"] && s["read"][p]["from"].is_null() {

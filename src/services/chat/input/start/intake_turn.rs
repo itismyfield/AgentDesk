@@ -988,9 +988,7 @@ impl TurnStart<'_> {
             && !reset;
         let resume = agy_resume.as_deref().or(session.session_id.as_deref());
         let skip_history = self.compact || self.opening;
-        let history = if !skip_history
-            && crate::domain::human_input::is_real_discord_message_id_value(message.get())
-        {
+        let history = if !skip_history {
             crate::services::chat::prompt::ChannelRecentContextManifestInput::unread(
                 pool,
                 provider.as_str(),
