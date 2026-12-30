@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { beginAuthentication } from "../../api/authState";
@@ -45,7 +45,11 @@ async function render(overrides: Partial<Args> = {}) {
     setProviderStatuses: noop, setResumeState: noop, setSelectedGuild: noop,
     setSelectedTemplate: noop, setValidating: noop, tr: (_ko, en) => en, ...overrides,
   };
-  function Probe() { actions = useOnboardingWizardActions(args); return null; }
+  function Probe() {
+    const [agents, setAgents] = useState(args.agents);
+    actions = useOnboardingWizardActions({ ...args, agents, setAgents: overrides.setAgents ?? setAgents });
+    return agents.map((agent) => agent.id).join(",");
+  }
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -69,11 +73,14 @@ it("keeps a Korean display name and assigns the ASCII custom-agent fallback", as
 });
 
 it("gives a custom agent an ID no other agent has", async () => {
-  const setAgents = vi.fn();
-  const agents = ["agent-1", "agent-3"].map((id) => ({ id, name: id, description: "", prompt: "", custom: true }));
-  await render({ agents, customName: "요리사", setAgents });
-  await act(async () => { actions.addCustomAgent(); });
-  expect(setAgents.mock.calls[0][0](agents).at(-1).id).toBe("agent-3-2");
+  const setExpandedAgent = vi.fn();
+  await render({ customName: "요리사", setExpandedAgent });
+  await act(async () => actions.addCustomAgent());
+  await act(async () => actions.addCustomAgent());
+  await act(async () => actions.removeAgent("agent-1"));
+  await act(async () => actions.addCustomAgent());
+  expect(container.textContent).toBe("agent-2,agent-1");
+  expect(setExpandedAgent).toHaveBeenLastCalledWith("agent-1");
 });
 
 it("uses ASCII parts of a mixed-language custom name as its ID", async () => {
