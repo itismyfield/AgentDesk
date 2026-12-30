@@ -324,6 +324,23 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     for (const text of ["스크립트를 실행하다 오류가 나서 멈췄어요", "1분 5초", "broken.js", "시작 진단", "마무리 진단"]) expect(details).toContain(text);
   });
 
+  it("shows the same wake check failure in the list and run details", async () => {
+    const reason = "wake check timeout (15s)";
+    const last_run = { id: "run", status: "failed", result_json: { reason } };
+    api.getRoutines.mockResolvedValue([{ ...routine("watch", "enabled"), last_result: reason, last_run }]);
+    api.getRoutineRuns.mockResolvedValue([{
+      ...last_run, routine_id: "watch", error: reason,
+      started_at: "2026-12-27T00:00:00Z", finished_at: "2026-12-27T00:00:15Z",
+    }]);
+    await mount();
+    const button = container.querySelector<HTMLButtonElement>("[data-row=watch]")!;
+    const message = "조건 확인 시간이 15초를 넘었어요.";
+    expect(button.closest("li")!.textContent).toContain(message);
+    await act(async () => button.click());
+    await flush();
+    expect(document.querySelector("[data-testid=routine-run-details]")!.textContent).toContain(message);
+  });
+
   it("shows the skip reason on hover, focus or tap without opening the routine", async () => {
     const last_run = { id: "run", status: "skipped", result_json: { reason: "same_detection" } };
     api.getRoutines.mockResolvedValue([{ ...routine("brief", "enabled"), last_run }]);

@@ -352,16 +352,6 @@ fn decode_tick_agent_context(agent_id: &str, row: &PgRow) -> sqlx::Result<Routin
     })
 }
 
-fn public_tick_failure(_diagnostic: &str, script_ref: &str) -> (String, Option<Value>) {
-    let public_reason = ROUTINE_TICK_ERROR_PUBLIC_REASON.to_string();
-    let result_json = Some(json!({
-        "error": public_reason,
-        "diagnostic_class": ROUTINE_TICK_ERROR_PUBLIC_REASON,
-        "script_ref": script_ref,
-    }));
-    (public_reason, result_json)
-}
-
 fn expired_outcome(claimed: ClaimedRoutineRun) -> RoutineRunOutcome {
     RoutineRunOutcome {
         run_id: claimed.run_id,

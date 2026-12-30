@@ -55,6 +55,7 @@ export async function getRoutineRunArchive(from: string, to: string, date: strin
 }
 
 const ROUTINE_MUTATION = { method: "POST", maxRetries: 0, suppressErrorToast: true } as const;
+const ROUTINE_DEFINITION = { ...ROUTINE_MUTATION, timeoutMs: 30_000 };
 
 export async function pauseRoutine(routineId: string): Promise<RoutineLifecycleResult> {
   return request(`/api/routines/${encodeURIComponent(routineId)}/pause`, ROUTINE_MUTATION, "RoutineLifecycleResult");
@@ -78,13 +79,13 @@ export type RoutineEditFields = RoutineDisplayFields & { execution_mode: string 
 export async function createRoutine(fields: RoutineDisplayFields & {
   script_ref: string; agent_id: string | null; execution_mode: string; schedule: string | null;
 }) {
-  const response = await request("/api/routines", { ...ROUTINE_MUTATION, body: JSON.stringify(fields) }, displayResponse);
+  const response = await request("/api/routines", { ...ROUTINE_DEFINITION, body: JSON.stringify(fields) }, displayResponse);
   return response.routine;
 }
 
 export async function editRoutine(id: string, changes: Partial<RoutineEditFields>) {
   const response = await request(`/api/routines/${encodeURIComponent(id)}`, {
-    ...ROUTINE_MUTATION, method: "PATCH", body: JSON.stringify(changes),
+    ...ROUTINE_DEFINITION, method: "PATCH", body: JSON.stringify(changes),
   }, displayResponse);
   if (response.routine.id !== id) throw new Error("루틴이 일치하지 않아요.");
   return response.routine;
