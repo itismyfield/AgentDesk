@@ -155,7 +155,6 @@ export function connectVoice(input: Binding, ports: Ports) {
     const again = job.state === 'held'
     job.state = 'sending'
     try {
-      job.origin = job.ref
       const reply = read<{ ok: boolean; origin_id: string; turn_id: string }>(`/api/agents/${encodeURIComponent(job.agent)}/handoff`, {
         from_agent_id: agentId, requester_channel_id: channelId, prompt: job.content, origin_id: job.ref, delegation: true, expect_reply: false, requester_key: db.prepare('SELECT key FROM voice_key').get()!.key })
       sends = Promise.allSettled([sends, reply])
@@ -265,7 +264,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     const found = asking ? called(u.text, asking.choices ?? agents, true) : called(u.text, agents)
     const id = found[0]?.id ?? await specialist(scope, u, io, fields())
     if (!valid()) return
-    const job: Job = asking ?? work.add({ ref: reference(u), agent: '', to: '', name: u.text, content: '', state: 'asking', told: 'full' })
+    const job: Job = asking ?? work.add({ ref: reference(u), origin: reference(u), agent: '', to: '', name: u.text, content: '', state: 'asking', told: 'full' })
     job.direct = direct
     if (found.length > 1 || id === 'unlisted') {
       if (found.length) job.choices = found

@@ -11,7 +11,7 @@ export interface Agent { id: string; name?: string; name_ko?: string | null; pee
 interface Input { agent: string; origin: string; channels?: string[] }
 interface Outcome { state: State; turn?: string; result?: string }
 export interface Job extends Partial<Input>, Outcome {
-  ref: string; agent: string; to: string; name?: string; content: string; direct?: boolean; choices?: Agent[]
+  ref: string; origin: string; agent: string; to: string; name?: string; content: string; direct?: boolean; choices?: Agent[]
   message?: string; decision?: string; announced?: boolean; halted?: boolean; quiet?: boolean; told: 'no' | 'queued' | 'part' | 'full'
 }
 export type Task = Partial<Pick<Job, 'to' | 'name' | 'result'>> & { state: State; heard?: boolean }
@@ -186,7 +186,8 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     for (const job of kept) fail(job, dropped, 'declined')
     for (const job of jobs) if (job.state === 'sending') job.halted = true
     const tell = (text = '') => say([text, kept.length ? dropped : ''].join(' ').trim() || absent, 'reply')
-    const [, channel, message] = mine()?.turn?.split(':') ?? ['', channelId, await foreground]
+    const id = await foreground
+    const [, channel, message] = mine()?.turn?.split(':') ?? ['', channelId, id]
     const asked = jobs.findLast(job => job.name && live(job))
     if (!message) return tell(asked && `${held(asked.to)}은 글방 카드에서 멈춰 줘.`)
     const reply = await read<{ ok: boolean }>(`/api/turns/${channel}/cancel`, { expected_message_id: message })
@@ -206,7 +207,6 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
   }
 
   async function check(job: Job) {
-    if (!job.origin) return
     const end = await outcome(read, { agent: job.agent, origin: job.origin, channels: job.channels })
     if (!end || !live(job)) return
     if (job.state === 'sending') sent(job)
