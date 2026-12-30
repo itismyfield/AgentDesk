@@ -1,6 +1,7 @@
 """Exercise real zip/tar artifacts, not copies of packaging implementation."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import io
 import json
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import textwrap
 import unittest
 import zipfile
 from unittest import mock
@@ -27,6 +29,255 @@ import install_runtime_assets as runtime_assets
 
 
 class ReleasePackagingTests(unittest.TestCase):
+    def test_release_dispatch_platforms_and_publish_boundary(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        validation = textwrap.dedent(workflow.split("python - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+        output = Path(self.temp.name) / "outputs"
+
+        for linux_only, publish in [("false", "false"), ("true", "false"), ("true", "true")]:
+            output.write_text("")
+            result = subprocess.run([sys.executable, "-c", validation], cwd=ROOT, capture_output=True, text=True,
+                                    env={**os.environ, "GITHUB_EVENT_NAME": "workflow_dispatch",
+                                         "GITHUB_OUTPUT": str(output), "REQUEST_PUBLISH": publish,
+                                         "REQUEST_LINUX_ONLY": linux_only})
+            data = dict(row.split("=", 1) for row in output.read_text().splitlines())
+            if publish == "true":
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("linux_only", result.stderr)
+                self.assertFalse(data)
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(data["publish"], "false")
+
+    def wsl_fixture(self):
+        self.ignore_private_files()
+        self.head = packaging.git(self.root, "rev-parse", "HEAD").strip()
+        linux = verification.LINUX
+        binary = self.binary("linux")
+        witness = release_source.sidecar(binary)
+        release_source.write(witness, release_source.record(binary, self.head, linux))
+        self.archive = packaging.package(self.root, binary, linux, self.output, profile="release-fast", source_record=witness)
+        stages = verification.NATIVE + verification.PREPARATION + verification.SCENARIOS
+        report = dict(commit=self.head, version="1.2.3", target=linux, sha256=packaging.sha256(self.archive),
+                      run="712", previous=verification.previous_source("b" * 64), rollback_commit=verification.PREVIOUS_COMMIT,
+                      stages=[[name, "pass"] for name in stages])
+        (self.output / f"candidate-{linux}.json").write_text(json.dumps(report))
+        self.site = Path(self.temp.name) / "release"
+        self.installed = self.site / "bin/agentdesk"
+        self.installed.parent.mkdir(parents=True)
+        self.installed.write_bytes(b"old executable")
+        self.old = "a" * 40
+        release_source.write(release_source.sidecar(self.installed), release_source.record(self.installed, self.old, linux))
+        self.status = self.site / "runtime/wsl-follow.json"
+        self.target = self.head
+        self.build = dict(source_sha=self.old, boot_id="first", target=linux)
+        self.events, self.refs, self.restarts = [], {}, []
+
+    def wsl_call(self, args, **kwargs):
+        cmd = Path(args[0]).name
+        stopped = self.fault.startswith("boot") and not self.restarts
+        if cmd == "systemd-notify":
+            self.events.append(args[1])
+            return ""
+        if cmd == "agentdesk":
+            self.assertEqual(args[1:3], ("api", "GET"))
+            path = args[3]
+            if path == "/api/health/detail":
+                self.assertNotIn("AGENTDESK_API_URL", kwargs["env"])
+                if self.build["source_sha"] == self.head:
+                    return dict(boot_incarnation=self.build["boot_id"], running_binary=dict(binary_digest=self.build["sha256"]))
+                busy = self.fault == "boot-build" and "turn" not in self.events
+                self.events.append("turn" if busy else "idle")
+                return dict(global_active=0, global_finalizing=0, providers=[dict(runtime_state_complete=True, active_turns=int(busy))])
+            self.assertEqual(kwargs["env"]["AGENTDESK_API_URL"], "https://hub.invalid")
+            if path == "/api/decision-inbox?status=open&limit=1":
+                return dict(open_count=int(self.fault == "boot"))
+            self.assertEqual(path, "/api/cluster/nodes")
+            nodes = [dict(instance_id=name, status="online", running_build=dict(source_sha=self.target))
+                     for name in ("mac1", "mac2")]
+            online = not stopped and self.fault != "boot-unregistered"
+            nodes.append(dict(instance_id="wsl", status="online" if online else "offline",
+                              active_session_count=0, running_build=self.build))
+            return dict(nodes=nodes)
+        if cmd == "systemctl":
+            self.assertEqual(args[-1], "agentdesk-dcserver.service")
+            if args[2] == "show":
+                return 0 if stopped else 123
+            self.assertEqual(args[2], "start" if stopped else "restart")
+            self.events.append(args[2])
+            record = release_source.verified(release_source.sidecar(self.installed), self.installed)
+            self.restarts.append(record["source_sha"])
+            boot = "first" if self.fault == "registration" else str(len(self.restarts))
+            self.build = dict(record, boot_id=boot)
+            return ""
+        if cmd == "git":
+            if args[1] != "init":
+                ref = args[-1].removeprefix(":")
+                self.assertIn("--force-with-lease=" + ref + ":" + self.refs[ref], args)
+                self.refs.pop(ref)
+                self.events.append("delete")
+            return ""
+        self.assertEqual(cmd, "gh")
+        if args[1] == "run":
+            self.assertEqual(args[3], "712")
+            self.events.append(args[2])
+            if args[2] == "watch":
+                self.assertIn("--exit-status", args)
+                if self.fault == "cancel":
+                    raise subprocess.CalledProcessError(1, args)
+                if self.fault != "moved":
+                    self.target = self.head
+            else:
+                self.assertEqual(args[2], "download")
+                shutil.copytree(self.output, args[args.index("--dir") + 1], dirs_exist_ok=True)
+            return ""
+        path = args[4].removeprefix("repos/itismyfield/AgentDesk/")
+        repo = dict(full_name="itismyfield/AgentDesk")
+        row = dict(repository=repo, head_repository=repo, name="Release", path=".github/workflows/release.yml",
+                   id=712, status="completed", conclusion="success", event="workflow_dispatch", head_sha=self.head)
+        if path.startswith("compare/"):
+            return dict(status="behind" if self.fault == "older" and path.endswith(self.head) else "ahead")
+        if path.startswith("actions/workflows/release.yml/runs?"):
+            return dict(workflow_runs=[row] if self.fault in ("reuse", "boot") else [])
+        if path.startswith("actions/runs/712/artifacts?"):
+            return dict(artifacts=[dict(name="agentdesk-" + verification.LINUX, expired=False)])
+        if path == "actions/runs/712":
+            return dict(row, head_branch=self.branch, head_sha=self.old if self.fault == "wrong-run" else self.requested)
+        if path.startswith("git/matching-refs/"):
+            if self.fault == "interrupted":
+                raise subprocess.CalledProcessError(1, args)
+            if self.fault == "moved":
+                self.refs["refs/heads/" + self.branch] = self.old
+            return [dict(ref=key, object=dict(sha=value)) for key, value in self.refs.items()]
+        payload = json.loads(kwargs["input"])
+        if path == "git/refs":
+            self.events.append("create")
+            if self.fault == "permission":
+                raise subprocess.CalledProcessError(1, args, stderr="HTTP 403")
+            self.assertEqual(payload["sha"], self.target)
+            self.refs[payload["ref"]] = payload["sha"]
+            return payload
+        self.assertEqual(path, "actions/workflows/release.yml/dispatches")
+        self.assertEqual(payload["inputs"], dict(publish=False, linux_only=True))
+        self.branch = payload["ref"]
+        self.requested = self.refs["refs/heads/" + self.branch]
+        self.events.append(self.requested)
+        if self.fault == "dispatch":
+            raise subprocess.CalledProcessError(1, args)
+        return dict(workflow_run_id=712)
+
+    def run_wsl(self, fault="", failure=None):
+        self.fault = fault
+        script = ROOT / "scripts/wsl-follow-release.sh"
+        program = script.read_text().split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+        env = dict(AGENTDESK_ROOT_DIR=str(self.site), AGENTDESK_WSL_HUB_URL="https://hub.invalid",
+                   AGENTDESK_WSL_MACS="mac1 mac2", AGENTDESK_WSL_NODE_ID="wsl")
+        if fault.startswith("boot"):
+            env["NOTIFY_SOCKET"] = "/fixture"
+
+        def command(args, **kwargs):
+            result = self.wsl_call(args, **kwargs)
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(result))
+
+        with (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "argv", ["-", str(script.parent)]),
+              mock.patch.object(sys, "path", sys.path.copy()), mock.patch.object(sys, "stderr", io.StringIO()),
+              mock.patch("time.sleep", side_effect=[None] * 64), mock.patch.object(subprocess, "run", command),
+              self.assertRaisesRegex(SystemExit, failure) if failure else nullcontext()):
+            exec(compile(program, str(script), "exec"), {})
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_busy_then_idempotent(self):
+        self.wsl_fixture()
+        self.run_wsl("boot-build")
+        self.assertLess(self.events.index("--ready"), self.events.index("start"))
+        self.assertLess(self.events.index("start"), self.events.index("create"))
+        self.assertLess(self.events.index("watch"), self.events.index("download"))
+        self.assertLess(self.events.index("turn"), self.events.index("idle"))
+        self.assertLess(self.events.index("idle"), self.events.index("restart"))
+        self.assertFalse(self.refs)
+        self.assertEqual(self.restarts, [self.old, self.head])
+        self.assertEqual(self.installed.read_bytes(), self.binary("linux").read_bytes())
+        self.assertEqual(json.loads((self.site / "runtime/release-source.json").read_text())["repo_head"], self.head)
+        self.events.clear()
+        self.run_wsl()
+        self.assertEqual(self.events, [])
+        self.assertFalse(self.status.exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_rechecks_target_before_download(self):
+        self.wsl_fixture()
+        self.target = "c" * 40
+        self.run_wsl()
+        self.assertIn("c" * 40, self.events)
+        self.assertLess(self.events.index(self.head), self.events.index("download"))
+        self.assertFalse(self.refs)
+        self.assertEqual(self.events.count("download"), 1)
+        self.assertEqual(self.restarts, [self.head])
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_offline_boot_updates_before_server_start(self):
+        self.wsl_fixture()
+        self.run_wsl("boot")
+        self.assertEqual(self.restarts, [self.head])
+        self.assertLess(self.events.index("--ready"), self.events.index("start"))
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_unregistered_old_server(self):
+        self.wsl_fixture()
+        self.run_wsl("boot-unregistered", "not registered with hub")
+        self.assertEqual(self.restarts, [self.old])
+        self.assertIn("not registered with hub", json.loads(self.status.read_text())["reason"])
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_rejects_corruption_and_downgrade(self):
+        self.wsl_fixture()
+        self.run_wsl("older", "downgrade")
+        self.assertFalse(self.events)
+        self.archive.write_bytes(self.archive.read_bytes() + b"changed")
+        self.run_wsl("reuse", "checksum mismatch")
+        self.assertEqual(self.events, ["download", "download"])
+        self.assertEqual(json.loads(self.status.read_text())["attempts"], 2)
+        self.assertEqual(self.installed.read_bytes(), b"old executable")
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_restores_on_stale_registration(self):
+        self.wsl_fixture()
+        self.run_wsl("registration", "did not register")
+        self.assertEqual(self.restarts, [self.head, self.old] * 2)
+        self.assertEqual(self.installed.read_bytes(), b"old executable")
+        self.assertFalse((self.site / "runtime/release-source.json").exists())
+        self.assertIn("did not register", json.loads(self.status.read_text())["reason"])
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_cleanup_on_denial_cancel_and_next_boot(self):
+        self.wsl_fixture()
+        self.run_wsl("permission", "existing gh login")
+        self.assertEqual(self.events, ["create"])
+        self.run_wsl("cancel", "watch")
+        self.assertFalse(self.refs)
+        self.assertEqual(self.events.count("delete"), 2)
+        self.run_wsl("dispatch", "dispatches")
+        self.assertFalse(self.refs)
+        self.run_wsl("wrong-run", "release run mismatch")
+        self.assertFalse(self.refs)
+        self.assertNotIn("download", self.events)
+        self.run_wsl("interrupted", "matching-refs")
+        self.assertEqual(len(self.refs), 1)
+        self.refs["refs/heads/operator"] = self.head
+        self.run_wsl("reuse")
+        self.assertEqual(self.refs, {"refs/heads/operator": self.head})
+        self.assertEqual(self.restarts, [self.head])
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_preserves_moved_ref_and_rejects_wrong_archive_commit(self):
+        self.wsl_fixture()
+        self.target = "c" * 40
+        self.run_wsl("moved", "does not match the publishing commit")
+        self.assertEqual(self.refs["refs/heads/" + self.branch], self.old)
+        self.assertNotIn("delete", self.events)
+        self.assertFalse(self.restarts)
+        self.assertEqual(self.installed.read_bytes(), b"old executable")
+
     @classmethod
     def setUpClass(cls):
         seed = tempfile.TemporaryDirectory()

@@ -83,9 +83,10 @@ pub(super) async fn notify_blocked_intake(
             crate::services::chat::actions::node::choice::STREAM_REQUIRED.to_owned()
         }
         IntakeBlockedReason::ExternalSessionUnbound => UNBOUND.1.to_owned(),
-        IntakeBlockedReason::WriterStartupFailed => {
-            "대화를 시작하지 못했어요. 잠시 뒤 다시 보내 주세요.".to_owned()
-        }
+        IntakeBlockedReason::WriterStartupFailed => match submission.origin {
+            super::IntakeOrigin::QueuedDrain(_) => START_FAILED.1.to_owned(),
+            _ => "대화를 시작하지 못했어요. 잠시 뒤 다시 보내 주세요.".to_owned(),
+        },
         IntakeBlockedReason::AttachmentPending { detail } => {
             tracing::warn!(provider, channel_id = channel.get(), %detail, "attachment preparation deferred");
             "파일을 기다리고 있어요. 따로 하실 일은 없어요.".to_owned()
