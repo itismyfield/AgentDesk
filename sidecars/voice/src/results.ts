@@ -6,7 +6,7 @@ export interface Target { agentId: string; channelId: string; parentId?: string 
 export type Speech = 'notice' | 'reply' | 'result' | 'progress'
 export type Api = (path: string, init: RequestInit, before?: () => void) => Promise<Response>
 export type Read = <T>(path: string, body?: object) => Promise<T>
-export type State = 'asking' | 'waiting' | 'held' | 'sending' | 'sent' | 'running' | 'done' | 'failed'
+export type State = 'judging' | 'asking' | 'waiting' | 'held' | 'sending' | 'sent' | 'running' | 'done' | 'failed'
 export interface Agent { id: string; name?: string; name_ko?: string | null }
 interface Input { agent: string; origin: string; channels?: string[] }
 interface Outcome { state: State; turn?: string; result?: string }
@@ -66,6 +66,7 @@ export function statusText(tasks: Task[]) {
   if (tasks.some(task => task.state === 'running')) return running
   if (last.state === 'waiting') return '결정 글에서 승인을 기다리고 있어.'
   if (last.state === 'held') return later
+  if (last.state === 'judging') return '아직 맡기기 전이야. 바로 맡겨도 되는 일인지 보고 있어.'
   return last.state === 'done' || last.state === 'failed' ? report({ to: '', ...last }) : handed
 }
 
@@ -87,10 +88,10 @@ export async function outcome(read: Read, { agent, origin, channels }: Input, re
 
 export async function leftover(db: DatabaseSync, read: Read, live: string, bound: string, card: (ref: string, title: string, text: string) => Promise<void>) {
   const rows = db.prepare(`SELECT ref,agent,content,state FROM recent_voice_requests
-    WHERE state IN ('accepted','held') AND created>voice_now()-86400 AND substr(ref,1,length(?))<>?`).all(live, live) as { ref: string; agent: string; content: string; state: string }[]
+    WHERE state IN ('accepted','held','judging') AND created>voice_now()-86400 AND substr(ref,1,length(?))<>?`).all(live, live) as { ref: string; agent: string; content: string; state: string }[]
   let open = 0
   for (const { ref, agent, content, state } of rows) {
-    const end: Outcome | undefined = state === 'held' ? { state: 'failed', result: '통화가 끝나서 보내지 않았어.' } : await outcome(read, { agent, origin: ref }).catch(() => undefined)
+    const end: Outcome | undefined = state !== 'accepted' ? { state: 'failed', result: '통화가 끝나서 보내지 않았어.' } : await outcome(read, { agent, origin: ref }).catch(() => undefined)
     const finished = end?.state === 'done' || end?.state === 'failed'
     const posted = finished && await (async () => {
       const list = await read<{ agents: Agent[] } | null>('/api/agents')
@@ -208,7 +209,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
 
   async function cancel(foreground: Promise<string | undefined>, close: (job: Job) => unknown) {
     const going = jobs.filter(job => job.state === 'sending' && job.halted !== undefined)
-    const kept = jobs.filter(job => job.state === 'held' || job.state === 'waiting')
+    const kept = jobs.filter(job => ['judging', 'held', 'waiting'].includes(job.state))
     for (const job of [...going, ...kept]) {
       job.halted = true
       if (job.state === 'waiting') void close(job)
