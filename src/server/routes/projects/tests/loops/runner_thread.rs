@@ -507,7 +507,12 @@ async fn resume_thread(fail_activation: bool) {
     assert_eq!(runs[1]["evidence"]["thread_id"], thread);
     let writer = writer.unwrap();
     assert!(runs[1]["evidence"]["turn_id"].is_null());
-    assert!(runs[1]["evidence"]["error"].is_string());
+    assert_eq!(
+        runs[1]["evidence"]["error"],
+        "공식 통신 프로그램이 설치되어 있지 않아요."
+    );
+    let started = root.join("claude.started");
+    assert!(!started.try_exists().unwrap());
     let mailbox = shared.mailbox(child.into());
     assert!(
         chat::queue::waiting_inputs::list_waiting_inputs(&mailbox)
@@ -517,6 +522,10 @@ async fn resume_thread(fail_activation: bool) {
     );
     install();
     wake_engine(&world, tick_engine(&world, Some(registry.clone()))).await;
+    let resumed = world.runs(&item).await;
+    assert_eq!(resumed.len(), 2);
+    assert_eq!(resumed[1]["id"], runs[1]["id"]);
+    assert_eq!(resumed[1]["evidence"]["thread_id"], thread);
     poll_within(
         async || {
             host::channel_accepts(child)
@@ -535,8 +544,8 @@ async fn resume_thread(fail_activation: bool) {
     );
     let received = poll_within(
         async || {
-            let line = std::fs::read_to_string(root.join("claude.started"))
-                .map_err(|e| format!("{e}: {}", runs[1]["evidence"]["error"]))?;
+            let line = std::fs::read_to_string(&started)
+                .map_err(|e| format!("{e}: {}", resumed[1]["evidence"]["error"]))?;
             serde_json::from_str::<Value>(&line).map_err(|e| e.to_string())
         },
         WAIT_CAP,
