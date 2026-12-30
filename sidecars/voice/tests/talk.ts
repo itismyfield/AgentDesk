@@ -20,7 +20,7 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
   mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.UTC(2026, 11, 10) })
   using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-talk-'))
   using db = openVoiceDb(dir.path)
-  const sounds: Sound[] = [], posts: { bot: string; content: string }[] = [], cancels: object[] = [], requests: number[] = []
+  const sounds: Sound[] = [], posts: { bot: string; content: string }[] = [], cancels: object[] = [], handoffs: object[] = [], requests: number[] = []
   const texts: string[] = [], decisions: Record<string, unknown>[] = []
   let now = 0, playing: { frame: VoiceFrame; sent: number } | undefined
   const later = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms) })
@@ -33,6 +33,7 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
       await later(decideMs)
       return Response.json({ answer: body.options.some(([key]: string[]) => key === intent) ? intent : 'chat', confidence: 1 })
     }
+    if (path.endsWith('/handoff')) { handoffs.push(body); return Response.json({ ok: true, origin_id: body.origin_id }) }
     if (path === '/api/discord/send') { posts.push(body); return Response.json({ ok: true, ...body, message_id: job }) }
     if (path === '/api/decisions') {
       const at = now
@@ -42,6 +43,7 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
     }
     if (path.startsWith('/api/decisions')) return Response.json(decisions.at(-1))
     if (path.endsWith('/cancel')) { cancels.push(body); return Response.json({ ok: true }) }
+    if (path === '/api/agents') return Response.json({ agents: [{ id: 'agent', name: 'agent' }] })
     if (path.endsWith('/watcher-state'))
       return Response.json({ mailbox_active_user_msg_id: job, relay_health: { channel_id: channel, active_turn: 'foreground' } })
     return new Response(null, { status: 404 })
@@ -55,16 +57,15 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
       if (previous) void session.receive({ type: 'playbackStopped', generation: 1, userId: previous.frame.userId, reason: 'interrupted' })
     }, play(frame) { playing = { frame, sent: 0 }; return true } },
     async *interaction(_, request, signal) {
-      if (request.response_format.type === 'text') {
-        await later(wait.write)
-        const asked = find(JSON.parse(request.input).request)
-        yield { type: 'text', text: asked.map(line => line.reply?.(request.input) ?? `${line.id} 답이야. ${line.id} 끝이야.`).join(' ') }
-      } else {
-        requests.push(now)
-        await later(wait.speak)
-        yield { type: 'audio', pcm16: Buffer.from(new Int16Array(request.input.length * 2400).fill(texts.push(request.input)).buffer) }
-      }
+      await later(wait.write)
+      const asked = find(JSON.parse(request.input).request)
+      yield { type: 'text', text: asked.map(line => line.reply?.(request.input) ?? `${line.id} 답이야. ${line.id} 끝이야.`).join(' ') }
       if (!signal.aborted) yield { type: 'complete', usage }
+    },
+    async *speech(text) {
+      requests.push(now)
+      await later(wait.speak)
+      yield { type: 'audio', pcm16: Buffer.from(new Int16Array(text.length * 2400).fill(texts.push(text)).buffer) }
     },
     prepared: prepareModels({
       async detect(pcm: Buffer): Promise<[number, Buffer][]> { return pcm.length ? [[Number(pcm.some(Boolean)), pcm]] : [] },
@@ -100,7 +101,7 @@ export async function talk(lines: Line[], seconds: number, slow = {}) {
       await setImmediate()
     }
     const timing = db.prepare("SELECT name FROM sqlite_master WHERE name='voice_answers'").get() ? db.prepare('SELECT * FROM voice_answers').all() : []
-    return { sounds, posts, cancels, decisions, requests, timing }
+    return { sounds, posts, cancels, handoffs, decisions, requests, timing }
   } finally {
     await session.leave()
     mock.timers.reset()
@@ -129,6 +130,6 @@ if (import.meta.main) {
     resumedAfterMs: Object.fromEntries(resumed), tasks: Object.fromEntries(tasks),
     slow: Object.fromEntries(asked.flatMap((line, i) => replies[i]! / 1000 - line.at - line.length > 5 ? [[line.id, Math.round(replies[i]! / 10 - (line.at + line.length) * 100) / 100]] : [])),
     seconds: { median: late[late.length >> 1], p95: late[Math.ceil(late.length * 0.95) - 1], max: late.at(-1) },
-    cancels: result.cancels.length, decisions: result.decisions.length, commands: result.posts.filter(p => p.bot === 'command').length,
+    cancels: result.cancels.length, decisions: result.decisions.length, commands: result.handoffs.length,
     speechRequests: result.requests.length, busiestMinute: Math.max(...result.requests.map(t => result.requests.filter(x => x > t - 60_000 && x <= t).length)) }, null, 1))
 }

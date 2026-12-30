@@ -201,18 +201,19 @@ pub async fn delegation_worker(
     agent: &str,
     prepared: &mut HandoffOrigin,
     own_thread: bool,
-) -> Result<Option<ThreadWorker>, (u16, &'static str)> {
+    requester_key: Option<&str>,
+) -> Result<(Option<ThreadWorker>, Option<String>), (u16, &'static str)> {
     use crate::services::agents::delegation::thread_worker::{
         is_thread_worker, reuse_thread_worker, worker_channels,
     };
     let Some(request) = &prepared.delegation else {
-        return Ok(None);
+        return Ok((None, None));
     };
     if own_thread
         && let Some(tx) = &mut prepared.route
         && let Some(worker) = reuse_thread_worker(tx, prepared.metadata.as_ref()).await?
     {
-        return Ok(Some(worker));
+        return Ok((Some(worker), None));
     }
     let denied = (403, "delegation_worker_cannot_delegate");
     let requester = request.origin.requester_channel;
@@ -223,14 +224,14 @@ pub async fn delegation_worker(
         return Err(denied);
     }
     if turn_running(requester).await? {
-        return Ok(None);
+        return Ok((None, None));
     }
-    for channel in worker_channels(pool, agent).await? {
+    for channel in worker_channels(pool, agent, requester_key).await? {
         if turn_running(channel).await? {
             return Err(denied);
         }
     }
-    Ok(None)
+    Ok((None, requester_key.map(str::to_owned)))
 }
 
 pub async fn handoff_parent_turn_id(

@@ -258,7 +258,9 @@ impl TurnSummaryRun {
     }
 
     pub(super) fn assistant(&mut self, value: &Value, offset: u64) {
-        if self.provider != ShadowProvider::Claude || value["isSidechain"] == true {
+        if self.provider != ShadowProvider::Claude
+            || crate::services::tui_turn_state::claude_sidechain_record(value)
+        {
             return;
         }
         if self.open.is_none() && !claude_resume_chrome_row(value) {

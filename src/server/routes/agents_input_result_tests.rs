@@ -871,7 +871,8 @@ async fn remote_delegation(stop: bool) {
     let delegate = async |from: &str, origin: Option<&str>, prompt: &str| {
         let body = serde_json::from_value(json!({
             "from_agent_id":"work", "requester_channel_id":from, "delegation":origin.is_some(),
-            "parent_turn_id":format!("discord:{from}:123"), "prompt":prompt, "origin_id":origin
+            "parent_turn_id":format!("discord:{from}:123"), "prompt":prompt, "origin_id":origin,
+            "requester_key":origin.map(|_| "caller key")
         }))
         .unwrap();
         let (status, axum::Json(response)) = Box::pin(super::super::agents::agent_handoff(
@@ -958,6 +959,11 @@ async fn remote_delegation(stop: bool) {
     );
     let detail: Value = sqlx::query_scalar("SELECT detail FROM audit_logs WHERE entity_type='delegation_target' AND detail->>'original'='reverse-7340821' ORDER BY id LIMIT 1")
         .fetch_one(&pool).await.unwrap();
+    assert!(response.get("requester_key").is_none(), "{response}");
+    assert_eq!(
+        detail["requester_key"],
+        crate::services::agents::delegation::thread_worker::key_hash("caller key")
+    );
     assert_eq!(&detail["card"]["id"], card);
     assert_eq!(detail["card"]["parent"], 7_340_822);
     assert_eq!(detail["parent_turn_id"], "discord:7340829:123");

@@ -360,6 +360,31 @@ pub(super) async fn prepare_replacement(
     Ok(replacement)
 }
 
+pub(super) async fn posted_part(
+    pool: &PgPool,
+    scope: &TaskCardScope,
+) -> Result<Option<(String, u64)>, String> {
+    let row = sqlx::query(
+        "SELECT bot_key, discord_message_id FROM task_notification_card_state
+          WHERE channel_id=$1 AND provider=$2 AND session_key=$3 AND event_key=$4
+          AND delivery_state='card_posted'",
+    )
+    .bind(db_id(scope.channel_id, "channel_id")?)
+    .bind(&scope.provider)
+    .bind(&scope.session_key)
+    .bind(&scope.event_key)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    row.map(|row| {
+        Ok((
+            row.get("bot_key"),
+            message_id(row.get("discord_message_id"))?,
+        ))
+    })
+    .transpose()
+}
+
 fn db_id(id: u64, field: &str) -> Result<i64, String> {
     i64::try_from(id).map_err(|_| format!("{field} {id} exceeds PostgreSQL BIGINT"))
 }

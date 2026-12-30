@@ -264,6 +264,15 @@ impl TaskCardTransport for FakeTransport {
         Ok(message_id)
     }
 
+    async fn delete_card(
+        &self,
+        _bot: &CardBot,
+        _channel: u64,
+        _message_id: u64,
+    ) -> Result<(), TaskCardTransportError> {
+        panic!("unexpected task card removal")
+    }
+
     async fn reconcile_card_post(
         &self,
         _bot: &CardBot,

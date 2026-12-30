@@ -37,7 +37,21 @@ pub(crate) fn split_payload(
     match content {
         UnitContent::Payload(text)
         | UnitContent::Progress(text)
-        | UnitContent::PayloadIfStarted(text) => (split_for_shadow(text.trim()), false),
+        | UnitContent::PayloadIfStarted(text) => {
+            let text = text.trim();
+            let pieces = if identity_version < super::BODY_NEWLINE_VERSION {
+                split_for_shadow(text)
+            } else {
+                crate::domain::message_split::split_message(text)
+                    .into_iter()
+                    .map(|piece| {
+                        let units = discord_message_units(&piece);
+                        (piece, units)
+                    })
+                    .collect()
+            };
+            (pieces, false)
+        }
         UnitContent::Thinking(text) => split_thinking(text, identity_version),
         UnitContent::Excluded(_) => (Vec::new(), false),
     }
