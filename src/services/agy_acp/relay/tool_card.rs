@@ -1,4 +1,4 @@
-use super::Tool;
+use super::{Phase, Tool, TurnOutput};
 use crate::domain::tool_summary::code_mode::is_script_command;
 use crate::domain::tool_summary::{
     class, description_text, safe_tool_summary, shell_comment_split,
@@ -6,6 +6,44 @@ use crate::domain::tool_summary::{
 use crate::services::agy_acp::dialect::Dialect;
 use crate::services::tui_o::writer::ActivityTools;
 use serde_json::{Value, json};
+
+impl TurnOutput {
+    pub(super) fn subagent_call(&mut self, update: &Value, phase: Phase) -> Option<Value> {
+        let session = update["sessionId"].as_str().filter(|id| !id.is_empty())?;
+        let id = format!("subagent:{session}");
+        let state = &update["state"];
+        let status = match state["state"].as_str() {
+            None if phase == Phase::Live
+                && state.is_null()
+                && update["capabilities"] == json!({})
+                && !self.tools.contains_key(&id) =>
+            {
+                "pending"
+            }
+            Some("running" | "requires_action") if phase == Phase::Live => {
+                if let Some(tool) = self.tools.get_mut(&id) {
+                    tool.ended = None;
+                    tool.recorded_status = None;
+                }
+                "in_progress"
+            }
+            Some("idle" | "unknown") if self.open_tools.contains(&id) => {
+                match state["stopReason"].as_str() {
+                    _ if phase == Phase::AfterStop || state["state"] == "unknown" => "cancelled",
+                    Some("end_turn") => "completed",
+                    Some("error") => "failed",
+                    Some("cancelled") => "cancelled",
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        Some(json!({
+            "sessionUpdate":"tool_call", "toolCallId":id,
+            "name":"spawn_agent", "status":status
+        }))
+    }
+}
 
 impl Tool {
     pub(super) fn summary_input(&self) -> String {
