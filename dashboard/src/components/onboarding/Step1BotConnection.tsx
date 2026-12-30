@@ -1,6 +1,7 @@
 import { ArrowUpRight, ChevronRight, Plus } from "lucide-react";
 import { useId, type Dispatch, type RefObject, type SetStateAction } from "react";
 
+import { NEW_TOKEN_INPUT_SEMANTICS } from "../../lib/credentialInputSemantics";
 import { Cap, StatusDot, cn } from "../common/KitPrimitives";
 import type { BotInfo, ProviderBotEntry } from "../onboardingDraft";
 import {
@@ -23,14 +24,6 @@ import {
 } from "./OnboardingWizardSections";
 
 type Tr = (ko: string, en: string) => string;
-
-const TOKEN_INPUT_SEMANTICS = {
-  autoCapitalize: "none",
-  autoComplete: "new-password",
-  autoCorrect: "off",
-  "data-1p-ignore": "true",
-  spellCheck: false,
-} as const;
 
 interface Step1BotConnectionProps {
   commandBotInfo: BotInfo | null;
@@ -96,7 +89,7 @@ export function Step1BotConnection({
     const messageId = `${id}-${key}`;
     return (
       <>
-        <input type="password" disabled={validating} {...TOKEN_INPUT_SEMANTICS}
+        <input type="password" disabled={validating} {...NEW_TOKEN_INPUT_SEMANTICS}
           aria-label={label} placeholder={placeholder} value={value} onChange={(event) => set(event.target.value)}
           aria-invalid={problem ? true : undefined} aria-describedby={problem ? messageId : undefined}
           className={inputStyle} style={{ borderColor: borderInput }} />
