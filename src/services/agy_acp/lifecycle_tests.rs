@@ -196,10 +196,11 @@ mod recorded_relay {
             .unwrap()
     }
 
-    fn assert_thread(path: Option<&str>, expected: &PreparedIncarnation) {
-        let path = Path::new(path.expect("provider child has no binding context"));
-        assert_eq!(path, expected.path);
-        let context = crate::config::test_instance::read_json_for_test(path).unwrap();
+    fn assert_thread(env: &str, expected: &PreparedIncarnation) {
+        let key = format!("{CONTEXT_ENV}=");
+        let paths = env.lines().filter_map(|line| line.strip_prefix(&key));
+        assert!(paths.map(Path::new).eq([expected.path.as_path()]));
+        let context = crate::config::test_instance::read_json_for_test(&expected.path).unwrap();
         assert_eq!(context["channel_id"], 41);
         assert_eq!(context["tmux_session"], expected.context.tmux_session);
     }
@@ -351,6 +352,7 @@ mod recorded_relay {
         let captured = std::fs::read_to_string(root.join("agy-env")).unwrap();
         let launches: Vec<_> = captured.split("ADK_CHILD acp\n").collect();
         assert_eq!(launches.len(), 2);
+        assert_thread(launches[1], &thread);
         let values: BTreeMap<_, _> = launches[1]
             .lines()
             .filter_map(|line| line.split_once('='))
@@ -358,7 +360,6 @@ mod recorded_relay {
         let tmp = root.join("agy_acp/41/tmp");
         assert_eq!(values.get("TMPDIR").copied(), tmp.to_str());
         assert_eq!(values.get("AGY_CLI_DISABLE_AUTO_UPDATE"), Some(&"1"));
-        assert_thread(values.get(CONTEXT_ENV).copied(), &thread);
         for key in AMBIENT.into_iter().chain(["HC_FUTURE_KEY"]) {
             assert!(!values.contains_key(key), "unexpected child key: {key}");
         }
@@ -453,15 +454,11 @@ mod recorded_relay {
                         .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
                 };
                 assert_eq!(value(cli), root.join("agy").to_str());
-                assert_thread(value(CONTEXT_ENV), &thread);
+                assert_thread(&seen, &thread);
                 if dialect == Dialect::Codex {
                     let log = std::fs::read_to_string(root.join("agy-env")).unwrap();
                     let (_, server) = log.rsplit_once("ADK_CHILD app-server\n").unwrap();
-                    let key = format!("{CONTEXT_ENV}=");
-                    assert_thread(
-                        server.lines().find_map(|line| line.strip_prefix(&key)),
-                        &thread,
-                    );
+                    assert_thread(server, &thread);
                 }
                 for name in AMBIENT {
                     let selected = account.filter(|_| name == key);
