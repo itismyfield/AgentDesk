@@ -1,41 +1,27 @@
-#[cfg(unix)]
 use same_file::Handle;
 use std::fs;
 use std::io;
 use std::path::Path;
 
 pub struct DeliveryRecordLock {
-    #[cfg(unix)]
     handle: Handle,
-    #[cfg(not(unix))]
-    _file: fs::File,
 }
 
 impl Drop for DeliveryRecordLock {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-            let _ = unsafe { libc::flock(self.handle.as_raw_fd(), libc::LOCK_UN) };
-        }
+        let _ = self.handle.as_file().unlock();
     }
 }
 
 pub fn lock_record_path(record_path: &Path) -> Result<DeliveryRecordLock, String> {
-    let lock_path = record_path.with_extension("json.lock");
-    if let Some(parent) = lock_path.parent() {
+    lock_path(&record_path.with_extension("json.lock"))
+}
+
+pub(super) fn lock_path(path: &Path) -> Result<DeliveryRecordLock, String> {
+    if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    #[cfg(unix)]
-    {
-        lock_sidecar(&lock_path, || {}).map_err(|e| e.to_string())
-    }
-    #[cfg(not(unix))]
-    {
-        open_sidecar(&lock_path, true)
-            .map(|file| DeliveryRecordLock { _file: file })
-            .map_err(|e| e.to_string())
-    }
+    lock_sidecar(path, || {}).map_err(|e| e.to_string())
 }
 
 fn open_sidecar(lock_path: &Path, create: bool) -> io::Result<fs::File> {
@@ -47,24 +33,17 @@ fn open_sidecar(lock_path: &Path, create: bool) -> io::Result<fs::File> {
         .open(lock_path)
 }
 
-#[cfg(unix)]
 pub(super) fn lock_sidecar(
     lock_path: &Path,
     mut after_open: impl FnMut(),
 ) -> io::Result<DeliveryRecordLock> {
-    use std::os::fd::AsRawFd;
-
     const MAX_ATTEMPTS: usize = 8;
 
     for _ in 0..MAX_ATTEMPTS {
         let file = open_sidecar(lock_path, true)?;
         after_open();
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-        if rc != 0 {
-            return Err(io::Error::last_os_error());
-        }
-
         let handle = Handle::from_file(file)?;
+        handle.as_file().lock()?;
         match open_sidecar(lock_path, false).and_then(Handle::from_file) {
             Ok(current) if current == handle => return Ok(DeliveryRecordLock { handle }),
             Ok(_) => {}
@@ -76,8 +55,4 @@ pub(super) fn lock_sidecar(
         "record lock sidecar changed during all {MAX_ATTEMPTS} attempts: {}",
         lock_path.display()
     )))
-}
-
-pub fn open_lock_sidecar(path: &Path) -> Result<fs::File, String> {
-    open_sidecar(path, true).map_err(|error| error.to_string())
 }

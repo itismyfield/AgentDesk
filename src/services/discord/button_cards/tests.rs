@@ -858,8 +858,10 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
         .unanswered_input_notice(channel, message + 1, Some(original("", message + 1)))
         .await
         .unwrap();
+    let mut bot = original("명령봇의 글", message + 2);
+    bot.author_is_bot = true;
     shared
-        .unanswered_input_notice(channel, message + 2, None)
+        .unanswered_input_notice(channel, message + 2, Some(bot))
         .await
         .unwrap();
     let ids = [message + 3, message + 4];
@@ -893,6 +895,7 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
             && !shown.contains("reply to 456")
     );
     assert!(posts[2].to_string().contains("첨부") && buttons(&posts[2]).len() == 1);
+    assert!(posts[3].to_string().contains("명령봇의 글") && buttons(&posts[3]).is_empty());
     assert!(
         posts[3]
             .to_string()
@@ -1556,11 +1559,13 @@ fn check_discord_pick() {
                 reply["content"]
                     .as_str()
                     .unwrap()
-                    .contains("선택을 받았어요"),
+                    .contains("답을 전달하는 중이에요"),
                 accepted,
                 "{user} {guild} {bot}"
             );
         }
+        let sending = desk.card(Method::PATCH, 1, "답을 전달하는 중이에요.").await;
+        assert!(!sending.to_string().contains("접수"));
         desk.closed_with(1, "‘거절’ 답을 접수했어요").await;
         assert_eq!(
             hook.await.unwrap()["hookSpecificOutput"]["decision"]["behavior"],
@@ -1911,6 +1916,11 @@ fn permission_reconnect(forged: bool) {
                         assert!(hook.try_wait().unwrap().is_none());
                         assert_eq!(buttons(&desk.shown(1).await), buttons(&card));
                         desk.hook("Stop", "", None, json!({})).await;
+                        desk.closed_with(
+                            1,
+                            "카드 대기가 끝났어요. 창이 남아 있으면 터미널에서 답해 주세요.",
+                        )
+                        .await;
                     } else {
                         assert!(card.to_string().contains("attachment://command.txt"));
                         assert_eq!(
@@ -1920,6 +1930,7 @@ fn permission_reconnect(forged: bool) {
                         assert!(!desk.press(1, &old, 0).await);
                         assert!(desk.press(1, &card, 1).await);
                         assert!(!desk.press(1, &card, 0).await);
+                        desk.closed_with(1, "attachment://command.txt").await;
                     }
                 }
             }
@@ -2037,7 +2048,11 @@ fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
             assert!(!second.is_finished());
             second.abort();
             let _ = second.await;
-            desk.disabled(2).await;
+            desk.closed_with(
+                2,
+                "창을 더 확인할 수 없어 닫았어요. 터미널에서 답해 주세요.",
+            )
+            .await;
             let third = desk.permission("Bash", input);
             let last = desk.shown(3).await;
             assert!(!desk.press(2, &next, 0).await);
@@ -2681,7 +2696,7 @@ E
                     assert!(!detail.contains(*word) && !shown.contains(*word), "{word}");
                 }
             }
-            assert!(shown.contains(description) && shown.contains("이유"));
+            assert!(shown.contains(description) && !shown.contains("묻는 이유"));
             if id < 3 {
                 assert!(shown.contains("가린 내용 없음"));
             } else {
@@ -2785,13 +2800,27 @@ fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
         );
         assert!(card.to_string().contains("echo before TOKEN=***"));
         assert!(!desk.press(8, &card, 0).await);
-        desk.discord.lock().unwrap().upload = Some(upload);
+        for (path, value) in [
+            ("/file/attachment_id", Value::Null),
+            ("/name", json!("wrong.txt")),
+            ("/size", json!(upload.1.chars().count())),
+        ] {
+            let mut changed = upload.clone();
+            *changed.2[0]["components"][2].pointer_mut(path).unwrap() = value;
+            desk.discord.lock().unwrap().upload = Some(changed);
+            assert!(!desk.press(8, &card, 0).await, "{path}");
+        }
+        let mut minimal = upload;
+        let file = minimal.2[0]["components"][2].as_object_mut().unwrap();
+        file.remove("name");
+        file.remove("size");
+        desk.discord.lock().unwrap().upload = Some(minimal);
         assert!(desk.press(8, &card, 0).await);
         assert_eq!(
             pending.await.unwrap()["hookSpecificOutput"]["decision"]["behavior"],
             "allow"
         );
-        desk.disabled(8).await;
+        desk.closed_with(8, "attachment://command.txt").await;
         desk.discord.lock().unwrap().refuse_upload = true;
         let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
         let card = desk.shown(9).await;

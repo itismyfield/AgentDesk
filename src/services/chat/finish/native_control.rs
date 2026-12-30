@@ -9,7 +9,7 @@ use crate::services::tui_o::writer::{
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, ChannelStore, Command, Control, Disposition, EffectCapture,
-    EffectClaim, EffectConfirmation, EffectReason, OriginalGroup,
+    EffectClaim, EffectConfirmation, EffectReason, NativeControlResult, OriginalGroup,
 };
 
 pub(super) fn active_hosted(
@@ -154,20 +154,23 @@ pub(super) async fn ended_hosted(
     .ok()?
 }
 
-impl ChannelOwner {
-    pub async fn cancel_owned(&self, id: &AttemptId) -> Result<(), String> {
-        cancel_attempt(&mut *self.lock().await, id).await
-    }
+pub(super) enum Cancellation {
+    Discard,
+    Recovered,
+    Ended,
+    Switched,
 }
 
-pub(super) async fn cancel_attempt(state: &mut ChannelStore, id: &AttemptId) -> Result<(), String> {
-    settle_unreceived(state, id, true).await
+impl ChannelOwner {
+    pub async fn cancel_owned(&self, id: &AttemptId) -> Result<(), String> {
+        settle_unreceived(&mut *self.lock().await, id, Some(Cancellation::Discard)).await
+    }
 }
 
 pub(super) async fn settle_unreceived(
     state: &mut ChannelStore,
     id: &AttemptId,
-    keyed: bool,
+    cancel: Option<Cancellation>,
 ) -> Result<(), String> {
     let input = state
         .settlement()
@@ -176,10 +179,27 @@ pub(super) async fn settle_unreceived(
     if !input.phase.unresolved() {
         return Ok(());
     }
-    let origins = input
-        .attribution
-        .as_ref()
-        .filter(|_| keyed)
+    let keyed = cancel.is_some();
+    let attr = input.attribution.as_ref().filter(|_| keyed);
+    let stopped = || {
+        matches!(
+            state.settlement().native_control_result(id),
+            Some(NativeControlResult::InterruptAccepted | NativeControlResult::Ended)
+        )
+    };
+    let unanswered = match cancel {
+        None | Some(Cancellation::Discard) => false,
+        Some(Cancellation::Switched) => true,
+        Some(Cancellation::Recovered | Cancellation::Ended) => attr.is_some_and(|a| {
+            if a.owning_episode.is_some() {
+                return a.can_offer_resend() && stopped();
+            }
+            !matches!(cancel, Some(Cancellation::Recovered))
+                || input.phase.source().is_some()
+                || state.restart_keyed(id).is_none()
+        }),
+    };
+    let origins = attr
         .and_then(|attribution| attribution.owning_episode.as_ref())
         .and_then(|episode| episode.extra.get("execution"))
         .map(|context| serde_json::from_value(context["input_origin_ids"].clone()))
@@ -192,7 +212,11 @@ pub(super) async fn settle_unreceived(
         proof: None,
         origins,
         confirmed_at: chrono::Utc::now(),
-        reason: EffectReason::Outcome,
+        reason: if unanswered {
+            EffectReason::Unanswered
+        } else {
+            EffectReason::Outcome
+        },
     };
     let command = if keyed {
         Command::CommitControl(Control::Cancelled { row: None })
@@ -210,6 +234,7 @@ pub(super) async fn release_lease(
     claim: &EffectClaim,
     original: &OriginalGroup,
     ended: bool,
+    pending_notice: bool,
 ) -> Result<EffectConfirmation, String> {
     let episode = claim.episode().ok_or("native release without a primary")?;
     use EffectConfirmation::{LeaseReleased, LeaseSuperseded};
@@ -263,6 +288,7 @@ pub(super) async fn release_lease(
         .finish_native_primary(
             claim.clone(),
             original.clone(),
+            pending_notice,
             active,
             std::time::Instant::now(),
             persistence,

@@ -31,6 +31,10 @@ pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
         );
     }
     for agent in &config.agents {
+        anyhow::ensure!(
+            agent.id.trim() != "auto",
+            "agent id auto is reserved for delegation"
+        );
         for (provider, channel) in agent.channels.iter() {
             if channel.e2e_cell.is_some()
                 && !channel
@@ -395,6 +399,14 @@ pub(crate) mod tests {
     use crate::config::{AgentChannelConfig, Config};
     use crate::domain::provider::ProviderKind;
     use crate::services::provider_hosting::{self, ProviderSessionDriver};
+
+    #[test]
+    fn config_rejects_reserved_auto_agent_id() {
+        let mut config = fixture(None, true, "claude");
+        config.agents[0].id = "auto".into();
+        let err = super::validate(&config).unwrap_err();
+        assert!(err.to_string().contains("agent id auto is reserved"));
+    }
 
     #[test]
     fn load_preserves_explicit_e2e_cell_channel_markers() {

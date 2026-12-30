@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager, nullcontext
 import ctypes
 from ctypes import wintypes
+import math
 import os
 import re
 import shutil
@@ -12,6 +13,10 @@ import subprocess
 import sys
 import time
 from typing import Callable, Iterator, Mapping
+if __package__:
+    from . import build_token
+else:
+    import build_token
 WAIT_OBJECT_0 = 0
 WAIT_ABANDONED_0 = 0x80
 WAIT_TIMEOUT = 0x102
@@ -456,8 +461,10 @@ def _supervise_windows(
         mutex = api.open_mutex(test_nonce)
         acquired = False
         try:
+            wait = build_token.TokenWait("Win32 mutex", build_token.wait_timeout_secs(child_env))
             while relay.signum is None:
-                status = api.wait(mutex, 50)
+                remaining = max(0.0, min(0.05, wait.deadline - time.monotonic()))
+                status = api.wait(mutex, math.ceil(remaining * 1000))
                 if status in (WAIT_OBJECT_0, WAIT_ABANDONED_0):
                     acquired = True
                     if status == WAIT_ABANDONED_0:
@@ -465,6 +472,13 @@ def _supervise_windows(
                     break
                 if status != WAIT_TIMEOUT:
                     raise BuildTokenWindowsError(f"unexpected mutex wait status 0x{status:08X}")
+                if relay.signum is not None:
+                    break
+                try:
+                    wait.blocked()
+                except build_token.BuildTokenTimeout as exc:
+                    print(f"build token: {exc}", file=sys.stderr)
+                    return build_token.EXIT_TOKEN_TIMEOUT
             if not acquired or relay.signum is not None:
                 return 128 + relay.signum
             if prepare_env is not None:
