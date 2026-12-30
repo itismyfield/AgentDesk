@@ -471,8 +471,8 @@ mod stop_contract {
     use serde::{Deserialize, Serialize};
 
     use super::super::{
-        AttemptId, AttemptPhase, ChannelSettlement, ChannelStore, Command, Origin, Refusal,
-        SettlementEvent, State, StoreError, Ticket,
+        AttemptId, ChannelSettlement, ChannelStore, Refusal, SettlementEvent, State, StoreError,
+        Ticket,
     };
     use crate::domain::human_input::native_source::Episode;
     use crate::services::provider::CancelToken;
@@ -612,12 +612,6 @@ mod stop_contract {
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum Transition {
-        Queue {
-            attempt: AttemptId,
-            reservation: AttemptRef,
-            originals: BTreeSet<u64>,
-            revision: u64,
-        },
         Intent {
             fence: ControlFence,
             kind: NativeControlKind,
@@ -680,27 +674,6 @@ mod stop_contract {
                 claim: self.claim,
                 result,
             }))
-        }
-
-        pub fn perform(
-            self,
-            owner: &ChannelSettlement,
-            observed: &ControlFence,
-            current: &ChannelMailboxSnapshot,
-            foreground: impl FnOnce(&ControlFence) -> bool,
-            effect: impl FnOnce(&ControlFence, NativeControlKind) -> NativeControlResult,
-        ) -> Result<SettlementEvent, Refusal> {
-            if !self.holds(owner, observed, current) {
-                return Err(Refusal::ForeignSource);
-            }
-            let result = if owner.pending.is_some()
-                || (self.kind == NativeControlKind::Stop && !foreground(&self.fence))
-            {
-                NativeControlResult::Unconfirmed
-            } else {
-                effect(&self.fence, self.kind)
-            };
-            Ok(self.confirm(result))
         }
     }
 
@@ -808,20 +781,6 @@ mod stop_contract {
             )))
         }
 
-        pub fn cancel_queued_reservation(
-            &self,
-            attempt: AttemptId,
-            reservation: AttemptRef,
-            originals: BTreeSet<u64>,
-        ) -> SettlementEvent {
-            SettlementEvent::NativeControl(NativeControlEvent(Transition::Queue {
-                attempt,
-                reservation,
-                originals,
-                revision: self.revision(),
-            }))
-        }
-
         pub fn native_control_result(&self, id: &AttemptId) -> Option<NativeControlResult> {
             self.committed.controls.active.get(id)?.result
         }
@@ -851,43 +810,6 @@ mod stop_contract {
                 return Err(Refusal::ForeignSource);
             }
             match event.0 {
-                Queue {
-                    attempt,
-                    reservation,
-                    originals,
-                    revision,
-                } => {
-                    let held = next.attempts.get(&attempt).ok_or(Refusal::UnknownAttempt)?;
-                    let exact = held
-                        .attribution
-                        .as_ref()
-                        .is_some_and(|attribution| attribution.key == reservation)
-                        && held.originals().collect::<BTreeSet<_>>() == originals;
-                    if !exact {
-                        return Err(Refusal::ForeignSource);
-                    }
-                    if matches!(held.phase, AttemptPhase::Abandoned { .. })
-                        && originals.iter().all(|&id| next.controls.cancelled(id))
-                    {
-                        return Ok(false);
-                    }
-                    if revision != next.revision
-                        || !matches!(
-                            held.phase,
-                            AttemptPhase::Planned { .. } | AttemptPhase::Bound { .. }
-                        )
-                        || next.attempts.iter().any(|(other_id, other)| {
-                            other_id != &attempt
-                                && other.phase.may_have_sent()
-                                && other.originals().any(|id| originals.contains(&id))
-                        })
-                    {
-                        return Err(Refusal::ForeignSource);
-                    }
-                    self.transition(next, &attempt, &Command::MarkAbandoned, Origin::Live)?;
-                    next.controls.exact_queued_cancel.extend(originals);
-                    Ok(true)
-                }
                 Intent {
                     fence,
                     kind,

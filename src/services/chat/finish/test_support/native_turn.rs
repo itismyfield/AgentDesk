@@ -1090,9 +1090,10 @@ pub async fn stop_before_receipt(
             .unwrap();
         store.commit_native_control(request).await.unwrap();
         let permit = store.claim_native_control(&fence, &snapshot).await.unwrap();
-        let sent = permit
-            .perform(store.settlement(), &fence, &snapshot, |_| true, |_, _| stop)
+        permit
+            .authorize(store.settlement(), &fence, &snapshot)
             .unwrap();
+        let sent = permit.confirm(stop);
         store.commit_native_control(sent).await.unwrap();
     }
     old

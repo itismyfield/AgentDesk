@@ -1298,18 +1298,10 @@ async fn complete_independent_cancel(
         .unwrap();
     state.commit_native_control(event).await.unwrap();
     let permit = state.claim_native_control(&fence, &snapshot).await.unwrap();
-    let event = permit
-        .perform(
-            state.settlement(),
-            &fence,
-            &snapshot,
-            |_| true,
-            |_, kind| {
-                assert_eq!(kind, NativeControlKind::Terminate);
-                NativeControlResult::Ended
-            },
-        )
+    permit
+        .authorize(state.settlement(), &fence, &snapshot)
         .unwrap();
+    let event = permit.confirm(NativeControlResult::Ended);
     state.commit_native_control(event).await.unwrap();
     state
         .publish_effect(
