@@ -517,8 +517,8 @@ mod guild_tests {
         hub.cluster.api_base_url = Some(request.hub_origin.clone());
         hub.agents = serde_json::from_value(json!([
             {"id": "worker", "name": "Worker", "provider": "claude",
-             "channels": {"claude": {"id": "123", "workspace": "lab"}}},
-            {"id": "spare", "name": "Spare", "channels": {"claude": "124"}}
+             "channel": {"id": "123", "workspace": "lab"}},
+            {"id": "spare", "name": "Spare", "channel": "124"}
         ]))
         .unwrap();
         hub.workspaces = serde_json::from_value(json!({

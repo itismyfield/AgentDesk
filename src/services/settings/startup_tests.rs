@@ -29,7 +29,7 @@ fn join_document_excludes_secrets_and_access_controls() {
     bot.auth.allowed_user_ids = Some(vec![7002]);
     bot.auth.allowed_bot_ids = Some(vec![7003]);
     hub.agents = serde_yaml::from_str(
-        "- id: worker\n  name: Worker\n  channels:\n    claude: {id: '123', owner_id: 7004, o_home: private-fixture}",
+        "- id: worker\n  name: Worker\n  channel: {id: '123', owner_id: 7004, o_home: private-fixture}",
     ).unwrap();
     hub.workspaces = serde_yaml::from_str(
         "lab: {name: Lab, decision_agent: worker, nodes: [runner], tools_dir: tools}",
@@ -54,7 +54,7 @@ fn join_document_excludes_secrets_and_access_controls() {
         data["profiles"],
         serde_json::json!([["build", "builder"], ["review", "reviewer"]])
     );
-    assert_eq!(data["agents"][0]["channels"]["claude"]["id"], "123");
+    assert_eq!(data["agents"][0]["channel"]["id"], "123");
     hub.workspaces.get_mut("lab").unwrap().tools = serde_json::from_value(serde_json::json!({
         "run": {"argv": ["run", "@input", "{ \"mode\": \"fast\" }"]}
     }))
@@ -83,17 +83,18 @@ fn join_notice_lists_only_absent_channel_directories() {
     let absent = dir.path().join("absent");
     let mut hub = Config::default();
     hub.workspaces = serde_yaml::from_str(
-        "lab: {name: Lab, decision_agent: worker, nodes: [runner], tools_dir: tools}",
+        "lab: {name: Lab, decision_agent: worker, nodes: [runner], tools_dir: tools}
+review: {name: Review, decision_agent: reviewer, nodes: [runner], tools_dir: tools}
+ops: {name: Ops, decision_agent: judge, nodes: [runner], tools_dir: tools}
+docs: {name: Docs, decision_agent: writer, nodes: [runner], tools_dir: tools}",
     )
     .unwrap();
-    hub.agents = serde_json::from_value(serde_json::json!([{
-        "id": "worker", "name": "Worker",
-        "channels": {
-            "codex": {"id": "101", "workspace": dir.path()},
-            "claude": {"id": "102", "workspace": absent},
-            "agy": {"id": "103"}
-        }
-    }]))
+    hub.agents = serde_json::from_value(serde_json::json!([
+        {"id": "worker", "name": "Worker", "channel": {"id": "101", "workspace": dir.path()}},
+        {"id": "reviewer", "name": "Reviewer", "channel": {"id": "102", "workspace": absent}},
+        {"id": "judge", "name": "Judge", "channel": "103"},
+        {"id": "writer", "name": "Writer"}
+    ]))
     .unwrap();
     let text = join::document(&hub, &dir.path().join("org.yaml")).unwrap();
     let settings: join::JoinSettings = serde_json::from_str(&text).unwrap();
@@ -123,25 +124,51 @@ fn join_notice_lists_only_missing_login_names() {
     assert!(settings.missing_message(&accounts).is_none());
 }
 
-#[tokio::test]
-async fn runner_startup_imports_only_the_assigned_workspace_agent_pg() {
-    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let database = TestPostgresDb::create().await;
-    let pool = database.connect_and_migrate().await;
-    let hub: Config = serde_yaml::from_str(
+fn hub_with_workspace_assignments() -> Config {
+    serde_yaml::from_str(
         "server: {}
 cluster: {enabled: true, role: hub}
 agents:
-  - {id: worker, name: Worker, channels: {claude: {aliases: [work]}}}
-  - {id: family, name: Family, channels: {claude: '421'}}
-  - {id: assistant, name: Assistant, kind: secretary, channels: {claude: '422'}}
+  - id: worker
+    name: Worker
+    provider: codex
+    channel:
+      aliases: [work]
+      providers:
+        codex: {model: example, reasoning_effort: high}
+        claude: {runtime: tui, tui_hosting: true}
+  - {id: family, name: Family, channel: '421'}
+  - {id: assistant, name: Assistant, kind: secretary, channel: '422'}
 workspaces:
   lab: {name: Lab, decision_agent: worker, nodes: [other, runner], tools_dir: tools}
   home: {name: Home, decision_agent: family, nodes: [other], tools_dir: tools}
   private: {name: Private, decision_agent: assistant, tools_dir: tools}
 ",
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn join_response_keeps_only_the_node_assigned_workspace_and_agents() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub_with_workspace_assignments();
+    let text = join::document(&hub, &dir.path().join("org.yaml")).unwrap();
+    let settings = join::for_node(&text, "runner").unwrap();
+    let mut runner = Config::default();
+    settings
+        .fill(&mut runner, &dir.path().join("agentdesk.yaml"))
+        .unwrap();
+    assert_eq!(runner.workspaces.len(), 1);
+    assert_eq!(runner.workspaces["lab"], hub.workspaces["lab"]);
+    assert_eq!(runner.agents, hub.agents[..1]);
+}
+
+#[tokio::test]
+async fn runner_startup_imports_only_the_assigned_workspace_agent_pg() {
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let database = TestPostgresDb::create().await;
+    let pool = database.connect_and_migrate().await;
+    let hub = hub_with_workspace_assignments();
     startup_reseed(&pool, &hub).await.unwrap();
     join::publish(&pool, &hub).await.unwrap();
     let path = root.path().join("agentdesk.yaml");
@@ -149,7 +176,7 @@ workspaces:
         &path,
         "server: {}
 cluster: {enabled: true, role: runner, instance_id: runner}
-agents: [{id: local, name: Local, channels: {codex: '423'}}]
+agents: [{id: local, name: Local, provider: codex, channel: '423'}]
 ",
     )
     .unwrap();
