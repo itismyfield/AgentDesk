@@ -1210,11 +1210,148 @@ async fn decision_forum_and_http_picks_refresh_dm_and_reject_late_input_pg() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decision_recorded_pick_is_delivered_after_its_recipient_is_delisted_pg() {
+    let rig = Rig::new().await;
+    rig.allow(&[RECIPIENT]).await;
+    let id = rig
+        .ask_with(json!({"recipient": RECIPIENT.to_string()}))
+        .await;
+    rig.run_worker().await;
+    let dm = rig.dm(id).await;
+    let pick = click(&dm, RECIPIENT, &dm.button_handles[0], 9001);
+    assert_eq!(
+        discussion::select(&pick, &rig.shared).await.unwrap(),
+        discussion::Selection::Recorded
+    );
+    rig.allow(&[]).await;
+    let deliveries = rig
+        .registry
+        .decision_deliveries
+        .get_or_init(Default::default);
+    rig.run_worker().await;
+    assert_eq!(deliveries.lock().unwrap().len(), 1);
+    for user in [RECIPIENT, OWNER] {
+        let late = click(&dm, user, &dm.button_handles[1], 9001);
+        assert_eq!(
+            discussion::select(&late, &rig.shared).await.unwrap(),
+            discussion::Selection::Refused
+        );
+    }
+    rig.settle_as(id, "selection", "delivered").await;
+    followup::result(&rig.pool, (id, CAPABILITY), "처리 완료")
+        .await
+        .unwrap();
+    rig.run_worker().await;
+    rig.both_show("처리 완료");
+    assert!(rig.mock.lock().unwrap().locked);
+    assert!(
+        rig.drain()
+            .await
+            .iter()
+            .any(|(status, _)| status == "200 OK")
+    );
+    assert_eq!(deliveries.lock().unwrap().len(), 1);
+    assert_eq!(
+        rig.mock.lock().unwrap().dm_recipients,
+        [RECIPIENT.to_string()]
+    );
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decision_delisted_before_post_never_redirects_a_dm_pg() {
+    let rig = Rig::new().await;
+    rig.allow(&[RECIPIENT]).await;
+    let public = rig
+        .ask_with(json!({"recipient":RECIPIENT.to_string()}))
+        .await;
+    let private = rig
+        .ask_with(json!({"ref":"r2","recipient":{"dm_only":RECIPIENT.to_string()}}))
+        .await;
+    rig.allow(&[]).await;
+    rig.run_worker().await;
+    for id in [public, private] {
+        assert_eq!(
+            rig.dm(id).await.publication.dm_error.as_deref(),
+            Some("decision_dm_forbidden")
+        );
+    }
+    assert!(rig.mock.lock().unwrap().dm_recipients.is_empty());
+    assert_eq!(rig.mock.lock().unwrap().posts, 1);
+    assert!(
+        rig.read(private)
+            .await
+            .publication
+            .forum_thread_id
+            .is_none()
+    );
+    assert!(rig.starter().0.contains("<@100>"));
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decision_forum_edit_failure_does_not_block_history_or_reminder_pg() {
+    let rig = Rig::new().await;
+    let id = rig.ask().await;
+    rig.mock.lock().unwrap().refuse_edit = true;
+    rig.run_worker().await;
+    assert!(rig.read(id).await.moderation_error.is_some());
+    rig.age_publication().await;
+    rig.sweep().await;
+    assert_eq!(
+        rig.count("SELECT COUNT(*) FROM decision_followups WHERE idempotency_key='unanswered-1'")
+            .await,
+        1
+    );
+    rig.says(OWNER, "놓친 의견");
+    rig.sweep().await;
+    assert_eq!(
+        rig.count("SELECT COUNT(*) FROM decision_input_events WHERE kind='opinion'")
+            .await,
+        1
+    );
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decision_close_during_delivery_refreshes_both_cards_after_settlement_pg() {
+    let rig = Rig::new().await;
+    let id = rig.ask().await;
+    rig.run_worker().await;
+    let dm = rig.dm(id).await;
+    let pick = click(&dm, OWNER, &dm.button_handles[0], 9001);
+    assert_eq!(
+        discussion::select(&pick, &rig.shared).await.unwrap(),
+        discussion::Selection::Recorded
+    );
+    let event = store::pending(&rig.pool, id).await.unwrap()[0].0;
+    assert!(
+        decisions::reserve_first_attempt(&rig.pool, event, "ticket")
+            .await
+            .unwrap()
+    );
+    assert!(decisions::begin_write(&rig.pool, event).await.unwrap());
+    followup::close(&rig.pool, (id, CAPABILITY), "요청 종료")
+        .await
+        .unwrap();
+    rig.run_worker().await;
+    rig.both_show("요청 종료");
+    rig.settle_as(id, "selection", "delivered").await;
+    rig.run_worker().await;
+    rig.both_show("세션에 전달됨");
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn decision_cancel_and_expiry_close_both_cards_pg() {
     for expired in [true, false] {
         let rig = Rig::new().await;
-        let id = rig.ask().await;
+        rig.allow(&[RECIPIENT]).await;
+        let id = rig
+            .ask_with(json!({"recipient": RECIPIENT.to_string()}))
+            .await;
         rig.run_worker().await;
+        rig.allow(&[]).await;
         let expected = if expired {
             rig.sql("UPDATE decision_requests SET expires_at=NOW() WHERE closed_at IS NULL")
                 .await;

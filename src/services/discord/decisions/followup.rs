@@ -389,17 +389,14 @@ async fn post(
     {
         return Err(Post::NotSent("decision provider identity changed".into()));
     }
-    if (result || overdue)
-        && let Some(recipient) = request.recipient.as_deref()
-        && !publication::may_receive(&shared, recipient).await
-    {
-        return Err(Post::NotSent("decision recipient no longer allowed".into()));
-    }
     let audience = publication::Audience::of(&shared, &request)
         .await
         .ok_or("decision owner unavailable")?;
     let receipt = |message: discord::Message| serde_json::json!({"ok": true, "message_id":message.id.to_string()});
     if row.place == "dm" {
+        if audience.recipient.is_none() {
+            return Err(Post::NotSent("decision recipient no longer allowed".into()));
+        }
         let channel: discord::ChannelId = publication::parsed(&request.dm_channel_id)?;
         let payload = serde_json::json!({
             "content":format!("{body}\n{}",footer(followup)),
@@ -456,7 +453,7 @@ async fn post(
         .map_err(replied);
     }
     let pinged = ((pings || reminds) && publication::can_ping(&ctx.http, &request).await)
-        .then_some(audience.recipient);
+        .then_some(audience.forum_recipient());
     let mut reservation;
     if reminds {
         reservation = pool.begin().await?;

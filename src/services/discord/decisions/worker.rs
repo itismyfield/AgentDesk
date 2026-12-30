@@ -167,9 +167,9 @@ async fn process_locked(
             }
             if card.scope == "both" && card.recipient.is_none() {
                 sqlx::query("UPDATE decision_requests SET recipient_user_id=$2 WHERE request_id=$1 AND recipient_user_id IS NULL")
-                    .bind(id).bind(audience.recipient.to_string()).execute(pool).await?;
+                    .bind(id).bind(audience.forum_recipient().to_string()).execute(pool).await?;
             }
-            publication::publish(pool, bots, ctx, &card, audience.recipient).await?;
+            publication::publish(pool, bots, ctx, &card, audience).await?;
             card = read().await?;
         }
         if card.provider_bot_id != Some(bot.to_string())
@@ -184,9 +184,10 @@ async fn process_locked(
         if card.publication.publication != Disabled || card.post_deleted {
             return Ok(());
         }
-        publication::project(pool, bots, &ctx.http, &card, audience.recipient).await?;
+        let projected =
+            publication::project(pool, bots, &ctx.http, &card, audience.forum_recipient()).await;
         if refresh {
-            return Ok(());
+            return projected;
         }
         if card.work_digest.is_some() {
             adk_runtime::services::remote_agent_mailbox::work::announce(pool, &card).await?;
@@ -196,7 +197,7 @@ async fn process_locked(
                 followup::remind_unanswered(pool, id).await?;
             }
         }
-        Ok(())
+        projected
     };
     let (forum, dm) = tokio::join!(sync("forum", false), sync("dm", false));
     let initial = &request;
@@ -204,14 +205,13 @@ async fn process_locked(
     if (request.publication.publication == Disabled || request.post_deleted)
         && request.provider_bot_id == Some(bot.to_string())
         && request.provider_application_id == Some(app.to_string())
-        && request.work_digest.is_none()
     {
         if !request.record_only
             && let Err(error) = deliver(pool, registry, shared, &request).await
         {
             tracing::warn!(%id,%error,"decision input left for the next sweep");
         }
-        if !request.post_deleted {
+        if !request.post_deleted && request.work_digest.is_none() {
             followup::notify_settled(pool, id).await?;
             if request.scope != "dm"
                 && !shared.restart.input_grants.stopped()
@@ -221,6 +221,8 @@ async fn process_locked(
             {
                 followup::remind_result(pool, id).await?;
             }
+        }
+        if !request.post_deleted {
             let latest = load().await?;
             if latest.lifecycle != initial.lifecycle
                 || latest.delivery != initial.delivery

@@ -64,7 +64,7 @@ stateDiagram-v2
 ## 받는 사람 (#10260)
 
 - 요청의 `recipient`(Discord 사용자 ID)는 `decision_requests.recipient_user_id`에 저장한다. 비우면 소유자다. 소유자이거나 글을 올리는 봇 설정의 `allowed_user_ids`에 있어야 하며, 아니면 저장 전에 403 `recipient_not_allowed`다.
-- 멘션과 버튼·답글 권한은 `src/services/discord/decisions/publication.rs`의 `Audience`가 정한다. 답할 때도 현재 설정으로 다시 확인하므로 목록에서 빠진 사람의 답은 받지 않는다. 소유자는 공개 글에 답할 수 있다. 결정 글과 답글, 결론, 미응답 다시 알림을 보낼 때마다 요청 채널의 분류를 `quiet_categories`에서 확인한다. 스레드에서 요청했다면 부모 채널의 분류를 쓴다. 목록에 있는 분류에서는 수신자 멘션과 알림을 빼고 글을 올린다. 답글과 선택 권한은 그대로다.
+- 멘션과 버튼·답글 권한은 `src/services/discord/decisions/publication.rs`의 `Audience`가 정한다. 소유자는 공개 글에 답할 수 있다. 수신자가 등록 목록에서 빠지면 포럼 멘션은 소유자에게 돌아간다. 기존 답의 전달과 카드 닫기는 계속하고, 빠진 사람의 Discord 입력은 거절한다. 새 DM과 DM 답글은 소유자에게 돌려보내지 않는다. 결정 글과 답글, 결론, 미응답 다시 알림을 보낼 때마다 요청 채널의 분류를 `quiet_categories`에서 확인한다. 스레드에서 요청했다면 부모 채널의 분류를 쓴다. 목록에 있는 분류에서는 수신자 멘션과 알림을 빼고 글을 올린다. 답글과 선택 권한은 그대로다.
 - 캠페인 대기는 소유자 승인만 읽으므로 `campaign_wait`와 `recipient`를 함께 쓴 요청은 `campaign_wait_invalid`다.
 - 세션 입력의 머리는 `[사용자 결정 ref=<ref> · <이름> (ID: <id>)]`, `[사용자 의견 ref=<ref> · <이름> (ID: <id>)]`다.
 

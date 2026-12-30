@@ -204,13 +204,14 @@ pub async fn moderated(
     sqlx::query(
         "UPDATE decision_publications
          SET moderation_tried_at = CASE WHEN $3 THEN NOW() END, moderation_error = $2,
-             moderated_at = CASE WHEN $2::TEXT IS NULL THEN NOW() END
+             moderated_at = CASE WHEN $2::TEXT IS NULL AND ($6::TEXT IS NULL OR $6 IN ('delivered', 'failed', 'unknown_closed')) THEN NOW() END
          WHERE request_id = $1 AND place=$4 AND EXISTS (
             SELECT FROM decision_requests WHERE request_id=$1 AND closed_at IS NOT DISTINCT FROM $5)",
     )
     .bind(id)
     .bind(error)
     .bind(refused).bind(&request.place).bind(request.closed_at)
+    .bind(request.delivery.as_deref())
     .execute(&mut *tx)
     .await?;
     if error.is_none() && !showed_scores {

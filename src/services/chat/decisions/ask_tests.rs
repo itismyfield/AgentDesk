@@ -251,6 +251,7 @@ mod forum {
         limit_post: bool,
         post_attempts: Vec<std::time::Instant>,
         refuse_moderation: bool,
+        refuse_edit: bool,
         dms: Vec<Value>,
         dm_cards: Vec<Value>,
         dm_edits: Vec<Value>,
@@ -420,6 +421,9 @@ mod forum {
         if target.0 == DM {
             forum.dm_edits.push(body);
             return Json(message_json(target.1, discord_mock::BOT_ID, "")).into_response();
+        }
+        if forum.refuse_edit {
+            return refused(StatusCode::BAD_REQUEST);
         }
         let clears = body.get("content").is_some_and(Value::is_null);
         if body["flags"].as_u64().unwrap_or_default() & (1 << 15) != 0
@@ -3518,12 +3522,13 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             discussion::select(&delisted, &rig.shared).await.unwrap(),
             discussion::Selection::Refused
         );
-        rig.allow(&[RECIPIENT]).await;
+        assert!(rig.starter().0.contains("<@100>"));
         let by_owner = click(&open, OWNER, second, 800);
         assert_eq!(
             discussion::select(&by_owner, &rig.shared).await.unwrap(),
             discussion::Selection::Recorded
         );
+        rig.allow(&[RECIPIENT]).await;
         assert_eq!(
             discussion::select(&delisted, &rig.shared).await.unwrap(),
             discussion::Selection::Previous("2번 「축소」".into())

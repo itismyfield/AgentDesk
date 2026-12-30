@@ -26,21 +26,20 @@ const CLOCK_SKEW_SECS: i64 = 300;
 #[derive(Clone, Copy)]
 pub struct Audience {
     owner: discord::UserId,
-    pub recipient: discord::UserId,
+    pub recipient: Option<discord::UserId>,
 }
 
 impl Audience {
     fn named(settings: &DiscordBotSettings, recipient: Option<&str>) -> Option<Self> {
         let owner = settings.owner_user_id.filter(|id| *id != 0)?;
         let recipient = match recipient {
-            Some(id) => (id.parse().ok()).filter(|id| {
-                *id != 0 && (*id == owner || settings.allowed_user_ids.contains(id))
-            })?,
-            None => owner,
+            Some(id) => (id.parse().ok())
+                .filter(|id| *id != 0 && (*id == owner || settings.allowed_user_ids.contains(id))),
+            None => Some(owner),
         };
         Some(Self {
             owner: discord::UserId::new(owner),
-            recipient: discord::UserId::new(recipient),
+            recipient: recipient.map(discord::UserId::new),
         })
     }
 
@@ -55,13 +54,18 @@ impl Audience {
         Self::named(&settings, request.recipient.as_deref())
     }
 
+    pub fn forum_recipient(&self) -> discord::UserId {
+        self.recipient.unwrap_or(self.owner)
+    }
+
     pub fn admits(&self, user: &discord::User) -> bool {
-        !user.bot && [self.owner, self.recipient].contains(&user.id)
+        !user.bot && (self.owner == user.id || self.recipient == Some(user.id))
     }
 }
 
 pub async fn may_receive(shared: &SharedData, recipient: &str) -> bool {
-    Audience::named(&*shared.settings.read().await, Some(recipient)).is_some()
+    Audience::named(&*shared.settings.read().await, Some(recipient))
+        .is_some_and(|a| a.recipient.is_some())
 }
 
 async fn target(http: &Http, request: &RequestRow) -> Result<(GuildId, ChannelId), Error> {
@@ -104,7 +108,7 @@ pub async fn publish(
     bots: &BotHandles,
     ctx: &discord::Context,
     request: &RequestRow,
-    recipient: discord::UserId,
+    audience: Audience,
 ) -> Result<(), Error> {
     let id = request.request_id;
     let app = ctx
@@ -124,6 +128,10 @@ pub async fn publish(
         .collect();
     let bot = ctx.cache.current_user().id.get();
     if request.place == "dm" {
+        let Some(recipient) = audience.recipient else {
+            requests::claim(pool, id, None, None, (bot, app.get()), &[]).await?;
+            return Ok(());
+        };
         return publish_dm(
             pool,
             &ctx.http,
@@ -145,7 +153,8 @@ pub async fn publish(
     }
     let title: String = request.title.chars().take(100).collect();
     let channel = discord::ChannelId::new(forum.id);
-    let recipient = category_allows_ping(category, &config.quiet_categories).then_some(recipient);
+    let recipient = category_allows_ping(category, &config.quiet_categories)
+        .then_some(audience.forum_recipient());
     let mentions = discord::CreateAllowedMentions::new().users(recipient);
     let sections = sections(request, recipient, "게시 준비 중");
     let message = layout(request, &sections, (&handles, true), mentions)?;

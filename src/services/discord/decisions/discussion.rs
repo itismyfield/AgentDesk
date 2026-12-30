@@ -97,7 +97,7 @@ pub async fn select(
     let dm = request.place == "dm";
     if request.post_deleted
         || !audience.is_some_and(|audience| {
-            audience.admits(&click.user) && (!dm || audience.recipient == click.user.id)
+            audience.admits(&click.user) && (!dm || audience.recipient == Some(click.user.id))
         })
     {
         return Ok(Selection::Refused);
