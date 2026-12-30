@@ -64,6 +64,8 @@ export function report({ state, to, name, result }: Pick<Job, 'state' | 'to' | '
 export function statusText(tasks: Task[]) {
   const last = tasks.at(-1)
   if (!last) return absent
+  const current = tasks.findLast(task => task.state === 'running' && task.to !== undefined)
+  if (current?.name) return `${current.name}${batchim(current.name) ? '은' : '는'} 아직 하는 중이야.`
   if (tasks.some(task => task.state === 'running')) return running
   if (last.state === 'waiting') return '결정 글에서 승인을 기다리고 있어.'
   if (last.state === 'held') return later
@@ -130,6 +132,8 @@ export function called(text: string, agents: Agent[], answering = false) {
   return [...new Set(longest.map(hit => hit.agent))]
 }
 
+export const namedRequest = (text: string, agents: Agent[]) => !declined.test(text) && called(text, agents).length === 1
+
 export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, read: Read, db: DatabaseSync,
   say: (text: string, kind: Speech, refs?: string[], title?: string) => void, idle: () => boolean, assign: (job: Job, id: string) => void) {
   const prefix = 'discord:' + channelId + ':'
@@ -184,10 +188,12 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     return job
   }
 
-  function tasks(active?: string): Task[] {
-    for (const job of jobs) if (job.message && live(job)) job.state = job.message === active ? 'running' : 'sent'
-    const list: Task[] = jobs.filter(job => job.request).slice(-20).map(({ to, name = '', state, result, told }) =>
-      ({ to, name, state, ...(result ? { result, heard: told === 'full' } : {}) }))
+  async function tasks(foreground: Promise<string | undefined>, failed?: () => void) {
+    const recent = jobs.filter(job => job.request).slice(-20)
+    const missing = failed && await Promise.all(recent.map(async job => live(job) && !await check(job).catch(failed)))
+    const active = await foreground
+    const list: Task[] = recent.map(({ to, name = '', state, result, told }, i) =>
+      ({ to, name, state: missing?.[i] && state === 'running' ? 'sent' : state, ...(result ? { result, heard: told === 'full' } : {}) }))
     const current = jobs.find(job => job.message === active)
     if (active && (!current || !current.request && live(current))) list.push({ state: 'running' })
     return list
@@ -244,6 +250,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     if (!end || !live(job)) return
     if (job.state === 'sending') sent(job)
     if (!job.message || end.state === 'done' || end.state === 'failed') Object.assign(job, end)
+    return end
   }
 
   function headline(job: Job) {
@@ -271,7 +278,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     if (id) track(id)
     await discover().catch(failed)
     for (const job of jobs.filter(live)) await check(job).catch(failed)
-    tasks(id || undefined)
+    for (const job of jobs) if (job.message && live(job)) job.state = job.message === id ? 'running' : 'sent'
     tell()
     if (progressPaused || Date.now() < nextStatus || busy() || !idle() || !jobs.some(job => live(job) && job.state === 'running')) return
     nextStatus = Date.now() + 30_000

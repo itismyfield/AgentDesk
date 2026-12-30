@@ -8,7 +8,7 @@ import { listen, type Settle, type Turn } from './listen.ts'
 import { modelConfig, type ModelConfig, type VoiceTransport } from './model_config.ts'
 import { recording, recent, said, handoff, nod, question } from './record.ts'
 import { cutMark, voicePlayer } from './player.ts'
-import { called, dropped, label, later, ledger, self, snowflake, statusText, type Agent, type Answering, type Api, type Job, type Speech, type Target } from './results.ts'
+import { called, dropped, label, later, ledger, namedRequest, self, snowflake, statusText, type Agent, type Answering, type Api, type Job, type Speech, type Target } from './results.ts'
 import { voiceTransport } from './transport.ts'
 import { synthesize, type SpokenClip } from './tts.ts'
 
@@ -237,10 +237,12 @@ export function connectVoice(input: Binding, ports: Ports) {
     let queued = false
     const speak = (clip: SpokenClip) => { if (valid()) { queued = true; play(clip) } }
     try {
-      const tasks = work.tasks(await instruction.foreground)
+      const tasks = await work.tasks(instruction.foreground, instruction.intent === 'status' ? failed : undefined)
       if (!valid() || play.signal.aborted) return
       const status = instruction.intent === 'status' && !open ? statusText(tasks) : undefined
-      if (status && !tasks.some(task => task.to !== undefined)) return await say(status, 'reply', play)
+      const entrusted = tasks.filter(task => task.to !== undefined)
+      if (status && (!entrusted.length || entrusted.at(-1)?.state === 'running' && entrusted.filter(task => task.state === 'running').length === 1))
+        return await say(status, 'reply', play)
       const lines = log.read()
       const text = lines.filter(l => asked.includes(l.ref)).map(l => l.text).join('\n')
       const context = { conversation: lines.filter(x => !asked.includes(x.ref)).map(said), tasks,
@@ -382,7 +384,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (!scene.opening && murmur(turn.text) && !scene.assistant_asked && (scene.speaking || !scene.waiting_decision)) return { key }
     if (!scope.accepts(turn)) return { key, result: 'clarify' as const }
     const seen = observed ?? { foreground: observeWork(), grave: consequential(scope, turn, io, signal) }
-    const result = await classify(scope, turn, io, scene, signal)
+    const result = await classify(scope, turn, io, scene, signal, () => namedRequest(turn.text, agents))
     return { key, result, seen, ms: Date.now() - turn.endMs }
   }
   const receiveAudio = listen(ownerId, {

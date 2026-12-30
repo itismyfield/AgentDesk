@@ -61,7 +61,7 @@ async function decide(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 
     return response.body as { answer?: string; confidence?: number; probabilities?: Record<string, number> } | null
 }
 
-export async function classify(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>, scene?: Scene, discarded?: AbortSignal): Promise<Classified | undefined> {
+export async function classify(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>, scene?: Scene, discarded?: AbortSignal, named?: () => boolean): Promise<Classified | undefined> {
   if (!scope.accepts(u) || discarded?.aborted) return
   const fallback = (uncertain: Classified['uncertain'] = 'unknown'): Classified | undefined =>
     scope.accepts(u) && !discarded?.aborted ? { intent: 'chat', route: 'conversation', uncertain } : undefined
@@ -75,7 +75,11 @@ export async function classify(scope: VoiceScope, u: Utterance, io: Pick<VoiceTr
     if (typeof confidence !== 'number' || !(confidence >= 0 && confidence <= 1)) return fallback(intent)
     if (scene?.opening && intent === 'not_for_me' && !(choice === 'side_talk' && confidence >= minimum.side_talk)) return fallback(intent)
     const quiet = intent === 'not_for_me' && !scene?.assistant_asked && p && p.backchannel + p.side_talk + p.not_for_me >= minimum[choice]
-    const entrusted = (intent === 'work' || intent === 'research') && p && p.work + p.research >= minimum[choice]
+    const action = intent === 'work' || intent === 'research'
+    const indirect = (intent === 'think' || intent === 'chat') && /달라고\s*해(?:\s*줘)?[\s.!]*$/.test(u.text)
+    if ((indirect || action && confidence < minimum[choice]) && named?.())
+      return { intent: action ? intent : 'research', route: 'direct', mixed: true }
+    const entrusted = action && p && p.work + p.research >= minimum[choice]
     if (confidence < minimum[choice] && !quiet && !entrusted) return fallback(intent)
     return { intent, route: routes[intent] ?? 'direct', ...(entrusted && confidence < minimum[choice] ? { mixed: true } : {}) }
   } catch { return fallback() }
