@@ -365,7 +365,7 @@ async fn cold_claude_boot(channel: u64, binding: ColdBinding) {
     let config = serde_json::from_value(serde_json::json!({
         "server": {},
         "agents": [{"id": "c", "name": "C",
-            "channel":{"id": channel.to_string(), "runtime": "tui"}}],
+            "channels": {"claude": {"id": channel.to_string(), "runtime": "tui"}}}],
         "tui_o": {"writer": {"channels": [channel], "late_adopt": true},
             "turn": {"channels": [channel]}}
     }))

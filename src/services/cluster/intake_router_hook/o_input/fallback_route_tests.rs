@@ -287,7 +287,7 @@ fn home_boot(
         "server": {},
         "cluster": {"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
         "agents":[{"id":"custody-agent","name":"fixture",
-            "channel":{"id":channel,"runtime":"tui","o_home":home}}],
+            "channels":{"claude":{"id":channel,"runtime":"tui","o_home":home}}}],
         "tui_o":{"writer":{"all_tui":true}}
     }))
     .unwrap();
@@ -461,7 +461,7 @@ async fn official_thread_starts_on_agent_default_and_keeps_its_owner_pg() {
         .await;
         let _node = crate::config::session_hosts::force_for_test(Some("mac-b"), &[]);
         thread_host::DIRECT_FOR_TEST.lock().unwrap().insert(8486017);
-        let seat = thread_host::recorded_seat(8486017, 8486016, "claude");
+        let seat = thread_host::recorded_seat(8486017, 8486016);
         thread_host::DIRECT_FOR_TEST
             .lock()
             .unwrap()

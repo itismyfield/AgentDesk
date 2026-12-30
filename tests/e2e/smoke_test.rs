@@ -2519,11 +2519,7 @@ mod fake_discord {
                     .find(|m| m["id"] == id)
                     .unwrap()
                     .clone();
-                let channel = crate::discord_mock::CHANNEL_ID;
-                let menu = card["components"].as_array().unwrap().iter()
-                    .map(|row| &row["components"][0])
-                    .find(|menu| menu["custom_id"] == format!("agentdesk:model-picker:{channel}:claude"))
-                    .expect("Claude model menu");
+                let menu = &card["components"][0]["components"][0];
                 assert!(
                     menu["options"]
                         .as_array()
@@ -2540,14 +2536,12 @@ mod fake_discord {
                         }),
                     )
                     .await;
-                let save = selected["components"]
+                let save = selected["components"][1]["components"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .flat_map(|row| row["components"].as_array().unwrap())
-                    .find(|button| button["custom_id"] == format!("agentdesk:model-submit:{channel}"))
-                    .expect("model save button");
-                assert_eq!(save["label"], "저장");
+                    .find(|button| button["label"] == "저장")
+                    .unwrap();
                 assert_eq!(save["disabled"], false);
                 let saved = t
                     .model_component(

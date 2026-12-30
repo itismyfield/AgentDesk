@@ -429,7 +429,6 @@ async fn restarted_unresolved_clear(
                     &ProviderKind::Claude,
                     key.channel_id,
                     "7",
-                    Vec::new(),
                 )
                 .await
                 .unwrap()

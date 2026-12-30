@@ -57,9 +57,10 @@ fn card_fold_routes_only_authorized_current_menu_item_once_pg() {
 
 async fn menu_roundtrip() {
     let mut config = crate::config::Config::default();
-    config.agents =
-        serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channel: {id: '41'}}]")
-            .unwrap();
+    config.agents = serde_yaml::from_str(
+        "[{id: relay, name: Relay, provider: claude, channels: {claude: {id: '41'}}}]",
+    )
+    .unwrap();
     crate::config_live_reload::install(config);
     let mut card = sample().snapshot();
     let nodes = &mut card["createSurface"]["components"];
@@ -277,7 +278,7 @@ fn cards_post_for_mapped_channel_and_verified_thread_only() {
                 use crate::services::chat::{make_shared_data_for_tests_with_storage, outbound::test_rest};
 
                 let mut config = crate::config::Config::default();
-                config.agents = serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channel: '860301'}]").unwrap();
+                config.agents = serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channels: {claude: '860301'}}]").unwrap();
                 crate::config_live_reload::install(config);
                 let f = fixture().await;
                 let http = Arc::new(poise::serenity_prelude::HttpBuilder::new("card-fixture")
@@ -590,9 +591,10 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
         crate::config::test_env_lock::acquire_shared_test_env_lock(),
     );
     let mut config = crate::config::Config::default();
-    config.agents =
-        serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channel: '42'}]")
-            .unwrap();
+    config.agents = serde_yaml::from_str(
+        "[{id: relay, name: Relay, provider: claude, channels: {claude: '42'}}]",
+    )
+    .unwrap();
     crate::config_live_reload::install(config);
     let mut f = fixture().await;
     let port = GatewayPort::new(f.http.clone(), 99);
@@ -704,9 +706,10 @@ async fn expired_and_failed_notices_resend_each_surviving_input_once_after_resta
         crate::config::test_env_lock::acquire_shared_test_env_lock(),
     );
     let mut config = crate::config::Config::default();
-    config.agents =
-        serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channel: {id: '41'}}]")
-            .unwrap();
+    config.agents = serde_yaml::from_str(
+        "[{id: relay, name: Relay, provider: claude, channels: {claude: '41'}}]",
+    )
+    .unwrap();
     crate::config_live_reload::install(config);
     let mut f = fixture().await;
     let codex_target = {
@@ -875,9 +878,10 @@ async fn only_one_allowed_writer_can_resend_the_original_in_its_thread_after_res
     let _root = crate::config::TestRuntimeRootGuard::with_env_lock();
     let _guard = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
     let mut config = crate::config::Config::default();
-    config.agents =
-        serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channel: '41'}]")
-            .unwrap();
+    config.agents = serde_yaml::from_str(
+        "[{id: relay, name: Relay, provider: claude, channels: {claude: '41'}}]",
+    )
+    .unwrap();
     crate::config_live_reload::install(config);
     let mut f = fixture().await;
     let _rest = test_rest::install(f.http.clone());
@@ -1380,9 +1384,10 @@ async fn modal_roundtrip(select: bool) {
     };
     use poise::serenity_prelude::{FullEvent, Interaction};
     let mut config = crate::config::Config::default();
-    config.agents =
-        serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channel: {id: '41'}}]")
-            .unwrap();
+    config.agents = serde_yaml::from_str(
+        "[{id: relay, name: Relay, provider: claude, channels: {claude: {id: '41'}}}]",
+    )
+    .unwrap();
     crate::config_live_reload::install(config);
     let mut card = json!({"version":"1.0","createSurface":{"surfaceId":"survey","catalogId":OPENUI,
         "components":[{"id":"root","component":"Modal","title":"의견","label":"입력",
@@ -1658,7 +1663,7 @@ async fn check_permission_clicks() {
         let provider = ProviderKind::from_str(name).unwrap();
         let mut config = crate::config::Config::default();
         let agent = json!({"id":"relay","name":"Relay","provider":name,
-            "channel":{"id":channel.to_string()}});
+            "channels":{name:{"id":channel.to_string()}}});
         config.agents = vec![serde_json::from_value(agent).unwrap()];
         crate::config_live_reload::install(config);
         let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));

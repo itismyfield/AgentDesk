@@ -272,9 +272,12 @@ async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_driv
             let owner = slot.as_mut().ok_or("no owner")?;
             let front = owner.front().ok_or("no front")?;
             assert!(owner.grant_front(&front)?);
-            let grant = owner.grant_number_of(&front).ok_or("no grant")?;
+            let front = owner
+                .claim_turn(front.1.message_id, &front)
+                .ok_or("no claim")?;
+            let number = owner.claim_number();
             let cause = RetryWaitCause::PendingUnstarted { nonce: "n".into() };
-            owner.enter_retry_wait_granted((&front, grant), cause, NOTICE_START - 25_000)
+            owner.enter_retry_wait_claimed((&front, number), cause, NOTICE_START - 25_000)
         });
         assert!(entered.await.unwrap().is_some());
     }
@@ -1336,7 +1339,7 @@ async fn deferred_admission_rollback_wakes_parked_drive_but_sigterm_does_not() {
         notice: None,
     });
     shared.restart.legacy_deferred_begin();
-    let lane = lane(channel, &mailbox);
+    let lane = lane(channel);
     wake(drive.clone());
     poll_within(
         async || {

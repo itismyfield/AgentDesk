@@ -79,7 +79,8 @@ impl OnboardingDraft {
             fields.push("selected_guild");
         }
         if channels.is_empty()
-            || channels.len() != agents.len()
+            || (channels.len() != agents.len()
+                && !(agents.len() == 1 && self.selected_template.as_deref() == Some("solo")))
             || agents
                 .iter()
                 .any(|a| !channels.iter().any(|c| c.agent_id == a.id))
@@ -326,7 +327,7 @@ fn check_binding(
     let missing = || failed("bindings", "Restore the role and channel mappings");
     let configured = config.agents.iter().find(|a| a.id == target.role_id);
     let agent = configured.ok_or_else(missing)?;
-    let binding = agent.channel.as_ref().ok_or_else(missing)?;
+    let binding = agent.channels.get(provider).ok_or_else(missing)?;
     let role = role_projection_from_channel(agent, provider, binding);
     let stored = db.agents.iter().find(|a| a.agent_id == target.role_id);
     if !Path::new(&role.prompt_file).is_file()
@@ -444,7 +445,7 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
     let memory_only = memory.is_some()
         && !(start || apply || install.is_some() || patch.is_some() || database.is_some());
     if memory_only && has_setup(&config) {
-        let mut channels = config.agents.iter().flat_map(|a| a.binding());
+        let mut channels = config.agents.iter().flat_map(|a| a.channels.iter());
         let channel = channels.find_map(|(_, c)| c.channel_id());
         let channel = channel.as_deref().unwrap_or("<CHANNEL_ID>");
         return Ok((first_reply(channel, memory, None).await?, false));
@@ -611,7 +612,7 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
                 "Restore the saved guild, owner, prompts and channel bindings",
             ));
         }
-        for target in &targets {
+        for target in representatives(&targets) {
             check_binding(&config, &plan.ctx.provider, &db, target)?;
         }
         targets[0].channel_id.clone()
@@ -812,26 +813,22 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn solo_cli_and_web_allow_only_one_channel_and_preserve_it_on_retry_pg() {
+    async fn solo_cli_and_web_preserve_one_primary_and_both_authorized_channels_pg() {
         use std::fs;
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
-        let mut draft:OnboardingDraft=serde_json::from_value(json!({
+        let draft:OnboardingDraft=serde_json::from_value(json!({
             "version":1,"provider_bots":[{"provider":"codex","token":"bot"}],"command_token":"utility",
             "agents":[{"id":"assistant","prompt":"Help"}],"selected_guild":"123","selected_template":"solo",
             "channel_assignments":[{"agent_id":"assistant","channel_id":"101","channel_name":"help"},{"agent_id":"assistant","channel_id":"102","channel_name":"more"}]
         })).unwrap();
-        assert!(draft.required().contains(&"channel_assignments"));
-        draft.channel_assignments.truncate(1);
         assert!(draft.required().is_empty());
         let mut cli = draft.body();
-        let mut web: CompleteBody=serde_json::from_value(json!({
+        let web: CompleteBody=serde_json::from_value(json!({
             "token":"bot","command_token":"utility","guild_id":"123","provider":"codex","template":"solo",
             "channels":[{"role_id":"assistant","channel_id":"102","channel_name":"more","system_prompt":"Help"},{"role_id":"assistant","channel_id":"101","channel_name":"help","system_prompt":"Help"}]
         })).unwrap();
-        assert!(plan_completion(&saved_config().unwrap(), &web).is_err());
-        web.channels.remove(0);
         let database = crate::config::DatabaseConfig {
             enabled: true,
             ..Default::default()
@@ -866,10 +863,9 @@ mod tests {
             let state = load_onboarding_completion_state(root.path())
                 .unwrap()
                 .unwrap();
-            assert_eq!(state.channels.len(), 1);
+            assert_eq!(state.channels.len(), 2);
             assert!(resume(&config, &state).is_some());
-            {
-                let id = 101;
+            for id in [101, 102] {
                 let role = crate::services::channel_roles::direct_role_binding(
                     crate::domain::ids::ChannelId::new(id),
                     None,

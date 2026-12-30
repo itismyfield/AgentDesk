@@ -168,13 +168,15 @@ fn decode(
 pub async fn validate_refs(
     pool: &PgPool,
     refs: &[BundleRef],
+    provider: &str,
     channel: &str,
 ) -> Result<(), ReadError> {
-    check_refs(pool, refs, channel, false).await
+    check_refs(pool, refs, provider, channel, false).await
 }
 pub(super) async fn check_refs(
     pool: &PgPool,
     refs: &[BundleRef],
+    provider: &str,
     channel: &str,
     verify_body: bool,
 ) -> Result<(), ReadError> {
@@ -185,9 +187,9 @@ pub(super) async fn check_refs(
     }
     let mut total = 0;
     for reference in refs {
-        if reference.identity.channel_id != channel {
+        if reference.identity.provider != provider || reference.identity.channel_id != channel {
             return Err(ReadError::Rejected(
-                "attachment reference belongs to another channel".into(),
+                "attachment reference belongs to another provider/channel".into(),
             ));
         }
         total += if verify_body {

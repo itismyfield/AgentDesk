@@ -3,6 +3,7 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::chat::admin_host_guard::tests::{api_child, intake_replay_rt};
 use crate::services::chat::status;
 use crate::services::chat::terminal::relay_e2e::discord_mock;
+use crate::services::provider::runtime::ProviderRuntimeExt;
 use std::os::unix::fs::PermissionsExt;
 
 fn child(name: &str) -> bool {
@@ -29,8 +30,9 @@ pub(crate) struct Host {
 }
 
 impl Host {
-    fn channel_name(_provider: &ProviderKind, channel: ChannelId) -> String {
-        format!("headless-fixture-{channel}")
+    fn channel_name(provider: &ProviderKind, channel: ChannelId) -> String {
+        let suffix = provider.registry_entry().unwrap().channel_suffix.unwrap();
+        format!("headless-fixture-{channel}{suffix}")
     }
 
     pub(crate) async fn with_provider(channels: &[ChannelId], provider: ProviderKind) -> Self {
@@ -53,12 +55,7 @@ impl Host {
         let legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
         let workspace = tempfile::tempdir().unwrap();
         let config_path = workspace.path().join("fixture.yaml");
-        let agents=channels.iter().map(|id|serde_json::json!({"id":format!("fixture-{id}"), "name": Self::channel_name(&provider,*id), "provider":provider.as_str(), "channel":id.get().to_string()})).collect::<Vec<_>>();
-        std::fs::write(
-            &config_path,
-            serde_json::json!({"server":{},"data":{"dir":"data"},"agents":agents}).to_string(),
-        )
-        .unwrap();
+        std::fs::write(&config_path, "server: {}\ndata: {dir: data}\nagents: []\n").unwrap();
         let cli = workspace.path().join("claude");
         let calls = workspace.path().join("calls");
         std::fs::write(&cli, format!(
@@ -194,8 +191,8 @@ impl Host {
         let binding = serde_json::json!({
             "server": {}, "data": {"dir":"data"},
             "agents": [{"id":"thread-start-agent","name":"Thread fixture","provider":name,
-                "channel":{"id":parent.to_string(),"name":Self::channel_name(&provider,parent),
-                    "workspace":host._workspace.path(),"thread_inherit":true}}]
+                "channels":{(name):{"id":parent.to_string(),"name":Self::channel_name(&provider,parent),
+                    "workspace":host._workspace.path(),"thread_inherit":true}}}]
         });
         std::fs::write(
             host._workspace.path().join("fixture.yaml"),
@@ -426,8 +423,8 @@ fn agy_start_failure_before_launch_frees_the_channel_pg() {
             let result =
                 start_owner_headless(at, channel, ("headless", &context), &mut Some(owner)).await;
             assert_eq!(
-                matches!(&result, Err(HeadlessTurnStartError::SetupFailed(reason))
-                    if reason.contains("첨부") && reason.contains("다시 보내")),
+                matches!(&result, Err(HeadlessTurnStartError::Internal(reason))
+                    if reason.contains("resend the original files")),
                 stage == "uploads",
                 "{stage}: {result:?}"
             );

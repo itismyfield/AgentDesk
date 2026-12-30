@@ -5,7 +5,7 @@ use tokio::task::block_in_place;
 use super::super::hosted_turn_launch::tests::Rig;
 use super::super::model::CreateSpec;
 use super::super::surface_policy::{Relation, force_relation_for_test};
-use super::super::terminal_choice::{note_live, saved_mode};
+use super::super::terminal_choice::saved_mode;
 use super::super::thread_host::end_switch;
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
@@ -53,8 +53,8 @@ fn sessions(rig: &Rig) -> [Vec<(bool, usize)>; 2] {
     })
 }
 
-fn policy_host(channel: u64, provider: &ProviderKind) -> Option<HostKind> {
-    match parent_policy_for(channel, provider.as_str()) {
+fn policy_host(channel: u64) -> Option<HostKind> {
+    match parent_policy(channel) {
         PolicyHost::Hosted { endpoint, .. } => Some(endpoint.host),
         _ => None,
     }
@@ -87,11 +87,7 @@ async fn red_terminal_switch_indeterminate_recovery_and_minimal_failure() {
             sessions(&rig),
             [vec![(false, 1)], vec![(false, 0), (true, 1)]]
         );
-        assert_eq!(
-            policy_host(channel, &rig.provider),
-            Some(HostKind::Rex),
-            "{provider:?}"
-        );
+        assert_eq!(policy_host(channel), Some(HostKind::Rex), "{provider:?}");
         let saved = || async { terminals(&rig.pool).await.unwrap().remove(&channel) };
         assert_eq!(saved().await.as_deref(), Some("rex"), "{provider:?}");
 
@@ -126,11 +122,7 @@ async fn a_moved_conversation_goes_on_whichever_input_opens_the_new_session() {
         moved(&rig, "rex").await;
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
         assert_eq!(rig.conversation(), conversation, "{provider:?}");
-        assert_eq!(
-            policy_host(channel, &rig.provider),
-            Some(HostKind::Rex),
-            "{provider:?}"
-        );
+        assert_eq!(policy_host(channel), Some(HostKind::Rex), "{provider:?}");
     }
 }
 
@@ -282,11 +274,11 @@ async fn a_restart_restores_the_saved_choice() {
     forget();
     restore_choices(&rig.pool).await.unwrap();
     assert_eq!(
-        (switching(channel), policy_host(channel, &rig.provider)),
+        (switching(channel), policy_host(channel)),
         (None, Some(HostKind::Rex))
     );
     assert_eq!(
-        policy_host(channel + 1, &rig.provider),
+        policy_host(channel + 1),
         None,
         "an unknown host chooses nothing"
     );
@@ -353,42 +345,13 @@ async fn a_live_thread_stays_on_its_core_when_its_parent_moves_and_follows_once_
         .await;
     begun.ok().unwrap().settle(true).await;
     end_switch(parent, true);
-    assert_eq!(policy_host(parent, &rig.provider), Some(HostKind::Rex));
+    assert_eq!(policy_host(parent), Some(HostKind::Rex));
     assert_eq!(rig.turn(), Ok(()));
     assert_eq!(sessions(&rig), [vec![(true, 2)], vec![]]);
     rig.end(HostKind::HerdrCore);
     assert_eq!(rig.turn(), Ok(()));
     assert_eq!(sessions(&rig), [vec![(false, 2)], vec![(true, 1)]]);
     install_choices(HashMap::new());
-}
-
-#[test]
-fn switching_ai_and_ending_the_relay_preserve_the_original_screen() {
-    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
-    use crate::services::session_host::thread_host::saved_mode_for_test;
-    use crate::services::tui_o::cutover::test_override::force_channels;
-    use ProviderKind::{Claude, Codex};
-
-    for (channel, kind, owner, other) in [
-        (12_551_171, ClaudeTui, Claude, Codex),
-        (12_551_172, CodexTui, Codex, Claude),
-    ] {
-        let _channels = force_channels(&[(channel, kind)]);
-        saved_mode_for_test(channel, Some(Mode::Stream));
-        note_provider_live(
-            channel,
-            owner.as_str(),
-            Some((HostKind::HerdrCore, Mode::Tui)),
-        );
-        note_provider_live(channel, other.as_str(), Some((HostKind::Rex, Mode::Stream)));
-        assert_eq!(mode(&other, channel), Ok(Mode::Stream));
-        assert_eq!(mode(&owner, channel), Ok(Mode::Tui));
-        note_provider_live(channel, other.as_str(), None);
-        assert_eq!(mode(&owner, channel), Ok(Mode::Tui));
-        note_provider_live(channel, owner.as_str(), None);
-        assert_eq!(mode(&owner, channel), Ok(Mode::Stream));
-        saved_mode_for_test(channel, None);
-    }
 }
 
 #[test]
@@ -421,7 +384,7 @@ async fn a_moved_thread_goes_on_with_its_own_conversation() {
             moved(&rig, engine).await;
             assert_eq!(rig.greeting(), Ok(()), "{provider:?} to {engine}");
             assert_eq!(rig.conversation(), conversation, "{provider:?} to {engine}");
-            let now = (switching(channel), policy_host(channel, &rig.provider));
+            let now = (switching(channel), policy_host(channel));
             assert_eq!(now, (None, Some(host)), "{provider:?} to {engine}");
             assert_eq!(rig.turn(), Ok(()), "{provider:?} to {engine}");
         }
@@ -530,10 +493,7 @@ async fn a_session_whose_resume_command_rex_only_detected_moves_with_its_saved_c
         moved(&rig, "hc").await;
         assert_eq!(rig.greeting(), Ok(()), "{provider:?}");
         assert_eq!(rig.conversation(), conversation, "{provider:?}");
-        assert_eq!(
-            policy_host(channel, &rig.provider),
-            Some(HostKind::HerdrCore)
-        );
+        assert_eq!(policy_host(channel), Some(HostKind::HerdrCore));
     }
 }
 
@@ -618,7 +578,7 @@ async fn same_host_mode_switch_carries_the_conversation() {
         let now = (
             switch_mode(channel),
             mode(&provider, channel),
-            policy_host(channel, &rig.provider),
+            policy_host(channel),
         );
         assert_eq!(now, (None, Ok(Mode::Tui), Some(HostKind::Rex)));
         assert_eq!(sessions(&rig), [vec![], vec![(false, 1), (true, 1)]]);

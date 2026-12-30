@@ -1,6 +1,6 @@
 use super::{Config, load_from_path};
 
-const BINDINGS: &str = "- {id: writer-fixture, name: Claude, channel: {id: '41', runtime: tui}}\n  - {id: second, name: Codex, provider: codex, channel: {id: '42', runtime: tui}}";
+const BINDINGS: &str = "claude: {id: '41', runtime: tui}\n      codex: {id: '42', runtime: tui}";
 
 fn load_fixture(
     root: &std::path::Path,
@@ -14,7 +14,7 @@ fn load_fixture(
         &path,
         format!(
             "server: {{}}\ndata:\n  dir: {data_dir}\nproviders: {providers}\n\
-             agents:\n  {bindings}\n\
+             agents:\n  - id: writer-fixture\n    name: Writer fixture\n    channels:\n      {bindings}\n\
              {writer}\n"
         ),
     )?;
@@ -41,9 +41,8 @@ fn boot_selection(config: &Config) -> (Vec<u64>, bool, Vec<u64>) {
 #[test]
 fn tui_o_defaults_select_every_tui_binding_unless_a_list_or_false_says_otherwise() {
     let root = tempfile::tempdir_in(crate::runtime_layout::REPO_ROOT).unwrap();
-    let bindings = &format!(
-        "{BINDINGS}\n  - {{id: retired, name: Retired, provider: gemini, channel: {{id: '43'}}}}"
-    );
+    let bindings = "claude: {id: '41', runtime: tui}\n      codex: {id: '42', runtime: tui}\n      \
+                    gemini: {id: '43'}";
     let select =
         |writer: &str| boot_selection(&load_fixture(root.path(), writer, bindings, "{}").unwrap());
     let all = (vec![41, 42], true, vec![41, 42]);

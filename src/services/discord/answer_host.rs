@@ -502,7 +502,7 @@ pub fn spawn(
 ) {
     if *provider == ProviderKind::Antigravity {
         let selected = crate::services::tui_o::cutover::boot_snapshot()
-            .is_some_and(|boot| boot.agy_acp_enabled());
+            .is_some_and(|boot| !boot.agy_channels().is_empty());
         if selected {
             install_thread_lookup(shared, provider);
         }

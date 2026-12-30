@@ -128,22 +128,27 @@ const THREAD_ID: &str = "1489000000000000001";
 async fn thread_session_hook_lists_under_parent_session_agent_pg() {
     let (pg_db, pool) = postgres().await;
     let agent = "thread-parent-agent";
-    let parent_id = "1489000000000000002";
-    crate::db::agents::insert_agent_channels_for_tests(&pool, agent, Some(parent_id), "claude")
-        .await;
+    let (long_parent, korean_parent) = ("1489000000000000002", "1489000000000000003");
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        agent,
+        Some(long_parent),
+        Some(korean_parent),
+    )
+    .await;
     let host = crate::services::platform::hostname_short();
     let claude = crate::domain::provider::ProviderKind::Claude;
     let cases = [
         ("adk-cc", None, THREAD_ID, false),
         (
             "abcdefghijklmnopqrstuvwxyz-cc",
-            Some(parent_id),
+            Some(long_parent),
             "1489000000000000011",
             true,
         ),
         (
             "에이전트데스크-작업채널",
-            Some(parent_id),
+            Some(korean_parent),
             "1489000000000000021",
             false,
         ),
@@ -224,13 +229,8 @@ async fn seed_session(
 
 async fn turn_status(seed: &[(&str, &str, Option<&str>, i64)]) -> serde_json::Value {
     let (pg_db, pool) = postgres().await;
-    crate::db::agents::insert_agent_channels_for_tests(
-        &pool,
-        "turn-agent",
-        Some("7884891"),
-        "claude",
-    )
-    .await;
+    crate::db::agents::insert_agent_channels_for_tests(&pool, "turn-agent", Some("7884891"), None)
+        .await;
     for (key, status, thread, age) in seed {
         seed_session(&pool, key, status, *thread, *age).await;
     }
@@ -257,7 +257,7 @@ async fn turn_status_preserves_the_current_session_with_stale_history_pg() {
         &pool,
         agent,
         Some(&channel.to_string()),
-        "claude",
+        None,
     )
     .await;
     seed_session(&pool, MAIN, "idle", None, 5).await;
@@ -320,28 +320,24 @@ async fn concurrent_channel_and_thread_turns_both_listed_pg() {
 async fn diagnosis_finds_an_agy_channel_bound_only_by_provider_channels_pg() {
     let (pg_db, pool) = postgres().await;
     sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('two-ai', 'two-ai', 'claude', '9307101')",
+        "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc, provider_channels)
+         VALUES ('two-ai', 'two-ai', 'claude', '9307101', '9307101', $1)",
     )
+    .bind(serde_json::json!({"claude": "9307101", "antigravity": "9307102"}))
     .execute(&pool)
     .await
     .unwrap();
     sqlx::query(
         "INSERT INTO sessions (session_key, agent_id, provider, status, channel_id, last_heartbeat)
          VALUES ('two-ai-claude', 'two-ai', 'claude', 'idle', '9307101', NOW()),
-                ('two-ai-agy', 'two-ai', 'antigravity', 'idle', '9307101', NOW())",
+                ('two-ai-agy', 'two-ai', 'antigravity', 'idle', '9307102', NOW())",
     )
     .execute(&pool)
     .await
     .unwrap();
     let state = pg_route_state(pool.clone(), None);
     let mut found = Vec::new();
-    for selected in ["claude", "antigravity"] {
-        let channel = "9307101";
-        sqlx::query("UPDATE agents SET provider=$1 WHERE id='two-ai'")
-            .bind(selected)
-            .execute(&pool)
-            .await
-            .unwrap();
+    for channel in ["9307101", "9307102"] {
         let answer = super::agent_diag(State(state.clone()), Path(channel.into())).await;
         found.push(answer.map_or_else(
             |error| error.status().to_string(),

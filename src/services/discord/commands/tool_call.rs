@@ -5,6 +5,7 @@ use poise::CreateReply;
 
 use super::super::{Error, check_auth, formatting::Context};
 use crate::domain::provider::ProviderKind;
+use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::store::tool_card_switch::{
     self, Level, Published, ToolCardSwitch as Display,
 };
@@ -70,19 +71,21 @@ fn provider(ctx: Context<'_>) -> Option<ProviderKind> {
     crate::services::tui_o::cutover::with_boot_channels(|boot| {
         let boot = boot?;
         let channel = ctx.channel_id().get();
-        let provider = &ctx.data().provider;
-        if !boot.pane(channel, provider.as_str())? {
-            if *provider == ProviderKind::Antigravity && !boot.agy_acp_enabled() {
-                return None;
-            }
-            let target = boot.relay_target(channel)?;
-            crate::services::turn_host::recorded_seat(
-                channel,
-                target.logical_channel(),
-                provider.as_str(),
-            )?;
+        #[cfg(unix)]
+        if crate::services::agy_acp::plan::allows_input(
+            crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed),
+            &ctx.data().provider,
+        ) && let Some(target) = boot.agy_target(channel)
+            && crate::services::turn_host::recorded_seat(channel, target.logical_channel())
+                .is_some()
+        {
+            return Some(ProviderKind::Antigravity);
         }
-        Some(provider.clone())
+        match boot.kind(channel)? {
+            RuntimeHandoffKind::ClaudeTui => Some(ProviderKind::Claude),
+            RuntimeHandoffKind::CodexTui => Some(ProviderKind::Codex),
+            _ => None,
+        }
     })
 }
 

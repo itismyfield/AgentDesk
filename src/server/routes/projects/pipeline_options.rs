@@ -113,12 +113,8 @@ fn models(threads: &[Value], sized: bool) -> Vec<Value> {
             }
         }
     }
-    let mut seen = BTreeSet::new();
-    offered
-        .into_iter()
-        .map(model)
-        .filter_map(|(key, value)| seen.insert(key).then_some(value))
-        .collect()
+    let options: BTreeMap<_, _> = offered.into_iter().map(model).collect();
+    options.into_values().collect()
 }
 
 pub(super) fn bounded_draft(source: &Value) -> bool {

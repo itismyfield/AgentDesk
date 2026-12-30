@@ -24,10 +24,9 @@ fn thread_children_old_reader_keeps_unbound_init_without_writes() {
     let original = serde_json::to_vec(&record).unwrap();
     std::fs::write(channel.join("init"), &original).unwrap();
     let config = serde_json::from_value(serde_json::json!({
-        "server":{}, "agents":[{"id":"a","name":"A","channel":{"id":"42","runtime":"tui"}}],
+        "server":{}, "agents":[{"id":"a","name":"A","channels":{"claude":{"id":"42","runtime":"tui"}}}],
         "tui_o":{"writer":{"all_tui":false,"channels":[42]}}
-    }))
-    .unwrap();
+    })).unwrap();
     let boot = BootChannels::validate(&config)
         .unwrap()
         .seeded_for_test(&config, |selected, _| {
@@ -53,10 +52,9 @@ fn thread_children_old_reader_keeps_unbound_init_without_writes() {
 }
 fn boot() -> crate::services::tui_o::channel_policy::BootChannels {
     let config = serde_json::from_value(serde_json::json!({
-        "server": {}, "agents": [{"id":"a","name":"A","channel":{"id":"42","runtime":"tui"}}],
+        "server": {}, "agents": [{"id":"a","name":"A","channels":{"claude":{"id":"42","runtime":"tui"}}}],
         "tui_o":{"writer":{"all_tui":false,"channels":[42]}}
-    }))
-    .unwrap();
+    })).unwrap();
     crate::services::tui_o::channel_policy::BootChannels::validate(&config).unwrap()
 }
 

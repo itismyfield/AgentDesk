@@ -136,9 +136,6 @@ pub struct Evidence {
 }
 
 pub trait Transport {
-    fn channel_store(&self) -> Option<(&sqlx::PgPool, &str)> {
-        None
-    }
     fn bot(&self) -> Option<NonZeroU64>;
 
     fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {
@@ -622,14 +619,6 @@ pub(super) async fn post_recorded(
 ) -> Result<Result<NonZeroU64, Progress>, Error> {
     let key = journal.lease().key;
     let channel = key.destination.get();
-    let confirmed = async |id: NonZeroU64| {
-        if let Some((pool, provider)) = port.channel_store() {
-            crate::db::agents::visible(pool, channel, provider, &[id.get()], Some(bot.get()))
-                .await
-                .map_err(|e| Error::Unconfirmed(e.to_string()))?;
-        }
-        Ok(Ok(id))
-    };
     let retained = journal.retained_post_source(card);
     let display = journal.state().display(card);
     let held = |ambiguous, reason| {
@@ -657,7 +646,7 @@ pub(super) async fn post_recorded(
             .await
             .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?;
         return match (card, outcome) {
-            (_, Post::Created(id)) if !journal.state().has_receipt(id) => confirmed(id).await,
+            (_, Post::Created(id)) if !journal.state().has_receipt(id) => Ok(Ok(id)),
             (_, Post::Withheld(reason)) => {
                 commit((gate, epoch), journal, |state| {
                     state.set_attempt(card, Attempt::Prepared)
@@ -708,7 +697,7 @@ pub(super) async fn post_recorded(
         return held(true, "indistinguishable_activity");
     }
     match confirm_piece((gate, epoch), port, piece, bot, floor, state).await {
-        Ok(Some(id)) if !state.has_receipt(id) => confirmed(id).await,
+        Ok(Some(id)) if !state.has_receipt(id) => Ok(Ok(id)),
         Ok(Some(_)) => held(true, "receipt_already_used"),
         Ok(None) => commit((gate, epoch), journal, |state| {
             state.set_attempt(card, Attempt::Prepared);

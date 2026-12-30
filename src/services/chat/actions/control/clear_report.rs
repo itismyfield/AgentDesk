@@ -48,7 +48,6 @@ pub struct ClearReport {
     pub turn_continues: bool,
     pub stop_unconfirmed: bool,
     pub end_unconfirmed: bool,
-    pub selector_only: bool,
     pub previous_session_unconfirmed: bool,
     pub discarded: Option<BTreeSet<MessageId>>,
     pub native_completion: Option<bool>,
@@ -89,10 +88,6 @@ impl ClearReport {
     }
 
     pub fn confirmed(&self) -> bool {
-        !self.selector_only && self.selector_cleared()
-    }
-
-    pub(in crate::services::chat) fn selector_cleared(&self) -> bool {
         if let Some(remote) = &self.remote {
             return remote.cleared;
         }
@@ -127,7 +122,7 @@ impl ClearReport {
             _ => TRANSITION_BUSY,
         });
         let stop = self.stop_unconfirmed.then_some(STOP_UNCONFIRMED);
-        let end = (self.end_unconfirmed || self.selector_only).then_some(END_UNCONFIRMED);
+        let end = self.end_unconfirmed.then_some(END_UNCONFIRMED);
         let previous = self
             .previous_session_unconfirmed
             .then_some("직전 세션 식별값을 확인하지 못했어요.");
@@ -200,15 +195,12 @@ impl ClearReport {
         self.discarded = counted.then(|| {
             let not_waiting = &cleared.persistence.not_waiting;
             let retained = &cleared.retained_message_ids;
-            let mut ids = self.discarded.take().unwrap_or_default();
-            ids.extend(
-                cleared
-                    .discarded_message_ids
-                    .iter()
-                    .filter(|id| !not_waiting.contains(id) && !retained.contains(id))
-                    .copied(),
-            );
-            ids
+            cleared
+                .discarded_message_ids
+                .iter()
+                .filter(|id| !not_waiting.contains(id) && !retained.contains(id))
+                .copied()
+                .collect()
         });
     }
 

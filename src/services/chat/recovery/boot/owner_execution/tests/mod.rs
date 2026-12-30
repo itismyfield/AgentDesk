@@ -22,7 +22,7 @@ async fn owner_refresh_preserves_admission_when_runtime_pool_is_full_pg() {
     let config = serde_json::from_value(serde_json::json!({
         "server": {},
         "cluster": {"enabled": true, "instance_id": "mac-a", "gateway_preferred_instance_id": "mac-b"},
-        "agents": [{"id": "custody-agent", "name": "owner", "channel":{"id": channel.to_string(), "runtime": "tui"}}],
+        "agents": [{"id": "custody-agent", "name": "owner", "channels": {"claude": {"id": channel.to_string(), "runtime": "tui"}}}],
         "tui_o": {"writer": {"channels": [channel]}}
     }))
     .unwrap();
@@ -83,7 +83,7 @@ async fn owner_bootstrap_pg_exposes_execution_permit_until_pool_closes() {
     execution::tests::admission(&pool, "claude", channel, "mac-a").await;
     let config:crate::config::Config=serde_json::from_value(serde_json::json!({"server":{},
         "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-b"},
-        "agents":[{"id":"custody-agent","name":"owner","channel":{"id":channel.to_string(),"runtime":"tui"}}],
+        "agents":[{"id":"custody-agent","name":"owner","channels":{"claude":{"id":channel.to_string(),"runtime":"tui"}}}],
         "tui_o":{"writer":{"channels":[channel]}}})).unwrap();
     let _channels = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
     use crate::services::cluster::intake_router_hook::owner_record::{OwnerIdentity, custody};
@@ -153,7 +153,7 @@ async fn i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg(
         WAIT_CAP,
     )
     .await;
-    let agent = |id: &str, channel: u64| serde_json::json!({"id": id, "name": id, "channel":{"id": channel.to_string(), "runtime": "tui"}});
+    let agent = |id: &str, channel: u64| serde_json::json!({"id": id, "name": id, "channels": {"claude": {"id": channel.to_string(), "runtime": "tui"}}});
     let config = serde_json::from_value(serde_json::json!({
         "server": {},
         "cluster": {"enabled": true, "instance_id": "mac-a", "gateway_preferred_instance_id": "mac-b"},

@@ -31,7 +31,7 @@ fn a_thread_follows_its_parents_switch_until_it_has_its_own() {
     );
     let install = |inherit: bool| {
         let yaml = format!(
-            "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: codex\n    channel: {{id: '10926001', thread_inherit: {inherit}}}\n"
+            "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: codex\n    channels:\n      codex: {{id: '10926001', thread_inherit: {inherit}}}\n"
         );
         crate::config_live_reload::install(serde_yaml::from_str(&yaml).unwrap());
     };
@@ -71,7 +71,9 @@ fn an_agy_thread_found_after_a_restart_follows_its_parents_switch() {
     let (parent, thread) = (10_926_021_u64, 10_926_022_u64);
     let config: crate::config::Config = serde_json::from_value(serde_json::json!({
         "server": {},
-        "agents": [{"id": "lane", "name": "Lane", "provider":"antigravity","channel":{"id": parent.to_string(), "runtime": "tui"}}],
+        "agents": [{"id": "lane", "name": "Lane", "channels": {
+            "antigravity": {"id": parent.to_string(), "runtime": "tui"}
+        }}],
         "tui_o": {"writer": {"channels": [parent], "all_tui": false}},
     }))
     .unwrap();

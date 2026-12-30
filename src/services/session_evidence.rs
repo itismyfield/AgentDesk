@@ -8,12 +8,16 @@ pub async fn load_session_evidence_pg(
 ) -> Result<Vec<SessionEvidence>, sqlx::Error> {
     let mut targets = Vec::new();
     for (agent_id, bindings) in load_all_agent_channel_bindings_pg(pool).await? {
-        if agent_id != identifier && !bindings.binds_channel(identifier) {
+        let channel_id = if agent_id == identifier {
+            bindings.primary_channel()
+        } else if bindings.binds_channel(identifier) {
+            Some(identifier.to_string())
+        } else {
             continue;
-        }
-        let channel_id = bindings.primary_channel();
-        let provider = bindings
-            .resolved_primary_provider_kind()
+        };
+        let provider = channel_id
+            .as_ref()
+            .and_then(|channel| bindings.provider_for_channel(|bound| bound == channel))
             .map(|provider| provider.as_str().to_string());
         targets.push(SessionEvidence {
             agent_id,

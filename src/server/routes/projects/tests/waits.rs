@@ -510,7 +510,7 @@ async fn an_open_limit_follows_the_current_owner_and_channel_pg() {
     world.site.done("PATCH", "/projects/code", patch).await;
     let back = world.turn().await;
     assert_eq!(back.parent, 4242);
-    world.channel("4444").await;
+    world.channels(json!({"claude":"4444"})).await;
     let moved = world.turn().await;
     assert_eq!(moved.parent, 4444);
     assert!(
@@ -586,7 +586,7 @@ async fn a_limit_answer_loses_authority_when_the_channel_moves_before_approval_p
     world.shaped("code", headless(), strict).await;
     world.add("code", "fix", "제목").await;
     let turn = world.turn().await;
-    world.channel("4444").await;
+    world.channels(json!({"claude":"4444"})).await;
     assert!(
         answer_limit(&world.site.pool, &turn, "retry", "lab-agent")
             .await
@@ -1612,7 +1612,7 @@ async fn turns_beyond_the_limit_wait_their_turn_pg() {
     };
     let mut world = World::with(one).await;
     let server = world.serve(SOON);
-    world.channel("4343").await;
+    world.channels(json!({"codex": "4343"})).await;
     let paused = json!({"agent": "lab-agent", "provider": "codex"});
     let either = |body: &mut Value| body["pipeline"]["roles"]["writer"] = json!([paused, thread()]);
     world.shaped("code", thread(), either).await;
@@ -1977,7 +1977,7 @@ async fn commit_review(world: &World, by: Value, writer: Value) {
         world::commits(body);
         reviewer(body, by);
     };
-    world.channel("4343").await;
+    world.channels(json!({"codex":"4343"})).await;
     world.shaped("code", writer, judged).await;
 }
 
@@ -2032,7 +2032,7 @@ async fn commit_review_starts_after_a_failed_evaluation_pg() {
 async fn a_judge_sees_item_acceptance_but_answers_only_listed_criteria_pg() {
     let mut world = World::open().await;
     let server = world.serve(SOON);
-    world.channel("4343").await;
+    world.channels(json!({"codex":"4343"})).await;
     let criteria = json!([{"id": "proof", "text": "완료 기준마다 코드나 시험 근거가 있다"}]);
     let acceptance = json!([
         {"id": "log", "text": "지우기 전에 지울 대상 목록을 로그로 남긴다"},
@@ -2070,7 +2070,7 @@ async fn a_judge_works_only_after_its_evaluation_pg() {
     };
     let mut world = World::with(rule).await;
     let server = world.serve(FALLBACK);
-    world.channel("4343").await;
+    world.channels(json!({"codex":"4343"})).await;
     let mut top = codex_thread();
     top["level"] = json!("top");
     let judged = |body: &mut Value| {
@@ -2205,7 +2205,7 @@ async fn a_judge_whose_model_changed_stops_until_it_is_evaluated_again_pg() {
 #[tokio::test]
 async fn a_cancelled_sample_is_answered_and_stays_off_the_board_pg() {
     let world = World::open().await;
-    world.channel("4343").await;
+    world.channels(json!({"codex":"4343"})).await;
     let judged = |body: &mut Value| reviewer(body, codex_thread());
     world.shaped("code", thread(), judged).await;
     let sample = json!({
@@ -2234,7 +2234,7 @@ async fn a_cancelled_sample_is_answered_and_stays_off_the_board_pg() {
 #[tokio::test]
 async fn an_issue_is_a_good_sample_only_after_a_quiet_week_pg() {
     let world = World::open().await;
-    world.channel("4343").await;
+    world.channels(json!({"codex":"4343"})).await;
     let judged = |body: &mut Value| reviewer(body, codex_thread());
     world.shaped("code", thread(), judged).await;
     let (now, long_ago) = (Utc::now(), Utc::now() - TimeDelta::days(8));
@@ -2783,7 +2783,7 @@ async fn project_wait_owner_keeps_time_across_full_seats_and_reports_only_action
     use crate::domain::pipeline::WaitReason;
     use crate::services::chat::queue::retained_notice;
     let mut world = ops_world("claude").await;
-    world.channel("4343").await;
+    world.channels(json!({"codex": "4343"})).await;
     world
         .shaped("code", thread(), |draft| {
             draft["pipeline"]["roles"]["writer"] = json!([thread(), codex_thread()]);
@@ -3172,7 +3172,7 @@ async fn workspace_ops_alerts_follow_the_parent_without_a_receipt_pg() {
         tick("other", true).await;
         assert!(world.quiet());
 
-        world.channel("4444").await;
+        world.channels(json!({(provider): "4444"})).await;
         tick("other", true).await;
         let moved = world.turn().await;
         assert_eq!((moved.parent, moved.channel), (4444, 4444));
