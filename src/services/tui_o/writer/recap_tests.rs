@@ -179,14 +179,14 @@ fn recap_split_pieces_keep_subtext_and_body() {
                 panic!("{item:?}");
             };
             let units = piece.payload.encode_utf16().count();
-            assert!(units <= 2000, "piece units={units}");
+            assert!((1..=2000).contains(&units), "piece units={units}");
             assert_eq!(digest.units as usize, units);
             assert_eq!(
                 digest.sha256,
                 hex::encode(sha2::Sha256::digest(piece.payload.as_bytes()))
             );
             rendered.push_str(&piece.payload);
-            for line in piece.payload.split('\n') {
+            for line in piece.payload.split_terminator('\n') {
                 let body = line
                     .strip_prefix("-# ")
                     .unwrap_or_else(|| panic!("missing subtext prefix: {line:?}"));
