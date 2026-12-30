@@ -301,9 +301,7 @@ impl Command {
         let change = Change::Effort(level);
         match applied.await {
             Err(result) => result,
-            Ok(applied) if applied.changed => {
-                (Applied, format!("{}{}", change.applied(), applied.note))
-            }
+            Ok(applied) if applied.changed => (Applied, change.applied() + &applied.note),
             Ok(_) if saved_changed => (Applied, change.saved()),
             Ok(_) => (Unchanged, unchanged(level)),
         }

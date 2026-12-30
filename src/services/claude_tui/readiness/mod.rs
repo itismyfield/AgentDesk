@@ -187,14 +187,14 @@ pub struct Proof {
     origin: ProofOrigin,
 }
 impl Proof {
-    pub fn effort_sent_at(&self) -> f64 {
+    pub(crate) fn effort_sent_at(&self) -> f64 {
         ledger()
             .entries
             .get(&self.source)
             .map_or(0.0, |entry| entry.effort_sent_at)
     }
 
-    pub fn note_effort_sent(&self, at: f64) {
+    pub(crate) fn note_effort_sent(&self, at: f64) {
         if let Some(entry) = ledger().entries.get_mut(&self.source) {
             entry.effort_sent_at = at;
         }
@@ -217,7 +217,7 @@ pub fn control_ready(session: &str, nonce: Option<&str>) -> bool {
     control_proof(session, nonce).is_some()
 }
 
-pub fn control_proof(session: &str, nonce: Option<&str>) -> Option<Proof> {
+pub(crate) fn control_proof(session: &str, nonce: Option<&str>) -> Option<Proof> {
     if dialog_open(session) {
         return None;
     }

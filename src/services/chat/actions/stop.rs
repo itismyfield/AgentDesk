@@ -336,7 +336,7 @@ pub(super) async fn reply_to_text_stop(
             finish_native_stop(shared, provider, channel, TEXT_STOP, stop).await;
         }
     };
-    let _ = tokio::join!(biased; reply, finish);
+    let _ = futures::future::join(reply, finish).await;
 }
 
 async fn finish_native_stop(

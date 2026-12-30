@@ -260,7 +260,7 @@ fn apply_locked<G>(
                 let why = match run.unsent() {
                     true => SettingError::NotSent,
                     false => {
-                        if matches!(setting, LiveSetting::Effort(_)) {
+                        if let LiveSetting::Effort(_) = setting {
                             proof.note_effort_sent(sent_at);
                         }
                         SettingError::Unconfirmed
