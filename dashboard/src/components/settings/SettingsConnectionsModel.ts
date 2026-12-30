@@ -96,7 +96,15 @@ function connectorItem(connector: OperatorConnectorStatus, tr: Tr, isKo: boolean
   return statusItem(connector.id, settingKeyMeta(connector.id) ? undefined : connector.name, connectorState(connector.state, tr), { tone: connectorTone(connector.state), prefixWarning: true, facts, steps: setup.steps.length > 0 ? { lines: setup.steps, translated: setup.translated } : undefined }, isKo);
 }
 
-const METRIC_REASON = /^provider:/;
+function coveredByMetric(reason: string, metrics: Set<string>): boolean {
+  const detail = reason.trim().match(/^provider:[^:]+:(.+)$/)?.[1];
+  if (!detail) return false;
+  if (detail === "disconnected") return metrics.has("provider_disconnects");
+  if (detail === "restart_pending") return metrics.has("restart_pending");
+  if (/^deferred_hooks_backlog:\d+$/.test(detail)) return metrics.has("deferred_hooks");
+  if (/^pending_queue_depth:\d+$/.test(detail)) return metrics.has("provider_queue") || metrics.has("pending_queue");
+  return false;
+}
 
 export interface ConnectionSignalRow {
   rawKey: string;
@@ -115,7 +123,8 @@ export function buildConnectionSignalRows(data: HealthResponse, isKo: boolean): 
     severity: row.severity,
     detail: row.detail,
   }));
-  const rawReasons = (data.degraded_reasons ?? []).filter((reason) => !(metricRows.length > 0 && METRIC_REASON.test(reason)));
+  const metrics = new Set(metricRows.map((row) => row.rawKey));
+  const rawReasons = (data.degraded_reasons ?? []).filter((reason) => !coveredByMetric(reason, metrics));
   const severity = data.status === "unhealthy" ? "danger" as const : "warning" as const;
   const reasonRows: ConnectionSignalRow[] = aggregateDegradedReasons(rawReasons, isKo).map((group) => ({
     rawKey: group.rawKey,

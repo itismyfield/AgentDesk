@@ -81,10 +81,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 post(dispatched_sessions::idle_cleanup_candidates),
             )
             .route(
-                "/sessions/{session_key}/reconcile-stale-turn",
-                post(dispatched_sessions::reconcile_stale_turn),
-            )
-            .route(
                 "/sessions/{session_key}/resume-previous",
                 post(dispatched_sessions::resume_previous_session),
             )

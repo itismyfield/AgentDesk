@@ -237,9 +237,33 @@ fn persist_claude_continuation_session_files(
 use crate::services::agent_protocol::choice::CLAUDE_RM_WAIT as RM_WAIT;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ClaudePermissionMode {
+    #[default]
+    Bypass,
+    Auto,
+}
+
+impl ClaudePermissionMode {
+    pub(crate) fn for_account(cswap_account: Option<&str>) -> Self {
+        match cswap_account {
+            Some(_) => Self::Auto,
+            None => Self::Bypass,
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Bypass => "bypassPermissions",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClaudeTuiLaunchSettings<'a> {
     pub(crate) channel: bool,
     pub(crate) ask_permission: bool,
+    pub(crate) permission_mode: ClaudePermissionMode,
     pub(crate) model: Option<&'a str>,
     pub(crate) fast_mode: Option<bool>,
     pub(crate) effort: Option<&'a str>,
@@ -331,7 +355,22 @@ pub fn build_claude_tui_args(
     config: &ClaudeTuiLaunchConfig,
     hook_settings_path: &Path,
 ) -> Vec<String> {
-    let mut args = vec!["--dangerously-skip-permissions".to_string()];
+    launch_args(config, hook_settings_path, Default::default(), None)
+}
+
+fn launch_args(
+    config: &ClaudeTuiLaunchConfig,
+    hook_settings_path: &Path,
+    launch: ClaudeTuiLaunchSettings<'_>,
+    effort: Option<LaunchEffort<'_>>,
+) -> Vec<String> {
+    let mut args = Vec::new();
+    if !launch.ask_permission {
+        match launch.permission_mode {
+            ClaudePermissionMode::Bypass => args.push("--dangerously-skip-permissions".to_string()),
+            mode => args.extend(["--permission-mode".to_owned(), mode.as_str().to_owned()]),
+        }
+    }
     if config.resume {
         args.push("--resume".to_string());
     } else {
@@ -356,16 +395,9 @@ pub fn build_claude_tui_args(
         args.push("--append-system-prompt".to_string());
         args.push(system_prompt.to_string());
     }
-    args
-}
-
-fn launch_args(
-    config: &ClaudeTuiLaunchConfig,
-    hook: &Path,
-    effort: LaunchEffort<'_>,
-) -> Vec<String> {
-    let mut args = build_claude_tui_args(config, hook);
-    effort.append_args(&mut args);
+    if let Some(effort) = effort {
+        effort.append_args(&mut args);
+    }
     args
 }
 
@@ -377,7 +409,8 @@ pub fn launch_args_for_test(
     Ok(launch_args(
         config,
         Path::new("fixture"),
-        LaunchEffort::parse(level)?,
+        Default::default(),
+        Some(LaunchEffort::parse(level)?),
     ))
 }
 
@@ -394,11 +427,7 @@ fn write_launch_script(
             format!("create TUI launch script dir {}: {error}", parent.display())
         })?;
     }
-    let mut args = launch_args(config, hook_settings_path, effort);
-    let bypass = "--dangerously-skip-permissions";
-    if launch.ask_permission && args.first().is_some_and(|arg| arg == bypass) {
-        args.remove(0);
-    }
+    let mut args = launch_args(config, hook_settings_path, launch, Some(effort));
     let state_plugin = hook_settings_path.with_file_name("claude-session-state-plugin");
     session_state::write_plugin(&state_plugin)?;
     args.extend([

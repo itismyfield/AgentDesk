@@ -27,6 +27,12 @@ pub fn boot_snapshot() -> Option<BootChannels> {
 }
 
 pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidate>)> {
+    boot_ownership_with(crate::domain::file_sync::PARENT_DIR_FSYNC_FLUSHES)
+}
+
+pub(super) fn boot_ownership_with(
+    dir_fsync_flushes: bool,
+) -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidate>)> {
     with_boot_channels(|snapshot| {
         let Some(snapshot) = snapshot else {
             return Vec::new();
@@ -37,9 +43,12 @@ pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidat
             let blocked = snapshot
                 .execution(channel)
                 .is_some_and(|view| view.permit.is_err());
-            let candidate = snapshot
-                .output_candidate(channel)
-                .filter(|_| hosted && !blocked && !snapshot.child_dormant(channel));
+            let candidate = snapshot.output_candidate(channel).filter(|candidate| {
+                hosted
+                    && !blocked
+                    && !snapshot.child_dormant(channel)
+                    && (dir_fsync_flushes || candidate.peek().owned())
+            });
             (channel, kind, candidate)
         };
         snapshot.output_channels().into_iter().map(judged).collect()

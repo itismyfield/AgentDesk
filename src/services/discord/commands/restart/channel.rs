@@ -195,7 +195,7 @@ where
     .await;
     Ok(match reset {
         ManagedReset::Applied(_) => Ok(()),
-        ManagedReset::Refused(reason) => Err(reason),
+        ManagedReset::Refused(reason) | ManagedReset::SaveFailed(reason) => Err(reason),
     })
 }
 

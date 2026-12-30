@@ -258,31 +258,6 @@ pub fn instance_agentdesk_config_path() -> Option<PathBuf> {
     crate::config::runtime_root().map(|root| crate::config::config_path::config_path_in(&root))
 }
 
-pub fn current_release_link_path() -> Option<PathBuf> {
-    crate::config::runtime_root().map(|root| root.join("releases").join("current"))
-}
-
-pub fn previous_release_link_path() -> Option<PathBuf> {
-    crate::config::runtime_root().map(|root| root.join("releases").join("previous"))
-}
-
-pub fn read_release_link_target(path: &Path) -> Option<PathBuf> {
-    fs::read_link(path).ok()
-}
-
-#[cfg(unix)]
-pub fn update_release_link(link_path: &Path, target: &Path) -> Result<(), String> {
-    use std::os::unix::fs::symlink;
-
-    let _ = fs::remove_file(link_path);
-    symlink(target, link_path).map_err(|e| format!("create symlink failed: {e}"))
-}
-
-#[cfg(not(unix))]
-pub fn update_release_link(_link_path: &Path, _target: &Path) -> Result<(), String> {
-    Err("symlinks not supported on this platform".to_string())
-}
-
 pub fn dcserver_process_running() -> bool {
     if cfg!(target_os = "windows") {
         is_windows_service_running()
@@ -339,27 +314,6 @@ pub fn restart_launchd_dcserver_and_verify(label: &str, timeout: Duration) -> Re
     )
 }
 
-pub fn rollback_to_previous_release(label: &str, timeout: Duration) -> Result<PathBuf, String> {
-    config::test_instance::environment::refuse_service_management()?;
-    let previous_link =
-        previous_release_link_path().ok_or_else(|| "previous release link missing".to_string())?;
-    let current_link =
-        current_release_link_path().ok_or_else(|| "current release link missing".to_string())?;
-    let previous_target = read_release_link_target(&previous_link)
-        .ok_or_else(|| format!("no rollback target found at {}", previous_link.display()))?;
-
-    if !previous_target.join("agentdesk").exists() {
-        return Err(format!(
-            "rollback target missing binary: {}",
-            previous_target.join("agentdesk").display()
-        ));
-    }
-
-    update_release_link(&current_link, &previous_target)?;
-    restart_launchd_dcserver_and_verify(label, timeout)?;
-    Ok(previous_target)
-}
-
 thread_local! {
     static FRESH_RUNNER_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -404,7 +358,6 @@ pub fn handle_restart_dcserver(
 ) -> Result<(), String> {
     use services::chat::load_discord_bot_launch_configs;
     use services::chat::restart_report::{RestartAttempt, restart_report_context_from_env};
-    const READY_TIMEOUT: Duration = Duration::from_secs(30);
 
     config::test_instance::environment::refuse_service_management()?;
     let report_context = report_context_override.or_else(restart_report_context_from_env);
@@ -446,10 +399,6 @@ pub fn handle_restart_dcserver(
         println!("   Configured bots: {}", configs.len());
     }
 
-    let previous_release = previous_release_link_path()
-        .as_deref()
-        .and_then(read_release_link_target);
-
     let attempt = RestartAttempt::new();
     let runtime_root = crate::config::runtime_root();
     if let super::dcserver_restart_wait::QuickRestartOutcome::Handled(termination) =
@@ -463,55 +412,7 @@ pub fn handle_restart_dcserver(
     {
         return termination.into_result();
     }
-
-    if report_context.is_some() {
-        eprintln!("ℹ restart follow-up report unavailable: no runtime root/report store");
-    }
-
-    let launchd_label = current_dcserver_launchd_label();
-    if is_launchd_job_loaded(&launchd_label) {
-        println!("   launchd service detected: {}", launchd_label);
-        return match restart_launchd_dcserver_and_verify(&launchd_label, READY_TIMEOUT) {
-            Ok(()) => {
-                println!(
-                    "✅ Discord bot restarted via launchd '{}' and passed ready check",
-                    launchd_label
-                );
-                Ok(())
-            }
-            Err(error) => {
-                if let Some(previous) = previous_release.as_ref() {
-                    eprintln!("↩ rolling back current release to {}", previous.display());
-                    match rollback_to_previous_release(&launchd_label, READY_TIMEOUT) {
-                        Ok(restored) => eprintln!(
-                            "⚠ restart failed; rolled back to {} and restored dcserver readiness",
-                            restored.display()
-                        ),
-                        Err(rollback_error) => {
-                            return Err(format!(
-                                "launchd restart verification failed: {error}; rollback failed: {rollback_error}"
-                            ));
-                        }
-                    }
-                }
-                Err(format!("launchd restart verification failed: {error}"))
-            }
-        };
-    }
-
-    let (manager, service) = if is_systemd_service_enabled() || is_systemd_service_active() {
-        println!("   systemd user service detected: {}", SYSTEMD_SERVICE_NAME);
-        restart_systemd_dcserver_and_verify(READY_TIMEOUT)?;
-        ("systemd", SYSTEMD_SERVICE_NAME)
-    } else if is_windows_service_installed() {
-        println!("   Windows service detected: {}", WINDOWS_SERVICE_NAME);
-        restart_windows_dcserver_and_verify(READY_TIMEOUT)?;
-        ("Windows", WINDOWS_SERVICE_NAME)
-    } else {
-        return Err("Cannot determine runtime root".to_string());
-    };
-    println!("✅ Discord bot restarted via {manager} '{service}' and passed ready check");
-    Ok(())
+    Err("Cannot determine runtime root".to_string())
 }
 
 pub(crate) mod startup;

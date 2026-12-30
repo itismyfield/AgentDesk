@@ -61,8 +61,6 @@ export function HomeTodoCard({
   decisions,
   projects,
   tr,
-  onReconcileSession,
-  busySessionKeys,
   className,
 }: {
   items: TodoItem[];
@@ -71,8 +69,6 @@ export function HomeTodoCard({
   decisions: SourceState;
   projects: SourceState;
   tr: Tr;
-  onReconcileSession?: (sessionKey: string) => Promise<void> | void;
-  busySessionKeys?: ReadonlySet<string>;
   className?: string;
 }) {
   const navigate = useNavigate();
@@ -165,7 +161,6 @@ export function HomeTodoCard({
                 </li>
               ) : null}
               {alerts.map((alert) => {
-                const reconciling = Boolean(alert.sessionKey && busySessionKeys?.has(alert.sessionKey));
                 return (
                   <li key={alert.key} data-testid={`home-triage-${alert.kind}`} className="border-t border-[var(--line-soft)] first:border-t-0">
                     <div className="flex min-w-0 items-center">
@@ -176,19 +171,7 @@ export function HomeTodoCard({
                           <Cap className="mt-0.5 block truncate" title={alert.detail}>{alert.detail}</Cap>
                         </span>
                       </RowLink>
-                      {alert.kind === "stale-session" && alert.sessionKey && onReconcileSession ? (
-                        <span className="shrink-0 pr-3 sm:pr-4">
-                          <Button
-                            size="md"
-                            variant="secondary"
-                            loading={reconciling}
-                            onClick={() => void onReconcileSession(alert.sessionKey!)}
-                            style={BUTTON_STYLE}
-                          >
-                            {tr("정리", "Clean up")}
-                          </Button>
-                        </span>
-                      ) : alert.kind === "health" ? (
+                      {alert.kind === "health" ? (
                         <span className="shrink-0 pr-3 sm:pr-4">
                           <Button
                             size="md"
@@ -210,7 +193,7 @@ export function HomeTodoCard({
                       )}
                     </div>
                     {alert.kind === "health" && healthOpen ? (
-                      <HealthReasonList reasons={detailReasons ?? alert.reasons ?? []} tr={tr} loading={detailLoading} />
+                      <HealthReasonList reasons={(alert.detailed ? null : detailReasons) ?? alert.reasons ?? []} tr={tr} loading={detailLoading} />
                     ) : null}
                   </li>
                 );
@@ -250,7 +233,7 @@ export function HomeSystemCard({ healthState: health, mementoState: memento, tr,
   const checked = clock && (health.failed ? tr(`마지막 확인 ${clock}`, `Last checked ${clock}`) : tr(`${clock} 확인`, `Checked ${clock}`));
   const serverRow = rows.find((row) => row.key === "server");
   const serverDegraded = serverRow?.tone === "warn" || serverRow?.tone === "err";
-  const reasons = describeHealthReasons(freshDetail ?? current, tr);
+  const reasons = describeHealthReasons(current && !publicOnly ? current : freshDetail ?? current, tr);
 
   const handleToggleReasons = () => {
     setReasonsOpen((prev) => {

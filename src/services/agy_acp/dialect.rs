@@ -182,9 +182,18 @@ impl Dialect {
         }
     }
 
-    pub(super) fn open_session(self, session: &mut Value, system: Option<&str>) {
-        if let Some(mode) = self.full_access() {
+    pub(super) fn open_session(
+        self,
+        session: &mut Value,
+        system: Option<&str>,
+        mode: Option<&str>,
+    ) {
+        if let Some(mode) = mode {
             session["configOptions"] = json!([{"configId": "mode", "value": mode}]);
+            if self == Self::Claude && mode == "auto" {
+                session["_meta"]["claudeCode"]["options"]["allowDangerouslySkipPermissions"] =
+                    json!(false);
+            }
         }
         let Some(system) = system else { return };
         if self.streams() {
@@ -204,22 +213,13 @@ impl Dialect {
         system.as_str()
     }
 
-    const fn full_access(self) -> Option<&'static str> {
+    pub(super) fn permission_mode(self, cswap_account: Option<&str>) -> Option<&'static str> {
+        use crate::services::claude_tui::session::ClaudePermissionMode;
         match self {
             Self::Agy => None,
-            Self::Claude => Some("bypassPermissions"),
+            Self::Claude => Some(ClaudePermissionMode::for_account(cswap_account).as_str()),
             Self::Codex => Some("agent-full-access"),
         }
-    }
-
-    pub(super) fn has_full_access(self, opened: &Value) -> bool {
-        self.full_access().is_none_or(|mode| {
-            opened["configOptions"].as_array().is_some_and(|options| {
-                options
-                    .iter()
-                    .any(|option| option["id"] == "mode" && option["currentValue"] == mode)
-            })
-        })
     }
 
     pub(super) fn steer(self, prompt: &mut Value) -> &'static str {

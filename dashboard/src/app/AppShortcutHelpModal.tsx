@@ -10,7 +10,7 @@ export function AppShortcutHelpModal({ isKo, onClose }: AppShortcutHelpModalProp
   const rows = [
     { label: isKo ? "명령 팔레트" : "Command palette", combo: "⌘K" },
     { label: isKo ? "도움말" : "Help", combo: "?" },
-    ...PRIMARY_ROUTES.map(route => ({
+    ...PRIMARY_ROUTES.filter(route => route.shortcutKey).map(route => ({
       label: isKo ? route.labelKo : route.labelEn,
       combo: `Alt+${route.shortcutKey}`,
     })),

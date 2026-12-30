@@ -15,6 +15,7 @@ use crate::db::decisions::discussion::Admission;
 use crate::db::turns::TerminalOutcome;
 use crate::services::chat::pg_wakeup::FALLBACK;
 use crate::services::provider_usage::snapshots::refresh_provider_pressure_from_db;
+use crate::services::turn_summary_line::INTERRUPTED_MARK;
 use crate::test_support::wait::{WAIT_CAP, poll_within};
 
 const DUE: &str = "UPDATE stage_runs SET check_after = NOW() WHERE id = $1";
@@ -1577,6 +1578,33 @@ async fn a_turn_may_ask_a_person_and_look_again_later_pg() {
 }
 
 #[tokio::test]
+async fn project_limit_survives_a_failed_refresh_until_reset_pg() {
+    use crate::services::analytics::api_usage::store_external_usage_pg;
+    use crate::services::provider_usage::snapshots::project_reset;
+
+    let world = World::open().await;
+    let pool = &world.site.pool;
+    let store = |at, reset: i64| {
+        let data = json!({"buckets":[{"name":"5h","utilization":100,"reset":reset}]});
+        store_external_usage_pg(pool, "claude", "default", Some(data), Some(at), at)
+    };
+    let wait = |now| project_reset("claude", false, false, Some(95), now);
+    assert!(store(1_000_000, 2_000).await.unwrap());
+    refresh_provider_pressure_from_db(pool).await;
+    assert_eq!(wait(1_000), Some(2_000));
+    let offline =
+        sqlx::postgres::PgPoolOptions::new().connect_lazy_with((*pool.connect_options()).clone());
+    offline.close().await;
+    refresh_provider_pressure_from_db(&offline).await;
+    assert_eq!(wait(1_999), Some(2_000));
+    assert_eq!(wait(2_000), None);
+    assert!(store(2_000_000, 3_000).await.unwrap());
+    refresh_provider_pressure_from_db(pool).await;
+    assert_eq!(wait(2_000), Some(3_000));
+    world.site.close().await;
+}
+
+#[tokio::test]
 async fn turns_beyond_the_limit_wait_their_turn_pg() {
     let one = |source: &mut Value| {
         source["projects"]["max_agent_runs"] = json!(1);
@@ -2387,7 +2415,7 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     sqlx::query(notice).execute(pool).await.unwrap();
     let test = ChannelId::new(channel.get() + 1);
     remember_channel_name(test, "lab-e2e");
-    retained_notice::provider_exit(pool, "claude", test.get(), "test-only")
+    retained_notice::provider_exit(pool, "claude", test.get(), "test-only", INTERRUPTED_MARK)
         .await
         .unwrap();
     retained_notice::pending_unproven(pool, channel.get(), "held")
@@ -2408,7 +2436,7 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
     .unwrap();
     remember_channel_name(synthetic, &format!("lab-e2e-t{synthetic}"));
     for id in [cold, unknown, synthetic] {
-        retained_notice::provider_exit(pool, "claude", id.get(), &id.to_string())
+        retained_notice::provider_exit(pool, "claude", id.get(), &id.to_string(), INTERRUPTED_MARK)
             .await
             .unwrap();
     }
@@ -2582,7 +2610,7 @@ async fn workspace_ops_alerts_are_opt_in_and_durable_pg() {
 
     for at in [1260, 1560] {
         if at == 1560 {
-            retained_notice::provider_exit(pool, "codex", 4343, "interrupted")
+            retained_notice::provider_exit(pool, "codex", 4343, "interrupted", INTERRUPTED_MARK)
                 .await
                 .unwrap();
         }
@@ -2750,9 +2778,15 @@ async fn project_wait_owner_keeps_time_across_full_seats_and_reports_only_action
         if now == retry_at {
             world.finish_turn(&turn, TerminalOutcome::Failed).await;
             for id in [4344, 4345] {
-                retained_notice::provider_exit(&world.site.pool, "claude", id, &id.to_string())
-                    .await
-                    .unwrap();
+                retained_notice::provider_exit(
+                    &world.site.pool,
+                    "claude",
+                    id,
+                    &id.to_string(),
+                    INTERRUPTED_MARK,
+                )
+                .await
+                .unwrap();
             }
             check_waits(&world, now).await;
             turn = world.turn().await;
@@ -2808,7 +2842,7 @@ async fn held_alert_prompt(world: &mut World) -> String {
     use crate::services::cluster::node_registry::ClusterRuntime;
 
     let pool = &world.site.pool;
-    provider_exit(pool, "claude", 4344, "control")
+    provider_exit(pool, "claude", 4344, "control", INTERRUPTED_MARK)
         .await
         .unwrap();
     let bots = world.bots();
@@ -3017,14 +3051,18 @@ async fn workspace_ops_alerts_follow_the_parent_without_a_receipt_pg() {
         let owned = owner_record::acquire_owner_in_tx(&mut tx, &id, "remote").await;
         owned.unwrap();
         tx.commit().await.unwrap();
-        provider_exit(pool, provider, 4343, "a").await.unwrap();
+        provider_exit(pool, provider, 4343, "a", INTERRUPTED_MARK)
+            .await
+            .unwrap();
         world.stalled.send_replace(true);
         let first = tokio::select! {
             turn = world.turn() => turn,
             _ = tick("local", true) => panic!("no outstanding alert"),
         };
         world.stalled.send_replace(false);
-        provider_exit(pool, provider, 4344, "b").await.unwrap();
+        provider_exit(pool, provider, 4344, "b", INTERRUPTED_MARK)
+            .await
+            .unwrap();
         tokio::join!(tick("local", false), tick("other", true));
         let both = world.turn().await;
         assert_eq!((both.provider.as_str(), both.channel), (provider, 4242));
@@ -3050,7 +3088,9 @@ async fn workspace_ops_alerts_follow_the_parent_without_a_receipt_pg() {
         assert_ne!(moved.origin, both.origin);
         assert_eq!(moved.prompt, both.prompt);
         world.leave(&moved).await;
-        provider_exit(pool, provider, 4345, "c").await.unwrap();
+        provider_exit(pool, provider, 4345, "c", INTERRUPTED_MARK)
+            .await
+            .unwrap();
         tick("local", true).await;
         let next = world.turn().await;
         assert!(next.prompt.contains("<#4345>") && !next.prompt.contains(warning));
@@ -3200,7 +3240,9 @@ async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
         assert_eq!(idle.prompt.matches("disconnected").count(), 1);
         assert_eq!(idle.prompt.matches("reconcile_in_progress").count(), 1);
         world.leave(&idle).await;
-        provider_exit(pool, provider, 4345, "lost").await.unwrap();
+        provider_exit(pool, provider, 4345, "lost", INTERRUPTED_MARK)
+            .await
+            .unwrap();
         tick(&registry).await.unwrap();
         let lost = world.turn().await;
         tick(&registry).await.unwrap();
@@ -3216,7 +3258,7 @@ async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
             TerminalOutcome::Cancelled,
             TerminalOutcome::Empty,
         ] {
-            provider_exit(pool, provider, 4345, outcome.as_str())
+            provider_exit(pool, provider, 4345, outcome.as_str(), INTERRUPTED_MARK)
                 .await
                 .unwrap();
             tick(&registry).await.unwrap();
@@ -3246,7 +3288,7 @@ async fn workspace_ops_alerts_wait_for_the_parent_and_survive_restart_pg() {
         }
         let busy = hold_busy_channel(&runtime, 4242).await;
         for id in [4343, 4344] {
-            provider_exit(pool, provider, id, &id.to_string())
+            provider_exit(pool, provider, id, &id.to_string(), INTERRUPTED_MARK)
                 .await
                 .unwrap();
             let blocked = tick(&registry).await.unwrap_err();
@@ -3317,7 +3359,7 @@ async fn workspace_ops_alerts_retry_rejections_without_repeating_notices_pg() {
     remember_channel_name(channel, "운영");
     remember_channel_name(ChannelId::new(4346), "일감");
     remember_channel_name(ChannelId::new(4347), "대기");
-    retained_notice::provider_exit(pool, "claude", channel.get(), "self")
+    retained_notice::provider_exit(pool, "claude", channel.get(), "self", INTERRUPTED_MARK)
         .await
         .unwrap();
     retained_notice::pending_unproven(pool, 4347, "person")
@@ -3396,7 +3438,7 @@ async fn workspace_ops_alerts_retry_rejections_without_repeating_notices_pg() {
         .unwrap();
     tick(next).await;
     assert!(world.quiet());
-    retained_notice::provider_exit(pool, "claude", 4346, "new")
+    retained_notice::provider_exit(pool, "claude", 4346, "new", INTERRUPTED_MARK)
         .await
         .unwrap();
     tick(next + TimeDelta::minutes(1)).await;

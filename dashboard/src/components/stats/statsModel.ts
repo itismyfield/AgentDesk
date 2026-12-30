@@ -86,6 +86,7 @@ export function formatTokens(value: number): string {
 }
 
 export function formatCurrency(value: number): string {
+  if (value === 0) return "$0";
   if (value >= 100) return `$${Math.round(value).toLocaleString("en-US")}`;
   if (value >= 1) return `$${value.toFixed(2)}`;
   if (value >= 0.01) return `$${value.toFixed(3)}`;
@@ -104,7 +105,8 @@ function skillDescription(
   return firstLine
     .replace(/^#+\s*/, "")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/(\*\*|__|\*|_|`)/g, "")
+    .replace(/[*`]/g, "")
+    .replace(/(?<!\w)(__?)(\S|\S.*?\S)\1(?!\w)/g, "$2")
     .trim();
 }
 

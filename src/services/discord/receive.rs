@@ -6,8 +6,8 @@ use super::queue_commit::{
 };
 use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::logging::intake_stage::{self, Span};
-use crate::services::chat::discord_io::rate_limit_wait;
 use crate::services::chat::outbound::channel::turn_io;
+use crate::services::turn_summary_line::UNCONFIRMED_TITLE;
 use poise::serenity_prelude as serenity;
 
 #[path = "../chat/input/busy_send.rs"]
@@ -48,12 +48,12 @@ async fn report_queue_save_failure(
     if !commit.failed() {
         return Ok(());
     }
-    rate_limit_wait(&data.shared.api_timestamps, commit.channel_id).await;
-    let _ = crate::services::chat::http::send_notice(
+    super::super::discord_io::rate_limit_wait(&data.shared.api_timestamps, commit.channel_id).await;
+    let _ = super::super::http::send_notice(
         &ctx.http,
         commit.channel_id,
         "접수 여부를 확인하지 못했어요. 잠시 뒤에도 답이 없으면 다시 보내 주세요.",
-        "접수 확인",
+        UNCONFIRMED_TITLE,
         None,
     )
     .await;
@@ -143,6 +143,15 @@ pub async fn handle_event(
     let event_started = std::time::Instant::now();
     let mut position = gate::IntakePosition::enter(ctx, data, event);
     match event {
+        serenity::FullEvent::ThreadUpdate { new: thread, .. }
+        | serenity::FullEvent::ThreadCreate { thread } => {
+            if thread.thread_metadata.as_ref().is_some_and(|meta| !meta.archived && !meta.locked)
+                && let Some(pool) = &data.shared.pg_pool
+            {
+                pg_wakeup::thread_opened(pool, thread.id.get()).await;
+            }
+            Ok(())
+        }
         serenity::FullEvent::ThreadDelete { thread, .. } => {
             if let Some(pool) = &data.shared.pg_pool {
                 external::request_release_on_delete(
@@ -257,6 +266,9 @@ pub async fn handle_event(
             }
             let forum = (observation.effective_channel_id() != channel_id).then_some(observation.effective_channel_id());
             thread_read.finish(if forum.is_some() { "thread" } else { "no_thread_proof" });
+            if forum.is_some() && let Some(pool) = &data.shared.pg_pool {
+                pg_wakeup::thread_opened(pool, channel_id.get()).await;
+            }
             #[cfg(unix)]
             let bot = ctx.cache.current_user().id;
             #[cfg(unix)]

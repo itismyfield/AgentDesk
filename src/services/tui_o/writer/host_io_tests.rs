@@ -30,7 +30,7 @@ pub async fn ready_delivery_writer(
         published: watch::channel(None).1,
         demand: Demand::default(),
     };
-    let watched = (resumed, watch::channel(None).1, owed, stopping);
+    let watched = (resumed, owed, stopping);
     readiness.track(channel, gate, watched);
     readiness.set(channel, true);
     Box::new((claim, resumed_tx))

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DispatchedSession } from "../../types";
-import { canCleanupStaleIdleSession, canReconcileStaleSession, compareSessions, isStaleIdleSession, sessionState, sessionSummaryCounts, sessionTitle } from "./SessionPanelModel";
+import { canCleanupStaleIdleSession, compareSessions, isStaleIdleSession, sessionState, sessionSummaryCounts, sessionTitle } from "./SessionPanelModel";
 
 const NOW = Date.now();
 const DAY = 86_400_000;
@@ -19,16 +19,12 @@ describe("SessionPanelModel", () => {
     expect(["turn_active", "working", "awaiting_bg", "awaiting_user", "idle", "disconnected"].map((status) => sessionState(row("x", status, 0))))
       .toEqual(["working", "working", "background", "resting", "resting", "closed"]);
     expect(isStaleIdleSession(row("old", "idle", 9 * DAY), NOW)).toBe(true);
-    expect(canReconcileStaleSession(row("old", "idle", 9 * DAY), NOW)).toBe(false);
     expect(canCleanupStaleIdleSession(row("old", "idle", 9 * DAY), NOW)).toBe(true);
     expect(canCleanupStaleIdleSession(row("unkeyed-idle", "idle", 9 * DAY, ""), NOW)).toBe(false);
-    expect(canReconcileStaleSession(row("unkeyed-active", "turn_active", 7 * 3_600_000, ""), NOW)).toBe(false);
     expect(canCleanupStaleIdleSession(row("fresh", "idle", DAY), NOW)).toBe(false);
     expect(isStaleIdleSession(row("reconciled-fresh", "idle", 60_000, KEY, "reconciled stale turn_active"), NOW)).toBe(false);
-    expect(canReconcileStaleSession(row("reconciled-fresh", "idle", 60_000, KEY, "reconciled stale turn_active"), NOW)).toBe(false);
-    expect(canReconcileStaleSession(row("stuck-turn", "turn_active", 7 * 3_600_000), NOW)).toBe(true);
     const silent = { ...row("silent-turn", "idle", 8 * DAY), status_raw: "turn_active" };
-    expect([canReconcileStaleSession(silent, NOW), canCleanupStaleIdleSession(silent, NOW)]).toEqual([true, false]);
+    expect(canCleanupStaleIdleSession(silent, NOW)).toBe(false);
     expect(sessionSummaryCounts([silent], (k) => k, NOW)).toBe("멈춤 1");
     expect(isStaleIdleSession(row("quiet", "idle", null), NOW)).toBe(false);
     const list = [row("rest-old", "idle", 9 * DAY), row("rest", "idle", DAY), row("rest-new", "idle", 60_000, KEY, "reconciled stale turn_active"), row("bg", "awaiting_bg", DAY), row("turn", "turn_active", 60_000)];

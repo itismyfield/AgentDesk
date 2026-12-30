@@ -200,9 +200,9 @@ pub async fn provider_exit(
     provider: &str,
     channel: u64,
     nonce: &str,
+    body: &str,
 ) -> Result<i64, String> {
     let key = format!("provider-exit:{nonce}");
-    let body = crate::services::turn_summary_line::INTERRUPTED_MARK;
     enqueue_notice(pool, provider, channel, body, "provider.exit", &key).await
 }
 

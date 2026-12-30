@@ -337,7 +337,7 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
         rpc::request(
             10,
             "session/new",
-            wire::open_params(Dialect::Agy, "/w", None),
+            wire::open_params(Dialect::Agy, "/w", None, None),
         ),
         rpc::response(
             &json!(10),
@@ -514,7 +514,7 @@ fn footer_reads_the_advertised_effort_for_its_own_provider() {
             rpc::request(
                 10,
                 "session/new",
-                wire::open_params(Dialect::Agy, "/w", None),
+                wire::open_params(Dialect::Agy, "/w", None, None),
             ),
             rpc::response(
                 &json!(10),
@@ -1120,7 +1120,7 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
         rpc::request(
             10,
             "session/new",
-            wire::open_params(Dialect::Agy, "/w", None),
+            wire::open_params(Dialect::Agy, "/w", None, None),
         ),
         rpc::response(
             &json!(10),

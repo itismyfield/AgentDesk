@@ -128,6 +128,29 @@ pub fn recorded_conversation(record: &HostedExecution) -> Option<(String, String
     relay_spec(record)?.conversation()
 }
 
+fn writer_active(record: &HostedExecution) -> Result<bool, String> {
+    relay_spec(record)
+        .ok_or("agy relay source is missing")?
+        .writer_active()
+        .map_err(problem)
+}
+
+pub(in crate::services::chat) fn resident_ready(
+    provider: &ProviderKind,
+    channel: u64,
+    record: &HostedExecution,
+) -> bool {
+    record.state == HostedState::Bound
+        && record.is_recorded()
+        && Dialect::named(provider.as_str()).is_some_and(Dialect::streams)
+        && current_mode(provider, channel, false) == Ok(Mode::Stream)
+        && !crate::services::session_host::execution_closing(&record.execution_nonce)
+        && writer_active(record) == Ok(true)
+        && Uuid::parse_str(&record.execution_nonce).is_ok_and(|id| {
+            super::recovery::idle_clear(Path::new(&record.owner.runtime_root), channel, id)
+        })
+}
+
 pub fn can_reattach(
     root: &Path,
     channel: u64,
@@ -625,7 +648,7 @@ pub async fn prepare_recorded(
     pool: &PgPool,
     (channel, logical_channel): (u64, u64),
     (session_key, token_hash): (&str, &str),
-    (request, resume): (&ProviderTurnRequest, Option<bool>),
+    (request, resume, resident): (&ProviderTurnRequest, Option<bool>, Option<&HostedExecution>),
     context: ProviderExecutionContext,
     admission: PendingAdmission<'_>,
 ) -> Result<(Placement, TurnHost), ProduceFailure> {
@@ -640,13 +663,23 @@ pub async fn prepare_recorded(
     let seat =
         recorded_seat(channel, logical_channel).ok_or("agy recorded endpoint is not local")?;
     let identity = SessionIdentityKind::DiscordChannel;
-    let mut current = available(pool, &owner, Some(&seat), admission, None).await?;
+    let reconnect = || ProduceFailure::Held("resident relay needs host reconnect".into());
+    if resident
+        .is_some_and(|r| placed_elsewhere(r, seat.core()) || !resident_ready(&provider, channel, r))
+    {
+        return Err(reconnect());
+    }
+    let mut current = match available(pool, &owner, Some(&seat), admission, resident).await {
+        Err(_) if resident.is_some() => return Err(reconnect()),
+        result => result?,
+    };
     let mut execution_nonce = Uuid::new_v4();
     let mut source = None;
     let mut selector = None;
     let mut running = false;
     let known = match &current.record {
         HostedRecord::Known(record) => Some(record.clone()),
+        _ if resident.is_some() => return Err(reconnect()),
         HostedRecord::Legacy => None,
         _ => return Err("agy recorded session is unreadable".into()),
     };
@@ -687,11 +720,7 @@ pub async fn prepare_recorded(
                 return Err(unsettled.into());
             }
             let expected = record.clone();
-            let active = dialect.streams()
-                && relay_spec(record)
-                    .ok_or("agy relay source is missing")?
-                    .writer_active()
-                    .map_err(problem)?;
+            let active = resident.is_some() || (dialect.streams() && writer_active(record)?);
             running = active
                 || match tokio::task::spawn_blocking(move || registry::recorded_liveness(&expected))
                     .await
@@ -801,7 +830,23 @@ pub async fn prepare_recorded(
         let (launch, changed) =
             RelayLaunch::resident(&root, place.clone(), &source, &provider_launch)
                 .map_err(problem)?;
-        let retired = match inspect_bound(pool, &current, &launch, selector.as_deref()).await? {
+        #[cfg(unix)]
+        if changed
+            && resident.is_some()
+            && let RecordedSeat::Core(target) = &seat
+        {
+            place.core = Some(relay_core(target.clone()).await.map_err(|_| reconnect())?);
+        }
+        let ended = if resident.is_some() {
+            launch
+                .inspect_resident_setup(selector.as_deref())
+                .await
+                .map_err(|_| reconnect())?;
+            None
+        } else {
+            inspect_bound(pool, &current, &launch, selector.as_deref()).await?
+        };
+        let retired = match ended {
             None if changed && dialect.streams() => Some(replace_quiet(pool, &current).await?),
             None if changed => return Err("relay source differs from the launch".into()),
             retired => retired,
@@ -816,6 +861,10 @@ pub async fn prepare_recorded(
     #[cfg(unix)]
     if dialect.streams()
         && resident_launch.is_none()
+        && place
+            .core
+            .as_ref()
+            .is_none_or(|core| core.witness.is_none())
         && let RecordedSeat::Core(target) = seat
     {
         place.core = Some(relay_core(target).await?);
@@ -1294,6 +1343,7 @@ fn recorded_request<'a>(
         model: request.model.as_deref(),
         effort: request.effort.as_deref(),
         fast: request.fast,
+        cswap_account: request.auth_overlay.cswap_account.as_deref(),
         resume: placement.selector.as_deref(),
         cancel: None,
         budget: request.timeout,

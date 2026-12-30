@@ -66,7 +66,7 @@ pub async fn notify_if_lost(
             LOST_NOTICE,
             correlation,
             "enqueue_lost".into(),
-            Some("접수 확인"),
+            Some(crate::services::turn_summary_line::UNCONFIRMED_TITLE),
         )
         .await;
     if let Err(error) = sent {

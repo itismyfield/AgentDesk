@@ -6,7 +6,6 @@ import { useDraftLeaveGuard } from "../../lib/useDraftLeaveGuard";
 import { DiscardEditsDialog } from "./DiscardEditsDialog";
 import { StatusDot, cn } from "../common/KitPrimitives";
 import { Button } from "../../kit/free/button-clean";
-import { Checkbox } from "../../kit/free/checkbox-clean";
 import { IconButton } from "../../kit/free/icon-button-clean";
 import { Select } from "../../kit/free/select-clean";
 import { TextArea } from "../../kit/free/text-area-clean";
@@ -122,6 +121,11 @@ export default function AgentSetupWizard({
     />
   );
 
+  const warnings = new Set([
+    ...(preview?.errors ?? []).map((error) => error.message),
+    ...(liveValidation?.errors ?? []).map((error) => error.message),
+    ...(liveValidationError ? [liveValidationError] : []),
+  ]);
   const title = mode === "duplicate" ? tr("에이전트 복제", "Duplicate agent") : tr("에이전트 생성", "Create agent");
   const providerHint = providerCatalog.loading
     ? tr("AI 서비스 목록을 불러오는 중이에요.", "Loading providers…")
@@ -229,7 +233,7 @@ export default function AgentSetupWizard({
               {currentStep === "role" && (
                 <WizardSection
                   title={tr("역할", "Role")}
-                  description={tr("역할 ID와 표시 이름은 만든 뒤에도 관리 화면에서 고칠 수 있어요.", "The role ID and names stay editable after creation.")}
+                  description={tr("역할 ID는 만든 뒤 바꿀 수 없어요.", "The role ID cannot be changed after creation.")}
                 >
                   <div className="grid gap-4 md:grid-cols-2">
                     <TextField
@@ -322,7 +326,7 @@ export default function AgentSetupWizard({
                           </li>
                           <li>
                             <span className="font-mono text-(--fg-muted)">2.</span>{" "}
-                            <span className="font-mono">agents/{draft.agentId || "{role_id}"}.prompt.md</span>
+                            <span className="font-mono">agents/{draft.agentId || "{role_id}"}/IDENTITY.md</span>
                             <div className="text-[11px] text-(--fg-muted)">
                               {draft.promptContent.trim()
                                 ? tr(`직접 쓴 본문 ${draft.promptContent.trim().length}자`, `Written body, ${draft.promptContent.trim().length} chars`)
@@ -338,7 +342,7 @@ export default function AgentSetupWizard({
 
               {currentStep === "workspace" && (
                 <WizardSection
-                  title={tr("작업 폴더와 MCP", "Workspace and MCP")}
+                  title={tr("작업 폴더와 스킬", "Workspace and skills")}
                 >
                   <div className="grid gap-4 md:grid-cols-2">
                     <TextArea
@@ -355,34 +359,9 @@ export default function AgentSetupWizard({
                         {tr("작업 폴더", "Workspace")}
                       </div>
                       <div className="mt-2 text-sm text-(--fg)">
-                        ~/.adk/release/config/agents/{draft.agentId || "{role_id}"}
+                        ~/.adk/release/workspaces/{draft.agentId || "{role_id}"}
                       </div>
                     </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-(--fg-dim)">
-                        MCP
-                      </div>
-                      <div className="mt-2 text-sm text-(--fg)">
-                        {parseSkills(draft.skillsText).length || tr("기본값", "Default")}
-                      </div>
-                    </div>
-                  </div>
-                </WizardSection>
-              )}
-
-              {currentStep === "cron" && (
-                <WizardSection
-                  title={tr("예약 작업", "Cron")}
-                  description={tr("넣지 않아도 돼요. 일정은 만든 뒤 관리 화면에서 고칠 수 있어요.", "Optional. The schedule stays editable after creation.")}
-                >
-                  <div className="space-y-4">
-                    <Checkbox
-                      checked={draft.cronEnabled}
-                      onChange={(event) => setDraft({ ...draft, cronEnabled: event.target.checked })}
-                      label={tr("Cron 초안 넣기", "Include a cron draft")}
-                    />
-                    {draft.cronEnabled && field(tr("Cron 식", "Cron expression"), draft.cronSpec, (cronSpec) => setDraft({ ...draft, cronSpec }), "0 9 * * 1-5",
-                      !currentValid && tr("Cron 식은 칸이 5개 이상이어야 해요.", "A cron expression needs at least 5 fields."))}
                   </div>
                 </WizardSection>
               )}
@@ -427,14 +406,12 @@ export default function AgentSetupWizard({
                       </pre>
                     </div>
                   </div>
-                  {(preview?.errors?.length || liveValidation?.errors?.length) ? (
+                  {warnings.size > 0 ? (
                     <WizardNotice tone="warn" className="mt-3">
                       <div className="text-xs">
                         <div className="font-semibold">{tr("미리 보기 경고", "Preview warnings")}</div>
                         <ul className="mt-1 list-disc pl-5">
-                          {(preview?.errors ?? liveValidation?.errors ?? []).map((e, i) => (
-                            <li key={i}>{e.message}</li>
-                          ))}
+                          {[...warnings].map((message) => <li key={message}>{message}</li>)}
                         </ul>
                       </div>
                     </WizardNotice>
@@ -456,9 +433,9 @@ export default function AgentSetupWizard({
               {error && (
                 <WizardNotice tone="err" role="alert">
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                    <span className="text-sm">{error}</span>
+                    <span className="text-sm">{error.message}</span>
                     {currentStep === "preview" && (
-                      <Button variant="primary" size="sm" onClick={runConfirm} disabled={busy || !currentValid}>
+                      <Button variant="primary" size="sm" onClick={error.retry === "preview" ? runPreview : runConfirm} disabled={busy || !currentValid}>
                         {tr("다시 하기", "Retry")}
                       </Button>
                     )}

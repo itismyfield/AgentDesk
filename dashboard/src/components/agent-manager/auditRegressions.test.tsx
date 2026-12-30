@@ -4,16 +4,15 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DispatchedSession } from "../../types";
 
-const mocks = vi.hoisted(() => ({ setup: vi.fn(), reconcile: vi.fn(), cleanup: vi.fn() }));
-vi.mock("../../api", async (original) => ({ ...(await original<object>()), setupAgent: mocks.setup, getDiscordChannelInfo: async () => null }));
-vi.mock("../../api/agentsSetup", async (original) => ({ ...(await original<object>()), dryRunSetupAgent: async () => ({ ok: true }) }));
+const mocks = vi.hoisted(() => ({ setup: vi.fn(), validate: vi.fn(), cleanup: vi.fn() }));
+vi.mock("../../api", async (original) => ({ ...(await original<object>()), setupAgent: mocks.setup, updateAgent: vi.fn(), getDiscordChannelInfo: async () => null }));
+vi.mock("../../api/agentsSetup", async (original) => ({ ...(await original<object>()), dryRunSetupAgent: mocks.validate }));
 vi.mock("../../api/providers", async (original) => ({
   ...(await original<object>()),
   useProviderCatalog: () => ({ selectableIds: ["claude", "codex"], entries: [], loading: false, error: null }),
 }));
 vi.mock("../session-panel/SessionPanelModel", async (original) => ({
   ...(await original<object>()),
-  reconcileStaleSessionTurn: mocks.reconcile,
   cleanupStaleIdleSession: mocks.cleanup,
 }));
 
@@ -26,12 +25,15 @@ let container: HTMLDivElement;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mocks.setup.mockReset();
+  mocks.validate.mockReset().mockResolvedValue({ ok: true, errors: [] });
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
 });
 afterEach(() => {
   act(() => root.unmount());
   document.body.replaceChildren();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -43,30 +45,6 @@ describe("unlinked sessions after a cleanup", () => {
     act(async () => root.render(<AgentsUnlinkedSessions sessions={[session]} locale="ko" tr={ko} isKo />));
   const open = () => act(async () => container.querySelector<HTMLButtonElement>('[data-testid="agents-unlinked"] button')!.click());
   const press = (id: string) => act(async () => document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click());
-  const panel = () => document.querySelector('[data-testid="agents-sessions"]')!.textContent ?? "";
-
-  it("shows the next turn as working instead of the earlier cleanup result", async () => {
-    mocks.reconcile.mockResolvedValue({ reconciled: true });
-    await show(row({}));
-    await open();
-    await press("reconcile-session-s1");
-    expect(panel()).toContain("정리됨");
-
-    await show(row({ last_seen_at: Date.now() }));
-    expect(panel()).not.toContain("정리됨");
-    expect(panel()).toContain("작업 중");
-  });
-
-  it("does not bring a dropped cleanup result back when the same row returns", async () => {
-    mocks.reconcile.mockResolvedValue({ reconciled: true });
-    await show(row({}));
-    await open();
-    await press("reconcile-session-s1");
-    await show(row({ last_seen_at: Date.now() }));
-    await show(row({}));
-    expect(panel()).not.toContain("정리됨");
-  });
-
   it("lists a new session that reuses a cleaned-up key", async () => {
     mocks.cleanup.mockResolvedValue({ disconnected: true });
     await show(row({ status: "idle" }));
@@ -79,9 +57,8 @@ describe("unlinked sessions after a cleanup", () => {
   });
 });
 
-it("lists a create dry-run conflict instead of failing to render", async () => {
-  mocks.setup.mockResolvedValue({ ok: false, dry_run: true, errors: [{ step: "prompt", message: "template not found", kind: "conflict" }] });
-  await act(async () => root.render(<AgentSetupWizard open mode="create" locale="ko" tr={ko} onClose={() => undefined} onDone={() => undefined} />));
+async function openPreview(onDone = vi.fn()) {
+  await act(async () => root.render(<AgentSetupWizard open mode="create" locale="ko" tr={ko} onClose={() => undefined} onDone={onDone} />));
   const wizard = () => document.querySelector<HTMLElement>('[data-testid="agent-setup-wizard"]')!;
   const click = (label: string) =>
     act(async () => [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!.click());
@@ -93,9 +70,58 @@ it("lists a create dry-run conflict instead of failing to render", async () => {
   for (const input of wizard().querySelectorAll<HTMLInputElement>("input")) await type(input, "demo");
   await click("다음");
   await type(wizard().querySelector<HTMLInputElement>("input")!, "123456789012345678");
-  for (let step = 1; step < 5; step += 1) await click("다음");
+  for (let step = 1; step < 4; step += 1) await click("다음");
+  return { wizard, click, type };
+}
+
+it("lists a dry-run conflict, drops it after an edit and retries only the preview", async () => {
+  mocks.setup.mockResolvedValue({ ok: false, dry_run: true, errors: [{ step: "prompt", message: "template not found", kind: "conflict" }] });
+  const onDone = vi.fn();
+  const { wizard, click, type } = await openPreview(onDone);
   await click("미리 보기");
-  expect([...wizard().querySelectorAll("li")].map((li) => li.textContent)).toContain("template not found");
+  const listed = () => [...wizard().querySelectorAll("li")].map((li) => li.textContent);
+  expect(listed()).toContain("template not found");
+
+  for (let step = 1; step < 4; step += 1) await click("이전");
+  await type(wizard().querySelector<HTMLInputElement>("input")!, "123456789012345679");
+  for (let step = 1; step < 4; step += 1) await click("다음");
+  expect(listed()).not.toContain("template not found");
+
+  mocks.setup.mockReset().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ errors: [], result: "checked" });
+  await click("미리 보기");
+  await click("다시 하기");
+  expect(mocks.setup.mock.calls.map(([body]) => body.dry_run)).toEqual([true, true]);
+  expect(onDone).not.toHaveBeenCalled();
+  expect(wizard().querySelector("pre")?.textContent).toContain("checked");
+});
+
+it("discards obsolete previews and displays current validation problems after edits", async () => {
+  vi.useFakeTimers();
+  mocks.setup.mockResolvedValueOnce({ errors: [], result: "old preview" });
+  const { wizard, click, type } = await openPreview();
+  await click("미리 보기");
+  expect(wizard().textContent).toContain("old preview");
+  const edit = async (selector: string, value: string) => {
+    await click("1. 역할");
+    await type(wizard().querySelector<HTMLInputElement>(selector)!, value);
+    await click("5. 확인");
+  };
+  await edit('[placeholder="Researcher"]', "New name");
+  expect(wizard().textContent).not.toContain("old preview");
+
+  let finish!: (value: unknown) => void;
+  mocks.setup.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  await click("미리 보기");
+  await edit("#wizard-role-id", "updated");
+  mocks.validate.mockResolvedValueOnce({ errors: [{ message: "role taken" }] });
+  await act(async () => { finish({ errors: [], result: "late preview" }); await vi.advanceTimersByTimeAsync(500); });
+  expect(wizard().textContent).not.toContain("late preview");
+  expect(wizard().querySelector("ul")?.textContent).toContain("role taken");
+  await edit("#wizard-role-id", "another");
+  expect(wizard().textContent).not.toContain("role taken");
+  mocks.validate.mockRejectedValueOnce(new Error("validation unavailable"));
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(wizard().querySelector("ul")?.textContent).toContain("validation unavailable");
 });
 
 it("asks before closing a new-agent draft that has something in it", async () => {

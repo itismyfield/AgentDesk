@@ -77,6 +77,8 @@ pub fn check<'a>(
 
 #[derive(Debug, thiserror::Error)]
 pub enum SetupError {
+    #[error("resident relay needs host reconnect")]
+    Reconnect,
     #[error("agy previous output still has custody")]
     PreviousTurnOpen,
     #[error("agy input already settled: {0:?}")]
@@ -167,6 +169,11 @@ pub async fn settle_owner_setup(
             return;
         }
         _ if stopped => return owner.settle(OwnedEnd::Cancelled).await,
+        SetupError::Reconnect => {
+            owner
+                .hold_before_submit("first input held: Reconnect")
+                .await
+        }
         SetupError::PreviousTurnOpen => owner.settle(OwnedEnd::NextTurn).await,
         SetupError::TimerWoken => {
             owner.settle(OwnedEnd::NextTurn).await;

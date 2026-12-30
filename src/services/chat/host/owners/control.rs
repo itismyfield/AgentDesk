@@ -72,6 +72,24 @@ impl Claim {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::services::chat) enum BeginError {
+    #[error("native control actor superseded")]
+    Superseded,
+    #[error("native control current attempt ambiguous")]
+    Ambiguous,
+    #[error("native control has no committed key authority")]
+    Uncommitted,
+    #[error("{0}")]
+    Unavailable(String),
+}
+
+impl From<String> for BeginError {
+    fn from(detail: String) -> Self {
+        Self::Unavailable(detail)
+    }
+}
+
 pub(in crate::services::chat) async fn begin_end(
     owners: Option<&ChannelOwners>,
     channel: u64,
@@ -86,6 +104,7 @@ pub(in crate::services::chat) async fn begin_end(
         mailbox,
     )
     .await
+    .map_err(|e| e.to_string())
 }
 
 pub(in crate::services::chat) async fn begin(
@@ -94,7 +113,7 @@ pub(in crate::services::chat) async fn begin(
     turn: ControlTurn<'_>,
     kind: NativeControlKind,
     mailbox: impl Fn() -> Option<ChannelMailboxHandle>,
-) -> Result<Authority, String> {
+) -> Result<Authority, BeginError> {
     let Some(owners) = owners else {
         return Ok(Authority::Ordinary);
     };
@@ -104,7 +123,8 @@ pub(in crate::services::chat) async fn begin(
     let Some(store) = owners.existing(channel).await? else {
         return Ok(Authority::Ordinary);
     };
-    let current_actor = mailbox().ok_or("native control mailbox unavailable")?;
+    let current_actor = mailbox()
+        .ok_or_else(|| BeginError::Unavailable("native control mailbox unavailable".into()))?;
     let snapshot = current_actor
         .try_snapshot()
         .await
@@ -115,7 +135,7 @@ pub(in crate::services::chat) async fn begin(
         _ => false,
     };
     if !current {
-        return Err("native control actor superseded".into());
+        return Err(BeginError::Superseded);
     }
     let mut state = store.lock().await;
     let settlement = state.settlement();
@@ -161,19 +181,17 @@ pub(in crate::services::chat) async fn begin(
         [] => return Ok(Authority::Ordinary),
         [(id, false)] => return Ok(Authority::Settled(store.clone(), id.clone())),
         [(id, true)] => id.clone(),
-        _ => return Err("native control current attempt ambiguous".into()),
+        _ => return Err(BeginError::Ambiguous),
     };
     if kind == NativeControlKind::Stop
         && settlement.native_control_result(&id) == Some(NativeControlResult::InterruptAccepted)
     {
         return Ok(Authority::AlreadyRequested);
     }
-    let authority = settlement
-        .stop_fence(&id)
-        .ok_or("native control has no committed key authority")?;
+    let authority = settlement.stop_fence(&id).ok_or(BeginError::Uncommitted)?;
     let event = settlement
         .request_native_control(authority.clone(), &snapshot, kind)
-        .map_err(|error| format!("{error:?}"))?;
+        .map_err(|_| BeginError::Superseded)?;
     state
         .commit_native_control(event)
         .await
@@ -195,7 +213,7 @@ pub(in crate::services::chat) async fn begin(
             .await
             .map_err(|e| format!("{e:?}"))?;
         if !mailbox().is_some_and(|current| current.same_actor(&current_actor)) {
-            return Err("native control mailbox changed".into());
+            return Err(BeginError::Superseded);
         }
         claim
             .permit
@@ -204,7 +222,7 @@ pub(in crate::services::chat) async fn begin(
                 &claim.authority,
                 &current,
             )
-            .map_err(|error| format!("{error:?}"))
+            .map_err(|error| BeginError::Unavailable(format!("{error:?}")))
     }
     .await;
     if let Err(error) = authorized {

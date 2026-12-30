@@ -12,8 +12,6 @@ function draftFixture(overrides: Partial<WizardDraft> = {}): WizardDraft {
     promptTemplatePath: "~/.adk/release/config/agents/_shared.prompt.md",
     promptContent: "",
     skillsText: "",
-    cronEnabled: false,
-    cronSpec: "0 9 * * 1-5",
     ...overrides,
   };
 }

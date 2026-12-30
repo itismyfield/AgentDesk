@@ -1,6 +1,5 @@
 import { createElement, lazy, Suspense, type Dispatch, type SetStateAction } from "react";
 
-import type { AgentManagerTab } from "../components/agent-manager/useAgentManagerController";
 import { ToastOverlay, type Notification } from "../components/NotificationCenter";
 import { classifyAgents } from "../components/home/homeModel";
 import { useWorkspace } from "../contexts/WorkspaceContext";
@@ -31,7 +30,7 @@ export interface AppShellOverlaysContext {
   focused: boolean;
   isKo: boolean;
   locale: UiLanguage;
-  navigateToRoute: (path: string, options?: { agentsTab?: AgentManagerTab }) => void;
+  navigateToRoute: (path: string) => void;
   notifications: Notification[];
   openDefaultAgentInfo: (agent: Agent) => void;
   popoverZIndex: number;

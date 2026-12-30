@@ -237,9 +237,6 @@ impl ChannelStop {
         channel: ChannelId,
         expected: &crate::services::agents::turn::AgentHostedStop,
     ) -> Option<CommandStop> {
-        #[cfg(any(test, feature = "test-support"))]
-        super::judged_stop_test_support::after_hosted_judge().await;
-
         let nonce = expected.turn_nonce.as_deref()?;
         let mailbox = shared.mailbox_peek(channel);
         let token = match &mailbox {
@@ -281,8 +278,6 @@ impl ChannelStop {
         let judgement = Self::judge(shared, provider, channel, None).await;
         #[cfg(unix)]
         if let Some(token) = hosted_turn(&judgement) {
-            #[cfg(any(test, feature = "test-support"))]
-            super::judged_stop_test_support::after_hosted_judge().await;
             let stop = super::codex_stop_delivery::hosted_command_stop;
             return Some(hosted_answer(
                 stop(shared, provider, channel, token, "/stop").await,
@@ -399,14 +394,7 @@ async fn begin_judged_stop(
     let Ok(Some(stop)) = judgement else {
         return CommandStop::NoActiveTurn;
     };
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    {
-        super::judged_stop_test_support::after_native().await;
-        super::judged_stop_test_support::before_stop_cancel();
-    }
     let decision = stop.cancel_user().await;
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    let decision = super::judged_stop_test_support::after_stop_decision(decision);
     match decision {
         StopCancel::NotCurrent => CommandStop::NoActiveTurn,
         StopCancel::AlreadyStopping(_) => CommandStop::AlreadyStopping,

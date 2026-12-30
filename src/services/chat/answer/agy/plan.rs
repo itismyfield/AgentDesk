@@ -9,7 +9,7 @@ use crate::services::cluster::intake_router_hook::owner_record::output::{Artifac
 use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, Stage, State, TurnKey};
 pub(crate) use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal};
 use crate::services::tui_o::store::{StoreError, damage};
-use crate::services::turn_summary_line::{CANCELLED_MARK, FAILED_MARK, INTERRUPTED_MARK};
+use crate::services::turn_summary_line::{self, CANCELLED_MARK, FAILED_MARK, INTERRUPTED_MARK};
 use crate::utils::format::is_no_reply_only;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -57,6 +57,7 @@ fn shows_stop(footer: &str) -> bool {
     footer.starts_with("-# ⏹ 중단")
         || footer.starts_with("-# 중단했습니다")
         || footer.starts_with(CANCELLED_MARK)
+        || footer.starts_with("답변을 멈췄어요. 따로 하실 일은 없어요.")
 }
 
 impl Plan {
@@ -263,7 +264,7 @@ impl Plan {
         let footer_key = identity.clone().chain_update(b"footer");
         let mut footer = Piece::new(footer_key, 0..0, footer_text.into(), output_origin);
         use crate::services::agy_acp::relay::launch::Screen;
-        let model = crate::services::turn_summary_line::CLAUDE_MODEL_NOTICE;
+        let model = turn_summary_line::CLAUDE_MODEL_NOTICE;
         let lines = || footer_text.lines().skip(1);
         let notices = || lines().filter_map(|line| line.strip_prefix("-# "));
         let delivery = [UNCONFIRMED_NOTICE, STEERING_NOTICE, UNREAD_NOTICE];
@@ -273,12 +274,12 @@ impl Plan {
                 || footer_text.lines().next() == Some(INTERRUPTED_MARK)
                 || lines().any(Screen::is_interruption) =>
             {
-                Some("답변 중단")
+                Some(turn_summary_line::INTERRUPTED_TITLE)
             }
             _ if shows_failure(footer_text) && lines().any(|s| s == model) => Some("모델 확인"),
             _ if shows_failure(footer_text) => Some("답변 확인"),
             _ if notices().any(|s| delivery.contains(&s)) => Some("전달 확인"),
-            _ if notices().any(restored) => Some("새 대화"),
+            _ if notices().any(restored) => Some(turn_summary_line::NEW_CHAT_TITLE),
             _ => None,
         };
         if footer.title == Some("답변 확인") && seal.steered.is_empty() {

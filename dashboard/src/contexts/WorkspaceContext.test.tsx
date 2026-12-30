@@ -34,6 +34,7 @@ describe("workspace session bootstrap", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -87,6 +88,45 @@ describe("workspace session bootstrap", () => {
       await act(async () => { window.dispatchEvent(new CustomEvent("pcd-ws-event", { detail: { type: "agent_status", payload: agent(id, status) } })); });
     }
     expect(shown).toEqual(["ada 일을 시작했어요", "bo 일을 시작했어요"]);
+  });
+
+  it("reads agents and sessions again when the server asks for a resync", async () => {
+    vi.useFakeTimers();
+    const api = await vi.importActual<typeof import("../api/client")>("../api/client");
+    vi.mocked(getAgents).mockReset().mockImplementation(api.getAgents);
+    vi.mocked(getDispatchedSessions).mockReset().mockImplementation(api.getDispatchedSessions);
+    const unavailable = new Set(["/api/agents", "/api/dispatched-sessions?view=live"]);
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ agents: [] }))
+      .mockImplementation(async (url) => unavailable.delete(String(url))
+        ? Response.json({ error: "offline" }, { status: 500 })
+        : Response.json({ agents: [{ id: "ada", name: "Ada", status: "idle" }], sessions: [] }));
+    let workspace!: ReturnType<typeof useWorkspace>;
+    const Probe = () => {
+      workspace = useWorkspace();
+      return null;
+    };
+    container = document.createElement("div");
+    root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <WorkspaceProvider
+          initialAgents={[{ id: "ada", name: "Ada", status: "working" } as Agent]}
+          initialSessions={[{ ...session, status: "turn_active" }]}
+          pushNotification={() => {}}
+        >
+          <Probe />
+        </WorkspaceProvider>,
+      );
+    });
+    expect(workspace.sessions).toHaveLength(1);
+    await act(async () => {
+      const earlier = api.getAgents();
+      window.dispatchEvent(new CustomEvent("pcd-ws-event", { detail: { type: "dashboard_resync", payload: { reason: "history_gap" } } }));
+      await earlier;
+      await vi.runAllTimersAsync();
+    });
+    expect(workspace.sessions).toEqual([]);
+    expect(workspace.agents[0].status).toBe("idle");
   });
 
   it("retries a missing session list without a toast and then clears the failure", async () => {

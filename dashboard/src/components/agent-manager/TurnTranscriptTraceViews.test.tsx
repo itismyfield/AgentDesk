@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionTranscript } from "../../api";
 import TurnTranscriptPanel from "./TurnTranscriptPanel";
+import { pairTranscriptToolEvents } from "./TurnTranscriptTraceViews";
 
 const getAgentTranscripts = vi.fn();
 vi.mock("../../api", async (importOriginal) => ({
@@ -70,7 +71,27 @@ afterEach(async () => {
 const byTestId = (id: string) =>
   container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 
+it("pairs parallel calls of one tool by span in either result order", () => {
+  const event = (kind: "tool_use" | "tool_result", span_id: string) => ({ kind, tool_name: "Read", content: "", is_error: false, span_id });
+  const pairs = (first: string, second: string) => Array.from(pairTranscriptToolEvents(
+    [event("tool_use", "a"), event("tool_use", "b"), event("tool_result", first), event("tool_result", second)],
+  ).pairedResultForUse);
+  expect(pairs("a", "b")).toEqual([2, 3, -1, -1]);
+  expect(pairs("b", "a")).toEqual([3, 2, -1, -1]);
+});
+
 describe("TurnTranscriptPanel trace views & token budget integration", () => {
+  it("aligns the reference line with the top of a turn at the token limit", async () => {
+    getAgentTranscripts.mockResolvedValue([
+      makeTranscript("at-limit", "2026-11-28T13:10:00Z", 100, { user_message: "a".repeat(128_000) }),
+    ]);
+    await act(async () => root.render(<TurnTranscriptPanel source={{ type: "agent", id: "agent-1" }} tr={trEn} isKo={false} />));
+    const bars = byTestId("turn-transcript-token-budget")!.querySelector(".aui-token-budget-bars")!;
+    const line = bars.querySelector<HTMLElement>(".aui-token-budget-limit-line");
+    expect(line).not.toBeNull();
+    expect(line!.style.bottom).toBe(bars.querySelector<HTMLElement>(".aui-token-budget-bar")!.style.height);
+  });
+
   it("offers timing and calls only, keeps payloads and errors in the step list, and supports ko/en + 44px tabs", async () => {
     const sampleTranscripts: SessionTranscript[] = [
       makeTranscript("turn-rich", "2026-11-28T13:10:00Z", 80_000, {

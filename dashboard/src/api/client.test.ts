@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { getAgentConversation, getAgentTurnRecord } from "./agentActivity";
 import {
+  ApiRequestError,
   getAgentDispatchedSessions,
   getAgentTimeline,
   getAgentTranscripts,
@@ -481,6 +482,16 @@ describe("runtime response parsing", () => {
 });
 
 describe("global API error reporting", () => {
+  it("throws the last error when a retry fails differently", async () => {
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(mockErrorResponse(500, { error: "boom" }))
+      .mockResolvedValueOnce(mockErrorResponse(404, { error: "gone" })));
+
+    const result = request("/api/retried", { maxRetries: 1, suppressErrorToast: true }, z.object({ ok: z.boolean() }));
+    await expect(result).rejects.toBeInstanceOf(ApiRequestError);
+    await expect(result).rejects.toMatchObject({ status: 404, message: "gone" });
+  });
+
   it("reports unsuppressed API errors to the toast listener", async () => {
     vi.stubGlobal(
       "fetch",

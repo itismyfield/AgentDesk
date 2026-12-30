@@ -144,17 +144,6 @@ export async function loadHomeUsage(): Promise<RawUsageProvider[]> {
   return data.providers ?? [];
 }
 
-export type ReconcileStaleTurnResponse = Wire.SessionReconcileResponse;
-
-export function reconcileStaleSessionTurn(sessionKey: string): Promise<ReconcileStaleTurnResponse> {
-  if (!sessionKey.trim()) return Promise.reject(new Error("Session key unavailable"));
-  return request(
-    `/api/sessions/${encodeURIComponent(sessionKey)}/reconcile-stale-turn`,
-    { method: "POST", maxRetries: 0, suppressErrorToast: true },
-    "SessionReconcileResponse",
-  );
-}
-
 const idleCleanupSchema = z.object({
   hosted_terminated: z.boolean().optional(),
   session_row_disconnected: z.boolean().optional(),

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { TokenAnalyticsDailyPoint, TokenAnalyticsResponse } from "../../types";
 import { DailyTokenCompositionCard } from "./StatsTokenCards";
 import { StatsSummaryGrid } from "./StatsSummaryCards";
-import { dailySeries, msg } from "./statsModel";
+import { buildSkillRows, dailySeries, msg } from "./statsModel";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -56,6 +56,11 @@ afterEach(async () => {
   container.remove();
 });
 
+it("keeps underscores inside names when it strips markdown from a skill description", () => {
+  const row = { skill_name: "s", skill_desc_ko: "__중요__ `AGENT_ID`와 _agent_id_ 값", calls: 1, last_used_at: 0, disk_present: true };
+  expect(buildSkillRows({ window: "7d", include_stale: false, overall: [row], byAgent: [] }, [], "ko")[0].description).toBe("중요 AGENT_ID와 agent_id 값");
+});
+
 describe("DailyTokenCompositionCard", () => {
   it("starts a long range at its first day with tokens", async () => {
     const quiet = { ...DAILY[0], total_tokens: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, cost: 0 };
@@ -67,6 +72,22 @@ describe("DailyTokenCompositionCard", () => {
     });
     await act(async () => { await import("./DailyTokenCompositionChart"); });
     expect(Array.from(container.querySelectorAll(".aui-breakdown-chart tbody th"), (cell) => cell.textContent)).toEqual(["11-23", "11-24"]);
+  });
+
+  it("shows daily cost totals without token columns even after hiding a token type", async () => {
+    await act(async () => root.render(
+      <DailyTokenCompositionCard t={t} loading={false} failed={false} series={dailySeries(t)} daily={DAILY} />,
+    ));
+    await act(async () => { await import("./DailyTokenCompositionChart"); });
+    const click = (selector: string) => act(async () => document.querySelector<HTMLButtonElement>(selector)!.click());
+    await click(".aui-breakdown-chart-legend button");
+    await click(".aui-breakdown-chart-picker-button");
+    await click('[role="option"][title="비용"]');
+    const texts = (selector: string) => Array.from(container.querySelectorAll(selector), (el) => el.textContent);
+    expect(texts("thead th")).toEqual(["날짜", "비용"]);
+    expect(texts("tbody td")).toEqual(["$1.25", "$2.25"]);
+    expect(texts(".aui-breakdown-chart-mobile-row strong")).toEqual(["$1.25", "$2.25"]);
+    expect(container.querySelector(".aui-breakdown-chart-legend")).toBeNull();
   });
 
   it("preserves empty and all-zero daily token states", async () => {

@@ -3,6 +3,9 @@ use crate::db::dispatch_test_db::DispatchPostgresTestDb;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::chat::status::HealthRegistry;
 use crate::services::message_outbox::{self, OutboxMessage};
+use crate::services::turn_summary_line::NEW_CHAT_TITLE;
+#[cfg(unix)]
+use crate::services::turn_summary_line::{INTERRUPTED_MARK, INTERRUPTED_TITLE};
 use poise::serenity_prelude::{Http, HttpBuilder};
 use sqlx::{PgPool, Row};
 use std::sync::{Arc, Mutex};
@@ -311,7 +314,7 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
         format!("Bot {PROVIDER}"),
         "designated notice must post with the owning provider, never notify"
     );
-    assert_eq!(posts[0].1["embeds"][0]["title"], "새 대화");
+    assert_eq!(posts[0].1["embeds"][0]["title"], NEW_CHAT_TITLE);
     assert_eq!(posts[0].1["embeds"][0]["description"], ORIGINAL);
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT status FROM message_outbox WHERE id=$1")
@@ -389,6 +392,7 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
                 "claude",
                 CHANNEL,
                 "interrupted",
+                crate::services::turn_summary_line::INTERRUPTED_MARK,
             )
             .await
             .unwrap();
@@ -401,12 +405,12 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
         assert_eq!(posts.len(), 3);
         assert_eq!(posts[2].0, format!("Bot {PROVIDER}"));
         let notice = &posts[2].1["embeds"][0];
-        assert_eq!(notice["title"], "답변 중단");
+        assert_eq!(notice["title"], INTERRUPTED_TITLE);
         assert!(
             notice["description"]
                 .as_str()
                 .unwrap()
-                .contains("작업이 끝나 답변이 멈췄어요.")
+                .contains(INTERRUPTED_MARK)
         );
     }
     reopened.close().await;
@@ -486,7 +490,7 @@ async fn designated_unknown_owner_retries_without_notify_fallback_pg() {
         format!("Bot {PROVIDER}"),
         "a null hint must resolve the actual owner at retry, never the notify bot"
     );
-    assert_eq!(posts[0].1["embeds"][0]["title"], "새 대화");
+    assert_eq!(posts[0].1["embeds"][0]["title"], NEW_CHAT_TITLE);
     assert_eq!(posts[0].1["embeds"][0]["description"], ORIGINAL);
     assert_eq!(
         designation(&pool, id).await,

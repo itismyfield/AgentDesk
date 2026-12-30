@@ -30,12 +30,10 @@ export function normalizeLanguage(value?: string | null): UiLanguage {
 
 export function localeName(
   locale: UiLanguage | string,
-  obj: { name: string; name_ko?: string | null; name_ja?: string | null; name_zh?: string | null },
+  obj: { name: string; name_ko?: string | null },
 ): string {
   const lang = (typeof locale === "string" ? locale : "en").slice(0, 2);
   if (lang === "ko") return obj.name_ko || obj.name;
-  if (lang === "ja") return obj.name_ja || obj.name;
-  if (lang === "zh") return obj.name_zh || obj.name;
   return obj.name;
 }
 

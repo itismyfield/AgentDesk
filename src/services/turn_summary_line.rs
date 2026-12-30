@@ -8,9 +8,12 @@ pub(crate) use provider_error_presentation::{codex_terminal_notice, reset_notice
 pub mod quota;
 pub mod recovery;
 
+pub const NEW_CHAT_TITLE: &str = "새 대화";
+pub const INTERRUPTED_TITLE: &str = "답변 중단";
+pub const UNCONFIRMED_TITLE: &str = "접수 여부 미확인";
 pub const INTERRUPTED_MARK: &str =
     "작업이 끝나 답변이 멈췄어요. 이어서 진행하려면 새 글을 보내 주세요.";
-pub const CANCELLED_MARK: &str = "답변을 멈췄어요. 따로 하실 일은 없어요.";
+pub const CANCELLED_MARK: &str = "답변을 멈췄어요. 실행 중이던 명령은 남아 있을 수 있어요.";
 pub const FAILED_MARK: &str = "-# 답변 실행 실패";
 pub const CLAUDE_MODEL_NOTICE: &str =
     "모델을 찾지 못했어요. `/model`에서 모델을 고른 뒤 다시 보내 주세요.";
