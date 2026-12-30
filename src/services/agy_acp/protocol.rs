@@ -177,7 +177,7 @@ pub(super) fn first_text<'v>(sources: &[(&'v Value, &[&str])]) -> Option<&'v str
     })
 }
 
-const CWD_KEYS: [&str; 5] = [
+pub(super) const CWD_KEYS: [&str; 5] = [
     "Cwd",
     "WorkingDirectory",
     "working_dir",

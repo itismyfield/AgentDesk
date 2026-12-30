@@ -1,3 +1,4 @@
+use crate::domain::tool_text::{CardChanges, invisible};
 use crate::utils::redact::ESCAPE_END;
 use regex::Regex;
 use serde_json::Value;
@@ -82,7 +83,17 @@ fn credential_command_mode(input: &str, strict: bool) -> bool {
     {
         return true;
     }
-    let words: Vec<_> = TOKENS.find_iter(input).map(|word| word.as_str()).collect();
+    let words: Vec<_> = TOKENS
+        .find_iter(input)
+        .filter(|word| {
+            strict
+                || word.as_str() != "("
+                || !input[..word.start()]
+                    .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_')
+                    .ends_with('.')
+        })
+        .map(|word| word.as_str())
+        .collect();
     let (mut command, mut wrapper, mut skip_argument) = (true, false, false);
     for (index, raw_word) in words.iter().enumerate() {
         if matches!(*raw_word, ";" | "&" | "|" | "(" | ")" | "\r" | "\n") {
@@ -529,52 +540,324 @@ pub fn safe_section(raw: &str) -> Option<String> {
 
 const SHOWN_CHARS: usize = 900;
 
-fn unseen(c: char) -> bool {
-    (c.is_control() && !matches!(c, '\n' | '\t'))
-        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0e}'
-            | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
-}
-
 pub fn choice_text(text: &str) -> (String, bool) {
-    let shown: String = crate::utils::redact::redact_known_secrets(text)
-        .chars()
-        .filter(|c| !unseen(*c))
-        .take(SHOWN_CHARS)
-        .collect::<String>()
-        .replace("```", "'''");
+    let mut changes = CardChanges::default();
+    let shown = permission_text(text, &mut changes);
+    let shown: String = shown.chars().take(SHOWN_CHARS).collect();
     let whole = shown == text;
     (shown, whole)
 }
 
-pub fn permission_text(raw: &str) -> Option<(String, bool)> {
-    static HOME: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r#"(?i)(^|[\s"'=:;(])(?:[a-z]:[/\\]users[/\\]|/(?:users|home)/)[\p{L}\p{N}_.-]+"#,
-        )
-        .expect("home directory")
-    });
-    let sensitive = |s: &str| {
-        mask_credentials(s) != s
-            || crate::utils::redact::redact_known_secrets(s) != s
-            || crate::domain::tool_text::redact_sensitive_for_placeholder(s) != s
-            || s.to_ascii_lowercase().contains("-----begin")
-            || redact_token_prefixes(s) != s
-            || embeds_token(s)
-            || s.lines().any(credential_executable_line)
-    };
-    if raw.chars().any(unseen)
-        || raw.contains("```")
-        || sensitive(raw)
-        || sensitive(&raw.replace(['\\', '\'', '"'], ""))
-    {
-        return None;
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Mask {
+    Home,
+    Secret,
+    Lines,
+}
+
+type Masks = Vec<(std::ops::Range<usize>, Mask)>;
+
+fn mark_lines(raw: &str, start: usize, end: usize, masks: &mut Masks) {
+    let left = raw[..start].rfind('\n').map_or(0, |i| i + 1);
+    let right = raw[end..].find('\n').map_or(raw.len(), |i| end + i);
+    masks.push((left..right, Mask::Lines));
+}
+
+fn registered_values(text: &str, at: &[usize], masks: &mut Masks) {
+    use crate::utils::redact::contains_registered_secret as contains;
+    let mut from = 0;
+    while contains(&text[from..]) {
+        let (mut lo, mut hi) = (from, text.len());
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2;
+            if contains(&text[from..text.floor_char_boundary(mid)]) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let end = hi;
+        lo = from;
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2;
+            if contains(&text[text.ceil_char_boundary(mid)..end]) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        masks.push((at[lo]..at[end - 1] + 1, Mask::Secret));
+        from = lo + text[lo..].chars().next().unwrap().len_utf8();
     }
-    let masked = HOME.replace_all(raw, "$1~");
-    Some((
-        suppress_links(&masked).replace('@', "@\u{200b}"),
-        masked != raw,
-    ))
+}
+
+fn value_end(raw: &str, start: usize) -> Option<usize> {
+    let line = raw[..start].rfind('\n').map_or(0, |i| i + 1);
+    let mut chars = raw[line..].char_indices();
+    let mut quote = None;
+    let separator = |c| {
+        matches!(
+            c,
+            ' ' | '\t' | '\r' | '\n' | ';' | '&' | '|' | '<' | '>' | '(' | ')'
+        )
+    };
+    while let Some((i, c)) = chars.next() {
+        let at = line + i;
+        match (quote, c) {
+            (Some((q, open)), c) if c == q => {
+                if open < start
+                    && at >= start
+                    && (chars.as_str().is_empty() || chars.as_str().starts_with(separator))
+                {
+                    return Some(at);
+                }
+                quote = None;
+            }
+            (Some(('\'', _)), _) => {}
+            (_, '\\') => {
+                chars.next()?;
+            }
+            (None, '\'' | '"') => quote = Some((c, at)),
+            (None, '$') if at >= start && chars.as_str().starts_with('(') => return None,
+            (None, c) if at >= start && separator(c) => return Some(at),
+            _ => {}
+        }
+    }
+    quote.is_none().then_some(raw.len())
+}
+
+fn permission_masks(raw: &str) -> Masks {
+    static HOME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)(?:[a-z]:[/\\]users[/\\]|/(?:users|home)/)[\p{L}\p{N}_.-]+"#).unwrap()
+    });
+    static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)(?:\b(?:[a-z0-9_-]*(?:pass|pwd|auth|cred|token|secret|database_url|api[_-]?key|private[_-]?key)[a-z0-9_-]*|[a-z0-9_-]+[_-]key|pw|api key)[ \t]*[:=]|",
+            r"\b(?:password|passwd|token|api[_ -]?key|secret|passphrase|bearer|basic|[a-z0-9_]*(?:_authToken|secret_access_key))[ \t]+(?:(?:is|was)[ \t]+)?|",
+            r"비밀번호[ \t]*(?:는|은|[:=])|(?:^|[\s;&|])(?:--(?:client[_-]secret|password|passwd|token|api[_-]?key|secret|cookie)(?:[ \t]*=|[ \t]+))|",
+            r"\b(?:sshpass[ \t]+-p|redis-cli[ \t]+-a|htpasswd[ \t]+-b[ \t]+\S+[ \t]+\S+)[ \t]+|",
+            r"[?&](?:x-amz-[a-z0-9-]+|sig(?:nature)?)=)[ \t]*"
+        )).unwrap()
+    });
+    static SHORT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?m)(?:^|[\s;&|])(-[pP]|-[a-zA-Z]*?b[ \t]*|(?i:-u[ \t]*|--user(?:[ \t]*=[ \t]*|[ \t]+)))").unwrap()
+    });
+    static HEADER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:authorization|(?:set-)?cookie)[ \t]*:[ \t]*(?:(?:bearer|basic)[ \t]+)?")
+            .unwrap()
+    });
+    static URL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?i)[a-z][a-z0-9+.-]*://([^\s/<>]+)@"#).unwrap());
+    static BLOCK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)-----BEGIN(?: ([^\r\n-]+)-----)?").unwrap());
+    static WORDS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[a-zA-Z0-9_.+-]+(?:@[a-zA-Z0-9.-]+)?").unwrap());
+    let mut masks = Vec::new();
+    for home in HOME.find_iter(raw) {
+        let mut range = home.range();
+        let before = &raw[..range.start];
+        if before.ends_with(['\'', '"']) || home.as_str().contains(':') {
+            let tail = &raw[range.end..];
+            if let Some(i) = tail.find(['/', '\\', '\'', '"', '\r', '\n', ';', '|', '&']) {
+                let rest = &tail[..i];
+                if rest.starts_with(' ')
+                    && !rest.ends_with(' ')
+                    && rest
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '.' | '_'))
+                {
+                    range.end += i;
+                }
+            }
+        }
+        masks.push((range, Mask::Home));
+    }
+    let mut probe = String::with_capacity(raw.len());
+    let mut at = Vec::with_capacity(raw.len());
+    let mut chars = raw.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c == '\\' && chars.next_if(|(_, c)| *c == '\n').is_some() {
+            continue;
+        }
+        if matches!(c, '\\' | '\'' | '"') || invisible(c) && !c.is_whitespace() {
+            continue;
+        }
+        probe.push(c);
+        at.extend(i..i + c.len_utf8());
+    }
+    if probe != raw && crate::utils::redact::contains_registered_secret(raw) {
+        registered_values(raw, &(0..raw.len()).collect::<Vec<_>>(), &mut masks);
+    }
+    registered_values(&probe, &at, &mut masks);
+    let original = |m: regex::Match<'_>| at[m.start()]..at[m.end() - 1] + 1;
+    let lower = probe.to_ascii_lowercase();
+    for cap in BLOCK.captures_iter(&lower) {
+        let begin = cap.get(0).unwrap();
+        let start = at[begin.start()];
+        let end = cap.get(1).and_then(|label| {
+            let close = format!("-----end {}-----", label.as_str());
+            let i = lower[begin.end()..].find(&close)?;
+            Some(at[begin.end() + i + close.len() - 1] + 1)
+        });
+        if let Some(end) = end {
+            masks.push((start..end, Mask::Secret));
+        } else {
+            mark_lines(raw, start, raw.len(), &mut masks);
+            break;
+        }
+    }
+    for header in HEADER.find_iter(&probe) {
+        let name = original(header);
+        let before = &raw[..name.start];
+        let start = name.end;
+        let end = if before.ends_with(['\'', '"']) {
+            value_end(raw, name.start - 1).map(|end| {
+                if raw[..end].ends_with(['\'', '"']) {
+                    end - 1
+                } else {
+                    end
+                }
+            })
+        } else {
+            let mut end = start;
+            for line in raw[start..].split_inclusive('\n') {
+                if end > start && !line.starts_with([' ', '\t']) {
+                    break;
+                }
+                end += line.len();
+            }
+            Some(raw[..end].trim_end_matches(['\n', '\r']).len().max(start))
+        };
+        if let Some(end) = end {
+            if end > start {
+                masks.push((start..end, Mask::Secret));
+            }
+        } else {
+            mark_lines(raw, start, raw.len(), &mut masks);
+        }
+    }
+    for flag in SHORT.captures_iter(&probe) {
+        let flag = flag.get(1).unwrap();
+        let start = original(flag).end;
+        let cookie = flag.as_str().trim_end().ends_with('b');
+        if cookie && !lower.contains("curl") {
+            continue;
+        }
+        if let Some(end) = value_end(raw, start) {
+            if end > start
+                && (cookie
+                    || flag.as_str().eq_ignore_ascii_case("-p")
+                    || raw[start..end].contains(':'))
+            {
+                masks.push((start..end, Mask::Secret));
+            }
+        } else {
+            mark_lines(raw, start, raw.len(), &mut masks);
+        }
+    }
+    for key in PREFIX.find_iter(&probe) {
+        let mut start = original(key).end;
+        let tail = &raw[start..];
+        if tail.starts_with(['\n', '\r']) {
+            start = raw.len() - tail.trim_start().len();
+        }
+        if HEADER.is_match(key.as_str()) {
+            continue;
+        }
+        if raw[start..].starts_with("$(") {
+            mark_lines(raw, start, start, &mut masks);
+        } else if let Some(end) = value_end(raw, start) {
+            if end > start {
+                masks.push((start..end, Mask::Secret));
+            }
+        } else {
+            mark_lines(raw, start, raw.len(), &mut masks);
+        }
+    }
+    for c in URL.captures_iter(&probe) {
+        masks.push((original(c.get(1).unwrap()), Mask::Secret));
+    }
+    for word in WORDS.find_iter(&probe) {
+        let s = word.as_str();
+        let range = original(word);
+        if s.contains('@') && masks.iter().any(|(r, _)| r.contains(&range.start)) {
+            continue;
+        }
+        if redact_token_prefixes(s) != s
+            || embeds_token(s)
+            || s.contains('@') && crate::domain::tool_text::redact_sensitive_for_placeholder(s) != s
+        {
+            masks.push((range, Mask::Secret));
+        }
+    }
+    let mut check = raw.as_bytes().to_vec();
+    for (range, _) in &masks {
+        for c in &mut check[range.clone()] {
+            if *c != b'\n' {
+                *c = 0;
+            }
+        }
+    }
+    let check = std::str::from_utf8(&check).unwrap();
+    let mut offset = 0;
+    for line in check.split_inclusive('\n') {
+        let line = line.trim_end_matches('\n');
+        let plain = line.replace(['\\', '\'', '"'], "");
+        let uncertain = |part: &str| {
+            let part = HEADER
+                .find(part)
+                .filter(|header| header.end() == part.len())
+                .map_or(part, |header| &part[..header.start()]);
+            let part = part.trim_end();
+            !part.is_empty() && (mask_credentials(part) != part || mask_raw_secrets(part) != part)
+        };
+        if [line, &plain].into_iter().any(|s| {
+            credential_executable_line(&s.replace('\0', " ")) || s.split('\0').any(uncertain)
+        }) {
+            mark_lines(raw, offset, offset + line.len(), &mut masks);
+        }
+        offset += line.len() + 1;
+    }
+    masks
+}
+
+pub fn permission_text(raw: &str, changes: &mut CardChanges) -> String {
+    let mut masks = permission_masks(raw);
+    masks.sort_unstable_by_key(|(range, _)| range.start);
+    let mut merged: Masks = Vec::new();
+    for (range, kind) in masks {
+        if let Some((last, prior)) = merged.last_mut()
+            && last.end > range.start
+        {
+            last.end = last.end.max(range.end);
+            *prior = (*prior).max(kind);
+        } else {
+            merged.push((range, kind));
+        }
+    }
+    let mut output = String::new();
+    let mut cursor = 0;
+    for (range, kind) in merged {
+        output.push_str(&raw[cursor..range.start]);
+        match kind {
+            Mask::Home => {
+                changes.homes += 1;
+                output.push('~');
+            }
+            Mask::Secret => {
+                changes.secrets += 1;
+                output.push_str("***");
+            }
+            Mask::Lines => {
+                let count = raw[range.clone()].split('\n').count();
+                changes.lines += count;
+                output.push_str(&format!("[{count}줄 가림]"));
+            }
+        }
+        cursor = range.end;
+    }
+    output.push_str(&raw[cursor..]);
+    changes.visible(&output)
 }
 
 pub fn text(raw: &str, limit: usize) -> Option<String> {

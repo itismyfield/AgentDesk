@@ -105,6 +105,7 @@ mod desk {
         pub patch: Option<Code>,
         pub hold: Option<(Arc<Notify>, Arc<Notify>)>,
         pub upload: Option<(u64, String)>,
+        pub refuse_upload: bool,
     }
 
     fn attachment(content: &str) -> Value {
@@ -312,6 +313,12 @@ mod desk {
                     let mut body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
                     let mut upload = None;
                     if bytes.starts_with(b"--") {
+                        if discord.lock().unwrap().refuse_upload {
+                            return (
+                                Code::BAD_REQUEST,
+                                Json(json!({"message":"upload failed","code":40005})),
+                            );
+                        }
                         let wire = std::str::from_utf8(&bytes).unwrap();
                         let boundary = wire.lines().next().unwrap();
                         for part in wire.split(boundary) {

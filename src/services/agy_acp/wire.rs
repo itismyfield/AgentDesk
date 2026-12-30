@@ -232,7 +232,12 @@ pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::Ch
         let first = values.next()?;
         values.all(|v| v == first).then_some(first)
     };
-    let input = json!({"command":unique(&COMMAND_KEYS),"file_path":unique(&PATH_KEYS)});
+    let input = json!({
+        "command":unique(&COMMAND_KEYS),
+        "file_path":unique(&PATH_KEYS),
+        "description":super::protocol::first_text(&[(raw, &["description", "toolSummary"])]),
+        "cwd":unique(&super::protocol::CWD_KEYS)
+    });
     let kind = call["kind"].as_str().unwrap_or_default();
     let name = p["_meta"]["claudeCode"]["toolName"]
         .as_str()
@@ -246,6 +251,7 @@ pub(super) fn approval(p: &Value) -> crate::services::agent_protocol::choice::Ch
         name,
         &input,
         "",
+        super::protocol::first_text(&[(raw, &["justification"]), (p, &["permission_reason"])]),
         once("allow_once").filter(|_| identified),
         once("reject_once"),
     )

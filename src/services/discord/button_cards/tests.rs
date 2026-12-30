@@ -1910,16 +1910,16 @@ fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
                 r#"/tmp/a65c8795-7549-4337-88d7-3ab8e7d9c14f /Users/alice/my\ dir "#,
                 r#"C:\Users\replace_me\work C:/Users/replace_me/more /home/replace_me /Users/alice"#
             );
-            let input =
-                json!({"tool_input":{"command":command,"description":"private-description"}});
+            let input = json!({"tool_input":{"command":command,"description":"작업 파일 정리"},
+                    "permission_reason":"Cannot parse this shell command to rule out dangerous deletions."});
             let first = desk.permission("Bash", input.clone());
             let card = desk.shown(1).await;
             let shown = card.to_string();
             assert!(
-                shown.contains("rm -- \\\"~/a b\\\" ~/project @\u{200b}scope"),
+                shown.contains("rm -- \\\"~/a b\\\" ~/project @scope"),
                 "{card}"
             );
-            assert!(shown.contains("https:/\u{200b}/example.invalid/"));
+            assert!(shown.contains("https://example.invalid/"));
             assert!(shown.contains(
                 "src/services/discord/session_choice ./target/debug/build/agentdesk-cache"
             ));
@@ -1928,7 +1928,8 @@ fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
                 r#"/tmp/a65c8795-7549-4337-88d7-3ab8e7d9c14f ~/my\\ dir ~\\work ~/more ~ ~"#
             ));
             assert!(!shown.contains("alice") && !shown.contains("replace_me"));
-            assert!(!shown.contains("private-description"));
+            assert!(shown.contains("작업 파일 정리") && shown.contains("위험한 삭제"));
+            assert!(shown.contains("홈 폴더 이름 8곳"));
             assert_eq!(
                 buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
                 ["이번 한 번 허용", "거절"]
@@ -2250,7 +2251,131 @@ fn background_subagent_choices_keep_names_and_exact_calls_after_root_stop_pg() {
 
 #[cfg(unix)]
 #[test]
-fn a_command_too_long_to_show_can_only_be_refused_pg() {
+fn dashboard_script_permission_shows_the_entire_request_pg() {
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_032_631, Some(86_032_632)), async |desk| {
+        let command = r###"cd ~/.adk/lane-runs/wt/dash-audit/dashboard; python3 - <<'E'
+import pathlib
+def sub(f,pairs):
+    p=pathlib.Path(f); t=p.read_text()
+    for a,b in pairs:
+        assert t.count(a)==1,(f,t.count(a),a[:70]); t=t.replace(a,b)
+    p.write_text(t)
+sub('src/components/stats/statsModel.ts',[('export function formatCurrency(value: number): string {\n','export function formatCurrency(value: number): string {\n  if (value === 0) return "$0";\n')])
+sub('src/contexts/WorkspaceContext.test.tsx',[('''  it("retries a missing session list without a toast''','''  it("reads agents and sessions again when the server asks for a resync", async () => {
+    const working = { ...session, status: "turn_active" } as DispatchedSession;
+    vi.mocked(getAgents).mockReset().mockResolvedValue([{ id: "ada", name: "Ada", status: "idle" } as Agent]);
+    vi.mocked(getDispatchedSessions).mockReset().mockResolvedValue([]);
+    let workspace!: ReturnType<typeof useWorkspace>;
+    const Probe = () => { workspace = useWorkspace(); return null; };
+    container = document.createElement("div");
+    root = createRoot(container);
+    await act(async () => root.render(
+      <WorkspaceProvider initialAgents={[{ id: "ada", name: "Ada", status: "working" } as Agent]} initialSessions={[working]} pushNotification={() => {}}><Probe /></WorkspaceProvider>,
+    ));
+    expect(workspace.sessions).toHaveLength(1);
+    await act(async () => { window.dispatchEvent(new CustomEvent("pcd-ws-event", { detail: { type: "dashboard_resync", payload: { reason: "history_gap" } } })); });
+    expect(workspace.sessions).toEqual([]);
+    expect(workspace.agents[0].status).toBe("idle");
+  });
+
+  it("retries a missing session list without a toast''')])
+sub('src/api/client.test.ts',[('''describe("global API error reporting", () => {
+''','''describe("global API error reporting", () => {
+  it("throws the last error when a retry fails differently", async () => {
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(mockErrorResponse(500, { error: "boom" }))
+      .mockResolvedValueOnce(mockErrorResponse(404, { error: "gone" })));
+    await expect(request("/api/retried", { maxRetries: 1, suppressErrorToast: true }, z.object({ ok: z.boolean() })))
+      .rejects.toMatchObject({ status: 404, message: "gone" });
+  });
+
+''')])
+sub('src/components/agent-manager/auditRegressions.test.tsx',[('''it("lists a create dry-run conflict instead of failing to render", async () => {
+  mocks.setup.mockResolvedValue({ ok: false, dry_run: true, errors: [{ step: "prompt", message: "template not found", kind: "conflict" }] });
+''','''it("lists a create dry-run conflict, drops it after an edit and retries only the preview", async () => {
+  mocks.setup.mockResolvedValue({ ok: false, dry_run: true, errors: [{ step: "prompt", message: "template not found", kind: "conflict" }] });
+'''),
+('''  expect([...wizard().querySelectorAll("li")].map((li) => li.textContent)).toContain("template not found");
+});
+''','''  const listed = () => [...wizard().querySelectorAll("li")].map((li) => li.textContent);
+  expect(listed()).toContain("template not found");
+  for (let step = 1; step < STEPS_AFTER_CHANNEL; step += 1) await click("이전");
+  await type(wizard().querySelector<HTMLInputElement>("input")!, "123456789012345679");
+  for (let step = 1; step < STEPS_AFTER_CHANNEL; step += 1) await click("다음");
+  expect(listed()).not.toContain("template not found");
+  mocks.setup.mockReset().mockRejectedValue(new Error("offline"));
+  await click("미리 보기");
+  await click("다시 하기");
+  expect(mocks.setup.mock.calls.map(([body]) => body.dry_run)).toEqual([true, true]);
+});
+'''),
+('''  for (let step = 1; step < 5; step += 1) await click("다음");
+  await click("미리 보기");
+  const listed''','''  for (let step = 1; step < STEPS_AFTER_CHANNEL; step += 1) await click("다음");
+  await click("미리 보기");
+  const listed''')])
+sub('src/components/onboarding/OnboardingWizardActions.test.tsx',[('''it("uses ASCII parts of a mixed-language''','''it("gives a custom agent an ID no other agent has", async () => {
+  const setAgents = vi.fn();
+  const agents = ["agent-1", "agent-3"].map((id) => ({ id, name: id, description: "", prompt: "", custom: true }));
+  await render({ agents, customName: "요리사", setAgents });
+  await act(async () => { actions.addCustomAgent(); });
+  expect(setAgents.mock.calls[0][0](agents).map((agent: { id: string }) => agent.id)).toEqual(["agent-1", "agent-3", "agent-3-2"]);
+});
+
+it("uses ASCII parts of a mixed-language''')])
+sub('src/components/settings/SettingsConnectionsModel.test.ts',[('''  it("aggregates identical degraded labels''','''  it("hides only the provider reasons a metric row already shows", () => {
+    const rows = buildConnectionSignalRows({
+      status: "unhealthy",
+      deferred_hooks: 50,
+      providers: [{ name: "claude", connected: false }],
+      degraded_reasons: ["provider:claude:disconnected", "provider:claude:deferred_hooks_backlog:50", "provider:codex:native_boot_refused"],
+    } as HealthResponse, true);
+    expect(rows.map((row) => row.rawKey).sort()).toEqual(["deferred_hooks", "provider:codex:native_boot_refused", "provider_disconnects"]);
+  });
+
+  it("aggregates identical degraded labels''')])
+sub('src/kit/pro/breakdown-chart.test.tsx',[('''  it("does not suppress focus outlines''','''  it("shows an unsegmented measure as one formatted total", async () => {
+    const cost: BreakdownMeasure = { id: "cost", label: "Cost", field: "tokens", segmented: false, format: (value) => `$${value.toFixed(2)}` };
+    await act(async () => { root.render(<BreakdownChart records={RECORDS} dimensions={DIMENSIONS} measures={[cost]} title="Cost" />); });
+    expect(container.querySelector("button[data-breakdown-target]")?.getAttribute("aria-label")).toContain("$120.00");
+    expect(container.querySelector(".aui-breakdown-chart-legend")).toBeNull();
+    expect(container.querySelectorAll("thead th")).toHaveLength(2);
+  });
+
+  it("does not suppress focus outlines''')])
+p=pathlib.Path('src/components/agent-manager/auditRegressions.test.tsx'); t=p.read_text()
+t=t.replace('it("lists a create dry-run conflict, drops','const STEPS_AFTER_CHANNEL = 5;\n\nit("lists a create dry-run conflict, drops',1); p.write_text(t)
+E
+(npx tsc --noEmit -p tsconfig.json 2>&1 | head -20; echo tsc done) & (npx eslint src 2>&1 | tail -12; echo eslint done) & (NODE_OPTIONS=--no-experimental-webstorage node node_modules/vitest/vitest.mjs run src/contexts src/api/client.test.ts src/components/agent-manager src/components/onboarding src/components/settings src/components/stats src/kit tests 2>&1 | /usr/bin/grep -vE '^ ✓|^$' | tail -60) & wait"###;
+        let description = "대시보드 표시를 고치고 시험해요.";
+        let pending = desk.permission(
+            "Bash",
+            json!({"tool_input":{"command":command,"description":description}}),
+        );
+        let card = desk.shown(1).await;
+        let shown = card.to_string();
+        assert!(shown.contains("attachment://command.txt") && shown.contains("python3"));
+        let file = desk.discord.lock().unwrap().upload.clone().unwrap().1;
+        assert_eq!(file, format!("Bash\n{command}"));
+        assert!(
+            shown.contains(description)
+                && shown.contains("이유")
+                && shown.contains("가린 내용 없음")
+        );
+        assert_eq!(
+            buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
+            ["이번 한 번 허용", "거절"]
+        );
+        pending.abort();
+        let _ = pending.await;
+        desk.disabled(1).await;
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn permission_masks_only_values_and_requires_the_full_attachment_pg() {
     let kind = crate::services::session_host::HostKind::HerdrCore;
     on_desk(kind, (86_030_004, None), async |desk| {
         let command = format!("echo {}", "a".repeat(1200));
@@ -2263,36 +2388,77 @@ fn a_command_too_long_to_show_can_only_be_refused_pg() {
             "allow"
         );
         desk.disabled(1).await;
-        for (id, command) in [
-            (2, "rm -- a\u{200b}b".to_owned()),
-            (3, "curl --token=private-value".into()),
-            (4, "curl https://user:private-value@example.invalid/".into()),
+        let secret = ["violet", "acorn"].join("");
+        let split = format!("'{}'\\{}", &secret[..6], &secret[6..]);
+        let pem = format!("-----BEGIN PRIVATE KEY-----\n{secret}\n-----END PRIVATE KEY-----");
+        for (id, command, expected) in [
+            (
+                2,
+                "rm -- a\u{200b}b\u{202e}```".to_owned(),
+                "a⟦U+200B⟧b⟦U+202E⟧⟦U+0060×3⟧",
+            ),
+            (
+                3,
+                format!(
+                    "curl --token={secret} TOKEN={split} \"TOKEN={} {}\" && echo ok",
+                    &secret[..6],
+                    &secret[6..]
+                ),
+                "비밀값 3곳",
+            ),
+            (
+                4,
+                format!("curl https://user:{secret}@example.invalid/path"),
+                "https://***@example.invalid/path",
+            ),
             (
                 5,
-                "rm -- /home/replace_me/private-value_ghp_faketoken".into(),
+                format!("rm -- /home/replace_me/{secret}_{}{}", "ghp", "_faketoken"),
+                "~/***",
             ),
-            (6, r"curl --to\ken=private-value".into()),
+            (
+                6,
+                format!(r"curl --to\ken={split} && echo ok"),
+                r"--to\ken=*** && echo ok",
+            ),
             (
                 7,
-                "echo '-----BEGIN PRIVATE KEY-----\nprivate-value'".into(),
+                format!("echo '{pem}' && echo ok"),
+                "echo '***' && echo ok",
             ),
         ] {
             let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
             let card = desk.shown(id).await;
-            assert!(!card.to_string().contains("private-value"));
-            assert!(card.to_string().contains("거절만"));
+            let shown = card.to_string();
+            assert!(!shown.contains("violet") && !shown.contains("acorn"));
+            assert!(shown.contains(&expected.replace('\\', "\\\\")), "{card}");
+            assert!(shown.contains(if id == 2 {
+                "보이지 않는 문자 2개"
+            } else {
+                "비밀값"
+            }));
             pending.abort();
             let _ = pending.await;
             desk.disabled(id).await;
             let labels: Vec<_> = buttons(&card).into_iter().map(|it| it.0).collect();
-            assert_eq!(labels, ["거절"]);
+            assert_eq!(labels, ["이번 한 번 허용", "거절"]);
         }
-        let command = format!("echo {}끝", "가".repeat(4100));
+        let command = format!(
+            "echo before TOKEN={split} \u{202e}```{}끝",
+            "가".repeat(4100)
+        );
         let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
         let card = desk.shown(8).await;
         assert!(card.to_string().contains("attachment://command.txt"));
         let upload = desk.discord.lock().unwrap().upload.take().unwrap();
-        assert_eq!(upload.1, format!("Bash\n{command}"));
+        assert_eq!(
+            upload.1,
+            format!(
+                "Bash\necho before TOKEN=*** ⟦U+202E⟧⟦U+0060×3⟧{}끝",
+                "가".repeat(4100)
+            )
+        );
+        assert!(card.to_string().contains("echo before TOKEN=***"));
         assert!(!desk.press(8, &card, 0).await);
         desk.discord.lock().unwrap().upload = Some(upload);
         assert!(desk.press(8, &card, 0).await);
@@ -2301,6 +2467,35 @@ fn a_command_too_long_to_show_can_only_be_refused_pg() {
             "allow"
         );
         desk.disabled(8).await;
+        desk.discord.lock().unwrap().refuse_upload = true;
+        let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
+        let card = desk.shown(9).await;
+        let shown = card.to_string();
+        assert!(shown.contains("echo before TOKEN=***") && shown.contains("첨부하지 못해 거절만"));
+        assert!(!shown.contains("attachment://") && !shown.contains("acorn"));
+        assert_eq!(
+            buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
+            ["거절"]
+        );
+        assert!(desk.press(9, &card, 0).await);
+        assert_eq!(
+            pending.await.unwrap()["hookSpecificOutput"]["decision"]["behavior"],
+            "deny"
+        );
+        desk.disabled(9).await;
+        let command = format!("echo begin\ncat <<EOF\n-----BEGIN PRIVATE KEY-----\n{secret}");
+        let pending = desk.permission("Bash", json!({"tool_input":{"command":command}}));
+        let card = desk.shown(10).await;
+        let shown = card.to_string();
+        assert!(shown.contains("echo begin") && shown.contains("2줄 가림"));
+        assert!(!shown.contains("violet") && !shown.contains("acorn"));
+        assert_eq!(
+            buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
+            ["거절"]
+        );
+        pending.abort();
+        let _ = pending.await;
+        desk.disabled(10).await;
     });
 }
 
