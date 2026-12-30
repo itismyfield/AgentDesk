@@ -2464,7 +2464,12 @@ E
         let hidden: &[&str] = &["violet", "acorn"];
         let unchanged = |text: &'static str| (text, text, clear);
         let cases: &[(&str, &str, &[&str])] = &[
-            (command, command, clear),
+            (
+                r#"curl -H "Bearer {value}""#,
+                r#"curl -H "Bearer ***""#,
+                hidden,
+            ),
+            (command, command, &[]),
             unchanged("Which token refresh strategy?"),
             unchanged("1. Rotate / 2. Keep"),
             unchanged("Which auth: OAuth or API key?"),
@@ -2658,13 +2663,10 @@ E
             ),
         ];
         let value = ["violet", "acorn"].join("");
+        let (attachment, cases) = cases.split_at(2);
         let split = cases.iter().position(|row| row.2 != clear).unwrap();
         let description = "대시보드 표시를 고치고 시험해요.";
-        for (id, rows) in [
-            (1, &cases[..1]),
-            (2, &cases[1..split]),
-            (3, &cases[split..]),
-        ] {
+        for (id, rows) in [(1, attachment), (2, &cases[..split]), (3, &cases[split..])] {
             let command = rows
                 .iter()
                 .map(|row| row.0.replace("{value}", &value))
@@ -2697,10 +2699,11 @@ E
                 }
             }
             assert!(shown.contains(description) && !shown.contains("묻는 이유"));
-            if id < 3 {
+            let count = expected.matches("***").count();
+            if count == 0 {
                 assert!(shown.contains("가린 내용 없음"));
             } else {
-                assert!(shown.contains(&format!("비밀값 {}곳", expected.matches("***").count())));
+                assert!(shown.contains(&format!("비밀값 {count}곳")));
             }
             assert_eq!(
                 buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
