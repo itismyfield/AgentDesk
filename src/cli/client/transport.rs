@@ -81,7 +81,7 @@ fn request_json_at(
         && method_upper == "POST"
         && path.trim_start_matches('/') == "api/friction"
         && let Some(nonce) =
-            crate::services::tui_prompt_dedupe::binding_context::inherited_execution_nonce()
+            adk_runtime::services::tui_prompt_dedupe::binding_context::inherited_execution_nonce()
     {
         req = req.set(crate::services::api_friction::EXECUTION_HEADER, &nonce);
     }
