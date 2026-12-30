@@ -386,6 +386,21 @@ mod retention_pg_tests {
                 .await
                 .unwrap();
         assert_eq!(providers, ["antigravity", "claude", "codex"]);
+        let store =
+            crate::services::routines::store::RoutineStore::new_with_timezone_and_checkpoint_limit(
+                std::sync::Arc::new(pool.clone()),
+                "UTC",
+                4096,
+            );
+        let observations = store
+            .fetch_recent_run_observations(None, 50, 65536)
+            .await
+            .unwrap();
+        let repeated = observations
+            .iter()
+            .find(|item| item["source"] == "api_friction")
+            .unwrap();
+        assert_eq!(repeated["occurrences"], 3);
         let body: String =
             sqlx::query_scalar("SELECT body FROM api_friction_issues WHERE issue_url='url-42'")
                 .fetch_one(&pool)

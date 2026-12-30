@@ -477,7 +477,7 @@
         "type": "string"
       },
       "bot": {
-        "description": "Select a configured bot as for POST /api/discord/send, for example notify or command. Omit it for the provider bot bound to the channel. Use the bound bot for interactive controls.",
+        "description": "Select a configured bot as for POST /api/discord/send, for example notify or command. Omit it for the provider bot bound to the channel. Only the channel bot can send interactive controls. Other bots receive HTTP 400 interactive_card_requires_channel_bot before publication.",
         "location": "body",
         "required": false,
         "type": "string"

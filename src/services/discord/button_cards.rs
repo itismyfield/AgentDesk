@@ -95,6 +95,7 @@ async fn logical(registry: &HealthRegistry, id: ChannelId) -> Option<ChannelId> 
 #[derive(Debug)]
 pub enum PostError {
     Invalid(SurfaceError),
+    InteractiveBotMismatch,
     Status(Code),
 }
 
@@ -129,10 +130,11 @@ pub async fn post(
             .ok_or(Code::SERVICE_UNAVAILABLE)?,
     };
     let target = (agent.as_str(), provider.as_str());
-    let result = publish(pool, &http, (id, parent), target, card).await;
+    let result = publish(pool, &http, (id, parent), target, card, bot).await;
     if let Err(error) = &result {
         let reason = match error {
             PostError::Invalid(_) => "invalid_card",
+            PostError::InteractiveBotMismatch => "interactive_card_requires_channel_bot",
             PostError::Status(code) => code.as_str(),
         };
         tracing::warn!(
@@ -152,9 +154,10 @@ async fn publish(
     channels: (ChannelId, ChannelId),
     target: (&str, &str),
     card: &Value,
+    bot: Option<&str>,
 ) -> Result<Value, PostError> {
     let token = uuid::Uuid::new_v4().simple().to_string();
-    publish_card(pool, http, channels, target, card, &token).await
+    publish_card(pool, http, channels, target, card, &token, bot).await
 }
 
 const RESEND: u64 = 1;
@@ -346,6 +349,7 @@ impl SharedData {
             (&agent, provider.as_str()),
             &card,
             &token,
+            None,
         )
         .await
         .map(drop)
@@ -360,6 +364,7 @@ async fn publish_card(
     (agent, provider): (&str, &str),
     card: &Value,
     token: &str,
+    bot: Option<&str>,
 ) -> Result<Value, PostError> {
     let surface = Surface::publication(card).map_err(PostError::Invalid)?;
     let mut ids = Vec::new();
@@ -384,6 +389,9 @@ async fn publish_card(
     match rendered {
         Ok(rendered) => {
             controls = !rendered.controls.is_empty();
+            if controls && bot.is_some_and(|name| !bot_http::bot_names_match(provider, name)) {
+                return Err(PostError::InteractiveBotMismatch);
+            }
             let message = if rendered.charts.is_empty() {
                 send(json!(rendered.message)).await?
             } else {

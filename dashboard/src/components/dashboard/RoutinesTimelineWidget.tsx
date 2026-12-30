@@ -41,7 +41,7 @@ type ReturnTarget = { element: HTMLElement | null; routineId: string | null };
 export function RoutinesTimelineWidget({ t, localeTag, language, archive = false, autoOpenCreate = false, onAutoOpenConsumed }: { autoOpenCreate?: boolean; onAutoOpenConsumed?: () => void; archive?: boolean; t: TFunction; localeTag: string; language: "ko" | "en" | "ja" | "zh" }) {
   const m = (ko: string, en: string, ja = en, zh = en) => t({ ko, en, ja, zh });
   const [scheduleFilter, setFilter] = useState<RoutineFilter>("all");
-  const filter = archive ? "all" : scheduleFilter;
+  const filter = archive ? "archive" : scheduleFilter;
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [expanded, setExpanded] = useState({ off: false, test: false });
@@ -64,7 +64,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
   const listRef = useRef<HTMLUListElement>(null);
   const routinesRef = useRef<RoutineRecord[]>([]);
   routinesRef.current = routines;
-  const filterRef = useRef<RoutineFilter | null>(null);
+  const filterRef = useRef<typeof filter | null>(null);
   const returnTarget = useRef<ReturnTarget>({ element: null, routineId: null });
   const pendingFocus = useRef<ReturnTarget | null>(null);
   const [scale, setScale] = useState<RoutineTimelineScale>("day");
@@ -87,7 +87,9 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
       }
       const keepRows = routinesRef.current.length > 0;
       try {
-        const next = await getRoutines(filter === "all" ? undefined : { status: filter });
+        const next = filter === "archive"
+          ? (await Promise.all([getRoutines(), getRoutines({ status: "detached" })])).flat()
+          : await getRoutines(filter === "all" ? undefined : { status: filter });
         if (!mounted || requestId !== listGeneration.current) return;
         const p = optimistic.current;
         setRoutines(p.size ? next.map((item) => (p.has(item.id) ? { ...item, status: p.get(item.id)! } : item)) : next);
@@ -261,7 +263,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
     </Drawer>
   );
 
-  if (archive) {
+  if (filter === "archive") {
     return (
       <>
         <RoutineArchiveCalendar

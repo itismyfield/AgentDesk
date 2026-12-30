@@ -602,6 +602,11 @@ fn card_response(
     use crate::services::chat::button_cards::PostError;
     match result {
         Ok(receipt) => Json(receipt).into_response(),
+        Err(PostError::InteractiveBotMismatch) => super::respond::fail(
+            StatusCode::BAD_REQUEST,
+            "interactive_card_requires_channel_bot",
+        )
+        .into_response(),
         Err(PostError::Invalid(reason)) => {
             let body =
                 serde_json::json!({"ok":false,"error":"invalid_card","detail":reason.to_string()});

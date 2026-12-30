@@ -14,7 +14,7 @@
 | T6 | JSON 또는 필수 값이 틀리면 줄을 남기고 저장 단계에서 경고한다. | `src/services/api_friction/mod.rs:40,215` |
 | T7 | 경로·유형·요약을 확인한다. 긴 값은 줄인다. | `src/services/api_friction/mod.rs:72,150,168` |
 | T8 | 턴과 정규화한 경로·유형으로 이벤트를 넣는다. 커밋할 때 PostgreSQL이 알린다. | `src/services/api_friction/mod.rs:215,240`, `src/services/chat/answer/agy/projection.rs:483,498` |
-| T9 | 같은 이벤트 키가 있으면 다시 저장하거나 알리지 않는다. | `src/services/api_friction/mod.rs:224,239`, `src/db/session_transcripts.rs:272` |
+| T9 | 같은 이벤트 키가 있으면 다시 저장하거나 알리지 않는다. | `src/services/api_friction/mod.rs:224,239`, `src/db/session_transcripts.rs:259` |
 | T10 | 주소가 있으면 다시 발행하지 않는다. 결정 시각까지의 과거 신고를 기존 이슈에 연결한다. | `src/services/api_friction/issues.rs:137`, `migrations/postgres/20261230203000_reported_api_friction.sql:1` |
 | T11 | 대표 서버가 알림을 받아 주소 없는 유형을 조회한다. | `src/server/maintenance_tick.rs:75`, `src/services/api_friction/issues.rs:137` |
 | T12 | 공개할 내용을 가리고 같은 유형의 행을 트랜잭션에서 선점한다. | `src/services/api_friction/issues.rs:48,91,168,257` |

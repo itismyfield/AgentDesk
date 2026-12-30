@@ -256,19 +256,6 @@ pub async fn persist_native_completion_cas_db(
     })
 }
 
-pub async fn persist_ticketless_run_pg(
-    pool: &PgPool,
-    entry: PersistSessionTranscript<'_>,
-    record_id: &str,
-    closed_at: chrono::DateTime<chrono::Utc>,
-    usage: TurnTokenUsage,
-) -> Result<()> {
-    if let Some(tx) = begin_ticketless_run_pg(pool, entry, record_id, closed_at, usage).await? {
-        tx.commit().await?;
-    }
-    Ok(())
-}
-
 pub async fn begin_ticketless_run_pg(
     pool: &PgPool,
     entry: PersistSessionTranscript<'_>,
@@ -1082,9 +1069,15 @@ mod tests {
         let now = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp(), 0).unwrap();
         let ago = |minutes: i64| now - chrono::Duration::minutes(minutes);
         let usage = TurnTokenUsage::default();
-        let run = async |id: &str, minutes: i64| {
+        let run = async |id: &str, minutes: i64| -> Result<()> {
             let turn = format!("claude-run:1:{id}");
-            persist_ticketless_run_pg(&pool, entry(&turn, "1", 0), id, ago(minutes), usage).await
+            if let Some(tx) =
+                begin_ticketless_run_pg(&pool, entry(&turn, "1", 0), id, ago(minutes), usage)
+                    .await?
+            {
+                tx.commit().await?;
+            }
+            Ok(())
         };
         let registered = async |turn: &str, channel: &str, ids: &[&str]| {
             let expected = capture_native_transcript_revision(&pool, turn, channel).await?;
@@ -1165,13 +1158,16 @@ mod tests {
         let (db, pool) = create_pool().await;
         let (turn, other) = ("discord:1:own", "claude-run:2:other");
         let closed = chrono::Utc::now();
-        persist_ticketless_run_pg(
+        begin_ticketless_run_pg(
             &pool,
             entry(other, "2", 0),
             "other",
             closed,
             TurnTokenUsage::default(),
         )
+        .await?
+        .expect("new transcript")
+        .commit()
         .await?;
         let expected = capture_native_transcript_revision(&pool, turn, "1").await?;
         let save = async |id: &str| {

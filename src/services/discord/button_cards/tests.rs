@@ -247,7 +247,7 @@ async fn fixture_for(card: Value) -> Fixture {
     let (http, port, server, mock) = mock_http().await;
     let channels = (ChannelId::new(42), ChannelId::new(41));
     let binding = ("relay", "claude");
-    let receipt = publish(&pool, &http, channels, binding, &card)
+    let receipt = publish(&pool, &http, channels, binding, &card, None)
         .await
         .unwrap();
     assert_eq!(receipt["message_ids"], json!(["8"]));
@@ -301,6 +301,10 @@ fn cards_post_for_mapped_channel_and_verified_thread_only() {
                 let role = crate::domain::bot_role::UtilityBotRole::Notify;
                 let (notify, _, server, sent) = mock_http().await;
                 bot_http::clients(&registry).set_utility_bot_http_for_tests(role, Arc::new(notify)).await;
+                let interactive = sample().snapshot();
+                let refused = post(&registry, &f.pool, ChannelId::new(860301), &interactive, Some("notify")).await;
+                assert!(matches!(refused, Err(PostError::InteractiveBotMismatch)));
+                assert!(sent.lock().unwrap().sent_paths.is_empty());
                 post(&registry, &f.pool, ChannelId::new(860301), &card, Some("notify")).await.unwrap();
                 assert_eq!(sent.lock().unwrap().sent_paths, ["/api/v10/channels/860301/messages"]);
                 server.abort();
@@ -462,6 +466,7 @@ async fn a2ui_openui_card_post_and_single_delivery() {
         (42.into(), 41.into()),
         ("relay", "claude"),
         &text,
+        None,
     )
     .await
     .unwrap();
@@ -475,6 +480,7 @@ async fn a2ui_openui_card_post_and_single_delivery() {
         (42.into(), 41.into()),
         ("relay", "claude"),
         &envelope,
+        None,
     )
     .await
     .unwrap();
@@ -1274,6 +1280,7 @@ async fn a2ui_chart_png_multipart_publication() {
         (42.into(), 41.into()),
         ("relay", "claude"),
         &card,
+        None,
     )
     .await
     .unwrap();
@@ -1336,6 +1343,7 @@ async fn a2ui_chart_png_multipart_publication() {
             (42.into(), 41.into()),
             ("relay", "claude"),
             &card,
+            None,
         )
         .await
         .unwrap_err();
