@@ -132,10 +132,33 @@ pub async fn terminal_moves(pool: &PgPool) -> Result<Vec<(u64, SavedMove)>, Stri
     Ok(saved.map(read).collect())
 }
 
+#[derive(PartialEq, Deserialize)]
+pub struct Asked {
+    pub node: String,
+    pub provider: String,
+    pub at: chrono::DateTime<chrono::Utc>,
+}
+
+pub async fn asked_moves(pool: &PgPool) -> Result<HashMap<u64, Asked>, String> {
+    let read = |(channel, value): (u64, String)| {
+        let mut value: serde_json::Value = serde_json::from_str(&value).ok()?;
+        let asked = value.get_mut("asked")?.take();
+        Some((channel, serde_json::from_value(asked).ok()?))
+    };
+    let saved = by_channel(pool, MOVE).await?.into_iter();
+    Ok(saved.filter_map(read).collect())
+}
+
+pub async fn clear_move_field(pool: &PgPool, channel: u64, field: &str) -> Result<(), String> {
+    let id = channel.to_string();
+    let cleared = Setting(MOVE, &id).merge(pool, serde_json::json!({ field: null }));
+    cleared.await.map(drop).map_err(text)
+}
+
 pub async fn begin_terminal_move<'e>(
     db: impl sqlx::PgExecutor<'e>,
     channel: u64,
-    moved: &TerminalMove,
+    moved: &impl Serialize,
 ) -> Result<(), String> {
     let value = serde_json::to_string(moved).map_err(|error| error.to_string())?;
     Setting(MOVE, &channel.to_string())
