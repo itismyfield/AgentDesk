@@ -1025,7 +1025,7 @@ impl ExpiryTurn {
             {
                 return Err("expired_hosted_not_closed");
             }
-            match end_agy_relay(record, false, false).await {
+            match end_agy_relay(record, false).await {
                 Ok(IdleRelay::Sealed) => {}
                 Ok(IdleRelay::Retiring) => return Err("expired_hosted_close_unfinished"),
                 Ok(IdleRelay::Pending) | Err(_) => return Err("expired_hosted_not_closed"),

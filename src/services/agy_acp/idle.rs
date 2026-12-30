@@ -107,6 +107,13 @@ pub async fn end_relay(record: &HostedExecution, idle: bool) -> io::Result<IdleR
     }
 }
 
+pub async fn can_leave_quiet(record: &HostedExecution) -> io::Result<bool> {
+    match inspect(record).await? {
+        Some((dir, header, _, end)) => relay::check_quiet(&dir, header, end).await,
+        None => Ok(false),
+    }
+}
+
 pub async fn leave_quiet(record: &HostedExecution) -> io::Result<bool> {
     match inspect(record).await? {
         Some((dir, header, _, end)) => relay::retire_quiet(&dir, header, end).await,

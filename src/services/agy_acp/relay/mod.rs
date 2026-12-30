@@ -50,7 +50,7 @@ pub use journal::{
 pub(crate) use steering::observe_steering_at_barrier;
 pub use steering::{SteerRequest, Steered, steering_outcome};
 pub use transport::Controller;
-pub(crate) use transport::{cancel_execution, close, fence_steering, retire_idle};
+pub(crate) use transport::{cancel_execution, check_quiet, close, fence_steering, retire_idle};
 pub use transport::{retire_quiet, submit_steering};
 
 use journal::{Journal, invalid};
