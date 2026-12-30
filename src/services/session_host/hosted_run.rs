@@ -31,7 +31,12 @@ pub trait HostedRun: CodexPane {
     fn cancel_wait(&self) -> Duration;
     fn pin_cancel(&self, wait: Duration) -> bool;
     fn drop_pin(&self);
-    fn interrupt(&self) -> Result<HostMutation, HostError>;
+    #[cfg(unix)]
+    fn interrupt(
+        &self,
+        until: Option<Instant>,
+        aborted: &dyn Fn() -> Option<bool>,
+    ) -> Result<(HostMutation, usize), HostError>;
     fn enter(&self, command: &str) -> InputRun;
     #[cfg(unix)]
     fn compact(&self, claude: bool, logical: &str, current: &compact::BoundCheck<'_>) -> Outcome;
@@ -117,12 +122,55 @@ impl HostedRun for CoreExecution {
         self.cancel_pin.lock().take();
     }
 
-    fn interrupt(&self) -> Result<HostMutation, HostError> {
-        Ok(match CoreExecution::interrupt(self)? {
-            InterruptOutcome::Refused(why) => HostMutation::Refused(why),
-            InterruptOutcome::Indeterminate(why) => HostMutation::Indeterminate(why),
-            _ => HostMutation::Confirmed,
-        })
+    #[cfg(unix)]
+    fn interrupt(
+        &self,
+        until: Option<Instant>,
+        aborted: &dyn Fn() -> Option<bool>,
+    ) -> Result<(HostMutation, usize), HostError> {
+        use crate::services::tui_input::writer_lease;
+        let Some(end) = until.filter(|_| self.session().kind == super::HostKind::HerdrCore) else {
+            let mutation = match CoreExecution::interrupt(self)? {
+                InterruptOutcome::Refused(why) => HostMutation::Refused(why),
+                InterruptOutcome::Indeterminate(why) => HostMutation::Indeterminate(why),
+                _ => HostMutation::Confirmed,
+            };
+            return Ok((mutation, 0));
+        };
+        let _pin = self.cancel_pin.lock().take().ok_or(HostError::Timeout)?;
+        let left = || end.saturating_duration_since(Instant::now());
+        let host = self.host();
+        let send = |command| host.codex_stop_input(self.session(), command, left());
+        let before = self.command_count();
+        if aborted() != Some(false) || left().is_zero() {
+            return Err(HostError::Timeout);
+        }
+        let esc = send(false)?;
+        let ready = || match aborted() {
+            None => Ok(false),
+            Some(true) if self.rests() => Ok(true),
+            _ => Err(()),
+        };
+        if esc != HostMutation::Confirmed || wait(left(), ready) != Ok(true) {
+            return Ok((esc, 0));
+        }
+        let sent = writer_lease::content(self.session().kind.as_str(), &self.writer(), || {
+            Ok(self.rests()
+                && aborted() == Some(true)
+                && !left().is_zero()
+                && send(true) == Ok(HostMutation::Confirmed))
+        });
+        let Some(n) = before.filter(|n| *n > 0 && sent == Ok(true)) else {
+            return Ok((esc, 0));
+        };
+        let stopped = wait(left().min(Duration::from_millis(500)), || {
+            match self.command_count() {
+                Some(0) => Ok(n),
+                Some(remaining) => Err(n.saturating_sub(remaining)),
+                None => Ok(0),
+            }
+        });
+        Ok((esc, stopped.unwrap_or_else(|partial| partial)))
     }
 
     fn enter(&self, command: &str) -> InputRun {
@@ -215,7 +263,7 @@ fn apply_locked<G>(
     file: &Path,
 ) -> Result<SettingApplied, SettingError> {
     let logical = request.logical_key;
-    let (mut applied, sent_at, was, shared, sent) = wait(request.timeout, || {
+    let (mut applied, sent_at, was, shared, sent) = wait::<_, String>(request.timeout, || {
         let proof = ready_pane(pane, logical)?;
         let _transition = acquire_idle().ok_or(BUSY)?;
         composer_lock::try_with_composer_mutation_lock(logical, || {
@@ -398,7 +446,7 @@ fn seconds(at: SystemTime) -> Result<f64, String> {
         .map_err(|error| error.to_string())
 }
 
-fn wait<T>(timeout: Duration, mut observe: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+fn wait<T, E>(timeout: Duration, mut observe: impl FnMut() -> Result<T, E>) -> Result<T, E> {
     let deadline = Instant::now() + timeout;
     loop {
         let reason = match observe() {
@@ -408,7 +456,9 @@ fn wait<T>(timeout: Duration, mut observe: impl FnMut() -> Result<T, String>) ->
         if Instant::now() >= deadline {
             return Err(reason);
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(
+            Duration::from_millis(50).min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
 }
 

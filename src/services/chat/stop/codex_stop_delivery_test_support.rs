@@ -140,7 +140,7 @@ impl Case {
         let content = if provider == ProviderKind::Claude {
             format!("{}\n", json!({"type":"mode","sessionId":"parent"}))
         } else {
-            let meta = json!({"type":"session_meta","payload":{"id":"parent","source":"cli"}});
+            let meta = json!({"type":"session_meta","payload":{"id":"parent","source":"cli","cwd":root,"cli_version":"0.180.0"}});
             let start = json!({"timestamp":chrono::Utc::now(),"type":"event_msg",
                 "payload":{"type":"task_started","turn_id":"turn-a","root_turn_id":"turn-a"}});
             format!("{meta}\n{start}\n")

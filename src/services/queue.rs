@@ -122,7 +122,7 @@ impl QueueService {
         &self,
         health_registry: Option<&Arc<R>>,
         channel_id: &str,
-        force: bool,
+        (force, until): (bool, Option<std::time::Instant>),
         headers: &HeaderMap,
         forward_context: &crate::services::session_forwarding::ForwardCallerContext,
         fence: Option<&StopFence>,
@@ -287,8 +287,10 @@ impl QueueService {
                     return answer;
                 }
             }
-            if let Some(stopped) =
-                hosted_live_turn_stop(force, health_registry, &target, session_key.as_deref()).await
+            let key = session_key.as_deref();
+            if !force
+                && let Some(stopped) =
+                    hosted_live_turn_stop(health_registry, &target, key, until).await
             {
                 return Ok(stopped);
             }
@@ -477,17 +479,14 @@ impl QueueService {
 }
 
 async fn hosted_live_turn_stop<R: QueueCancelPort>(
-    force: bool,
     health_registry: Option<&Arc<R>>,
     target: &TurnLifecycleTarget,
     session_key: Option<&str>,
+    until: Option<std::time::Instant>,
 ) -> Option<Value> {
-    if force {
-        return None;
-    }
     let (registry, provider) = (health_registry?, target.provider.as_ref()?);
     let channel = target.channel_id?.get();
-    let mut answer = registry.run_hosted_cancel(provider, channel).await?;
+    let mut answer = registry.run_hosted_cancel(provider, channel, until).await?;
     let settled = answer["settlement"] == "settled";
     let stopping = matches!(
         answer["intent"].as_str(),

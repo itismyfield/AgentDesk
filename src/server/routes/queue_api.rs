@@ -57,6 +57,16 @@ pub async fn cancel_turn(
     CANCEL_SERVICE_ENTRIES.with(|count| count.set(count.get() + 1));
     let force = resolve_cancel_force(query.force, &body);
     let fence = StopFence::from_body(&body).map_err(AppError::bad_request)?;
+    let until = parsed["discord_stop_ms"]
+        .as_i64()
+        .filter(|_| {
+            crate::services::session_forwarding::is_forwarded_request(&headers)
+                && fence.is_none()
+                && parsed.get("expected_message_id").is_none()
+        })
+        .and_then(|at| chrono::Utc::now().timestamp_millis().checked_sub(at))
+        .filter(|age| (0..4000).contains(age))
+        .map(|age| std::time::Instant::now() + std::time::Duration::from_millis(4000 - age as u64));
     let expected = expected_message(parsed)?;
     if force && (fence.is_some() || expected.is_some()) {
         return Err(AppError::bad_request("delegation_stop_cannot_force"));
@@ -71,7 +81,7 @@ pub async fn cancel_turn(
     let cancel = service.cancel_turn(
         state.health_registry.as_ref(),
         &channel_id,
-        force,
+        (force, until),
         &headers,
         &forward_context,
         fence.as_ref(),

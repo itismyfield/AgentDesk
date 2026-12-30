@@ -133,6 +133,15 @@ pub trait InteractiveSessionHost: Send + Sync {
         }))
     }
 
+    fn codex_stop_input(
+        &self,
+        _session: HostSessionRef<'_>,
+        _command: bool,
+        _wait: Duration,
+    ) -> Result<HostMutation, HostError> {
+        Err(HostError::Unsupported(self.kind(), "codex_stop_input"))
+    }
+
     fn interrupt(
         &self,
         _session: HostSessionRef<'_>,

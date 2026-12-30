@@ -1,4 +1,4 @@
-import { stopAgentTurn as stopTurn } from "../../api/agentActivity";
+import { stopAgentTurn as stopTurn, stoppedCommands } from "../../api/agentActivity";
 import type { SkillRankingByAgentRow } from "../../api";
 import type { DiscordBinding } from "../../api/client";
 import { ApiRequestError } from "../../api/httpClient";
@@ -49,10 +49,10 @@ export function turnMonitorSteps(turn: HomeTurn | undefined, tr: Translator): Ag
   });
 }
 
-export async function stopAgentTurn(agentId: string): Promise<{ ok: boolean; message: string }> {
+export async function stopAgentTurn(agentId: string, tr: Translator): Promise<{ ok: boolean; message: string }> {
   try {
-    await stopTurn(agentId);
-    return { ok: true, message: "" };
+    const response = await stopTurn(agentId);
+    return { ok: true, message: stoppedCommands(response, tr) };
   } catch (error) {
     const detail = error instanceof ApiRequestError ? error.message : "stop failed";
     return { ok: false, message: detail };

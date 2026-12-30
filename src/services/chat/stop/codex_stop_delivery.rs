@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 #[cfg(any(test, feature = "test-support"))]
 use super::codex_stop_delivery_hook_test_support as test_hooks;
@@ -84,10 +85,35 @@ impl TurnIdentity {
     }
 }
 
-fn interrupt(target: &dyn HostedRun) -> HostedDelivery {
-    match target.interrupt() {
-        Ok(HostMutation::Confirmed) => HostedDelivery::Sent,
-        Ok(HostMutation::Indeterminate(_)) => HostedDelivery::Indeterminate,
+fn interrupt(
+    target: &dyn HostedRun,
+    identity: Option<&TurnIdentity>,
+    until: Option<Instant>,
+    current: impl Fn() -> bool,
+) -> HostedDelivery {
+    let watch = until.and_then(|end| {
+        let TurnIdentity::Codex(turn) = identity? else {
+            return None;
+        };
+        use crate::services::codex_tui::rollout_index::read_rollout_session_meta;
+        let meta = read_rollout_session_meta(&turn.path)?;
+        if !meta.is_tui_compatible() || meta.cli_version.as_deref() != Some("0.180.0") {
+            return None;
+        }
+        target.admit(&turn.path).ok()?;
+        (Instant::now() < end).then_some((turn, end))
+    });
+    let aborted = || {
+        let (turn, _) = watch?;
+        if !current() || !session_cancel_enabled() || target.admit(&turn.path).is_err() {
+            return None;
+        }
+        turn.aborted_since_observation()
+    };
+    match target.interrupt(watch.map(|(_, end)| end), &aborted) {
+        Ok((HostMutation::Confirmed, 0)) => HostedDelivery::Sent,
+        Ok((HostMutation::Confirmed, n)) => HostedDelivery::CommandsStopped(n),
+        Ok((HostMutation::Indeterminate(_), _)) => HostedDelivery::Indeterminate,
         _ => HostedDelivery::NotSent(HostedNotSent::Gate),
     }
 }
@@ -103,6 +129,7 @@ pub(super) async fn stop_restarted(
     provider: &ProviderKind,
     channel: crate::domain::ids::ChannelId,
     expected: Option<&AgentHostedStop>,
+    until: Option<Instant>,
 ) -> RestartedStop {
     use crate::services::claude_tui::activity::{self, Foreground};
     use crate::services::tui_o::shadow::ShadowProvider;
@@ -278,44 +305,55 @@ pub(super) async fn stop_restarted(
             }
             Ok(None)
         };
-        let first = match check() {
-            Ok(snapshot) => snapshot,
-            Err(verdict) => return verdict,
-        };
-        if !session_cancel_enabled() || !hosted_stop_settlement_available() {
-            return Refused("disabled");
-        }
-        if !target.pin_cancel(target.cancel_wait()) {
-            return Refused("pin");
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        if provider == ProviderKind::Codex
-            && let Some(action) = test_hooks::AFTER_CODEX_PIN.lock().unwrap().take()
-        {
-            action();
-        }
-        let recheck = check().and_then(|now| {
-            if first.zip(now).is_some_and(|(a, b)| !a.same_turn(&b)) || !current() {
-                return Err(Refused("recheck"));
+        let write = || {
+            let first = match check() {
+                Ok(snapshot) => snapshot,
+                Err(verdict) => return verdict,
+            };
+            if !session_cancel_enabled() || !hosted_stop_settlement_available() {
+                return Refused("disabled");
             }
-            session_cancel_enabled()
-                .then_some(())
-                .ok_or(Refused("disabled"))
-        });
-        if let Err(verdict) = recheck {
-            target.drop_pin();
-            return verdict;
+            if !target.pin_cancel(until.map_or(target.cancel_wait(), |end| {
+                end.saturating_duration_since(Instant::now())
+            })) {
+                return Refused("pin");
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            if provider == ProviderKind::Codex
+                && let Some(action) = test_hooks::AFTER_CODEX_PIN.lock().unwrap().take()
+            {
+                action();
+            }
+            let recheck = check().and_then(|now| {
+                if first.zip(now).is_some_and(|(a, b)| !a.same_turn(&b)) || !current() {
+                    return Err(Refused("recheck"));
+                }
+                session_cancel_enabled()
+                    .then_some(())
+                    .ok_or(Refused("disabled"))
+            });
+            if let Err(verdict) = recheck {
+                target.drop_pin();
+                return verdict;
+            }
+            let bound = || holder(id) && current();
+            Stop(match interrupt(&*target, Some(&identity), until, bound) {
+                HostedDelivery::NotSent(why) => HostedStop::Refused(why),
+                delivery => HostedStop::Requested(delivery),
+            })
+        };
+        if until.is_some() {
+            crate::services::codex_tui::input::try_with_composer_mutation_lock(&logical, write)
+                .unwrap_or(Refused("composer"))
+        } else {
+            write()
         }
-        Stop(match interrupt(&*target) {
-            HostedDelivery::NotSent(why) => HostedStop::Refused(why),
-            delivery => HostedStop::Requested(delivery),
-        })
     })
     .await
     .unwrap_or(Stop(HostedStop::Requested(HostedDelivery::Indeterminate)));
     let result = match &sent {
         Stop(HostedStop::Requested(HostedDelivery::Indeterminate)) => None,
-        Stop(HostedStop::Requested(HostedDelivery::Sent)) => {
+        Stop(HostedStop::Requested(HostedDelivery::Sent | HostedDelivery::CommandsStopped(_))) => {
             Some(NativeControlResult::InterruptAccepted)
         }
         _ => Some(NativeControlResult::Unconfirmed),
@@ -349,10 +387,7 @@ fn hosted_command_eligible(
     if !holder(channel) {
         return Err(HostedNotSent::Holder);
     }
-    if !matches!(
-        reason,
-        "/stop" | "!stop" | "!cc stop" | "!skill stop" | "/skill stop" | "/cc stop"
-    ) {
+    if !super::judged_stop::user_command(reason) {
         return Err(HostedNotSent::NotAdmitted);
     }
     let state = token
@@ -402,7 +437,8 @@ pub async fn hosted_command_stop(
     token: &Arc<CancelToken>,
     reason: &str,
 ) -> Option<HostedStop> {
-    hosted_command_stop_on_row(shared, provider, channel, token, reason, None).await
+    let until = super::judged_stop::command_deadline(provider);
+    hosted_command_stop_on_row(shared, provider, channel, token, reason, None, until).await
 }
 
 pub(super) async fn hosted_command_stop_on_row(
@@ -412,25 +448,14 @@ pub(super) async fn hosted_command_stop_on_row(
     token: &Arc<CancelToken>,
     reason: &str,
     expected: Option<&AgentHostedStop>,
+    until: Option<Instant>,
 ) -> Option<HostedStop> {
-    let eligible =
-        hosted_command_eligible(token, provider, channel.get(), &shared.token_hash, reason);
-    if let Err(refusal) = eligible {
-        let observed = HostedStop::Refused(refusal).observation();
-        tracing::info!(
-            event = "hosted_stop_result",
-            channel_id = channel.get(),
-            provider = provider.as_str(),
-            turn_nonce = token.turn_nonce(),
-            intent = observed.intent,
-            delivery = observed.delivery,
-            reason = observed.reason,
-            settlement = observed.settlement,
-            terminal_confirmed = false,
-            surface = reason,
-            "hosted user stop refused"
-        );
-        return Some(HostedStop::Refused(refusal));
+    if let Err(refusal) =
+        hosted_command_eligible(token, provider, channel.get(), &shared.token_hash, reason)
+    {
+        let stop = HostedStop::Refused(refusal);
+        super::judged_stop::log_stop(channel, provider, token, reason, stop);
+        return Some(stop);
     }
     let settle = async |pending| {
         if shared
@@ -478,7 +503,9 @@ pub(super) async fn hosted_command_stop_on_row(
         None => HostedStop::Refused(HostedNotSent::Generation),
         Some(_) if admitted.already_stopping => HostedStop::AlreadyRequested,
         Some(token) => HostedStop::Requested(match shared.pg_pool.as_ref() {
-            Some(pool) => match interrupt_hosted_on_row(pool, &token, provider, expected).await {
+            Some(pool) => match interrupt_hosted_on_row(pool, &token, provider, expected, until)
+                .await
+            {
                 delivery
                     if delivery == HostedDelivery::NotSent(HostedNotSent::Pending)
                         || (*provider == ProviderKind::Codex
@@ -487,7 +514,7 @@ pub(super) async fn hosted_command_stop_on_row(
                     #[cfg(all(any(test, feature = "test-support"), unix))]
                     test_hooks::before_late_stop().await;
                     let retried =
-                        late_stop(shared, pool, &token, provider, channel, expected).await;
+                        late_stop(shared, pool, &token, provider, channel, expected, until).await;
                     if retried == HostedDelivery::NotSent(HostedNotSent::Pending) {
                         delivery
                     } else {
@@ -500,7 +527,10 @@ pub(super) async fn hosted_command_stop_on_row(
         }),
     };
     if let Some(claim) = claim {
-        let result = if matches!(&stop, HostedStop::Requested(HostedDelivery::Sent)) {
+        let result = if matches!(
+            &stop,
+            HostedStop::Requested(HostedDelivery::Sent | HostedDelivery::CommandsStopped(_))
+        ) {
             NativeControlResult::InterruptAccepted
         } else {
             NativeControlResult::Unconfirmed
@@ -514,23 +544,7 @@ pub(super) async fn hosted_command_stop_on_row(
         | HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Idle)) => settle(stop).await,
         other => other,
     };
-    let observed = stop.observation();
-    let owner = token.hosted_interrupt_state();
-    tracing::info!(
-        event = "hosted_stop_result",
-        channel_id = channel.get(),
-        provider = provider.as_str(),
-        logical = owner.as_ref().map(|state| state.owner.logical_key.as_str()),
-        turn_nonce = token.turn_nonce(),
-        runtime_generation = token.claude_interrupt_generation(),
-        intent = observed.intent,
-        delivery = observed.delivery,
-        reason = observed.reason,
-        settlement = observed.settlement,
-        terminal_confirmed = stop == HostedStop::Settled,
-        surface = reason,
-        "hosted user stop"
-    );
+    super::judged_stop::log_stop(channel, provider, token, reason, stop);
     Some(stop)
 }
 
@@ -541,6 +555,7 @@ async fn late_stop(
     provider: &ProviderKind,
     channel: crate::domain::ids::ChannelId,
     expected: Option<&AgentHostedStop>,
+    until: Option<Instant>,
 ) -> HostedDelivery {
     let Some(state) = token.hosted_interrupt_state() else {
         return HostedDelivery::NotSent(HostedNotSent::Pending);
@@ -552,6 +567,7 @@ async fn late_stop(
         provider: provider.clone(),
         channel,
         expected: expected.cloned(),
+        until,
         handle: tokio::runtime::Handle::current(),
         #[cfg(any(test, feature = "test-support"))]
         enabled: crate::services::provider::cancel_token_claude_interrupt::HOSTED_CANCEL_OVERRIDE
@@ -561,26 +577,11 @@ async fn late_stop(
         return HostedDelivery::NotSent(HostedNotSent::Pending);
     }
     let after = state.seen_progress().unwrap_or(0);
-    let delivery = late_attempt(shared, pool, token, provider, channel, expected).await;
+    let delivery = run.attempt(shared, token).await;
     if retries(delivery) {
         state.retry_late_stop(run.into_stop(), after);
     }
     delivery.unwrap_or(HostedDelivery::NotSent(HostedNotSent::Generation))
-}
-
-async fn late_attempt(
-    shared: &crate::services::chat::SharedData,
-    pool: &sqlx::PgPool,
-    token: &Arc<CancelToken>,
-    provider: &ProviderKind,
-    channel: crate::domain::ids::ChannelId,
-    expected: Option<&AgentHostedStop>,
-) -> Option<HostedDelivery> {
-    let current = shared.mailbox_peek(channel)?.cancel_token().await.ok()??;
-    match Arc::ptr_eq(&current, token) {
-        true => Some(interrupt_hosted_on_row(pool, token, provider, expected).await),
-        false => None,
-    }
 }
 
 fn retries(delivery: Option<HostedDelivery>) -> bool {
@@ -600,12 +601,28 @@ struct LateRun {
     provider: ProviderKind,
     channel: crate::domain::ids::ChannelId,
     expected: Option<AgentHostedStop>,
+    until: Option<Instant>,
     handle: tokio::runtime::Handle,
     #[cfg(any(test, feature = "test-support"))]
     enabled: Option<bool>,
 }
 
 impl LateRun {
+    async fn attempt(
+        &self,
+        shared: &crate::services::chat::SharedData,
+        token: &Arc<CancelToken>,
+    ) -> Option<HostedDelivery> {
+        let mailbox = shared.mailbox_peek(self.channel)?;
+        let current = mailbox.cancel_token().await.ok()??;
+        if !Arc::ptr_eq(&current, token) {
+            return None;
+        }
+        let expected = self.expected.as_ref();
+        let send = interrupt_hosted_on_row(&self.pool, token, &self.provider, expected, self.until);
+        Some(send.await)
+    }
+
     fn into_stop(self) -> LateStop {
         Box::new(move || {
             let (Some(shared), Some(token)) = (self.data.upgrade(), self.actor.upgrade()) else {
@@ -619,14 +636,7 @@ impl LateRun {
                 .hosted_interrupt_state()
                 .and_then(|state| state.seen_progress())
                 .unwrap_or(0);
-            let attempt = late_attempt(
-                &shared,
-                &self.pool,
-                &token,
-                &self.provider,
-                self.channel,
-                self.expected.as_ref(),
-            );
+            let attempt = self.attempt(&shared, &token);
             let delivery = self.handle.block_on(attempt);
             if delivery == Some(HostedDelivery::NotSent(HostedNotSent::Idle)) {
                 let ports = shared.native_effects();
@@ -656,7 +666,7 @@ pub async fn interrupt_hosted(
     token: &Arc<CancelToken>,
     provider: &ProviderKind,
 ) -> HostedDelivery {
-    interrupt_hosted_on_row(pool, token, provider, None).await
+    interrupt_hosted_on_row(pool, token, provider, None, None).await
 }
 
 async fn interrupt_hosted_on_row(
@@ -664,6 +674,7 @@ async fn interrupt_hosted_on_row(
     token: &Arc<CancelToken>,
     provider: &ProviderKind,
     expected: Option<&AgentHostedStop>,
+    until: Option<Instant>,
 ) -> HostedDelivery {
     use HostedNotSent::*;
     if !hosted_stop_settlement_available() {
@@ -740,6 +751,7 @@ async fn interrupt_hosted_on_row(
             channel,
             &record.execution_nonce,
             &writer_attempted,
+            until,
         );
         #[cfg(any(test, feature = "test-support"))]
         crate::services::provider::cancel_token_claude_interrupt::HOSTED_CANCEL_OVERRIDE.set(None);
@@ -787,6 +799,7 @@ fn deliver(
     channel: u64,
     nonce: &str,
     attempted: &AtomicBool,
+    until: Option<Instant>,
 ) -> HostedDelivery {
     use HostedNotSent::*;
     let unread = std::cell::Cell::new("");
@@ -840,8 +853,10 @@ fn deliver(
         if let Some(action) = test_hooks::AFTER_IDENTITY.lock().unwrap().take() {
             action();
         }
-        let wait = target.cancel_wait();
         let started = std::time::Instant::now();
+        let wait = until.map_or(target.cancel_wait(), |end| {
+            end.saturating_duration_since(started)
+        });
         let remaining = || wait.saturating_sub(started.elapsed());
         let write = || {
             let submission = state.submission.lock().unwrap_or_else(|e| e.into_inner());
@@ -926,7 +941,8 @@ fn deliver(
                 return Err(SwitchOff);
             }
             attempted.store(true, Ordering::Release);
-            let result = match interrupt(&*target) {
+            let current = || held() && source_current();
+            let result = match interrupt(&*target, identity.as_ref(), until, current) {
                 HostedDelivery::NotSent(why) => Err(why),
                 delivery => Ok(delivery),
             };

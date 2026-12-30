@@ -596,6 +596,13 @@ impl CoreExecution {
             .unwrap_or_else(|why| Ok(InterruptOutcome::Refused(why)))
     }
 
+    #[cfg(unix)]
+    pub(super) fn command_count(&self) -> Option<usize> {
+        let process = &self.expected.provider_process;
+        let count = crate::services::process::tree::command_sessions(process.pid).ok()?;
+        (process_liveness(process) == HostLiveness::Live).then_some(count)
+    }
+
     fn closable(&self) -> Result<(), HostedGateRefusal> {
         match self.external {
             true => Err(HostedGateRefusal::ExternalOwned),
