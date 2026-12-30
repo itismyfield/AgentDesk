@@ -27,14 +27,14 @@ use crate::services::tui_o::store::ledger::{
     SettledCoord, Unsent,
 };
 
-use crate::services::turn_summary_line::Outcome;
+use crate::services::turn_summary_line::{INTERRUPTED_TITLE, NEW_CHAT_TITLE, Outcome};
 
 fn presentation(key: &UnitKey, end: Option<Outcome>) -> (bool, Option<&'static str>) {
     let body = key.kind == UnitKind::Body;
     let title = match end.filter(|_| body || key.is_turn_summary()) {
         Some(Outcome::ModelUnavailable) => Some("모델 확인"),
-        Some(Outcome::Cancelled) => Some("답변 중단"),
-        Some(Outcome::Completed) => Some("새 대화"),
+        Some(Outcome::Cancelled) => Some(INTERRUPTED_TITLE),
+        Some(Outcome::Completed) => Some(NEW_CHAT_TITLE),
         Some(_) => Some("답변 확인"),
         None => None,
     };
