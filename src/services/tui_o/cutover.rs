@@ -2,7 +2,7 @@ use super::channel_policy::{self, BootChannels, Candidate, Site};
 use crate::domain::channel::{ChannelInfo, ChannelKind};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::{
-    surface_policy::{Relation, mode, relayed, resolve_mode},
+    surface_policy::{Relation, mode, relayed},
     terminal_choice::Mode,
 };
 
@@ -27,6 +27,12 @@ pub fn boot_snapshot() -> Option<BootChannels> {
 }
 
 pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidate>)> {
+    boot_ownership_with(crate::domain::file_sync::PARENT_DIR_FSYNC_FLUSHES)
+}
+
+pub(super) fn boot_ownership_with(
+    dir_fsync_flushes: bool,
+) -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidate>)> {
     with_boot_channels(|snapshot| {
         let Some(snapshot) = snapshot else {
             return Vec::new();
@@ -41,7 +47,7 @@ pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidat
                 hosted
                     && !blocked
                     && !snapshot.child_dormant(channel)
-                    && (candidate.peek().owned() || resolve_mode(channel, false) == Ok(Mode::Tui))
+                    && (dir_fsync_flushes || candidate.peek().owned())
             });
             (channel, kind, candidate)
         };

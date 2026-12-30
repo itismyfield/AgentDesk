@@ -386,29 +386,6 @@ fn initial_child_host_is_local(provider: &str, channel: u64) -> bool {
 }
 
 #[cfg(unix)]
-pub async fn prepare_screen(
-    channel: u64,
-    refresh: impl Future<Output = ()>,
-    can_bootstrap: impl Fn() -> bool,
-) -> Result<(), String> {
-    use crate::services::tui_o::store::wake::Listener;
-
-    let wake = Listener::new(channel);
-    refresh.await;
-    loop {
-        match writer_seen(channel) {
-            WriterState::Failed => return Err("화면 기록기를 시작하지 못했어요".into()),
-            WriterState::Starting
-                if !host::has_claude_missing_claim(channel) && !can_bootstrap() =>
-            {
-                wake.notified().await;
-            }
-            _ => return Ok(()),
-        }
-    }
-}
-
-#[cfg(unix)]
 pub async fn wait_initial_child_writer(provider: &str, channel: u64) {
     use super::channel_policy::Adoption;
     use crate::services::tui_o::store::wake::Listener;

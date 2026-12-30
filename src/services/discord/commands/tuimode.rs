@@ -233,22 +233,9 @@ pub(in crate::services::chat) mod native {
         }
         let conversation = known_conversation(data, channel).await;
         let fresh = adopted && !old && conversation.is_none();
-        let refresh = {
-            let shared = Arc::clone(shared);
-            async move {
-                let config = crate::config_live_reload::current();
-                let tui_o = config
-                    .as_deref()
-                    .map(crate::services::tui_o::channel_policy::tui_o_of);
-                (shared.runtime_ports.refresh_writers)(&shared, &shared.provider, tui_o).await;
-            }
-        };
         if let Some(pool) = shared.pg_pool.as_ref().filter(|_| fresh) {
             let lookup = canonical_lookup(pool, &shared.token_hash, provider, channel);
             if Switch::save_first_mode(pool, channel.get(), wanted, lookup).await? {
-                if wanted == Mode::Tui && *provider != ProviderKind::Antigravity {
-                    refresh.await;
-                }
                 return Ok(None);
             }
         }
@@ -261,28 +248,7 @@ pub(in crate::services::chat) mod native {
                 let pool = (shared.pg_pool.as_ref()).ok_or("데이터베이스에 연결할 수 없어요")?;
                 let before = official_range::conversation(selected().await, id).await;
                 use futures::FutureExt;
-                let open = async {
-                    use crate::services::hosted_launch::{o_bootstrap_base, o_writer_ready};
-                    use crate::services::session_host::terminal_switch::SETTLE_WAIT;
-                    use crate::services::tui_o::cutover::intake_route::{
-                        prepare_screen, provider_kind,
-                    };
-                    use crate::services::turn_host::bootstrap_watched;
-
-                    if wanted == Mode::Tui
-                        && let Some(kind) = provider_kind(shared.provider.as_str())
-                        && !o_writer_ready(id, kind)
-                    {
-                        let bootstrap = || {
-                            bootstrap_watched(&shared.provider, id) && o_bootstrap_base(id, kind)
-                        };
-                        tokio::time::timeout(SETTLE_WAIT, prepare_screen(id, refresh, bootstrap))
-                            .await
-                            .map_err(|_| "화면 기록기 준비 시간이 초과됐어요")??;
-                    }
-                    start.await
-                };
-                let result = std::panic::AssertUnwindSafe(open)
+                let result = std::panic::AssertUnwindSafe(start)
                     .catch_unwind()
                     .await
                     .unwrap_or_else(|_| Err("mode opener panicked".to_owned()));

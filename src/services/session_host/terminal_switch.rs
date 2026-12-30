@@ -31,7 +31,7 @@ use crate::services::runtime_store::channel_prefs::{
     terminal_moves, terminals,
 };
 
-pub const SETTLE_WAIT: Duration = Duration::from_secs(120);
+const SETTLE_WAIT: Duration = Duration::from_secs(120);
 
 pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
     let restored = match local_node().filter(|_| !local_cores().is_empty()) {

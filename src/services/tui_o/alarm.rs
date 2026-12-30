@@ -1248,22 +1248,26 @@ mod postgres_tests {
         boot.install_execution(CHANNEL, Some(Ok(new.clone())));
         let io = TestHost::new([]);
         *io.permit.lock().unwrap() = Some(new.clone());
-        let start = || {
-            host::start(ShadowProvider::Codex, false, || HostParts {
-                io: io.clone(),
-                gate: new.gate(),
-                runtime_root: None,
-                readiness: Arc::default(),
-            })
+        let start = |dir_fsync_flushes| {
+            host::start_managed(
+                ShadowProvider::Codex,
+                false,
+                cutover::boot_ownership_with(dir_fsync_flushes),
+                || HostParts {
+                    io: io.clone(),
+                    gate: new.gate(),
+                    runtime_root: None,
+                    readiness: Arc::default(),
+                },
+            )
         };
         note_live(CHANNEL, Some((HostKind::HerdrCore, Mode::Stream)));
-        let _ = start();
+        let _ = start(false);
         restored(Err("mode read failed".into())).unwrap_err();
-        let _ = start();
+        let _ = start(false);
         restored(Ok(())).unwrap();
         let after_move = io.alarms.0.lock().unwrap().clone();
-        note_live(CHANNEL, Some((HostKind::HerdrCore, Mode::Tui)));
-        let _ = start();
+        let _ = start(true);
         note_live(CHANNEL, None);
         let mut current = writer(&new);
         boot.suspend_execution_observation(CHANNEL, execution::ReadError::temporary("read failed"));
