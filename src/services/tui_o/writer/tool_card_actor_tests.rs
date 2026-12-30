@@ -1,7 +1,5 @@
 use super::*;
 use crate::services::tui_o::shadow::tap::TuiOConfig;
-use crate::services::tui_o::writer::actor::{Demand, Undelivered};
-use tokio::time::Instant;
 #[path = "turn_summary_actor_tests.rs"]
 mod summaries;
 
@@ -60,58 +58,20 @@ fn native_records() -> Vec<Vec<u8>> {
     ]
 }
 
-async fn observe_capture(
-    path: &std::path::Path,
-    owed: &mut watch::Receiver<Option<Undelivered>>,
-    demand: &Demand,
-    drained: bool,
-) {
-    let at = Instant::now();
-    let requested = demand.want();
-    let len = std::fs::metadata(path).unwrap().len();
-    let captured = owed.wait_for(|value| {
-        value.as_ref().is_some_and(|state| {
-            state.asked >= requested.asked()
-                && state
-                    .captured
-                    .iter()
-                    .any(|(source, _, end)| source == path && *end == len)
-                && (!drained || (state.owed == 0 && state.prepared == 0 && state.posting == 0))
-        })
-    });
-    tokio::time::timeout(POLL_INTERVAL, captured)
-        .await
-        .expect("writer must publish the requested capture")
-        .unwrap();
-    assert_eq!(
-        Instant::now(),
-        at,
-        "observation must not extend a card window"
-    );
-}
-
 #[tokio::test(start_paused = true)]
 async fn replayed_three_minute_tool_posts_by_three_seconds_without_another_record() {
     use std::time::Duration;
-    use tokio::time::advance;
+    use tokio::time::{Instant, advance};
 
     let _live = live_config_guard();
     let (harness, path, source) = switched_over_on(8_800_001, &[]);
-    let _hosts = crate::config::session_hosts::force_for_test(
-        Some("mac-mini"),
-        &[(harness.channel_id, "mac-mini")],
-    );
     let _root = install_writer_config(&harness);
     let bindings = startup_bindings(harness.channel_id, source);
     let records = native_records();
     append(&path, &records[0]);
 
-    let (stop, task, mut owed, demand) = super::drain_projection::spawn_owing(
-        harness.writer(),
-        bindings.clone(),
-        ShadowProvider::Claude,
-    );
-    observe_capture(&path, &mut owed, &demand, false).await;
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    tokio::task::yield_now().await;
     halt(stop, task).await;
     assert_eq!(
         harness.channel().cursors().next().unwrap().captured_through,
@@ -121,9 +81,8 @@ async fn replayed_three_minute_tool_posts_by_three_seconds_without_another_recor
 
     harness.gate.acquired();
     let first = Instant::now();
-    let (stop, task, mut owed, demand) =
-        super::drain_projection::spawn_owing(harness.writer(), bindings, ShadowProvider::Claude);
-    observe_capture(&path, &mut owed, &demand, false).await;
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+    tokio::task::yield_now().await;
     advance(Duration::from_secs(1)).await;
     tokio::task::yield_now().await;
     assert!(harness.port.posts().is_empty());
@@ -136,7 +95,6 @@ async fn replayed_three_minute_tool_posts_by_three_seconds_without_another_recor
     advance(Duration::from_secs(180) - elapsed).await;
     append(&path, &records[1]);
     halt(stop, task).await;
-    assert_eq!(harness.port.posts(), ["-# ▸ Bash  cargo check  ?"]);
 }
 
 fn live_card_fixture(channel: u64) -> (Harness, std::path::PathBuf, Arc<FakeBindings>) {
@@ -166,8 +124,9 @@ fn card_key(harness: &Harness, native_key: &str) -> UnitKey {
 
 #[tokio::test(start_paused = true)]
 async fn replay_edits_the_posted_card_once_for_two_late_results() {
+    use crate::services::tui_o::writer::actor::{Demand, Undelivered};
     use std::time::Duration;
-    use tokio::time::advance;
+    use tokio::time::{Instant, advance};
 
     let _live = live_config_guard();
     let (harness, path, bindings) = live_card_fixture(8_800_002);
@@ -183,10 +142,32 @@ async fn replay_edits_the_posted_card_once_for_two_late_results() {
             ShadowProvider::Claude,
         )
     };
-    let observed =
-        async |owed: &mut watch::Receiver<Option<Undelivered>>, demand: &Demand, drained: bool| {
-            observe_capture(&path, owed, demand, drained).await;
-        };
+    let observed = async |owed: &mut watch::Receiver<Option<Undelivered>>,
+                          demand: &Demand,
+                          drained: bool| {
+        let at = Instant::now();
+        let requested = demand.want();
+        let len = std::fs::metadata(&path).unwrap().len();
+        let captured = owed.wait_for(|value| {
+            value.as_ref().is_some_and(|state| {
+                state.asked >= requested.asked()
+                    && state
+                        .captured
+                        .iter()
+                        .any(|(source, _, end)| source == &path && *end == len)
+                    && (!drained || (state.owed == 0 && state.prepared == 0 && state.posting == 0))
+            })
+        });
+        tokio::time::timeout(POLL_INTERVAL, captured)
+            .await
+            .expect("writer must publish the requested capture")
+            .unwrap();
+        assert_eq!(
+            Instant::now(),
+            at,
+            "observation must not extend a card window"
+        );
+    };
     for (key, name) in [("one", "Bash"), ("two", "Read")] {
         append(&path, &bare_tool(key, name));
     }

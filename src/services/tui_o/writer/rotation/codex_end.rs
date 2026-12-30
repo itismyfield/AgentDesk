@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::codex_tui::execution_end::identity;
-use crate::services::tui_o::shadow::capture::VerifiedPrefix;
 use crate::services::tui_o::store::codex_end::{CodexEnd, ContextSnapshot, EndBasis};
 use crate::services::tui_prompt_dedupe::binding_context::{
     BindingContext, execution_context, stable_host_identity,
@@ -57,62 +56,45 @@ impl<B: BindingEvents> Sources<B> {
         if self.provider != ShadowProvider::Codex {
             return Ok(());
         }
-        self.codex_end_due = self
-            .rotation
-            .successors
-            .values()
-            .any(|next| next.proof.is_none());
-        if !self.codex_end_due {
-            self.codex_ends = None;
-            return Ok(());
-        }
-        let Some(path) = writer.store().codex_end_path() else {
-            return Ok(());
-        };
-        let Some(stamp) = Fingerprint::path_stamp(&path) else {
-            self.codex_ends = None;
-            return Ok(());
-        };
-        let Some(stamp) = stamp else {
-            self.codex_ends = None;
-            self.codex_end_due = false;
-            return Ok(());
-        };
-        let binding = *self.notice.borrow();
-        let mut ends = match self.codex_ends.take().filter(|ends| ends.stamp == stamp) {
-            Some(ends) => ends,
-            None => {
-                let records = match writer.store().durable_codex_ends().await {
-                    Ok(records) => records,
-                    Err(reason) => {
-                        tracing::debug!(
-                            channel = self.channel,
-                            reason,
-                            "[tui_o] Codex end evidence pending"
-                        );
-                        return Ok(());
-                    }
-                };
-                if writer.stopping()
-                    || binding != *self.notice.borrow()
-                    || Fingerprint::path_stamp(&path).flatten().as_ref() != Some(&stamp)
-                {
-                    return Ok(());
-                }
-                DurableEnds {
-                    stamp: stamp.clone(),
-                    records,
-                    checked: HashMap::new(),
-                }
+        self.codex_end_due = false;
+        let store = writer.store();
+        let before = match store.codex_ends() {
+            Ok(records) => records,
+            Err(_) => {
+                self.codex_end_due = self
+                    .rotation
+                    .successors
+                    .values()
+                    .any(|next| next.proof.is_none());
+                return Ok(());
             }
         };
-        if !ends
-            .records
+        if !before
             .iter()
-            .any(|record| self.codex_edge(writer.store(), record).is_some())
+            .any(|record| self.codex_edge(store, record).is_some())
         {
-            self.codex_ends = Some(ends);
-            self.codex_end_due = false;
+            return Ok(());
+        }
+        let binding = *self.notice.borrow();
+        let durable = store.durable_codex_ends().await;
+        let records = match durable {
+            Ok(records) => records,
+            Err(reason) => {
+                self.codex_end_due = true;
+                tracing::debug!(
+                    channel = self.channel,
+                    reason,
+                    "[tui_o] Codex end evidence pending"
+                );
+                return Ok(());
+            }
+        };
+        if writer.stopping()
+            || binding != *self.notice.borrow()
+            || before != records
+            || writer.store().codex_ends().as_ref() != Ok(&records)
+        {
+            self.codex_end_due = true;
             return Ok(());
         }
         let Some((_, events)) = self.read_log(writer, 0)? else {
@@ -123,41 +105,10 @@ impl<B: BindingEvents> Sources<B> {
             self.checkpoint.unwrap_or(0),
             self.channel,
         )?;
-        let mut proved = Vec::new();
-        for record in &ends.records {
-            let Some((edge, old, new)) = self.match_codex_end(writer.store(), record, &events)
-            else {
-                continue;
-            };
-            if native_source(
-                &mut ends.checked,
-                writer.store().cursor(&edge.old),
-                old,
-                record,
-            )
-            .await
-                && native_source(
-                    &mut ends.checked,
-                    writer.store().cursor(&edge.successor),
-                    new,
-                    record,
-                )
-                .await
-            {
-                proved.push(edge);
-            }
-        }
-        if writer.stopping()
-            || binding != *self.notice.borrow()
-            || Fingerprint::path_stamp(&path).flatten().as_ref() != Some(&stamp)
-            || proved
-                .iter()
-                .any(|edge| !ends.current(&edge.old) || !ends.current(&edge.successor))
-        {
-            return Ok(());
-        }
-        self.codex_ends = Some(ends);
-        self.codex_end_due = false;
+        let proved: Vec<_> = records
+            .iter()
+            .filter_map(|record| self.match_codex_end(writer.store(), record, &events))
+            .collect();
         if proved.is_empty() {
             return Ok(());
         }
@@ -188,13 +139,6 @@ impl<B: BindingEvents> Sources<B> {
 
     fn codex_edge(&self, store: &ChannelStore, record: &CodexEnd) -> Option<Edge> {
         let seal = record.successor.as_ref()?;
-        if record.channel != self.channel
-            || record.provider != "codex"
-            || stable_host_identity().as_deref() != Some(record.host.as_str())
-            || record.owner_runtime_root != session_host::current_tmux_owner_marker()
-        {
-            return None;
-        }
         let old = self.names.stored_name(store, &record.source)?;
         let successor = self.names.stored_name(store, &seal.source)?;
         if store.cursor(&old)?.retired
@@ -229,9 +173,16 @@ impl<B: BindingEvents> Sources<B> {
         store: &ChannelStore,
         record: &CodexEnd,
         events: &[BindingEvent],
-    ) -> Option<(Edge, BindingContext, BindingContext)> {
+    ) -> Option<Edge> {
         let seal = record.successor.as_ref()?;
         let edge = self.codex_edge(store, record)?;
+        if record.channel != self.channel
+            || record.provider != "codex"
+            || stable_host_identity().as_deref() != Some(record.host.as_str())
+            || record.owner_runtime_root != session_host::current_tmux_owner_marker()
+        {
+            return None;
+        }
         let old_context = execution_context("codex", &record.execution_nonce).ok()?;
         let new_context = execution_context("codex", &seal.execution_nonce).ok()?;
         if ContextSnapshot::from(&old_context) != record.context
@@ -284,61 +235,46 @@ impl<B: BindingEvents> Sources<B> {
                         if *resolves_seq == edge.hop_seq && *source == edge.successor)
             }
         };
-        bound.then_some((edge, old_context, new_context))
+        let policy = (record.basis != EndBasis::HostedClear).then_some("shadow");
+        if !bound
+            || !native_source(
+                store,
+                &edge.old,
+                &old_context,
+                &record.provider_root,
+                policy,
+            )
+            || !native_source(
+                store,
+                &edge.successor,
+                &new_context,
+                &record.provider_root,
+                policy,
+            )
+        {
+            return None;
+        }
+        Some(edge)
     }
 }
 
-impl DurableEnds {
-    fn current(&self, source: &SourceId) -> bool {
-        self.checked.get(source).is_some_and(|(prefix, _)| {
-            Fingerprint::path(source).ok().as_ref() == Some(prefix.stamp())
-        })
-    }
-}
-
-async fn native_source(
-    checked: &mut CheckedSources,
-    cursor: Option<&Cursor>,
-    context: BindingContext,
-    record: &CodexEnd,
+fn native_source(
+    store: &ChannelStore,
+    stored: &SourceId,
+    context: &BindingContext,
+    root: &std::path::Path,
+    policy: Option<&str>,
 ) -> bool {
-    let Some(cursor) = cursor else {
+    let Some(cursor) = store.cursor(stored) else {
         return false;
     };
-    let stored = &cursor.source;
-    let through = cursor.captured_through;
-    let hash = cursor.prefix_hash.clone();
-    if let Some((prefix, Some(end))) = checked.get(stored)
-        && *end == record.end_id
-        && let Ok(stamp) = Fingerprint::path(stored)
-        && prefix.matches(&stamp, through, &hash)
-    {
-        return context
-            .provider_root
-            .as_ref()
-            .and_then(|path| path.canonicalize().ok())
-            .as_ref()
-            == Some(&record.provider_root)
-            && stored.path.canonicalize().ok().as_ref() == Some(&stored.path);
-    }
-    let cached = checked.remove(stored).map(|(prefix, _)| (prefix, ()));
+    let Ok(capture) = reopen(cursor) else {
+        return false;
+    };
+    let Ok(fingerprint) = capture.fingerprint() else {
+        return false;
+    };
     let mut source = stored.clone();
-    let root = record.provider_root.clone();
-    let policy = (record.basis != EndBasis::HostedClear).then_some("shadow");
-    let scan = tokio::task::spawn_blocking(move || {
-        let (prefix, ()) = VerifiedPrefix::read(&source, through, &hash, cached, || ())?;
-        (source.dev, source.ino) = (prefix.stamp().dev, prefix.stamp().ino);
-        let valid = identity::verify_source_for(&context, &source, policy)
-            .is_ok_and(|observed| observed == root);
-        Some((prefix, valid))
-    })
-    .await;
-    let Ok(Some((prefix, valid))) = scan else {
-        return false;
-    };
-    checked.insert(
-        stored.clone(),
-        (prefix, valid.then(|| record.end_id.clone())),
-    );
-    valid
+    (source.dev, source.ino) = (fingerprint.dev, fingerprint.ino);
+    identity::verify_source_for(context, &source, policy).is_ok_and(|observed| observed == root)
 }
