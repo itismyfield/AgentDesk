@@ -1013,9 +1013,9 @@ mod login_admission_tests {
         assert!(rig.world().calls.is_empty());
     }
     #[test]
-    fn slot_recheck_protects_created_existing_pending_first_input() {
+    fn first_input_requires_the_declared_slot_to_still_be_active() {
         const CASE: &str = "ADK_REVIEW_INPUT_CHILD";
-        let selector = "krx_config_unix_tests::environment_tests::login_admission_tests::slot_recheck_protects_created_existing_pending_first_input";
+        let selector = "krx_config_unix_tests::environment_tests::login_admission_tests::first_input_requires_the_declared_slot_to_still_be_active";
         if std::env::var_os(CASE).is_none() {
             let (_temp, root, _) = environment::login_fixture_for_tests();
             let out = tests::command(&root)
@@ -1031,25 +1031,15 @@ mod login_admission_tests {
         let root = &instance.root;
         let home = root.ancestors().nth(4).unwrap();
         environment::set_metadata_program_for_tests(home.join("metadata-probe"));
-        for lineage in [
-            crate::services::claude_tui::owner_input::Lineage::Created,
-            crate::services::claude_tui::owner_input::Lineage::Existing,
-            crate::services::claude_tui::owner_input::Lineage::Pending,
-        ] {
-            for slot in ["3", "2", "1", "unavailable"] {
-                std::fs::write(home.join("active-slot"), slot).unwrap();
-                let first_input = std::cell::Cell::new(0);
-                let result = with_input_admission_for_test(|| {
-                    first_input.set(first_input.get() + 1);
-                    Ok(())
-                });
-                assert_eq!(
-                    first_input.get(),
-                    usize::from(slot == "3"),
-                    "{lineage:?}: {slot}"
-                );
-                assert_eq!(result.is_ok(), slot == "3");
-            }
+        for slot in ["3", "2", "1", "unavailable"] {
+            std::fs::write(home.join("active-slot"), slot).unwrap();
+            let first_input = std::cell::Cell::new(0);
+            let result = with_input_admission_for_test(|| {
+                first_input.set(first_input.get() + 1);
+                Ok(())
+            });
+            assert_eq!(first_input.get(), usize::from(slot == "3"), "{slot}");
+            assert_eq!(result.is_ok(), slot == "3");
         }
     }
 

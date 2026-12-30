@@ -72,4 +72,5 @@ async fn owner_fence_tick_after_claim_transfer_never_executes_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn owner_fence_tick_final_done_preserves_stale_row_pg() {
     transfer_at(Checkpoint::FinalDb, false, 47_770_103).await;
+    transfer_at(Checkpoint::FinalDb, true, 47_770_104).await;
 }

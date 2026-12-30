@@ -6,7 +6,7 @@ pub(super) async fn run_publishing<P, L, A, B>(
     provider: ShadowProvider,
     bindings: Arc<B>,
     (mut stop, resumed): (watch::Receiver<bool>, watch::Sender<bool>),
-    (unsettled, owing): (Unsettled, Owing),
+    owing: Owing,
     (utc, readers, producer_absent, native): (
         Option<chrono::DateTime<chrono::Utc>>,
         Option<ReaderConfig>,
@@ -66,7 +66,6 @@ where
     let mut sources_resumed = false;
     let mut observed_first_drain = false;
     let mut hold = Some("boot");
-    let mut unsettled_cache = UnsettledCache::default();
     let mut tick = idle::Tick::new(&actor);
     let mut next: Option<Duration> = None;
     while !actor.writer.is_stopped() && !*stop.borrow() {
@@ -135,7 +134,6 @@ where
             if !actor.writer.is_stopped() {
                 actor.sources.publish_reader_count(&mut actor.writer);
             }
-            actor.publish_unsettled(&unsettled, &mut unsettled_cache);
             continue;
         }
         let restart_ready = match writer::restart_end::refresh(
@@ -341,7 +339,9 @@ where
             break;
         }
         let channel = actor.writer.channel();
-        let hosted = actor.publish_unsettled(&unsettled, &mut unsettled_cache);
+        let hosted = crate::services::session_host::thread_host::current_execution_cached(channel)
+            .endpoint()
+            .is_some();
         if hosted
             || crate::services::tui_o::turn_mode::confirmed(channel)
             || crate::services::tui_o::cutover::thread_child(channel)
@@ -409,18 +409,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             matches!(item, Derived::Piece(p)
             if boot.is_stale(p, self.deriver.owed_coord(item).as_ref()))
         })
-    }
-
-    fn publish_unsettled(&mut self, unsettled: &Unsettled, cache: &mut UnsettledCache) -> bool {
-        let hosted = crate::services::session_host::thread_host::current_execution_cached(
-            self.writer.channel(),
-        )
-        .endpoint()
-        .is_some();
-        if hosted {
-            unsettled.send_replace(self.unsettled_with_cache(cache));
-        }
-        hosted
     }
 
     pub(super) fn debt_waits(&mut self) -> bool {

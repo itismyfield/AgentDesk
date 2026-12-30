@@ -3,6 +3,7 @@ use sqlx::PgPool;
 use super::PendingMessageOutboxRow;
 use crate::services::chat::status::HealthRegistry;
 use crate::services::cluster::intake_router_hook::owner_record::event::{self, Step};
+use crate::services::turn_summary_line::{INTERRUPTED_TITLE, NEW_CHAT_TITLE, UNCONFIRMED_TITLE};
 
 pub(super) const UNRESOLVED: &str = "409 Conflict";
 
@@ -13,31 +14,31 @@ pub(super) fn notice_title(row: &PendingMessageOutboxRow) -> Option<&'static str
         .and_then(|s| s.split(':').next());
     Some(match (row.source.as_str(), row.reason_code.as_deref()?) {
         ("queue_overflow_notice", "queue_overflow.evict") => "대기열 가득 참",
-        ("retained_input_notice", "retained.unconfirmed" | "refused.readiness_unproven")
-        | ("retained_input_notice", "pending.unproven") => "입력 보관",
-        ("retained_input_notice", "provider.exit") => "답변 중단",
-        ("lifecycle_notifier", "external.unavailable" | "external.waiting")
-        | ("lifecycle_notifier", "external.unbound")
-        | ("routing_transition", "routing.to_peer" | "routing.to_home") => "연결 준비",
+        ("retained_input_notice", "refused.readiness_unproven")
+        | ("lifecycle_notifier", "intake.forward_exhausted") => "전달 실패",
+        ("retained_input_notice", "retained.unconfirmed") => "전달 상태",
+        ("retained_input_notice", "pending.unproven") => "입력 보관",
+        ("retained_input_notice", "provider.exit") => INTERRUPTED_TITLE,
+        ("lifecycle_notifier", "external.unavailable" | "external.waiting") => "연결 대기",
+        ("lifecycle_notifier", "external.unbound") => "연결 해제",
+        ("routing_transition", "routing.to_peer" | "routing.to_home") => "처리 컴퓨터 변경",
         ("system", "remote_agent.registration_failed") => "접수 실패",
-        ("lifecycle_notifier", "intake.forward_exhausted") => "전달 실패",
         ("system", "remote_agent.timeout") => "답변 기한 만료",
-        ("system", "remote_agent.delivery_unknown") => "접수 확인",
-        ("lifecycle_notifier", "lifecycle.session_resume_failed") => "새 대화",
-        ("tui_o_alarm", code)
-            if origin? == row.target.strip_prefix("channel:")?
-                && crate::services::tui_o::alarm::user_alarm(
-                    code.strip_prefix("tui_o.writer_alarm.")?,
-                ) =>
-        {
-            "출력 정지"
+        ("system", "remote_agent.delivery_unknown") => UNCONFIRMED_TITLE,
+        ("lifecycle_notifier", "lifecycle.session_resume_failed") => NEW_CHAT_TITLE,
+        ("tui_o_alarm", code) if origin? == row.target.strip_prefix("channel:")? => {
+            match code.strip_prefix("tui_o.writer_alarm.")? {
+                kind if !crate::services::tui_o::alarm::user_alarm(kind) => return None,
+                "missed_output" => "답변 게시 실패",
+                _ => "답변 게시 중단",
+            }
         }
         ("system", "project_done") => "프로젝트 완료",
         ("routine-runtime", "routine_paused" | "routine_paused_stale") => "예약 작업 정지",
         ("routine-runtime", "routine_run_attention" | "routine_consecutive_failures") => {
             "예약 작업 확인"
         }
-        ("lifecycle_notifier", "effort.restart_interrupted") => "설정 적용",
+        ("lifecycle_notifier", "effort.restart_interrupted") => "설정 적용 중",
         _ => return None,
     })
 }

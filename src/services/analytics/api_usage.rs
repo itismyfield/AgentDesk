@@ -95,15 +95,17 @@ pub async fn build_rate_limit_provider_payloads_pg(pool: &PgPool, now: i64) -> V
     provider_payloads(rows.unwrap_or_default())
 }
 
-pub(crate) async fn build_rate_limit_pressure_payloads_pg(pool: &PgPool) -> Vec<Value> {
-    let rows = sqlx::query(
+pub(crate) async fn build_rate_limit_pressure_payloads_pg(
+    pool: &PgPool,
+) -> Result<Vec<Value>, sqlx::Error> {
+    sqlx::query(
         "SELECT provider, profile_id, data, fetched_at, source, stale_sec, captured_at_millis, available,
                 FALSE AS stale
          FROM rate_limit_cache_sources",
     )
     .fetch_all(pool)
-    .await;
-    provider_payloads(rows.unwrap_or_default())
+    .await
+    .map(provider_payloads)
 }
 
 fn provider_payloads(rows: Vec<sqlx::postgres::PgRow>) -> Vec<Value> {

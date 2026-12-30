@@ -280,12 +280,7 @@ async fn ended_pending_thread_restarts_three_times_and_retires_after_one_notice(
             writer,
             provider,
             bindings.clone(),
-            (
-                stopped,
-                resume,
-                watch::channel(None).0,
-                actor::Owing::default(),
-            ),
+            (stopped, resume, actor::Owing::default()),
         )
         .unwrap();
         await_within(ready.wait_for(|ready| *ready), WAIT_CAP)
