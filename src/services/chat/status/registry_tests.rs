@@ -127,7 +127,7 @@ async fn accept_card_uses_the_requesting_channels_bot() {
 
     let request = format!("할 일\n{}끝", "다음 항목을 확인해 주세요. ".repeat(70));
     let mut terms = DelegationTerms::default();
-    terms.set_request(&request);
+    terms.set_request(&request, None);
     let result = await_within(
         post_accept_card(&registry, &delegation, 103, &terms, None),
         WAIT_CAP,

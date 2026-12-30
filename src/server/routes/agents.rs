@@ -642,8 +642,8 @@ async fn submit_handoff(
                 .await
                 .map_err(refuse)?;
             requester = Some(target);
-            let text = routing_prompt.unwrap_or_else(|| body.prompt.clone());
-            to_agent_id = handoff::pick_agent(pool, from, text).await?;
+            let text = routing_prompt.as_deref().unwrap_or(&body.prompt);
+            to_agent_id = handoff::pick_agent(pool, from, text.to_owned()).await?;
             if body.select_only {
                 return Ok(ok(json!({"ok":true,"to_agent_id":to_agent_id})));
             }
@@ -692,6 +692,8 @@ async fn submit_handoff(
         if let Some(d) = &prepared.delegation {
             terms.requester_channel = d.origin.requester_channel;
             terms.requester_provider = d.requester_provider.as_str().to_owned();
+            let task = respond::trimmed_nonempty(routing_prompt.as_deref());
+            terms.set_request(&body.prompt, task);
             if let Ok(automations) = Automations::new(state) {
                 terms.requester_user = automations.channel_user(terms.requester_channel).await;
             }
@@ -779,8 +781,8 @@ async fn submit_handoff(
             reused,
             ..
         } = requester;
-        if delegation.is_some() {
-            terms.set_request(&body.prompt);
+        if delegation.is_some() && terms.title.is_empty() {
+            terms.set_request(&body.prompt, None);
         }
         let header = body
             .prefix

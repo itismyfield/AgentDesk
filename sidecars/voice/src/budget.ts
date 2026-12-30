@@ -69,6 +69,8 @@ export function openVoiceDb(dir: string, exclusive = false) {
         CREATE TABLE voice_clips(text TEXT PRIMARY KEY, settings TEXT, pcm BLOB) STRICT;
         COMMIT`)
     }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('voice_log') WHERE name='title'").get())
+      db.exec('ALTER TABLE voice_log ADD COLUMN title TEXT')
     prune(db)
     return db
   } catch (error) { db.close(); throw error }
