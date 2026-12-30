@@ -2162,7 +2162,10 @@ async fn text_stop_remote_owner_answers_once_through_forwarding_pg() {
                         holder
                     );
                     assert_eq!(headers["x-agentdesk-forwarded-by"].to_str().unwrap(), local);
-                    assert_eq!(body, serde_json::json!({"force": false}));
+                    assert_eq!(
+                        body,
+                        serde_json::json!({"force": false, "discord_stop": true})
+                    );
                     seen.fetch_add(1, Ordering::SeqCst);
                     axum::Json(
                         serde_json::json!({"ok": true, "outcome": "herdr", "delivery": "sent"}),
