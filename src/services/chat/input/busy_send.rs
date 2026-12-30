@@ -180,8 +180,7 @@ pub async fn offered((receiver, data): (&Data, &Data), live: &LiveText<'_>) -> b
         && !crate::db::agents::channel_snapshot(pool, live.channel_id.get())
             .await
             .is_ok_and(|s| {
-                s["previous"].is_null()
-                    && (s["provider"].is_null() || s["provider"] == p)
+                crate::db::agents::allows_channel_input(&s, p)
                     && s["reset"][p] != true
                     && s["read"][p]["from"].is_null()
             })

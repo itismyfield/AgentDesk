@@ -36,7 +36,7 @@ pub async fn admit_source(
         {
             let state: serde_json::Value =
                 serde_json::from_str(&raw).map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
-            if state["provider"] != input.provider.as_str() || !state["previous"].is_null() {
+            if !crate::db::agents::allows_channel_input(&state, input.provider.as_str()) {
                 return Err(sqlx::Error::Protocol(
                     "channel AI assignment changed before start".into(),
                 ));

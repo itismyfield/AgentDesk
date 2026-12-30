@@ -213,12 +213,15 @@ impl ClearReport {
         self.discarded = counted.then(|| {
             let not_waiting = &cleared.persistence.not_waiting;
             let retained = &cleared.retained_message_ids;
-            cleared
-                .discarded_message_ids
-                .iter()
-                .filter(|id| !not_waiting.contains(id) && !retained.contains(id))
-                .copied()
-                .collect()
+            let mut ids = self.discarded.take().unwrap_or_default();
+            ids.extend(
+                cleared
+                    .discarded_message_ids
+                    .iter()
+                    .filter(|id| !not_waiting.contains(id) && !retained.contains(id))
+                    .copied(),
+            );
+            ids
         });
     }
 

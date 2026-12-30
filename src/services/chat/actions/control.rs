@@ -56,7 +56,7 @@ impl SharedData {
             return false;
         };
         let p = self.provider.as_str();
-        if !state["previous"].is_null() || !state["provider"].is_null() && state["provider"] != p {
+        if !crate::db::agents::allows_channel_input(&state, p) {
             return false;
         }
         if !starting || state["reset"][p] != true {
@@ -189,7 +189,6 @@ async fn clear_with_audit(
         let result = lookup.await;
         result?
     };
-    let waiting_discarded = report.discarded.take();
     if checked {
         anyhow::ensure!(!pending, "작업 종료 대기 중");
         let pool = pool.ok_or_else(|| anyhow::anyhow!("작업 종료 대기 중"))?;
@@ -199,7 +198,7 @@ async fn clear_with_audit(
         session.clear_provider_session();
         session.history.clear();
         session.cleared = true;
-        report.discarded = Some(waiting_discarded.unwrap_or_default());
+        report.discarded.get_or_insert_default();
         report.conversation_reset = true;
         return Ok(report);
     }
@@ -219,10 +218,14 @@ async fn clear_with_audit(
     {
         match result {
             Ok(progress) => {
-                report = ClearReport {
-                    channel_id: id,
-                    ..ClearReport::from_native(&progress)
+                let mut native = ClearReport::from_native(&progress);
+                native.channel_id = id;
+                native.retried.extend(report.retried);
+                native.failed.extend(report.failed);
+                if let (Some(ids), Some(waiting)) = (&mut native.discarded, report.discarded) {
+                    ids.extend(waiting);
                 }
+                report = native;
             }
             Err(detail) => {
                 report.native_completion = Some(false);
@@ -298,9 +301,6 @@ async fn clear_with_audit(
             saturating_decrement_global_active(shared);
         }
         report.absorb(&cleared);
-        if let (Some(ids), Some(waiting)) = (&mut report.discarded, waiting_discarded) {
-            ids.extend(waiting);
-        }
         cleared.removed_token
     };
     #[cfg(unix)]

@@ -123,6 +123,9 @@ pub(super) async fn handle_model_picker_interaction(
     };
     let current = selected.as_ref().unwrap_or(data);
     let provider = current.provider.clone();
+    if action != ModelPickerAction::Cancel && provider != state_snapshot.provider {
+        return private_followup(ctx, component, EXPIRED).await;
+    }
     let notice = match action {
         ModelPickerAction::Select => {
             let Some(selected) = selected_string_value(&component.data.kind) else {

@@ -475,6 +475,12 @@ pub async fn channel_selection(
     selection_from(&channel_snapshot(pool, channel).await?)
 }
 
+pub fn allows_channel_input(state: &Value, provider: &str) -> bool {
+    state.is_object()
+        && state["previous"].is_null()
+        && (state["provider"].is_null() || state["provider"] == provider)
+}
+
 pub fn selection_from(state: &Value) -> Result<Option<(ProviderKind, Option<ProviderKind>)>> {
     if state["provider"].is_null() {
         return Ok(None);

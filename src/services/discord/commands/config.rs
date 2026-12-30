@@ -190,7 +190,7 @@ pub(in crate::services::chat) fn remember_model_picker_pending(
     message_id: MessageId,
     owner_user_id: UserId,
     target_channel_id: ChannelId,
-    pending_model: Option<String>,
+    provider: ProviderKind,
 ) {
     prune_model_picker_pending(shared);
     shared.overrides.model_picker_pending.insert(
@@ -198,7 +198,8 @@ pub(in crate::services::chat) fn remember_model_picker_pending(
         super::super::ModelPickerPendingState {
             owner_user_id,
             target_channel_id,
-            pending_model,
+            provider,
+            pending_model: None,
             updated_at: Instant::now(),
         },
     );

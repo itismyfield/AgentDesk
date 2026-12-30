@@ -462,7 +462,10 @@ async fn clear(
     pick: &NodePickerPending,
 ) -> IdleResult {
     let shared = runtime.1;
-    if old == crate::services::cluster::node_registry::resolve_self_instance_id_without_config() {
+    let local = crate::config::session_hosts::local_node().unwrap_or_else(
+        crate::services::cluster::node_registry::resolve_self_instance_id_without_config,
+    );
+    if old == local {
         return targets.run(runtime, &pick.owner.to_string()).await;
     }
     let channel = pick.target_channel_id;

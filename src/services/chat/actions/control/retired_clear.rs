@@ -54,6 +54,13 @@ pub(super) async fn clear(
     .await;
     let reason = original_execution(shared, channel).await.err();
     discard_waiting(shared, provider, channel, report).await;
+    {
+        let mut core = shared.core.lock().await;
+        if let Some(session) = core.sessions.get_mut(&channel) {
+            session.history.clear();
+            session.pending_uploads.clear();
+        }
+    }
     if via_parent.is_some() {
         use super::clear_teardown::{HostedEnd, end_hosted};
         if reason.is_some() || guard.is_none() {
@@ -206,11 +213,6 @@ pub(super) async fn discard_waiting(
             report.discarded = None;
             report.fail("mailbox_discard", "mailbox unavailable");
         }
-    }
-    let mut core = shared.core.lock().await;
-    if let Some(session) = core.sessions.get_mut(&channel) {
-        session.history.clear();
-        session.pending_uploads.clear();
     }
 }
 

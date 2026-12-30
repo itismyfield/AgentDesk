@@ -42,7 +42,14 @@ impl Rig {
     }
 
     async fn new_for_channel(name: &str) -> Self {
-        Self::network(name, Network::default()).await
+        Self::network(
+            name,
+            Network {
+                payload: true,
+                ..Network::default()
+            },
+        )
+        .await
     }
 
     async fn network(name: &str, network: Network) -> Self {

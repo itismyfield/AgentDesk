@@ -115,6 +115,13 @@ pub(super) fn match_text_command_for(text: &str, test_instance: bool) -> Option<
         .map(|&(name, replacement)| TextCommandMatch::Retired(name, replacement))
 }
 
+pub(in crate::services::chat) fn is_stop_command(text: &str) -> bool {
+    matches!(
+        match_text_command_for(without_leading_mention(text), false),
+        Some(TextCommandMatch::Kept(TextCommand::Stop))
+    )
+}
+
 pub fn is_text_command(text: &str) -> bool {
     match_text_command(without_leading_mention(text)).is_some()
 }

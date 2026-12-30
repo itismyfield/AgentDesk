@@ -540,14 +540,17 @@ pub async fn start_reserved_headless_turn_admitted(
         Err(refused) => {
             *owner = start.owner.take();
             unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
+            if let Unprepared::Rejected(reason @ Unprepared::UPLOAD_REJECTED) = refused {
+                if let Some(owner) = owner.take() {
+                    owner.hold_before_submit("upload_rejected").await;
+                }
+                return Err(HeadlessTurnStartError::SetupFailed(reason.into()));
+            }
             if let Some(owner) = owner.take() {
                 refused.settle(owner, io, channel_id).await;
             }
             return Err(match refused {
                 Unprepared::Retry(error) => HeadlessTurnStartError::Internal(error),
-                Unprepared::Rejected(reason @ Unprepared::UPLOAD_REJECTED) => {
-                    HeadlessTurnStartError::SetupFailed(reason.into())
-                }
                 Unprepared::Rejected(reason) => {
                     HeadlessTurnStartError::InvalidTarget(reason.into())
                 }

@@ -316,7 +316,8 @@ pub async fn handle_event(
                 return Ok(());
             }
             if observation.validate(receiver,&*data.shared.settings.read().await,Some(false)).is_err(){return Ok(())}
-            let selected=data.selected(channel_id,observation.effective_channel_id(),new_message.content.trim().eq_ignore_ascii_case("!stop")).await?;
+            let stop = actions::text_command_match::is_stop_command(new_message.content.trim());
+            let selected = data.selected(channel_id, observation.effective_channel_id(), stop).await?;
             let data=selected.as_ref().unwrap_or(data);
             let mut dispatch_ctx;
             let (ctx,current_bot_id)=if selected.is_some(){
@@ -419,9 +420,10 @@ pub async fn handle_event(
             let taken =
                 busy_inject::already_taken(&data.provider, channel_id, parent, original);
             source.finish(if taken { "already_taken" } else { "available" });
-            if taken || (if let Some(pool)=&data.shared.pg_pool {
-                crate::db::turns::discord_input_recorded(pool,channel_id.get(),original.get()).await?
-            }else{false}) {
+            if taken || match &data.shared.pg_pool {
+                Some(pool) if !stop => crate::db::turns::discord_input_recorded(pool, channel_id.get(), original.get()).await?,
+                _ => false,
+            } {
                 return Ok(());
             }
             let forwarded = forwarded_message(new_message);

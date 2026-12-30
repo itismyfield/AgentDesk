@@ -57,7 +57,7 @@ pub(in crate::services::chat) async fn cmd_model(ctx: Context<'_>) -> Result<(),
         ids::message_id(posted.id),
         user_id,
         channel_id,
-        None,
+        provider.clone(),
     );
     Ok(())
 }
