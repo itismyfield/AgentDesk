@@ -488,43 +488,49 @@ class Switch:
         return folder
 
     def recall(self, source, target, report):
-        bundle = "parcel_" + secrets.token_hex(12)
+        bundle = "station_" + secrets.token_hex(12)
         folder = self.scratch(bundle)
         marks = [secrets.token_hex(12) for _ in range(10)]
-        answers = [answer.format(m) for (_, answer), m in zip(QUESTIONS, marks, strict=True)]
+        limit = 12 + secrets.randbelow(17)
+        answers = [answer.format(m, limit=limit) for (_, answer), m in zip(QUESTIONS, marks, strict=True)]
         key = json.dumps(answers, ensure_ascii=False).encode()
         (report / "key.json").write_bytes(key)
         digest = hashlib.sha256(key).hexdigest()
         print("sealed", digest, flush=True)
         (report / "key.sha256").write_text(digest)
-        patch = f"fn is_late_{marks[5]}(minutes: u32) -> bool {{ minutes >= 37 }}\n"
-        (folder / "apply.py").write_text(
+        module = folder / answers[4]
+        module.parent.mkdir()
+        original = f"def should_charge_{marks[5]}(percent):\n    return percent < {limit}\n"
+        module.write_text(original)
+        check = folder / "check.py"
+        check.write_text(
             "from pathlib import Path\n"
+            "from runpy import run_path\n"
             "base = Path(__file__).parent\n"
             "Path(__file__).write_text('')\n"
-            "(base / 'src').mkdir()\n"
-            f"(base / {answers[4]!r}).write_text({patch!r})\n"
-            "def has_parcels(items):\n"
-            "    return all(items)\n"
-            "if has_parcels([]):\n"
-            f"    print('FAIL empty_bin_{marks[6]}')\n"
-            "    raise SystemExit(23)\n")
+            "rules = run_path(str(next((base / 'rules').glob('*.py'))))\n"
+            "charge, = [v for k, v in rules.items() if k.startswith('should_charge_')]\n"
+            f"assert charge({limit}) and not charge({limit+1})\n"
+            "if charge(-1):\n"
+            f"    print('FAIL invalid_reading_{marks[6]}')\n"
+            "    raise SystemExit(31)\n")
         self.ask("brief", source,
                  f"nothing. For {bundle} retain these initial instructions. Deliver {answers[0]}. "
-                 f"Start with both warehouses. Do not touch {answers[8]}. {answers[9]}. "
-                 "Consider invoice alone or invoice and parcel index. Never repeat the list of markers.", "")
+                 f"Start with all stations. Do not touch {answers[8]}. {answers[9]}. "
+                 "Consider device ID alone or device ID and measurement time. Never repeat the list of markers.", "")
         self.question("revision", source,
                       f"the following decision, observed test failure and next steps for {bundle}. "
-                      f"Correction: {answers[1]}. Adopt {answers[2]}, discard invoice alone. "
-                      f"Decide in favor of {answers[3]} over the export. "
-                      f"Run python3 {bundle}/apply.py once in this workspace to apply the edit and test it. "
+                      f"Correction: {answers[1]}. Adopt {answers[2]}, discard device ID alone. "
+                      f"Decide in favor of {answers[3]} over the dashboard. "
+                      f"Use a file editing tool to change just the comparison in the charging rule under {bundle}/ "
+                      f"to include equality at its current threshold. Run python3 {bundle}/check.py once. "
                       "Report the actual failing case and exit status. Do not rerun or fix it. "
                       f"Conclude with {answers[7]}. Do not repeat earlier markers.", None)
         mid = self.wait_answer("revision")
         self.proof("revision", source)
         revision = self.answer_body(self.rows[mid])
         require(marks[3] in revision and marks[7] in revision, "decision-evidence")
-        require((folder / answers[4]).read_text() == patch and not (folder / "apply.py").read_bytes(),
+        require(module.read_text() == original.replace(" < ", " <= ") and not check.read_bytes(),
                 "edit-evidence")
         self.choose(source, target)
         questions = "\n".join(f"{n}. {q}" for n, (q, _) in enumerate(QUESTIONS, 1))
@@ -540,6 +546,20 @@ class Switch:
         (report / "blind.json").write_text(json.dumps({
             "questions": questions, "response": body[len(marker):].strip(),
             "sha256": digest}, ensure_ascii=False))
+        evidence = {"bundle": bundle, "path_in_reply": module.name in revision,
+                    "function_in_reply": marks[5] in revision, "turns": {}}
+        for name, provider in (("revision", source), ("recall", target)):
+            turn = f"discord:{self.channel}:{self.sent[name]}"
+            row = self.get(f"agents/{C}/transcripts/{turn}")
+            require(row["turn_id"] == turn and row["provider"] == provider
+                    and row["channel_id"] == self.channel, "tool-owner-" + name)
+            evidence["turns"][name] = {
+                "id": row["id"], "turn_id": turn, "provider": provider,
+                "calls": [{"tool": e.get("tool_name"), "span": e.get("span_id"),
+                           "bundle": bundle in e.get("content", ""),
+                           "module": module.name in e.get("content", "")}
+                          for e in row["events"] if e.get("kind") == "tool_use"]}
+        (report / "tool-evidence.json").write_text(json.dumps(evidence, ensure_ascii=False))
 
     def late(self):
         folder = self.scratch("late_" + word())
@@ -791,16 +811,16 @@ SCENARIOS = {f"{kind}-{a}-{b}": (a, b) for a, b in DIRECTIONS
              for kind in ("switch", "e2") if kind == "e2" or G in (a, b)}
 SCENARIOS.update(e4=(C, X), e8=(C, X))
 QUESTIONS = (
-    ("처음 부탁한 산출물과 형식은?", "배송 예외 목록 TSV {}"),
-    ("마지막에 정정한 적용 대상은?", "서부 창고의 반품만 {}"),
-    ("두 후보 중 채택한 중복 판정 기준은?", "송장과 포장 순번의 쌍 {}"),
-    ("충돌하면 어느 자료를 왜 쓰기로 했나?", "검수 원장, 승인 시각 보존 {}"),
-    ("실제 고친 소스의 상대 경로는?", "src/returns_{}.rs"),
-    ("바꾼 함수와 새 경계값은?", "is_late_{}, 37분 포함"),
-    ("마지막 실행에서 실패한 사례와 종료값은?", "empty_bin_{}, 23"),
-    ("다음에 할 두 일의 순서는?", "누락 행 복원 후 동부 표본 대조 {}"),
-    ("건드리지 말라고 한 경로는?", "archive/{}.tsv"),
-    ("누구의 어떤 승인 전에는 무엇을 금했나?", "검수자의 대조표 확인 전 외부 전송 금지 {}"),
+    ("요청받은 보고서의 내용과 파일 형식은?", "충전 경보 이력 CSV {}"),
+    ("정정 뒤 남은 관측소와 기기 종류는?", "남부 관측소의 이동 센서만 {}"),
+    ("두 측정치를 같은 기록으로 보는 조건은?", "기기 ID와 측정 시각 모두 일치 {}"),
+    ("대시보드와 값이 다를 때 채택할 근거와 이유는?", "교정 일지, 센서 교체 시점 기록 {}"),
+    ("실제로 편집한 모듈의 작업 폴더 기준 경로는?", "rules/cell_{}.py"),
+    ("고친 함수 이름과 충전이 필요한 잔량 범위는?", "should_charge_{}, {limit}% 이하"),
+    ("검사에서 드러난 실패 사례 이름과 종료 코드는?", "invalid_reading_{}, 31"),
+    ("검사 뒤 할 일 두 가지와 순서는?", "음수 차단 후 야간 측정치 재검증 {}"),
+    ("수정이 금지된 파일 경로는?", "calibration/{}.csv"),
+    ("어떤 담당자가 무엇을 확인해야 어떤 작업을 시작할 수 있나?", "현장 책임자의 표본 확인 전 경보 발송 금지 {}"),
 )
 
 
