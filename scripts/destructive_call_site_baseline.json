@@ -119,6 +119,7 @@
       "files": {
         "src/server/routes/e2e_control.rs": 1,
         "src/services/chat/e2e/control.rs": 2,
+        "src/services/discord/button_cards/owned_messages.rs": 1,
         "src/services/discord/http.rs": 2,
         "src/services/discord/outbound/transport.rs": 1
       }

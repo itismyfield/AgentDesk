@@ -720,7 +720,8 @@ async fn a_judge_of_drafts_reads_and_answers_by_draft_even_when_one_is_left_pg()
     let (status, refused) = world.submit(&turn, &ambiguous).await;
     assert_eq!(status, 422);
     assert_eq!(refused["context"]["reason"], "candidates_mismatch");
-    let made = json!({"status": "ok", "candidates": [draft]});
+    let made = world.work(&turn).await["submit"].take();
+    let doc = made["candidates"][0]["outputs"]["doc"].clone();
     world.report(&turn, made).await;
 
     let given = world.called("check-fix", 1).await[0]["runs"][0].take();
@@ -735,9 +736,7 @@ async fn a_judge_of_drafts_reads_and_answers_by_draft_even_when_one_is_left_pg()
     let form = world.site.get(&path).await["work"]["submit"].take();
     let asked: Vec<_> = form["candidates"].as_object().unwrap().keys().collect();
     assert_eq!(asked, [name]);
-    assert_eq!(form["pick"], "");
-    let marks = json!({(name): {"measures": {"score": 1}}});
-    world.answers("check-fix", &json!({"status": "ok", "candidates": marks}));
+    world.answers("check-fix", &form);
     world.lift("check-fix.hold");
     let question = world.question("code", "fix").await;
     world.decide(&question, Some("pick")).await;
@@ -2059,6 +2058,7 @@ async fn a_judge_sees_item_acceptance_but_answers_only_listed_criteria_pg() {
     let marks = work["submit"]["criteria"].as_array().unwrap();
     assert_eq!(marks.len(), 1);
     assert_eq!(marks[0]["id"], "proof");
+    world.report(&turn, work["submit"].clone()).await;
     world.close(server).await;
 }
 

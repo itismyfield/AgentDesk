@@ -18,10 +18,10 @@ use super::provider_choice::{AgentProviderChannels, ProviderChoice, ProviderRout
 use super::run_diagnostics::{self, RunEntryPath};
 use super::runtime::{RoutineRunOutcome, execute_claimed_script_run};
 use super::store::{
-    ClaimedRoutineRun, HookClaim, NewRoutine, RoutineLifecycle, RoutinePatch, RoutineRecord,
-    RoutineRequester, RoutineRunDayCounts, RoutineRunRecord, RoutineRunSearchRecord, RoutineStore,
-    RunPlacement, hook_token_hash, is_resume_routine_requires_next_due_at, source_message_channel,
-    validate_routine_schedule,
+    ClaimedRoutineRun, DetachOutcome, HookClaim, NewRoutine, RoutineLifecycle, RoutinePatch,
+    RoutineRecord, RoutineRequester, RoutineRunDayCounts, RoutineRunRecord, RoutineRunSearchRecord,
+    RoutineRunSummary, RoutineStore, RunPlacement, hook_token_hash,
+    is_resume_routine_requires_next_due_at, source_message_channel, validate_routine_schedule,
 };
 use super::{builtin_check, script_refs};
 use crate::config::RoutinesConfig;
@@ -63,6 +63,8 @@ pub struct AttachRoutineBody {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchRoutineBody {
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    wake_on_check: Option<bool>,
     #[serde(default, deserialize_with = "required_name")]
     pub name: Option<String>,
     #[serde(default, deserialize_with = "description_patch")]
@@ -273,7 +275,8 @@ pub struct RoutineListItem {
     #[cfg_attr(feature = "dashboard-ts", ts(skip))]
     #[serde(flatten)]
     execution: Option<ExecutionProjection>,
-    last_run: Option<RoutineRunRecord>,
+    #[cfg_attr(feature = "dashboard-ts", ts(inline))]
+    last_run: Option<RoutineRunSummary>,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -333,7 +336,7 @@ impl<'a> Routines<'a> {
     ) -> RequestResult<Vec<RoutineListItem>> {
         let routines = self.store.list_routines(agent_id, status, caller).await?;
         let ids: Vec<String> = routines.iter().map(|routine| routine.id.clone()).collect();
-        let mut last_runs: HashMap<String, RoutineRunRecord> = self
+        let mut last_runs: HashMap<String, RoutineRunSummary> = self
             .store
             .latest_runs(&ids)
             .await?
@@ -467,6 +470,34 @@ impl<'a> Routines<'a> {
         bot_http: &dyn RoutineBotHttpPort,
     ) -> RequestResult<bool> {
         Ok(self.store.local_watch_receipt(run, bot_http).await?)
+    }
+
+    async fn resolve_wake(
+        &self,
+        script: Option<&str>,
+        requested: Option<bool>,
+        stored: Option<bool>,
+    ) -> RequestResult<bool> {
+        let fallback = stored.or(requested).unwrap_or(false);
+        let (wake, source) = if let Some(name) = script.filter(|s| !builtin_check::recognizes(s))
+            && let Some(script) = self.load_scripts().await?.get_script(name)?
+        {
+            let declared = super::loader::declares_wake(&script.metadata);
+            (declared, "script metadata.check.wake_on_check")
+        } else {
+            (fallback, "stored wake_on_check")
+        };
+        if let Some(saved) = stored.filter(|&value| value != wake) {
+            return Err(invalid(format!(
+                "stored wake_on_check={saved} but {source}={wake}. Restore the script declaration to {saved} or register a new routine."
+            )));
+        }
+        if let Some(value) = requested.filter(|&value| value != wake) {
+            return Err(invalid(format!(
+                "request wake_on_check={value} but {source}={wake}. Please omit wake_on_check or set it to {wake}."
+            )));
+        }
+        Ok(wake)
     }
 
     pub async fn attach<E, F>(
@@ -617,7 +648,9 @@ impl<'a> Routines<'a> {
         let mut lifecycle = RoutineLifecycle {
             requester,
             check_state: None,
-            wake_on_check: body.wake_on_check.unwrap_or(false),
+            wake_on_check: self
+                .resolve_wake(script_ref.as_deref(), body.wake_on_check, None)
+                .await?,
             one_shot: body.one_shot.unwrap_or(false),
             expires_at: body.expires_at,
         };
@@ -717,6 +750,9 @@ impl<'a> Routines<'a> {
             .await?
             .remove(&routine_id)
             .ok_or_else(|| missing_routine("", &routine_id))?;
+        let script = current.script_ref.as_deref();
+        self.resolve_wake(script, body.wake_on_check, Some(current.wake_on_check))
+            .await?;
         let execution_definition = definition_for_patch(
             body.execution_mode.as_ref().map(|value| value.as_deref()),
             body.runner.as_ref().map(Option::as_ref),
@@ -767,12 +803,13 @@ impl<'a> Routines<'a> {
     }
 
     pub async fn detach(&self, routine_id: &str, caller: RoutineRequester) -> RequestResult<()> {
-        if !self.store.detach_routine(routine_id, caller).await? {
-            return Err(RoutineRequestError::Conflict(format!(
-                "routine {routine_id} is missing, already detached, or currently running"
-            )));
-        }
-        Ok(())
+        let reason = match self.store.detach_routine(routine_id, caller).await? {
+            DetachOutcome::Detached => return Ok(()),
+            DetachOutcome::Missing => "routine_missing",
+            DetachOutcome::AlreadyDetached => "routine_already_detached",
+            DetachOutcome::Running => "routine_running",
+        };
+        Err(RoutineRequestError::Conflict(reason.into()))
     }
 
     pub async fn run_now_placement(&self, routine_id: &str) -> RequestResult<RunPlacement> {

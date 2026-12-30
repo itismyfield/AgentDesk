@@ -474,16 +474,15 @@ impl Projection for AgyProjection {
         steering::delivered(&mut tx, lease.key, execution, &receipt, usage)
             .await
             .map_err(|error| error.to_string())?;
-        let mut pending = Vec::new();
+        let context = ApiFrictionRecordContext {
+            channel_id: channel,
+            session_key: session_key.as_deref(),
+            provider,
+            turn_id: &turn,
+        };
+        store_api_friction_reports(&mut tx, &context, &friction).await?;
         let (mut measured, mut recorded) = (None, None);
         if let Some((ended, role)) = &completed {
-            let context = ApiFrictionRecordContext {
-                channel_id: channel,
-                session_key: ended.session_key.as_deref(),
-                provider,
-                turn_id: Some(&turn),
-            };
-            pending = store_api_friction_reports(&mut tx, &context, &friction.reports).await?;
             if !stopped {
                 measured = crate::db::turns::measure_turn_receipt(&mut tx, &receipt)
                     .await
@@ -527,7 +526,7 @@ impl Projection for AgyProjection {
                 &ended,
                 &role,
                 None,
-                (friction, pending),
+                friction.cleaned_response,
                 events.as_deref().unwrap_or_default(),
             ))
             .await;

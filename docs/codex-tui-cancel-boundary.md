@@ -35,10 +35,11 @@ the submission on an idle prompt. Unverified versions keep the existing
 interrupt too. Steering with a new message, switching modes and server
 cancellation never request this extra command.
 
-A notice such as “이 대화에서 돌던 명령 2개도 함께 멈췄어요.” reports the
-decrease in live command sessions observed between Escape and the check
-after submission. If the number is unknown or unchanged, the usual notice
-stays in place. Use `/ps` at the empty Codex prompt to check what is still
+A notice such as “이 대화에서 돌던 명령 2개도 함께 멈췄어요.” counts commands
+observed before Escape only when all have exited and no commands remain.
+The reply and cancellation card share this result. If a command is still
+running or the count is unknown, both keep their usual wording.
+Use `/ps` at the empty Codex prompt to check what is still
 running. If there is no active turn, you can enter `/stop` there yourself
 to close all remaining background terminals.
 

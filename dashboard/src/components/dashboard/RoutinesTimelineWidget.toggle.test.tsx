@@ -134,12 +134,14 @@ describe("RoutinesTimelineWidget pause and resume", () => {
   it("drills into KST archive days across a month boundary without stale runs or lost focus", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-12-31T15:05:30Z"));
-    const routines = [routine("late", "enabled"), routine("early", "paused")];
-    api.getRoutines.mockImplementation(async (filter) => routines.filter((row) => !filter || row.status === filter.status));
+    const routines = [routine("late", "enabled"), routine("early", "paused"), routine("gone", "detached")];
+    api.getRoutines.mockImplementation(async (filter) =>
+      routines.filter((row) => filter ? row.status === filter.status : row.status !== "detached"));
     const late = "2026-12-31", early = "2027-01-01";
     const runs = [
       { id: "a", routine_id: "late", name: "late", started_at: "2026-12-31T14:55:00Z", status: "succeeded", result_json: { outcome_summary: "월말 보고 완료" }, error: null },
       { id: "b", routine_id: "early", name: "early", started_at: "2026-12-31T14:54:00Z", status: "paused", result_json: null, error: null },
+      { id: "d", routine_id: "gone", name: "gone", started_at: "2026-12-31T14:53:00Z", status: "succeeded", result_json: null, error: null },
       { id: "c", routine_id: "early", name: "early", started_at: "2026-12-31T15:05:00Z", status: "error", result_json: null, error: "수집 실패" },
     ];
     const pending = deferred<Response>();
@@ -150,11 +152,11 @@ describe("RoutinesTimelineWidget pause and resume", () => {
       const days = [];
       for (let ms = Date.parse(from); ms <= Date.parse(to); ms += 86_400_000) {
         const key = new Date(ms).toISOString().slice(0, 10);
-        days.push({ date: key, total: key === late || key === early ? 2 : 0, succeeded: +(key === late),
+        days.push({ date: key, total: key === late ? 3 : key === early ? 2 : 0, succeeded: key === late ? 2 : 0,
           failed: key === early ? 2 : 0, interrupted: 0, paused: +(key === late) });
       }
       return Response.json({ timezone: "Asia/Seoul", from, to, date, days, limit: date === early ? 1 : 20,
-        runs: date === late ? runs.slice(0, 2) : date === early ? runs.slice(2) : [] });
+        runs: date === late ? runs.slice(0, 3) : date === early ? runs.slice(3) : [] });
     });
     vi.stubGlobal("fetch", async (path: string) => path === "/api/automations" ? Response.json({ global_stop: null }) : fetchArchive(path));
     const button = (label: string) => Array.from(container.querySelectorAll("button"))
@@ -169,7 +171,6 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     await click(button("켜짐")!);
     expect(api.getRoutines).toHaveBeenLastCalledWith({ status: "enabled" });
     await click(button("실행 기록")!);
-    expect(api.getRoutines).toHaveBeenLastCalledWith(undefined);
     expect(fetchArchive.mock.calls[0][0]).toBe("/api/routines/runs/archive?from=2027-01-01&to=2027-01-31");
     expect(day(early).getAttribute("aria-current")).toBe("date");
     expect(day(early).getAttribute("aria-label")).toContain("오류 2");
@@ -193,13 +194,21 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     expect(day(early).getAttribute("aria-pressed")).toBe("true");
     await click(button("주간")!);
     expect(container.textContent).toContain("활동 일수 2");
-    expect(container.textContent).toContain("완료 1");
+    expect(container.textContent).toContain("완료 2");
     await click(day(late));
     expect(container.textContent).toContain("23:55");
     expect(container.textContent).toContain("월말 보고 완료");
     expect(container.textContent).not.toContain("수집 실패");
     expect(archiveRun("late")).toBeDefined();
     expect(archiveRun("early")).toBeDefined();
+    const detached = archiveRun("gone");
+    expect(detached).toBeDefined();
+    expect(detached!.disabled).toBe(false);
+    await click(detached!);
+    expect(api.getRoutineRuns).toHaveBeenCalledWith("gone", 8);
+    const detail = document.querySelector("[role='dialog']")!;
+    expect(detail.textContent).toContain("작업 gone");
+    await click(detail.querySelector<HTMLButtonElement>("button[aria-label='상세 닫기']")!);
     await click(button("월간")!);
     expect(fetchArchive.mock.calls.at(-1)?.[0]).toBe("/api/routines/runs/archive?from=2026-12-01&to=2026-12-31&date=2026-12-31");
     await click(button("다음 기간")!);

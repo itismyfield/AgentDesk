@@ -1,7 +1,9 @@
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Utc};
 
-use super::{RoutineRunDayCounts, RoutineRunRecord, RoutineRunSearchRecord, RoutineStore};
+use super::{
+    RoutineRunDayCounts, RoutineRunRecord, RoutineRunSearchRecord, RoutineRunSummary, RoutineStore,
+};
 use crate::utils::api::clamp_api_limit;
 
 macro_rules! run_columns {
@@ -54,16 +56,16 @@ impl RoutineStore {
         .map_err(|e| anyhow!("list routine runs {routine_id}: {e}"))
     }
 
-    pub async fn latest_runs(&self, routine_ids: &[String]) -> Result<Vec<RoutineRunRecord>> {
-        sqlx::query_as(concat!(
-            "SELECT DISTINCT ON (routine_id) ",
-            run_columns!(),
-            r#"
-            FROM routine_runs
-            WHERE routine_id = ANY($1)
-            ORDER BY routine_id, started_at DESC, created_at DESC
-            "#
-        ))
+    pub async fn latest_runs(&self, routine_ids: &[String]) -> Result<Vec<RoutineRunSummary>> {
+        sqlx::query_as(
+            "SELECT DISTINCT ON (routine_id) id, routine_id, status, action, started_at,
+                    CASE WHEN result_json IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
+                        'reason', result_json->'reason', 'input_thread_id', result_json->'input_thread_id'
+                    )) END AS result_json
+             FROM routine_runs
+             WHERE routine_id = ANY($1)
+             ORDER BY routine_id, started_at DESC, created_at DESC"
+        )
         .bind(routine_ids)
         .fetch_all(&*self.pool)
         .await

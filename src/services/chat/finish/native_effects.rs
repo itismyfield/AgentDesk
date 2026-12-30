@@ -642,19 +642,18 @@ impl NativeEffectPorts<'_> {
                 .await?;
                 let usage = if let Some((payload, session, revision)) = completion {
                     let session = session.ok_or("native transcript source not captured")?;
-                    payload
-                        .persist_exact(
-                            self.shared,
-                            &turn,
-                            (owner, claim.attempt()),
-                            revision.as_ref(),
-                            NativeEnd {
-                                session: &session,
-                                outcome: terminal_outcome(claim.outcome().disposition),
-                                retired_host: ended,
-                            },
-                        )
-                        .await?;
+                    let persist = payload.persist_exact(
+                        self.shared,
+                        &turn,
+                        (owner, claim.attempt()),
+                        revision.as_ref(),
+                        NativeEnd {
+                            session: &session,
+                            outcome: terminal_outcome(claim.outcome().disposition),
+                            retired_host: ended,
+                        },
+                    );
+                    Box::pin(persist).await?;
                     if ended {
                         Default::default()
                     } else {

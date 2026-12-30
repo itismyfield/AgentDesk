@@ -60,6 +60,8 @@ pub(super) async fn policy_tick_loop(
     if !epoch.active(" before leader-epoch kickstart") {
         return;
     }
+    use crate::services::chat::pg_wakeup::{Topic, subscribe};
+    let mut reports = subscribe(pool, Topic::ApiFriction);
     let slo_pending = !run_leader_epoch_slo_api_friction_kickstart(epoch.pool).await;
     let mut ticks = tokio::time::interval(Duration::from_secs(30));
     ticks.tick().await;
@@ -68,7 +70,16 @@ pub(super) async fn policy_tick_loop(
         ..TickState::default()
     };
     loop {
-        ticks.tick().await;
+        tokio::select! {
+            _ = ticks.tick() => {},
+            _ = reports.changed() => {
+                if !epoch.active("") {
+                    break;
+                }
+                work(Work::Slo("report")).await;
+                continue;
+            }
+        }
         if !epoch.run_due(&mut state, &mut work).await {
             break;
         }

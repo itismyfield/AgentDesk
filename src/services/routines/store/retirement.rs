@@ -1,26 +1,37 @@
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 
-use super::RoutineStore;
+use super::{DetachOutcome, RoutineStore};
 
 impl RoutineStore {
     pub async fn detach_routine(
         &self,
         routine_id: &str,
         caller: super::RoutineRequester,
-    ) -> Result<bool> {
-        let result = sqlx::query(concat!(
-            "UPDATE routines SET status = 'detached', next_due_at = NULL, updated_at = NOW()
-             WHERE id = $4 AND status <> 'detached' AND in_flight_run_id IS NULL AND ",
-            requester_scope!()
+    ) -> Result<DetachOutcome> {
+        let row: Option<(bool, bool)> = sqlx::query_as(concat!(
+            "WITH target AS (
+                SELECT id, status, in_flight_run_id FROM routines WHERE id=$4 AND ",
+            requester_scope!(),
+            " FOR UPDATE
+             ), changed AS (
+                UPDATE routines r SET status='detached', next_due_at=NULL, updated_at=NOW()
+                FROM target t WHERE r.id=t.id AND t.status <> 'detached' AND t.in_flight_run_id IS NULL
+                RETURNING r.id
+             )
+             SELECT status='detached', EXISTS(SELECT FROM changed) FROM target"
         ))
         .bind(caller.channel_id)
         .bind(caller.agent_id)
         .bind(caller.user_id)
         .bind(routine_id)
-        .execute(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("detach routine {routine_id}: {e}"))?;
+        .fetch_optional(&*self.pool)
+        .await?;
 
-        Ok(result.rows_affected() == 1)
+        Ok(match row {
+            None => DetachOutcome::Missing,
+            Some((_, true)) => DetachOutcome::Detached,
+            Some((true, false)) => DetachOutcome::AlreadyDetached,
+            Some((false, false)) => DetachOutcome::Running,
+        })
     }
 }

@@ -30,6 +30,116 @@ fn on_escape(core: &FakeCore, case: &Case, events: &[(&str, &str)]) {
     }));
 }
 
+fn command_notices(partial: bool) -> (String, String) {
+    use crate::services::chat::actions::stop::command_text;
+    use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider};
+    use crate::services::tui_o::writer::pieces::{Derived, SummaryInputs, UnitDeriver};
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let mut notices = None;
+    with_cases(|case, runtime| {
+        if case.provider != ProviderKind::Codex {
+            return;
+        }
+        let mut provider = Command::new("python3")
+            .args([
+                "-u",
+                "-c",
+                r#"
+import fcntl, os, pty, subprocess, sys, termios
+master, slave = pty.openpty()
+os.setsid()
+fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+partial = sys.argv[1] == "true"
+jobs = [subprocess.Popen(["/bin/cat"], stdin=subprocess.PIPE, start_new_session=partial)
+        for _ in range(2 if partial else 1)]
+sys.stdout.write("R")
+sys.stdin.read(1)
+jobs.pop().communicate()
+sys.stdout.write("D")
+sys.stdin.read()
+for job in jobs:
+    job.communicate()
+"#,
+            ])
+            .arg(partial.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut events = provider.stdout.take().unwrap();
+        let mut byte = [0];
+        events.read_exact(&mut byte).unwrap();
+        assert_eq!(&byte, b"R");
+        let core = FakeCore::start(HostKind::HerdrCore);
+        core.world().pid = Some(provider.id());
+        let mut record = case.record.clone();
+        let pool = case.shared.pg_pool.as_ref().unwrap();
+        let _hosts = runtime.block_on(core.take_over_stored(pool, &mut record, &[]));
+        on_escape(&core, case, &[("turn_aborted", "turn-a")]);
+        let mut escape = core.world().on_key.take().unwrap();
+        let mut input = provider.stdin.take().unwrap();
+        core.world().on_key = Some(Box::new(move |pane, key| {
+            if key == "esc" {
+                input.write_all(b"E").unwrap();
+                events.read_exact(&mut byte).unwrap();
+                assert_eq!(&byte, b"D");
+            }
+            escape(pane, key);
+        }));
+        let stop = user_stop(case, runtime, "!stop");
+        core.world().on_key = None;
+        assert!(provider.wait().unwrap().success());
+        let mut writer = UnitDeriver::new(case.channel.get(), ShadowProvider::Codex)
+            .with_turn_summary(SummaryInputs {
+                turn_marks: Default::default(),
+                disposed: Default::default(),
+                context_window: None,
+            });
+        let mut derive = |kind: &str| {
+            let row = json!({"type":"event_msg","payload":{"type":kind,"turn_id":"turn-a"}});
+            writer.derive(&CapturedRecord {
+                start: 0,
+                end: 1,
+                line: serde_json::to_vec(&row).unwrap(),
+            })
+        };
+        derive("task_started");
+        let work = derive("turn_aborted");
+        let [Derived::Piece(card)] = work.as_slice() else {
+            panic!("missing cancellation card: {work:?}");
+        };
+        notices = Some((
+            command_text(&super::CommandStop::Hosted(stop)),
+            card.payload.clone(),
+        ));
+    });
+    notices.unwrap()
+}
+
+#[test]
+fn foreground_command_exiting_on_escape_is_counted_in_both_notices() {
+    let (reply, card) = command_notices(false);
+    for notice in [reply, card] {
+        assert!(
+            notice.contains("이 대화에서 돌던 명령 1개도 함께 멈췄어요."),
+            "{notice}"
+        );
+        assert!(!notice.contains("남아 있을 수 있어요"), "{notice}");
+    }
+}
+
+#[test]
+fn one_command_still_running_keeps_the_warning_and_no_count() {
+    let (reply, card) = command_notices(true);
+    assert_eq!(
+        reply,
+        "작업을 멈춰 달라고 요청했어요. 멈추면 알려 드릴게요."
+    );
+    assert_eq!(card, crate::services::turn_summary_line::CANCELLED_MARK);
+}
+
 #[test]
 fn codex_user_stop_submits_one_command_even_after_a_second_press_or_lost_ack() {
     use crate::services::chat::actions::stop::run_slash_stop;

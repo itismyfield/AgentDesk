@@ -114,7 +114,7 @@ pub(super) struct CodexStopTurnIdentity {
     file: (u64, u64),
     started_at: u64,
     observed_end: u64,
-    turn_id: String,
+    pub(super) turn_id: String,
     pub(super) started_time: Option<chrono::DateTime<chrono::Utc>>,
     pub(super) opener: Option<String>,
     activity: Option<chrono::DateTime<chrono::Utc>>,
