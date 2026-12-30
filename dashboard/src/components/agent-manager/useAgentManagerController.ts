@@ -18,8 +18,6 @@ export type { AgentSortMode };
 const agentToForm = (agent: Agent): FormData => ({
   name: agent.name ?? "",
   name_ko: agent.name_ko ?? "",
-  name_ja: agent.name_ja ?? "",
-  name_zh: agent.name_zh ?? "",
   cli_provider: agent.cli_provider ?? "claude",
   avatar_emoji: agent.avatar_emoji ?? "🤖",
   personality: agent.personality ?? "",
@@ -111,8 +109,6 @@ export function useAgentManagerController({
       await api.updateAgent(agentModal.editAgent.id, {
         name: values.name.trim(),
         name_ko: values.name_ko.trim() || values.name.trim(),
-        name_ja: values.name_ja.trim() || undefined,
-        name_zh: values.name_zh.trim() || undefined,
         cli_provider: values.cli_provider,
         avatar_emoji: values.avatar_emoji,
         personality: values.personality.trim() || null,

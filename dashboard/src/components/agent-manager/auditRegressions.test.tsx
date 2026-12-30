@@ -54,7 +54,7 @@ describe("unlinked sessions after a cleanup", () => {
   });
 });
 
-it("lists a create dry-run conflict instead of failing to render", async () => {
+it("lists a dry-run conflict, drops it after an edit and retries only the preview", async () => {
   mocks.setup.mockResolvedValue({ ok: false, dry_run: true, errors: [{ step: "prompt", message: "template not found", kind: "conflict" }] });
   await act(async () => root.render(<AgentSetupWizard open mode="create" locale="ko" tr={ko} onClose={() => undefined} onDone={() => undefined} />));
   const wizard = () => document.querySelector<HTMLElement>('[data-testid="agent-setup-wizard"]')!;
@@ -70,7 +70,18 @@ it("lists a create dry-run conflict instead of failing to render", async () => {
   await type(wizard().querySelector<HTMLInputElement>("input")!, "123456789012345678");
   for (let step = 1; step < 5; step += 1) await click("다음");
   await click("미리 보기");
-  expect([...wizard().querySelectorAll("li")].map((li) => li.textContent)).toContain("template not found");
+  const listed = () => [...wizard().querySelectorAll("li")].map((li) => li.textContent);
+  expect(listed()).toContain("template not found");
+
+  for (let step = 1; step < 5; step += 1) await click("이전");
+  await type(wizard().querySelector<HTMLInputElement>("input")!, "123456789012345679");
+  for (let step = 1; step < 5; step += 1) await click("다음");
+  expect(listed()).not.toContain("template not found");
+
+  mocks.setup.mockReset().mockRejectedValue(new Error("offline"));
+  await click("미리 보기");
+  await click("다시 하기");
+  expect(mocks.setup.mock.calls.map(([body]) => body.dry_run)).toEqual([true, true]);
 });
 
 it("asks before closing a new-agent draft that has something in it", async () => {
