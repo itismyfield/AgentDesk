@@ -1,7 +1,7 @@
 stateDiagram-v2
     [*] --> Off
-    Off --> Off: 설정 없음 또는 기존 회신 사용 중
-    Off --> Read: 기존 받기 중지 확인과 전환 표식, 단독 잠금
+    Off --> Off: 설정 없음 또는 시험 인스턴스
+    Off --> Read: 채널 설정과 전환 표식, 단독 잠금
     Read --> Read: 미등록, 다른 계정, 단체, 문자, 반응 제외
     Read --> Select: 사람별 마지막 확정 위치 뒤의 허용된 한 건
     Select --> Select: 해당 서버 발신 확인 중 최대 3초

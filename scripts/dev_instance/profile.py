@@ -11,7 +11,6 @@ PROVIDERS = ("claude", "codex")
 ENV_FLAGS = {
     "ADK_TURN_PRESENCE_TAIL": {"0", "1"},
     "ADK_INTAKE_ROUTING_MODE": {"disabled", "observe", "enforce"},
-    "ADK_IMSG_OBLIGATIONS": {"0"},
 }
 CHANNEL_FLAG = "ADK_BUSY_INJECT_DISCORD_CHANNELS"
 FEATURE_KEYS = {"env", "tui_writer", "tui_turn", "preferred_node"}

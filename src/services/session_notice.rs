@@ -11,11 +11,7 @@ pub fn public_input(text: &str) -> &str {
         return "운영 알림";
     }
     let mut body = text;
-    for marker in [
-        "[/iMessage reply contract]",
-        "\n[감지 내용]\n",
-        "\n> [감지 내용]\n",
-    ] {
+    for marker in ["\n[감지 내용]\n", "\n> [감지 내용]\n"] {
         if let Some((_, output)) = body.split_once(marker) {
             body = output.trim_start();
         }
@@ -25,14 +21,6 @@ pub fn public_input(text: &str) -> &str {
             || footer.starts_with("📭 **회신 불필요 계약**"))
     {
         body = user;
-    }
-    for prefix in ["회신: python3 ", "답장 대상 원문: python3 "] {
-        if let Some((user, command)) = body.trim_end().rsplit_once('\n')
-            && command.trim_start_matches("> ").trim().starts_with(prefix)
-            && command.contains("imsg_reply.py")
-        {
-            body = user.trim_end();
-        }
     }
     body
 }
