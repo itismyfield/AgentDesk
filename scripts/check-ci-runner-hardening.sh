@@ -37,7 +37,7 @@ verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 verify_helper_hash scripts/ci/actions_supply_chain.rb 965108a92c571e701475f937ce6fed475a72e5b201b7c7a88b2fbd220fd1f42f || exit 1
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 682955f0c5347641eb0255c7e028d538961659bb6df7bc6324d59b1bcf79b4f5 || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb 9b7b9758b51c51c1f91e82d4510771c111000c8f3770d10ddc4df9d7d04e314d || exit 1
-verify_helper_hash scripts/ci/reuse_pr_sweep.py ba09d6a2969ff5966365b3492596e9e2eae96cbed2ef7e8949022f70915be66c || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py 33b86cf61dd93bcc64eb65e3aad68260929b59b424a720fbf1c64d24abf7a5bd || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 306d9945a4e74403f6a32378382748d80e9784f0e2253ce423d760ec3078d141 || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh c5bb4f10d6b2038167a50130d66aa04d1b1c9f503d9544eeff28976c4e13cd8f || exit 1
 verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1

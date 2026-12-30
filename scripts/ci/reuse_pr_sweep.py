@@ -308,8 +308,12 @@ def check_main_runs(repo, sha):
                     "CI Main job failed or unknown")
 
 
-def deploy(sha, number):
-    repo = "itismyfield/AgentDesk"
+def deploy_miss(stage, exc):
+    reason = str(exc) if type(exc) is ValueError else type(exc).__name__
+    print(f"DEPLOY_PR_CI_MISS {stage}: {reason}", file=sys.stderr)
+
+
+def lookup_deploy(repo, sha, number):
     require(valid_sha(sha) and re.fullmatch(r"[1-9][0-9]*", number), "invalid urgent target")
     pr = api(repo, f"pulls/{number}")
     require(valid_id(pr["number"]) and pr["number"] == int(number) and landed_pr(repo, sha, pr), "wrong merged PR")
@@ -320,14 +324,31 @@ def deploy(sha, number):
     for run_id, proof in source_artifacts(repo, tree):
         if proof["workflow_run"].get("head_sha") != head:
             continue
-        with tempfile.TemporaryDirectory() as directory:
-            run, _, _, context, _ = verify_source(repo, run_id, proof, tree, None, Path(directory))
-        if (run["path"] == PR_WORKFLOW and run["head_sha"] == head and context["pr"] == pr["number"]
-                and run["head_branch"] == pr["head"]["ref"]):
-            check_main_runs(repo, sha)
-            print(f"DEPLOY_PR_CI pr={number} run={run_id} target={sha} tree={tree}")
-            return
-    raise ValueError("no matching PR sweep")
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                run, _, _, context, _ = verify_source(repo, run_id, proof, tree, None, Path(directory))
+            require(run["path"] == PR_WORKFLOW and run["head_sha"] == head and context["pr"] == pr["number"]
+                    and run["head_branch"] == pr["head"]["ref"], "wrong PR sweep source")
+            return run_id, tree
+        except MISS as exc:
+            deploy_miss(f"candidate run={run_id}", exc)
+    raise ValueError(f"no matching PR sweep for tree={tree}")
+
+
+def deploy(sha, number):
+    repo = "itismyfield/AgentDesk"
+    try:
+        run_id, tree = lookup_deploy(repo, sha, number)
+    except MISS as exc:
+        deploy_miss("PR evidence", exc)
+        return 2
+    try:
+        check_main_runs(repo, sha)
+    except MISS as exc:
+        deploy_miss("CI Main", exc)
+        return 2 if isinstance(exc, subprocess.SubprocessError) else 1
+    print(f"DEPLOY_PR_CI pr={number} run={run_id} target={sha} tree={tree}")
+    return 0
 
 
 def main(command):
@@ -356,9 +377,6 @@ def main(command):
 
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "deploy":
-        try:
-            deploy(*sys.argv[2:])
-        except MISS:
-            sys.exit(1)
+        sys.exit(deploy(*sys.argv[2:]))
     else:
         main(sys.argv[1] if len(sys.argv) == 2 else "")
