@@ -17,6 +17,7 @@ import sys
 import tarfile
 import tempfile
 import textwrap
+import time
 import unittest
 import zipfile
 from unittest import mock
@@ -140,6 +141,9 @@ class ReleasePackagingTests(unittest.TestCase):
         self.comparisons = []
         linux = verification.LINUX
         self.site = Path(self.temp.name) / "release"
+        self.tools = Path(self.temp.name) / "tools"
+        self.tools.mkdir()
+        (self.tools / "git").symlink_to(shutil.which("git"))
         self.installed = self.site / "bin/agentdesk"
         self.installed.parent.mkdir(parents=True)
         self.installed.write_bytes(b"old executable")
@@ -157,7 +161,7 @@ class ReleasePackagingTests(unittest.TestCase):
             if self.fault == "slow-sync" and self.restarts:
                 raise subprocess.TimeoutExpired(args, kwargs["timeout"])
             return ""
-        stopped = self.fault.startswith("boot") and not self.restarts
+        stopped = self.fault.startswith("boot") and len(self.restarts) == self.before_boot
         if cmd == "systemd-notify":
             self.events.append(args[1])
             return ""
@@ -194,6 +198,8 @@ class ReleasePackagingTests(unittest.TestCase):
                               active_session_count=int(blocked), running_build=self.build))
             return dict(nodes=nodes)
         if cmd == "systemctl":
+            if args[2] == "daemon-reload":
+                return ""
             self.assertEqual(args[-1], "agentdesk-dcserver.service")
             if args[2] == "show":
                 return 0 if stopped else 123
@@ -201,7 +207,7 @@ class ReleasePackagingTests(unittest.TestCase):
             self.events.append(args[2])
             record = release_source.verified(release_source.sidecar(self.installed), self.installed)
             self.restarts.append(record["source_sha"])
-            boot = "first" if self.fault == "registration" else str(len(self.restarts))
+            boot = self.build["boot_id"] if self.fault == "registration" else str(len(self.restarts))
             self.build = dict(record, boot_id=boot)
             return ""
         if cmd == "git":
@@ -271,24 +277,32 @@ class ReleasePackagingTests(unittest.TestCase):
 
     def run_wsl(self, fault="", failure=None, *, refresh=False):
         self.fault = fault
+        self.before_boot = len(self.restarts)
         self.main = packaging.git(self.root, "rev-parse", "HEAD").strip()
         script = ROOT / "scripts/wsl-follow-release.sh"
         program = script.read_text().split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
-        env = dict(AGENTDESK_ROOT_DIR=str(self.site), AGENTDESK_WSL_HUB_URL="https://hub.invalid",
+        env = dict(HOME=self.temp.name, PATH=str(self.tools),
+                   AGENTDESK_ROOT_DIR=str(self.site), AGENTDESK_WSL_HUB_URL="https://hub.invalid",
                    AGENTDESK_WSL_MACS="mac1 mac2", AGENTDESK_WSL_NODE_ID="wsl")
         if fault.startswith("boot"):
             env["NOTIFY_SOCKET"] = "/fixture"
 
+        execute = subprocess.run
+
         def command(args, **kwargs):
+            if Path(args[0]).name in {"node", "bash"}:
+                return execute(args, **kwargs)
             result = self.wsl_call(args, **kwargs)
             return subprocess.CompletedProcess(args, 0, stdout=json.dumps(result))
 
         self.log = io.StringIO()
         argv = ["-", str(script.parent)] + (["--refresh-assets"] if refresh else [])
+        follower_time = mock.Mock(wraps=time)
+        follower_time.sleep.side_effect = (self.events.append("wait") for _ in range(64))
         with (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "argv", argv),
               mock.patch.object(sys, "stdout", self.log),
               mock.patch.object(sys, "path", sys.path.copy()), mock.patch.object(sys, "stderr", io.StringIO()),
-              mock.patch("time.sleep", side_effect=(self.events.append("wait") for _ in range(64))),
+              mock.patch.dict(sys.modules, time=follower_time),
               mock.patch.object(subprocess, "run", command),
               self.assertRaisesRegex(SystemExit, failure) if failure else nullcontext()):
             exec(compile(program, str(script), "exec"), {})
@@ -324,9 +338,11 @@ class ReleasePackagingTests(unittest.TestCase):
 
     def edit_during_wsl_wait(self, *, interrupt=False):
         self.wsl_fixture()
+        if interrupt:
+            self.run_wsl("reuse")
         guide = "prompts/agentdesk-runtime-guide.md"
         rules = "prompts/review-rules.md"
-        (self.site / "prompts").mkdir()
+        (self.site / "prompts").mkdir(exist_ok=True)
         shutil.copyfile(self.root / guide, self.site / guide)
         (self.root / guide).write_text("new guide")
         packaging.git(self.root, "add", guide)
@@ -368,11 +384,11 @@ class ReleasePackagingTests(unittest.TestCase):
                 os._exit(1)
         self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), -signal.SIGTERM)
         self.rollout = iter(())
-        self.target = self.old
+        self.target = self.restarts[-1]
         self.run_wsl("boot")
         self.assertEqual((self.site / guide).read_text(), "operator edit")
         self.assertEqual((self.site / rules).read_text(), "operator new file")
-        self.assertFalse(self.restarts)
+        self.assertEqual(self.restarts, [self.target])
 
     @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_slow_sync_after_registration_keeps_new_boot(self):
@@ -467,6 +483,68 @@ class ReleasePackagingTests(unittest.TestCase):
             ledger = json.loads((self.site / "runtime/install-assets.json").read_text())
             self.assertNotIn(f"dashboard/dist/assets/{old}.js", ledger)
             self.assertEqual(ledger["dashboard/dist/index.html"], packaging.sha256(live / "index.html"))
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_without_modern_node_keeps_server_available(self):
+        self.wsl_fixture()
+        self.run_wsl("boot")
+        self.assertEqual(self.restarts, [self.head])
+        env = self.site / "runtime/wsl-node.env"
+        self.assertIn("AGENTDESK_WSL_NODE_MISSING=1", env.read_text())
+        old = self.tools / "node"
+        old.write_text("#!/bin/sh\necho v18.19.1\n")
+        old.chmod(0o755)
+        self.run_wsl("reuse", refresh=True)
+        self.assertEqual(self.restarts, [self.head, self.head])
+        self.assertIn("AGENTDESK_WSL_NODE_MISSING=1", env.read_text())
+
+    @unittest.skipUnless(sys.platform == "linux" and os.getenv("WSL_ACP_SMOKE"), "ACP install smoke")
+    def test_wsl_follow_initializes_pinned_adapters(self):
+        self.wsl_fixture()
+        old = self.tools / "node"
+        old.write_text("#!/bin/sh\necho v18.19.1\n")
+        old.chmod(0o755)
+        path = os.pathsep.join([str(self.tools), os.environ["PATH"]])
+        failure = Path(self.temp.name) / "fail"
+        failure.mkdir()
+        (failure / "node").symlink_to(shutil.which("node"))
+        (failure / "npm").symlink_to("/bin/false")
+        self.tools = os.pathsep.join([str(failure), path])
+        self.run_wsl("boot", "ACP npm")
+        self.assertEqual(self.restarts, [self.old])
+        self.assertLess(self.events.index("--ready"), self.events.index("download"))
+        self.tools = old.parent
+        self.run_wsl("reuse")
+        dropin = Path(self.temp.name) / ".config/systemd/user/agentdesk-dcserver.service.d/agentdesk-wsl-node.conf"
+        env_file = Path(dropin.read_text().split("EnvironmentFile=-")[1].strip())
+        self.assertIn("AGENTDESK_WSL_NODE_MISSING=1", env_file.read_text())
+        self.tools = path
+        self.run_wsl("reuse")
+        self.assertEqual(self.restarts, [self.old, self.head, self.head])
+        setting = env_file.read_text()
+        folder = json.loads(setting.removeprefix("AGENTDESK_WSL_NODE_BIN="))
+        env = dict(HOME=self.temp.name, PATH=os.pathsep.join([folder, path]))
+        link = self.site / "acp-agents/node_modules"
+        good = link.readlink()
+        pins = self.root / "sidecars/acp-agents"
+        self.assertEqual(good.parent.name, packaging.sha256(pins / "package-lock.json"))
+        verify = ["node", pins / "verify.mjs", link.parent]
+        subprocess.run(verify, env=env, check=True)
+        with (pins / "package-lock.json").open("a") as lock:
+            lock.write("\n")
+        packaging.git(self.root, "add", "sidecars")
+        self.requested = self.target = self.wsl_package("changed lock")
+        self.tools = os.pathsep.join([str(failure), path])
+        self.run_wsl("reuse", "ACP npm")
+        self.assertEqual(self.restarts, [self.old, self.head, self.head])
+        self.assertIn("ACP npm", json.loads(self.status.read_text())["reason"])
+        self.assertEqual(link.readlink(), good)
+        self.tools = path
+        self.run_wsl("registration", "did not register")
+        self.assertEqual(self.restarts, [self.old, self.head, self.head] + [self.target, self.head] * 2)
+        self.assertEqual(link.readlink(), good)
+        self.assertEqual(env_file.read_text(), setting)
+        subprocess.run(verify, env=env, check=True)
 
     @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_busy_then_idempotent(self):
@@ -800,6 +878,9 @@ class ReleasePackagingTests(unittest.TestCase):
                 path.write_text("runtime fixture\n", encoding="utf-8")
         for relative in ("scripts/runtime-assets.txt", "scripts/install_runtime_assets.py"):
             shutil.copyfile(ROOT / relative, cls.seed / relative)
+        for relative in packaging.WSL_ACP:
+            (cls.seed / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, cls.seed / relative)
         guide = Path("prompts/agentdesk-runtime-guide.md")
         (cls.seed / guide).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / guide, cls.seed / guide)

@@ -657,8 +657,10 @@ fn build_exec_path(resolved_path: &Path, canonical_path: Option<&Path>) -> Optio
     let parents = [Some(resolved_path), canonical_path]
         .into_iter()
         .filter_map(|path| Some(path?.parent()?.to_path_buf()));
-    join_paths_lossy(unique_paths(parents.chain(runtime_path_entries())))
-        .map(|value| value.to_string_lossy().to_string())
+    join_paths_lossy(runtime_path::with_wsl_node(
+        parents.chain(runtime_path_entries()),
+    ))
+    .map(|value| value.to_string_lossy().to_string())
 }
 
 fn provider_fallback_dirs(provider: &str) -> Vec<PathBuf> {

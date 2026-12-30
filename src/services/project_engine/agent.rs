@@ -10,12 +10,13 @@ use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
 use crate::db::turns;
 use crate::domain::pipeline::{Candidate, Executor, Kind, Outcome, Run, Stage, State};
+use crate::services::agy_acp::{MISSING_ADAPTER, NODE_REQUIRED};
 use crate::services::git::{ProjectRepo, project_repo};
 use crate::services::org_schema::project_account;
 use crate::services::provider_usage::snapshots::project_reset;
 use crate::services::routines::discord_port::{
-    RoutineBotHttpPort, RoutineInputClaim, RoutineInputTarget, RoutineTurnStartRequest,
-    forward_receipt,
+    RoutineBotHttpPort, RoutineInputClaim, RoutineInputTarget, RoutineNotice,
+    RoutineTurnStartRequest, forward_receipt,
 };
 use crate::services::routines::provider_choice::{
     AgentProviderChannels, ProviderChoice, channel_snowflake,
@@ -730,6 +731,17 @@ impl Engine {
         } else {
             None
         };
+        if let Err(why) = bots.official_ready(&provider, thread).await
+            && matches!(why.as_str(), MISSING_ADAPTER | NODE_REQUIRED)
+        {
+            if super::settle(&self.pool, config, &run, Outcome::Stopped, &why).await? {
+                let notice = RoutineNotice::Detection(format!("단계를 멈췄어요. {why}"));
+                if let Err(error) = target.post_notice(thread, notice).await {
+                    tracing::warn!(%error, "project stop notice failed");
+                }
+            }
+            return Ok(());
+        }
         let request = RoutineTurnStartRequest {
             interrupt_policy: run.evidence["recheck_at"]
                 .as_str()
