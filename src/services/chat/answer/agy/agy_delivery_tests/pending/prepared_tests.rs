@@ -974,6 +974,10 @@ fn claude_relay_hangup_keeps_the_partial_answer_and_reports_an_external_stop_pg(
 async fn restarted(rig: &mut Rig) {
     rig.gate.lost();
     rig.epoch = rig.gate.acquired();
+    settle_restarted(rig).await;
+}
+
+async fn settle_restarted(rig: &Rig) {
     let settled = async {
         while !unfinished(&rig.root, rig.channel).unwrap().is_empty() {
             rig.recover().await;
@@ -1076,8 +1080,7 @@ fn non_home_thread_resumes_one_reply_after_restart_pg() {
         rig.recover().await;
         owner_execution::refresh(&provider, Some(&rig.pool)).await;
         std::fs::remove_file(hold).unwrap();
-        await_within(log.holds("after the pause"), WAIT_CAP).await;
-        rig.recover().await;
+        settle_restarted(rig).await;
         rig.recover().await;
         kill_direct(&bound).await;
         for text in ["before the pause", "after the pause"] {
@@ -1142,6 +1145,15 @@ fn an_input_lost_with_its_relay_is_not_sent_again_and_the_next_one_runs_pg() {
             "답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요."
         };
         assert_eq!(posts_of(rig, expected), 1);
+        assert!(rig.wire.titles.lock().unwrap().contains(&Some("답변 확인")));
+        assert!(
+            rig.wire
+                .replies
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(text, id)| { *id == rig.channel + 11 && text.contains(expected) })
+        );
         assert_eq!(log.sent().1, 2);
         assert_eq!(posts_of(rig, "after the pause"), 0);
         let settled = settled_input(&rig.root, rig.channel, id(rig.channel + 11)).unwrap();
