@@ -10,10 +10,9 @@ use tokio::process::Command;
 use tokio::sync::watch;
 use tokio::time::timeout;
 
-use super::{
-    capture::CaptureBackend,
-    error::HandoffError::{self, Remote, Unavailable},
-};
+use super::capture::CaptureBackend;
+use super::error::HandoffError::{self, Remote, Unavailable};
+use super::error::remote_error;
 
 pub(super) struct Desktop {
     pub driver_bin: Arc<PathBuf>,
@@ -83,7 +82,7 @@ impl Desktop {
         &self,
         hash: &str,
         args: Value,
-    ) -> Result<Option<DisplayLink>, HandoffError> {
+    ) -> axum::response::Result<Option<DisplayLink>> {
         let mac = self.backend.macos();
         let (url, displays) = match self.remote().await {
             Err(_) if mac => return Ok(None),
@@ -94,28 +93,27 @@ impl Desktop {
                 return Ok(None);
             }
             if virtual_id(&displays).is_none() {
-                return self.isolate(hash, &url, &args).await;
+                return self.isolate(hash, &url, &args).await.map_err(Into::into);
             }
         } else {
             let front = call(&self.driver_bin, "bring_to_front", args.clone()).await;
             if !front.is_ok_and(|v| v["activated"] == true && v["landed_on_target"] != false) {
-                return Err(Remote("선택한 창을 맨 앞으로 가져오지 못했어요."));
+                let mut message = "선택한 창을 맨 앞으로 가져오지 못했어요.".to_owned();
+                if let Some(top) = self.window(&args, true).await
+                    && let Some(id) = top["window_id"].as_u64()
+                    && top["window_id"] != args["window_id"]
+                {
+                    let title = top["title"].as_str().unwrap_or_default();
+                    message.push_str(&format!(" 같은 앱의 앞 창은 {id}번 {title:?}입니다."));
+                }
+                return Err(remote_error(&message).into());
             }
         }
         let primary = displays.iter().find(|d| d["primary"] == true);
         let target = if !mac
             && displays.len() == 2
             && let Some(main) = primary
-            && let Ok(list) = call(
-                &self.driver_bin,
-                "list_windows",
-                json!({"session":args["session"]}),
-            )
-            .await
-            && let Some(rows) = list.get("windows").unwrap_or(&list).as_array()
-            && let Some(row) = rows
-                .iter()
-                .find(|r| r["pid"] == args["pid"] && r["window_id"] == args["window_id"])
+            && let Some(row) = self.window(&args, false).await
             && outside(&row["bounds"], main) == Some(true)
         {
             displays.iter().find(|d| d["primary"] == false).or(primary)
@@ -126,6 +124,58 @@ impl Desktop {
             url,
             target.and_then(|d| d["id"].as_str()),
         )))
+    }
+
+    async fn window(&self, args: &Value, front: bool) -> Option<Value> {
+        let filter = json!({"session":args["session"],"pid":args["pid"]});
+        let list = call(&self.driver_bin, "list_windows", filter).await.ok()?;
+        let rows = list.get("windows").unwrap_or(&list).as_array()?;
+        let mut app = rows.iter().filter(|w| w["pid"] == args["pid"]);
+        if !front {
+            return app.find(|w| w["window_id"] == args["window_id"]).cloned();
+        }
+        app.filter(|w| w["is_on_screen"] == true && w["kind"].is_null())
+            .filter_map(|w| Some((w["z_index"].as_i64()?, w)))
+            .max_by_key(|(z, _)| *z)
+            .map(|(_, w)| w.clone())
+    }
+
+    pub async fn verify_view(&self, mut args: Value, text: &str) -> axum::response::Result<()> {
+        args["include_accessibility_tree"] = json!(true);
+        args["include_screenshot"] = json!(false);
+        args["tree_format"] = json!("elements");
+        args["full_output"] = json!(true);
+        let state = match call(&self.driver_bin, "get_window_state", args.clone()).await {
+            Ok(state) if state["pid"] == args["pid"] && state["window_id"] == args["window_id"] => {
+                state
+            }
+            Err(HandoffError::WindowClosed) => return Err(HandoffError::WindowClosed.into()),
+            _ => Value::Null,
+        };
+        if ["elements", "observations"]
+            .iter()
+            .filter_map(|key| state[*key].as_array())
+            .flatten()
+            .any(|row| {
+                !matches!(
+                    row["role"].as_str(),
+                    Some("AXWindow" | "Window" | "AXTab" | "TabItem" | "page tab")
+                ) && ["label", "title", "value", "description"]
+                    .iter()
+                    .any(|key| row[*key].as_str().is_some_and(|s| s.contains(text)))
+            })
+        {
+            return Ok(());
+        }
+        let window;
+        let title = if let Some(title) = state["window_title"].as_str() {
+            title
+        } else {
+            window = self.window(&args, false).await.unwrap_or_default();
+            window["title"].as_str().unwrap_or("제목 확인 불가")
+        };
+        let message = format!("요청한 문구를 찾지 못했어요. 현재 창 제목은 {title:?}입니다.");
+        Err(remote_error(&message).into())
     }
 }
 
@@ -254,7 +304,7 @@ pub(super) async fn call(bin: &Path, tool: &str, args: Value) -> Result<Value, H
             .stderr(Stdio::null())
             .kill_on_drop(true);
         let dir;
-        if tool == "get_window_state" {
+        if tool == "get_window_state" && args["include_screenshot"] != false {
             dir = tempfile::tempdir().map_err(|_| Unavailable)?;
             command
                 .arg("--screenshot-out-file")
