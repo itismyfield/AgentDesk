@@ -1559,11 +1559,13 @@ fn check_discord_pick() {
                 reply["content"]
                     .as_str()
                     .unwrap()
-                    .contains("선택을 받았어요"),
+                    .contains("답을 전달하는 중이에요"),
                 accepted,
                 "{user} {guild} {bot}"
             );
         }
+        let sending = desk.card(Method::PATCH, 1, "답을 전달하는 중이에요.").await;
+        assert!(!sending.to_string().contains("접수"));
         desk.closed_with(1, "‘거절’ 답을 접수했어요").await;
         assert_eq!(
             hook.await.unwrap()["hookSpecificOutput"]["decision"]["behavior"],
