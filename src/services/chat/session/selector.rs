@@ -1,14 +1,18 @@
 use super::legacy_session_key_from_namespaced;
 
-pub async fn clear_provider_session_id(session_key: &str, _api_port: u16) {
-    if let Err(err) = super::super::local_api::clear_session_id(session_key).await {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::warn!("  [{ts}] ⚠ clear_provider_session_id failed: {err}");
+pub async fn clear_provider_session_id(session_key: &str, api_port: u16) {
+    if let Err(err) = clear_by_api(session_key, api_port).await {
+        tracing::warn!(%err, "clear_provider_session_id failed");
     }
+}
 
+async fn clear_by_api(session_key: &str, _api_port: u16) -> Result<(), String> {
+    use super::super::local_api::clear_session_id;
+    let saved = clear_session_id(session_key).await;
     if let Some(legacy_key) = legacy_session_key_from_namespaced(session_key) {
-        let _ = super::super::local_api::clear_session_id(&legacy_key).await;
+        clear_session_id(&legacy_key).await?;
     }
+    saved.map(drop)
 }
 
 pub async fn finish_provider_reset(
@@ -18,7 +22,7 @@ pub async fn finish_provider_reset(
     close_row: bool,
 ) -> Result<Option<String>, String> {
     let Some(pool) = pool else {
-        clear_provider_session_id(key, api_port).await;
+        clear_by_api(key, api_port).await?;
         return Ok(None);
     };
     let clear = crate::db::dispatched_sessions::reset_provider_session_pg;

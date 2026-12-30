@@ -61,11 +61,8 @@ pub async fn survived_restart(
             .collect()
     };
     if open_turns.is_empty()
-        || crate::services::chat::recovery::session_reader::first_input_hold(
-            shared, provider, id, None,
-        )
-        .await
-        .is_some()
+        || crate::services::chat::recovery::session_reader::first_input_waits(shared, provider, id)
+            .await
     {
         return None;
     }

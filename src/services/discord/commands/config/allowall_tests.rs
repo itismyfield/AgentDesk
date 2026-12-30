@@ -61,15 +61,40 @@ fn allowall_status_reports_without_changing_public_access() {
             let now = data.shared.settings.read().await.allow_all_users;
             assert_eq!(now, after, "choice {choice} from {before}");
         }
+        assert_eq!(
+            crate::config::resolved_config_path()
+                .canonicalize()
+                .unwrap(),
+            yaml_path.canonicalize().unwrap()
+        );
+        let saved = crate::config::load_from_path(&yaml_path).unwrap();
+        assert_eq!(saved.discord.bots["main"].auth.allow_all_users, Some(false));
+        for invalid in ["[", "server: {}"] {
+            std::fs::write(&yaml_path, invalid).unwrap();
+            let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
+            let options = serde_json::json!([{"name":"action","type":4,"value":0}]);
+            assert!(
+                invoke_real_slash_action_with_options(
+                    &transport.ctx,
+                    &data,
+                    channel,
+                    owner,
+                    allowall(),
+                    "allowall",
+                    options
+                )
+                .await
+            );
+            assert!(
+                transport
+                    .initial_contents()
+                    .iter()
+                    .chain(transport.followup_contents().iter())
+                    .any(|text| text.contains("저장하지 못"))
+            );
+            assert!(!data.shared.settings.read().await.allow_all_users);
+        }
     });
-    assert_eq!(
-        crate::config::resolved_config_path()
-            .canonicalize()
-            .unwrap(),
-        yaml_path.canonicalize().unwrap()
-    );
-    let saved = crate::config::load_from_path(&yaml_path).unwrap();
-    assert_eq!(saved.discord.bots["main"].auth.allow_all_users, Some(false));
 }
 
 #[test]
