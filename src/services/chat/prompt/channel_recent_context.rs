@@ -290,7 +290,7 @@ fn render_block(pairs: &[(String, String)]) -> String {
 }
 
 use super::super::ids;
-use crate::db::agents::update_channel;
+use crate::db::agents::{channel_history_floor, update_channel};
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{GetMessages, MessageId};
 use std::collections::BTreeMap;
@@ -430,7 +430,7 @@ impl ChannelRecentContextManifestInput {
         p: &str,
         http: Option<&poise::serenity_prelude::Http>,
         channel: ChannelId,
-        (session, cleared): (Option<&str>, bool),
+        session: Option<&str>,
         (id, sources): (u64, &[u64]),
         is_command: fn(&str) -> bool,
     ) -> anyhow::Result<Option<Self>> {
@@ -447,7 +447,7 @@ impl ChannelRecentContextManifestInput {
             || r["session"]
                 .as_str()
                 .is_some_and(|old| Some(old) != session);
-        let floor = state["floor"].as_u64().unwrap_or_default();
+        let floor = channel_history_floor(&state).unwrap_or_else(|| id.saturating_sub(1));
         let seen = if reset {
             floor
         } else {
@@ -511,29 +511,13 @@ impl ChannelRecentContextManifestInput {
                 after = next;
             }
         }
-        let mut result = Self::disabled("channel_history");
-        result.rendered_context = quoted(&rows, ch, &guild, reset || session.is_none());
-        result.pair_count = rows.len();
-        if cleared && floor != 0 && state["read"].is_null() && rows.is_empty() {
-            let count = configured_recent_pairs();
-            if count > 0
-                && let Ok((pairs, Some(boundary))) =
-                    fetch_recent_channel_prompt_context(pool, &ch.to_string(), count).await
-                && matches!(boundary.kind, RecentContextBoundaryKind::Cleared)
-                && let Some(previous) = boundary
-                    .previous_session
-                    .as_ref()
-                    .filter(|s| s.provider == p)
-            {
-                result = render_recent_context(&pairs, "cleared", Some(previous));
-            }
-        }
         let pending = serde_json::json!({"id":id,"session":session,"revision":r["revision"],"high":high.max(id).max(seen)});
         anyhow::ensure!(
             update_channel(pool, ch, |s| {
                 if s["floor"] != state["floor"] || s["provider"] != p || !s["previous"].is_null() {
                     return false;
                 }
+                s["floor"] = floor.into();
                 if s["last"] != state["last"] && s["read"][p]["from"].is_null() {
                     s["read"][p]["from"] = high.into();
                     s["read"][p]["revision"] =
@@ -545,6 +529,12 @@ impl ChannelRecentContextManifestInput {
             .await?,
             "채널 담당 또는 대화가 변경됐습니다."
         );
+        if rows.is_empty() && session.is_none() {
+            return Ok(None);
+        }
+        let mut result = Self::disabled("channel_history");
+        result.rendered_context = quoted(&rows, ch, &guild, reset);
+        result.pair_count = rows.len();
         Ok(Some(result))
     }
 }

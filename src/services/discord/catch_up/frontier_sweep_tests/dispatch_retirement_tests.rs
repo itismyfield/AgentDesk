@@ -72,6 +72,10 @@ async fn check_shared_delivery_frontier(phase2: bool) {
     assert!(fetches[visible_from].2.contains(&merged.get()));
     assert!(!phase2 || !fetches[0].2.contains(&merged.get()));
     assert_eq!(api.enqueue_log(), [(unproven.get(), true, None)]);
+    let state = crate::db::agents::channel_snapshot(&pool, channel.get())
+        .await
+        .unwrap();
+    assert_eq!(state["floor"], unproven.get() - 1);
     assert_eq!(
         fx.surfaces(channel),
         (Some(merged.get()), Some(merged.get()))

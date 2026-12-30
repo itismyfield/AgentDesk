@@ -210,7 +210,7 @@ pub async fn unread_context(
         shared.provider.as_str(),
         http,
         channel,
-        (Some("agy-session"), false),
+        Some("agy-session"),
         (message, &[]),
         crate::services::chat::actions::text_command_match::is_text_command,
     )

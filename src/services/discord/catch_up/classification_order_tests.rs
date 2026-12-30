@@ -1452,6 +1452,11 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
             .is_empty()
     );
     assert_eq!(queued_sources(&shared, thread).await, [old, mid]);
+    let selection = crate::db::agents::channel_snapshot(&pool, thread.get())
+        .await
+        .unwrap();
+    assert_eq!(selection["floor"], old.get() - 1);
+    assert_eq!(selection["parent"], parent);
     let mailbox =
         crate::services::chat::catch_up::fixtures::queued_items_for_tests(&shared, thread).await;
     assert_eq!(

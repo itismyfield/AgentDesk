@@ -460,7 +460,7 @@ impl CommandBot {
             let data = if name == "model" {
                 data
             } else {
-                data.selected(channel, parent, name == "stop")
+                data.selected(channel, parent, name == "stop", None)
                     .await
                     .map_err(|_| "selected_provider")?
                     .unwrap_or(data)

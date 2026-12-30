@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use sqlx::{Acquire, PgConnection, PgPool, Postgres, Row, Transaction};
 
@@ -9,7 +9,10 @@ pub async fn sync_agents_from_config_pg(
     pool: &PgPool,
     agents: &[AgentDefinition<'_>],
 ) -> Result<usize, String> {
-    let config_ids: BTreeSet<&str> = agents.iter().map(|agent| agent.id).collect();
+    let configured: BTreeMap<_, _> = agents
+        .iter()
+        .map(|a| (a.id, a.channel.as_deref()))
+        .collect();
     let mut tx = pool
         .begin()
         .await
@@ -21,13 +24,26 @@ pub async fn sync_agents_from_config_pg(
             .fetch_all(&mut *tx)
             .await
             .map_err(|error| format!("list postgres agents: {error}"))?;
-    let mut previous = std::collections::BTreeMap::new();
+    let mut previous = BTreeMap::new();
+    let mut displaced = Vec::new();
     for row in existing_rows {
         let id: String = row
             .try_get("id")
             .map_err(|error| format!("read postgres agent id: {error}"))?;
         let binding = agents::AgentChannelBindings::from_row(&row).map_err(|e| e.to_string())?;
+        if let Some(old) = binding.bound_channel()
+            && configured.get(id.as_str()).copied().flatten() != Some(old)
+        {
+            displaced.push(id.clone());
+        }
         previous.insert(id, binding);
+    }
+    if !displaced.is_empty() {
+        sqlx::query("UPDATE agents SET discord_channel_id = NULL WHERE id = ANY($1)")
+            .bind(&displaced)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| format!("release old agent channels: {error}"))?;
     }
     for agent in agents {
         if let Some(binding) = previous.get(agent.id)
@@ -47,7 +63,7 @@ pub async fn sync_agents_from_config_pg(
     }
 
     for db_id in previous.into_keys() {
-        if !config_ids.contains(db_id.as_str()) {
+        if !configured.contains_key(db_id.as_str()) {
             retire_agent_pg(&mut tx, &db_id).await?;
         }
     }

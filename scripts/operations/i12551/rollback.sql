@@ -17,6 +17,15 @@ BEGIN
         IF NOT FOUND THEN
             RAISE EXCEPTION 'Unexpected one-channel checksum or dirty migration';
         END IF;
+        LOCK TABLE public.kv_meta IN SHARE ROW EXCLUSIVE MODE;
+        CREATE TABLE IF NOT EXISTS public.i12551_channel_ai_archive (
+            rollback_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+            entry jsonb NOT NULL
+        );
+        WITH removed AS (
+            DELETE FROM public.kv_meta WHERE setting_name = 'channel_ai' RETURNING *
+        )
+        INSERT INTO public.i12551_channel_ai_archive (entry) SELECT to_jsonb(removed) FROM removed;
         DROP INDEX public.agents_one_channel;
         ALTER TABLE agents ADD COLUMN discord_channel_alt text, ADD COLUMN discord_channel_cc text,
             ADD COLUMN discord_channel_cdx text, ADD COLUMN provider_channels jsonb;

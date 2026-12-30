@@ -972,16 +972,11 @@ impl TurnStart<'_> {
                 provider.as_str(),
                 crate::services::chat::outbound::bot_http::bot(&shared.http).as_deref(),
                 channel,
-                (
-                    if session.expired || session.cleared {
-                        None
-                    } else {
-                        agy_resume.as_deref().or(session.session_id.as_deref())
-                    },
-                    session.cleared
-                        && !session.expired
-                        && session.dispatch == DispatchProfile::Full,
-                ),
+                if session.expired || session.cleared {
+                    None
+                } else {
+                    agy_resume.as_deref().or(session.session_id.as_deref())
+                },
                 (message.get(), &turn.source_message_ids),
                 crate::services::chat::actions::text_command_match::is_text_command,
             )

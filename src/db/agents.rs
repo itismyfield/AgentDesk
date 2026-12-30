@@ -352,9 +352,7 @@ pub async fn channel_ai(
     initial: &ProviderKind,
     change: Option<&ProviderKind>,
 ) -> Result<ProviderKind> {
-    resolve_channel_ai(pool, id, parent, initial, change)
-        .await
-        .map(|(provider, _)| provider)
+    resolve_channel_ai(pool, id, parent, initial, change, None).await
 }
 
 fn choose_channel_ai(state: &mut Value, current: &ProviderKind, target: &ProviderKind) {
@@ -389,13 +387,18 @@ pub(super) async fn change_channel_default(
     Ok(())
 }
 
+pub fn channel_history_floor(state: &Value) -> Option<u64> {
+    state["floor"].as_u64().filter(|&floor| floor > 0)
+}
+
 pub async fn resolve_channel_ai(
     pool: &PgPool,
     id: u64,
     parent: u64,
     initial: &ProviderKind,
     change: Option<&ProviderKind>,
-) -> Result<(ProviderKind, Value)> {
+    message_id: Option<u64>,
+) -> Result<ProviderKind> {
     let mut tx = pool.begin().await?;
     let key = id.to_string();
     let address = Setting("channel_ai", &key);
@@ -425,11 +428,15 @@ pub async fn resolve_channel_ai(
     if remember_parent {
         state["parent"] = parent.into();
     }
-    if change.is_some() || missing || remember_parent {
+    let first = message_id.filter(|_| channel_history_floor(&state).is_none());
+    if let Some(id) = first {
+        state["floor"] = id.saturating_sub(1).into();
+    }
+    if change.is_some() || missing || remember_parent || first.is_some() {
         address.put(&mut *tx, &state.to_string(), true).await?;
     }
     tx.commit().await?;
-    Ok((change.cloned().unwrap_or(current), state))
+    Ok(change.cloned().unwrap_or(current))
 }
 
 use serde_json::Value;

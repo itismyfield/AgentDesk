@@ -177,7 +177,12 @@ async fn antigravity_switch_prepares_unread_channel_history_pg() {
 
 #[cfg(unix)]
 async fn unread_after_switch(config_change: bool) {
-    use crate::db::agents::{channel_ai, finish_switch, visible};
+    use crate::db::agents::{
+        channel_ai, channel_snapshot, finish_switch, resolve_channel_ai, visible,
+    };
+    use crate::db::session_transcripts::{
+        clear_fence_pg_tests::CLEARED, record_recent_context_boundary,
+    };
     use crate::domain::provider::ProviderKind::{Antigravity, Claude};
     use crate::services::chat::{
         ready_gateway_for_test, terminal::relay_e2e::discord_mock as mock,
@@ -192,10 +197,38 @@ async fn unread_after_switch(config_change: bool) {
     let id = mock::CHANNEL_ID;
     let channel = ChannelId::new(id);
     let state = mock::DiscordMockState::new();
+    state.seed_history_message(mock::history_message_json(id - 5, "cleared-walnut", true));
     state.seed_history_message(mock::history_message_json(id + 1, "unread-apricot", true));
     let (proxy, gateway, server) = mock::start(state).await;
     ready_gateway_for_test(&shared, mock::serenity_context(proxy, gateway).await);
-    channel_ai(&pool, id, id, &Claude, None).await.unwrap();
+    record_recent_context_boundary(Some(&pool), &id.to_string(), &CLEARED)
+        .await
+        .unwrap();
+    if config_change {
+        channel_ai(&pool, id, id, &Claude, None).await.unwrap();
+    }
+    resolve_channel_ai(&pool, id, id, &Claude, None, Some(id))
+        .await
+        .unwrap();
+    assert_eq!(channel_snapshot(&pool, id).await.unwrap()["floor"], id - 1);
+    let first = crate::services::chat::prompt::ChannelRecentContextManifestInput::unread(
+        Some(&pool),
+        Claude.as_str(),
+        None,
+        channel,
+        None,
+        (id, &[]),
+        crate::services::chat::actions::text_command_match::is_text_command,
+    )
+    .await
+    .unwrap();
+    assert!(first.is_none());
+    visible(&pool, id, Claude.as_str(), &[id], None)
+        .await
+        .unwrap();
+    let first = channel_snapshot(&pool, id).await.unwrap();
+    assert_eq!(first["consumed"], id);
+    assert_eq!(first["read"][Claude.as_str()]["seen"], id);
     visible(&pool, id, Claude.as_str(), &[id + 1], Some(mock::BOT_ID))
         .await
         .unwrap();
@@ -228,6 +261,12 @@ async fn unread_after_switch(config_change: bool) {
     finish_switch(&pool, id, &Claude, &Antigravity)
         .await
         .unwrap();
+    assert_eq!(
+        resolve_channel_ai(&pool, id, id, &Claude, None, Some(id + 2))
+            .await
+            .unwrap(),
+        Antigravity
+    );
     let io = shared.turn_io().unwrap();
     let session = Selection::settle(
         (&io, &shared, &Antigravity),
@@ -271,10 +310,16 @@ async fn unread_after_switch(config_change: bool) {
     };
     let result = Box::pin(start.prepare(prompt, turn, None)).await;
     match result {
-        Ok(prepared) => assert!(
-            prepared.prompt.contains("unread-apricot")
-                || prepared.system.contains("unread-apricot")
-        ),
+        Ok(prepared) => {
+            assert!(
+                prepared.prompt.contains("unread-apricot")
+                    || prepared.system.contains("unread-apricot")
+            );
+            assert!(
+                !prepared.prompt.contains("cleared-walnut")
+                    && !prepared.system.contains("cleared-walnut")
+            );
+        }
         Err(Unprepared::Rejected(reason)) => panic!("short handoff rejected: {reason}"),
         Err(Unprepared::Retry(reason)) => panic!("history failed: {reason}"),
     }
@@ -284,9 +329,8 @@ async fn unread_after_switch(config_change: bool) {
     visible(&pool, id, Antigravity.as_str(), &[message.get()], None)
         .await
         .unwrap();
-    let snapshot = crate::db::agents::channel_snapshot(&pool, id)
-        .await
-        .unwrap();
+    let snapshot = channel_snapshot(&pool, id).await.unwrap();
+    assert_eq!(snapshot["floor"], id - 1);
     assert_eq!(snapshot["read"][Antigravity.as_str()]["from"], id + 2);
     server.abort();
     pool.close().await;

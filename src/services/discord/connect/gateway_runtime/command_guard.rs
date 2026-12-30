@@ -481,6 +481,7 @@ impl Data {
         channel: ChannelId,
         parent: ChannelId,
         stop: bool,
+        message_id: Option<u64>,
     ) -> Result<Option<Self>, Error> {
         let Some(pool) = self.shared.pg_pool.as_ref() else {
             return Ok(None);
@@ -498,9 +499,15 @@ impl Data {
         {
             return Ok(None);
         }
-        let provider =
-            crate::db::agents::channel_ai(pool, channel.get(), parent.get(), &self.provider, None)
-                .await?;
+        let provider = crate::db::agents::resolve_channel_ai(
+            pool,
+            channel.get(),
+            parent.get(),
+            &self.provider,
+            None,
+            message_id,
+        )
+        .await?;
         let provider = if stop
             && let Some((_, Some(answering))) =
                 crate::db::agents::channel_selection(pool, channel.get()).await?
@@ -527,7 +534,7 @@ impl Data {
         let parent = session_runtime::known_thread_parent(channel)
             .map(ChannelId::new)
             .unwrap_or(channel);
-        let selected = self.selected(channel, parent, false).await?;
+        let selected = self.selected(channel, parent, false, None).await?;
         if let Some(target) = &selected
             && !settings::check_auth(user, name, &target.shared, &target.token).await
         {
@@ -542,7 +549,7 @@ impl Data {
         target: &ProviderKind,
         prepare: impl std::future::Future<Output = Result<T, Error>>,
     ) -> Result<T, Error> {
-        use crate::db::agents::{channel_ai, check_channel_choice, resolve_channel_ai};
+        use crate::db::agents::{channel_ai, check_channel_choice};
         let Some(pool) = &self.shared.pg_pool else {
             if target == &self.provider {
                 return prepare.await;
@@ -555,7 +562,7 @@ impl Data {
             settings::direct_role_binding(ChannelId::new(parent), channel_name(parent).as_deref())
                 .and_then(|binding| binding.provider)
                 .unwrap_or_else(|| self.provider.clone());
-        let (current, _) = resolve_channel_ai(pool, id, parent, &receiver, None)
+        let current = channel_ai(pool, id, parent, &receiver, None)
             .await
             .map_err(|_| "채널 담당을 확인하지 못했어요.")?;
         if self.provider != receiver && current != self.provider {

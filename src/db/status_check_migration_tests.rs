@@ -473,6 +473,9 @@ async fn retiring_tables_is_atomic_and_preserves_other_rows_pg()
 #[tokio::test]
 async fn one_channel_requires_a_choice_and_survives_rollback_pg()
 -> Result<(), sqlx::migrate::MigrateError> {
+    use crate::db::agents::{channel_ai, channel_selection, visible};
+    use crate::db::postgres::shared_config::Setting;
+    use crate::domain::provider::ProviderKind::{Claude, Codex};
     use sqlx::migrate::{MigrateError, Migrator};
     const VERSION: i64 = 20261230132413;
     const PREPARE: &str = include_str!("../../scripts/operations/i12551/prepare.sql");
@@ -541,12 +544,54 @@ async fn one_channel_requires_a_choice_and_survives_rollback_pg()
             .await?;
             assert_eq!(channels, [None, Some("43".to_owned())]);
             assert_schema_objects(&pool, VERSION, &schema_expectations()[&VERSION]).await;
+            assert_eq!(channel_selection(&pool, 43).await.unwrap(), None);
+            assert_eq!(channel_selection(&pool, 44).await.unwrap(), None);
+            assert_eq!(
+                channel_ai(&pool, 43, 43, &Claude, None).await.unwrap(),
+                Claude
+            );
+            if rollback {
+                Setting("discord:last_session", "43")
+                    .put(&pool, "keep", true)
+                    .await?;
+                visible(&pool, 43, Claude.as_str(), &[55], None)
+                    .await
+                    .unwrap();
+                channel_ai(&pool, 43, 43, &Claude, Some(&Codex))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    channel_ai(&pool, 44, 43, &Claude, None).await.unwrap(),
+                    Codex
+                );
+            }
         }
         if rollback {
+            let selections = sqlx::query_scalar::<_, serde_json::Value>(
+                "SELECT to_jsonb(k) FROM kv_meta k WHERE setting_name='channel_ai' ORDER BY key",
+            )
+            .fetch_all(&pool)
+            .await?;
             let mut tx = pool.begin().await?;
             sqlx::raw_sql(ROLLBACK).execute(&mut *tx).await?;
             tx.commit().await?;
             assert_eq!(before().await?, original);
+            if apply {
+                let archive = sqlx::query_scalar::<_, serde_json::Value>(
+                    "SELECT entry FROM i12551_channel_ai_archive ORDER BY entry->>'key'",
+                )
+                .fetch_all(&pool)
+                .await?;
+                assert_eq!(selections.len(), 2);
+                assert_eq!(archive, selections);
+                assert_eq!(
+                    Setting("discord:last_session", "43")
+                        .read(&pool)
+                        .await?
+                        .as_deref(),
+                    Some("keep")
+                );
+            }
         }
     }
     pool.close().await;
