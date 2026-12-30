@@ -1266,12 +1266,11 @@
   },
   {
     "category": "agents",
-    "curl_example": "curl -X POST http://localhost:8791/api/agents/adk-dashboard/message -H 'Content-Type: application/json' -d '{\"from_agent_id\":\"project-agentdesk\",\"message\":\"hello\",\"channel_kind\":\"cc\",\"prefix\":true,\"expect_reply\":true}'",
+    "curl_example": "curl -X POST http://localhost:8791/api/agents/adk-dashboard/message -H 'Content-Type: application/json' -d '{\"from_agent_id\":\"project-agentdesk\",\"message\":\"hello\",\"prefix\":true,\"expect_reply\":true}'",
     "description": "Recommended endpoint for ordinary, trigger-capable agent-to-agent messages via the command bot. Use agentdesk send-to-agent without --start-turn in both reply modes: --expect-reply true (reply required) or --expect-reply false (no reply required). The CLI generates a delivery ID unless supplied; reuse it only for a retry of the same send.",
     "error_example": {
       "request": {
         "body": {
-          "channel_kind": "cc",
           "from_agent_id": "project-agentdesk",
           "message": "hello"
         },
@@ -1280,18 +1279,15 @@
         }
       },
       "response": {
-        "available_kinds": [],
-        "channel_kind": "cc",
-        "error": "channel_kind unset",
+        "error": "agent not found",
         "to_agent_id": "ghost-agent"
       },
       "scenario": "error",
-      "status": 422
+      "status": 404
     },
     "example": {
       "request": {
         "body": {
-          "channel_kind": "cc",
           "expect_reply": true,
           "from_agent_id": "project-agentdesk",
           "message": "hello",
@@ -1304,7 +1300,6 @@
       "response": {
         "bot": "command",
         "channel_id": "example-id-19d-03",
-        "channel_kind": "cc",
         "message_id": "example-id-19d-12",
         "prefixed": true,
         "to_agent_id": "adk-dashboard"
@@ -1314,17 +1309,6 @@
     },
     "method": "POST",
     "params": {
-      "channel_kind": {
-        "default": "cc",
-        "description": "Target binding: cc (default) or cdx",
-        "enum": [
-          "cc",
-          "cdx"
-        ],
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
       "correlation_id": {
         "description": "Delivery ID namespace. Omit both IDs for an unkeyed post, or supply both as nonblank strings.",
         "location": "body",
@@ -1373,7 +1357,7 @@
   },
   {
     "category": "agents",
-    "curl_example": "curl -X POST http://localhost:8791/api/agents/adk-dashboard/handoff -H 'Content-Type: application/json' -d '{\"from_agent_id\":\"project-agentdesk\",\"prompt\":\"리뷰 반영해줘\",\"channel_kind\":\"cc\",\"expect_reply\":true}'",
+    "curl_example": "curl -X POST http://localhost:8791/api/agents/adk-dashboard/handoff -H 'Content-Type: application/json' -d '{\"from_agent_id\":\"project-agentdesk\",\"prompt\":\"리뷰 반영해줘\",\"expect_reply\":true}'",
     "description": "Assign work with agentdesk send-to-agent --start-turn or this endpoint. Use agentdesk send-to-agent --to auto or POST /api/agents/auto/handoff for automatic assignment. Explicit IDs and retries of an assigned origin_id skip selection. Only peers with a mailbox are eligible. A match above 0.6 selects a peer, otherwise the requester works in a new thread. Check ok even on HTTP 200. The CLI prints the response and exits with status 1 for ok=false. With ok=false no work started. For reason=unlisted ask which agent was meant. For reason=undecided (disabled, timeout, error or sensitive input) select from candidates (id, name, peer_keywords) or use your own ID and resend once with that explicit ID. Accepted work gets a delegation record and a progress card in the requesting channel or thread. The server can return 409 when the mailbox is busy. Use /api/agents/{id}/message for ordinary messages and requests for replies.",
     "error_example": {
       "request": {
@@ -1395,7 +1379,6 @@
     "example": {
       "request": {
         "body": {
-          "channel_kind": "cc",
           "expect_reply": true,
           "from_agent_id": "project-agentdesk",
           "prompt": "리뷰 코멘트 반영해서 PR 업데이트해줘",
@@ -1410,7 +1393,6 @@
           "message_id": "example-id-19d-18"
         },
         "channel_id": "example-id-19d-03",
-        "channel_kind": "cc",
         "ok": true,
         "origin_id": "example-delegation",
         "status": "started",
@@ -1422,17 +1404,6 @@
     },
     "method": "POST",
     "params": {
-      "channel_kind": {
-        "default": "cc",
-        "description": "Target mailbox: cc (default) or cdx; ignored when a delegation targets the requester itself",
-        "enum": [
-          "cc",
-          "cdx"
-        ],
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
       "delegation": {
         "default": true,
         "description": "Agent handoffs always create a delegation, even if this legacy field is omitted or false. External iMessage input only delegates when explicitly true. Self-assignment opens a thread under the requesting channel with the same identity and privacy. Reusing origin_id reuses that thread. A thread worker cannot delegate. The response includes origin_id, and either accept_card.message_id or accept_card.error. Errors include 404 delegation_requester_not_found, 422 delegation_requester_has_no_channel, 400 origin_id_conflict, 409 delegation_target_conflict and 403 delegation_worker_cannot_delegate.",

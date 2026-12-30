@@ -159,7 +159,7 @@ fn secretary_channel_replaces_peer_directory() {
                     "[Secretary Delegation]\n\
                      Answer questions, opinions, and design discussions directly in any area and delegate only when execution is needed. Use the specified ID, else `auto`. Keep one unique `origin_id` per task across retries. For unlisted, ask once who should do it. For undecided, choose by candidates' peer_keywords without asking for approval or delegate to yourself by ID in a new thread if unclear. Resend once with that ID, never auto.\n\
                      `POST /api/agents/{{id}}/handoff` with `{{\"from_agent_id\": \"<your ID>\", \"origin_id\": \"<unique task ID>\", \"prompt\": \"<task, context, limits, wanted result>\", \"routing_prompt\": \"<task only, no history, names, channels or secrets>\", \"delegation\": true, \"requester_channel_id\": \"7378902\"}}`.\n\
-                     Optional `channel_kind` is cc for Claude, cdx for Codex, either for agy. Report failures.\n\
+                     Report failures.\n\
                      The server updates one card and wakes you with the result unless `expect_reply` is false.\n\
                      Set `next_check_at` (RFC 3339) to flag overdue work. To reassign, stop it first and pass its origin as `supersedes_origin_id`. If unconfirmed, tell the user and start no replacement.\n\
                      \"멈춰\" alone means all you started here: current work, schedules, watches, and delegations. Without asking, list them with `GET /api/automations?requester=me&caller_channel_id=7378902`, stop each with `POST /api/automations/control` `{{\"action\": \"stop\", \"scope\": \"item\", \"id\": \"<item id>\"}}`, then report.\n\
@@ -193,7 +193,7 @@ fn secretary_channel_replaces_peer_directory() {
                      Other specialist agents work in this AgentDesk. For requests mostly outside your scope:\n\
                      1. Name 1-2 peer agents that fit better and why.\n\
                      2. Ask \"해당 에이전트에게 전달할까요?\" and wait for approval.\n\
-                     3. On approval, call `agentdesk send-to-agent --from <self> --to <peer> --message \"...\" --expect-reply <true|false> [--channel-kind cc|cdx]`. Add `--start-turn` to assign new work and track it on a progress card. For a message or a request for a reply, leave it off. Set `--expect-reply true` when you need a reply or the result, otherwise use `false`.\n\
+                     3. On approval, call `agentdesk send-to-agent --from <self> --to <peer> --message \"...\" --expect-reply <true|false>`. Add `--start-turn` to assign new work and track it on a progress card. For a message or a request for a reply, leave it off. Set `--expect-reply true` when you need a reply or the result, otherwise use `false`.\n\
                      If the user wants your perspective anyway, answer within your scope and note the handoff option.\n\n\
                      Available peer agents:\n\
                      - {label} (Build Specialist) — best for: build-failures"
@@ -287,7 +287,7 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
         .unwrap();
         let initial = "discord: {secretary_channels: ['7378902', '7378908']}\n\
             agents:\n  - {id: plain, name: Plain, provider: claude}\n  \
-            - {id: secretary, name: Secretary, provider: claude, channels: {claude: {id: '7378904'}}}";
+            - {id: secretary, name: Secretary, provider: claude, channel: {id: '7378904'}}";
         let updated = initial.replace("name: Secretary,", "name: Secretary, kind: secretary,");
         fixture.install(initial, &updated);
         let snapshot = crate::config::snapshot().unwrap();
@@ -910,8 +910,9 @@ fn installed_runtime_guide_fits_after_binding() {
         for mapped in [false, true] {
             config.agents = if mapped {
                 serde_yaml::from_str(&format!(
-                    "[{{id: guide-cards, name: Guide Cards, provider: claude, channels: {{claude: '{id}'}}}}]"
-                )).unwrap()
+                    "[{{id: guide-cards, name: Guide Cards, provider: claude, channel: '{id}'}}]"
+                ))
+                .unwrap()
             } else {
                 Vec::new()
             };
@@ -1304,8 +1305,7 @@ fn with_question_channels(check: impl FnOnce()) {
         let sockets = std::env::temp_dir();
         let config: crate::config::Config = serde_json::from_value(serde_json::json!({
             "server": {}, "cluster": {"instance_id": "here"},
-            "agents": [{"id": "relay", "name": "Relay", "provider": "claude", "channels": {
-                "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "43"}}}],
+            "agents": [{"id": "relay", "name": "Relay", "provider": "claude", "channel":{"id": "41", "runtime": "tui"}}, {"id":"relay-1","name":"relay-1","provider":"codex","channel":{"id": "43"}}],
             "session_hosts": {
                 "herdr_core": {"channels": {"41": "hc"}, "endpoints": {
                     "hc": {"execution_node": "here", "socket_path": sockets.join("hc.sock")}}},

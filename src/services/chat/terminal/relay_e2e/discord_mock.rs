@@ -480,19 +480,33 @@ fn history_message_id(message: &Value) -> u64 {
         .expect("history message id")
 }
 
+fn history_message(history: &[Value], message: &Value) -> Value {
+    let mut result = message.clone();
+    let reference = &message["message_reference"];
+    if let Some(id) = reference["message_id"].as_str()
+        && (reference["channel_id"].is_null() || reference["channel_id"] == message["channel_id"])
+    {
+        result["referenced_message"] = history
+            .iter()
+            .find(|m| m["channel_id"] == message["channel_id"] && m["id"] == id)
+            .cloned()
+            .unwrap_or_default();
+    }
+    result
+}
+
 fn history_page(history: &[Value], query: &HistoryQuery) -> Option<Vec<Value>> {
     let limit = query.limit.unwrap_or(50);
     if (query.before.is_some() && query.after.is_some()) || !(1..=100).contains(&limit) {
         return None;
     }
-    let mut page: Vec<Value> = history
+    let mut page: Vec<_> = history
         .iter()
         .filter(|message| {
             let id = history_message_id(message);
             query.before.is_none_or(|before| id < before)
                 && query.after.is_none_or(|after| id > after)
         })
-        .cloned()
         .collect();
     page.sort_by_key(|message| std::cmp::Reverse(history_message_id(message)));
     let keep = page.len().min(limit);
@@ -501,7 +515,11 @@ fn history_page(history: &[Value], query: &HistoryQuery) -> Option<Vec<Value>> {
     } else {
         page.truncate(keep);
     }
-    Some(page)
+    Some(
+        page.into_iter()
+            .map(|m| history_message(history, m))
+            .collect(),
+    )
 }
 
 pub(crate) fn message_text(message: &Value) -> &str {
@@ -548,6 +566,10 @@ fn mint_message(
         },
     );
     let mut message = discord_message_json(id, content);
+    if reply_to.is_some() {
+        message["message_reference"] = payload["message_reference"].clone();
+        message["type"] = json!(19);
+    }
     for field in ["embeds", "components"] {
         if let Some(value) = payload.get(field) {
             message[field] = value.clone();
@@ -958,14 +980,14 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         && channel_allowed
         && let (Some(channel), Some(id)) = (route_channel, message_id)
         && path == format!("/api/v10/channels/{channel}/messages/{id}")
-        && let Some(m) = state
-            .history
-            .lock()
-            .unwrap()
+    {
+        let history = state.history.lock().unwrap();
+        if let Some(m) = history
             .iter()
             .find(|m| history_message_id(m) == id && m["channel_id"] == channel.to_string())
-    {
-        return Json(m.clone()).into_response();
+        {
+            return Json(history_message(&history, m)).into_response();
+        }
     }
     let seeded = message_id.and_then(|id| state.seeded.lock().expect("seeded").get(&id).cloned());
     if method == Method::GET

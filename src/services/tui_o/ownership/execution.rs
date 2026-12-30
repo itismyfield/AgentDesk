@@ -253,11 +253,14 @@ pub fn project_binding(
     provider: &str,
     parent: u64,
 ) -> bool {
-    config.agents.iter().filter(|a| a.id == agent).any(|a| {
-        a.channels.get(provider).is_some_and(|c| {
-            c.thread_inherit && c.channel_id().and_then(|id| id.parse::<u64>().ok()) == Some(parent)
+    crate::domain::provider::ProviderKind::from_str(provider)
+        .is_some_and(|kind| kind.is_supported())
+        && config.agents.iter().filter(|a| a.id == agent).any(|a| {
+            a.channel.as_ref().is_some_and(|c| {
+                c.thread_inherit.unwrap_or(true)
+                    && c.channel_id().and_then(|id| id.parse::<u64>().ok()) == Some(parent)
+            })
         })
-    })
 }
 
 pub async fn read_observation(

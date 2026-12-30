@@ -72,13 +72,13 @@ def main(argv=None):
                 raise InstanceError("--codex-cli requires --codex-login")
             profile_path = Path(args.profile).absolute()
             profile = read_json(profile_path)
-            select_review(profile_path, profile)
+            scenarios = select_review(profile_path, profile)
             instance_id = args.instance or str(uuid.uuid4())
             result = prepare(base, instance_id, Path(args.worktree).absolute(), profile, os.environ,
                              args.api_port, args.pg_port, host_claude_login(Path.home(), args.claude_slot) if args.claude_login else None,
                              host_codex_login(Path.home(), args.codex_slot, instance_root(base, instance_id),
                                               args.codex_cli) if args.codex_login else None,
-                             acp_agents=args.acp_agents)
+                             acp_agents=args.acp_agents or "switch" in scenarios)
         elif args.command == "down":
             result = remove(base, args.instance, os.environ)
         elif args.command == "restart":

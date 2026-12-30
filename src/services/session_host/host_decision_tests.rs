@@ -43,6 +43,32 @@ async fn a_relayed_channel_moved_to_a_node_without_a_terminal_host_still_routes_
     }
     let decide = |channel| host_decision(None, None, Some(&ProviderKind::Codex), channel);
     assert_eq!(decide(relayed).await, HostDecision::Unconfigured);
+    {
+        use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+        use crate::services::tui_o::{cutover, ownership::execution::tests::fresh_permit};
+        let child = 8_118_522;
+        let _boot = cutover::test_override::force_channels(&[(relayed, ClaudeTui)]);
+        let _child = force_relation_for_test(child, Relation::Child { parent: relayed });
+        let boot = cutover::boot_snapshot().unwrap();
+        boot.observe_for(
+            "codex",
+            child,
+            Ok(Some(fresh_permit("codex", child, "mac"))),
+        );
+        let lookup =
+            |p| thread_host::reattach_route_for(child, p).map(|r| r.endpoint.execution_node);
+        assert_eq!(lookup("codex").as_deref(), Some("mac"));
+        assert_eq!(lookup("claude"), None);
+        assert!(thread_host::reattach_route(child).is_none());
+        boot.observe_for(
+            "claude",
+            child,
+            Ok(Some(fresh_permit("claude", child, "mac"))),
+        );
+        boot.observe_for("codex", child, Ok(None));
+        assert_eq!(lookup("codex"), None);
+        assert!(thread_host::reattach_route(child).is_none());
+    }
     let default = decide(unselected).await;
     if cfg!(windows) {
         assert_eq!(default, HostDecision::Unconfigured);
@@ -118,7 +144,7 @@ async fn thread_launch_decision_table_pg() {
     let unknown = 8_118_489;
     let unresolved = force_relation_for_test(unknown, Relation::Unresolved);
     assert_eq!(
-        ThreadLaunchFacts::new(unknown).judge(&provider),
+        ThreadLaunchFacts::new(unknown, Some(&provider)).judge(&provider),
         ThreadLaunch::Hold(HoldReason::RelationUnresolved)
     );
     drop(unresolved);
@@ -158,7 +184,11 @@ async fn thread_launch_decision_table_pg() {
             pool.close().await;
         }
         let row = turn_host::read_row(Some(&pool), Some(&key)).await;
-        let facts = ThreadLaunchFacts::new(channel).with_observation(Some(&key), &row);
+        let facts = ThreadLaunchFacts::new(channel, Some(&provider)).with_observation(
+            &provider,
+            Some(&key),
+            &row,
+        );
         let assert_same_host = async || {
             let actual = match facts.judge(&provider) {
                 ThreadLaunch::Hosted { endpoint, .. } => HostDecision::hosted(endpoint),
@@ -217,7 +247,11 @@ async fn thread_launch_decision_table_pg() {
             assert!(!admits_thread_bootstrap(Some(&pool), TOKEN, &provider, channel).await);
         }
         if entry == "Unread" {
-            let facts = ThreadLaunchFacts::new(hosted_parent).with_observation(Some(&key), &row);
+            let facts = ThreadLaunchFacts::new(hosted_parent, Some(&provider)).with_observation(
+                &provider,
+                Some(&key),
+                &row,
+            );
             assert_eq!(
                 classify(hosted_parent, facts.judge(&provider)),
                 Fresh,
@@ -328,8 +362,8 @@ async fn codex_fresh_thread_denies_tmux_and_own_pending_stays_on_hosted_pg() {
     let owner = turn_host::expected_owner(&provider, child, Some(key)).unwrap();
     let decide = async || {
         let row = turn_host::read_row(Some(&pool), Some(key)).await;
-        ThreadLaunchFacts::new(child)
-            .with_observation(Some(key), &row)
+        ThreadLaunchFacts::new(child, Some(&provider))
+            .with_observation(&provider, Some(key), &row)
             .judge(&provider)
     };
     let fresh = decide().await;

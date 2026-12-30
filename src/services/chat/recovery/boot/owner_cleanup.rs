@@ -303,7 +303,7 @@ mod tests {
         let config = serde_json::from_value(serde_json::json!({
             "server": {},
             "cluster": {"enabled": true, "instance_id": "mac-a", "gateway_preferred_instance_id": "mac-b"},
-            "agents": [{"id": "custody-agent", "name": "owner", "channels": {"claude": {"id": channel.to_string(), "runtime": "tui"}}}],
+            "agents": [{"id": "custody-agent", "name": "owner", "channel":{"id": channel.to_string(), "runtime": "tui"}}],
             "tui_o": {"writer": {"channels": [channel]}}
         })).unwrap();
         let _selection =
@@ -586,7 +586,7 @@ mod tests {
         let config = serde_json::from_value(serde_json::json!({
             "server": {},
             "cluster": {"enabled": true, "instance_id": hosted::NODE, "gateway_preferred_instance_id": "mac-b"},
-            "agents": [{"id": "custody-agent", "name": "owner", "channels": {"claude": {"id": channel.to_string(), "runtime": "tui"}}}],
+            "agents": [{"id": "custody-agent", "name": "owner", "channel":{"id": channel.to_string(), "runtime": "tui"}}],
             "tui_o": {"writer": {"channels": [channel]}}
         })).unwrap();
         let _selection =
@@ -675,7 +675,7 @@ mod tests {
         }
         let channel = 73369321;
         let fx = Fixture::with_native(channel, None).await;
-        let config:crate::config::Config=serde_json::from_value(serde_json::json!({"server":{},"cluster":{"enabled":true,"instance_id":"mac-b","gateway_preferred_instance_id":"mac-a"},"agents":[{"id":"custody-agent","name":"owner","channels":{"claude":{"id":channel.to_string(),"runtime":"tui"}}}],"tui_o":{"writer":{"channels":[channel]}}})).unwrap();
+        let config:crate::config::Config=serde_json::from_value(serde_json::json!({"server":{},"cluster":{"enabled":true,"instance_id":"mac-b","gateway_preferred_instance_id":"mac-a"},"agents":[{"id":"custody-agent","name":"owner","channel":{"id":channel.to_string(),"runtime":"tui"}}],"tui_o":{"writer":{"channels":[channel]}}})).unwrap();
         let _selection =
             cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
         let shared =

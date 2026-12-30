@@ -93,8 +93,8 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let mut config = crate::config::Config::default();
     config.agents = serde_json::from_value(json!([
-        {"id":"secretary","name":"Secretary","kind":"secretary","channels":{"claude":{"id":desk.to_string()}}},
-        {"id":"expert","name":"Expert","peer_keywords":["회의록"],"channels":{"claude":{"id":worker.to_string()}}},
+        {"id":"secretary","name":"Secretary","kind":"secretary","provider":"claude","channel":desk.to_string()},
+        {"id":"expert","name":"Expert","peer_keywords":["회의록"],"provider":"claude","channel":worker.to_string()},
         {"id":"no-inbox","name":"No Inbox","peer_keywords":["회의록"]},
         {"id":"hidden","name":"Hidden","peer_directory":false},
         {"id":"other","name":"Other","kind":"secretary"}
@@ -111,7 +111,7 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
             &host.pool,
             &agent.id,
             id.as_deref(),
-            None,
+            "claude",
         )
         .await;
     }
@@ -266,7 +266,6 @@ fn headless_status_and_turn_identity_pass_through_the_handoff_response() {
             to_agent_id: "adk-dashboard".into(),
             channel_id: "111".into(),
             channel_id_num: 111,
-            channel_kind: AgentHandoffChannelKind::Cc,
             provider: ProviderKind::Claude,
             content: "envelope".into(),
         };
@@ -279,7 +278,6 @@ fn headless_status_and_turn_identity_pass_through_the_handoff_response() {
                 "ok": true,
                 "to_agent_id": "adk-dashboard",
                 "channel_id": "111",
-                "channel_kind": "cc",
                 "turn_id": "discord:111:222",
                 "status": status,
             })
@@ -351,13 +349,14 @@ async fn check_self_dispatch(task: &str) {
     let kind = crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     let tui = admit_child_thread(parent, thread, kind);
     let bound = parent.to_string();
-    crate::db::agents::insert_agent_channels_for_tests(&host.pool, AGENT, Some(&bound), None).await;
-    crate::db::agents::insert_agent_channels_for_tests(&host.pool, "expert", None, None).await;
+    crate::db::agents::insert_agent_channels_for_tests(&host.pool, AGENT, Some(&bound), "claude")
+        .await;
+    crate::db::agents::insert_agent_channels_for_tests(&host.pool, "expert", None, "claude").await;
     crate::db::agents::insert_agent_channels_for_tests(
         &host.pool,
         "candidate",
         Some("7336004"),
-        None,
+        "claude",
     )
     .await;
     let outbox = tokio::spawn(crate::server::outbox_worker::message_outbox_loop(

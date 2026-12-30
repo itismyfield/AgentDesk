@@ -166,3 +166,129 @@ async fn a_borrowed_reminder_survives_six_requeues_and_a_disk_restart_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_switch_prepares_unread_channel_history_pg() {
+    for config_change in [false, true] {
+        unread_after_switch(config_change).await;
+    }
+}
+
+#[cfg(unix)]
+async fn unread_after_switch(config_change: bool) {
+    use crate::db::agents::{channel_ai, finish_switch, visible};
+    use crate::domain::provider::ProviderKind::{Antigravity, Claude};
+    use crate::services::chat::{
+        ready_gateway_for_test, terminal::relay_e2e::discord_mock as mock,
+    };
+    let root = crate::config::TestRuntimeRootGuard::with_env_lock();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let data = Arc::get_mut(&mut shared).unwrap();
+    data.provider = Antigravity;
+    data.settings.get_mut().provider = Antigravity;
+    let id = mock::CHANNEL_ID;
+    let channel = ChannelId::new(id);
+    let state = mock::DiscordMockState::new();
+    state.seed_history_message(mock::history_message_json(id + 1, "unread-apricot", true));
+    let (proxy, gateway, server) = mock::start(state).await;
+    ready_gateway_for_test(&shared, mock::serenity_context(proxy, gateway).await);
+    channel_ai(&pool, id, id, &Claude, None).await.unwrap();
+    visible(&pool, id, Claude.as_str(), &[id + 1], Some(mock::BOT_ID))
+        .await
+        .unwrap();
+    if config_change {
+        use crate::db::agents::{AgentDefinition, insert_agent_channels_for_tests};
+        insert_agent_channels_for_tests(&pool, "switch", Some(&id.to_string()), "claude").await;
+        let agent = AgentDefinition {
+            id: "switch",
+            name: "Switch",
+            name_ko: None,
+            provider: Antigravity.as_str(),
+            avatar_emoji: None,
+            channel: Some(id.to_string()),
+            preferred_intake_node_labels: None,
+        };
+        crate::db::postgres::sync_agents_from_config_pg(&pool, &[agent])
+            .await
+            .unwrap();
+    } else {
+        channel_ai(&pool, id, id, &Claude, Some(&Antigravity))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        crate::db::agents::channel_selection(&pool, id)
+            .await
+            .unwrap(),
+        Some((Antigravity, Some(Claude)))
+    );
+    finish_switch(&pool, id, &Claude, &Antigravity)
+        .await
+        .unwrap();
+    let io = shared.turn_io().unwrap();
+    let session = Selection::settle(
+        (&io, &shared, &Antigravity),
+        (channel, None),
+        ThreadStart::default(),
+        (None, false, root.path().display().to_string()),
+        "new",
+        None,
+    )
+    .await;
+    let message = MessageId::new(id + 2);
+    let profiles = PromptProfiles::for_intake(session.dispatch, message, true);
+    let mut start = TurnStart {
+        io: &io,
+        cache: None,
+        shared: &shared,
+        token: "test-token",
+        provider: &Antigravity,
+        channel,
+        author: (UserId::new(7), "member"),
+        text: "continue",
+        role: None,
+        memory_scope: channel,
+        parent: None,
+        allowed_tools: vec![],
+        channel_input: ChannelInput::new(&shared, channel, Vec::new(), false),
+        session,
+        cancel: Arc::new(CancelToken::new()),
+        owner: None,
+        recorded: None,
+        headless: false,
+        compact: false,
+        opening: false,
+    };
+    let turn = ExecutionContext::new(Antigravity, id, 7, message.get(), start.text.into());
+    let prompt = PromptContext {
+        trigger: None,
+        reply: None,
+        thread_starter: false,
+        profiles,
+    };
+    let result = Box::pin(start.prepare(prompt, turn, None)).await;
+    match result {
+        Ok(prepared) => assert!(
+            prepared.prompt.contains("unread-apricot")
+                || prepared.system.contains("unread-apricot")
+        ),
+        Err(Unprepared::Rejected(reason)) => panic!("short handoff rejected: {reason}"),
+        Err(Unprepared::Retry(reason)) => panic!("history failed: {reason}"),
+    }
+    visible(&pool, id, Claude.as_str(), &[id + 3], Some(mock::BOT_ID))
+        .await
+        .unwrap();
+    visible(&pool, id, Antigravity.as_str(), &[message.get()], None)
+        .await
+        .unwrap();
+    let snapshot = crate::db::agents::channel_snapshot(&pool, id)
+        .await
+        .unwrap();
+    assert_eq!(snapshot["read"][Antigravity.as_str()]["from"], id + 2);
+    server.abort();
+    pool.close().await;
+    db.drop().await;
+}

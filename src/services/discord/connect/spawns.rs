@@ -13,6 +13,7 @@ pub(in crate::services::chat) fn run_bot_spawn_execution_runtime_tasks(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) {
+    spawn_turn_completion_idle_queue_listener(shared.clone(), provider.clone());
     run_bot_spawn_deferred_restart_poller(shared, provider);
     crate::services::chat::decision_drain::spawn_boot_recovery(shared.pg_pool.clone());
     run_bot_spawn_orphan_delete_retry(shared, provider);

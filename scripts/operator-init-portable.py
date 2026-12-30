@@ -87,15 +87,11 @@ agents:
   - id: operator
     name: "Operator"
     provider: claude
-    channels:
-      claude:
-        name: "operator-cc"
-        workspace: {yaml_string(workspace)}
-        prompt_file: {yaml_string(agent_prompt)}
-    keywords:
-      - "operations"
-      - "code"
-    department: engineering
+    channel:
+      name: "operator"
+      workspace: {yaml_string(workspace)}
+      prompt_file: {yaml_string(agent_prompt)}
+    peer_keywords: ["operations", "code"]
 
 github:
   repos: []

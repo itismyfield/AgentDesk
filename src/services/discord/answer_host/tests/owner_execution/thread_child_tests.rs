@@ -46,6 +46,6 @@ pub(super) fn install(parent: u64) {
 pub(super) fn config(parent: u64) -> crate::config::Config {
     serde_json::from_value(json!({"server":{},
         "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
-        "agents":[{"id":"custody-agent","name":"fixture","channels":{"claude":{"id":parent.to_string(),"runtime":"tui"}}}],
+        "agents":[{"id":"custody-agent","name":"fixture","channel":{"id":parent.to_string(),"runtime":"tui"}}],
         "tui_o":{"writer":{"channels":[parent]}}})).unwrap()
 }

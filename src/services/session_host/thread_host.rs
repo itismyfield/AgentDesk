@@ -92,11 +92,15 @@ pub fn observe_home(channel: u64, revision: i64, node: Option<String>) {
 }
 
 pub fn parent_policy(channel: u64) -> PolicyHost {
-    policy_for(channel, || relation(channel), true)
+    policy_for(channel, || relation(channel), true, None)
+}
+
+pub fn parent_policy_for(channel: u64, provider: &str) -> PolicyHost {
+    policy_for(channel, || relation(channel), true, Some(provider))
 }
 
 pub fn configured_policy(channel: u64) -> PolicyHost {
-    policy_for(channel, || relation(channel), false)
+    policy_for(channel, || relation(channel), false, None)
 }
 
 pub enum RecordedSeat {
@@ -113,18 +117,26 @@ impl RecordedSeat {
     }
 }
 
-pub fn recorded_seat(channel: u64, logical: u64) -> Option<RecordedSeat> {
-    resolve_recorded_seat(channel, logical).ok().flatten()
+pub fn recorded_seat(channel: u64, logical: u64, provider: &str) -> Option<RecordedSeat> {
+    resolve_recorded_seat(channel, logical, provider)
+        .ok()
+        .flatten()
 }
 
 pub fn resolve_recorded_seat(
     channel: u64,
     logical: u64,
+    provider: &str,
 ) -> Result<Option<RecordedSeat>, &'static str> {
     let policy = if channel == logical {
-        parent_policy(channel)
+        parent_policy_for(channel, provider)
     } else {
-        policy_for(channel, || Relation::Child { parent: logical }, true)
+        policy_for(
+            channel,
+            || Relation::Child { parent: logical },
+            true,
+            Some(provider),
+        )
     };
     let node = local_node().ok_or("local node unknown")?;
     Ok(match policy {
@@ -132,7 +144,7 @@ pub fn resolve_recorded_seat(
             (node == endpoint.execution_node).then_some(RecordedSeat::Core(endpoint))
         }
         PolicyHost::Unconfigured if allows_direct(channel) => {
-            execution_home(channel, policy_channel(logical))
+            execution_home(channel, policy_channel(logical), Some(provider))
                 .is_none_or(|home| home == node)
                 .then_some(RecordedSeat::Direct)
         }
@@ -159,14 +171,19 @@ pub(crate) fn allows_direct(_channel: u64) -> bool {
     cfg!(windows) || cfg!(target_os = "linux") && super::surface_policy::project_execution(_channel)
 }
 
-fn execution_home(channel: u64, policy: u64) -> Option<String> {
+fn execution_home(channel: u64, policy: u64, provider: Option<&str>) -> Option<String> {
     super::surface_policy::EXECUTOR
         .get()
-        .and_then(|read| read(channel))
+        .and_then(|read| read(channel, provider?))
         .or_else(|| terminal_home(policy).0)
 }
 
-fn policy_for(channel: u64, relation: impl FnOnce() -> Relation, selected: bool) -> PolicyHost {
+fn policy_for(
+    channel: u64,
+    relation: impl FnOnce() -> Relation,
+    selected: bool,
+    provider: Option<&str>,
+) -> PolicyHost {
     let (configured, via_parent) = match core_endpoint(channel) {
         Some(endpoint) => (Some(endpoint), None),
         None => match relation() {
@@ -181,7 +198,9 @@ fn policy_for(channel: u64, relation: impl FnOnce() -> Relation, selected: bool)
         return PolicyHost::Unknown("세션을 실행할 컴퓨터 지정이 보류됐어요");
     }
     let policy = via_parent.unwrap_or(channel);
-    let home = selected.then(|| execution_home(channel, policy)).flatten();
+    let home = selected
+        .then(|| execution_home(channel, policy, provider))
+        .flatten();
     let configured = match (configured, home) {
         (Some(base), Some(node)) => match base.on_node(&node) {
             Some(core) => Some(core),
@@ -210,14 +229,14 @@ fn policy_for(channel: u64, relation: impl FnOnce() -> Relation, selected: bool)
 }
 
 #[cfg(unix)]
-pub(crate) fn local_child_executor(channel: u64) -> Option<String> {
-    let route = reattach_route(channel)?;
+pub(crate) fn local_child_executor(channel: u64, provider: &str) -> Option<String> {
+    let route = reattach_route_for(channel, provider)?;
     route.parent?;
     local_node().filter(|node| *node == route.endpoint.execution_node)
 }
 
-pub fn hosted_parent(channel: u64) -> Result<Option<u64>, &'static str> {
-    match parent_policy(channel) {
+pub fn hosted_parent(channel: u64, provider: &str) -> Result<Option<u64>, &'static str> {
+    match parent_policy_for(channel, provider) {
         PolicyHost::Hosted { via_parent, .. } => Ok(via_parent),
         PolicyHost::Unconfigured => Ok(None),
         PolicyHost::Unknown(reason) => Err(reason),
@@ -250,10 +269,18 @@ pub struct ReattachRoute {
 }
 
 pub fn reattach_route(channel: u64) -> Option<ReattachRoute> {
+    route_from(parent_policy(channel))
+}
+
+pub fn reattach_route_for(channel: u64, provider: &str) -> Option<ReattachRoute> {
+    route_from(parent_policy_for(channel, provider))
+}
+
+fn route_from(policy: PolicyHost) -> Option<ReattachRoute> {
     let PolicyHost::Hosted {
         endpoint,
         via_parent: parent,
-    } = parent_policy(channel)
+    } = policy
     else {
         return None;
     };
@@ -262,14 +289,14 @@ pub fn reattach_route(channel: u64) -> Option<ReattachRoute> {
 
 pub fn reattach_route_is_current(
     channel: u64,
-    _provider: &ProviderKind,
+    provider: &ProviderKind,
     expected: &ReattachRoute,
 ) -> bool {
-    reattach_route(channel).as_ref() == Some(expected)
+    reattach_route_for(channel, provider.as_str()).as_ref() == Some(expected)
 }
 
 pub fn record_reconnected(channel: u64, provider: &ProviderKind, expected: ReattachRoute) -> bool {
-    if reattach_route(channel).as_ref() != Some(&expected) {
+    if reattach_route_for(channel, provider.as_str()).as_ref() != Some(&expected) {
         return false;
     }
     if expected.parent.is_none() {
@@ -284,7 +311,7 @@ pub fn record_judged(channel: u64, provider: &ProviderKind, hosted: Option<bool>
     if !matches!(relation(channel), Relation::Child { .. }) {
         return;
     }
-    let route = reattach_route(channel);
+    let route = reattach_route_for(channel, provider.as_str());
     let mut judged = JUDGED.lock().unwrap_or_else(PoisonError::into_inner);
     match (hosted, route) {
         (Some(true), Some(route)) => judged.insert((channel, provider.clone()), route),
@@ -303,7 +330,7 @@ pub fn current_execution_cached(channel: u64) -> Execution {
 }
 
 pub fn execution_for(channel: u64, provider: &ProviderKind) -> Execution {
-    match parent_policy(channel) {
+    match parent_policy_for(channel, provider.as_str()) {
         PolicyHost::Hosted {
             endpoint,
             via_parent: None,

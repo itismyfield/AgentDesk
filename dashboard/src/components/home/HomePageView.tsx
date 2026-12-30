@@ -59,7 +59,7 @@ export default function HomePageView({
   const mementoKey = useMemo(
     () =>
       agents
-        .map((a) => `${a.id}:${a.discord_channel_cc ?? ""}:${a.discord_channel_cdx ?? ""}:${a.discord_channel_alt ?? ""}:${a.discord_channel_id ?? ""}`)
+        .map((a) => `${a.id}:${a.discord_channel_id ?? ""}`)
         .join("|"),
     [agents],
   );

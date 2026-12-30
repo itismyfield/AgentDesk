@@ -1153,7 +1153,7 @@ class ControlFlowPrimitives(unittest.TestCase):
             def fetch_messages(self, channel_id, *, limit=50, after_id=None):  # noqa: ARG002
                 return []
 
-            def send_prompt(self, channel_id, content, *, channel_kind="cc"):  # noqa: ARG002
+            def send_prompt(self, channel_id, content, *, provider="claude"):  # noqa: ARG002
                 self.sent.append(content)
                 return {"turn_id": "discord:42:9100000000000000123", "status": "started"}
 
@@ -1274,7 +1274,7 @@ class ControlFlowPrimitives(unittest.TestCase):
             def fetch_messages(self, channel_id, *, limit=50, after_id=None):  # noqa: ARG002
                 return []
 
-            def send_prompt(self, channel_id, content, *, channel_kind="cc"):  # noqa: ARG002
+            def send_prompt(self, channel_id, content, *, provider="claude"):  # noqa: ARG002
                 self.sent.append(content)
                 return {"turn_id": "discord:42:9100000000000000123", "status": "started"}
 
@@ -1431,7 +1431,7 @@ class ControlFlowPrimitives(unittest.TestCase):
             def fetch_messages(self, channel_id, *, limit=50, after_id=None):  # noqa: ARG002
                 return []
 
-            def send_prompt(self, channel_id, content, *, channel_kind="cc"):  # noqa: ARG002
+            def send_prompt(self, channel_id, content, *, provider="claude"):  # noqa: ARG002
                 with self.lock:
                     self.active += 1
                     self.max_active = max(self.max_active, self.active)
@@ -1637,7 +1637,7 @@ class ScenarioTeardown(unittest.TestCase):
             def fetch_messages(self, channel_id, *, limit=50, after_id=None):  # noqa: ARG002
                 return []
 
-            def send_prompt(self, channel_id, content, *, channel_kind="cc"):  # noqa: ARG002
+            def send_prompt(self, channel_id, content, *, provider="claude"):  # noqa: ARG002
                 return {"id": "101"}
 
         args = Namespace(
@@ -1696,7 +1696,7 @@ class ScenarioTeardown(unittest.TestCase):
             def fetch_messages(self, channel_id, *, limit=50, after_id=None):  # noqa: ARG002
                 return []
 
-            def send_prompt(self, channel_id, content, *, channel_kind="cc"):  # noqa: ARG002
+            def send_prompt(self, channel_id, content, *, provider="claude"):  # noqa: ARG002
                 return {"id": "101"}
 
         args = Namespace(
@@ -1769,7 +1769,7 @@ class ScenarioTeardown(unittest.TestCase):
             def fetch_messages(self, channel_id, *, limit=50, after_id=None):  # noqa: ARG002
                 return []
 
-            def send_prompt(self, channel_id, content, *, channel_kind="cc"):  # noqa: ARG002
+            def send_prompt(self, channel_id, content, *, provider="claude"):  # noqa: ARG002
                 return {"id": "101"}
 
         args = Namespace(
@@ -1832,7 +1832,7 @@ class ScenarioTeardown(unittest.TestCase):
                     raise RuntimeError("discord history read failed")
                 return []
 
-            def send_prompt(self, channel_id, content, *, channel_kind="cc"):  # noqa: ARG002
+            def send_prompt(self, channel_id, content, *, provider="claude"):  # noqa: ARG002
                 return {"id": "101"}
 
         args = Namespace(
@@ -1886,7 +1886,7 @@ class ScenarioTeardown(unittest.TestCase):
             def fetch_messages(self, channel_id, *, limit=50, after_id=None):  # noqa: ARG002
                 return []
 
-            def send_prompt(self, channel_id, content, *, channel_kind="cc"):  # noqa: ARG002
+            def send_prompt(self, channel_id, content, *, provider="claude"):  # noqa: ARG002
                 raise RuntimeError("dispatch refused before provider contact")
 
         args = Namespace(
@@ -1940,7 +1940,7 @@ class ScenarioTeardown(unittest.TestCase):
             def fetch_messages(self, channel_id, *, limit=50, after_id=None):  # noqa: ARG002
                 return []
 
-            def send_prompt(self, channel_id, content, *, channel_kind="cc"):  # noqa: ARG002
+            def send_prompt(self, channel_id, content, *, provider="claude"):  # noqa: ARG002
                 if content == "fail":
                     raise RuntimeError("dispatch refused before provider contact")
                 return {"id": "101"}

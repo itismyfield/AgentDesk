@@ -216,9 +216,8 @@ def _channel_id_from_config(config: Any, cell: str, path: Path) -> str:
     for agent in agents:
         if not isinstance(agent, dict) or agent.get("id") != agent_id:
             continue
-        channels = agent.get("channels")
-        channel = channels.get(provider) if isinstance(channels, dict) else None
-        channel_id = channel.get("id") if isinstance(channel, dict) else None
+        channel = agent.get("channel")
+        channel_id = channel.get("id") if isinstance(channel, dict) else channel
         if not channel_id:
             raise SmokeConfigError(
                 f"{path} agent {agent_id!r} has no {provider} channel id"

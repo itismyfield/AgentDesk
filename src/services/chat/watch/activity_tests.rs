@@ -777,7 +777,7 @@ async fn a_channel_outside_turn_mode_never_reaches_the_probe() {
         &path,
     );
     let held = external_turn_hold(&shared, &provider, ChannelId::new(channel)).await;
-    crate::services::chat::kickoff_idle_queues(&shared, &provider).await;
+    crate::services::chat::kickoff_idle_queues(&shared, &provider, false).await;
     assert_eq!(held, None);
     assert!(!lock(&WATCHES).contains_key(&channel), "the probe ran");
 }
