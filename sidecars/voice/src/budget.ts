@@ -36,7 +36,7 @@ export function openVoiceDb(dir: string, exclusive = false) {
       CREATE TABLE IF NOT EXISTS voice_log(
         ref TEXT PRIMARY KEY, speaker TEXT, transcript TEXT, confidence REAL, created INTEGER DEFAULT (voice_now())) STRICT;
       CREATE TABLE IF NOT EXISTS voice_requests(
-        ref TEXT PRIMARY KEY, owner TEXT, channel TEXT, room TEXT NOT NULL, agent TEXT, content TEXT, decision TEXT UNIQUE,
+        ref TEXT PRIMARY KEY, owner TEXT, channel TEXT, room TEXT NOT NULL, agent TEXT, content TEXT,
         state TEXT, message TEXT, created INTEGER DEFAULT (voice_now())) STRICT;
       DROP TABLE IF EXISTS voice_timing;
       CREATE TABLE IF NOT EXISTS voice_answers(

@@ -297,7 +297,18 @@ pub async fn admit(
     text: &str,
 ) -> Result<Admission, sqlx::Error> {
     let id = request.request_id;
-    let event = Uuid::new_v4();
+    let voice = !request.multiple
+        && !request.record_only
+        && request.work_digest.is_none()
+        && request.request_ref.starts_with("voice-")
+        && matches!(&request.options[..], [yes, no]
+            if yes.key.as_deref() == Some("voice_approve") && yes.label == "승인"
+            && no.key.as_deref() == Some("voice_decline") && no.label == "거절");
+    let (event, text) = match (voice, picks) {
+        (true, Some([1])) => (id, request.context.as_str()),
+        (true, None) => return Ok(Admission::Closed),
+        _ => (Uuid::new_v4(), text),
+    };
     let digest = hex::encode(Sha256::digest(text.as_bytes()));
     let (name, message) = match source {
         Source::Discord(message) | Source::Button(message) => {
@@ -365,7 +376,7 @@ pub async fn admit(
     {
         return Ok(Admission::Closed);
     }
-    if request.work_digest.is_some() && picks == Some(&[2][..]) {
+    if (voice || request.work_digest.is_some()) && picks == Some(&[2][..]) {
         sqlx::query("UPDATE decision_requests SET record_only=true,closed_at=now(),conclusion='거절' WHERE request_id=$1")
             .bind(id).execute(&mut *tx).await?;
     }

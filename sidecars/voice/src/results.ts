@@ -13,7 +13,7 @@ interface Outcome { state: State; turn?: string; result?: string }
 export type Receipts = Map<Job, Outcome>
 export interface Job extends Partial<Input>, Outcome {
   ref: string; origin: string; agent: string; to: string; request?: string; name?: string; content: string; direct?: boolean; choices?: Agent[]
-  message?: string; decision?: string; announced?: boolean; halted?: boolean; quiet?: boolean; told: 'no' | 'queued' | 'part' | 'full'
+  message?: string; decision?: string; halted?: boolean; quiet?: boolean; told: 'no' | 'queued' | 'part' | 'full'
 }
 export type Task = Partial<Pick<Job, 'to' | 'name' | 'result'>> & { state: State; heard?: boolean }
 export interface Answering { asked: string[]; uncertain?: string; play?: { signal: AbortSignal; cut(): void } }
@@ -70,7 +70,7 @@ export function statusText(tasks: Task[]) {
   const current = tasks.findLast(task => task.state === 'running' && task.to !== undefined)
   if (current?.name) return `${current.name}${batchim(current.name) ? '은' : '는'} 아직 하는 중이야.`
   if (tasks.some(task => task.state === 'running')) return running
-  if (last.state === 'waiting') return '결정 글에서 승인을 기다리고 있어.'
+  if (last.state === 'waiting') return '아직 시작한 건 확인 못 했어. 결정 글을 봐 줘.'
   if (last.state === 'held') return later
   if (last.state === 'judging') return '아직 맡기기 전이야. 바로 맡겨도 되는 일인지 보고 있어.'
   return last.state === 'done' || last.state === 'failed' ? report({ to: '', ...last }) : handed
@@ -155,7 +155,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
   const busy = () => !!answering && !answering.play?.signal.aborted
   const find = (state: State) => jobs.find(job => job.state === state)
   const waiting = () => jobs.filter(job => job.state === 'waiting')
-  const live = (job: Job) => !job.quiet && ['sending', 'sent', 'running'].includes(job.state)
+  const live = (job: Job) => !job.quiet && (['sending', 'sent', 'running'].includes(job.state) || job.state === 'waiting' && !!job.decision)
 
   function speechDecision(decision: SpeechDecision) {
     if (decision === 'stop') progressPaused = true
@@ -230,8 +230,8 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     }
   }
 
-  async function stop({ to, turn, ref }: Pick<Job, 'to' | 'turn'> & { ref?: string }) {
-    const [, channel, id] = to === self && turn?.split(':') || []
+  async function stop({ to, turn, ref, decision }: Pick<Job, 'to' | 'turn' | 'decision'> & { ref?: string }) {
+    const [, channel, id] = (to === self || decision) && turn?.split(':') || []
     const request = id ? read<{ ok: boolean }>(`/api/turns/${channel}/cancel`, { expected_message_id: id })
       : read<{ ok: boolean }>('/api/automations/control', { action: 'stop', scope: 'item', id: 'delegation:' + ref })
     const { ok } = await request.catch(() => ({ ok: false }))
@@ -269,6 +269,8 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
   function update(job: Job, end?: Outcome) {
     if (!end || !live(job)) return
     if (job.state === 'sending') sent(job)
+    if (job.decision && !job.turn && end.state === 'running')
+      say(job.to === self ? '시작했어.' : `${job.to}${batchim(job.to) ? '이' : '가'} 시작했어.`, 'progress', [job.ref])
     if (!job.message || end.state === 'done' || end.state === 'failed') Object.assign(job, end)
   }
 

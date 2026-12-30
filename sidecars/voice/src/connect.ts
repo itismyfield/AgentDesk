@@ -24,14 +24,10 @@ interface Ports {
   failed(): void
 }
 type Instruction = Classified & { foreground: Promise<string | undefined>; receipts: Receipts; unconfirmed?: boolean; grave: ReturnType<typeof consequential> }
-type Decision = {
-  ok: boolean; multiple: boolean; expires_at?: string
-  request_id: string; ref: string; agent_id: string; target_channel_id: string; logical_channel_id: string
-  record_only: boolean; recipient?: string; context: string; publication: string; forum_thread_id?: string
-  lifecycle: string; closed_at: string | null; selected_option: number | null; selected_options: number[] | null
-  options: { label: string }[]
-}
-const options = ['승인', '거절'].map(label => ({ label, recommendation_percent: 50 }))
+const options = [
+  { key: 'voice_approve', label: '승인', recommendation_percent: 50 },
+  { key: 'voice_decline', label: '거절', recommendation_percent: 50 },
+]
 const stopped = new Error(dropped)
 const unknown = '음성 요청을 보냈는지 확인 못 했어. 글방을 봐 줘. 다시 보내지는 않을게.'
 const murmur = (text: string) => nod.test(text.replace(/(?:진행)?해(?:\s*줘)?[\s.!]*$/, ''))
@@ -80,7 +76,7 @@ export function connectVoice(input: Binding, ports: Ports) {
   const timed = db.prepare(`UPDATE voice_answers SET first_text_ms=?,first_clip_ms=?,requests=?,rejected=?,audio=? WHERE ref=?`)
   function request(path: string, body?: unknown, signal?: AbortSignal, before?: () => void) {
     const signals = [AbortSignal.timeout(path.endsWith('/handoff') ? 30_000 : 10_000)]
-    if (!/\/(close|cancel|control|handoff|agents|decisions)$/.test(path)) {
+    if (!/\/(close|cancel|control|handoff|agents|bindings|decisions)$/.test(path)) {
       if (!valid()) throw new Error('expired call')
       if (path !== '/api/decision') signals.push(scope.signal)
     }
@@ -142,15 +138,15 @@ export function connectVoice(input: Binding, ports: Ports) {
   const drop = (job: Job, result: string, state: string) => work.fail(job, result, left ? 'held' : state)
   function which(job: Job, question: string) {
     if (left) return drop(job, '누구한테 맡길지 정하지 못해서 보내지 않았어.', 'refused')
-    Object.assign(job, { state: 'asking', announced: false, told: 'full' })
+    Object.assign(job, { state: 'asking', told: 'full' })
     void respond(job, question)
   }
   const finish = (work: Promise<void>) => (sends = Promise.allSettled([sends, work]), work)
   const deliver = (job: Job) => finish(handOver(job))
   async function handOver(job: Job) {
     const claim = db.prepare(`UPDATE voice_requests SET state='sending' WHERE ref=? AND content=? AND
-      decision IS ? AND state IN ('waiting','held') AND owner=? AND channel=? AND agent=?`)
-    if (!claim.run(job.ref, job.content, job.decision ?? null, ownerId, channelId, job.agent).changes) return
+      state IN ('ready','held') AND owner=? AND channel=? AND agent=?`)
+    if (!claim.run(job.ref, job.content, ownerId, channelId, job.agent).changes) return
     const again = job.state === 'held'
     Object.assign(job, { state: 'sending', halted: false })
     try {
@@ -172,7 +168,6 @@ export function connectVoice(input: Binding, ports: Ports) {
         if (job.halted) throw stopped
         if (r.reason === 'unlisted') {
           work.store(job, 'judging')
-          job.decision = undefined
           return which(job, '목록에 없는 이름이야. 누구한테 맡길까?')
         }
         if (r.reason === 'undecided') {
@@ -205,30 +200,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     }
   }
   async function close(job: Job) {
-    work.fail(job, '결정 글이 닫혀서 시작하지 않았어.', left && !job.announced ? 'held' : 'expired')
     if (job.decision) await read('/api/decisions/' + job.decision + '/close', { body: '통화에서 요청을 닫았습니다.' })
-  }
-  async function approval(p: Job) {
-    if (!p.decision) return
-    const d = await read<Decision>('/api/decisions/' + p.decision)
-    if (!valid() || p.state !== 'waiting' || d?.request_id !== p.decision || d.ref !== p.ref || d.context !== p.content ||
-        d.agent_id !== agentId || d.target_channel_id !== channelId || d.logical_channel_id !== (parentId ?? channelId) ||
-        !d.ok || d.record_only !== true || d.multiple !== false || d.recipient != null || d.expires_at != null ||
-        d.options?.length !== 2 || options.some((o, i) => d.options[i]?.label !== o.label)) return
-    if (d.publication === 'post_failed') {
-      await close(p)
-      return respond(p, '확인 글을 못 올렸어.')
-    }
-    if (d.publication !== 'disabled') return
-    if (d.lifecycle === 'closed') {
-      if (d.closed_at === null && d.selected_option === 1 && d.selected_options?.length === 1 && d.selected_options[0] === 1)
-        await deliver(p)
-      else work.fail(p, '승인하지 않아서 시작하지 않았어.', 'declined')
-    } else if (!p.announced && d.lifecycle === 'open' && d.selected_option === null && snowflake(d.forum_thread_id)) {
-      p.announced = true
-      void respond(p, '이건 결정 글에 올려 뒀어.', '결정 글에 올림')
-      await send('음성 요청 확인 https://discord.com/channels/' + guildId + '/' + d.forum_thread_id)
-    }
   }
   async function converse(u: Turn, instruction: Instruction, open?: Answering, fill?: FillerGroup, asked = [...open?.asked ?? [], reference(u)]) {
     const uncertain = actions.find(x => x === instruction.uncertain) ?? open?.uncertain
@@ -291,19 +263,16 @@ export function connectVoice(input: Binding, ports: Ports) {
     const direct = !(judged ?? (intent !== 'research' || !!mixed)) && job.direct !== false
     const found = asking ? called(u.text, asking.choices ?? agents, true) : called(u.text, agents)
     let worker = found[0]?.id ?? (direct ? 'auto' : agentId)
-    let unlisted = false
-    if (!direct && !found.length && !left) {
+    job.direct = direct
+    if (!direct && !found.length) {
       const pick = await read<{ ok: boolean; reason?: string; to_agent_id?: string }>('/api/agents/auto/handoff', {
         from_agent_id: agentId, requester_channel_id: channelId, requester_key: db.prepare('SELECT key FROM voice_key').get()!.key,
         select_only: true, routing_prompt: u.text, expect_reply: false,
       }).catch(() => undefined)
       if (job.state !== 'judging') return
-      unlisted = pick?.reason === 'unlisted'
+      if (pick?.reason === 'unlisted') return which(job, '목록에 없는 이름이야. 누구한테 맡길까?')
       if (pick?.ok && pick.to_agent_id) worker = pick.to_agent_id
     }
-    if (!direct && left) return drop(job, '통화가 끊겨서 보내지 않았어.', 'expired')
-    job.direct = direct
-    if (unlisted) return which(job, '목록에 없는 이름이야. 누구한테 맡길까?')
     if (found.length > 1) {
       job.choices = found
       const names = found.map(agent => label(agents, agent.id)), same = new Set(names).size < names.length
@@ -316,22 +285,35 @@ export function connectVoice(input: Binding, ports: Ports) {
       drop(job, '요청이 너무 길어서 보내지 않았어.', 'refused')
       return void say('요청이 너무 길어. 글로 남겨 줘.')
     }
-    const ready = db.prepare("UPDATE voice_requests SET agent=?,content=?,state='waiting',decision=NULL WHERE ref=? AND state='judging'")
-    if (!ready.run(job.agent, job.content, ref).changes) return
+    const ready = db.prepare("UPDATE voice_requests SET agent=?,content=?,state=? WHERE ref=? AND state='judging'")
+    if (!ready.run(job.agent, job.content, direct ? 'ready' : 'waiting', ref).changes) return
     Object.assign(job, { state: 'waiting', told: 'no' })
     if (direct) return deliver(job)
     try {
-      const d = await read<{ ok: boolean; request_id: string }>('/api/decisions', { agent_id: agentId, target: { channel_id: channelId },
-        ref, record_only: true, title: job.to === self ? '이 음성 요청을 실행할까요?' : `이 음성 요청을 ${job.to}에게 맡길까요?`, context: job.content, options })
+      const channel_id = job.agent === agentId ? channelId : (await read<{ bindings: { agentId: string; channelId: string | null }[] }>(
+        '/api/discord/bindings')).bindings.find(b => b.agentId === job.agent)?.channelId
+      if (job.halted) return
+      if (!snowflake(channel_id)) {
+        drop(job, '담당 글방을 찾지 못해서 보내지 않았어.', 'refused')
+        return void respond(job, job.result!)
+      }
+      const d = await read<{ ok: boolean; request_id: string; publication: string; forum_thread_id?: string }>('/api/decisions', {
+        agent_id: job.agent, target: { channel_id }, ref, context: job.content, options,
+        title: job.to === self ? '이 음성 요청을 실행할까요?' : `이 음성 요청을 ${job.to}에게 맡길까요?`,
+      })
       if (!d.ok || !/^[a-f0-9-]{36}$/.test(d.request_id)) throw new Error('invalid decision')
       job.decision = d.request_id
-      db.prepare('UPDATE voice_requests SET decision=? WHERE ref=?').run(job.decision, ref)
-      if (!valid() || job.halted) return close(job)
-      await approval(job)
+      job.origin = 'decision:' + d.request_id
+      job.channels = [channel_id]
+      if (job.halted) return close(job)
+      if (valid() && d.publication === 'disabled' && snowflake(d.forum_thread_id)) {
+        void respond(job, '이건 결정 글에 올려 뒀어.', '결정 글에 올림')
+        await send('음성 요청 확인 https://discord.com/channels/' + guildId + '/' + d.forum_thread_id)
+      }
     } catch (error) {
       if (!job.decision) {
-        drop(job, '결정 글을 확인 못 해서 보내지 않았어.', 'expired')
-        void respond(job, '결정 글을 확인 못 해서 요청을 보내지 않았어.')
+        work.fail(job, '결정 글을 올렸는지 확인 못 했어. 결정 글 목록을 봐 줘.', 'expired')
+        void respond(job, job.result!)
       }
       throw error
     }
@@ -429,8 +411,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (!valid()) return leave()
     polling = true
     try {
-      const waiting = work.busy() ? [] : work.waiting()
-      await Promise.all([work.poll(failed).catch(failed), ...waiting.map(job => approval(job).catch(failed))])
+      await work.poll(failed).catch(failed)
       const kept = work.busy() ? undefined : work.find('held')
       if (kept && valid()) await deliver(kept)
     }
@@ -446,7 +427,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     player.observe(event)
     await listening
     work.leave()
-    await Promise.all([...work.waiting().map(job => close(job).catch(failed)), Promise.race([sends, new Promise(done => setTimeout(done, 30_000).unref())])])
+    await Promise.race([sends, new Promise(done => setTimeout(done, 30_000).unref())])
   }
   async function receive(event: VoiceEvent) {
     if (event.generation !== generation || left || (!joined && event.type !== 'joined')) return

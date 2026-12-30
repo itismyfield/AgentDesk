@@ -626,6 +626,10 @@ mod forum {
             .execute(&self.pool)
             .await
             .unwrap();
+            self.run_worker().await;
+        }
+
+        async fn run_worker(&self) {
             worker::sweep(
                 &self.pool,
                 &*self.registry,
@@ -2240,6 +2244,56 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         assert_eq!(finished.conclusion.as_deref(), Some("기록을 마쳤어요."));
         assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
         rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn voice_decision_only_delivers_the_approved_body_once_after_the_caller_leaves_pg() {
+        for choice in [0, 1] {
+            let rig = Rig::new().await;
+            let deliveries = rig
+                .registry
+                .decision_deliveries
+                .get_or_init(Default::default);
+            let body = "연습용 초안 한 개만 지워 줘.";
+            let (status, posted) = rig.post_ask(json!({
+                "ref": "voice-example-1-1", "title": "이 음성 요청을 실행할까요?", "context": body,
+                "options": [{"key": "voice_approve", "label": "승인", "recommendation_percent": 50},
+                            {"key": "voice_decline", "label": "거절", "recommendation_percent": 50}]
+            })).await;
+            assert_eq!(status, StatusCode::CREATED, "{posted}");
+            let id = Uuid::parse_str(posted["request_id"].as_str().unwrap()).unwrap();
+            let open = rig.read(id).await;
+            let comment = "아직 생각 중이에요";
+            let source = store::Source::Discord(rig.says(OWNER, comment));
+            discussion::admit(&rig.pool, &open, ((OWNER, "owner"), source), None, comment)
+                .await
+                .unwrap();
+            rig.run_worker().await;
+            assert!(deliveries.lock().unwrap().is_empty());
+            let button = &open.button_handles[choice];
+            let denied = click(&open, STRANGER, button, 800);
+            assert_eq!(
+                discussion::select(&denied, &rig.shared).await.unwrap(),
+                discussion::Selection::Refused
+            );
+            let allowed = click(&open, OWNER, button, 800);
+            let answer = discussion::select(&allowed, &rig.shared).await.unwrap();
+            assert_eq!(answer, discussion::Selection::Recorded);
+            let repeated = discussion::select(&allowed, &rig.shared).await.unwrap();
+            assert_ne!(repeated, discussion::Selection::Recorded);
+            rig.run_worker().await;
+            rig.run_worker().await;
+            if choice == 0 {
+                assert_eq!(*deliveries.lock().unwrap(), [body]);
+                let event = decisions::load_event(&rig.pool, id).await.unwrap().unwrap();
+                assert_eq!(event.channel_id(), CHANNEL);
+                assert_eq!(event.origin(), format!("decision:{id}"));
+            } else {
+                assert!(deliveries.lock().unwrap().is_empty());
+                assert_eq!(rig.read(id).await.selected_option, Some(2));
+            }
+            rig.close().await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
