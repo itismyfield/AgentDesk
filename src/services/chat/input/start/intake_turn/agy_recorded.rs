@@ -346,7 +346,9 @@ impl Candidate {
         .or_else(|| {
             crate::services::tui_o::cutover::with_boot_channels(|boot| {
                 let permit = boot?.execution(channel)?.permit.ok()?;
-                permit.project_run?;
+                let run = permit.project_run?.to_string();
+                let mut origins = state.input_origin_ids.iter();
+                origins.find(|id| id.split(':').take(2).eq(["project-run", &run]))?;
                 scope.execution_origin(channel)
             })
         });

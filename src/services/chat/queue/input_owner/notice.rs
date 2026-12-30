@@ -1,5 +1,6 @@
 use crate::services::chat::SharedData;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
+use adk_engine::services::turn_cancel_queue_guard::close_unstarted;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::time::{Duration, Instant};
@@ -95,6 +96,19 @@ async fn finish(
             if entry["input"]["attempt"].is_null() {
                 let identity = serde_json::from_value(entry["input"]["identity"].clone())
                     .map_err(|e| e.to_string())?;
+                if entry["disposition"] != "opaque_unsent" {
+                    let members = entry["members"].as_array().into_iter().flatten();
+                    let ids = std::iter::once(&entry["input"])
+                        .chain(members)
+                        .flat_map(|m| {
+                            let key = &m["identity"];
+                            let sources = key["sources"].as_array().into_iter().flatten();
+                            std::iter::once(&key["primary"])
+                                .chain(sources.map(|s| &s["message_id"]))
+                                .filter_map(Value::as_u64)
+                        });
+                    close_unstarted(Some(pool), channel, ids).await?;
+                }
                 handle
                     .v2_request(move |slot| {
                         slot.as_mut()

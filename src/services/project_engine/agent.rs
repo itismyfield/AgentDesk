@@ -691,8 +691,10 @@ impl Engine {
             )
             .await?
             else {
-                if !run.evidence["error_at"].is_null() {
+                let why = "이 스레드의 이전 답변이나 대기 중인 입력이 끝나기를 기다리고 있어요";
+                if run.evidence["recheck_block"] != why || !run.evidence["error_at"].is_null() {
                     mark(&self.pool, config, &run, |r, _| {
+                        r.evidence["recheck_block"] = json!(why);
                         r.evidence["error"] = Value::Null;
                         r.evidence["error_at"] = Value::Null;
                     })

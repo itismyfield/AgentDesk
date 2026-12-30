@@ -180,6 +180,15 @@ impl Drop for RuntimeRoot {
 
 #[tokio::test]
 async fn queued_human_input_survives_the_end_of_a_project_turn_pg() {
+    finish_with_queued_input(false).await;
+}
+
+#[tokio::test]
+async fn cancelled_waiting_input_does_not_keep_a_finished_project_thread_pg() {
+    finish_with_queued_input(true).await;
+}
+
+async fn finish_with_queued_input(cancelled: bool) {
     use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
     use crate::domain::intake_identity::InputWriter;
     use crate::services::chat::input::dispatch::replay_admission::discord_input;
@@ -216,6 +225,22 @@ async fn queued_human_input_survives_the_end_of_a_project_turn_pg() {
     .execution_origin(r.channel_id.get())
     .unwrap();
     first.start_prompt(&pool).await.unwrap();
+    if cancelled {
+        let item = crate::services::chat::input::start::input_payload::owned_original(
+            &r,
+            false,
+            vec![],
+            false,
+        );
+        let missing = adk_engine::services::turn_cancel_queue_guard::record_cancelled_inputs(
+            Some(&pool),
+            r.channel_id,
+            &[&item],
+            "cancel_queued",
+        )
+        .await;
+        assert!(missing.is_empty());
+    }
     let receipt = TurnReceipt {
         turn_id: "project-turn",
         channel_id: channel,
@@ -228,6 +253,15 @@ async fn queued_human_input_survives_the_end_of_a_project_turn_pg() {
         confirmed_at: chrono::Utc::now(),
     };
     record_turn_receipt(&pool, &receipt).await.unwrap();
+    if cancelled {
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM intake_session_owners WHERE raw_channel_id=$1 ORDER BY generation DESC LIMIT 1",
+        ).bind(channel).fetch_one(&pool).await.unwrap();
+        assert_eq!(status, "released", "취소한 글은 기다릴 입력이 아니다");
+        pool.close().await;
+        db.drop().await;
+        return;
+    }
     let input = discord_input(
         "claude",
         r.channel_id.get(),
