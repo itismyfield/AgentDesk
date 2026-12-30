@@ -503,15 +503,6 @@ pub(super) struct NativeSources {
     >,
 }
 
-#[cfg(unix)]
-fn failed_openers(ends: &[(SourceId, u64)], source: &SourceId) -> Vec<u64> {
-    let same = crate::services::tui_o::shadow::capture::same_file;
-    ends.iter()
-        .filter(|(ended, _)| same(ended, source))
-        .map(|(_, opener)| *opener)
-        .collect()
-}
-
 pub(super) fn open_native(
     native: &mut Option<NativeSources>,
     channel: u64,
@@ -714,7 +705,7 @@ impl<B: BindingEvents> Sources<B> {
         {
             let mut closed = false;
             for (source, seed) in &mut native.seeds {
-                closed |= seed.install_failures(failed_openers(&native.failed_openers, source));
+                closed |= seed.install_failures(&native.failed_openers, source);
             }
             native.source_revision = native.source_revision.wrapping_add(u64::from(closed));
         }

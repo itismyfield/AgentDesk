@@ -61,6 +61,14 @@ pub(super) struct Seed {
     pub(super) saved: Arc<tokio::sync::Mutex<u64>>,
 }
 
+fn failed_openers(ends: &[(SourceId, u64)], source: &SourceId) -> Vec<u64> {
+    let same = crate::services::tui_o::shadow::capture::same_file;
+    ends.iter()
+        .filter(|(ended, _)| same(ended, source))
+        .map(|(_, opener)| *opener)
+        .collect()
+}
+
 impl super::NativeSources {
     pub(super) fn prepare(
         &self,
@@ -75,7 +83,7 @@ impl super::NativeSources {
         };
         let through = cursor.captured_through;
         let hash = cursor.prefix_hash.clone();
-        let failed = super::failed_openers(&self.failed_openers, &cursor.source);
+        let failed = failed_openers(&self.failed_openers, &cursor.source);
         move || {
             let (capture, projection) =
                 Projection::reopen_with_failures(binding, through, &hash, failed)?;
@@ -127,7 +135,8 @@ impl Seed {
         }
     }
 
-    pub(super) fn install_failures(&mut self, openers: Vec<u64>) -> bool {
+    pub(super) fn install_failures(&mut self, ends: &[(SourceId, u64)], source: &SourceId) -> bool {
+        let openers = failed_openers(ends, source);
         let closed = (self.projection.as_mut()).is_ok_and(|p| {
             Arc::get_mut(p)
                 .expect("exclusive writer")

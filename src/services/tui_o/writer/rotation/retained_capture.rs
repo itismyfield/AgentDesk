@@ -66,11 +66,21 @@ impl<B: BindingEvents> Sources<B> {
             (
                 *notice.borrow(),
                 *restart.borrow(),
-                (!spooled).then(|| Fingerprint::path(parent).ok()),
+                if spooled {
+                    None
+                } else {
+                    Fingerprint::path(parent).ok()
+                },
             )
         };
         let before = stamp();
-        let lineage = if spooled {
+        let lineage = if let Some(file) = &before.2
+            && cached
+                .as_ref()
+                .is_some_and(|held| held.matches_file(file, through, &hash, &cuts))
+        {
+            cached
+        } else if spooled {
             store
                 .read_spool(parent, move |spool| {
                     let mut read = Ok(());
@@ -88,6 +98,8 @@ impl<B: BindingEvents> Sources<B> {
                 .await
                 .ok()
                 .flatten()
+        } else if before.2.is_none() {
+            None
         } else {
             let source = parent.clone();
             tokio::task::spawn_blocking(move || {

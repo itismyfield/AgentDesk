@@ -237,6 +237,18 @@ pub(super) fn verified_spool(
 }
 
 impl Lineage {
+    pub(super) fn matches_file(
+        &self,
+        stamp: &super::Fingerprint,
+        through: u64,
+        hash: &str,
+        cuts: &[u64],
+    ) -> bool {
+        self.file_proof
+            .as_ref()
+            .is_some_and(|(prefix, saved)| saved.as_slice() == cuts && prefix.matches(stamp, through, hash))
+    }
+
     pub(super) fn matches_spool(&self, through: u64, hash: &str, cuts: &[u64]) -> bool {
         self.through == through
             && self
