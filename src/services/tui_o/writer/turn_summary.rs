@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::input_notices::NoticeOrigin;
 use super::pieces::{Derived, Disposed, PieceWork};
-use super::progress::TurnInfo;
+use super::progress::{TurnInfo, stop_notice};
 use crate::domain::provider_error::{FailureCause, FailureEvidence, claude_failure};
 use crate::services::codex_tui::rollout_index::summary_context;
 use crate::services::tui_o::shadow::capture::same_file;
@@ -178,6 +178,7 @@ impl TurnSummaryRun {
             .unwrap_or_default();
         self.open = Some(Turn {
             info: TurnInfo {
+                cancelled_notice: None,
                 source: self.current_source.clone(),
                 offset,
                 context_window: value
@@ -514,6 +515,9 @@ impl TurnSummaryRun {
             None
         };
         let mut info = turn.info;
+        if cancelled && self.provider == ShadowProvider::Codex {
+            info.cancelled_notice = id.and_then(|id| stop_notice(self.channel, id));
+        }
         info.session_id = info
             .session_id
             .or_else(|| value["sessionId"].as_str().map(str::to_owned));
@@ -576,6 +580,7 @@ impl TurnInfo {
             model.name = claude_name.as_deref();
         }
         let mut payload = Footer {
+            cancelled_notice: self.cancelled_notice.as_deref(),
             elapsed_ms,
             started,
             ended,

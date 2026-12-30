@@ -26,6 +26,7 @@ use crate::services::provider::cancel_token_claude_interrupt::{
 };
 use crate::services::session_host::hosted_run::{self, HostedRun};
 use crate::services::session_host::{self, HostMutation, Osc7501State};
+use crate::services::tui_o::writer::progress;
 use crate::services::turn_orchestrator::native_settlement::{
     NativeControlKind, NativeControlResult,
 };
@@ -58,10 +59,12 @@ impl TurnIdentity {
 
 fn interrupt(
     target: &dyn HostedRun,
+    channel: u64,
     turn: Option<&CodexStopTurnIdentity>,
     until: Option<Instant>,
     current: impl Fn() -> bool,
 ) -> HostedDelivery {
+    let until = until.filter(|_| target.supports_command_stop());
     let watch = until.zip(turn).and_then(|(end, turn)| {
         use crate::services::codex_tui::rollout_index::read_rollout_session_meta;
         let meta = read_rollout_session_meta(&turn.path)?;
@@ -78,10 +81,15 @@ fn interrupt(
         }
         turn.aborted_since_observation()
     };
-    match target.interrupt(watch.map(|(_, end)| end), &aborted) {
-        Ok((HostMutation::Confirmed, 0)) => HostedDelivery::Sent,
-        Ok((HostMutation::Confirmed, n)) => HostedDelivery::CommandsStopped(n),
-        Ok((HostMutation::Indeterminate(_), _)) => HostedDelivery::Indeterminate,
+    let count = progress::StopCount::default();
+    let mut stopped = count.lock();
+    if let Some((turn, _)) = watch {
+        progress::track_stop(channel, &turn.turn_id, count.clone());
+    }
+    match target.interrupt(watch.map(|(_, end)| end), &aborted, &mut stopped) {
+        Ok(HostMutation::Confirmed) if *stopped > 0 => HostedDelivery::CommandsStopped(*stopped),
+        Ok(HostMutation::Confirmed) => HostedDelivery::Sent,
+        Ok(HostMutation::Indeterminate(_)) => HostedDelivery::Indeterminate,
         _ => HostedDelivery::NotSent(HostedNotSent::Gate),
     }
 }
@@ -300,7 +308,7 @@ pub(super) async fn stop_restarted(
             });
             let bound = || holder(id) && current();
             match recheck {
-                Ok(turn) => Stop(match interrupt(&*target, turn.as_ref(), until, bound) {
+                Ok(turn) => Stop(match interrupt(&*target, id, turn.as_ref(), until, bound) {
                     HostedDelivery::NotSent(why) => HostedStop::Refused(why),
                     delivery => HostedStop::Requested(delivery),
                 }),
@@ -936,7 +944,7 @@ fn deliver(
             }
             attempted.store(true, Ordering::Release);
             let current = || held() && source_current();
-            let result = match interrupt(&*target, turn.as_ref(), until, current) {
+            let result = match interrupt(&*target, channel, turn.as_ref(), until, current) {
                 HostedDelivery::NotSent(why) => Err(why),
                 delivery => Ok(delivery),
             };

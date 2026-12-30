@@ -18,6 +18,7 @@ use crate::services::provider::CancelToken;
 use crate::services::session_forwarding::{
     ForwardCallerContext, forward_remote_cancel_if_needed, revalidate_local_cancel_owner,
 };
+use crate::services::turn_summary_line::stopped_commands;
 use std::sync::Arc;
 use stop::{ChannelStop, CommandStop, HostedDelivery, HostedStop};
 
@@ -153,10 +154,6 @@ async fn forward_stop(
 pub struct StopReply {
     stop: CommandStop,
     cancelled_hosted: Option<Arc<CancelToken>>,
-}
-
-fn stopped_commands(n: u64) -> String {
-    format!("{STOPPING_RESPONSE} 이 대화에서 돌던 명령 {n}개도 함께 멈췄어요.")
 }
 
 pub fn command_text(stop: &CommandStop) -> String {
