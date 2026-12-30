@@ -46,12 +46,12 @@ export function MachineSessions({ node, sessions, failed, localId, stale, tr }: 
               </span>
               {key && confirming === key ? (
                 <span className="flex flex-wrap items-center gap-2">
-                  <Cap>{tr("이 세션을 멈출까요?", "Stop this session?")}</Cap>
-                  <SettingsAction variant="destructive" disabled={blocked || stop.isPending} onClick={() => stop.mutate(key)}>{tr("멈추기", "Confirm stop")}</SettingsAction>
+                  <Cap>{tr("이 세션을 멈출까요? 하던 응답은 중단돼요.", "Stop this session? Its running turn ends.")}</Cap>
+                  <SettingsAction variant="destructive" disabled={blocked || stop.isPending} onClick={() => stop.mutate(key)}>{tr("세션 멈추기", "Stop session")}</SettingsAction>
                   <SettingsAction variant="ghost" onClick={() => setConfirming(null)}>{tr("취소", "Cancel")}</SettingsAction>
                 </span>
               ) : (
-                <SettingsAction variant="ghost" disabled={blocked || stop.isPending || !key} onClick={() => setConfirming(key ?? null)}>{tr("실행 중지", "Stop")}</SettingsAction>
+                <SettingsAction variant="ghost" disabled={blocked || stop.isPending || !key} onClick={() => setConfirming(key ?? null)}>{tr("멈추기", "Stop")}</SettingsAction>
               )}
             </div>
           </div>

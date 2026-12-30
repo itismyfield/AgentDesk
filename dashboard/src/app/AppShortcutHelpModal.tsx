@@ -16,7 +16,7 @@ export function AppShortcutHelpModal({ isKo, onClose }: AppShortcutHelpModalProp
     })),
   ];
   return (
-    <Modal open onClose={onClose} title={isKo ? "키보드 단축키" : "Keyboard Shortcuts"} description={isKo ? "자주 쓰는 조작을 빠르게 확인하세요" : "Quick access to common controls"}>
+    <Modal open onClose={onClose} title={isKo ? "키보드 단축키" : "Keyboard Shortcuts"}>
       <div data-testid="shortcut-help-modal" className="divide-y divide-th-border-subtle">
         {rows.map(row => (
           <div key={row.combo} className="flex min-h-11 items-center justify-between gap-3 py-2 text-sm text-th-text-secondary">

@@ -193,7 +193,7 @@ export function buildOnboardingWizardDerived({
             ok: overwriteAcknowledged,
             detail: tr(
               "위 확인란에 동의해야 설정을 마칠 수 있어요.",
-              "The current API does not prefill the existing agent layout. Completion requires acknowledging that the same role IDs may be applied again.",
+              "Check the box above to finish setup.",
             ),
           },
         ]
@@ -222,13 +222,18 @@ export function buildOnboardingWizardDerived({
       key: "channels",
       label: tr("Discord 채널", "Discord channels"),
       detail: hasSelectedGuild
-        ? tr(
-            `에이전트 ${channelAssignments.length}개를 채널에 잇고 새 채널 ${newChannelCount}개를 만들어요. 네트워크 오류가 났다면 다시 하기 전에 Discord에 채널이 이미 생겼는지 확인해 주세요.`,
-            `Applies ${channelAssignments.length} agent channel mappings and creates ${newChannelCount} new channels on completion. After a network error, check whether some channels were already created in Discord before retrying.`,
-          )
+        ? newChannelCount > 0
+          ? tr(
+              `에이전트 ${channelAssignments.length}개를 채널에 잇고 새 채널 ${newChannelCount}개를 만들어요.`,
+              `Agents linked to channels: ${channelAssignments.length}. New channels created: ${newChannelCount}.`,
+            )
+          : tr(
+              `에이전트 ${channelAssignments.length}개를 고른 채널에 이어요.`,
+              `Agents linked to the channels you chose: ${channelAssignments.length}.`,
+            )
         : tr(
             "서버를 골라야 채널을 만들거나 이을 수 있어요.",
-            "Select a server before real channel creation and existing-channel reuse can be finalized.",
+            "Choose a server to create or link channels.",
           ),
     },
     {
@@ -236,15 +241,7 @@ export function buildOnboardingWizardDerived({
       label: tr("설정 저장", "Settings write"),
       detail: tr(
         "소유자, 봇, AI 서비스 구성을 서버에 저장해요.",
-        "Writes the owner ID, provider/command bot, and provider wiring to the server.",
-      ),
-    },
-    {
-      key: "verification",
-      label: tr("저장 결과 확인", "Post-apply verification"),
-      detail: tr(
-        "서버가 저장된 설정을 확인한 뒤에 결과를 보여 줘요.",
-        "A success response arrives only after settings artifacts are verified. The current checklist is a summary of creation/verification, not a read-back diff.",
+        "Saves the owner, bots, and provider setup on the server.",
       ),
     },
   ];
@@ -257,11 +254,11 @@ export function buildOnboardingWizardDerived({
     resumeState === "partial_apply"
       ? tr(
           "같은 내용으로 다시 마치면 이미 만든 Discord 채널을 이어서 써요.",
-          "A previous apply stopped mid-flight. Re-running completion with the same setup will continue from the saved draft and any Discord channels that were already created.",
+          "Finish with the same choices to reuse the Discord channels already created.",
         )
       : tr(
           "토큰은 다시 넣어야 할 수 있어요.",
-          "You can resume from the server-side draft even after switching browsers or refreshing. Clear the draft if you want to start over.",
+          "You may need to enter the tokens again.",
         );
 
   return {

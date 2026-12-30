@@ -28,7 +28,7 @@ describe("detectTurnLoop", () => {
     expect(finding).not.toBeNull();
     expect(finding?.pattern).toBe("same");
     expect(finding?.count).toBe(4);
-    expect(formatLoopSummary(finding!, tr)).toContain("Read 동일 호출이 4회");
+    expect(formatLoopSummary(finding!, tr)).toContain("Read: 같은 호출을 4번");
 
     const polling = Array.from({ length: 6 }, () => ({
       kind: "tool",

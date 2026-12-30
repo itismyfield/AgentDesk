@@ -176,7 +176,7 @@ function FirstReply({ target, tr }: { target: Target; tr: Tr }) {
       <Cap>{tr("선택한 에이전트에 짧은 인사를 요청해요. AI 사용량이 발생할 수 있어요.", "Ask this agent for a greeting. AI usage may be billed.")}</Cap>
       <div role="status" className="text-sm whitespace-pre-wrap break-words">
         {phase === "waiting" && tr("답변을 기다리고 있어요.", "Waiting for the reply.")}
-        {phase === "expired" && tr("기다리는 시간이 지났어요. 이전 답변은 반영하지 않아요.", "Timed out. Late replies are ignored.")}
+        {phase === "expired" && tr("답변이 제때 오지 않았어요. 늦게 온 답변은 여기에 나오지 않아요.", "Timed out. Late replies are ignored.")}
         {phase === "failed" && tr("답변을 확인하지 못했어요. 봇 재시작, 로그인과 채널 권한을 확인해 주세요.", "No verified reply. Check bot restart, sign-in and channel permissions.")}
         {phase === "received" && <>{tr("첫 답변을 받았어요.", "First reply received.")}<p>{answer}</p></>}
       </div>
