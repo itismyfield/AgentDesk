@@ -238,7 +238,7 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
         ] {
             let (status, response) = call(&app, method, Some(owner), payload).await;
             assert_eq!(status, expected_status, "{response}");
-            if method == post && expected[0] == "disabled" {
+            if expected[0] == "disabled" {
                 assert_eq!(
                     response["chat_reply"],
                     "결정 포럼 <#14>에 올렸어요. 답을 기다릴게요."
@@ -307,6 +307,9 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     let Admission::Recorded(event) = selected else {
         panic!("selection not recorded")
     };
+    let (_, answered) = call(&app, ("GET", path.as_str()), Some(&mine), &Value::Null).await;
+    assert_eq!(answered["forum_thread_id"], "14", "{answered}");
+    assert!(answered.get("chat_reply").is_none(), "{answered}");
     assert_eq!(
         call(&app, action, Some(&mine), &result).await.0,
         StatusCode::CONFLICT
