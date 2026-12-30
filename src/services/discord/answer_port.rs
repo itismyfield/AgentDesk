@@ -220,7 +220,7 @@ impl DiscordPort for GatewayPort {
     }
 
     async fn verified_human_input(&self, channel: u64, message: u64) -> bool {
-        let original = crate::services::chat::button_cards::human_original(
+        let original = crate::services::chat::http::human_original(
             &self.http,
             ChannelId::new(channel),
             message,

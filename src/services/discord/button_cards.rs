@@ -451,29 +451,7 @@ fn continuation_token(message: u64) -> String {
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
-pub(super) struct Refusal(&'static str);
-
-const MISSING_ORIGINAL: Refusal = Refusal("원래 글이 삭제됐거나 읽을 수 없어요.");
-const UNAUTHORIZED_ORIGINAL: Refusal = Refusal("원래 글을 다시 보낼 권한이 없어요.");
-
-pub(super) async fn human_original(
-    http: &Http,
-    channel: ChannelId,
-    message: u64,
-) -> Result<poise::serenity_prelude::Message, Refusal> {
-    let value = super::http::channel_message_value(http, channel, MessageId::new(message))
-        .await
-        .map_err(|_| MISSING_ORIGINAL)?;
-    let original: poise::serenity_prelude::Message =
-        serde_json::from_value(value).map_err(|_| MISSING_ORIGINAL)?;
-    if original.id.get() != message
-        || original.channel_id.get() != channel.get()
-        || !ids::prompt_origin(&original).verified_human()
-    {
-        return Err(UNAUTHORIZED_ORIGINAL);
-    }
-    Ok(original)
-}
+struct Refusal(&'static str);
 
 async fn original_input(
     http: &Http,
@@ -483,7 +461,9 @@ async fn original_input(
 ) -> Result<Value, Refusal> {
     use super::input::dispatch::attachment::prepare_catch_up_uploads;
     use super::input::input_payload::render_input_chunks;
-    let original = human_original(http, channel, message).await?;
+    let original = super::http::human_original(http, channel, message)
+        .await
+        .map_err(Refusal)?;
     if !data
         .shared
         .settings
@@ -491,13 +471,13 @@ async fn original_input(
         .await
         .allows_human_input(original.author.id.get())
     {
-        return Err(UNAUTHORIZED_ORIGINAL);
+        return Err(Refusal(super::http::UNAUTHORIZED_ORIGINAL));
     }
     use super::input::receive::{build_reply_context, forwarded_message};
     let forwarded = forwarded_message(&original);
     let original = forwarded.as_deref().unwrap_or(&original);
     if original.attachments.is_empty() && original.content.trim().is_empty() {
-        return Err(MISSING_ORIGINAL);
+        return Err(Refusal(super::http::MISSING_ORIGINAL));
     }
     let context = build_reply_context(http, channel, original).await;
     let prompt = render_input_chunks(&[], context, original.content.clone());
