@@ -383,6 +383,7 @@ class ClaudeLoginTests(TestCase):
     def check_codex_slot_loss(self, invoke, manifest, source, executable, env):
         import os
         from scripts.dev_instance.lifecycle import CleanupPending
+        from scripts.dev_instance.manifest import resource_plan
 
         home = self.fixture.home
         root = Path(manifest['root'])
@@ -395,7 +396,7 @@ class ClaudeLoginTests(TestCase):
         resources = home / 'resources.json'
         resources.write_text(json.dumps(dict(postgres_bin=str(executable), initdb_bin=str(executable),
                                              psql_bin=str(executable), hc_bin=str(executable), startup_timeout=.1,
-                                             stop_grace=.1, max_aux=2, pg_pool=4, pg_reserve=1)))
+                                             stop_grace=.1, max_aux=resource_plan(env)[0], pg_pool=4, pg_reserve=1)))
         up = ['up', '--instance', root.name, '--head', manifest['head'], '--resources', str(resources),
               '--binary-sha256', hashlib.sha256(binary.read_bytes()).hexdigest(), '--wall-timeout', '2', '--stop-grace', '.1']
         frame = dict(kind='admission', schema=1, identities=dict(command_bot_token='900003', claude_bot_token='900001',

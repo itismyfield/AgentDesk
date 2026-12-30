@@ -499,9 +499,8 @@ sys.exit({exit_code})
         from scripts.dev_instance import identity, keeper
         digest = self.binary_fixture()
         self.binary.with_name("tmux").touch(mode=0o700)
-        binary = str(self.binary)
-        spec = dict(postgres_bin=binary, initdb_bin=binary, psql_bin=binary, hc_bin=binary,
-                    startup_timeout=1, stop_grace=.1, max_aux=3, pg_pool=4, pg_reserve=1)
+        spec = dict.fromkeys(("postgres_bin", "initdb_bin", "psql_bin", "hc_bin"), str(self.binary))
+        spec.update(startup_timeout=1, stop_grace=.1, max_aux=3, pg_pool=4, pg_reserve=1)
         child = mock.Mock(pid=313131, returncode=0)
         child.poll.return_value = child.wait.return_value = 0
         process = mock.Mock()
@@ -833,7 +832,7 @@ class KeeperAdmissionTests(unittest.TestCase):
 
 
 from scripts.dev_instance import resources
-from scripts.dev_instance.manifest import child_environment, prepare
+from scripts.dev_instance.manifest import child_environment, prepare, resource_plan
 from tests.test_dev_instance import FEATURES, install_features, profile
 
 
@@ -866,7 +865,7 @@ class ResourceFixture(unittest.TestCase):
         fake.chmod(0o700)
         self.spec = dict(postgres_bin=str(fake), initdb_bin=str(fake), psql_bin=str(fake),
                          hc_bin=str(fake), startup_timeout=20, stop_grace=5,
-                         max_aux=2, pg_pool=4, pg_reserve=1)
+                         max_aux=resource_plan(child_environment(self.manifest, {}))[0], pg_pool=4, pg_reserve=1)
 
     def owner(self, **kwargs):
         return resources.ResourceOwner(self.manifest, self.spec, time.monotonic() + 40, **kwargs)

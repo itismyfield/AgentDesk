@@ -265,7 +265,9 @@ hc 프로세스에만 종료 신호를 보내면 holder가 서버를 다시 띄�
 resources JSON은 `postgres_bin`, `initdb_bin`, `psql_bin`, `hc_bin`의 안전한 절대경로와
 `startup_timeout`, `stop_grace`, `max_aux`, `pg_pool=4`, `pg_reserve=1`을 선언한다.
 `hc_bin`에는 심볼릭 링크를 모두 해석한 `herdr-core` 실행 파일의 절대경로를 적는다.
-`max_aux`는 설치된 도구와 관계없이 2(PG·hc)로 고정한다.
+`max_aux`는 인스턴스 PATH에 실행 가능한 tmux가 있으면 3, 없으면 2로 선언한다.
+`manifest.resource_plan(child_environment(manifest, {}))`의 첫 값과 다르면 기동을 거절한다.
+어느 경우든 keeper가 동시에 실행하는 보조 프로세스는 최대 두 개다. 상주하는 서버는 PG와 hc뿐이다.
 `--wall-timeout`은 필수이며 상한은 `up` 5400초, `measure` 600초다.
 600초를 넘기는 `up`은 두 자리 중 한 곳에서만 허용한다. 합치기 전 검증을 위해
 다른 자리가 이미 장시간 시험 중이면 사유를 표준 오류에 알리고 이번 기동을 처음부터

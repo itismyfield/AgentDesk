@@ -196,6 +196,8 @@ def rollback_commit(commit):
 
 
 def instance(tmp, tree, stage, candidate, previous, hc, python=sys.executable):
+    from dev_instance.manifest import child_environment, resource_plan
+
     case = tmp / str(SCENARIOS.index(stage))
     env = isolated(case)
     dev = ["bash", ROOT / "scripts/dev-instance.sh"]
@@ -206,13 +208,13 @@ def instance(tmp, tree, stage, candidate, previous, hc, python=sys.executable):
                         bots=dict(claude="101", codex="102", driver="103"),
                         channels=[CHANNEL, "940487400000011"], features=dict(routines=True)))
     resources = case / "resources.json"
-    write(resources, dict(postgres_bin=str(pg / "postgres"), initdb_bin=str(pg / "initdb"),
-                          psql_bin=str(pg / "psql"), hc_bin=str(hc), pg_pool=4, pg_reserve=1,
-                          max_aux=2,
-                          startup_timeout=30, stop_grace=15))
-    manifest = json.loads(run(*dev, "prepare", tree, *who, "--profile", profile, env=env, cwd=case))
     job = case / "job.json"
+    manifest = json.loads(run(*dev, "prepare", tree, *who, "--profile", profile, env=env, cwd=case))
     try:
+        write(resources, dict(postgres_bin=str(pg / "postgres"), initdb_bin=str(pg / "initdb"),
+                              psql_bin=str(pg / "psql"), hc_bin=str(hc), pg_pool=4, pg_reserve=1,
+                              max_aux=resource_plan(child_environment(manifest, {}))[0],
+                              startup_timeout=30, stop_grace=15))
         rollback = rollback_commit(manifest["head"]) if stage == "rollback_guard" else None
         write(job, dict(stage=stage, candidate=str(candidate), previous=str(previous), rollback_commit=rollback, pg=str(pg),
                         db=manifest["postgres"], api=manifest["api"], root=manifest["root"], hc=str(hc)))

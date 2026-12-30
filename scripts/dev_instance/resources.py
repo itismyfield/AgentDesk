@@ -15,7 +15,7 @@ from .config import build_config, postgres_connections
 from . import host, lifecycle
 from .host import _peer_pid
 from .files import InstanceError, _open_parent, hc_holder_socket, hc_socket, safe_absolute
-from .manifest import child_environment, read_json, resource_spec, validate
+from .manifest import MAX_OWNED_AUX, child_environment, read_json, resource_spec, validate
 
 
 PANE_SOCKETS = "tmp/cc-socks"
@@ -93,7 +93,7 @@ def existing_resources(manifest):
 class ResourceOwner:
     def __init__(self, manifest, spec, deadline, ambient=None, *, live_sockets=None, disposable_pg=False):
         self.environment = child_environment(manifest, ambient or {})
-        self.spec = resource_spec(spec)
+        self.spec = resource_spec(spec, self.environment)
         self.pg_listen = "" if disposable_pg else "127.0.0.1"
         self.pg_shutdown = signal.SIGQUIT if disposable_pg else signal.SIGINT
         self.root = Path(manifest["root"])
@@ -117,7 +117,7 @@ class ResourceOwner:
 
     def _launch(self, arguments, **options):
         self._remaining()
-        if sum(child.poll() is None for child in self.items) >= self.spec["max_aux"]:
+        if sum(child.poll() is None for child in self.items) >= MAX_OWNED_AUX:
             raise InstanceError("resource child bound exceeded")
         return subprocess.Popen(arguments, **options)
 

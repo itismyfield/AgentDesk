@@ -26,6 +26,7 @@ PG_PORTS = range(25432, 25448)
 MANIFEST_NAME = "manifest.json"
 RECEIPT_NAME = "receipt.json"
 HOST_DIRS = ("runtime/tmux", "runtime/hc", "hc-home")
+MAX_OWNED_AUX = 2
 ACP_INSTALL_TIMEOUT = 180
 ACP_AGENT_BIN = Path("acp-agents/node_modules/.bin")
 ACP_AGENT_NAMES = ("claude-agent-acp", "codex-acp")
@@ -417,7 +418,12 @@ def _initialize_files(root, manifest, profile, instance_id, claude_login, codex_
     write_private_json(root, RECEIPT_NAME, receipt_for(manifest))
 
 
-def resource_spec(value):
+def resource_plan(environment):
+    tmux = shutil.which("tmux", path=environment["PATH"])
+    return MAX_OWNED_AUX + (tmux is not None), tmux
+
+
+def resource_spec(value, environment):
     keys = {"postgres_bin", "initdb_bin", "psql_bin", "hc_bin", "startup_timeout",
             "stop_grace", "max_aux", "pg_pool", "pg_reserve"}
     if type(value) is not dict or set(value) != keys:
@@ -426,7 +432,8 @@ def resource_spec(value):
         item = value[key]
         if type(item) not in (int, float) or not 0 < item <= maximum or not math.isfinite(item):
             raise InstanceError("resource deadline is outside its bound")
-    for key, expected in (("max_aux", 2), ("pg_pool", 4), ("pg_reserve", 1)):
+    max_aux, _ = resource_plan(environment)
+    for key, expected in (("max_aux", max_aux), ("pg_pool", 4), ("pg_reserve", 1)):
         if type(value[key]) is not int or value[key] != expected:
             raise InstanceError("resource capacity differs from its declared bound")
     for key in ("postgres_bin", "initdb_bin", "psql_bin", "hc_bin"):

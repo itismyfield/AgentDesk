@@ -424,7 +424,7 @@ class InstanceLiveFilesTests(unittest.TestCase):
 
     def test_resource_spec_is_explicit_bounded_and_never_resolves_a_fallback(self):
         def function(spec):
-            return manifest.resource_spec(spec)
+            return manifest.resource_spec(spec, {"PATH": str(self.base)})
 
         value = {"startup_timeout": 60, "stop_grace": 5, "max_aux": 2, "pg_pool": 4, "pg_reserve": 1}
         for key in ("postgres_bin", "initdb_bin", "psql_bin", "hc_bin"):
