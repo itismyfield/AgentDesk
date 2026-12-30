@@ -212,6 +212,12 @@ pub async fn send_channel_message(
     dispatch_channel_message(http, channel_id, message).await
 }
 
+pub(super) const RESEND_ID: &str = "a2c:resend:";
+
+fn resend_button(message: u64) -> serenity::CreateButton {
+    serenity::CreateButton::new(format!("{RESEND_ID}{message}")).label("다시 보내기")
+}
+
 pub async fn send_notice(
     http: &serenity::Http,
     channel: ChannelId,
@@ -223,6 +229,9 @@ pub async fn send_notice(
         channel_message_builder(None, content, None, None).map_err(serenity::Error::Other)?;
     if let Some(original) = reply {
         message = message.reference_message(original);
+        if title == "입력 만료" && super::ids::prompt_origin(original).verified_human() {
+            message = message.button(resend_button(original.id.get()));
+        }
     }
     let embed = crate::domain::outbound::intent::notice_embed(title);
     post_embedded(http, channel, message, Some(&embed)).await
@@ -538,9 +547,23 @@ pub(super) fn post_request(channel_id: ChannelId) -> Request<'static> {
 pub(super) fn notice_bytes(
     message: CreateMessage,
     title: Option<&str>,
+    resend_to: Option<u64>,
 ) -> serde_json::Result<Vec<u8>> {
     let embed = title.map(crate::domain::outbound::intent::notice_embed);
-    serde_json::to_vec(&with_embed(serde_json::to_value(message)?, embed.as_ref()))
+    let mut payload = with_embed(serde_json::to_value(message)?, embed.as_ref());
+    if title == Some("답변 확인")
+        && let Some(id) = resend_to
+        && crate::domain::human_input::is_real_discord_message_id_value(id)
+        && payload["components"].as_array().is_none_or(Vec::is_empty)
+    {
+        payload["embeds"][0]["fields"] = serde_json::json!([{
+            "name":"다시 보내기 전 확인",
+            "value":"이미 시작한 일이 두 번 실행될 수 있어요. 자동으로 다시 보내지 않아요."
+        }]);
+        payload["components"] =
+            serde_json::json!([serenity::CreateActionRow::Buttons(vec![resend_button(id)])]);
+    }
+    serde_json::to_vec(&payload)
 }
 
 pub(super) fn notice_card(embeds: &[serenity::Embed]) -> Option<&serenity::Embed> {

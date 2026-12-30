@@ -492,6 +492,7 @@ pub(super) async fn handle_text_message(
         turn.intake_outbox_id = intake_outbox_id;
         turn.input_origin_ids
             .extend(crate::services::chat::decision_drain::approved_origin(user_text));
+        let single_input = source_message_ids.is_empty() || source_message_ids.as_slice() == [user_msg_id];
         turn.source_message_ids = source_message_ids.into_iter().map(MessageId::get).collect();
         turn.followup_reply_context = prepared_prompt.context.encode();
         let context = PromptContext {
@@ -544,7 +545,7 @@ pub(super) async fn handle_text_message(
             }
             return stopped;
         }
-        let verified_alarm_input = verified_human_origin.then_some((channel_id.get(), user_msg_id.get()));
+        let verified_alarm_input = (verified_human_origin && single_input).then_some((channel_id.get(), user_msg_id.get()));
         let running = match start.launch(prepared, wait_for_completion, verified_alarm_input).await {
             Ok(running) => running,
             Err(refused) => {
@@ -1182,14 +1183,15 @@ impl TurnStart<'_> {
             session.tmux.clone(),
             session.channel_name.clone(),
         );
-        if let (Some(pool), Some((parent, _))) =
-            (pool, self.parent.filter(|_| session.project.is_some()))
+        if let (Some(pool), Some((parent, _)), Some(stage)) =
+            (pool, self.parent, session.project.as_ref())
         {
             let profile = previous_provider_session::project_profile(
                 pool,
                 &shared.token_hash,
                 provider,
                 channel,
+                stage.project_profile.clone(),
             )
             .await;
             execution.project_account = Some((parent.get(), profile));

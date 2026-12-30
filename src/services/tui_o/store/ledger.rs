@@ -16,6 +16,7 @@ use super::{StoreError, damage};
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::cluster::intake_router_hook::owner_record::output::Artifact;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKey, UnitKind};
+use crate::services::turn_summary_line::Outcome;
 
 mod byte_estimates;
 pub(in crate::services::tui_o) use byte_estimates::LedgerBytes;
@@ -39,6 +40,28 @@ mod tool_images;
 mod tool_images_tests;
 
 const POST_ORDER_SKEW_MS: u64 = 30_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum PreparedNotice {
+    Plain(Outcome),
+    Resend { outcome: Outcome, message: u64 },
+}
+
+impl PreparedNotice {
+    pub fn outcome(self) -> Outcome {
+        match self {
+            Self::Plain(outcome) | Self::Resend { outcome, .. } => outcome,
+        }
+    }
+
+    pub fn resend_to(self) -> Option<u64> {
+        match self {
+            Self::Resend { message, .. } => Some(message),
+            Self::Plain(_) => None,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -92,7 +115,7 @@ pub enum LedgerEntry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notice_origin: Option<Box<NoticeOrigin>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        summary: Option<crate::services::turn_summary_line::Outcome>,
+        summary: Option<PreparedNotice>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[serde(deserialize_with = "reply_to::present")]
         reply_to: Option<Option<u64>>,

@@ -22,12 +22,12 @@
 
 |종류|표시와 조작|구현|
 |---|---|---|
-|P01 접수와 진행|제목, 요청 위치와 작업 위치, 상태, 시작 시각, 최근 두 줄, 작업 보기와 중단을 표시하고 맡긴 내용을 접는다|S/discord/delegation_card.rs 36, 140, 162|
-|P02 결과|같은 카드에 끝남·일부 완료·실패·중단·보관, 소요 시간과 요약에서 빈 줄을 뺀 마지막 두 줄을 남긴다. 긴 결과는 접고 실패·중단 사유와 다음에 할 일은 밖에 둔다|S/discord/delegation_card.rs 36, 205 · A 1290|
-|P03 이관 보류|앞선 실행의 중단이 확인되지 않으면 새 위임을 막고 원래 카드에서 중단 확인을 요청한다|A 298 · S/discord/delegation_card.rs 28 · R/routes/agents.rs 629|
-|P04 기한 경과|남은 작업을 기다리는 카드에도 기한 경과를 표시한다. 시간만으로 종료하지 않는다|A 1238 · S/discord/delegation_card.rs 37|
-|P05 서브에이전트|제목과 상태를 공통 컨테이너에 넣고 연결 단추와 복구용 표지를 유지한다|S/discord/subagent_card.rs 362 · S/discord/status_panel_orphan_store.rs 280|
-|P06 백그라운드 작업|본문이 있는 완료 알림에 요약·결과·사용량과 상태 색을 넣는다. 모니터와 요약 한 줄은 원래 글로 남긴다. 게시와 편집은 기존 전송 제한과 중복 확인을 거친다|S/tui_task_card/completion_card.rs 6 · D/cards/card_render.rs 17, 47 · S/discord/outbound/transport.rs 261, 279, 345|
+|P01 접수와 진행|제목, 요청 위치와 작업 위치, 상태, 시작 시각, 최근 두 줄, 작업 보기와 중단을 표시하고 맡긴 내용을 접는다|S/discord/delegation_card.rs:36,49,86,139|
+|P02 결과|같은 카드에 끝남·일부 완료·실패·중단·보관, 소요 시간과 요약에서 빈 줄을 뺀 마지막 두 줄을 남긴다. 긴 결과는 접고 실패·중단 사유와 다음에 할 일은 밖에 둔다|S/discord/delegation_card.rs:39,68,182 · A:1447|
+|P03 이관 보류|앞선 실행의 중단이 확인되지 않으면 새 위임을 막고 원래 카드에서 중단 확인을 요청한다|A:1452 · S/discord/delegation_card.rs:46|
+|P04 기한 경과|남은 작업을 기다리는 카드에도 기한 경과를 표시한다. 시간만으로 종료하지 않는다|A:1460,1465|
+|P05 서브에이전트|제목과 상태를 공통 컨테이너에 넣고 연결 단추와 복구용 표지를 유지한다|S/discord/subagent_card.rs:401,411,792 · S/discord/status_panel_orphan_store.rs:287,549|
+|P06 백그라운드 작업|본문이 있는 완료 알림에 요약·결과·사용량과 상태 색을 넣는다. 모니터와 요약 한 줄은 원래 글로 남긴다. 게시와 편집은 기존 전송 제한과 중복 확인을 거친다|D/cards/card_render.rs:18,49 · D/cards/inline_delivery.rs:8|
 
 상태, 최근 출력 두 줄, 실패 사유와 사람이 할 일은 항상 펼쳐 둔다. S/discord/delegation_card.rs의 `card`는 요청 전문 카드와 같은 접는 칸에 맡긴 내용과 두 줄로 다 보이지 않는 결과를 넣는다. 접은 글까지 합쳐 UTF-16 4,000단위를 넘기면 앞부분과 링크를 남긴다. 성공한 답의 메시지 번호를 확인하면 그 글로, 번호가 없으면 작업 채널이나 스레드로 간다. 펼친 상태를 유지할지는 Discord가 정한다.
 
@@ -74,41 +74,80 @@ Claude 위임은 첫 요청 행 다음부터 읽기도 한다. 각 행의 시작
 |1, 2, 3, 5, 6|첫 번호, 두 줄 변경과 최종 상태, 편집 간격, 재시작 전후|`remote_delegation_edits_one_card_and_flushes_the_last_state_pg`, `thread_worker_dispatch_and_recursion_guard_pg`, `thread_worker_live_origin_lookup_and_stop_pg`, `failed_non_owner_node_does_not_lock_out_capable_node_edit_or_wake_pg`, 두 컴퓨터의 화면과 시각|
 |4|다른 대화·다른 작업을 제외하고 답이 도착할 때만 옮긴다|`ticketed_claude_turn_marks_first_mid_turn_input_after_opener`, `mixed_delegations_never_relay_another_answer_pg`, `claude_followup_keeps_terminal_notice_and_marks_direct_input_without_storing_it`, 혼합 입력 실측|
 |7|서브에이전트와 작업 결과의 공통 모양, 연결 복구|`background_subagent_card_completes_and_resume_reuses_its_thread`, `task_inline_and_completion_payloads_reach_discord_in_their_own_format`와 화면|
-|8, 9|서버 안내와 원문 유지 근거|아래 목록과 후속 PR의 실측|
+|8, 9|서버 안내와 원문 유지 근거|아래 목록, `expired_and_failed_notices_resend_each_surviving_input_once_after_restart_pg`와 배포 후 사람 계정의 두 단추 실측|
 |10, 11|일반·바쁨·재시작·작업 대기에서 최종 회신 수|`failed_requester_wakes_retry_without_another_notification_pg`, `delegation_retries_the_same_unconfirmed_result_without_another_post_pg`, `background_delegation_waits_for_its_own_last_tool_and_reply_pg`, `claude_background_followup_closed_before_parent_persist_completes_delegation_pg`, `codex_completion_without_timing_keeps_the_final_answer`, `agy_thread_delegation_accepts_its_wake_origin_once_pg`, 세 실행 방식의 실측|
 |10, 11|연쇄 작업과 중간 담당의 최종 답, 다른 턴의 종료, 실행 소멸|`claude_delegation_waits_for_background_started_by_followup_pg`, `parent_delegation_waits_for_the_workers_reply_to_its_child_pg`, `discord_turn_closes_only_its_own_delegated_task_pg`, `cleared_or_retired_execution_releases_waiting_delegation_pg`|
 |10, 11|다른 서버에서 중단, 루틴 담당 교체, 전송 전 실패|`delegation_card_cancels_only_the_remote_waiting_input_pg`, `routine_starts_on_standby_and_rejects_a_replaced_owner_pg`, `unsubmitted_headless_input_resumes_before_the_next_message_pg`|
 |12|제품 코드 순증과 기존 결과 게시 제거|기준 브랜치와 커밋 차이 측정|
 
-## 다음 PR
+## 다시 보내기
 
-안내 카드 N07~N32는 서버가 글을 보내는 공통 출구 한 곳에서 변환한다. 원문을 그대로 보내야 하는 대화와 파일, 기존 조작 카드는 아래 이유에 따라 유지한다. 전체 글 목록은 이 문서의 이전 판 `0dae23313e`에서 확인할 수 있다.
+하루가 지난 미처리 입력에는 원래 글에 답글로 보낸 ‘입력 만료’ 카드가 있다. ‘답변 확인’ 카드에는 다시 보낼 수 있을 때만 이미 시작한 일이 두 번 실행될 수 있다는 경고가 있다. 답글로 연결할 글 번호와 다시 보낼 글 번호는 따로 기록한다. 단추가 없는 안내도 기존 답글 연결과 카드 제목을 유지한다. 두 안내 모두 자동으로 다시 보내지 않는다.
 
-다시 보내기 단추와 안내 문장, 감시 스크립트 판정은 같은 후속 PR에서 함께 바꾼다. 실행 거절과 AI 오류 각각에서 한 번의 조작으로 원래 입력 하나가 다시 접수되는지 실측한다.
+‘다시 보내기’는 사람이 쓴 Discord 원문 하나를 확인할 수 있을 때만 붙인다. 오류는 한도, 모델 일시 오류, 인증, 연결, 기타 실패가 대상이다. 대화 길이, 안전 검토, 중단, 위임·루틴·카드 입력, 여러 글을 합친 턴과 출처가 불확실한 턴은 제외한다. ‘모델 확인’의 ‘이어서 하기’는 그대로다. Claude·Codex는 턴을 연 글의 고정된 번호와 접수 기록을 대조한다. agy는 시작할 때 확인한 원문과 턴의 키를 대조한다. 재시작으로 이 정보가 없으면 해당 채널과 제공자의 접수 기록에서 사람이 쓴 원문 한 건인지 확인한다. 최근 글이나 마지막 답글에서 번호를 추측하지 않는다.
+
+단추에는 원래 글 번호만 넣는다. 누르면 기존 카드 저장소에 원래 글마다 하나인 `(RESEND, 원문 번호)`를 등록한다. 채널·스레드, 누른 사람과 쓰기 권한을 확인하고 그 자리의 원문을 읽는다. 전달한 글을 펼치고 답글이 인용한 문맥을 붙인다. 원문을 읽을 수 없거나 첨부를 모두 복원할 수 없으면 이유를 알리고 입력을 보내지 않는다. 거절 뒤 하루가 지나도 아직 대기 중인 전송이 없는 열린 안내는 다시 누를 수 있다. agy도 담당 컴퓨터에 첨부를 복원한다. 중복 접수는 처음 요청한 글로 확인하고 재시작 뒤에는 복원한 파일 경로까지 포함해 대기열에 넣었던 글과 대조한다. 기존 카드의 접수·전달·확정과 재시작 복구를 거친다. 전달이 불확실하면 새 입력을 만들지 않는다. 접수가 확인되면 안내 본문을 남기고 단추만 ‘보냄’으로 닫는다.
+
+## 서버가 직접 올리는 글
+
+아래에서 G는 `S/discord`, W는 `S/tui_o/writer`, C는 `G/commands`, O는 `R/outbox_actionable_delivery/routing_notice.rs`다. 같은 안내가 여러 경로에서 나가면 문구를 정하는 곳과 공통 출구를 함께 적었다. 카드 행에서 글을 함께 보내는 경우 마지막 칸에 그 이유를 적었다.
+
+|번호|안내|모양|구현|표시와 글을 남기는 이유|
+|---|---|---|---|---|
+|P01|위임 접수·진행·작업 대기|카드|G/delegation_card.rs:36,49,86,139|상태와 최근 두 줄을 펼쳐 둔다|
+|P02|완료·일부 완료·실패·중단·보관|카드|G/delegation_card.rs:39,68,182 · A:1447|같은 글에서 결과와 걸린 시간을 확인한다|
+|P03|이관 보류|카드|A:1452 · G/delegation_card.rs:46|중단 확인을 요청한다|
+|P04|기한 경과|카드|A:1460,1465|진행 중인 위임의 상태에 표시한다|
+|P05|서브에이전트 상태와 연결 복구|카드|G/subagent_card.rs:401,411,792 · G/status_panel_orphan_store.rs:287,549|작업 스레드로 연결한다|
+|P06|백그라운드 작업 완료|카드·글|D/cards/card_render.rs:18,49 · D/cards/inline_delivery.rs:8|모니터·건수·한 줄 요약은 대화 흐름을 유지하고 완료 본문을 반복하지 않는다|
+|N07|미처리 입력 만료|카드|G/catch_up/recovery.rs:164 · G/catch_up/api.rs:145 · G/catch_up/restart_notice.rs:18 · G/http.rs:232|원문에 답글로 붙인다|
+|N08|AI 답변 오류|카드·글|W/turn_summary.rs:448,461,603 · W/deliver.rs:627 · D/answer/agy/plan.rs:284 · G/answer_port/agy.rs:130 · G/http.rs:554|Codex가 오류를 먼저 알렸으면 뒤의 시간 한 줄은 오류 안내를 되풀이하지 않는다|
+|N09|Claude 모델 확인|카드|G/answer_port.rs:277,290 · G/button_cards.rs:537|이어서 하기를 유지한다|
+|N10|agy 화면 조작·권한·대기|카드|D/answer/agy/autonomous/screens.rs:114|필요한 조작을 안내한다|
+|N11|agy 대화 초기화와 자동 재실행 보류|카드|D/input/start/intake_turn/replay_start.rs:164,189 · G/answer_port/agy/recovery.rs:25|복구 후의 상태를 알린다|
+|N12|진행 정체·대기열 멈춤|카드|D/watch/supervisor.rs:975 · D/watch/unknown_notice.rs:17|미확인 상태를 알린다|
+|N13|agy 중단 미확인·창 종료·기록 중단|카드|S/agy_acp/relay/recorded_turn.rs:1261 · D/answer/agy/live.rs:714 · D/answer/agy/plan.rs:272|중단과 확인이 필요한 상황을 구분한다|
+|N14|세션 시작 거절·작업 폴더 없음|카드·글|D/input/start/intake_turn/host_refusal.rs:76 · D/session/runtime.rs:170,177|없는 폴더 경로와 담당 변경 명령을 복사할 수 있게 글로 둔다|
+|N15|첨부 저장 성공·실패|카드|G/receive/attachments.rs:68,88,95 · G/outbound/channel.rs:197|성공하면 크기와 저장 위치를 함께 표시한다|
+|N16|입력 저장·추가 전달·원격 접수 미확인|카드|G/receive.rs:52 · G/receive/remote_agent.rs:103|접수 여부를 알린다|
+|N17|입력 보류·첨부 거절·시작 실패·추가 지시 미확인|카드|D/input/dispatch/notice.rs:80,148,183 · D/input/dispatch/boot_custody.rs:41 · D/answer/agy/plan.rs:280|입력이 멈춘 이유를 남긴다|
+|N18|대기열 저장 실패·용량 초과·복구 실패|카드|G/receive.rs:52 · D/queue/overflow.rs:14,57 · O:15 · D/input/start/provider_dispatch/start_failure.rs:212|처리하지 못한 상황을 알린다|
+|N19|입력 보관·전달 지연·전달 완료|카드|D/queue/input_owner/ingress.rs:139,140 · D/queue/input_owner/delay_notice.rs:134,136|전달 상태를 알린다|
+|N20|입력 유지 사유·프로세스 종료·시작 미확인|카드|D/queue/retained_notice.rs:166,184,216 · O:16–18|보관 중인 이유를 설명한다|
+|N21|세션 이동·복구·전달 실패|카드|D/finish/active_supply.rs:251 · G/button_cards.rs:167 · G/outbound/serenity_reference/recovery_notice.rs:48 · S/message_outbox/forward_exhausted.rs:9 · O:23|미응답 글의 기존 다시 보내기를 유지한다|
+|N22|담당 결정 대기·해제|카드|S/cluster/intake_router_hook/owner_record/plan.rs:137,143,281 · O:19–21|처리를 맡을 컴퓨터를 알린다|
+|N23|외부 에이전트 회신·실패·만료|글·카드|S/remote_agent_mailbox/store.rs:239,270,275,280 · O:22,24,25|상대가 보낸 답은 원문을 보존한다. 실패와 만료는 카드로 보낸다|
+|N24|재개 실패 후 새 대화·보관한 인계|카드·글|S/claude/fresh_notice.rs:27 · O:26 · R/routes/agents_turn_target/rotation.rs:79|보관한 인계의 값을 복사할 수 있도록 글로 둔다|
+|N25|출력 실패·중단|카드·글|S/tui_o/alarm.rs:236,443 · O:27–34|운영자에게 보내는 사건 번호와 진단 기록은 검색·복사를 위해 글로 둔다|
+|N26|프로젝트 완료·마지막 항목|카드|S/project_engine/planner.rs:387 · O:35|진행 결과를 표시한다|
+|N27|프로젝트 문제·확인 요청|카드|S/project_engine/triage.rs:64–72 · S/project_engine/decision.rs:63,348 · D/decisions/project.rs:407 · G/decisions/publication.rs:141,568|결정 포럼의 카드에 모으고 별도 공지를 반복하지 않는다|
+|N28|결정 미응답·의견·파일 제외·결과·장기 지연|글·카드|G/decisions/followup.rs:164,185,238,414,445|스레드의 호출과 응답 번호를 보존한다. 하루를 넘긴 지연은 카드로 알린다|
+|N29|루틴 변경·시작·재개·분리·멈춤·연속 실패|글·카드|S/routines/discord_log.rs:470,528 · S/routines/discord_log/presentation.rs:68 · S/routines/discord_log/failure_alert.rs:94 · O:36–39|변경 이력은 스레드에서 시간순으로 읽는다. 중단과 실패 경고는 카드로 구분한다|
+|N30|이슈 진행·완료|카드|S/issue_announcements.rs:353,370,434|같은 안내를 갱신한다|
+|N31|화면 보기·만료·종료|카드|R/routes/desktop_handoff/card.rs:78,94,106|사용 가능한 조작과 종료를 표시한다|
+|N32|대화 지우기·설정 적용 시점과 거절·작업 중단|글·카드|D/status/channel_clear.rs:194 · D/actions/control/provider_reset.rs:86,101 · D/actions/effort_restart/notice.rs:6 · O:40|명령에 짧게 답하고 거절 사유를 복사할 수 있게 한다. 작업 중단은 카드로 알린다|
 
 ## 글을 그대로 두는 이유
 
-아래 조사 위치는 목록을 작성한 `63101cf089` 기준이다. 접두사가 없는 파일은 D 아래에 있다.
-
-|글을 올리는 자리|지금 모양|판정|이유|
+|출력|모양|구현|근거|
 |---|---|---|---|
-|subagent_card.rs:129,148|연결 스레드의 출력과 도구 줄|둠|원문 흐름과 도구별 편집 대상이다|
-|task_notification_delivery/footer_only_marker.rs:37 · tui_prompt_relay/task_notification_prompt.rs:43|끝줄로 처리하는 작업 알림 기록|둠|본문과 중복되는 카드 생성을 막는다|
-|S/tui_o/writer/deliver.rs:682,873 · agy_delivery/live.rs:990 · agy_delivery/replay.rs:380,392|일반 답·생각·도구 한 줄·끝줄|둠|순서와 원문, 기존 편집 및 수신 확인을 유지한다|
-|S/agy_acp/relay/output.rs:392,623,814 · agy_delivery/live.rs:635,643,703,990|할 일 진행, 답 길이 한도, 압축 완료, 함께 끝난 작업|둠|도구 활동·본문 끝·명령 확인의 일부라 원래 순서와 편집 단위를 유지한다|
-|outbound/o_writer_io.rs:378 · outbound/o_writer_io/agy.rs:115 · outbound/o_writer_repost_io.rs:343|첨부·보관한 출력 재게시|둠|파일과 원래 출력이 전달 대상이다|
-|S/tui_o/writer/input_notices.rs:133 · tui_prompt_relay/synthetic_start_wiring.rs:93,151 · tui_prompt_relay/notice_gateway.rs:10|직접 입력·추가 입력·주입 표시|둠|어느 입력에 답했는지 알려 주는 짧은 대화 기록이다|
-|R/routes/imessage_input_notice.rs:88,97|외부에서 받은 입력 사본|둠|사용자가 쓴 원문이다|
-|router/message_handler/pre_admission_control.rs:98,107 · tui_prompt_relay.rs:185|로컬·미지원 명령 안내|둠|입력 명령에 대한 짧은 교정이다|
-|outbound/reaction_control.rs:50 · turn_finalizer/native_effects.rs:552|반응 실패 시 접수 대체 글·철회 확인|둠|한 줄의 원문별 수신 확인이다|
-|S/cluster/intake_router_hook/owner_record/fallback/notice.rs:61,66,71 · R/outbox_actionable_delivery/routing_notice.rs:45|담당 컴퓨터 전환·복귀|둠|새 대화가 시작되는 지점에 한 줄이면 충분하다|
-|decisions/project.rs:42,241,351 · decisions/publication.rs:140,188,380,529|자율 프로젝트 및 일반 결정 포럼 질문·첨부·선택·종결|둠|이미 선택 카드이며 결정 기록과 연동된다|
-|S/routines/channel_input.rs:174,192,231 · health/routine_delivery.rs:137,139|루틴 시작·프롬프트·감지 카드|둠|시작 표지와 원문이고 감지는 이미 카드다|
-|chat_cards.rs:157,170,725,774 · session_choice.rs:722 · safety_refusal_card.rs:62|요청한 UI·차트·질문·권한·안전 거부|둠|이미 조작 가능한 카드다|
-|user_pairing.rs:97,146|기기 확인 숫자·승인과 거절|둠|이미 확인 단추가 있는 보안 절차다|
-|commands/text_commands.rs:39,50,55,63,72,86,105,109,165,176,218 · commands/text_commands/native_stop.rs:33 · commands/restart.rs:70,97,140|정지·초기화·재시작 답글|둠|명령 한 건의 짧은 성공 또는 거절이다|
-|commands/fast_mode.rs:45 · commands/tuimode.rs:52 · commands/tui_passthrough.rs:51,83,105,148 · commands/session.rs:49|설정·터미널 명령·이어받기 응답|둠|명령 확인 한 줄과 기존 응답 범위를 유지한다|
-|commands/skill.rs:111,139,172,212 · commands/tool_call.rs:116 · commands/system_prompt.rs:107,131,135,160 · commands/usage_footer.rs:33|실행 거절·호출 결과·프롬프트·개인 설정 안내|둠|호출자에게 돌려줄 원문·파일·단문이다|
-|commands/sidecar.rs:21,31 · sidecar_interaction.rs:499,565|기기 선택과 연결 결과|둠|이미 메뉴가 있는 조작 화면이다|
-|runtime_bootstrap/gateway_runtime.rs:386,489 · picker_components.rs:22,38 · delegation_card.rs:119 · safety_refusal.rs:33 · decisions/discussion.rs:56|권한·만료·오류 또는 단추 응답|둠|누른 사람에게만 보이는 확인이다|
-|outbound/send_api.rs:64 · outbound/send_to_agent.rs:72 · outbound/manual_delivery.rs:377,395,398 · R/outbox_actionable_delivery.rs:212|API·중계로 받은 글과 긴 첨부|둠|서버가 내용을 정하지 않는 전달물이다|
+|서브에이전트 스레드의 답과 도구 출력|글|G/subagent_card.rs:129|세부 작업을 발생 순서대로 읽는다|
+|완료 꼬리말과 작업 알림 표지|글|D/cards/footer_only_marker.rs:22 · D/terminal/task_notification_prompt.rs:30|이미 보낸 완료 본문을 반복하지 않는다|
+|답변·생각·도구 한 줄·사용량|글|W/deliver.rs:726,916 · D/answer/agy/live.rs:1098 · D/answer/agy/replay.rs:642|대화 순서와 원래 글의 편집·전송 기록을 유지한다|
+|agy 할 일·진행·길이 압축·백그라운드 출력|글|S/agy_acp/relay/output.rs:321 · D/answer/agy/live.rs:647,655,727|작업 흐름 안에서 해당 줄을 갱신한다|
+|파일과 원래 답 재게시|글|G/answer_port.rs:373 · G/answer_port/agy.rs:111 · G/answer_port/repost.rs:314|파일과 원래 답의 형식을 유지한다|
+|직접 입력·추가 입력·주입 알림|글|W/input_notices.rs:51 · D/terminal/synthetic_start_wiring.rs:80,118 · G/notice_gateway.rs:22|어떤 글이 입력됐는지 원문과 연결한다|
+|외부 메시지 입력 사본|글|R/routes/imessage_input_notice.rs:66|외부 원문을 그대로 보여 준다|
+|로컬·지원하지 않는 명령|글|D/input/start/pre_admission_control.rs:83,91|해당 명령에 바로 답한다|
+|접수 반응 실패 시 대체 안내·철회 확인|카드·글|G/outbound/reaction_control.rs:50,56 · D/finish/native_effects.rs:556|반응을 남길 수 없을 때 카드를 보낸다. 철회 확인은 요청에 짧게 답한다|
+|담당 컴퓨터 전환과 복귀|카드|S/cluster/intake_router_hook/owner_record/fallback/notice.rs:61,66 · O:21|변경과 복귀를 모두 알린다|
+|일반·프로젝트 결정 질문·선택·마감|카드·글|D/decisions/project.rs:407 · G/decisions/publication.rs:141,568|조작은 카드에 두고 첨부와 토론 맥락은 원문으로 남긴다|
+|루틴 실행 입력과 감지 안내|글·카드|S/routines/channel_input.rs:174,231 · G/routine_delivery.rs:132,136|실행할 지시는 원문을 유지하고 감지 결과는 카드로 알린다|
+|질문·선택·차트·권한·안전 검토|카드|G/button_cards.rs:284 · G/session_choice.rs:1283,1295 · G/safety_refusal_card.rs:62|각 조작의 기존 단추를 유지한다|
+|사용자 연결 승인|카드|G/user_pairing.rs:45,53|승인 코드와 조작을 함께 보여 준다|
+|중단·지우기·재시작 명령|글|C/text_commands.rs:33 · C/text_commands/native_stop.rs:27 · C/restart.rs:74,101|요청한 명령에 짧게 답한다|
+|모드·세션·터미널 명령|글|C/fast_mode.rs:47 · C/tuimode.rs:46 · C/tui_passthrough.rs:39,71 · C/session.rs:51|현재 설정이나 터미널 출력을 그대로 읽는다|
+|스킬·도구 거절·프롬프트·개인 설정|글|C/skill.rs:113 · C/tool_call.rs:116 · C/system_prompt.rs:111,135 · C/usage_footer.rs:33|호출자에게 원래 값과 파일을 돌려준다|
+|기기 선택과 결과|카드·글|C/sidecar.rs:21,31 · G/sidecar_interaction.rs:287,315|선택은 메뉴에서 받고 결과는 짧게 답한다|
+|누른 사람에게만 보이는 확인과 오류|글|G/connect/gateway_runtime.rs:484,595 · G/picker_components.rs:25,38 · G/delegation_card.rs:265 · G/safety_refusal.rs:33 · G/decisions/discussion.rs:56|누른 사람에게만 해당하는 응답을 채널에 남기지 않는다|
+|API 중계·긴 글·파일|글|G/outbound/send_api.rs:17 · G/outbound/send_to_agent.rs:55 · G/outbound/manual_delivery.rs:190,207 · R/outbox_actionable_delivery.rs:108|보낸 사람이 정한 본문과 파일을 유지한다|

@@ -86,6 +86,20 @@ async fn begin(pool: &PgPool) -> Result<Transaction<'static, Postgres>, sqlx::Er
 }
 
 impl Scope {
+    pub async fn verified_foreground(&self, channel: u64, id: u64) -> bool {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM intake_outbox WHERE provider=$1
+             AND channel_id=$2 AND user_msg_id=$3 AND turn_kind='foreground'
+             AND verified_human IS TRUE)",
+        )
+        .bind(&self.provider)
+        .bind(channel.to_string())
+        .bind(id.to_string())
+        .fetch_one(&self.pool)
+        .await
+        .unwrap_or(false)
+    }
+
     pub fn stamp(&self) -> Option<Artifact> {
         let (executor, generation) = self.execution.clone()?;
         let origin = Origin {

@@ -24,21 +24,25 @@ use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKey, UnitKind
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::{
     LedgerEntry, LedgerState, LocalRetryMark, PieceDisposition, PieceOutcome, PieceRecord,
-    SettledCoord, Unsent,
+    PreparedNotice, SettledCoord, Unsent,
 };
 
 use crate::services::turn_summary_line::Outcome;
 
-fn presentation(key: &UnitKey, end: Option<Outcome>) -> (bool, Option<&'static str>) {
+fn presentation(
+    key: &UnitKey,
+    notice: Option<PreparedNotice>,
+) -> (bool, Option<&'static str>, Option<u64>) {
+    let end = notice.map(PreparedNotice::outcome);
     let body = key.kind == UnitKind::Body;
     let title = match end.filter(|_| body || key.is_turn_summary()) {
         Some(Outcome::ModelUnavailable) => Some("모델 확인"),
-        Some(Outcome::Cancelled) => Some("답변 중단"),
+        Some(Outcome::Cancelled | Outcome::Interrupted) => Some("답변 중단"),
         Some(Outcome::Completed) => Some("새 대화"),
         Some(_) => Some("답변 확인"),
         None => None,
     };
-    (body, title)
+    (body, title, notice.and_then(PreparedNotice::resend_to))
 }
 
 mod card_edits;
@@ -624,6 +628,30 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             Ok(reply_to) => reply_to,
             Err(step) => return step,
         };
+        let mut summary = piece.summary.map(PreparedNotice::Plain);
+        if let Some((_, prior)) = self
+            .store
+            .ledger()
+            .latest_piece(&piece.unit_key, piece.index)
+        {
+            summary = prior.summary;
+        } else if let Some(
+            outcome @ (Outcome::Failed
+            | Outcome::AccountLimited
+            | Outcome::AuthenticationFailed
+            | Outcome::ConnectionFailed),
+        ) = piece.summary
+            && !piece.unit_key.native_key.ends_with("#safety_classifier")
+            && let Some(super::reply_anchor::ReplyRef::At(coord)) = &piece.reply
+            && let Some(message) = self
+                .reply_anchors
+                .as_ref()
+                .and_then(|a| a.single_opener(coord))
+            && let Some(scope) = self.port.output_scope()
+            && scope.verified_foreground(self.channel, message).await
+        {
+            summary = Some(PreparedNotice::Resend { outcome, message });
+        }
         let (serial, anchor_id) = (
             self.store.ledger().next_serial(),
             self.store.ledger().anchor(),
@@ -657,7 +685,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 super::input_notices::admission::admit_notice(piece, store, native, settled_coord.as_ref(), |store| {
                     let prepared = || LedgerEntry::Prepared {
                         tool_card_members: piece.tool_card_members.clone(),
-                        summary: piece.summary,
+                        summary,
                         notice_origin: piece.notice_origin.clone(),
                         serial,
                         unit_key: piece.unit_key.clone(),
@@ -697,7 +725,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                         )),
                         None => Box::pin(port.post_origin_reply(
                             channel, piece.payload.clone(), origin.clone(),
-                            reply_to, nonce.clone(),presentation(&piece.unit_key, piece.summary),
+                            reply_to, nonce.clone(),presentation(&piece.unit_key, summary),
                         )),
                     };
                     boot.first_post(serial, epoch);
@@ -992,7 +1020,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
         let (origin, reply, end) = self.piece_origins(key);
         envelope.output_origin = origin;
         envelope.reply_to = reply;
-        envelope.title = presentation(key.unit(), end).1;
+        (_, envelope.title, envelope.resend_to) = presentation(key.unit(), end);
     }
 
     async fn settle_open(&mut self) -> bool {

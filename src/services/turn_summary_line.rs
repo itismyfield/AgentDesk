@@ -20,6 +20,7 @@ pub enum Outcome {
     Completed,
     Cancelled,
     Failed,
+    InputRejected,
     AccountLimited,
     ModelUnavailable,
     AuthenticationFailed,
@@ -108,9 +109,11 @@ impl Outcome {
             Self::ModelUnavailable => FailureCause::Model,
             Self::AuthenticationFailed => FailureCause::Authentication,
             Self::ConnectionFailed => FailureCause::Connection,
-            Self::Completed | Self::Cancelled | Self::Interrupted | Self::Failed => {
-                FailureCause::Other
-            }
+            Self::Completed
+            | Self::Cancelled
+            | Self::Interrupted
+            | Self::Failed
+            | Self::InputRejected => FailureCause::Other,
         }
     }
 }
@@ -136,6 +139,7 @@ pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
         Outcome::Cancelled => CANCELLED_MARK,
         Outcome::Interrupted => INTERRUPTED_MARK,
         Outcome::Failed
+        | Outcome::InputRejected
         | Outcome::AccountLimited
         | Outcome::ModelUnavailable
         | Outcome::AuthenticationFailed

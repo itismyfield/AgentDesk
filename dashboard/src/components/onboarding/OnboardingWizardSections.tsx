@@ -1,6 +1,5 @@
 import type { ReactNode, RefObject } from "react";
 import type { OnboardingCompletionChecklistItem as ChecklistItem } from "../../api/generated/dashboardResponses";
-import { Tip } from "../common/Tip";
 import { useI18n } from "../../i18n";
 import { Cap, StatusDot, cn, toneText, type DotTone } from "../common/KitPrimitives";
 
@@ -41,13 +40,12 @@ export function StepIntro({ headingRef, title, children }: { headingRef: RefObje
   );
 }
 
-export function WizardSection({ title, tip, note, children }: { title: string; tip?: string; note?: string; children: ReactNode }) {
+export function WizardSection({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
   return (
     <section aria-label={title} className="flex min-w-0 flex-col gap-2.5">
       <div className="flex min-h-7 items-center gap-1.5">
         <h3 className="m-0 text-[13.5px] leading-5 font-semibold text-[var(--fg)]">{title}</h3>
         {note ? <Cap>{note}</Cap> : null}
-        {tip ? <Tip text={tip} /> : null}
       </div>
       {children}
     </section>

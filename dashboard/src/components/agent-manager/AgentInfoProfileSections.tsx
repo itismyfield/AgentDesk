@@ -192,12 +192,12 @@ export function AgentRunSettingsSection({
       <div className="@container min-w-0">
         <div className="grid min-w-0 gap-3 @md:grid-cols-2">
           <Select
-            label={tr("메인 Provider", "Main Provider")} value={selectedProvider} onChange={onSaveProvider} disabled={savingProvider || providerSelectDisabled} hint={savingProvider ? savingLabel : providerNotice ?? undefined}
+            label={tr("기본 AI 서비스", "Main provider")} value={selectedProvider} onChange={onSaveProvider} disabled={savingProvider || providerSelectDisabled} hint={savingProvider ? savingLabel : providerNotice ?? undefined}
             options={providerOptions.map((p) => ({ value: p, label: providerLabels?.[p] ?? p }))}
           />
           <Select
-            label={tr("Provider 계정", "Provider Account")} value={selectedAuthProfile} onChange={onSaveAuthProfile} disabled={savingAuthProfile} hint={savingAuthProfile ? savingLabel : undefined}
-            options={authProfileOptions.map((id) => ({ value: id, label: id === "__primary__" ? tr("Provider 기본 계정", "Provider primary account") : id === "default" ? tr("시스템 기본", "System default") : id }))}
+            label={tr("AI 계정", "Provider account")} value={selectedAuthProfile} onChange={onSaveAuthProfile} disabled={savingAuthProfile} hint={savingAuthProfile ? savingLabel : undefined}
+            options={authProfileOptions.map((id) => ({ value: id, label: id === "__primary__" ? tr("AI 서비스 기본 계정", "Provider primary account") : id === "default" ? tr("시스템 기본", "System default") : id }))}
           />
         </div>
       </div>

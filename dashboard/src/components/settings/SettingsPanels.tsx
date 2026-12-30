@@ -187,7 +187,7 @@ export function ItemFacts({ item, pending = item.draft, problem, fullDescription
               <RuleItem tone={note.tone === "danger" ? "err" : "warn"}>
                 <span className="text-[var(--fg)]" title={note.tooltip}>{note.title}</span>
                 {note.count !== undefined ? <Num className="ml-2 text-[var(--fg-muted)]">{note.count.toLocaleString()}</Num> : null}
-                {note.detail !== notes[index - 1]?.detail ? <Cap className="mt-0.5 block">{note.detail}</Cap> : null}
+                {note.detail && note.detail !== notes[index - 1]?.detail ? <Cap className="mt-0.5 block">{note.detail}</Cap> : null}
               </RuleItem>
             </li>
           ))}

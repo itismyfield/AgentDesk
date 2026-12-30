@@ -119,7 +119,7 @@ export function EngineSection({ setup, tr }: { setup: EngineSetup; tr: Tr }) {
           );
         })}
       </ul>
-      {error ? <SettingsNotice tone="warn">{tr("하지 못했어요. 다시 누르거나 위 명령을 터미널에서 실행해 주세요.", "That failed. Retry, or run the command above in a terminal.")}<br />{error}</SettingsNotice> : null}
+      {error ? <SettingsNotice tone="warn">{tr("설치하거나 확인하지 못했어요. 다시 누르거나 위 명령을 터미널에서 실행해 주세요.", "Could not install or check the engine. Retry, or run the command above in a terminal.")}<br />{error}</SettingsNotice> : null}
     </WizardSection>}
     <ProgramSection setup={setup} required={false} tr={tr} />
     </>
