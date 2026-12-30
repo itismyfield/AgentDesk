@@ -205,6 +205,11 @@ def active_request(witness, marker):
     return transcript_request(Path(witness['output_path']), witness['provider'], marker) == (witness['session_id'], True)
 
 
+def queue_followup(client, provider, target, marker):
+    prompt = reply_prompt(marker, client.admission.manifest['instance_id'])
+    return client.send_prompt(target, prompt)
+
+
 def inject_wake(manifest, provider, thread, marker, deadline):
     body = json.dumps(dict(channel_id=thread, provider=provider, source='wake-watch',
                            origin_id=marker, prompt='Reply with exactly '+marker))
