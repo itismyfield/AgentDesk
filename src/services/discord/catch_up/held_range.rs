@@ -1,12 +1,10 @@
-use crate::domain::ids::ChannelId;
 use poise::serenity_prelude::Message;
 
 use super::api::FetchError;
-use super::{CATCH_UP_FETCH_LIMIT, CatchUpDiscordApi, CatchUpFetchRequest};
+use super::{CATCH_UP_FETCH_LIMIT, CatchUpFetchRequest};
 
-pub(super) async fn complete<A: CatchUpDiscordApi + ?Sized>(
-    api: &A,
-    channel_id: ChannelId,
+pub(super) async fn complete(
+    mut fetch: impl AsyncFnMut(CatchUpFetchRequest) -> Result<Vec<Message>, FetchError>,
     mut messages: Vec<Message>,
 ) -> Result<Vec<Message>, FetchError> {
     if messages.len() < usize::from(CATCH_UP_FETCH_LIMIT) {
@@ -17,8 +15,7 @@ pub(super) async fn complete<A: CatchUpDiscordApi + ?Sized>(
         .map(|message| message.id.get())
         .max()
         .unwrap_or_default();
-    let upper = api
-        .fetch_messages(channel_id, CatchUpFetchRequest::new(1))
+    let upper = fetch(CatchUpFetchRequest::new(1))
         .await?
         .iter()
         .map(|message| message.id.get())
@@ -26,12 +23,7 @@ pub(super) async fn complete<A: CatchUpDiscordApi + ?Sized>(
         .ok_or_else(|| "held range latest-message snapshot was empty".to_owned())?
         .max(cursor);
     while cursor < upper {
-        let mut page = api
-            .fetch_messages(
-                channel_id,
-                CatchUpFetchRequest::new(CATCH_UP_FETCH_LIMIT).after(cursor),
-            )
-            .await?;
+        let mut page = fetch(CatchUpFetchRequest::new(CATCH_UP_FETCH_LIMIT).after(cursor)).await?;
         let full = page.len() >= usize::from(CATCH_UP_FETCH_LIMIT);
         page.retain(|message| message.id.get() <= upper);
         let Some(next) = page.iter().map(|message| message.id.get()).max() else {
