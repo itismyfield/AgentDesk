@@ -582,7 +582,6 @@ pub async fn visible(pool: &PgPool, id: u64, p: &str, ids: &[u64], bot: Option<u
             if let Some(bot) = bot {
                 s["bots"][p] = bot.into();
             } else {
-                // true marks an initial history floor. A clear resets the first receipt to false.
                 if s["floor_from_input"] == false {
                     s["floor_from_input"] = m.into();
                 }
