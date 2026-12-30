@@ -1,6 +1,6 @@
 use super::*;
 
-const ATTACHMENT_FOOTER_PREFIX: &str = "📎 전문은 첨부 파일 참고";
+const ATTACHMENT_FOOTER_PREFIX: &str = "📎 전문은 첨부 파일에서 확인해 주세요.";
 
 pub async fn send_long_message_ctx(ctx: Context<'_>, text: &str) -> Result<(), Error> {
     send_long_message_reply_ctx(ctx, text).await
@@ -45,42 +45,41 @@ pub fn build_long_message_attachment(
     text: &str,
     summary: Option<&str>,
 ) -> (String, CreateAttachment) {
-    let filename = format!(
-        "response-{}.txt",
-        chrono::Local::now().format("%Y%m%d-%H%M%S")
-    );
+    let filename = chrono::Local::now()
+        .format("response-%Y%m%d-%H%M%S.txt")
+        .to_string();
     let attachment = CreateAttachment::bytes(text.as_bytes().to_vec(), filename);
     let inline = build_attachment_inline(text, summary);
     (inline, attachment)
 }
 
 fn build_attachment_inline(text: &str, summary: Option<&str>) -> String {
-    let footer = format!("\n\n{ATTACHMENT_FOOTER_PREFIX} ({} bytes)", text.len());
-    let has_operational_alert_origin =
-        crate::domain::outbound::alert_origin::strip_operational_alert_origin(text).1;
-    let trimmed_summary = summary.and_then(|s| {
-        let t = s.trim();
-        (!t.is_empty()).then_some(t)
-    });
+    use crate::domain::outbound::alert_origin::{
+        prepend_operational_alert_origin, strip_operational_alert_origin,
+    };
+    let bytes = text.len();
+    let has_operational_alert_origin = strip_operational_alert_origin(text).1;
+    let trimmed_summary = summary.map(str::trim).filter(|s| !s.is_empty());
 
     let with_provenance = |inline: String| {
         if has_operational_alert_origin {
-            crate::domain::outbound::alert_origin::prepend_operational_alert_origin(&inline)
+            prepend_operational_alert_origin(&inline)
         } else {
             inline
         }
     };
 
     if let Some(summary) = trimmed_summary {
-        let candidate = with_provenance(format!("{summary}{footer}"));
+        let candidate = with_provenance(format!(
+            "{summary}\n\n{ATTACHMENT_FOOTER_PREFIX} ({bytes}바이트)"
+        ));
         if !needs_multiple_messages(&candidate) {
             return candidate;
         }
     }
 
     let fallback = with_provenance(format!(
-        "📎 내용이 길어 전문을 파일로 첨부했습니다. ({} bytes)",
-        text.len()
+        "📎 내용이 길어 전문은 첨부 파일에서 확인해 주세요. ({bytes}바이트)"
     ));
     debug_assert!(!needs_multiple_messages(&fallback));
     fallback

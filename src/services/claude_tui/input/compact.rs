@@ -66,12 +66,12 @@ pub fn submit(
 
 fn replaced(branch: &str) -> Outcome {
     tracing::warn!(branch, "compact execution unconfirmed");
-    Outcome::Refused("채널의 현재 실행을 확인하지 못했습니다".into())
+    Outcome::Refused("채널의 현재 실행을 확인하지 못했어요.".into())
 }
 
 fn refused(detail: impl std::fmt::Debug) -> Outcome {
     tracing::warn!(?detail, "compact input refused");
-    Outcome::Refused("현재 pane에 입력할 수 있는 상태인지 확인하지 못했습니다".into())
+    Outcome::Refused("현재 터미널 창에 입력할 수 있는지 확인하지 못했어요.".into())
 }
 
 fn outcome(run: InputRun) -> Outcome {

@@ -8,6 +8,8 @@ use crate::services::turn_orchestrator::{
 };
 use std::time::{Instant, SystemTime};
 
+const AMBIGUOUS_ID: &str = "같은 ID로 취소할 수 있는 원본이 여러 개라 하나만 취소할 수 없어요.";
+
 pub(in crate::services::turn_orchestrator) fn route(
     state: &mut ChannelMailboxState,
     msg: M,
@@ -69,7 +71,7 @@ pub(super) fn cancel(owner: &mut Owner, target: QueuedCancelTarget) -> CancelQue
             .get(&message_id.get())
             .is_some_and(|count| *count > 1)
     {
-        return failed("모호한 ID: 취소 가능한 원본이 여러 개여서 단일 취소를 거절합니다.".into());
+        return failed(AMBIGUOUS_ID.into());
     }
     let first = untried(owner);
     let named = |entry: &RetainedInput| {
@@ -169,9 +171,7 @@ impl Owner {
                 .filter(|(member, _)| member.message_id == id)
                 .count();
             if inside + outside > 1 {
-                return Err(
-                    "모호한 ID: 취소 가능한 원본이 여러 개여서 단일 취소를 거절합니다.".into(),
-                );
+                return Err(AMBIGUOUS_ID.into());
             }
         }
         match head.attempt {

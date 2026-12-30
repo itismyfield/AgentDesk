@@ -90,20 +90,42 @@ pub mod channel_settings {
     pub mod notices {
         use crate::domain::provider::ProviderKind;
         pub const COMPACT: &str = "/compact";
-        pub fn prompt_ready_timeout_notice(provider: &ProviderKind) -> String {
-            let name = COMPACT;
-            let provider = provider.display_name();
-            format!(
-                "{name} 명령을 전달하지 않았습니다. {provider}의 입력 준비를 기다리다 시간이 초과됐습니다. 자동 재시도하지 않으니 현재 작업이 끝난 뒤 {name} 명령을 다시 실행해 주세요."
-            )
+        pub const COMPACT_STARTED: &str = "압축을 시작했어요.";
+        pub const SESSION_CHANGED: &str = "채널의 세션이 바뀌었어요.";
+        pub const NO_SESSION: &str = "실행 중인 세션이 없어요.";
+        pub const NO_RECORD: &str = "현재 세션의 실행 기록을 확인하지 못했어요.";
+        pub const NO_NUMBER: &str = "실행 중인 세션의 번호를 찾지 못했어요.";
+        pub const NO_HOST: &str = "세션의 실행 컴퓨터를 확인하지 못했어요.";
+        pub const KEEP_CHAT: &str = "지금 대화는 그대로 이어져요.";
+        pub const NEXT_SESSION: &str = "다음 세션부터 적용돼요.";
+        pub const RESTART_BUSY: &str = "다른 재시작 요청을 처리하고 있어요.";
+        pub fn next_tui(provider: &ProviderKind) -> String {
+            let name = provider.display_name();
+            format!("다음에 {name} TUI를 시작할 때 적용돼요.")
         }
-
+        pub fn compact_refused(reason: &str) -> String {
+            let reason = reason.trim_end_matches('.');
+            format!("{COMPACT}를 전달하지 않았어요. {reason}.")
+        }
+        pub fn compact_busy(reason: &str) -> String {
+            compact_refused(&format!("{reason}현재 작업이 끝난 뒤 다시 시도해 주세요."))
+        }
+        pub fn prompt_ready_timeout_notice(provider: &ProviderKind) -> String {
+            let name = provider.display_name();
+            compact_busy(&format!(
+                "{name} 입력 준비 시간이 지났어요. 자동 재시도는 없어요. "
+            ))
+        }
         pub fn live_session_required_notice(provider: &ProviderKind) -> String {
-            let provider = provider.display_name();
-            let name = COMPACT;
-            format!(
-                "{name}을 사용하려면 이 채널에서 먼저 {provider} 대화를 시작하거나 이어 주세요."
-            )
+            let name = provider.display_name();
+            format!("{COMPACT}를 쓰려면 이 채널에서 먼저 {name} 대화를 시작하거나 이어 주세요.")
+        }
+        pub fn unsupported_effort(level: &str) -> String {
+            let object = match level {
+                "medium" | "minimal" | "none" => "을",
+                _ => "를",
+            };
+            format!("이 채널에서는 추론 강도 `{level}`{object} 지원하지 않아요.")
         }
     }
 

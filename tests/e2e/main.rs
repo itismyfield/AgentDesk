@@ -917,7 +917,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             t.send("!stop");
             t.until("idle stop reply", || t.count(idle) + t.count(refused) > 0)
                 .await;
-            let cleared = "세션을 초기화했어요.";
+            let cleared = "대화 세션을 초기화했어요.";
             let held = "세션 정리를 아직 확인하지 못했어요.";
             if warm {
                 t.channel = CHANNEL_ID;
@@ -1063,7 +1063,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let journal = t.agy_journal_path(&old);
             let pre_clear = restart.then(|| fs::read(&journal).unwrap());
             let clear = t.slash("clear", "fixture-agy-held-clear").await;
-            assert!(clear.starts_with("세션을 초기화했어요."), "{clear}");
+            assert!(clear.starts_with("대화 세션을 초기화했어요."), "{clear}");
             assert_eq!(t.agy_journal(&old).unwrap()["ended"], "Cleared");
             let root = t.root.path().to_owned();
             let unfinished = || unfinished_all(&root, CHANNEL_ID).unwrap();
@@ -1977,7 +1977,10 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             t.upgrade_completed(&event).await;
             t.expect_idle_queue_hold(false).await;
             let cleared = t.slash("clear", "fixture-retry-clear").await;
-            assert!(cleared.starts_with("세션을 초기화했어요."), "{cleared}");
+            assert!(
+                cleared.starts_with("대화 세션을 초기화했어요."),
+                "{cleared}"
+            );
             let next = t.send("next10184");
             t.visible("fresh10184").await;
             t.completed(&next).await;
@@ -1998,7 +2001,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 t.evidence.join("streaming.json").is_file() && t.reactions(&event).contains("⏳")
             })
             .await;
-            let cleared = "세션을 초기화했어요.";
+            let cleared = "대화 세션을 초기화했어요.";
             if thread {
                 t.send("!clear");
                 t.visible(cleared).await;
@@ -2087,7 +2090,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             } else {
                 test.send("!clear");
             }
-            test.visible("세션을 초기화했어요.").await;
+            test.visible("대화 세션을 초기화했어요.").await;
             assert!(
                 !test
                     .runtime_log()
@@ -2317,11 +2320,11 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let command = test.send("!clear");
             let command_id = command["d"]["id"].as_str().unwrap().parse::<u64>().unwrap();
             test.until("clear response", || {
-                test.count("세션을 초기화했어요.") > 0
+                test.count("대화 세션을 초기화했어요.") > 0
                     || test.count("세션 정리를 아직 확인하지 못했어요.") > 0
             })
             .await;
-            assert_eq!(test.count("세션을 초기화했어요."), 1);
+            assert_eq!(test.count("대화 세션을 초기화했어요."), 1);
             assert_eq!(after_boot["retained_inputs"], json!([retained]));
             let after = message_ids(&test);
             let mut replies = after.difference(&before).filter(|&&id| id != command_id);
@@ -2464,7 +2467,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             };
             assert_eq!(replay().map(|(_, status)| status), Some(400));
             test.send("!clear");
-            test.visible("세션을 초기화했어요.").await;
+            test.visible("대화 세션을 초기화했어요.").await;
             if restart {
                 assert_eq!(replay(), None);
                 test.restart().await;
@@ -2492,7 +2495,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             for (marker, reply) in [("before9054", "prior9054"), ("after9054", "fresh9054")] {
                 if !inputs.is_empty() {
                     test.send("!clear");
-                    test.visible("세션을 초기화했어요.").await;
+                    test.visible("대화 세션을 초기화했어요.").await;
                 }
                 test.send(marker);
                 test.visible(reply).await;

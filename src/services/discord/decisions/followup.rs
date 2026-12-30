@@ -164,7 +164,7 @@ pub async fn notify_settled(pool: &PgPool, id: Uuid) -> Result<(), Error> {
         let body = match state.as_str() {
             "delivered" => OPINION_DELIVERED,
             "failed" => "의견 전달 실패 · 다시 남겨 주세요",
-            _ => "의견 전달 여부 확인 불가",
+            _ => "의견 전달 여부 미확인",
         };
         let mut tx = pool.begin().await?;
         let notice = ("notice", key.as_str());

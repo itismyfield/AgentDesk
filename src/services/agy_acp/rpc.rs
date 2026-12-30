@@ -105,10 +105,10 @@ pub(super) fn parse(line: &[u8]) -> Option<Inbound> {
     }
 }
 
-const LOGIN_REQUIRED: &str = "인증이 필요합니다.";
+const LOGIN_REQUIRED: &str = "계정 인증이 필요해요.";
 
 pub fn login_required(reason: &str) -> bool {
-    reason.contains(LOGIN_REQUIRED)
+    reason.contains(LOGIN_REQUIRED) || reason.contains("인증이 필요합니다.")
 }
 
 pub(super) fn rpc_message(error: &RpcError, method: &str) -> String {
@@ -122,9 +122,7 @@ pub(super) fn provider_message(name: &str, error: &RpcError, method: &str) -> St
         );
     }
     if session_in_use(error) {
-        return format!(
-            "{name} 대화가 다른 곳에서 사용 중입니다. 그쪽을 닫은 뒤 다시 보내 주세요."
-        );
+        return format!("{name} 대화가 다른 곳에서 열려 있어요. 그쪽을 닫은 뒤 다시 보내 주세요.");
     }
     if classify_error(method, error.code) == ErrorClass::SessionNotFound {
         return format!("{name} acp {method}: session not found; the message was not delivered");

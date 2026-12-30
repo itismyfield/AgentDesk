@@ -1603,7 +1603,7 @@ async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
         if index == 0 {
             assert!(notices.is_empty());
         } else {
-            assert_eq!(notices, ["입력이 실행 전에 철회되었습니다."]);
+            assert_eq!(notices, ["시작 전에 취소했어요."]);
         }
     }
     pool.close().await;

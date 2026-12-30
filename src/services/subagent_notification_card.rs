@@ -96,16 +96,14 @@ pub(in crate::services) fn is_subagent_notification(prompt: &str) -> bool {
 
 pub fn format_subagent_notification_card(tmux_session_name: Option<&str>, prompt: &str) -> String {
     match parse(prompt).map(|envelope| envelope.status.render()) {
-        Some(Render::Completed(report)) => {
-            format_report(tmux_session_name, "✅", "completed", &report)
-        }
-        Some(Render::Failed(report)) => format_report(tmux_session_name, "❌", "failed", &report),
+        Some(Render::Completed(report)) => format_report(tmux_session_name, "✅", "완료", &report),
+        Some(Render::Failed(report)) => format_report(tmux_session_name, "❌", "실패", &report),
         Some(Render::Unknown) => format!(
-            "📋 Subagent notification{} — no completed/failed status",
+            "📋 하위 에이전트 알림{} · 완료/실패 상태 없음",
             tmux_suffix(tmux_session_name),
         ),
         None => format!(
-            "⚠️ Subagent notification{} — malformed payload omitted",
+            "⚠️ 하위 에이전트 알림{} · 잘못된 내용 생략",
             tmux_suffix(tmux_session_name),
         ),
     }
@@ -177,7 +175,7 @@ fn format_report(
 ) -> String {
     let preview = preview(report);
     let mut lines = vec![format!(
-        "{icon} Subagent {status}{}",
+        "{icon} 하위 에이전트 {status}{}",
         tmux_suffix(tmux_session_name),
     )];
     if !preview.is_empty() {
@@ -216,8 +214,8 @@ mod tests {
     #[test]
     fn preview_uses_shared_line_sanitizer() {
         for (status, title) in [
-            ("completed", "✅ Subagent completed"),
-            ("failed", "❌ Subagent failed"),
+            ("completed", "✅ 하위 에이전트 완료"),
+            ("failed", "❌ 하위 에이전트 실패"),
         ] {
             let prompt = format!(
                 r#"<subagent_notification>{{"status":{{"{status}":" \u001b[32m build\r\n \t\r\n ```text\r\n phase\rone \r\n ```\u001b[0m "}}}}</subagent_notification>"#
@@ -247,7 +245,7 @@ mod tests {
 
         let output = format_subagent_notification_card(Some("AgentDesk-codex"), prompt);
 
-        assert!(output.contains("Subagent completed"));
+        assert!(output.contains("하위 에이전트 완료"));
         assert!(output.contains("Read-only review complete."));
         assert!(output.contains("1. Make /api/docs route-derived."));
         assert!(output.contains("(tmux : `AgentDesk-codex`)"));
