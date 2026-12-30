@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useMemo, useState } from "react";
-import { ChevronDown, RotateCcw, X } from "lucide-react";
+import { ChevronDown, X } from "lucide-react";
 import { getProviderMeta } from "../../app/providerTheme";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import { Button } from "../../kit/free/button-clean";
@@ -10,12 +10,10 @@ import { Cap, KitCard, RowButton, StatusDot, cn } from "../common/KitPrimitives"
 import { SessionInfoCard } from "../session-panel/SessionInfoCard";
 import {
   canCleanupStaleIdleSession,
-  canReconcileStaleSession,
   cleanupStaleIdleSession,
   compareSessions,
   isSameSessionRow,
   isStaleIdleSession,
-  reconcileStaleSessionTurn,
   sessionLastActivityTs,
   sessionPersona,
   sessionState,
@@ -53,44 +51,26 @@ function AgentsUnlinkedSessionList({
   const baseId = useId();
   const [open, setOpen] = useState<string | null>(null);
   const [subtoolsOpen, setSubtoolsOpen] = useState(false);
-  const [reconcilingKey, setReconcilingKey] = useState<string | null>(null);
+  const [cleaningKey, setCleaningKey] = useState<string | null>(null);
   const [verdicts, setVerdicts] = useState<Record<string, { text: string; row: DispatchedSession }>>({});
   useLayoutEffect(() => {
     setVerdicts((prev) => {
       const kept = Object.entries(prev).filter(([key, { text, row }]) => {
-        if (text !== "ok" && text !== "disconnected") return true;
+        if (text !== "disconnected") return true;
         return !sessions.some((s) => s.session_key === key && !isSameSessionRow(s, row));
       });
       return kept.length === Object.keys(prev).length ? prev : Object.fromEntries(kept);
     });
   }, [sessions, verdicts]);
-  const effective = useMemo(
-    () =>
-      sessions
-        .filter((s) => verdicts[s.session_key]?.text !== "disconnected")
-        .map((s) => (verdicts[s.session_key]?.text === "ok" ? { ...s, status: "idle" as const, last_seen_at: Date.now() } : s)),
+  const sorted = useMemo(
+    () => sessions.filter((s) => verdicts[s.session_key]?.text !== "disconnected").sort(compareSessions),
     [sessions, verdicts],
   );
-  const sorted = useMemo(() => [...effective].sort(compareSessions), [effective]);
   const primarySessions = useMemo(() => sorted.filter((s) => !isIdleSubagentToolSession(s)), [sorted]);
   const idleSubtoolSessions = useMemo(() => sorted.filter((s) => isIdleSubagentToolSession(s)), [sorted]);
 
-  const handleReconcile = async (session: DispatchedSession) => {
-    setReconcilingKey(session.session_key);
-    try {
-      const res = await reconcileStaleSessionTurn(session.session_key);
-      const verdict = res.reconciled ? "ok" : (res.reason || tr("아직 응답하는 중이라 그대로 뒀어요.", "Turn is still live; kept as-is."));
-      setVerdicts((prev) => ({ ...prev, [session.session_key]: { text: verdict, row: session } }));
-      if (res.reconciled) onSessionsChange?.();
-    } catch {
-      setVerdicts((prev) => ({ ...prev, [session.session_key]: { text: tr("정리 요청에 실패했어요. 다시 시도해 보세요.", "Reconcile failed. Try again."), row: session } }));
-    } finally {
-      setReconcilingKey(null);
-    }
-  };
-
   const handleCleanupIdle = async (session: DispatchedSession) => {
-    setReconcilingKey(session.session_key);
+    setCleaningKey(session.session_key);
     try {
       const res = await cleanupStaleIdleSession(session.session_key);
       const verdict = res.disconnected ? "disconnected" : (res.reason || tr("아직 활성 상태라 세션을 유지했어요.", "Session is still active; kept as-is."));
@@ -99,7 +79,7 @@ function AgentsUnlinkedSessionList({
     } catch {
       setVerdicts((prev) => ({ ...prev, [session.session_key]: { text: tr("정리 요청에 실패했어요. 다시 시도해 보세요.", "Cleanup failed. Try again."), row: session } }));
     } finally {
-      setReconcilingKey(null);
+      setCleaningKey(null);
     }
   };
 
@@ -118,7 +98,6 @@ function AgentsUnlinkedSessionList({
         const detailId = `${baseId}-${session.id}`;
         const stale = isStaleIdleSession(session);
         const note = verdicts[session.session_key]?.text;
-        const reconcilable = canReconcileStaleSession(session) && note !== "ok";
         const cleanableIdle = canCleanupStaleIdleSession(session) && note !== "disconnected";
         return (
           <li key={session.id} className="border-t border-(--line-soft) first:border-t-0">
@@ -129,25 +108,21 @@ function AgentsUnlinkedSessionList({
                   <span className="block truncate text-sm leading-5 font-medium" title={session.session_key}>{title}</span>
                   <span className="block truncate text-xs leading-4 text-(--fg-muted)" title={line}>{line}</span>
                 </span>
-                {note === "ok" || stale ? (
+                {stale ? (
                   <span className="flex shrink-0 items-center gap-1.5 text-xs text-(--fg-dim)">
-                    <StatusDot tone={note === "ok" ? "ok" : "neutral"} />{note === "ok" ? tr("정리됨", "Reconciled") : tr("7일 넘게 안 씀", "Unused 7+ days")}
+                    <StatusDot tone="neutral" />{tr("7일 넘게 안 씀", "Unused 7+ days")}
                   </span>
                 ) : null}
                 <span className="hidden w-20 shrink-0 truncate text-right text-xs text-(--fg-dim) sm:block">{getProviderMeta(session.provider).label}</span>
                 <ChevronDown size={16} aria-hidden className={cn("shrink-0 text-(--fg-muted) transition-transform motion-reduce:transition-none", expanded && "rotate-180")} />
               </RowButton>
-              {reconcilable ? (
-                <Button variant="secondary" size="sm" icon={<RotateCcw size={13} aria-hidden />} loading={reconcilingKey === session.session_key} onClick={() => void handleReconcile(session)} data-testid={`reconcile-session-${session.id}`}>
-                  {tr("멈춘 응답 정리", "Reconcile stale turn")}
-                </Button>
-              ) : cleanableIdle ? (
-                <Button variant="secondary" size="sm" loading={reconcilingKey === session.session_key} onClick={() => void handleCleanupIdle(session)} data-testid={`cleanup-session-${session.id}`}>
+              {cleanableIdle ? (
+                <Button variant="secondary" size="sm" loading={cleaningKey === session.session_key} onClick={() => void handleCleanupIdle(session)} data-testid={`cleanup-session-${session.id}`}>
                   {tr("정리", "Clean up")}
                 </Button>
               ) : null}
             </div>
-            {note && note !== "ok" ? <Cap className="block px-3 pb-2.5 text-(--warn) sm:px-4" role="status">{note}</Cap> : null}
+            {note ? <Cap className="block px-3 pb-2.5 text-(--warn) sm:px-4" role="status">{note}</Cap> : null}
             {expanded ? <SessionInfoCard id={detailId} session={session} locale={locale} tr={tr} isKo={isKo} /> : null}
           </li>
         );

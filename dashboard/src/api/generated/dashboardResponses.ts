@@ -280,7 +280,6 @@ export type RuntimeConfigResponse = { current: { [key in string]: JsonValue }, d
 export type SessionListItem = { agent_id: string | null, channel_id: string | null, cwd: string | null, id: number, instance_id: string | null, last_heartbeat: string | null, model: string | null, owner: SessionOwnerResponse, provider: string | null, session_key: string | null, status: string | null, tokens: number, };
 export type SessionListResponse = { sessions: Array<SessionListItem>, };
 export type SessionOwnerResponse = { api_base_url: string | null, instance_id: string | null, is_local: boolean, node_status: string | null, reason: string | null, routable: boolean, scope: string, };
-export type SessionReconcileResponse = { ok: boolean, session_key: string, reconciled: boolean, reason: string, };
 export type SessionRevokedResponse = { revoked: boolean, };
 export type SessionTranscriptEvent = { kind: SessionTranscriptEventKind, tool_name?: string | null, summary?: string | null, content?: string, status?: string | null, is_error: boolean, span_id?: string | null, task_id?: string | null, execution_id?: string | null, parent_span_id?: string | null, offset_ms?: number | null, exec_ms?: number | null, tokens?: number | null, queued_ms?: number | null, waiting_ms?: number | null, model?: string | null, cost_usd?: number | null, };
 export type SessionTranscriptEventKind = "user" | "assistant" | "thinking" | "tool_use" | "tool_result" | "result" | "error" | "task" | "system";
@@ -393,7 +392,6 @@ export interface DashboardResponses {
   AgentExecutionNode: AgentExecutionNode;
   CampaignWriteResponse: CampaignWriteResponse;
   CampaignDeleteResponse: CampaignDeleteResponse;
-  SessionReconcileResponse: SessionReconcileResponse;
   ProjectWorkspacesResponse: ProjectWorkspacesResponse;
   ProjectListResponse: ProjectListResponse;
   ProjectResponse: ProjectResponse;
