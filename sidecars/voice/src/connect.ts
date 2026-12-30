@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { answer } from './answer.ts'
+import { answer, taskName } from './answer.ts'
 import type { VoiceBudget } from './budget.ts'
 import { classify, consequential, turnRequest, VoiceScope, type Classified } from './classify.ts'
 import type { VoiceCall, VoiceEvent } from './events.ts'
@@ -155,10 +155,18 @@ export function connectVoice(input: Binding, ports: Ports) {
     Object.assign(job, { state: 'sending', halted: false })
     try {
       const requester_key = db.prepare('SELECT key FROM voice_key').get()!.key
+      function beforeSend() {
+        if (job.halted) throw stopped
+        if (!job.request || job.name !== undefined || !valid()) return
+        job.name = ''
+        void taskName(scope, { ...speaker, text: job.request }, config, io).then(({ name }) => {
+          if ((job.state === 'sending' || job.state === 'held') && !job.halted && valid()) job.name = name
+        }).catch(failed)
+      }
       const submit = (to: string) => read<{ ok: boolean; reason?: string; to_agent_id: string; origin_id: string; turn_id: string }>(
         `/api/agents/${encodeURIComponent(to)}/handoff`, { from_agent_id: agentId, requester_channel_id: channelId, prompt: job.content,
-          routing_prompt: job.name, origin_id: job.ref, delegation: true, expect_reply: false, requester_key },
-        () => { if (job.halted) throw stopped })
+          routing_prompt: job.request, origin_id: job.ref, delegation: true, expect_reply: false, requester_key },
+        beforeSend)
       let r = await submit(job.agent)
       if (job.agent === 'auto' && !r.ok) {
         if (job.halted) throw stopped
@@ -179,7 +187,9 @@ export function connectVoice(input: Binding, ports: Ports) {
       work.sent(job)
       if (job.halted) return void respond(job, await work.stop(job))
       const own = job.to === self
-      void respond(job, own ? '내가 직접 할게.' : `${job.to}한테 맡겼어.`, own ? '비서가 직접 맡음' : `${job.to}에게 맡김`)
+      const title = (own ? '비서가 직접 맡음' : `${job.to}에게 맡김`) + (job.name ? ' · ' + job.name : '')
+      const task = job.name ? job.name + (own ? ', ' : ' ') : ''
+      void respond(job, own ? `${task}내가 직접 할게.` : `${job.to}한테 ${task}맡겼어.`, title)
     } catch (error) {
       const status = error instanceof Error ? Number(error.cause) : 0
       if (error === stopped || status === 403 && String(error).includes('delegation_worker_cannot_delegate')) {
@@ -230,7 +240,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       const tasks = work.tasks(await instruction.foreground)
       if (!valid() || play.signal.aborted) return
       const status = instruction.intent === 'status' && !open ? statusText(tasks) : undefined
-      if (status && !tasks.some(task => task.name)) return await say(status, 'reply', play)
+      if (status && !tasks.some(task => task.to !== undefined)) return await say(status, 'reply', play)
       const lines = log.read()
       const text = lines.filter(l => asked.includes(l.ref)).map(l => l.text).join('\n')
       const context = { conversation: lines.filter(x => !asked.includes(x.ref)).map(said), tasks,
@@ -261,8 +271,8 @@ export function connectVoice(input: Binding, ports: Ports) {
   }
   async function entrust(u: Turn, { intent, mixed, grave }: Instruction) {
     const asking = work.find('asking'), action = intent === 'research' || intent === 'work', lines = log.read()
-    const text = [asking?.name, action || !asking ? u.text : ''].filter(Boolean).join('\n')
-    const job: Job = asking ?? work.add({ ref: reference(u), origin: reference(u), agent: '', to: '', name: u.text, content: '', state: 'judging', told: 'full' })
+    const text = [asking?.request, action || !asking ? u.text : ''].filter(Boolean).join('\n')
+    const job: Job = asking ?? work.add({ ref: reference(u), origin: reference(u), agent: '', to: '', request: u.text, content: '', state: 'judging', told: 'full' })
     const { ref } = job
     job.state = 'judging'
     db.prepare(`INSERT OR IGNORE INTO voice_requests(ref,owner,channel,room,agent,content,state)
