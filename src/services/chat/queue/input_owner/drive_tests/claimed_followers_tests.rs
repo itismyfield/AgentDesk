@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::TestRuntimeRootGuard;
+use std::sync::OnceLock;
 
 fn original(channel: u64, n: u64) -> PendingQueueItem {
     let mut item = super::original(channel, n);
