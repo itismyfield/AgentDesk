@@ -61,6 +61,7 @@ describe("dashboard bootstrap", () => {
         </QueryClientProvider>,
       );
     });
+    await act(vi.dynamicImportSettled);
     await settle();
     expect(container.querySelector("[data-testid='bootstrap-loading']")).toBeNull();
     expect(container.querySelector("[data-testid='app-shell-frame']")).toBeTruthy();
