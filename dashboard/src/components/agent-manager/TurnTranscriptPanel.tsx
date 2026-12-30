@@ -446,14 +446,14 @@ export default function TurnTranscriptPanel({
     <section
       className={`@container/run flex min-w-0 flex-col gap-5 ${embedded ? "" : "px-4 py-4 sm:px-5"}`}
       aria-labelledby={embedded ? undefined : `${id}-title`}
-      aria-label={embedded ? title ?? tr("턴 트랜스크립트", "Turn Transcript") : undefined}
+      aria-label={embedded ? title ?? tr("턴 기록", "Turn transcript") : undefined}
       data-testid="turn-transcript-panel"
     >
       <header className="flex min-w-0 flex-wrap items-start justify-between gap-3">
         {!embedded && (
           <div className="min-w-0 flex-1 @max-[30rem]/run:basis-full">
             <h4 id={`${id}-title`} className="m-0 text-sm font-medium text-(--fg)">
-              {title ?? tr("턴 트랜스크립트", "Turn Transcript")}
+              {title ?? tr("턴 기록", "Turn transcript")}
             </h4>
             <p className="m-0 mt-0.5 text-xs text-(--fg-muted) [word-break:keep-all]">
               {tr("끝난 턴을 다시 살펴봐요.", "Replay completed turns.")}

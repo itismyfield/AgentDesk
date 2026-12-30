@@ -378,7 +378,7 @@ export function useOnboardingWizardActions({
         setError([data.error || tr("설정을 저장하지 못했어요.", "Failed to save"), retryHint].filter(Boolean).join(" "));
       }
     } catch {
-      setError(tr("설정을 마치지 못했어요. 잠시 뒤 다시 시도해 주세요.", "Failed to complete"));
+      setError(tr("설정을 마쳤는지 확인하지 못했어요. Discord에 새 채널이 생겼는지 본 뒤 다시 시도해 주세요.", "Could not confirm that setup finished. Check Discord for new channels, then try again."));
     } finally {
       applying.current = false;
       setCompleting(false);

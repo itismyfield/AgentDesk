@@ -235,7 +235,7 @@ export function ClaudeAccountList({ source, allowSwitch, onSwitched }: {
                   <span className="min-w-0 flex-1 text-[13px] leading-5 text-[var(--fg)] [word-break:keep-all]">{t(msg(`${name} 계정으로 바로 전환할까요?`, `Switch to account ${name} now?`))}</span>
                   <span className="flex shrink-0 items-center gap-1.5">
                     <Button size="sm" variant="ghost" className="min-h-11! min-[900px]:min-h-7!" disabled={switching} data-testid="stats-claude-switch-cancel" onClick={() => setConfirmAccount(null)}>{t(msg("취소", "Cancel"))}</Button>
-                    <Button size="sm" variant="primary" className="min-h-11! min-[900px]:min-h-7!" loading={switching} disabled={switching} data-testid="stats-claude-switch-submit" onClick={() => void runSwitch(account)}>{t(msg("전환", "Confirm"))}</Button>
+                    <Button size="sm" variant="primary" className="min-h-11! min-[900px]:min-h-7!" loading={switching} disabled={switching} data-testid="stats-claude-switch-submit" onClick={() => void runSwitch(account)}>{t(msg("전환", "Switch"))}</Button>
                   </span>
                 </div>
               ) : null}

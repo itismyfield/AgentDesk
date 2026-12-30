@@ -405,15 +405,12 @@ export default function SettingsView({ isKo, language, theme, onSaveSettings, on
       <Modal
         open={Boolean(pendingDangerous)}
         onClose={() => setPendingDangerous(null)}
-        title={tr("저장하기 전에 확인해 주세요", "Confirm before saving")}
+        title={tr("대화 초기화 기준을 바꿀까요?", "Change when conversations reset?")}
         size="sm"
       >
         <div className="space-y-4">
           <SettingsNotice tone="warn" icon={<AlertTriangle size={15} />}>
-            {tr(
-              "저장하면 대화 초기화 기준이 바로 달라질 수 있어요.",
-              "Saving can immediately change when conversations reset.",
-            )}
+            {tr("저장하면 바로 적용될 수 있어요.", "Saving can apply this right away.")}
           </SettingsNotice>
           <ul className="m-0 list-disc pl-5 text-[13px] leading-5 break-keep">
             {pendingDangerous?.keys.map((key) => <li key={key}>{getDangerousConfigLabel(key, isKo)}</li>)}
@@ -433,7 +430,7 @@ export default function SettingsView({ isKo, language, theme, onSaveSettings, on
                 run?.();
               }}
             >
-              {tr("확인하고 저장", "Confirm and save")}
+              {tr("저장", "Save")}
             </SettingsButton>
           </div>
         </div>

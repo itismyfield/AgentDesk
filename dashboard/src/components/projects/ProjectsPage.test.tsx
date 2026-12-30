@@ -330,7 +330,7 @@ it("keeps the draft next to the new definition when someone else saved first", a
   expect(container.querySelector('[role="alert"]')?.textContent).toContain("저장하지 않았어요");
   expect([...container.querySelectorAll('[data-testid="pipeline-editor"] dd')].map(el => el.textContent)).toContain("다른 사람이 바꾼 이름");
   expect(button("저장").disabled).toBe(true);
-  await click(button("되돌리기"));
+  await click(button("초안 버리기"));
   expect(field("표시 이름").value).toBe("다른 사람이 바꾼 이름");
   expect(button("저장").disabled).toBe(true);
 });

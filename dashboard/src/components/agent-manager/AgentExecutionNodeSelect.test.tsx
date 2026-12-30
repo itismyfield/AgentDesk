@@ -50,7 +50,7 @@ it("saves only the selected agent default after an explicit save", async () => {
   expect(setAgentExecutionNode).not.toHaveBeenCalled();
   await act(async () => button("Save").click());
   expect(setAgentExecutionNode).toHaveBeenCalledExactlyOnceWith("codex", "windows-worker-1");
-  expect(container.textContent).toContain("Existing sessions keep their current device");
+  expect(container.textContent).toContain("existing ones stay where they are");
   expect(container.textContent).toContain("Applies to new sessions");
 });
 

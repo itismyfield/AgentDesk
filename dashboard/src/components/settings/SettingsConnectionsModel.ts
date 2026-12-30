@@ -116,17 +116,13 @@ export function buildConnectionSignalRows(data: HealthResponse, isKo: boolean): 
     detail: row.detail,
   }));
   const rawReasons = (data.degraded_reasons ?? []).filter((reason) => !(metricRows.length > 0 && METRIC_REASON.test(reason)));
-  const reasonDetail = tr(
-    "서버가 보고한 주의 신호예요. 원래 키는 제목에 마우스를 올리면 보여요.",
-    "Reported by the server. Hover the title for the raw key.",
-  );
   const severity = data.status === "unhealthy" ? "danger" as const : "warning" as const;
   const reasonRows: ConnectionSignalRow[] = aggregateDegradedReasons(rawReasons, isKo).map((group) => ({
     rawKey: group.rawKey,
     label: group.label,
     count: group.count,
     severity,
-    detail: reasonDetail,
+    detail: "",
   }));
   return [...metricRows, ...reasonRows].sort((left, right) => {
     const sevDelta = Number(right.severity === "danger") - Number(left.severity === "danger");
