@@ -155,8 +155,10 @@ export function connectVoice(input: Binding, ports: Ports) {
     job.state = 'sending'
     try {
       job.origin = job.ref
-      const r = await read<{ ok: boolean; origin_id: string }>(`/api/agents/${encodeURIComponent(job.agent)}/handoff`, {
-        from_agent_id: agentId, requester_channel_id: channelId, prompt: job.content, origin_id: job.ref, delegation: true, expect_reply: false })
+      const issued = db.prepare('SELECT key FROM voice_requester WHERE agent=?').get(agentId)?.key
+      const r = await read<{ ok: boolean; origin_id: string; requester_key?: string }>(`/api/agents/${encodeURIComponent(job.agent)}/handoff`, {
+        from_agent_id: agentId, requester_channel_id: channelId, prompt: job.content, origin_id: job.ref, delegation: true, expect_reply: false, requester_key: issued })
+      if (r.requester_key) db.prepare('INSERT OR REPLACE INTO voice_requester VALUES(?,?)').run(agentId, r.requester_key)
       if (!r.ok || r.origin_id !== job.ref) throw new Error('no receipt')
       work.sent(job)
       const asked = brief(job.name, label(agents, job.agent))
@@ -165,8 +167,7 @@ export function connectVoice(input: Binding, ports: Ports) {
       const status = error instanceof Error ? Number(error.cause) : 0
       const refused = status >= 400 && status < 500
       if (refused) work.fail(job, '받는 쪽에서 거절해서 시작하지 않았어.', 'refused')
-      const next = status === 403 && work.mine() ? '내가 맡은 일이 끝나면 다시 말해 줘.' : '아직 아무한테도 맡기지 않았어.'
-      void respond(job, refused ? `${job.to === self ? '새 일을 시작하지' : job.to + '한테 보내지'} 못했어. ${next}` : unknown)
+      void respond(job, refused ? `${job.to === self ? '일을 시작하지' : job.to + '한테 보내지'} 못했어. 아직 아무한테도 맡기지 않았어.` : unknown)
       failed()
     }
   }

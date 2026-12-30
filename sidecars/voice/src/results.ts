@@ -245,5 +245,5 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     answering = undefined
     for (const job of jobs) if (job.told === 'queued') job.told = 'no'
   }
-  return { add(job: Job) { jobs.push(job); return job }, find, mine, sent, fail, told, tasks, snapshot, cancel, poll, speechDecision, busy, begin, end, take, sounded, leave }
+  return { add(job: Job) { jobs.push(job); return job }, find, sent, fail, told, tasks, snapshot, cancel, poll, speechDecision, busy, begin, end, take, sounded, leave }
 }

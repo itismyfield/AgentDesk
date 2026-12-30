@@ -536,7 +536,7 @@ pub async fn agent_handoff(
 
     use crate::services::agents::delegation::{
         DelegationTerms, HandoffOrigin, forget_refused, handoff_origin, require_superseded_stopped,
-        thread_worker::runs_in_own_thread,
+        thread_worker::{key_hash, runs_in_own_thread},
     };
     use crate::services::chat::handoff::{ThreadWorkerHandoff, start_agent_handoff_turn};
     let delegates =
@@ -548,6 +548,8 @@ pub async fn agent_handoff(
         fail(status, error)
     };
     let mut admission = None;
+    let mut issued = None;
+    let key = body.requester_key.take();
     let unavailable = || refuse((503, "delegation_state_unavailable"));
     let forwarded = approved.is_some();
     let (prepared, requester) = if let Some(work) = approved {
@@ -616,11 +618,21 @@ pub async fn agent_handoff(
             Err(refusal) => return refuse(refusal),
         };
 
-        let reused =
-            match delegation_worker(pool, &body.from_agent_id, &mut prepared, own_thread).await {
-                Ok(worker) => worker,
-                Err(reason) => return refuse(reason),
-            };
+        let reused = match delegation_worker(
+            pool,
+            &body.from_agent_id,
+            &mut prepared,
+            own_thread,
+            key.as_deref(),
+        )
+        .await
+        {
+            Ok((worker, key)) => {
+                issued = key;
+                worker
+            }
+            Err(reason) => return refuse(reason),
+        };
         let requested_parent = body.parent_turn_id.as_deref();
         let parent_turn_id = match &requester {
             Some(target) => {
@@ -640,6 +652,7 @@ pub async fn agent_handoff(
             }
         };
         let mut terms = terms.with_parent(parent_turn_id.as_deref());
+        terms.requester_key = issued.as_deref().map(key_hash);
         let thread_parent = requester.as_ref().map(|target| target.logical_channel());
         if let Some(d) = &prepared.delegation {
             terms.requester_channel = d.origin.requester_channel;
@@ -827,6 +840,9 @@ pub async fn agent_handoff(
         Ok((worker, mut value)) => {
             if let Some(d) = delegation {
                 value["origin_id"] = json!(d.origin.id());
+                if let Some(key) = issued {
+                    value["requester_key"] = json!(key);
+                }
                 if forwarded {
                     value["channel_id"] = json!(worker.to_string());
                 } else {

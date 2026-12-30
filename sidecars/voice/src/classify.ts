@@ -68,7 +68,7 @@ export async function specialist(scope: VoiceScope, u: Utterance, io: Pick<Voice
       options: [...fields, ['none', '맡을 곳 없음. 특정 담당의 일이 아니거나 어느 담당의 일인지 분명하지 않은 요청'],
         ['unlisted', '보기의 담당이 아닌 다른 이름을 불러 그에게 일을 맡기거나 시키는 요청. 일의 내용에 나온 사람은 부른 이름이 아니다']] })
     if (value?.answer === 'unlisted') return value.answer
-    return fields.find(([id]) => id === value?.answer && Number(value.probabilities?.[id]) > 0.8)?.[0]
+    return fields.find(([id]) => id === value?.answer && Number(value.probabilities?.[id]) > 0.6)?.[0]
   } catch { return }
 }
 

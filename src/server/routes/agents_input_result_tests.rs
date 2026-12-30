@@ -958,6 +958,11 @@ async fn remote_delegation(stop: bool) {
     );
     let detail: Value = sqlx::query_scalar("SELECT detail FROM audit_logs WHERE entity_type='delegation_target' AND detail->>'original'='reverse-7340821' ORDER BY id LIMIT 1")
         .fetch_one(&pool).await.unwrap();
+    let key = response["requester_key"].as_str().unwrap();
+    assert_eq!(
+        detail["requester_key"],
+        crate::services::agents::delegation::thread_worker::key_hash(key)
+    );
     assert_eq!(&detail["card"]["id"], card);
     assert_eq!(detail["card"]["parent"], 7_340_822);
     assert_eq!(detail["parent_turn_id"], "discord:7340829:123");
