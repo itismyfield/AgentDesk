@@ -252,14 +252,12 @@ export function useOnboardingWizardActions({
     const desc = customDesc.trim();
     const nameEn = customNameEn.trim() || name;
     const descEn = customDescEn.trim() || desc || nameEn;
-    const slug =
-      name
-        .toLowerCase()
-        .replace(/[^a-z0-9]/g, "-")
-        .replace(/-+/g, "-")
-        .replace(/^-|-$/g, "") || `agent-${agents.length + 1}`;
-    let id = slug;
-    for (let suffix = 2; agents.some((agent) => agent.id === id); suffix += 1) id = `${slug}-${suffix}`;
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const taken = new Set(agents.map((agent) => agent.id));
+    let id = slug || "agent-1";
+    for (let suffix = 2; taken.has(id); suffix++) {
+      id = `${slug || "agent"}-${suffix}`;
+    }
     const prompt = `당신은 ${name}입니다. ${
       desc || `${name}의 역할을 수행합니다`
     }.\n\n## 소통 원칙\n- 한국어로 소통합니다\n- 간결하고 명확하게 답변합니다\n- 필요시 확인 질문을 합니다`;
