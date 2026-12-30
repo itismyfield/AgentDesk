@@ -2707,11 +2707,7 @@ impl Driver<'_> {
             if !grant || started || !cancel_requested(self.cancel) {
                 let span = sent?;
                 if let Some((_, notify)) = answer.filter(|_| !permission || grant) {
-                    let written = self
-                        .prefix
-                        .reply_written(&mut self.controller, span)
-                        .await
-                        .map_err(error)?;
+                    let written = self.reply_written(span).await?;
                     if !written {
                         TurnDisplay::form(
                             (&self.header, self.authority.1),
@@ -2728,6 +2724,29 @@ impl Driver<'_> {
                 return Ok(true);
             }
             grant = false;
+        }
+    }
+
+    async fn reply_written(&mut self, accepted: Span) -> Result<bool, String> {
+        let mut reader = self.prefix.fork().map_err(error)?;
+        let mut end = accepted.end;
+        loop {
+            end = self.controller.after(end).await.map_err(error)?;
+            while let Some(entry) = reader.next_until(end).map_err(error)? {
+                if let Record::WriteResult {
+                    accepted_start,
+                    complete,
+                    unsent,
+                } = entry.record
+                    && accepted_start == accepted.start
+                {
+                    return if complete || unsent {
+                        Ok(complete)
+                    } else {
+                        Err("partial reply write".into())
+                    };
+                }
+            }
         }
     }
 

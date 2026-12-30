@@ -581,32 +581,13 @@ impl Prefix {
             || current.metadata()?.len() < self.limit.end)
     }
 
-    pub(super) async fn reply_written(
-        &mut self,
-        controller: &mut super::Controller,
-        accepted: Span,
-    ) -> io::Result<bool> {
-        let saved = self.cursor.0;
-        let mut end = accepted.end;
-        loop {
-            end = controller.after(end).await?;
-            while let Some(entry) = self.next_until(end)? {
-                if let Record::WriteResult {
-                    accepted_start,
-                    complete,
-                    unsent,
-                } = entry.record
-                    && accepted_start == accepted.start
-                {
-                    self.cursor = Scan(saved);
-                    return if complete || unsent {
-                        Ok(complete)
-                    } else {
-                        Err(invalid("partial reply write"))
-                    };
-                }
-            }
-        }
+    pub(super) fn fork(&self) -> io::Result<Self> {
+        Ok(Self {
+            file: self.file.try_clone()?,
+            frontier_path: self.frontier_path.clone(),
+            cursor: Scan(self.cursor.0),
+            limit: self.limit,
+        })
     }
 
     pub(super) fn replay_before(
