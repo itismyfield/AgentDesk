@@ -18,7 +18,7 @@ pub(crate) struct AskExternalArgs {
     #[arg(
         long,
         default_value = "dot",
-        help = "dot or grokbot (search and reading only)"
+        help = "dot, grokbot or pickle (Grok Bot and Pickle only search and read)"
     )]
     service: String,
     #[arg(
@@ -121,7 +121,7 @@ fn wait_for_answer(args: AskExternalArgs) -> Result<Outcome, String> {
 
 fn settled(call: &Value, wait_for_late: bool) -> Option<Result<Outcome, String>> {
     match call["state"].as_str() {
-        Some("registered" | "not_started" | "progress") => None,
+        Some("registered" | "waiting_for_pickup" | "not_started" | "progress") => None,
         Some("final") if call["reply"].is_string() => Some(Ok(Outcome::Final)),
         Some("final") => Some(Err("the answer is no longer stored".into())),
         Some("timed_out" | "delivery_unknown") if wait_for_late && call["service"] == "grokbot" => None,
