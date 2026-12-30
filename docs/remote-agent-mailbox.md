@@ -34,7 +34,7 @@ Both addresses must be distinct numeric loopback sockets with nonzero ports. The
 
 | Direction | JSON POST | Result |
 | --- | --- | --- |
-| AgentDesk to driver, `/requests` | `{"request_id":"<uuid>","service":"pilot","text":"question"}` | Any 2xx acknowledges registration. A connection refusal or explicit 4xx except 408 fails registration. No redirects, proxy lookup or HTTP retries. |
+| AgentDesk to driver, `/requests` | `{"request_id":"<uuid>","service":"pilot","text":"question"}` | Any 2xx acknowledges registration. An explicit 4xx except 408 fails registration. A connection refusal fails Dot registration. No redirects, proxy lookup or HTTP retries. |
 | Driver to AgentDesk, `/replies` | `{"request_id":"<uuid>","kind":"progress","text":"working"}` or kind `final` | 204 confirms a committed or already accepted reply. Retry an identical reply after a lost response. 400 invalid content, 403 nonlocal or browser origin/host mismatch, 404 unknown request, 409 conflicting final, 410 closed or expired, 503 storage unavailable. |
 
 Use JSON with exactly the documented fields. A reply is nonblank and at most 8,000 UTF-16 units. Older drivers can continue using 1,600 units. The driver never supplies a destination. Repeated identical progress text produces a single notice per request. Different progress text can produce more notices. The first final locks the request, queues its answer and closes it in one transaction. Replayed finals cannot queue another answer, even after restart. Progress received after a final has no effect.
@@ -58,7 +58,7 @@ The database reserves the entire post under one lock. Each part of a split post 
 
 ## Failure and recovery
 
-The home worker sends requests even when another node leads. Storing a request notifies it, so the registration goes out at once; it keeps going while requests are waiting and otherwise looks again after 60 seconds in case a notification was lost. It binds the reply port before attempting a registration. Each attempt is durably fenced before the POST, whose timeout is the smaller of eight seconds and the remaining deadline. A lost response, unexpected status or abandoned attempt cannot cause automatic re-registration. A committed progress or final is also evidence of acceptance. Otherwise the worker records `delivery_unknown` and queues the original channel notice in one transaction. A failed transaction leaves the attempt fenced; expiry reconciles it after 30 seconds or at the ten-minute deadline, whichever comes first. A request never attempted or accepted without a final times out at the deadline. Only the cluster leader settles expired requests and prunes old content. It sleeps until the nearest expiry, a notification or 60 seconds, and a new leader checks as soon as it takes over, so requests end even while the home node is down.
+The home worker sends requests even when another node leads. Storing a request notifies it, so the registration goes out at once; it keeps going while requests are waiting and otherwise looks again after 60 seconds in case a notification was lost. It binds the reply port before attempting a registration. Each attempt is durably fenced before the POST, whose timeout is the smaller of eight seconds and the remaining deadline. For Dot a lost response, unexpected status or abandoned attempt cannot cause automatic re-registration. A committed progress or final is also evidence of acceptance. Otherwise the worker records `delivery_unknown` and queues the original channel notice in one transaction. A failed transaction leaves the attempt fenced; expiry reconciles it after 30 seconds or at the ten-minute deadline, whichever comes first. A request never attempted or accepted without a final times out at the deadline. Only the cluster leader settles expired requests and prunes old content. It sleeps until the nearest expiry, a notification or 60 seconds, and a new leader checks as soon as it takes over, so requests end even while the home node is down.
 
 The channel, guild and authenticated reply bot ID come from the original request row. When changing a binding, keep the old bot slot and credential until outstanding replies finish. If that identity is unavailable, delivery is withheld rather than switching to the new reply bot or the ingress bot. Message outbox IDs determine ownership, not a reserved agent name. The shared stored-nonce sender suppresses mentions and embeds and never substitutes a different bot or destination. An accepted outbox entry is not proof that Discord displayed it. A minute-based sweep prunes settled request and answer bodies after seven days; ID ownership and hashes remain. The worker splits the original text at Unicode character boundaries into parts of at most 1,500 UTF-16 units. Invisible origin and identity markers surround each part. The next part waits for a stored Discord ID. The final waits for earlier progress while it is pending or processing. Held progress no longer blocks the answer.
 
@@ -68,15 +68,18 @@ External transport, subscriptions and service authorization belong to the separa
 
 ## Agent calls: `ask-external`
 
-A local agent can put a question to Dot or Grok Bot and read the answer in the same turn. This direction was built after the mailbox itself had worked against the real service (#9227): a first round trip on 2026-12-24 from 16:15:44 to 16:18:42 KST, then, after the Dot-only sidecar was installed, one reply to a real post 33 seconds later (reported 22:58 KST the same day). Those two exchanges started from Discord. A live call started by an agent has not been made yet (#9573).
+A local agent can put a question to Dot, Grok Bot or Pickle and read the answer in the same turn. This direction was built after the mailbox itself had worked against the real service (#9227): a first round trip on 2026-12-24 from 16:15:44 to 16:18:42 KST, then, after the Dot-only sidecar was installed, one reply to a real post 33 seconds later (reported 22:58 KST the same day). Those two exchanges started from Discord. A live call started by an agent has not been made yet (#9573).
 
 ```console
 $ agentdesk ask-external --from project-agentdesk --message - < question.txt
 $ agentdesk ask-external --from project-agentdesk --service grokbot --message - < search.txt
+$ agentdesk ask-external --from project-agentdesk --service pickle --message - < search.txt
 $ agentdesk ask-external --from project-agentdesk --request-id <uuid> --wait 90
 ```
 
-**Call.** The CLI makes the request ID, prints it to stderr before sending, and posts to `POST /api/agents/{id}/remote-requests` on loopback only. With `service` and `text` the route asks; with `request_id` alone it reads. Both are idempotent. The home node stores each question in the existing mailbox, attempts delivery once and keeps the 600-second deadline. Dot uses the local sidecar.
+**Call.** The CLI makes the request ID, prints it to stderr before sending, and posts to `POST /api/agents/{id}/remote-requests` on loopback only. With `service` and `text` the route asks; with `request_id` alone it reads. Both are idempotent. The home node stores each question in the existing mailbox. Dot and Grok Bot keep their 600-second deadline. Dot uses the local sidecar.
+
+**Pickle.** Use the [phone setup](../sidecars/remote-agent-mailbox/README.md#pickle). A two-hour deadline gives the phone up to one hour before its first check and another hour to answer. The server passes the original deadline as Unix milliseconds in `X-Mailbox-Deadline-Ms` on private registration. An unconfirmed registration can be retried after 30 seconds with the same ID and deadline. The sidecar saves the question without a wake. The caller sees `waiting_for_pickup` until a pull reports `pickle_progress` through `/replies`, then `progress`. If disconnected, the phone can fetch the open question again. A `pickle_final` both acknowledges pickup and closes the question. These two reply kinds apply only to Pickle agent calls. Late first answers are refused. Use `--request-id` to read the result with the external-data notice.
 
 **Grok Bot.** Install the `grok` version with JSON `busy` and marker-based reads on the home server’s PATH before enabling calls. Sign in to the desktop app with a dedicated individual bot named `뉴스견`. Keep personal chats separate. Grant only read access on its connections. The server asks for search and reading only, forbids orders, sending mail or messages, posting and settings changes, and requests at most 8,000 UTF-16 units of answer text followed by a final line containing the request ID. The prompt cannot enforce permissions. Never send progress updates to Grok Bot.
 
@@ -102,13 +105,14 @@ Only a complete reply from the requested bot with a matching final line before t
 
 **Origin.** `caller_agent_id` marks an agent question. Such a row has none of the four Discord columns and never has an outbox entry; a Discord row has all four and gets its outbox entry when it settles. Table constraints refuse a mixture.
 
-**Permission.** All calls are refused by default. `callers` lists the agents that may ask, separately for `dot` and `grokbot`. Keep family agents and agents that also handle family channels off both lists. The command supplies no channel identifier. Each listed agent must exist in `agents`.
+**Permission.** All calls are refused by default. `callers` lists the agents that may ask, separately for `dot`, `grokbot` and `pickle`. Keep family agents and agents that also handle family channels off all lists. The command supplies no channel identifier. Each listed agent must exist in `agents`.
 
 ```yaml
 remote_agents:
   callers:
     dot: [project-agentdesk]
     grokbot: [project-agentdesk]
+    pickle: [project-agentdesk]
 ```
 
 The list applies to new questions. An agent removed from it can still read answers to its earlier ones; another agent's request ID gets 404. The route accepts only a local non-browser process or a holder of the server token. `--from` is self-reported, as in `send-to-agent`: the list prevents misuse, not a hostile process on the same host.
@@ -131,6 +135,15 @@ Start queues the approved text for a separate turn on the agent’s primary chan
 
 **Upgrade and rollback.** Pause submissions at the work client and let accepted work finish before upgrading every serving AgentDesk node. Keep the previous sidecar release and its settings. Build and test the new [sidecar](../sidecars/remote-agent-mailbox/README.md#run-locally), set `ADK_MAILBOX_DOT_CLIENT` to Dot’s registered OAuth client ID and restart the single sidecar using the same private state and key. Check Dot access and a harmless approved job on a test agent before reopening submissions. For rollback, pause submissions, drain accepted work, stop the sidecar and restore its previous release and settings with work disabled. Keep the state and key intact. Retain the updated AgentDesk nodes and restrict Dot grants at the identity provider.
 
+## Pickle and Muse
+
+Public guidance checked 2026-12-30. Neither phone app has completed a live mailbox exchange.
+
+| Service | Send a task | Receive the answer | Limits |
+| --- | --- | --- | --- |
+| [Pickle](https://www.pickle.com/ko) | Give instructions in the app. It would poll `/pickle/pull` hourly. | The app would post to `/pickle/reply`. Scheduled use of a secret header is unverified. | [Terms](https://pickle.com/terms-of-service) prohibit accessing Pickle outside its app, scraping and bypassing controls. Check each destination's automation rules. |
+| [Meta Muse](https://ai.meta.com/muse/) | Use an app or WhatsApp conversation. [Scheduled work](https://muse.ai/blog/how-we-designed-muse) is supported. | Read the reply in that conversation. No AgentDesk connector is enabled. | [Meta guidance](https://www.meta.com/en-gb/help/superintelligence/1385290430137537/) requires oversight and permissions. [Muse terms](https://muse.ai/terms) required sign-in. Whether automated control is prohibited remains unclear. |
+
 ## Verification level by service
 
 The optional sidecar needs `ADK_MAILBOX_ENABLED=1` and the [base mailbox settings](../sidecars/remote-agent-mailbox/README.md#run-locally).
@@ -141,6 +154,7 @@ Only Dot has completed a live mailbox exchange. Local protocol tests use fake re
 | --- | --- | --- | --- | --- | --- |
 | `dot` (default) | Signed MCP Events webhook, at most two retries | MCP tools | Present, off by default | Test-channel event, read and final | First live round trip 2026-12-24, 16:15:44 to 16:18:42 KST (2 min 58 s) |
 | `grokbot` | Home node runs `grok send` for agent calls only | `grok read` with request and final markers | Desktop gateway, no sidecar registration | Offline mock only | Not verified |
+| `pickle` | No wake | Phone polls and submits a final | Optional sidecar routes | Local simulation only | Not verified |
 | `muse` | None | None | Absent, registration gets 403 | No approved path. Remote connector support is unconfirmed | Not verified |
 
 Raise a level only after a real read and final in a test channel, and record the date and measured latency.
