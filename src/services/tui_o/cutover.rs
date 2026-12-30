@@ -294,8 +294,12 @@ pub fn writer_policy_channel(channel: u64) -> u64 {
 }
 
 pub(crate) fn install_relation() {
-    use crate::services::session_host::surface_policy::{AGY, EXECUTOR, HOME, RELATION};
+    use crate::services::session_host::surface_policy::{AGY, EXECUTOR, HOME, PROJECT, RELATION};
     let _ = EXECUTOR.set(intake_route::relay_executor);
+    let _ = PROJECT.set(|id| {
+        with_boot_channels(|boot| boot?.execution(id)?.permit.ok())
+            .is_some_and(|p| p.project_run.is_some() && p.gate().current().epoch().is_some())
+    });
     let _ = AGY.set(|id| with_boot_channels(|b| b.is_some_and(|b| b.agy_target(id).is_some())));
     let _ = HOME.set(|id| {
         with_boot_channels(|boot| {
