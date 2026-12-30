@@ -123,10 +123,7 @@ pub fn capture_evidence(
     } else {
         None
     };
-    let reason = detected.map_or(EffectReason::Outcome, |notice_key| {
-        EffectReason::ClassifierRefused { notice_key }
-    });
-    let disposition = if matches!(&reason, EffectReason::ClassifierRefused { .. }) {
+    let disposition = if detected.is_some() {
         Disposition::Cancelled
     } else {
         match evidence.disposition {
@@ -139,6 +136,15 @@ pub fn capture_evidence(
                 return Err("operator control requires a durable intent".into());
             }
         }
+    };
+    let reason = if let Some(notice_key) = detected {
+        EffectReason::ClassifierRefused { notice_key }
+    } else if attribution.owning_episode.is_none()
+        && matches!(disposition, Disposition::Cancelled | Disposition::Failed)
+    {
+        EffectReason::Unanswered
+    } else {
+        EffectReason::Outcome
     };
     let captured = (disposition.ran() && attribution.owning_episode.is_some())
         .then(|| CompletionPayload::capture_digest(evidence))
@@ -405,12 +411,7 @@ impl NativeEffectPorts<'_> {
                 claim.step(),
                 EffectStep::ReleaseLease | EffectStep::ObserveAck
             ) && !cleared
-                && matches!(
-                    claim.outcome().disposition,
-                    Disposition::Cancelled | Disposition::Failed
-                )
-                && claim.capture().reason == EffectReason::Outcome
-                && (claim.episode().is_none() || claim.capture().proof.is_none())
+                && claim.capture().reason == EffectReason::Unanswered
                 && !ops_episode(claim.episode())
                 && let Some(detail) = self.notify_unanswered(&claim, &original).await?
             {

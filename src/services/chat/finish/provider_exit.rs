@@ -13,7 +13,7 @@ use crate::services::claude::hosted_turn::{HoldRelease, release_hold};
 use crate::services::codex::hosted_turn::restart_intent;
 use crate::services::session_host::registry::end_left;
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, AttemptPhase, OriginalGroup,
+    AttemptId, AttemptPhase, EffectReason, OriginalGroup,
 };
 use crate::services::turn_summary_line::{Footer, Outcome, quota::legacy_started, render};
 
@@ -129,8 +129,9 @@ impl Exited<'_> {
                 .native_effects()
                 .resolve_ended(owner, id, |store| {
                     let state = store.settlement();
-                    !state.native_control_ends(id)
-                        && state.clear_fence().is_none_or(|clear| clear.confirmed())
+                    (!state.native_control_ends(id)
+                        && state.clear_fence().is_none_or(|clear| clear.confirmed()))
+                    .then_some(EffectReason::Outcome)
                 })
                 .await?;
             if cancelled && let Some(footer) = notify.remove(id) {

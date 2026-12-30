@@ -9,7 +9,7 @@ use crate::services::tui_o::writer::{
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, ChannelStore, Command, Control, Disposition, EffectCapture,
-    EffectClaim, EffectConfirmation, EffectReason, OriginalGroup,
+    EffectClaim, EffectConfirmation, EffectReason, NativeControlResult, OriginalGroup,
 };
 
 pub(super) fn active_hosted(
@@ -127,13 +127,13 @@ impl ChannelOwner {
 }
 
 pub(super) async fn cancel_attempt(state: &mut ChannelStore, id: &AttemptId) -> Result<(), String> {
-    settle_unreceived(state, id, true).await
+    settle_unreceived(state, id, Some(EffectReason::Outcome)).await
 }
 
 pub(super) async fn settle_unreceived(
     state: &mut ChannelStore,
     id: &AttemptId,
-    keyed: bool,
+    cancel: Option<EffectReason>,
 ) -> Result<(), String> {
     let input = state
         .settlement()
@@ -142,10 +142,18 @@ pub(super) async fn settle_unreceived(
     if !input.phase.unresolved() {
         return Ok(());
     }
-    let origins = input
-        .attribution
-        .as_ref()
-        .filter(|_| keyed)
+    let keyed = cancel.is_some();
+    let attr = input.attribution.as_ref().filter(|_| keyed);
+    let reason = if attr.is_some_and(|a| a.can_offer_resend())
+        && matches!(
+            state.settlement().native_control_result(id),
+            Some(NativeControlResult::InterruptAccepted | NativeControlResult::Ended)
+        ) {
+        EffectReason::Unanswered
+    } else {
+        cancel.unwrap_or(EffectReason::Outcome)
+    };
+    let origins = attr
         .and_then(|attribution| attribution.owning_episode.as_ref())
         .and_then(|episode| episode.extra.get("execution"))
         .map(|context| serde_json::from_value(context["input_origin_ids"].clone()))
@@ -158,7 +166,7 @@ pub(super) async fn settle_unreceived(
         proof: None,
         origins,
         confirmed_at: chrono::Utc::now(),
-        reason: EffectReason::Outcome,
+        reason,
     };
     let command = if keyed {
         Command::CommitControl(Control::Cancelled { row: None })

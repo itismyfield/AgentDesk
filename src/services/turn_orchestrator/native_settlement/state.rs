@@ -297,6 +297,13 @@ impl Attribution {
             .map(|s| s.message_id)
     }
 
+    pub fn can_offer_resend(&self) -> bool {
+        self.owning_episode.is_none()
+            || self
+                .originals()
+                .any(crate::domain::human_input::is_real_discord_message_id_value)
+    }
+
     pub(super) fn ids(&self, namespace: &str) -> (AttemptId, Ticket) {
         let q = &self.key.identity;
         (
@@ -1969,10 +1976,7 @@ impl ChannelStore {
         let attr = input.live()?;
         let pending = attr.queue_refusal == Some(NoKeyQueueDebt::Restart);
         (attr.key.attempt.target.execution_nonce == nonce
-            && (attr.owning_episode.is_none()
-                || attr
-                    .originals()
-                    .any(crate::domain::human_input::is_real_discord_message_id_value))
+            && attr.can_offer_resend()
             && (pending || matches!(input.phase, Keyed { .. } | Receipted { .. }))
             && !state.control_holds_input(id, input))
         .then_some((attr, pending))

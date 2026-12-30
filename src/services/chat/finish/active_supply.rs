@@ -279,15 +279,44 @@ pub async fn restart_ended(
     let view = &shared.turn_view_reconciler;
     let queued = |msg: u64| view.native_marker(shared, channel, msg.into(), Queued);
     let mut markers = Vec::new();
-    let mut failure = None;
-    for (key, _) in inputs {
-        let result: Result<(), String> = async {
+    let result = async {
+        let mut failure = None;
+        for (key, _) in inputs {
             let mut store = owner.lock().await;
             let id = AttemptId {
                 namespace: store.namespace().into(),
                 key,
             };
-            let Some((attr, pending)) = store.restart_group(&id, nonce) else {
+            if let Some((attr, pending)) = store.restart_group(&id, nonce) {
+                let originals: Vec<_> = attr.originals().collect();
+                let ticket = store.native_ticket(&id).ok_or("missing restart input")?;
+                let (hash, source) = (attr.frame_class_hash.clone(), ticket.source.clone());
+                if pending
+                    || ticket.owning_episode.is_none()
+                        && matches!(
+                            store
+                                .effect_io(move || input_seen(source, &hash, true))
+                                .await,
+                            Ok(Some(false))
+                        )
+                {
+                    store
+                        .return_ended(&mailbox, id)
+                        .await
+                        .map_err(store_error)?;
+                    markers.extend(originals.into_iter().map(queued));
+                    continue;
+                }
+                drop(store);
+                shared
+                    .native_effects()
+                    .resolve_ended(&owner, &id, |store| {
+                        store
+                            .restart_group(&id, nonce)
+                            .map(|_| EffectReason::Unanswered)
+                    })
+                    .await?;
+            } else {
                 let state = store.settlement();
                 let retry = state.attempt(&id).is_some_and(|input| {
                     matches!(input.phase.control(), Some(Control::Cancelled { .. }))
@@ -296,54 +325,25 @@ pub async fn restart_ended(
                             .as_ref()
                             .is_some_and(|attr| attr.key.attempt.target.execution_nonce == nonce)
                 }) && state.pending_effects().any(|(attempt, _)| attempt == &id);
-                if retry {
-                    drop(store);
-                    if !settle_ended(shared, &owner, &id, false).await? {
-                        return Err("native notice pending".into());
-                    }
+                if !retry {
+                    continue;
                 }
-                return Ok(());
-            };
-            let originals: Vec<_> = attr.originals().collect();
-            let ticket = store.native_ticket(&id).ok_or("missing restart input")?;
-            let (hash, source) = (attr.frame_class_hash.clone(), ticket.source.clone());
-            if pending
-                || ticket.owning_episode.is_none()
-                    && matches!(
-                        store
-                            .effect_io(move || input_seen(source, &hash, true))
-                            .await,
-                        Ok(Some(false))
-                    )
-            {
-                store
-                    .return_ended(&mailbox, id)
-                    .await
-                    .map_err(store_error)?;
-                markers.extend(originals.into_iter().map(queued));
-            } else {
                 drop(store);
-                shared
-                    .native_effects()
-                    .resolve_ended(&owner, &id, |store| {
-                        store.restart_group(&id, nonce).is_some()
-                    })
-                    .await?;
-                if !settle_ended(shared, &owner, &id, false).await? {
-                    return Err("native settlement pending".into());
-                }
             }
-            Ok(())
-        }
-        .await;
-        if let Err(error) = result {
+            let error = match settle_ended(shared, &owner, &id, false).await {
+                Ok(true) => continue,
+                Ok(false) => "native settlement pending".into(),
+                Err(error) => error,
+            };
             failure.get_or_insert(error);
         }
+        failure.map_or(Ok(()), Err)
     }
+    .await;
     if !futures::future::join_all(markers).await.is_empty() {
         shared.owner_wake(channel);
     }
-    failure.map_or(Ok(()), Err)
+    result
 }
 
 pub async fn interrupts_response(shared: &SharedData, channel: ChannelId, nonce: &str) -> bool {
@@ -547,7 +547,9 @@ pub async fn settle_ended(
         if clearing {
             cancel_captured(owner, id).await?;
         } else {
-            ports.resolve_ended(owner, id, |_| true).await?;
+            ports
+                .resolve_ended(owner, id, |_| Some(EffectReason::Outcome))
+                .await?;
         }
     }
     ports.drive_execution(owner, id, true).await
@@ -580,7 +582,8 @@ impl NativeEffectPorts<'_> {
         id: &AttemptId,
     ) -> Result<bool, String> {
         self.resolve_ended(owner, id, |store| {
-            store.settlement().native_control_result(id) == Some(NativeControlResult::Ended)
+            (store.settlement().native_control_result(id) == Some(NativeControlResult::Ended))
+                .then_some(EffectReason::Outcome)
         })
         .await?;
         self.drive(owner, id).await
@@ -590,7 +593,7 @@ impl NativeEffectPorts<'_> {
         &self,
         owner: &ChannelOwner,
         id: &AttemptId,
-        still_owned: impl FnOnce(&ChannelStore) -> bool,
+        cancellation: impl FnOnce(&ChannelStore) -> Option<EffectReason>,
     ) -> Result<bool, String> {
         self.settle_terminal(owner, id, Run::Ended).await;
         let mut store = owner.lock().await;
@@ -598,13 +601,16 @@ impl NativeEffectPorts<'_> {
             .settlement()
             .attempt(id)
             .ok_or("ended input missing")?;
-        if !input.phase.unresolved() || !still_owned(&store) {
+        if !input.phase.unresolved() {
             return Ok(false);
         }
+        let Some(reason) = cancellation(&store) else {
+            return Ok(false);
+        };
         if store.native_ticket(id).is_none() {
             return Err("native control ticket missing".into());
         }
-        super::native_control::cancel_attempt(&mut store, id).await?;
+        super::native_control::settle_unreceived(&mut store, id, Some(reason)).await?;
         Ok(true)
     }
 
@@ -1115,7 +1121,12 @@ impl Port {
             })
             .collect();
         for (id, keyed) in ids {
-            super::native_control::settle_unreceived(&mut state, &id, keyed).await?;
+            super::native_control::settle_unreceived(
+                &mut state,
+                &id,
+                keyed.then_some(EffectReason::Outcome),
+            )
+            .await?;
         }
         Ok(())
     }
