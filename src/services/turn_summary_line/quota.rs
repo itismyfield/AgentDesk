@@ -267,6 +267,24 @@ struct Selection {
 
 static CACHE: LazyLock<RwLock<Cache>> = LazyLock::new(RwLock::default);
 
+#[cfg(any(test, feature = "test-support"))]
+tokio::task_local! { pub static TEST_CLAUDE_ACCOUNTS: (Option<u64>, Option<u64>); }
+
+pub fn claude_account_changed(channel: u64) -> Option<bool> {
+    let changed = |(a, b): (Option<u64>, Option<u64>)| Some(a? != b?);
+    #[cfg(any(test, feature = "test-support"))]
+    if let Ok(pair) = TEST_CLAUDE_ACCOUNTS.try_with(|pair| *pair) {
+        return changed(pair);
+    }
+    let cache = CACHE.read().ok()?;
+    let launch = cache.profiles.get(&("claude".into(), channel))?;
+    if launch.profile != "default" {
+        return Some(false);
+    }
+    let current = CswapService::global().cached_accounts_for_summary()?;
+    changed((launch.default_claude_account, current.active_account_number))
+}
+
 pub fn profile_quota_provider(provider: &str) -> Option<&str> {
     matches!(provider, "codex" | "claude").then_some(provider)
 }

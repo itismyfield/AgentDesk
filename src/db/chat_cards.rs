@@ -32,6 +32,8 @@ pub async fn press(
         delivery_state=CASE WHEN $7 IS NULL THEN 'idle' ELSE 'pending' END
         WHERE card_token=$1 AND channel_id=$2 AND card_message_id=$3 AND provider=$4 AND revision=$5
         AND displayed_revision=revision AND status='active' AND expires_at>clock_timestamp()
+        AND ($7->>'auto_continue' IS NULL OR NOT EXISTS (SELECT FROM discord_chat_cards
+            WHERE channel_id=$2 AND pending_payload->>'auto_continue'=$7->>'auto_continue'))
         AND delivery_state IN ('idle','confirmed')",
     )
     .bind(token)

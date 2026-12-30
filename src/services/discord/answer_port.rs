@@ -345,7 +345,13 @@ impl DiscordPort for GatewayPort {
                         "agy Discord response lacks exact receipt evidence".into(),
                     )
                 }
-                Ok(message) => PostOutcome::Created(seen(message)),
+                Ok(message) => {
+                    use super::super::button_cards::auto_continue;
+                    if let Some(id) = resend_to.filter(|_| resume) {
+                        auto_continue(channel.into(), id, message.id.get()).await;
+                    }
+                    PostOutcome::Created(seen(message))
+                }
                 Err(error) => PostOutcome::Uncertain(error.to_string()),
             }
         }

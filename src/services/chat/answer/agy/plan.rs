@@ -289,7 +289,9 @@ impl Plan {
             _ if notices().any(restored) => Some(turn_summary_line::NEW_CHAT_TITLE),
             _ => None,
         };
-        if footer.title == Some("답변 확인") && seal.steered.is_empty() {
+        if footer.title == Some("모델 확인") && seal.steered.is_empty() {
+            footer.reply_to = seal.key.discord_message();
+        } else if footer.title == Some("답변 확인") && seal.steered.is_empty() {
             use crate::domain::provider_error::FailureCause::*;
             use crate::services::turn_summary_line::failure_notice;
             if [Limit, Model, Authentication, Connection, Other]
