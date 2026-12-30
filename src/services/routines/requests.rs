@@ -13,7 +13,7 @@ use super::execution_mode::{
     DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT, ExecutionProjection, PROMPT, RoutineExecutionMode,
     definition_for_create, definition_for_patch, is_definition_constraint_violation,
 };
-use super::loader::RoutineScriptLoader;
+use super::loader::{LoadedRoutineScript, RoutineScriptLoader, declares_wake};
 use super::provider_choice::{AgentProviderChannels, ProviderChoice, ProviderRouteError};
 use super::run_diagnostics::{self, RunEntryPath};
 use super::runtime::{RoutineRunOutcome, execute_claimed_script_run};
@@ -23,7 +23,7 @@ use super::store::{
     RoutineRunSummary, RoutineStore, RunPlacement, hook_token_hash,
     is_resume_routine_requires_next_due_at, source_message_channel, validate_routine_schedule,
 };
-use super::{builtin_check, script_refs};
+use super::{builtin_check, script_refs, trigger};
 use crate::config::RoutinesConfig;
 use crate::services::session_forwarding::AuditCaller;
 
@@ -474,15 +474,18 @@ impl<'a> Routines<'a> {
 
     async fn resolve_wake(
         &self,
-        script: Option<&str>,
+        name: &str,
         requested: Option<bool>,
         stored: Option<bool>,
-    ) -> RequestResult<bool> {
+    ) -> RequestResult<(bool, Option<LoadedRoutineScript>)> {
+        let loaded = if builtin_check::recognizes(name) || name.is_empty() {
+            None
+        } else {
+            self.load_scripts().await?.get_script(name)?
+        };
         let fallback = stored.or(requested).unwrap_or(false);
-        let (wake, source) = if let Some(name) = script.filter(|s| !builtin_check::recognizes(s))
-            && let Some(script) = self.load_scripts().await?.get_script(name)?
-        {
-            let declared = super::loader::declares_wake(&script.metadata);
+        let (wake, source) = if let Some(script) = &loaded {
+            let declared = declares_wake(&script.metadata);
             (declared, "script metadata.check.wake_on_check")
         } else {
             (fallback, "stored wake_on_check")
@@ -497,17 +500,42 @@ impl<'a> Routines<'a> {
                 "request wake_on_check={value} but {source}={wake}. Please omit wake_on_check or set it to {wake}."
             )));
         }
-        Ok(wake)
+        Ok((wake, loaded))
     }
 
-    pub async fn attach<E, F>(
+    async fn first_check(
+        name: &str,
+        loaded: Option<LoadedRoutineScript>,
+        state: Option<&Value>,
+        local: Option<impl Future<Output = anyhow::Result<bool>>>,
+    ) -> RequestResult<Value> {
+        let Some(local) = local.filter(|_| !builtin_check::recognizes(name)) else {
+            return Ok(Value::Null);
+        };
+        if !local.await? {
+            let reason = "execution_node_not_local_or_unavailable";
+            return Ok(json!({"status": "skipped", "reason": reason}));
+        }
+        let script = loaded.ok_or_else(|| invalid("wake check script not loaded"))?;
+        let input = state.and_then(|s| s.get("check_input")).cloned();
+        let result =
+            tokio::task::spawn_blocking(move || trigger::wake_check(&script, input.as_ref()))
+                .await
+                .map_err(|e| RoutineRequestError::LoaderTask(e.to_string()))?
+                .map_err(invalid)?;
+        Ok(json!({
+            "status": result["status"],
+            "exitCode": result["exitCode"],
+            "durationMs": result["durationMs"],
+        }))
+    }
+
+    pub async fn attach<E>(
         &self,
         mut body: AttachRoutineBody,
-        resolve_requester: impl Fn(String, String) -> F + Send,
-    ) -> Result<(RoutineRecord, Option<String>), AttachRequestError<E>>
-    where
-        F: Future<Output = Result<RoutineRequester, E>> + Send,
-    {
+        local: impl AsyncFnOnce(Option<&str>, Option<&str>, &ProviderChoice) -> anyhow::Result<bool>,
+        resolve_requester: impl AsyncFn(String, String) -> Result<RoutineRequester, E>,
+    ) -> Result<(RoutineRecord, Option<String>, Value), AttachRequestError<E>> {
         validate_post_prompt(body.post_prompt)?;
         let prompt = body.prompt.take();
         let mut choice = ProviderChoice {
@@ -574,28 +602,23 @@ impl<'a> Routines<'a> {
         validate_schedule_request(body.schedule.as_deref())?;
         let agent_id =
             validate_agent_id_request(self.store.pool(), body.agent_id.as_deref()).await?;
-        let execution = definition_for_create(
-            body.execution_mode.as_deref(),
-            body.runner.as_ref(),
-            None,
-            script_ref.as_deref(),
-        )
-        .map_err(invalid)?;
-        let requester = match body.requester_channel_id.as_deref() {
+        let mode = body.execution_mode.as_deref();
+        let execution =
+            definition_for_create(mode, body.runner.as_ref(), None, script_ref.as_deref())
+                .map_err(invalid)?;
+        let requester = match body.requester_channel_id {
             Some(channel) => {
                 let agent = agent_id
-                    .as_deref()
+                    .clone()
                     .ok_or_else(|| invalid("requester_channel_id requires agent_id"))?;
-                resolve_requester(agent.to_owned(), channel.to_owned())
+                resolve_requester(agent, channel)
                     .await
                     .map_err(AttachRequestError::Requester)?
             }
             None => RoutineRequester::default(),
         };
         validate_source_message(body.source_message_url.as_deref(), &requester)?;
-        let channel_mode = execution
-            .as_ref()
-            .is_some_and(|definition| definition.mode == RoutineExecutionMode::Channel);
+        let channel_mode = mode == Some(RoutineExecutionMode::Channel.as_str());
         let explicit = body.delivery_channel_id.is_some();
         let mut destination = requester.clone();
         if let Some(channel) = body.delivery_channel_id.take() {
@@ -645,51 +668,34 @@ impl<'a> Routines<'a> {
                 choice.provider = Some(route.provider.as_str().into());
             }
         }
-        let mut lifecycle = RoutineLifecycle {
-            requester,
-            check_state: None,
-            wake_on_check: self
-                .resolve_wake(script_ref.as_deref(), body.wake_on_check, None)
-                .await?,
-            one_shot: body.one_shot.unwrap_or(false),
-            expires_at: body.expires_at,
-        };
-        if (lifecycle.wake_on_check || lifecycle.one_shot)
-            && (agent_id.is_none()
-                || execution
-                    .as_ref()
-                    .is_some_and(|definition| definition.mode == RoutineExecutionMode::Script))
-        {
+        let name = script_ref.as_deref().unwrap_or_default();
+        let one_shot = body.one_shot.unwrap_or(false);
+        let (wake_on_check, script) = self.resolve_wake(name, body.wake_on_check, None).await?;
+        let can_wake = agent_id.is_some() && mode != Some(RoutineExecutionMode::Script.as_str());
+        if (wake_on_check || one_shot) && !can_wake {
             return Err(invalid("a wake routine requires a channel or thread agent").into());
         }
-        if lifecycle.wake_on_check && (script_ref.is_none() || body.hook == Some(true)) {
+        if wake_on_check && (script_ref.is_none() || body.hook == Some(true)) {
             return Err(
                 invalid("wake_on_check requires a scheduled script_ref and no webhook").into(),
             );
         }
-        lifecycle.check_state = builtin_check::prepare(
-            script_ref.as_deref().unwrap_or_default(),
-            body.check_input,
-            lifecycle.wake_on_check,
-            lifecycle.one_shot,
-        )
-        .await
-        .map_err(invalid)?;
-        let origin = &lifecycle.requester;
-        if let Some(id) = origin.channel_id.as_deref()
-            && crate::config::channel_snowflake(id) != origin.registered_channel
-            && origin.channel_id != input_thread
+        let mut check_state =
+            builtin_check::prepare(name, body.check_input, wake_on_check, one_shot)
+                .await
+                .map_err(invalid)?;
+        let trial = wake_on_check.then(|| local(agent_id.as_deref(), mode, &choice));
+        let first_check = Self::first_check(name, script, check_state.as_ref(), trial).await?;
+        if let Some(id) = requester.channel_id.as_deref()
+            && crate::config::channel_snowflake(id) != requester.registered_channel
+            && requester.channel_id != input_thread
         {
-            lifecycle.check_state.get_or_insert_with(|| json!({}))["requested_in_thread"] =
-                json!(true);
+            check_state.get_or_insert_with(|| json!({}))["requested_in_thread"] = json!(true);
         }
         if let Some(thread) = input_thread {
-            lifecycle.check_state.get_or_insert_with(|| json!({}))["input_thread_id"] =
-                json!(thread);
+            check_state.get_or_insert_with(|| json!({}))["input_thread_id"] = json!(thread);
         }
-        let name = body
-            .name
-            .unwrap_or_else(|| fallback_name(script_ref.as_deref().unwrap_or_default()));
+        let name = body.name.unwrap_or_else(|| fallback_name(name));
         let token = body.hook.filter(|hook| *hook).map(|_| issue_hook_token());
         let token_hash = token.as_deref().map(hook_token_hash);
         let routine = self
@@ -717,18 +723,27 @@ impl<'a> Routines<'a> {
                 DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT,
                 &choice,
                 token_hash.as_deref(),
-                lifecycle,
+                RoutineLifecycle {
+                    requester,
+                    check_state,
+                    wake_on_check,
+                    one_shot,
+                    expires_at: body.expires_at,
+                },
             )
             .await
             .map_err(definition_failure)?;
-        Ok((routine, token))
+        Ok((routine, token, first_check))
     }
 
-    pub async fn patch(&self, routine_id: String, body: PatchRoutineBody) -> RequestResult<Value> {
+    pub async fn patch(
+        &self,
+        routine_id: String,
+        body: PatchRoutineBody,
+        local: impl AsyncFnOnce(Option<&str>, Option<&str>, &ProviderChoice) -> anyhow::Result<bool>,
+    ) -> RequestResult<(Value, Value)> {
         validate_post_prompt(body.post_prompt)?;
-        if let Some(Some(schedule)) = body.schedule.as_ref() {
-            validate_schedule_request(Some(schedule))?;
-        }
+        validate_schedule_request(body.schedule.as_ref().and_then(Option::as_deref))?;
         if let Some(Some(url)) = &body.source_message_url {
             let requester = self
                 .store
@@ -750,16 +765,21 @@ impl<'a> Routines<'a> {
             .await?
             .remove(&routine_id)
             .ok_or_else(|| missing_routine("", &routine_id))?;
-        let script = current.script_ref.as_deref();
-        self.resolve_wake(script, body.wake_on_check, Some(current.wake_on_check))
+        let mode = body.execution_mode.as_ref().map(Option::as_deref);
+        let runner = body.runner.as_ref().map(Option::as_ref);
+        let execution_definition =
+            definition_for_patch(mode, runner, None, &current).map_err(invalid)?;
+        let name = current.script_ref.as_deref().unwrap_or_default();
+        let requested = body.wake_on_check;
+        let (wake, script) = self
+            .resolve_wake(name, requested, Some(current.wake_on_check))
             .await?;
-        let execution_definition = definition_for_patch(
-            body.execution_mode.as_ref().map(|value| value.as_deref()),
-            body.runner.as_ref().map(Option::as_ref),
-            None,
-            &current,
-        )
-        .map_err(invalid)?;
+        let check = requested.is_some() || execution_definition.is_some() || agent_id.is_some();
+        let agent = agent_id.as_deref().or(current.agent_id.as_deref());
+        let mode = mode.flatten().or(current.execution_mode.as_deref());
+        let state = current.runner.as_ref().and_then(|r| r.get("$adk"));
+        let trial = (wake && check).then(|| local(agent, mode, &current.choice));
+        let first_check = Self::first_check(name, script, state, trial).await?;
         let patch = RoutinePatch {
             execution_definition,
             agent_id,
@@ -780,7 +800,7 @@ impl<'a> Routines<'a> {
             .await
             .map_err(definition_failure)?
             .ok_or_else(|| missing_routine("", &routine_id))?;
-        self.view(routine).await
+        Ok((self.view(routine).await?, first_check))
     }
 
     pub async fn pause(&self, routine_id: &str, caller: RoutineRequester) -> RequestResult<()> {

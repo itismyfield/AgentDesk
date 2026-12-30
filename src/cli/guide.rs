@@ -79,6 +79,7 @@ fn operation(topic: &str) -> Option<String> {
 파일이 생길 때까지 기다렸다가 작업을 이어가는 예다. 실행 노드와 대체 노드의 루틴 디렉터리에 두 파일을 준비한다. 아래 경로와 작업 내용을 실제 요청에 맞춘다.
 - ready.js에 `agentdesk.routines.register({name:"파일 대기",metadata:{check:{wake_on_check:true,entrypoint:"checks/ready.sh",prompt:"/absolute/path/to/result를 읽고 이어서 작업해"}}})`
 - 실행 가능한 checks/ready.sh에 첫 줄 `#!/bin/sh`, 다음 줄 `test -f /absolute/path/to/result`. 종료 코드 0일 때만 깨운다.
+- macOS에서 연결 확인은 `nc -G`로 연결 시도 시간을 제한한다. 예를 들어 `nc -z -G 5 HOST PORT`는 5초까지 기다린다.
 
 에이전트와 채널 ID를 바꿔 등록한다. `agentdesk api POST /api/routines '{"agent_id":"ID","requester_channel_id":"123","script_ref":"ready.js","schedule":"@every 1m","execution_mode":"channel","wake_on_check":true,"one_shot":true}'`"#
         }

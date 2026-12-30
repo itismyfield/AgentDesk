@@ -68,9 +68,7 @@ pub async fn execute_claimed_script_run(
     if script.as_ref().is_ok_and(|script| {
         crate::services::routines::loader::declares_wake(&script.metadata) != wake
     }) {
-        script = Err(anyhow::anyhow!(
-            "wake check declaration and routine definition do not match"
-        ));
+        script = Err(trigger::WakeFailure("wake check declaration mismatch".into()).into());
     }
     if wake {
         if !store.heartbeat_run(&claimed.run_id).await? {
@@ -224,18 +222,24 @@ pub(super) async fn fail_tick(
     error: anyhow::Error,
     pause_on_terminal_failure: bool,
 ) -> Result<Option<RoutineRunOutcome>> {
-    let diagnostic = error.to_string();
-    let (public_reason, result_json) = public_tick_failure(&diagnostic, &claimed.script_ref);
+    let wake = error.downcast_ref::<trigger::WakeFailure>();
+    let public_reason = wake.map_or(ROUTINE_TICK_ERROR_PUBLIC_REASON, |e| e.0.as_str());
+    let result_json = Some(json!({
+        "error": public_reason,
+        "reason": wake.map(|_| public_reason),
+        "diagnostic_class": public_reason,
+        "script_ref": claimed.script_ref,
+    }));
     tracing::error!(
         routine_run_id = %claimed.run_id,
         routine_script = %claimed.script_ref,
-        error = %diagnostic,
+        error = %error,
         "routine tick evaluation failed"
     );
     match store
         .fail_claimed_run(
             &claimed.run_id,
-            &public_reason,
+            public_reason,
             result_json.clone(),
             pause_on_terminal_failure,
             None,
@@ -254,7 +258,7 @@ pub(super) async fn fail_tick(
         action: "error".to_string(),
         status: "failed".to_string(),
         result_json,
-        error: Some(public_reason),
+        error: Some(public_reason.to_owned()),
     }))
 }
 

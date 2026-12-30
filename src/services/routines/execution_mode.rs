@@ -81,6 +81,9 @@ pub struct ExecutionDefinition {
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct StoredExecutionDefinition {
     pub id: String,
+    pub(super) agent_id: Option<String>,
+    #[sqlx(flatten)]
+    pub(super) choice: ProviderChoice,
     pub execution_mode: Option<String>,
     pub runner: Option<Value>,
     pub execution_strategy: String,
@@ -265,7 +268,6 @@ pub fn is_definition_constraint_violation(error: &anyhow::Error) -> bool {
 pub struct ClaimDefinitionRow {
     #[sqlx(flatten)]
     pub definition: StoredExecutionDefinition,
-    pub agent_id: Option<String>,
     pub discord_thread_id: Option<String>,
     pub post_prompt: bool,
     pub source_message_url: Option<String>,
@@ -281,7 +283,7 @@ impl ClaimDefinitionRow {
             "execution_mode": projection.execution_mode,
             "effective_execution_mode": projection.effective_execution_mode,
             "runner": projection.runner,
-            "agent_id": self.agent_id,
+            "agent_id": self.definition.agent_id,
             "discord_thread_id": self.discord_thread_id,
             "post_prompt": self.post_prompt,
             "wake_on_check": self.definition.wake_on_check,

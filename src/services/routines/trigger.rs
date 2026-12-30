@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Result as AnyResult, bail};
+use anyhow::Result as AnyResult;
 use serde_json::{Value, json};
 
 use super::RoutineAction;
@@ -17,20 +17,33 @@ use crate::utils::format::safe_prefix;
 
 pub(super) const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const CHECK_OUTPUT_LIMIT: usize = 4096;
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(super) struct WakeFailure(pub String);
+
+pub(super) fn wake_check(
+    script: &LoadedRoutineScript,
+    input: Option<&Value>,
+) -> Result<Value, WakeFailure> {
+    let result = run_check(script, input);
+    let reason = match result["status"].as_str() {
+        Some("timeout") => format!("wake check timeout ({}s)", CHECK_TIMEOUT.as_secs()),
+        Some("exited") if result["exitCode"].is_i64() => return Ok(result),
+        Some("exited") => "wake check terminated without an exit code".into(),
+        _ => format!(
+            "wake check {}",
+            result["error"].as_str().unwrap_or("failed")
+        ),
+    };
+    Err(WakeFailure(reason))
+}
+
 pub(super) fn wake_action(
     script: &LoadedRoutineScript,
     input: Option<&Value>,
 ) -> AnyResult<RoutineAction> {
-    let result = run_check(script, input);
-    if result["status"] != "exited" {
-        bail!(
-            "wake check {}",
-            result["error"].as_str().unwrap_or("timeout")
-        );
-    }
-    if result["exitCode"].as_i64().is_none() {
-        bail!("wake check terminated without an exit code");
-    }
+    let result = wake_check(script, input)?;
     if result["exitCode"] != 0 {
         return RoutineAction::validate(json!({"action": "skip", "reason": "check_not_met"}));
     }
