@@ -110,7 +110,8 @@ can display a menu without reporting its options or even a `blocked` state.
 For Claude and Codex on Herdr Core, each observation of an internally managed, bound
 session adds one `terminal.read` call when the host reports a timestamped resting state
 and no permission hook is open. The cost has not been measured. AgentDesk reads only
-the visible screen and keeps the recognized model or reasoning question and its options. This card does
+the visible screen and keeps the recognized model, reasoning, limit or safeguard question and its
+options. This card does
 not hold ordinary chat messages.
 
 For agy on Herdr Core, AgentDesk reads the visible screen whenever it checks a resting
@@ -135,6 +136,13 @@ Low reasoning number without Enter. Claude 2.1.358 showed Default as selected af
 a session-only choice with `s`. No further question appeared. These observations did
 not cover fast mode on or current safeguard and quota menus.
 
+Codex limit and safeguard menus follow the [screen snapshots published with 0.180.0](https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/tui/src/chatwidget/snapshots).
+They have not been triggered on a live account. The card covers the offer to switch to a
+lower-cost model, the request for a higher workspace limit, and the choices after a safety
+refusal. A rewrite chosen after a refusal starts a new Codex chat. Menus that add credits
+or upgrade a plan stay in the terminal. So does the offer to retry a slow request, which
+closes on its own while Codex keeps working.
+
 On macOS, agy 1.6.6 showed seven models under `Switch Model` with the cursor on the current
 one. On Herdr Core the status stayed `idle` with the same timestamp while the menu was open, and no
 structured request arrived. Up and Down moved one row and wrapped at both ends. In a separate
@@ -155,9 +163,9 @@ network access, and other tools. A batch or subagent can make its own request.
 | One enumerated question in official mode | No form support. Reply to ordinary text in chat | Button or selection menu for a supported form | Button or selection menu for a supported form | Question and supported alternatives, then one button or a multiple-selection menu to continue. |
 | Free response, several questions together or unsupported field types | Terminal for an open prompt | Terminal in screen mode. Unsupported ACP forms return an error | Terminal in screen mode. The relay cancels unsupported ACP forms and posts a notice | When a status is available, the notice explains that the options could not be confirmed and directs you to the terminal. |
 | Initial setup, resume from summary, update or unidentified confirmation | Terminal | Terminal | Terminal | A reported setup or confirmation shows the available context and directs you to the terminal. Unreported screens have no card. |
-| Safeguard pause without a structured request | Terminal | Terminal if shown | Terminal if shown | Only reported context is available. With no structured options, check the safeguard in the terminal. |
+| Safeguard pause without a structured request | Terminal | Numbered choices after a safety refusal on Herdr Core | Terminal if shown | Pick one visible option for a recognized Codex menu. Otherwise only reported context is available and you check the safeguard in the terminal. |
 | Model switch without a structured request | First numbered `/model` menu on Herdr Core, including Default | Numbered model menu and recognized five-option reasoning menu on Herdr Core | `Switch Model` menu with two to nine models and an empty search field on Herdr Core | Pick one visible option. Other hosts, unrecognized menus and further reasoning options require the terminal. |
-| Usage limit with a choice of how to continue | Terminal to switch models or wait for the reset | Terminal if shown | Terminal if shown | Only reported context is available. Check the limit and choose in the terminal unless a structured question supplies buttons. |
+| Usage limit with a choice of how to continue | Terminal to switch models or wait for the reset | Numbered switch offer or limit increase request on Herdr Core | Terminal if shown | Pick one visible option for a recognized Codex menu. Otherwise check the limit and choose in the terminal unless a structured question supplies buttons. |
 | Sign-in, password, account consent, payment or upgrade | Use the provider directly | Use the provider directly | Use the provider directly | Sign-in notices direct you to the provider for account verification. Cards never collect credentials or payment details. |
 
 Permission cards can offer refusal alone if AgentDesk cannot identify a unique one-time
