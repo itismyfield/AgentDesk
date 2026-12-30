@@ -100,7 +100,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
     for (const until = Date.now() + lingerMs; !denied && !signal.aborted && Date.now() < until;) {
       {
         using late = openVoiceDb(gateway.stateDir)
-        if (!await leftover(late, path => get(path, undefined, signal), 'none', agentId!, post(roomChat(late, http, env.DISCORD_BOT_TOKEN!, failed)))) return
+        if (!await leftover(late, path => get(path, undefined, signal), 'none', agentId!, post(roomChat(late, http, env.DISCORD_BOT_TOKEN!, failed, signal)))) return
       }
       await timers.setTimeout(15_000, undefined, { signal }).catch(() => {})
     }
@@ -238,7 +238,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       try {
         const timing = db.prepare(`SELECT end_ms,asr_ms,classified_ms,text_ms,sound_ms,reason FROM voice_answers
           JOIN voice_log USING(ref) WHERE call=? ORDER BY voice_log.rowid`).all(budget.callId)
-        owed = departed && !denied && !!db.prepare("SELECT 1 FROM recent_voice_requests WHERE state='accepted' AND created>voice_now()-86400").get()
+        owed = departed && !denied && !!db.prepare("SELECT 1 FROM recent_voice_requests WHERE state IN ('accepted','held') AND created>voice_now()-86400").get()
         return { failures, noticeDrops, limitReached, totals: budget.totals(), usage: budget.usage(), timing }
       } finally { db.close() }
     })

@@ -240,7 +240,7 @@ pub async fn authorize_delegation(
             return Err(denied);
         }
     }
-    Ok(Some(uuid::Uuid::new_v4().simple().to_string()))
+    Ok(requester_key.map(str::to_owned))
 }
 
 pub async fn handoff_parent_turn_id(

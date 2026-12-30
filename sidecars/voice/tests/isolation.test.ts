@@ -431,6 +431,21 @@ test('voice_chat_retries_the_final_patch_at_shutdown', async () => {
   assert.match([...f.chat.values()][0], /첫 응답.*끝 인사/s)
 })
 
+test('voice_card_post_stops_at_once_when_the_program_stops', async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))
+  using db = openVoiceDb(dir.path)
+  const stop = new AbortController()
+  let requests = 0
+  const chat = roomChat(db, (_, init) => new Promise((_, reject) => {
+    requests++
+    init.signal!.addEventListener('abort', () => reject(new Error('aborted')))
+  }), 'test', () => {}, stop.signal)
+  const card = chat.card(settings.VOICE_CHANNEL_ID, 'ref', '제목', '글').then(() => 'posted', () => 'stopped')
+  await setImmediate()
+  stop.abort()
+  assert.deepEqual([await Promise.race([card, setImmediate('waiting')]), requests], ['stopped', 1])
+})
+
 test('voice_expired_post_delete_limit_does_not_delay_the_next_call', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.UTC(2026, 11, 10) })
   using dir = mkdtempDisposableSync(join(tmpdir(), 'voice-'))

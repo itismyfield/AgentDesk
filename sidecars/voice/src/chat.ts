@@ -24,14 +24,14 @@ function pages(db: DatabaseSync, call: string) {
   return parts
 }
 
-export function roomChat(db: DatabaseSync, http: Api, token: string, failed: () => void) {
+export function roomChat(db: DatabaseSync, http: Api, token: string, failed: () => void, stopping?: AbortSignal) {
   const next = { POST: 0, PATCH: 0, DELETE: 0 }
   let globalReset = 0
   const controller = new AbortController()
   async function send(channel: string, message = '', content?: string | object, nonce?: string): Promise<Response> {
     const method = content === undefined ? 'DELETE' : message ? 'PATCH' : 'POST'
     const url = 'https://discord.com/api/v10/channels/' + channel + '/messages' + (message && '/' + message)
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(65_000)])
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(65_000), ...stopping ? [stopping] : []])
     let retryCreate = !!nonce
     for (;;) {
       const delayMs = Math.max(globalReset, next[method]) - Date.now()

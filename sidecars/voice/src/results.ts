@@ -6,13 +6,13 @@ export interface Target { agentId: string; channelId: string; parentId?: string 
 export type Speech = 'intro' | 'arrival' | 'notice' | 'reply' | 'result' | 'progress'
 export type Api = (path: string, init: RequestInit) => Promise<Response>
 export type Read = <T>(path: string, body?: object) => Promise<T>
-export type State = 'asking' | 'waiting' | 'sending' | 'sent' | 'running' | 'done' | 'failed'
+export type State = 'asking' | 'waiting' | 'held' | 'sending' | 'sent' | 'running' | 'done' | 'failed'
 export interface Agent { id: string; name?: string; name_ko?: string | null }
 interface Input { agent: string; origin: string; channels?: string[] }
 interface Outcome { state: State; turn?: string; result?: string }
 export interface Job extends Partial<Input>, Outcome {
-  ref: string; agent: string; to: string; name?: string; content: string; direct?: boolean; choices?: Agent[]
-  message?: string; decision?: string; announced?: boolean; quiet?: boolean; told: 'no' | 'queued' | 'part' | 'full'
+  ref: string; origin: string; agent: string; to: string; name?: string; content: string; direct?: boolean; choices?: Agent[]
+  message?: string; decision?: string; announced?: boolean; halted?: boolean; quiet?: boolean; told: 'no' | 'queued' | 'part' | 'full'
 }
 export type Task = Partial<Pick<Job, 'to' | 'name' | 'result'>> & { state: State; heard?: boolean }
 export interface Answering { asked: string[]; uncertain?: string; play?: { signal: AbortSignal; cut(): void } }
@@ -33,6 +33,8 @@ export const brief = (request = '', to = '') => {
 }
 
 export const self = '나'
+export const later = '앞 일이 끝나면 이어서 맡길게.'
+export const dropped = '기다리던 일은 보내지 않고 닫았어.'
 const held = (to: string) => to === self ? '내가 맡은 일' : to ? `${to}한테 맡긴 일` : '맡기려던 일'
 
 export function report({ state, to, name, result }: Pick<Job, 'state' | 'to' | 'name' | 'result'>) {
@@ -48,6 +50,7 @@ export function statusText(tasks: Task[]) {
   if (!last) return absent
   if (tasks.some(task => task.state === 'running')) return running
   if (last.state === 'waiting') return '결정 글에서 승인을 기다리고 있어.'
+  if (last.state === 'held') return later
   return last.state === 'done' || last.state === 'failed' ? report({ to: '', ...last }) : handed
 }
 
@@ -68,15 +71,15 @@ export async function outcome(read: Read, { agent, origin, channels }: Input, re
 }
 
 export async function leftover(db: DatabaseSync, read: Read, live: string, bound: string, card: (ref: string, title: string, text: string) => Promise<void>) {
-  const rows = db.prepare(`SELECT ref,agent,content FROM recent_voice_requests
-    WHERE state='accepted' AND created>voice_now()-86400 AND substr(ref,1,length(?))<>?`).all(live, live) as { ref: string; agent: string; content: string }[]
+  const rows = db.prepare(`SELECT ref,agent,content,state FROM recent_voice_requests
+    WHERE state IN ('accepted','held') AND created>voice_now()-86400 AND substr(ref,1,length(?))<>?`).all(live, live) as { ref: string; agent: string; content: string; state: string }[]
   let open = 0
-  for (const { ref, agent, content } of rows) {
-    const end = await outcome(read, { agent, origin: ref }).catch(() => undefined)
+  for (const { ref, agent, content, state } of rows) {
+    const end: Outcome | undefined = state === 'held' ? { state: 'failed', result: '통화가 끝나서 보내지 않았어.' } : await outcome(read, { agent, origin: ref }).catch(() => undefined)
     const finished = end?.state === 'done' || end?.state === 'failed'
     const posted = finished && await (async () => {
       const list = await read<{ agents: Agent[] } | null>('/api/agents')
-      const to = label(list?.agents ?? [], agent), title = `${held(agent === bound ? self : to)}이 ${end.state === 'done' ? '끝났어' : '실패했어'}`
+      const to = agent === 'auto' ? '' : label(list?.agents ?? [], agent), title = `${held(agent === bound ? self : to)}이 ${end.state === 'done' ? '끝났어' : '실패했어'}`
       await card(ref, title, brief(content.split('\n').at(-1), to) + '\n\n' + (end.result || '남긴 답은 없어.'))
       return true
     })().catch(() => false)
@@ -135,6 +138,13 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     store(job, state)
   }
 
+  function hold(job: Job) {
+    if (job.halted) return fail(job, dropped, 'declined')
+    job.state = 'held'
+    store(job, 'held')
+    return true
+  }
+
   function told(refs: string[], part: 'part' | 'full') {
     for (const job of jobs) if (refs.includes(job.ref) && job.told !== 'full') {
       job.told = part
@@ -171,14 +181,19 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     }
   }
 
-  const mine = () => jobs.findLast(job => job.to === self && live(job))
-  async function cancel(id?: string) {
+  const mine = () => jobs.findLast(job => job.to === self && job.turn && live(job))
+  async function cancel(foreground: Promise<string | undefined>) {
+    const kept = jobs.filter(job => job.state === 'held')
+    for (const job of kept) fail(job, dropped, 'declined')
+    for (const job of jobs) if (job.state === 'sending') job.halted = true
+    const tell = (text = '') => say([text, kept.length ? dropped : ''].join(' ').trim() || absent, 'reply')
+    const id = await foreground
     const [, channel, message] = mine()?.turn?.split(':') ?? ['', channelId, id]
     const asked = jobs.findLast(job => job.name && live(job))
-    if (!message) return say(asked ? `${held(asked.to)}은 글방 카드에서 멈춰 줘.` : absent, 'reply')
+    if (!message) return tell(asked && `${held(asked.to)}은 글방 카드에서 멈춰 줘.`)
     const reply = await read<{ ok: boolean }>(`/api/turns/${channel}/cancel`, { expected_message_id: message })
       .catch(() => ({ ok: false }))
-    say(reply.ok ? '작업을 멈춰 달라고 했어.' : '작업이 멈췄는지 확인 못 했어.', 'reply')
+    tell(reply.ok ? '작업을 멈춰 달라고 했어.' : '작업이 멈췄는지 확인 못 했어.')
   }
 
   async function discover() {
@@ -193,7 +208,6 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
   }
 
   async function check(job: Job) {
-    if (!job.origin) return
     const end = await outcome(read, { agent: job.agent, origin: job.origin, channels: job.channels }, id => assign(job, id))
     if (!end || !live(job)) return
     if (job.state === 'sending') sent(job)
@@ -246,5 +260,5 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     answering = undefined
     for (const job of jobs) if (job.told === 'queued') job.told = 'no'
   }
-  return { add(job: Job) { jobs.push(job); return job }, find, store, sent, fail, told, tasks, snapshot, cancel, poll, speechDecision, busy, begin, end, take, sounded, leave }
+  return { add(job: Job) { jobs.push(job); return job }, find, store, sent, fail, hold, told, tasks, snapshot, cancel, poll, speechDecision, busy, begin, end, take, sounded, leave }
 }

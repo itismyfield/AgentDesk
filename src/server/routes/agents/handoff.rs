@@ -78,9 +78,7 @@ pub(super) async fn pick_agent(
     let candidates: Vec<_> = rows
         .iter()
         .filter_map(|row| {
-            let id = row.try_get::<&str, _>("id").ok()?;
-            let channel = row.try_get("discord_channel_id").ok();
-            let keywords = config.as_ref()?.directory_keywords(id, channel)?;
+            let (id, keywords) = crate::db::agent_read::directory_entry(row, config.as_ref())?;
             (id != from).then_some((id, keywords, row))
         })
         .collect();

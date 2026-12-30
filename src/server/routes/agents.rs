@@ -556,8 +556,7 @@ async fn submit_handoff(
         let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
         fail(status, error)
     };
-    let mut issued = None;
-    let key = body.requester_key.take();
+    let key = body.requester_key.take().map(|key| key_hash(&key));
     let unavailable = || refuse((503, "delegation_state_unavailable"));
     let forwarded = approved.is_some();
     let (prepared, requester) = if let Some(work) = approved {
@@ -616,6 +615,7 @@ async fn submit_handoff(
             }
         }
         let auto = to_agent_id.trim() == "auto";
+        let mut known_key = None;
         if auto {
             if !delegates {
                 return Err(refuse((400, "delegation_required")));
@@ -624,7 +624,7 @@ async fn submit_handoff(
                 Some(target) => target,
                 None => resolve_agent_turn_target(pool, Some(registry), from, None, None).await?,
             };
-            issued = authorize_delegation(pool, from, target.channel_id, key.as_deref())
+            known_key = authorize_delegation(pool, from, target.channel_id, key.as_deref())
                 .await
                 .map_err(refuse)?;
             requester = Some(target);
@@ -650,7 +650,7 @@ async fn submit_handoff(
         let mut reused = None;
         if !auto {
             let own = runs_in_own_thread(delegates, from, &to_agent_id);
-            (reused, issued) = delegation_worker(pool, from, &mut prepared, own, key.as_deref())
+            (reused, known_key) = delegation_worker(pool, from, &mut prepared, own, key.as_deref())
                 .await
                 .map_err(refuse)?;
         }
@@ -673,7 +673,7 @@ async fn submit_handoff(
             }
         };
         let mut terms = terms.with_parent(parent_turn_id.as_deref());
-        terms.requester_key = issued.as_deref().map(key_hash);
+        terms.requester_key = known_key;
         let thread_parent = requester.as_ref().map(|target| target.logical_channel());
         if let Some(d) = &prepared.delegation {
             terms.requester_channel = d.origin.requester_channel;
@@ -852,9 +852,6 @@ async fn submit_handoff(
     let (worker, mut value) = result?;
     if let Some(d) = delegation {
         value["origin_id"] = json!(d.origin.id());
-        if let Some(key) = issued {
-            value["requester_key"] = json!(key);
-        }
         if forwarded {
             value["channel_id"] = json!(worker.to_string());
         } else {

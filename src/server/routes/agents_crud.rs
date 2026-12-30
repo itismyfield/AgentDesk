@@ -155,10 +155,8 @@ fn agent_row(row: &PgRow, request_id: Option<&str>, config: Option<&Config>) -> 
         row.try_get("current_active_children").unwrap_or(0),
     );
     let discord_channel_cdx = text("discord_channel_cdx");
-    let discord_channel_id = text("discord_channel_id");
-    let peer_keywords = config
-        .and_then(|config| config.directory_keywords(id, discord_channel_id.as_deref()))
-        .map(<[String]>::to_vec);
+    let peer_keywords =
+        crate::db::agent_read::directory_entry(row, config).map(|(_, keywords)| keywords.to_vec());
     AgentListItem {
         id: id.to_owned(),
         name: name.to_owned(),
@@ -167,7 +165,7 @@ fn agent_row(row: &PgRow, request_id: Option<&str>, config: Option<&Config>) -> 
         cli_provider: provider.clone(),
         provider,
         avatar_emoji: text("avatar_emoji"),
-        discord_channel_id,
+        discord_channel_id: text("discord_channel_id"),
         discord_channel_alt: text("discord_channel_alt"),
         discord_channel_cc: text("discord_channel_cc"),
         discord_channel_id_codex: discord_channel_cdx.clone(),

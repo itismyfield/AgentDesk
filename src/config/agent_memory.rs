@@ -103,20 +103,6 @@ fn default_memory_backend() -> String {
 }
 
 impl Config {
-    pub fn directory_keywords(&self, id: &str, channel: Option<&str>) -> Option<&[String]> {
-        let channel = channel
-            .and_then(|value| value.parse().ok())
-            .unwrap_or_default();
-        if self.secretary_scope(channel, Some(id)).is_some() {
-            return None;
-        }
-        self.agents
-            .iter()
-            .find(|agent| agent.id == id)
-            .filter(|agent| agent.peer_directory)
-            .map(|agent| agent.peer_keywords.as_slice())
-    }
-
     pub fn secretary_scope(
         &self,
         channel_id: u64,

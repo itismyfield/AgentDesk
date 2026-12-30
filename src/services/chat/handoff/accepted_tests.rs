@@ -140,7 +140,8 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
         let before = calls();
         let request = json!({
             "from_agent_id":"secretary","requester_channel_id":desk.to_string(),"origin_id":origin,
-            "prompt":format!("앞 대화\n{task}"),"routing_prompt":task,"delegation":true
+            "prompt":format!("앞 대화\n{task}"),"routing_prompt":task,"delegation":true,
+            "requester_key":"call key"
         });
         let (status, Json(reply)) = Box::pin(agent_handoff(
             State(state.clone()),
@@ -150,6 +151,7 @@ async fn auto_handoff_routes_only_the_task_and_reuses_the_receipt_pg() {
         ))
         .await;
         assert_eq!(status, StatusCode::OK, "{reply}");
+        assert!(reply.get("requester_key").is_none(), "{reply}");
         assert_eq!(calls() - before, expected, "{to} {origin}");
         reply
     };
@@ -423,22 +425,17 @@ async fn check_self_dispatch(task: &str) {
         .unwrap();
     let terms = DelegationTerms {
         requester_agent: Some(AGENT.into()),
-        requester_key: Some(key_hash("issued")),
+        requester_key: Some(key_hash("known")),
         ..Default::default()
     };
-    record_target(
-        &host.pool,
-        earlier.metadata.as_ref(),
-        7_336_004,
-        &terms,
-        None,
-    )
-    .await
-    .unwrap();
+    let metadata = earlier.metadata.as_ref();
+    record_target(&host.pool, metadata, 7_336_004, &terms, None)
+        .await
+        .unwrap();
     for (origin, presented, channel, allowed) in [
-        ("K-1", "issued", parent, true),
+        ("K-1", "known", parent, true),
         ("K-2", "forged", parent, false),
-        ("K-3", "issued", thread, false),
+        ("K-3", "known", thread, false),
     ] {
         *key.lock().unwrap() = Some(presented);
         let answer = delegate("expert", origin, Some(channel.get()), None).await;
