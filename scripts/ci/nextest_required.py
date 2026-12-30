@@ -32,6 +32,7 @@ def script_jobs():
 
 
 SCRIPT_JOBS = script_jobs()
+SCRIPT_PHASES = tuple(((job,), ("rust_compile",) if shard == "windows" else ()) for job, shard in SCRIPT_JOBS.items())
 
 # A build also requires evidence, even when execution was waived.
 RUST_BUILD_JOBS = ("rust_build", "test_evidence")
@@ -42,7 +43,7 @@ RUST_PHASES = ((RUST_BUILD_JOBS, ("rust_build",)), (RUST_TEST_JOBS, ("rust_tests
 CONTEXTS = {
     "Fake Discord E2E": ((("fake_e2e",), ("rust_tests",)),),
     "Lint": (*RUST_PHASES, (("lint",), ("rust_or_policy", "relay_contract"))),
-    "Script checks": (*RUST_PHASES, (tuple(SCRIPT_JOBS), ())),
+    "Script checks": (*RUST_PHASES, *SCRIPT_PHASES),
     "Fast check (ubuntu-latest)": (*RUST_PHASES, (("lint",), ("rust_or_policy", "relay_contract"))),
     "High-risk recovery": ((RUST_BUILD_JOBS, ("rust_build", "high_risk_recovery")),
                            (RUST_TEST_JOBS, ("rust_tests", "high_risk_recovery"))),
