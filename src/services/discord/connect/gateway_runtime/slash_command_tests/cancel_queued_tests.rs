@@ -90,15 +90,34 @@ async fn ambiguous_cancel() {
     let rig = Rig::new().await;
     let data = authorized().await;
     ambiguous(&data).await;
-    let reply = content(&rig.invoke_cancel(&data, Some(&S.to_string())).await);
     assert_eq!(
         crate::services::chat::status::queue_texts(&data.shared, channel().get()).await,
         ["alpha".to_owned(), "beta".to_owned(), item(C).text]
     );
-    assert!(
-        reply.contains("같은 ID로 취소할 수 있는 원본이 여러 개라 하나만 취소할 수 없어요."),
-        "{reply}"
-    );
+    let handle = data.shared.mailbox(channel());
+    for reserved in [false, true] {
+        if reserved {
+            handle
+                .v2_request(|slot| {
+                    slot.as_mut().ok_or("no owner")?.reserve(
+                        serde_json::from_value(attempt(S)).unwrap(),
+                        serde_json::from_value(payload(vec![])).unwrap(),
+                    )
+                })
+                .await
+                .unwrap();
+        }
+        let before = snapshot(&handle).await;
+        rig.writes.lock().unwrap().clear();
+        rig.replies.lock().unwrap().clear();
+        let reply = content(&rig.invoke_cancel(&data, Some(&S.to_string())).await);
+        assert_eq!(snapshot(&handle).await, before, "reserved={reserved}");
+        assert_eq!(
+            reply.trim(),
+            "같은 ID로 취소할 수 있는 원본이 여러 개라 하나만 취소할 수 없어요.",
+            "reserved={reserved}"
+        );
+    }
 }
 #[test]
 fn cancel_queued_p2_1_queued_direct_cancel_preserves_both_originals() {
