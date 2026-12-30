@@ -264,8 +264,10 @@ async fn clear_paths_keep_only_later_input_pg() {
         let (pairs, boundary) = fetch_channel_prompt_since_clear(pool, &id.to_string(), 3)
             .await
             .unwrap();
-        if input.rendered_context.contains("cleared-walnut")
-            || !input.rendered_context.contains("fresh-apricot")
+        let old_present = input.rendered_context.contains("cleared-walnut");
+        let fresh_present = input.rendered_context.contains("fresh-apricot");
+        if old_present
+            || !fresh_present
             || floor < old
             || floor >= fresh
             || snapshot["floor"] != floor
@@ -275,10 +277,17 @@ async fn clear_paths_keep_only_later_input_pg() {
             || !pairs.is_empty()
             || boundary.is_none()
         {
-            failures.push((path, floor, input.rendered_context));
+            failures.push(format!(
+                "{path:?} old_present={old_present} fresh_present={fresh_present} floor={floor} \
+                 old={old} command={command} fresh={fresh} snapshot_floor={} pending={} pairs={} boundary={}",
+                snapshot["floor"],
+                snapshot["read"]["claude"]["pending"]["id"],
+                pairs.len(),
+                boundary.is_some(),
+            ));
         }
         server.abort();
     }
     rig.finish().await;
-    assert!(failures.is_empty(), "{failures:?}");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
