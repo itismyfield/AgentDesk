@@ -147,7 +147,6 @@ RESOLVED_RELEASE_SIGNING_MODE=""
 DASHBOARD_SOURCE=""
 STAGED_BINARY=""
 SOURCE_RECORD=""
-RELEASE_ROOT_SCRIPTS_STAGED=""
 PG_TUNNEL_PREFLIGHT_PID=""
 PG_TUNNEL_PREFLIGHT_CONNINFO_DIR=""
 PG_TUNNEL_PREFLIGHT_PASSWORD_FILE=""
@@ -319,9 +318,6 @@ _cleanup_on_exit() {
         rm -f "$STAGED_BINARY" "$STAGED_BINARY.source.json" 2>/dev/null || true
     fi
     [ -z "${SOURCE_RECORD:-}" ] || rm -f "$SOURCE_RECORD" 2>/dev/null || true
-    if [ -n "${RELEASE_ROOT_SCRIPTS_STAGED:-}" ] && [ -d "$RELEASE_ROOT_SCRIPTS_STAGED" ]; then
-        rm -rf "$RELEASE_ROOT_SCRIPTS_STAGED" 2>/dev/null || true
-    fi
     if [ -n "${DEPLOY_MKDIR_LOCK_DIR:-}" ] && [ -d "$DEPLOY_MKDIR_LOCK_DIR" ]; then
         rm -rf "$DEPLOY_MKDIR_LOCK_DIR" 2>/dev/null || true
     fi
@@ -824,10 +820,10 @@ fi
 # must never tear down a healthy, health-confirmed binary.
 DEPLOY_OK=1
 _start_windows_leg -Activate
-_publish_release_runtime_guide
 echo "▸ [timing] phase=release-health seconds=$((SECONDS - HEALTH_PHASE_STARTED))"
 echo "▸ [timing] phase=release-activation seconds=$((SECONDS - ACTIVATION_PHASE_STARTED))"
 _finish_release_assets
+_publish_release_runtime_guide
 
 _report_release_health
 

@@ -445,6 +445,9 @@ if [ "$1" = onboarding ]; then echo '{"state":"ready","field":"database"}'; fi
             esac
         """)
         self.write_executable(fakebin / "git", r"""
+            if [[ "$1" == --no-replace-objects && "$2" == -C && ( "$4" == log || "$4" == cat-file ) ]]; then
+              exec /usr/bin/git "$@"
+            fi
             case "${1:-}:${3:-}" in
               init:*|-C:checkout|-C:ls-files) exec /usr/bin/git "$@" ;;
               -C:fetch)
@@ -746,6 +749,9 @@ else:
                 _, root, fixture, env = self.installer_sandbox(mode, defaults)
                 env.update(AGENTDESK_ROOT_DIR=str(root), AGENTDESK_INSTALL_PORT="")
                 self.assert_installed_fixture(root, self.install_fixture(fixture, env))
+                ledger = json.loads((root / "runtime/install-assets.json").read_text())
+                for relative in ("routines/default.yaml", "scripts/_defaults.sh"):
+                    self.assertEqual(ledger[relative], hashlib.sha256((fixture / relative).read_bytes()).hexdigest())
                 server = yaml.safe_load((root / "config/agentdesk.yaml").read_text())["server"]
                 self.assertEqual(server, {"host": "localhost", "port": port})
 

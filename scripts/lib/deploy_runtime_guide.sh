@@ -1,36 +1,10 @@
 #!/usr/bin/env bash
 # Release guide dispatch runs under the deploy lock on each node.
 
-RUNTIME_GUIDE_PATHS=(
-    prompts/agentdesk-runtime-guide.md
-    prompts/tool-output-efficiency.md
-    prompts/proactive-memory-guidance.md
-    prompts/peer-agent-directory.md
-    prompts/base-discord.md
-    prompts/context-compression.md
-    prompts/shared-agent-rules-index.md
-    prompts/adk-api-usage.md
-    prompts/review-rules.md
-    prompts/lite-channel-rules.md
-    prompts/shared-agent-rules.md
-    prompts/channel-role-binding.md
-    prompts/longterm-memory.md
-    prompts/secretary-delegation.md
-)
-
-_runtime_guide_changes_only() {
-    local change path matched
-    while IFS= read -r change; do
-        matched=0
-        for path in "${RUNTIME_GUIDE_PATHS[@]}"; do
-            if [[ "$change" == [AM]$'\t'"$path" ]]; then
-                matched=1
-                break
-            fi
-        done
-        [ "$matched" = 1 ] || return 1
-    done <<<"$1"
-}
+RUNTIME_GUIDE_PATHS=()
+while IFS= read -r path; do
+    [[ "$path" != prompts/* ]] || RUNTIME_GUIDE_PATHS+=("$path")
+done <"$SCRIPT_DIR/runtime-assets.txt"
 
 _runtime_guide_git() {
     GIT_NO_REPLACE_OBJECTS=1 git -C "$REPO" "$@"
@@ -42,67 +16,12 @@ _refresh_runtime_guide_main() {
     _runtime_guide_git rev-parse --verify 'refs/agentdesk-deploy/guide^{commit}'
 }
 
-_runtime_guide_blobs() {
-    local path entry mode type oid
-    for path in "${RUNTIME_GUIDE_PATHS[@]}"; do
-        entry="$(_runtime_guide_git ls-tree "$1" -- "$path")" || return 1
-        read -r mode type oid _ <<<"$entry"
-        case "$mode:$type" in
-            100644:blob|100755:blob|:) printf '%s %s\n' "$path" "$oid" ;;
-            *) echo "✗ Runtime guide must be a regular file: $1:$path" >&2; return 1 ;;
-        esac
-    done
+_install_release_revision() {
+    python3 "$SCRIPT_DIR/install_runtime_assets.py" "$REPO" "$ADK_REL" --revision "$@"
 }
-
-_install_runtime_guide_blobs() {
-    local path blob hash hashes=""
-    while read -r path blob; do
-        if [ -z "$blob" ] && [ "${2:-}" = sync ]; then
-            continue
-        fi
-        hash="$(_install_runtime_guide_blob "$path" "$blob")" || return 1
-        hashes+="$path $hash"$'\n'
-    done <<<"$1"
-    python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' <<<"$hashes"
-}
-
-_install_runtime_guide_blob() (
-    local dest="$ADK_REL/$1" blob="$2" dir staged
-    dir="${dest%/*}"
-    if [ -L "$dir" ]; then
-        echo "✗ Runtime guide directory is a symlink: $dir" >&2
-        return 1
-    fi
-    if [ -z "$blob" ]; then
-        # Only the regular binary deployment reconciles a removed default guide.
-        rm -f "$dest"
-        return
-    fi
-    mkdir -p "$dir" || return 1
-    staged="$(mktemp "$dir/.runtime-guide.XXXXXX")" || return 1
-    trap 'rm -f "$staged"' EXIT
-    _runtime_guide_git cat-file blob "$blob" >"$staged" || return 1
-    chmod 644 "$staged" || return 1
-    python3 - "$SCRIPT_DIR" "$staged" "$dest" <<'PY'
-import os
-from pathlib import Path
-import sys
-
-scripts, staged, destination = map(Path, sys.argv[1:])
-sys.path.insert(0, str(scripts))
-from release_source import digest
-
-expected = digest(staged)
-os.replace(staged, destination)
-actual = digest(destination)
-if actual != expected:
-    raise SystemExit("Installed runtime guide does not match its staged bytes")
-print(actual)
-PY
-)
 
 _runtime_guide_only_since_running_binary() {
-    local target="$1" binary="$ADK_REL/bin/agentdesk" source changed
+    local target="$1" binary="$ADK_REL/bin/agentdesk" source changed change path
     [ -f "$binary.source.json" ] || return 1
     source="$(python3 "$SCRIPT_DIR/release_source.py" inspect "$binary.source.json" "$binary")" || return 1
     source="${source%% *}"
@@ -111,20 +30,22 @@ _runtime_guide_only_since_running_binary() {
     # A guide-only push may follow code that neither node has deployed yet.
     changed="$(_runtime_guide_git diff-tree --no-commit-id -r --name-status --no-renames \
         --ignore-submodules=none "$source" "$target")" || return 1
-    _runtime_guide_changes_only "$changed"
+    while IFS=$'\t' read -r change path; do
+        [[ "$change" == [AM] ]] || return 1
+        printf '%s\n' "${RUNTIME_GUIDE_PATHS[@]}" | grep -Fxq -- "$path" || return 1
+    done <<<"$changed"
 }
 
 _update_runtime_guide_on_peer() {
-    local target="$1" blobs hash main_sha
+    local target="$1" hash main_sha
     [[ "$target" =~ ^[0-9a-f]{40}$ ]] && [ "$DEPLOY_TEST_MODE" != 1 ] || return 2
     main_sha="$(_refresh_runtime_guide_main)" || return 2
     if ! _runtime_guide_git merge-base --is-ancestor "$target" "$main_sha" ||
-        ! blobs="$(_runtime_guide_blobs "$target")" ||
         ! _runtime_guide_only_since_running_binary "$target"; then
         echo "Runtime guide target $target is incompatible with the deployed peer binary" >&2
         return 3
     fi
-    hash="$(_install_runtime_guide_blobs "$blobs" sync)" || return 2
+    hash="$(_install_release_revision "$target" --guides-only)" || return 2
     printf 'RUNTIME_GUIDE_SHA256 %s\n' "$hash"
 }
 
@@ -146,11 +67,12 @@ AGENTDESK_REPO_DIR=\"\$PWD\" AGENTDESK_DEPLOY_NO_DETACH=1 AGENTDESK_DEPLOY_RUNTI
         printf '%s\n' "$output" | sed 's/^/  /' >&2
         return "$status"
     fi
+    sed -n '/^Preserved operator asset:/p' <<<"$output" >&2
     sed -nE 's/^RUNTIME_GUIDE_SHA256 ([a-f0-9]{64})$/\1/p' <<<"$output"
 }
 
 _try_sync_release_guides() {
-    local target blobs peer main_sha
+    local target peer main_sha
     [ "$DEPLOY_TEST_MODE" != 1 ] && [ "$DEPLOY_PEER_INVOCATION" != 1 ] &&
         [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] || return 3
     [ "${AGENTDESK_DEPLOY_FORCE_FULL:-0}" != 1 ] &&
@@ -159,7 +81,6 @@ _try_sync_release_guides() {
     [ "$DEPLOY_ALL_NODES" = 1 ] || [ "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY:-0}" = 1 ] || return 3
     target="$(_runtime_guide_git rev-parse --verify 'HEAD^{commit}')" || return 3
     [ -z "$DEPLOY_TARGET_SHA" ] || [ "$target" = "$DEPLOY_TARGET_SHA" ] || return 3
-    blobs="$(_runtime_guide_blobs "$target")" || return 3
     _runtime_guide_only_since_running_binary "$target" || return 3
 
     # Refresh main even if the ordinary build path was asked to skip freshness.
@@ -180,18 +101,18 @@ _try_sync_release_guides() {
     # The file-only operation covers a two-node release.
     [ -n "$peer" ] && [[ "$peer" != *$'\n'* ]] || return 3
 
-    _sync_runtime_guide_on_both_nodes "$target" "$blobs" "$peer"
+    _sync_runtime_guide_on_both_nodes "$target" "$peer"
 }
 
 _sync_runtime_guide_on_both_nodes() {
-    local target="$1" blobs="$2" peer="$3" peer_hash local_hash status=0
+    local target="$1" peer="$2" peer_hash local_hash status=0
     peer_hash="$(_request_peer_runtime_guide_update "$peer" "$target")" || status=$?
     [ "$status" != 3 ] || return 3  # A peer with a different release requires the usual CI gate.
     if [ "$status" -ne 0 ] || ! [[ "$peer_hash" =~ ^[0-9a-f]{64}$ ]]; then
         echo "✗ [peer:$peer] Runtime guide update failed. Retry with AGENTDESK_DEPLOY_TARGET_SHA=$target" >&2
         return 1
     fi
-    if ! local_hash="$(_install_runtime_guide_blobs "$blobs" sync)"; then
+    if ! local_hash="$(_install_release_revision "$target" --guides-only)"; then
         echo "✗ [local] Runtime guide update failed. Retry with AGENTDESK_DEPLOY_TARGET_SHA=$target" >&2
         return 1
     fi
@@ -199,20 +120,18 @@ _sync_runtime_guide_on_both_nodes() {
         echo "✗ [peer:$peer] Runtime guide hash differs from the local commit. Retry with AGENTDESK_DEPLOY_TARGET_SHA=$target" >&2
         return 1
     fi
-    echo "✓ Runtime guide updated from $target on both release nodes (SHA-256 $local_hash) without restarting"
+    echo "✓ Managed guides updated on both nodes without restarting (source $target, SHA-256 $local_hash)"
 }
 
 _prepare_release_runtime_guide() {
     # Publish the guide from the same source as the staged release binary, including pinned rollouts.
     RELEASE_GUIDE_TARGET="${STAGED_SOURCE_ID%% *}"
-    RELEASE_GUIDE_TARGET="${RELEASE_GUIDE_TARGET:-${DEPLOY_TARGET_SHA:-HEAD}}"
-    RELEASE_GUIDE_BLOBS="$(_runtime_guide_blobs "$RELEASE_GUIDE_TARGET")"
+    RELEASE_GUIDE_TARGET="$(_runtime_guide_git rev-parse --verify "${RELEASE_GUIDE_TARGET:-${DEPLOY_TARGET_SHA:-HEAD}}^{commit}")"
 }
 
 _publish_release_runtime_guide() {
-    if ! _install_runtime_guide_blobs "$RELEASE_GUIDE_BLOBS" >/dev/null; then
-        echo "⚠ [local] Could not install the release runtime guide from $RELEASE_GUIDE_TARGET" >&2
-    fi
+    _install_release_revision "$RELEASE_GUIDE_TARGET" >/dev/null ||
+        echo "⚠ [local] Could not install release assets from $RELEASE_GUIDE_TARGET" >&2
 }
 
 _dispatch_runtime_guide_deploy() {

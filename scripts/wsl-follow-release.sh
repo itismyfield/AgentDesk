@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export GH_HOST=github.com GH_PROMPT_DISABLED=1 GIT_TERMINAL_PROMPT=0
-exec python3 -IB - "$(dirname "$0")" <<'PY'
+exec python3 -IB - "$AGENTDESK_ROOT_DIR/scripts" "$@" <<'PY'
 import fcntl
 from functools import cache
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,7 @@ repo = "itismyfield/AgentDesk"
 unit = "agentdesk-dcserver.service"
 root = Path(os.environ["AGENTDESK_ROOT_DIR"])
 binary = root / "bin/agentdesk"
+follower = root / "scripts/wsl-follow-release.sh"
 files = [binary, source.sidecar(binary), root / "runtime/release-source.json"]
 state = root / "runtime/wsl-follow.json"
 previous = root / "bin/.wsl-previous"
@@ -43,7 +45,7 @@ def api(path, remote=True):
     env.pop("AGENTDESK_API_URL", None)
     if remote:
         env["AGENTDESK_API_URL"] = hub
-    cli = previous / binary.name if (previous / binary.name).is_file() else binary
+    cli = next(path for path in (previous / "saved/bin/agentdesk", previous / binary.name, binary) if path.is_file())
     return json.loads(run(cli, "api", "GET", "/api/" + path, env=env, timeout=15))
 
 
@@ -149,17 +151,23 @@ def stage(directory, sha, rid):
     os.environ.update(GITHUB_RUN_ID=str(rid), PREVIOUS_SHA256=report["previous"]["sha256"],
                       ROLLBACK_COMMIT=report["rollback_commit"])
     verify.verify_results(directory, [checked], sha, report["version"])
+    unpacked = directory / "unpacked"
+    unpacked.mkdir()
+    bundle = unpacked / archive.name.removesuffix(".tar.gz")
     with tarfile.open(archive) as tar:
-        for dest in files:
-            name = str(dest.relative_to(root)).removeprefix("bin/")
-            with tar.extractfile("agentdesk-linux-x86_64/" + name) as data, (directory / dest.name).open("wb") as out:
-                shutil.copyfileobj(data, out)
-    candidate = directory / binary.name
+        for member in tar:
+            path = Path(member.name)
+            if (not path.is_relative_to(bundle.name) or str(path) != member.name or "\\" in member.name
+                    or ".." in path.parts or ".git" in path.parts):
+                raise ValueError("unsafe release member")
+        tar.extractall(unpacked, filter="data")
+    candidate = bundle / binary.name
     record = source.verified(source.sidecar(candidate), candidate)
     if not record or record["source_sha"] != sha or record["target"] != verify.LINUX:
         raise ValueError("unverified Linux binary")
     candidate.chmod(0o755)
-    return record["sha256"]
+    run("sync", "-f", bundle)
+    return bundle, record["sha256"]
 
 
 def server_running():
@@ -212,28 +220,55 @@ def wait_idle(sha=None):
 
 
 def restore():
+    for kind in ("missing", "saved"):
+        base = previous / kind
+        for path in sorted(base.rglob("*"), key=lambda p: root / p.relative_to(base) == follower):
+            if path.is_file():
+                dest = root / path.relative_to(base)
+                if kind == "saved":
+                    path.replace(dest)
+                else:
+                    dest.unlink(missing_ok=True)
     for dest in files:
         saved = previous / dest.name
         if saved.exists():
             saved.replace(dest)
         elif (previous / (dest.name + ".absent")).exists():
             dest.unlink(missing_ok=True)
+    run("sync", "-f", root)
     shutil.rmtree(previous)
-    start_server(restart=True)
+    start_server(restart=server_running())
 
 
-def activate(directory, sha, digest, running, old_boot):
+def activate(directory, bundle, sha, digest, running, old_boot):
+    staged = directory / "assets"
+    installer = runpy.run_path(str(bundle / "scripts/install_runtime_assets.py"))
+    manifest = json.loads((bundle / "release-manifest.json").read_bytes())
+    installed = installer["install"](bundle, root, history=manifest["asset_history"], stage=staged)
+    changes = {root / p.relative_to(staged): p for p in staged.rglob("*") if p.is_file()}
+    changes.update({root / p: None for p, value in installed.items() if value is None})
+    changes.update({dest: bundle / str(dest.relative_to(root)).removeprefix("bin/") for dest in files})
     backup = directory / "backup"
-    backup.mkdir()
-    for dest in files:
+    for dest in changes:
+        saved = backup / ("saved" if dest.exists() else "missing") / dest.relative_to(root)
+        saved.parent.mkdir(parents=True, exist_ok=True)
         if dest.exists():
-            os.link(dest, backup / dest.name)
+            os.link(dest, saved)
         else:
-            (backup / (dest.name + ".absent")).touch()
+            saved.touch()
     backup.rename(previous)
     try:
-        for dest in files:
-            (directory / dest.name).replace(dest)
+        run("sync", "-f", previous)
+    except BaseException:
+        previous.rename(backup)
+        raise
+    try:
+        for dest in sorted(changes, key=lambda path: path != follower):
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if changes[dest] is None:
+                dest.unlink(missing_ok=True)
+            else:
+                changes[dest].replace(dest)
         start_server(restart=running)
         for _ in range(30):
             target, local = cluster(registering=True)
@@ -251,27 +286,32 @@ def activate(directory, sha, digest, running, old_boot):
     except BaseException:
         restore()
         raise
-    shutil.rmtree(previous)
+    try:
+        run("sync", "-f", root)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"WSL registered but sync failed: {error}")
+    previous.rename(backup)
+    return sha
 
 
 def follow(sha, current):
     if github(f"compare/{sha}...main")["status"] not in ("identical", "ahead"):
         raise ValueError("target is not on main")
-    if current and compare(current, sha)["status"] != "ahead":
+    if current and current != sha and compare(current, sha)["status"] != "ahead":
         raise ValueError("refusing downgrade")
     rid = release(sha)
     if not compare(sha, cluster(wait=True)[0])["usable"]:
         return
     with tempfile.TemporaryDirectory(dir=binary.parent) as tmp:
-        digest = stage(Path(tmp), sha, rid)
+        bundle, digest = stage(Path(tmp), sha, rid)
         if before := wait_idle(sha):
-            activate(Path(tmp), sha, digest, *before)
-            return sha
+            return activate(Path(tmp), bundle, sha, digest, *before)
 
 
-def main():
+def main(lock, refresh):
     if previous.exists():
-        wait_idle()
+        if server_running():
+            wait_idle()
         restore()
     cleanup()
     current = (source.verified(source.sidecar(binary), binary) or {}).get("source_sha")
@@ -280,29 +320,36 @@ def main():
     if not current and local.get("status") == "online" and source.SOURCE.fullmatch(running or ""):
         current = running
     failed_sha = None
-    while sha != current:
+    while sha != current or refresh:
         try:
-            current = follow(sha, current) or current
-            failed_sha = None
+            installed = follow(sha, current)
         except Exception as error:
             record = json.loads(state.read_text()) if state.exists() else {}
             source.write(state, dict(record, sha=sha, reason=str(error), attempts=2 if failed_sha == sha else 1))
             if failed_sha == sha or previous.exists() or record.get("branch") or isinstance(error, PermissionError):
                 raise
             failed_sha = sha
+        else:
+            if installed:
+                current = installed
+                os.utime(lock.fileno())
+            refresh, failed_sha = False, None
         sha = cluster(wait=True)[0]
     state.unlink(missing_ok=True)
 
 
+refresh_assets = sys.argv[2:] == ["--refresh-assets"]
 state.parent.mkdir(exist_ok=True)
 with state.with_suffix(".lock").open("a") as lock:
+    # Only a completed installation satisfies refresh requests queued behind it.
+    generation = os.fstat(lock.fileno()).st_mtime_ns
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(lock, fcntl.LOCK_EX if refresh_assets else fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         notify("--ready")
         sys.exit(0)
     try:
-        main()
+        main(lock, refresh_assets and generation == os.fstat(lock.fileno()).st_mtime_ns)
         notify("--ready")
     except Exception as error:
         status = json.loads(state.read_text()) if state.exists() else {}
