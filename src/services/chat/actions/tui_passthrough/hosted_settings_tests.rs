@@ -717,35 +717,55 @@ fn compact_waits_for_the_claude_thread_binding_without_a_cached_id_pg() {
 
 #[test]
 fn codex_compact_before_first_message_after_restart_pg() {
-    let (notice, typed, keys) = compact_after_restart(Some(native()));
+    let (notice, typed, keys) = compact_after_restart(ProviderKind::Codex, Some(native()), "ready");
     assert_eq!(notice, "압축을 시작했어요.");
     assert_eq!(typed, ["/compact"]);
     assert_eq!(keys, ["enter"]);
 }
 
 #[test]
-fn codex_compact_without_saved_number_after_restart_pg() {
-    let (notice, typed, keys) = compact_after_restart(None);
-    assert_eq!(
-        notice,
-        "/compact를 전달하지 않았어요. 실행 중인 세션의 번호를 찾지 못했어요."
-    );
-    assert!(typed.is_empty() && keys.is_empty());
+fn compact_refusal_after_restart_gives_each_ai_the_same_reason_pg() {
+    let number = "실행 중인 세션의 번호를 찾지 못했어요.";
+    let cleared = "초기화된 세션이에요.";
+    let folder = "세션 작업 폴더가 채널 설정과 달라요.";
+    let mut told = Vec::new();
+    let mut expected = Vec::new();
+    for (provider, saved, state, reason) in [
+        (ProviderKind::Codex, None, "ready", number),
+        (ProviderKind::Claude, Some(native()), "other-folder", folder),
+        (ProviderKind::Codex, Some(native()), "other-folder", folder),
+        (ProviderKind::Claude, Some(native()), "cleared", cleared),
+        (ProviderKind::Codex, Some(native()), "cleared", cleared),
+    ] {
+        let name = provider.as_str().to_owned();
+        let (notice, typed, keys) = compact_after_restart(provider, saved, state);
+        let sent = typed.iter().any(|command| command == "/compact")
+            || state != "cleared" && !keys.is_empty();
+        told.push((name.clone(), state, notice, sent));
+        let notice = format!("/compact를 전달하지 않았어요. {reason}");
+        expected.push((name, state, notice, false));
+    }
+    assert_eq!(told, expected);
 }
 
-fn compact_after_restart(saved: Option<&str>) -> (String, Vec<String>, Vec<String>) {
+fn compact_after_restart(
+    provider: ProviderKind,
+    saved: Option<&str>,
+    state: &str,
+) -> (String, Vec<String>, Vec<String>) {
     use crate::services::chat::{
         input::test_fixture::StoredRuntime, session_runtime::auto_restore_session_force,
         test_fixtures::recorder::Recorder,
     };
 
     let settings = SettingsFixture::new(false);
-    let _hosting = crate::services::chat::status::test_support::HostingConfig::tui(&["codex"]);
+    let _hosting =
+        crate::services::chat::status::test_support::HostingConfig::tui(&[provider.as_str()]);
     let workspace = tempfile::tempdir_in(settings._root.path()).unwrap();
     let cwd = workspace.path().to_str().unwrap();
     let rig = SessionFixture::start();
     let core = FakeCore::start(HostKind::HerdrCore);
-    let (provider, channel) = (ProviderKind::Codex, ChannelId::new(CHANNEL));
+    let channel = ChannelId::new(CHANNEL);
     let threads = core.thread_installer((NODE, &CHANNEL.to_string(), &provider), &[]);
     runtime_with(&rig, threads).block_on(async {
         let mut fx =
@@ -780,6 +800,17 @@ fn compact_after_restart(saved: Option<&str>) -> (String, Vec<String>, Vec<Strin
             super::super::config::channel::channel_target(&fx.shared, channel, &provider, None)
                 .await;
         let logical = provider.build_tmux_session_name(&name.expect("restored channel"));
+        match state {
+            "cleared" => {
+                let io = turn_io(&discord.http);
+                let clear = super::super::clear_channel_session_state;
+                Box::pin(clear(io, &fx.shared, &provider, channel, "/clear"))
+                    .await
+                    .unwrap();
+            }
+            "other-folder" => core.world().sessions[0].cwd = json!("/other"),
+            _ => {}
+        }
         let notice = compact::notice(&fx.shared, &provider, channel, &logical).await;
         fx.finish().await;
         let session = &core.world().sessions[0];
