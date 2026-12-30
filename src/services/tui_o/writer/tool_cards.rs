@@ -521,6 +521,7 @@ struct Scripts {
     calls: Vec<Script>,
 }
 
+#[derive(Default)]
 struct Script {
     id: String,
     ended: Option<DateTime<Utc>>,
@@ -544,16 +545,11 @@ impl Scripts {
     fn observe(&mut self, value: &Value, at: Option<DateTime<Utc>>) -> Option<(String, i64)> {
         let payload = &value["payload"];
         let id = payload["call_id"].as_str();
-        let known = self
-            .calls
-            .iter_mut()
-            .find(|script| Some(script.id.as_str()) == id);
+        let known = id.and_then(|id| self.calls.iter_mut().find(|script| script.id == id));
         match (payload["type"].as_str()?, known) {
             ("custom_tool_call", None) if payload["name"] == "exec" => self.calls.push(Script {
                 id: id?.into(),
-                ended: None,
-                stopped_by_user: false,
-                exit_code: None,
+                ..Script::default()
             }),
             ("custom_tool_call_output", Some(script)) if script.ended.is_none() => {
                 static USER_STOP: LazyLock<Regex> = LazyLock::new(|| {
@@ -567,8 +563,10 @@ impl Scripts {
                         .is_some_and(|text| USER_STOP.is_match(text));
             }
             ("message", _) if value["type"] == "response_item" && payload["role"] == "user" => {
-                self.user_interrupt = payload["internal_chat_message_metadata_passthrough"]["content_item_kinds"]
-                    == serde_json::json!(["generic.turn_aborted"]);
+                let meta = &payload["internal_chat_message_metadata_passthrough"];
+                self.user_interrupt = meta["content_item_kinds"]
+                    .as_array()
+                    .is_some_and(|items| items.len() == 1 && items[0] == "generic.turn_aborted");
             }
             ("turn_aborted", _)
                 if self.user_interrupt
