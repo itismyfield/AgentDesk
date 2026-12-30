@@ -1,9 +1,15 @@
-use axum::{Json, extract::State, response::IntoResponse};
+use axum::{
+    Json,
+    extract::{ConnectInfo, FromRequestParts, State},
+    http::{HeaderMap, StatusCode, request::Parts},
+    response::{IntoResponse, Response},
+};
 use serde_json::json;
 use std::net::SocketAddr;
 
 use super::AppState;
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
+use crate::services::session_forwarding::is_forwarded_request;
 
 pub(super) mod tailnet_peer;
 pub(super) use tailnet_peer::is_tailnet_peer;
@@ -28,14 +34,9 @@ pub async fn get_session(
     State(state): State<AppState>,
     req: axum::extract::Request,
 ) -> impl IntoResponse {
-    let auth_enabled = state
-        .config
-        .server
-        .auth_token
-        .as_deref()
-        .is_some_and(|s| !s.is_empty());
+    let auth_enabled = server_token(&state.config).is_some();
     let authenticated =
-        dashboard_auth_strength(&state.config, req.headers(), peer_addr_from_request(&req))
+        dashboard_auth_strength(&state.config, req.headers(), peer_addr(req.extensions()))
             .is_some();
     (
         [
@@ -53,8 +54,8 @@ pub async fn get_session(
 
 pub(crate) async fn issue_ws_ticket(
     axum::Extension(access): axum::Extension<crate::server::dashboard_auth::DashboardAccess>,
-    headers: axum::http::HeaderMap,
-) -> axum::response::Response {
+    headers: HeaderMap,
+) -> Response {
     match access.issue(&headers) {
         Ok((ticket, expires_in)) => (
             [("cache-control", "no-store")],
@@ -75,16 +76,16 @@ fn is_internal_loopback_path(path: &str) -> bool {
         || path.starts_with("/internal/")
 }
 
-pub(in crate::server) fn extract_bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
+pub(in crate::server) fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
 }
 
-fn peer_addr_from_request(req: &axum::extract::Request) -> Option<SocketAddr> {
-    req.extensions()
-        .get::<axum::extract::ConnectInfo<SocketAddr>>()
+fn peer_addr(extensions: &axum::http::Extensions) -> Option<SocketAddr> {
+    extensions
+        .get::<ConnectInfo<SocketAddr>>()
         .map(|info| info.0)
 }
 
@@ -111,39 +112,44 @@ fn direct_collector_metadata(req: &axum::extract::Request) -> bool {
                 .is_some_and(local)
         })
         && uri.is_none_or(local)
-        && !headers.keys().any(|name| {
-            let key = name.as_str();
-            matches!(
-                key,
-                "authorization"
-                    | "origin"
-                    | "referer"
-                    | "forwarded"
-                    | "via"
-                    | "x-real-ip"
-                    | "x-agentdesk-forwarded-by"
-            ) || key.starts_with("x-forwarded-")
-                || key.starts_with("sec-fetch-")
-                || key.starts_with("tailscale-")
-        })
+        && !is_forwarded_request(headers)
+        && direct_request_headers(headers)
 }
 
-fn dashboard_auth_strength(
-    config: &crate::config::Config,
-    headers: &axum::http::HeaderMap,
-    peer: Option<SocketAddr>,
-) -> Option<AuthStrength> {
-    let Some(expected) = config
+fn direct_request_headers(headers: &HeaderMap) -> bool {
+    !headers.keys().any(|name| {
+        let key = name.as_str();
+        matches!(
+            key,
+            "authorization" | "origin" | "referer" | "forwarded" | "via" | "x-real-ip"
+        ) || key.starts_with("x-forwarded-")
+            || key.starts_with("sec-fetch-")
+            || key.starts_with("tailscale-")
+    })
+}
+
+fn server_token(config: &crate::config::Config) -> Option<&str> {
+    config
         .server
         .auth_token
         .as_deref()
         .filter(|s| !s.is_empty())
-    else {
+}
+
+fn bearer_matches(headers: &HeaderMap, expected: &str) -> bool {
+    extract_bearer(headers)
+        .is_some_and(|token| crate::utils::auth::constant_time_token_eq(expected, token))
+}
+
+fn dashboard_auth_strength(
+    config: &crate::config::Config,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+) -> Option<AuthStrength> {
+    let Some(expected) = server_token(config) else {
         return Some(AuthStrength::None);
     };
-    if extract_bearer(headers)
-        .is_some_and(|token| crate::utils::auth::constant_time_token_eq(expected, token))
-    {
+    if bearer_matches(headers, expected) {
         return Some(AuthStrength::ServerAdmin);
     }
     if is_loopback_peer(peer)
@@ -160,21 +166,21 @@ fn dashboard_auth_strength(
     None
 }
 
-fn unauthorized_response() -> axum::response::Response {
-    axum::response::Response::builder()
-        .status(401)
-        .header("content-type", "application/json")
-        .body(axum::body::Body::from(
-            r#"{"error":"unauthorized","message":"Bearer token required"}"#,
-        ))
-        .unwrap_or_default()
+fn unauthorized_response() -> Response {
+    let body = json!({"error":"unauthorized","message":"Bearer token required"});
+    (StatusCode::UNAUTHORIZED, Json(body)).into_response()
+}
+
+fn caller_not_allowed() -> Response {
+    let body = json!({"ok": false, "error": "caller_not_allowed"});
+    (StatusCode::FORBIDDEN, Json(body)).into_response()
 }
 
 async fn run_with_request_principal(
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
     auth_strength: AuthStrength,
-) -> axum::response::Response {
+) -> Response {
     let principal = RequestPrincipal::from_headers(req.headers(), auth_strength);
     req.extensions_mut().insert(principal);
     next.run(req).await
@@ -184,34 +190,21 @@ pub async fn auth_middleware(
     State(state): State<AppState>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
-) -> axum::response::Response {
+) -> Response {
     let path = req.uri().path();
     let headers = req.headers().clone();
-    let peer = peer_addr_from_request(&req);
+    let peer = peer_addr(req.extensions());
 
     let ingest = req.method() == axum::http::Method::POST && path == "/rate-limits/ingest";
     if is_internal_loopback_path(path) || ingest {
         if is_loopback_peer(peer) && (!ingest || direct_collector_metadata(&req)) {
             return run_with_request_principal(req, next, AuthStrength::Loopback).await;
         }
-        if let Some(expected_token) = state.config.server.auth_token.as_deref() {
-            if !expected_token.is_empty() {
-                if let Some(token) = extract_bearer(&headers) {
-                    if crate::utils::auth::constant_time_token_eq(expected_token, token) {
-                        return run_with_request_principal(req, next, AuthStrength::ServerAdmin)
-                            .await;
-                    }
-                }
+        if let Some(expected) = server_token(&state.config) {
+            if bearer_matches(&headers, expected) {
+                return run_with_request_principal(req, next, AuthStrength::ServerAdmin).await;
             }
-        }
-        if state
-            .config
-            .server
-            .auth_token
-            .as_deref()
-            .is_none_or(str::is_empty)
-            && tailnet_peer::allows(&req, peer)
-        {
+        } else if tailnet_peer::allows(&req, peer) {
             tracing::debug!(method = %req.method(), route = path, auth_strength = "TailnetPeer",
                 "node request authenticated");
             return run_with_request_principal(req, next, AuthStrength::TailnetPeer).await;
@@ -230,7 +223,7 @@ pub async fn auth_middleware(
             .is_none()
     {
         return (
-            axum::http::StatusCode::FORBIDDEN,
+            StatusCode::FORBIDDEN,
             Json(json!({"error":"forbidden","code":"cluster_setup_not_allowed"})),
         )
             .into_response();
@@ -247,17 +240,10 @@ pub(crate) enum HumanInputCaller {
 
 fn human_input_caller(
     config: &crate::config::Config,
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
     peer: Option<SocketAddr>,
 ) -> Option<HumanInputCaller> {
-    let token = config
-        .server
-        .auth_token
-        .as_deref()
-        .filter(|token| !token.is_empty());
-    if let (Some(expected), Some(supplied)) = (token, extract_bearer(headers))
-        && crate::utils::auth::constant_time_token_eq(expected, supplied)
-    {
+    if server_token(config).is_some_and(|expected| bearer_matches(headers, expected)) {
         return Some(HumanInputCaller::ServerToken);
     }
     if !peer?.ip().to_canonical().is_loopback() {
@@ -282,26 +268,48 @@ fn human_input_caller(
     Some(HumanInputCaller::LocalProcess)
 }
 
-impl axum::extract::FromRequestParts<AppState> for HumanInputCaller {
-    type Rejection = axum::response::Response;
+pub(crate) struct InputResultCaller;
+
+impl FromRequestParts<AppState> for InputResultCaller {
+    type Rejection = Response;
 
     async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
+        parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let peer = parts
-            .extensions
-            .get::<axum::extract::ConnectInfo<SocketAddr>>()
-            .map(|info| info.0);
+        let headers = &parts.headers;
+        if server_token(&state.config).is_some() || !is_forwarded_request(headers) {
+            HumanInputCaller::from_request_parts(parts, state).await?;
+            return Ok(Self);
+        }
+        let unique = |name| headers.get_all(name).iter().count() == 1;
+        if let Some(peer) = peer_addr(&parts.extensions)
+            && parts.method == axum::http::Method::GET
+            && unique("x-agentdesk-forwarded-by")
+            && unique("x-agentdesk-session-owner")
+            && direct_request_headers(headers)
+            && tailnet_peer::from_registered_node(state.into(), peer, headers).await
+        {
+            return Ok(Self);
+        }
+        Err(caller_not_allowed())
+    }
+}
+
+impl FromRequestParts<AppState> for HumanInputCaller {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let peer = peer_addr(&parts.extensions);
         human_input_caller(&state.config, &parts.headers, peer)
             .ok_or_else(|| refuse_human_input_caller(&parts.headers, peer))
     }
 }
 
-fn refuse_human_input_caller(
-    headers: &axum::http::HeaderMap,
-    peer: Option<SocketAddr>,
-) -> axum::response::Response {
+fn refuse_human_input_caller(headers: &HeaderMap, peer: Option<SocketAddr>) -> Response {
     tracing::warn!(
         peer_ip = peer.map(|peer| peer.ip().to_string()).as_deref(),
         has_origin = headers.contains_key(axum::http::header::ORIGIN),
@@ -310,11 +318,7 @@ fn refuse_human_input_caller(
             || headers.contains_key("x-forwarded-for"),
         "human input: caller is neither a local process nor a server token holder"
     );
-    (
-        axum::http::StatusCode::FORBIDDEN,
-        Json(json!({"ok": false, "error": "caller_not_allowed"})),
-    )
-        .into_response()
+    caller_not_allowed()
 }
 
 #[cfg(test)]

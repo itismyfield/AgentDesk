@@ -498,7 +498,7 @@ agy도 같은 순서로 옮긴다. agy가 보내는 메시지는 바꾸지 않�
 - 세션이 알려 준 항목에만 보낸다. 항목이 없으면(예: effort가 없는 모델) 건너뛴다. 알려 준 항목인데 값을 거절하면 입력을 보내지 않고 거절된 값을 알린다.
 - 환경 변수로만 주는 값이 바뀌면 자식을 새로 띄워야 한다. 조용할 때 6.3으로 끝내고 같은 대화를 재개한다. CLI 자동 갱신도 같은 규칙이다(10절).
 - `/compact`는 입력 글로 보낸다. Claude는 CLI가, Codex는 어댑터가 `thread/compact/start`로 처리한다.
-- **도구 카드**는 `/tool-call`의 채널 값을 따른다. 두 방식 모두 `writer/tool_cards.rs`에서 요약과 끝 표시를 만든다. Codex가 목록 조회의 명령을 생략하면 제목이 알려 준 경로를 `ls ./경로` 형태로 요약한다. 원래 옵션은 알 수 없다. 명령이 있으면 그 입력을 우선하고 실행 결과 원문은 표시하지 않는다.
+- **도구 카드**는 `/tool-call`의 채널 값을 따른다. 두 방식 모두 `writer/tool_cards.rs`에서 요약과 끝 표시를 만든다. Codex가 목록 조회의 명령을 생략하면 제목이 알려 준 경로를 `ls ./경로` 형태로 요약한다. 원래 옵션은 알 수 없다. 명령이 있으면 그 입력을 우선하고 실행 결과 원문은 표시하지 않는다. Codex가 명령을 `/bin/bash -lc "…"`처럼 감싸 보내면 받은 자리에서 한 번 풀어 화면과 같은 명령으로 요약하고 가린다.
 - **생각 줄**은 Claude의 생각 글과 Codex가 보낸 추론 요약이 있을 때 `/thinking`을 따른다. 첫 조각에만 `💭 생각`을 붙인다. 빈 글은 올리지 않는다. 화면 모드는 Codex에 상세 요약을 요청하고, 공식 연결 프로그램은 모델과 계정에 따라 자동으로 요약을 요청하거나 꺼 둔다.
 - **푸터**에서 `/usage-footer`는 사용량 줄만 켜고 끈다. Claude는 세션의 5시간·7일 사용량을 우선하고 빈 칸을 계정 값으로 채운다. `Fable 7d`는 두 방식 모두 확인된 계정의 유효한 값이 있을 때만 나온다. 재시작 뒤 프로필을 확인할 수 없으면 다른 계정의 값으로 채우지 않는다.
 
@@ -759,6 +759,16 @@ Claude 화면 기록에는 생각 글이 비어 있었고 공식 쪽의 유무�
 화면 모드에서 Claude는 결과가 기록되지 않았다는 전용 안내만 `?`로 남기고 오류는 `✗`로 표시한다.
 
 Codex는 한 스크립트 안에서 중지보다 먼저 실패한 명령이 있으면 `✗`를 유지한다. 호출의 첫 결과가 사용자 중지를 명시하면 중지와 동시에 끝나거나 뒤늦게 끝난 명령은 `?`로 남긴다. 실행 중이라는 결과가 먼저 온 경우에는 같은 턴의 `turn_aborted` 기록이 `interrupted`이고 `error`가 없을 때만 그 뒤의 종료 코드로 카드를 바꾸지 않는다. 중지 안내의 역할이나 표시 설정은 판정에 쓰지 않는다. 다른 턴의 중지나 오류를 동반한 자동 중단은 명령 실패를 가리지 않는다.
+
+표시를 정하는 자리는 아래가 전부다. 화면 파일은 `src/services/tui_o/writer/`, 공식 파일은 `src/services/agy_acp/` 기준이다.
+
+| 들어온 것 | 화면 | 공식 |
+|---|---|---|
+| 명령 글 | `tool_summary/code_mode.rs`의 `summary` | `relay/output.rs`의 `update` → `dialect.rs`의 `launched_input` → `code_mode.rs`의 `command` |
+| 첫 결과 | `tool_cards.rs`의 `Scripts::observe`, `resolve` | `relay/output.rs`의 `record_status` |
+| 직접 중지 | `Scripts::observe`의 `turn_aborted`와 첫 결과의 중지 문구 | `relay/recorded_output.rs`의 `Phase::AfterStop` |
+| 뒤늦은 종료 | `Scripts::command_failed` → `tool_cards/edits.rs`의 `fail_settled` | `record_status`가 처음 끝난 순서를 유지한다 |
+| 끝 표시 | `tool_cards.rs`의 `resolve` | `relay/tool_card.rs`의 `card` |
 
 ## 12. 시험과 provider 검증
 
