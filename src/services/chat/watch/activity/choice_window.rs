@@ -12,7 +12,78 @@ pub static CHOICE_WINDOWS: LazyLock<watch::Sender<HashMap<u64, Option<ChoiceWind
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowQuestion {
     pub request: (u64, String, ChoiceRequest),
-    pub by_text: bool,
+    pub input: QuestionInput,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuestionInput {
+    Direct,
+    Text,
+    NumberAndEnter,
+    Number,
+}
+
+pub(super) fn screen_question(
+    provider: &str,
+    core: &CoreExecution,
+    status: &Osc7501Record,
+) -> Result<Option<WindowQuestion>, HostError> {
+    let Some(stamp) = status.window_stamp().filter(|_| status.rests()) else {
+        return Ok(None);
+    };
+    let screen = core.host().visible_screen(core.session())?;
+    let question = screen.as_deref().and_then(|text| menu(provider, text));
+    Ok(question.map(|question| WindowQuestion {
+        request: (stamp as u64, String::new(), question),
+        input: QuestionInput::Number,
+    }))
+}
+
+fn menu(provider: &str, screen: &str) -> Option<ChoiceRequest> {
+    use regex::Regex;
+    static CLAUDE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?m)^ *(Select model(?: *\n +Your pick [^\n]*)?)\s+",
+            r"((?: *(?:❯ )?[1-9]\. +\S[^\n]*\n){2,9})",
+            r"(?: *(?:[^\s0-9❯][^\n]*)?\n)*",
+            r" *↑/↓ to navigate · s to use this session only · enter to save · esc to cancel\s*\z"
+        ))
+        .unwrap()
+    });
+    static CODEX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?m)^ *(Select Model and Effort)\s+",
+            r"((?: *(?:› )?[1-9]\. +\S[^\n]*\n){2,9})",
+            r"\s*(?:↓\s+)?enter select · esc back\s*\z"
+        ))
+        .unwrap()
+    });
+    let menu = match provider {
+        "claude" => CLAUDE.captures(screen),
+        "codex" => CODEX.captures(screen),
+        _ => None,
+    }?;
+    let cursor = ['❯', '›'];
+    if menu[2]
+        .lines()
+        .filter(|s| s.trim_start().starts_with(cursor))
+        .count()
+        != 1
+    {
+        return None;
+    }
+    let mut options = Vec::new();
+    for (index, row) in menu[2].lines().enumerate() {
+        let row = row.trim().trim_start_matches(cursor).trim_start();
+        let text = row.strip_prefix(&format!("{}. ", index + 1))?.trim_start();
+        let (label, about) = text.split_once("  ").unwrap_or((text, ""));
+        options.push((label.to_owned(), about.trim_start().to_owned()));
+    }
+    Some(ChoiceRequest::Question {
+        title: menu[1].to_owned(),
+        options,
+        multiple: false,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,11 +108,16 @@ impl ChoiceWindow {
         })
     }
 
-    pub fn answers_by_text(&self) -> bool {
-        self.question.as_ref().is_some_and(|q| q.by_text)
+    pub fn answers_with(&self, input: QuestionInput) -> bool {
+        self.question.as_ref().is_some_and(|q| q.input == input)
     }
 
-    pub fn current_question(&self, channel: u64) -> Option<bool> {
+    pub fn current_question(&self, channel: u64, core: &CoreExecution) -> Option<bool> {
+        if self.answers_with(QuestionInput::Number) {
+            let visible =
+                screen_question(&self.owner.provider, core, self.record.as_ref()?).ok()?;
+            return Some(self.question == visible);
+        }
         let watch = lock(&WATCHES).get(&channel)?.clone();
         let watch = lock(&watch);
         let facts = watch.facts()?;
@@ -106,15 +182,15 @@ pub(crate) fn is_trust_window_text(text: &str) -> bool {
 fn question(facts: &InputFacts, status: &Osc7501Record) -> Option<WindowQuestion> {
     use Osc7501State::*;
     let (id, asynchronous, ask) = facts.question_pending.as_ref()?;
-    match (*asynchronous, status.state, status.kind) {
-        (true, Working | Done | Idle, _) | (false, Blocked, Some(BlockedKind::Question)) => {
-            Some(WindowQuestion {
-                request: (0, id.clone(), ask.clone()?),
-                by_text: *asynchronous,
-            })
-        }
-        _ => None,
-    }
+    let input = match (*asynchronous, status.state, status.kind) {
+        (true, Working | Done | Idle, _) => QuestionInput::Text,
+        (false, Blocked, Some(BlockedKind::Question)) => QuestionInput::NumberAndEnter,
+        _ => return None,
+    };
+    Some(WindowQuestion {
+        request: (0, id.clone(), ask.clone()?),
+        input,
+    })
 }
 
 pub(super) fn clear(channel: u64) {
@@ -138,7 +214,12 @@ pub(super) fn note(channel: u64, run: &HostReading, facts: Option<&InputFacts>) 
         return;
     }
     let ready = || question(facts?, run.status.as_ref()?);
-    let question = ready().filter(|_| run.owner.provider == "codex");
+    let question = if facts.is_some_and(|facts| facts.question_pending.is_some()) {
+        ready().filter(|_| run.owner.provider == "codex")
+    } else {
+        let Ok(menu) = &run.menu else { return };
+        menu.clone()
+    };
     observe(
         channel,
         &run.owner,

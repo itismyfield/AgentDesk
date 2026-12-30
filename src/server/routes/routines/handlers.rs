@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 
 use super::super::AppState;
 use super::helpers::{
-    ensure_routine_runtime_runnable, log_run, normalize_routine_run_limit, request_error,
-    routine_bot_http, routine_discord_logger, routine_pool, routines, run_target,
+    check_here, ensure_routine_runtime_runnable, log_run, normalize_routine_run_limit,
+    request_error, routine_bot_http, routine_discord_logger, routine_pool, routines, run_target,
 };
 use super::{ListRoutinesQuery, ListRunsQuery, RoutineRunArchiveQuery};
 use crate::error::{AppError, AppResult};
@@ -122,15 +122,16 @@ pub async fn attach_routine(
     Json(body): Json<AttachRoutineBody>,
 ) -> AppResult<(StatusCode, HeaderMap, Json<Value>)> {
     let routines = routines(&state)?;
-    let (routine, token) = routines
-        .attach(body, |agent, channel| {
-            let state = &state;
-            async move {
-                Automations::new(state)?
+    let (routine, token, first_check) = routines
+        .attach(
+            body,
+            async |agent, mode, choice| check_here(&state, agent, mode, choice).await,
+            async |agent, channel| {
+                Automations::new(&state)?
                     .routine_requester(&agent, &channel, false)
                     .await
-            }
-        })
+            },
+        )
         .await
         .map_err(|error| match error {
             AttachRequestError::Definition(error) => request_error(error),
@@ -139,7 +140,11 @@ pub async fn attach_routine(
     let id = routine.id.clone();
     let Json(logged) = logged(&state, &routines, id, LifecycleEvent::Attached).await?;
     let routine = routines.view(routine).await.map_err(request_error)?;
-    let mut body = json!({ "routine": routine, "discord_log": logged.discord_log });
+    let mut body = json!({
+        "routine": routine,
+        "discord_log": logged.discord_log,
+        "first_check": first_check,
+    });
     let mut headers = HeaderMap::new();
     if let Some(token) = token {
         let id = routine["id"].as_str().expect("routine view includes id");
@@ -154,11 +159,15 @@ pub async fn patch_routine(
     Path(routine_id): Path<String>,
     Json(body): Json<PatchRoutineBody>,
 ) -> AppResult<Json<Value>> {
-    let routine = routines(&state)?
-        .patch(routine_id, body)
+    let (routine, first_check) = routines(&state)?
+        .patch(routine_id, body, async |agent, mode, choice| {
+            check_here(&state, agent, mode, choice).await
+        })
         .await
         .map_err(request_error)?;
-    Ok(Json(json!({ "routine": routine })))
+    Ok(Json(
+        json!({ "routine": routine, "first_check": first_check }),
+    ))
 }
 
 pub async fn pause_routine(

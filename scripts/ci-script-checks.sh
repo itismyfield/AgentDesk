@@ -196,13 +196,17 @@ if [ -f "${check_files[0]}" ]; then
     }
   ' "${check_files[@]}")
 fi
-if [[ $# == 2 && $1 == --check && -n $2 ]]; then
+if [[ $# == 1 && $1 == --fast ]]; then
+  check_files=(scripts/ci/checks.d/*.fast.sh)
+  SCRIPT_CHECK_SHARD="" script_check_inputs_loaded=1
+  unset SCRIPT_CHECK_SELF_TESTS_ONLY
+elif [[ $# == 2 && $1 == --check && -n $2 ]]; then
   script_check_title="$2"
   SCRIPT_CHECK_SHARD=""
   unset SCRIPT_CHECK_LIST SCRIPT_CHECK_SELF_TESTS_ONLY
 elif [ "$#" -gt 0 ]; then
   if [ "$#" -ne 2 ] || [ "$1" != --shard ] || [ -z "$2" ]; then
-    echo "Usage: $0 [--gate | --check <title> | --shard <${SCRIPT_CHECK_SHARDS//$'\n'/|}>]" >&2
+    echo "Usage: $0 [--gate | --fast | --check <title> | --shard <${SCRIPT_CHECK_SHARDS//$'\n'/|}>]" >&2
     exit 2
   fi
   SCRIPT_CHECK_SHARD="$2"

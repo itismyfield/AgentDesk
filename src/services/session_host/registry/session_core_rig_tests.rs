@@ -70,6 +70,7 @@ pub struct CoreSession {
     pub ended_in_open_block: bool,
     pub status: Option<&'static str>,
     pub window: Option<(&'static str, String)>,
+    pub screen: String,
     pub turn: u64,
     pub status_ms: i64,
     pub typed: Vec<String>,
@@ -109,6 +110,7 @@ pub struct World {
     pub on_key: Option<KeyProgram>,
     pub before_kill: Option<Box<dyn FnOnce() + Send>>,
     pub miss_one: bool,
+    pub incomplete_screen: bool,
     pub before_read: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -170,6 +172,7 @@ impl World {
             ended_in_open_block: false,
             status: None,
             window: None,
+            screen: String::new(),
             turn: 0,
             status_ms: 1_700_000_000_000,
             typed: Vec::new(),
@@ -271,6 +274,11 @@ impl World {
                 Ok(json!({"terminals": named.collect::<Vec<_>>(), "machines": []}))
             }
             "terminal.get" => found.map(|index| self.record(index)).ok_or("not_found"),
+            "terminal.read" => {
+                let session = &self.sessions[live?];
+                let complete = !std::mem::take(&mut self.incomplete_screen);
+                Ok(json!({"text": session.screen, "complete": complete, "how": "screen"}))
+            }
             "events.subscribe" => found
                 .map(|index| json!({"seq": 1, "channel": null, "terminals": [self.record(index)]}))
                 .ok_or("not_found"),
