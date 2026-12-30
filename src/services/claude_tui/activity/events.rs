@@ -73,14 +73,42 @@ pub fn background_task_id(value: &Value) -> Option<&str> {
 pub fn stopped_task(row: &Value) -> Option<&str> {
     let result = &row["toolUseResult"];
     result["task_type"].as_str()?;
-    if row["is_error"] == true
-        || row["message"]["content"]
-            .as_array()
-            .is_some_and(|blocks| blocks.iter().any(|b| b["is_error"] == true))
+    if result_error(row)
+        || !result["retrieval_status"].is_null()
+        || (!result["status"].is_null()
+            && result["status"]
+                .as_str()
+                .and_then(terminal_success)
+                .is_none())
     {
         return None;
     }
     result["task_id"].as_str().filter(|id| !id.is_empty())
+}
+
+fn result_error(row: &Value) -> bool {
+    row["is_error"] == true
+        || row["message"]["content"]
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().any(|b| b["is_error"] == true))
+}
+
+pub(super) fn terminal_success(status: &str) -> Option<bool> {
+    match status {
+        "completed" | "done" | "finished" | "success" => Some(true),
+        "failed" | "error" | "aborted" | "killed" | "stopped" | "cancelled" => Some(false),
+        _ => None,
+    }
+}
+
+pub(super) fn task_output(row: &Value) -> Option<(&str, bool)> {
+    let result = &row["toolUseResult"];
+    if result["retrieval_status"] != "success" || result_error(row) {
+        return None;
+    }
+    let task = &result["task"];
+    let id = task["task_id"].as_str().filter(|id| !id.is_empty())?;
+    Some((id, terminal_success(task["status"].as_str()?)?))
 }
 
 pub fn tool_use_result_is_async_launch(value: &Value) -> bool {

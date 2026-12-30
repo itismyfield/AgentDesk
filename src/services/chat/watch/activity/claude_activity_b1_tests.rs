@@ -129,6 +129,95 @@ fn notify(r: &Rig, tool: &str, task: &str) {
     r.append(json!({"type":"user","isMeta":true,"message":{"content":notice(tool,task)}}));
 }
 #[tokio::test]
+async fn automatic_background_bash_blocks_idle_until_its_notification() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let r = Rig::new();
+    r.append(json!({"type":"assistant","message":{"content":[
+        {"type":"tool_use","id":"build","name":"Bash","input":{"command":"make"}}
+    ]}}));
+    assert_eq!(
+        collector::observe(&r.session).background,
+        collector::Background::Clear
+    );
+    r.append(json!({"type":"user","message":{"content":[
+        {"type":"tool_result","tool_use_id":"build","content":"running"}
+    ]},"toolUseResult":{"backgroundTaskId":"build-job","timedOutAfterMs":120000}}));
+    assert!(complete_parent(&r));
+    collector::advance_clock_for_tests(&r.session, chrono::Duration::minutes(91));
+    assert_eq!(
+        collector::observe(&r.session).background,
+        collector::Background::ChildPending
+    );
+    notify(&r, "build", "build-job");
+    assert_eq!(
+        collector::observe(&r.session).background,
+        collector::Background::Clear
+    );
+}
+
+#[tokio::test]
+async fn automatic_background_results_survive_replay_until_stop_and_terminal_output() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let r = Rig::new();
+    for (tool, task) in [("build", "build-job"), ("check", "check-job")] {
+        r.append(json!({"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":tool}
+        ]},"toolUseResult":{"backgroundTaskId":task}}));
+    }
+    r.append(json!({"type":"system","subtype":"turn_duration"}));
+    let (pin, _) = events::claude_history(
+        r.ctx.channel_id.unwrap(),
+        &r.session,
+        Some(&r.ctx.execution_nonce),
+    )
+    .unwrap();
+    let idle = || {
+        collector::recorded_idle(collector::RecordedBinding {
+            context: &r.ctx,
+            pin: pin.as_ref().unwrap(),
+        })
+    };
+    assert!(!idle());
+    let result = |id: &str, name: &str, task: &str, data: Value| {
+        r.append(json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":id,"name":name,"input":{"task_id":task}}
+        ]}}));
+        r.append(json!({"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":id}
+        ]},"toolUseResult":data}));
+        r.append(json!({"type":"system","subtype":"turn_duration"}));
+    };
+    result(
+        "stop",
+        "TaskStop",
+        "build-job",
+        json!({"task_type":"local_bash","task_id":"build-job"}),
+    );
+    result(
+        "poll",
+        "TaskOutput",
+        "check-job",
+        json!({"retrieval_status":"not_ready","task":{"task_id":"check-job","status":"running"}}),
+    );
+    assert!(!idle());
+    assert_eq!(
+        collector::observe(&r.session).background,
+        collector::Background::ChildPending
+    );
+    result(
+        "read",
+        "TaskOutput",
+        "check-job",
+        json!({"retrieval_status":"success","task":{"task_id":"check-job","status":"completed"}}),
+    );
+    assert!(idle());
+    assert_eq!(
+        collector::observe(&r.session).background,
+        collector::Background::Clear
+    );
+}
+
+#[tokio::test]
 async fn bash_task_id_completion_clears_the_collector_without_reopening() {
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let r = named();
@@ -179,6 +268,20 @@ async fn bash_task_id_completion_clears_the_collector_without_reopening() {
     );
     bash("bash-two", "task-two");
     complete_parent(&r);
+    assert_eq!(
+        collector::observe(&r.session).background,
+        collector::Background::Clear
+    );
+    bash("bash-one", "task-three");
+    assert!(complete_parent(&r));
+    bash("bash-one", "task-four");
+    assert!(complete_parent(&r));
+    notify(&r, "bash-one", "task-three");
+    assert_eq!(
+        collector::observe(&r.session).background,
+        collector::Background::ChildPending
+    );
+    notify(&r, "bash-one", "task-four");
     assert_eq!(
         collector::observe(&r.session).background,
         collector::Background::Clear
