@@ -2,7 +2,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { randomBytes, randomUUID, createCipheriv, createDecipheriv, hkdfSync, createHmac } from 'node:crypto'
 import { closeSync, constants as fs, lstatSync, mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
-import { type Config, demand, limit } from './config.js'
+import { type Config, type Pickup, demand, limit } from './config.js'
 
 export interface Box {
   id: string
@@ -15,6 +15,7 @@ export interface Box {
   lease: string
   final: string | null
   phase: number
+  direct: number
 }
 export interface Job {
   id: string
@@ -42,7 +43,8 @@ export const unknown = -1
 export class Store {
   readonly db: DatabaseSync
   readonly dot: string
-  readonly pickle: string
+  readonly pickups = new Map<string, Pickup>()
+  readonly owners: string[]
   readonly hashKey: Buffer
   constructor(readonly cfg: Config) {
     mkdirSync(cfg.state, { recursive: true, mode: 0o700 })
@@ -56,7 +58,9 @@ export class Store {
     this.db = new DatabaseSync(file)
     this.hashKey = Buffer.from(hkdfSync('sha256', cfg.key, 'mailbox', 'deduplication', 32))
     this.dot = this.hash('principal', cfg.issuer, cfg.resource, cfg.owner, cfg.service)
-    this.pickle = this.hash('principal', cfg.issuer, cfg.resource, cfg.owner, 'pickle')
+    for (const p of cfg.pulls)
+      this.pickups.set(this.hash('principal', cfg.issuer, cfg.resource, cfg.owner, p.service), p)
+    this.owners = [this.dot, ...this.pickups.keys()]
     this.db
       .exec(`PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS identity (check_key TEXT NOT NULL);
@@ -82,6 +86,8 @@ export class Store {
       this.db.close()
       throw new Error('mailbox state key mismatch')
     }
+    if (!this.one("SELECT 1 FROM pragma_table_info('boxes') WHERE name='direct'"))
+      this.db.exec('ALTER TABLE boxes ADD COLUMN direct INTEGER NOT NULL DEFAULT 0')
   }
   one<T>(query: string, ...args: SQLInputValue[]) {
     return this.db.prepare(query).get(...args) as T | undefined
@@ -127,7 +133,8 @@ export class Store {
     return this.one<Box>('SELECT * FROM boxes WHERE id=? AND owner=?', rid, owner)
   }
   job(id: string) {
-    return this.one<Job>('SELECT * FROM work WHERE id=? AND owner IN (?,?)', id, this.dot, this.pickle)
+    const job = this.one<Job>('SELECT * FROM work WHERE id=?', id)
+    return job && this.owners.includes(job.owner) ? job : undefined
   }
   queue(rid: string, kind: Job['kind'], text: string, now: number, owner = this.dot) {
     const digest = this.hash(rid, kind, text)
@@ -143,12 +150,12 @@ export class Store {
     else this.run('INSERT INTO jobs(id,rid,kind,digest,body,due) VALUES(?,?,?,?,?,?)', ...args)
     return this.job(id)!
   }
-  register(rid: string, service: string, text: string, now: number, verified?: Sub, deadline?: number) {
+  register(rid: string, service: string, text: string, now: number, verified?: Sub, deadline?: number, direct = false) {
     return this.atom(() => {
-      const pull = service === 'pickle' && !!this.cfg.pickle && deadline !== undefined
+      const owner = this.hash('principal', this.cfg.issuer, this.cfg.resource, this.cfg.owner, service)
+      const pull = this.pickups.get(owner)?.enabled && deadline !== undefined
       if (!pull && service !== this.cfg.service) return 403
-      const owner = pull ? this.pickle : this.dot
-      const sig = this.hash(rid, service, text),
+      const sig = direct ? this.hash(rid, service, text, 'direct') : this.hash(rid, service, text),
         old = this.one<Box>('SELECT * FROM boxes WHERE id=?', rid)
       if (old) return old.owner === owner && old.sig === sig ? 202 : 409
       if (pull) {
@@ -158,7 +165,7 @@ export class Store {
         if (!s || s.expires <= now || s.lease !== verified?.lease || s.ref !== verified.ref) return 403
       }
       this.run(
-        'INSERT INTO boxes(id,owner,service,sig,body,at,expires,lease) VALUES(?,?,?,?,?,?,?,?)',
+        'INSERT INTO boxes(id,owner,service,sig,body,at,expires,lease,direct) VALUES(?,?,?,?,?,?,?,?,?)',
         rid,
         owner,
         service,
@@ -167,21 +174,22 @@ export class Store {
         now,
         pull ? deadline : now + limit,
         verified?.lease ?? '',
+        Number(direct),
       )
       if (!pull) this.queue(rid, 'wake', '', now)
       return 202
     })
   }
-  pull(now: number) {
+  pull(now: number, owner: string) {
     return this.atom(() => {
       const b = this.one<Box>(
         `SELECT * FROM boxes WHERE owner=? AND phase=0 AND final IS NULL AND expires>?
          ORDER BY expires,at,id LIMIT 1`,
-        this.pickle, now,
+        owner, now,
       )
       if (!b?.body) return
       this.queue(b.id, 'progress', 'Picked up', now, b.owner)
-      return { request_id: b.id, text: this.open(b.id, b.body) }
+      return { request_id: b.id, text: this.open(b.id, b.body), direct: b.direct === 1 }
     })
   }
   intent(
@@ -191,11 +199,11 @@ export class Store {
     now: number,
     owner = this.dot,
   ): Job | number {
-    if (owner === this.pickle && kind !== 'final') return 403
-    if (kind === 'publish') return this.queue(rid, kind, text, now)
+    if (kind === 'publish') return this.queue(rid, kind, text, now, owner)
+    if (owner !== this.dot && kind !== 'final') return 403
     const b = this.box(rid, owner)
     if (!b) return 404
-    if (owner === this.pickle && !this.one("SELECT 1 FROM work WHERE owner=? AND rid=? AND kind='progress'", owner, rid)) return 404
+    if (owner !== this.dot && !this.one("SELECT 1 FROM work WHERE owner=? AND rid=? AND kind='progress'", owner, rid)) return 404
     const sig = this.hash(rid, kind, text)
     if (b.final !== null) {
       if (kind !== 'final') return 410
