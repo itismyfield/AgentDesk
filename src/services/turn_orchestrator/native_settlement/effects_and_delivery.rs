@@ -8,6 +8,7 @@ use serde_json::Value;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EffectReason {
     Outcome,
+    Unanswered,
     ClassifierRefused {
         notice_key: String,
     },
@@ -50,8 +51,10 @@ impl EffectCapture {
         matches!(
             outcome.disposition,
             Disposition::Cancelled | Disposition::Withdrawn
-        ) && self.reason == EffectReason::Outcome
-            && (cleared || self.proof.is_some())
+        ) && matches!(
+            self.reason,
+            EffectReason::Outcome | EffectReason::Unanswered
+        ) && (cleared || self.proof.is_some())
     }
 
     fn validate(&self, channel: u64, input: &Attempt, outcome: Outcome) -> Result<(), Refusal> {

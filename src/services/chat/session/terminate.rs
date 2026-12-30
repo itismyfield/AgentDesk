@@ -976,10 +976,9 @@ async fn settle_owned_termination(
         if turn.is_none() {
             return Err(failure("native terminated turn is unconfirmed".into()));
         }
-        owner.cancel_owned(&id).await.map_err(failure)?;
         shared
             .native_effects()
-            .drive(&owner, &id)
+            .finish_termination(&owner, &id)
             .await
             .map_err(failure)?;
         return Ok(true);

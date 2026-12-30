@@ -16,6 +16,7 @@ use crate::services::chat::{marks::TurnViewTarget, receipt_settle};
 use crate::services::tui_input::human_frame::history::v2::native::{
     Disposition as LegacyDisposition, proof::Evidence,
 };
+use crate::services::turn_orchestrator::PendingQueueItem;
 use crate::services::turn_orchestrator::native_settlement::{
     Attempt, AttemptId, Command, Control, Disposition, EffectCapture, EffectClaim,
     EffectConfirmation, EffectReason, EffectStep, OriginalGroup, Outcome,
@@ -122,10 +123,7 @@ pub fn capture_evidence(
     } else {
         None
     };
-    let reason = detected.map_or(EffectReason::Outcome, |notice_key| {
-        EffectReason::ClassifierRefused { notice_key }
-    });
-    let disposition = if matches!(&reason, EffectReason::ClassifierRefused { .. }) {
+    let disposition = if detected.is_some() {
         Disposition::Cancelled
     } else {
         match evidence.disposition {
@@ -138,6 +136,15 @@ pub fn capture_evidence(
                 return Err("operator control requires a durable intent".into());
             }
         }
+    };
+    let reason = if let Some(notice_key) = detected {
+        EffectReason::ClassifierRefused { notice_key }
+    } else if attribution.owning_episode.is_none()
+        && matches!(disposition, Disposition::Cancelled | Disposition::Failed)
+    {
+        EffectReason::Unanswered
+    } else {
+        EffectReason::Outcome
     };
     let captured = (disposition.ran() && attribution.owning_episode.is_some())
         .then(|| CompletionPayload::capture_digest(evidence))
@@ -257,6 +264,12 @@ fn terminal_outcome(disposition: Disposition) -> TerminalOutcome {
     }
 }
 
+pub(super) enum EffectProgress {
+    Settled,
+    Pending,
+    NoticePending(EffectStep, String),
+}
+
 pub struct NativeEffectPorts<'a> {
     pub(super) shared: &'a Arc<SharedData>,
 }
@@ -268,6 +281,68 @@ impl SharedData {
 }
 
 impl NativeEffectPorts<'_> {
+    pub(super) async fn untold_inputs(
+        &self,
+        channel: ChannelId,
+        only: Option<String>,
+    ) -> Result<Vec<(String, Vec<PendingQueueItem>)>, String> {
+        let shared = self.shared;
+        let mailbox = shared.mailbox(channel);
+        let persistence = shared.queue_persistence_context(&shared.provider);
+        mailbox.v2_ensure_channel(&persistence, channel).await?;
+        mailbox
+            .v2_request(move |slot| {
+                let queue = slot.as_mut().ok_or("native queue unavailable")?;
+                queue.recover()?;
+                use crate::services::turn_orchestrator::queued_head::HeadPhase;
+                let head = queue.snapshot.head_injection.iter().filter_map(|input| {
+                    let key = &input.attempt.as_ref()?.nonce;
+                    (only.as_ref() == Some(key) && input.phase != HeadPhase::Reserved)
+                        .then(|| (key.clone(), input.members().cloned().collect()))
+                });
+                let held = queue.snapshot.retained_inputs.iter().rev();
+                Ok(held
+                    .filter_map(|entry| {
+                        let key = entry.untold_native()?;
+                        if only.as_ref().is_some_and(|wanted| wanted != &key) {
+                            return None;
+                        }
+                        Some((key, entry.input.members().cloned().collect::<Vec<_>>()))
+                    })
+                    .chain(head)
+                    .collect())
+            })
+            .await
+    }
+
+    async fn notify_unanswered(
+        &self,
+        claim: &EffectClaim,
+        original: &OriginalGroup,
+    ) -> Result<Option<String>, String> {
+        let channel = ChannelId::new(claim.channel());
+        let inputs = self
+            .untold_inputs(channel, Some(claim.attempt().key.clone()))
+            .await?;
+        let mut failure = None;
+        for (_, items) in inputs {
+            for source in original.1.iter().flat_map(|member| &member.sources) {
+                let message = source.message_id;
+                let item = items.iter().find(|item| {
+                    item.message_id == message || item.source_message_ids.contains(&message)
+                });
+                if let Err(error) = self
+                    .shared
+                    .unanswered_input_notice(channel, message, item.cloned())
+                    .await
+                {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        Ok(failure)
+    }
+
     pub async fn drive(&self, channel: &ChannelOwner, id: &AttemptId) -> Result<bool, String> {
         self.drive_execution(channel, id, false).await
     }
@@ -278,12 +353,29 @@ impl NativeEffectPorts<'_> {
         id: &AttemptId,
         ended: bool,
     ) -> Result<bool, String> {
+        match self.drive_effects(channel, id, ended).await? {
+            EffectProgress::Settled => Ok(true),
+            EffectProgress::Pending => Ok(false),
+            EffectProgress::NoticePending(EffectStep::ReleaseLease, detail) => {
+                tracing::warn!(attempt = %id.key, %detail, "native resend notice pending");
+                Ok(false)
+            }
+            EffectProgress::NoticePending(_, detail) => Err(detail),
+        }
+    }
+
+    pub(super) async fn drive_effects(
+        &self,
+        channel: &ChannelOwner,
+        id: &AttemptId,
+        ended: bool,
+    ) -> Result<EffectProgress, String> {
         let _driver = channel.drive.lock().await;
         loop {
-            let (claim, original, channel_id) = {
+            let (claim, original, channel_id, cleared) = {
                 let mut owner = channel.lock().await;
                 let Some(input) = owner.settlement().attempt(id) else {
-                    return Ok(false);
+                    return Ok(EffectProgress::Pending);
                 };
                 let attr = input
                     .attribution
@@ -318,37 +410,59 @@ impl NativeEffectPorts<'_> {
                             self.wake(channel_id, message).await;
                         }
                     }
-                    return Ok(retired || ready);
+                    return Ok(if retired || ready {
+                        EffectProgress::Settled
+                    } else {
+                        EffectProgress::Pending
+                    });
                 }
                 if !owner.settlement().effect_ready(id) {
-                    return Ok(false);
+                    return Ok(EffectProgress::Pending);
                 }
                 let claim = owner
                     .claim_effect(id)
                     .await
                     .map_err(|error| format!("{error:?}"))?
                     .ok_or("committed native effect claim missing")?;
-                (claim, original, channel_id)
+                let cleared = owner
+                    .settlement()
+                    .clear_fence()
+                    .is_some_and(|fence| fence.covers(id));
+                (claim, original, channel_id, cleared)
             };
-            let result = if ended
+            let step = claim.step();
+            let can_receive = matches!(step, EffectStep::TerminalReceipt | EffectStep::ObserveAck);
+            let closing = matches!(step, EffectStep::ReleaseLease | EffectStep::ObserveAck);
+            let pending = if closing
+                && !cleared
+                && claim.capture().reason == EffectReason::Unanswered
+                && !ops_episode(claim.episode())
+            {
+                self.notify_unanswered(&claim, &original).await?
+            } else {
+                None
+            };
+            if step == EffectStep::ObserveAck
+                && let Some(detail) = pending
+            {
+                return Ok(EffectProgress::NoticePending(step, detail));
+            }
+            let result = if pending.is_some() {
+                super::native_control::release_lease(self.shared, &claim, &original, ended, true)
+                    .await?
+            } else if ended
                 && matches!(
-                    claim.step(),
+                    step,
                     EffectStep::WithdrawalNotice | EffectStep::CloseRefusal
-                ) {
+                )
+            {
                 EffectConfirmation::Done
             } else {
                 self.run(&claim, channel, &original, ended).await?
             };
-            if matches!(
-                claim.step(),
-                EffectStep::ObserveAck | EffectStep::ReleaseLease
-            ) {
+            if closing && pending.is_none() {
                 self.settle_original(channel_id, original, false).await?;
             }
-            let can_receive = matches!(
-                claim.step(),
-                EffectStep::TerminalReceipt | EffectStep::ObserveAck
-            );
             if !ended
                 && can_receive
                 && claim.outcome().disposition == Disposition::Executed
@@ -360,10 +474,12 @@ impl NativeEffectPorts<'_> {
                 let mut state = channel.lock().await;
                 let released = result == EffectConfirmation::LeaseReleased && !claim.superseded();
                 let target = claim.episode().map(|e| (e.user_message_id, e.generation));
-                state
-                    .ack_effect(claim, result)
-                    .await
-                    .map_err(|error| format!("{error:?}"))?;
+                if pending.is_none() {
+                    state
+                        .ack_effect(claim, result)
+                        .await
+                        .map_err(|error| format!("{error:?}"))?;
+                }
                 if released
                     && let Some((message, generation)) = target
                     && let Some(input) = state.settlement().attempt(id)
@@ -374,6 +490,9 @@ impl NativeEffectPorts<'_> {
                 }
                 !ended && can_receive && state.has_pending_reactions()
             };
+            if let Some(detail) = pending {
+                return Ok(EffectProgress::NoticePending(step, detail));
+            }
             if drain
                 && let Some(owner) = self
                     .shared
@@ -548,7 +667,8 @@ impl NativeEffectPorts<'_> {
                 Ok(Confirm::Done)
             }
             Step::ReleaseLease => {
-                super::native_control::release_lease(self.shared, claim, original, ended).await
+                super::native_control::release_lease(self.shared, claim, original, ended, false)
+                    .await
             }
         }
     }

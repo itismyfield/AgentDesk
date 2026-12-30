@@ -246,9 +246,7 @@ impl Rollout {
         ended: bool,
     ) -> Analysis {
         let mut analysis = Analysis::default();
-        let mut opened = std::collections::HashSet::new();
         for (fact, id, run) in self.bound() {
-            let joined = !opened.insert(id);
             let mut matches = registrations.iter().filter(|r| {
                 r.matches(binding)
                     && !r.not_sent
@@ -268,7 +266,7 @@ impl Rollout {
             }
             let answered = run
                 .answer
-                .filter(|answer| ended && joined && answer.0 >= fact.range.1)
+                .filter(|answer| (ended || run.end.is_some()) && answer.0 >= fact.range.1)
                 .map(|answer| (answer, Disposition::Executed));
             let closed = match &run.end {
                 Some((_, Disposition::Executed)) => run.end.clone(),
