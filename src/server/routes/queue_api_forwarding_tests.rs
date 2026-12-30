@@ -188,7 +188,10 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use adk_chat::services::chat::{
         make_shared_data_for_tests_with_storage,
-        stop::{CommandStop, begin_user_stop, judged_stop::begin_slash_stop},
+        stop::{
+            CommandStop, begin_user_stop,
+            judged_stop::{ChannelStop, begin_slash_stop},
+        },
     };
     use serde_json::json;
     use std::{num::NonZeroU64, path::Path, process::Stdio};
@@ -597,6 +600,31 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
     let (slash, prior_token) = begin_slash_stop(&restarted, &provider, channel).await;
     assert!(matches!(slash, CommandStop::HostRefused));
     assert!(prior_token.is_none());
+    assert!(restarted.mailbox_peek(channel).is_none());
+    let recovered = restarted.mailbox(channel);
+    let queue = adk_chat::services::chat::queue_dispatch::persistence_context(
+        &restarted, &provider, channel,
+    );
+    recovered.v2_ensure_channel(&queue, channel).await.unwrap();
+    let follow_up = crate::services::turn_orchestrator::test_support::queue_item(
+        channel.get(),
+        message + 9,
+        7,
+        5,
+        "follow-up",
+    );
+    recovered
+        .v2_admit_ticket(follow_up, "follow-up".into())
+        .await
+        .unwrap();
+    let front = recovered.try_snapshot().await.unwrap();
+    assert!(front.cancel_token.is_none());
+    let source = front.v2_front.as_ref().unwrap().source;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let forwarded =
+        ChannelStop::hosted_user_stop(&restarted, &provider, channel, Some(until)).await;
+    assert!(matches!(forwarded, Some(CommandStop::HostRefused)));
+    assert_eq!(recovered.snapshot().await.v2_front.unwrap().source, source);
     sqlx::query("UPDATE sessions SET active_turn_nonce=$2 WHERE session_key=$1")
         .bind(key)
         .bind(third.nonce.to_string())
@@ -633,7 +661,14 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
     );
     let kept: Value = serde_json::from_slice(&std::fs::read(&journal_path).unwrap()).unwrap();
     assert_eq!(kept, journal);
-    assert!(restarted.mailbox_peek(channel).is_none());
+    let after = recovered.try_snapshot().await.unwrap();
+    assert_eq!(after.queue_depth(), front.queue_depth());
+    assert_eq!(after.v2_front.unwrap().source, source);
+    let waiting = recovered
+        .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.clone()))
+        .await
+        .unwrap();
+    assert!(waiting.iter().any(|item| item.message_id == message + 9));
 
     let mut stops = 3;
     if provider == crate::domain::provider::ProviderKind::Antigravity {
