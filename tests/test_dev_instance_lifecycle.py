@@ -498,6 +498,10 @@ sys.exit({exit_code})
     def test_runtime_witness_refusal_reports_the_health_failure_reason(self):
         from scripts.dev_instance import identity, keeper
         digest = self.binary_fixture()
+        self.binary.with_name("tmux").touch(mode=0o700)
+        binary = str(self.binary)
+        spec = dict(postgres_bin=binary, initdb_bin=binary, psql_bin=binary, hc_bin=binary,
+                    startup_timeout=1, stop_grace=.1, max_aux=3, pg_pool=4, pg_reserve=1)
         child = mock.Mock(pid=313131, returncode=0)
         child.poll.return_value = child.wait.return_value = 0
         process = mock.Mock()
@@ -513,14 +517,13 @@ sys.exit({exit_code})
         with (
             mock.patch.object(lifecycle, "initial_frame", return_value=({}, None)),
             mock.patch.object(identity, "probe", return_value=[]),
-            mock.patch.object(lifecycle, "resource_spec", return_value={"startup_timeout": 1, "stop_grace": .1}),
             mock.patch.object(keeper, "launch", return_value=(process, mock.Mock())),
             mock.patch.object(keeper, "receive", side_effect=[ready, closed]),
             mock.patch.object(keeper, "send"),
             mock.patch.object(identity, "wait_health", side_effect=InstanceError(reason)),
             self.assertRaises(InstanceError) as refused,
         ):
-            self.supervise(digest, spawn=launch, resources={})
+            self.supervise(digest, spawn=launch, resources=spec)
         self.assertEqual(str(refused.exception), f"runtime witness verification refused: {reason}")
         tail = getattr(refused.exception, "gateway_log_tail", [])
         self.assertEqual(len(tail), 40)
@@ -973,14 +976,17 @@ class ResourceAuthorityTests(ResourceFixture):
                 owner.start()
         spawn.assert_not_called()
 
-    def test_instance_owns_only_postgres_and_hc_even_with_tmux_available(self):
+    def test_instance_rejects_capacity_for_a_different_path(self):
         (self.scratch / "tmux").touch(mode=0o700)
-        with mock.patch("scripts.dev_instance.manifest.provider_runtime_path", return_value=str(self.scratch)):
-            self.spec["max_aux"] = 3
-            with self.assertRaisesRegex(InstanceError, "resource capacity"):
-                self.owner()
-            self.spec["max_aux"] = 2
-            self.assertEqual(self.owner().witness()["resources"], [])
+        for directory, valid, invalid in ((self.base, 2, 3), (self.scratch, 3, 2)):
+            with self.subTest(directory=directory), mock.patch(
+                "scripts.dev_instance.manifest.provider_runtime_path", return_value=str(directory)
+            ):
+                self.spec["max_aux"] = invalid
+                with self.assertRaisesRegex(InstanceError, "resource capacity"):
+                    self.owner()
+                self.spec["max_aux"] = valid
+                self.assertEqual(self.owner().witness()["resources"], [])
 
     def test_unreaped_handle_is_retained_as_pending(self):
         owner = self.owner()
