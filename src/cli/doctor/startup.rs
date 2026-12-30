@@ -241,18 +241,20 @@ fn write_startup_doctor_artifact(
     ));
     let json = serde_json::to_string_pretty(&payload)
         .map_err(|error| format!("serialize startup doctor artifact: {error}"))?;
-    fs::write(&tmp_path, json)
-        .map_err(|error| format!("write startup doctor tmp {}: {error}", tmp_path.display()))?;
-    if replacing_skip {
-        let _ = fs::remove_file(&artifact_path);
-    }
-    fs::rename(&tmp_path, &artifact_path).map_err(|error| {
-        format!(
-            "commit startup doctor artifact {} -> {}: {error}",
-            tmp_path.display(),
-            artifact_path.display()
-        )
-    })?;
+    let mut tmp = fs::File::create_new(&tmp_path)
+        .map_err(|error| format!("create startup doctor tmp {}: {error}", tmp_path.display()))?;
+    let written = tmp.write_all(json.as_bytes());
+    drop(tmp);
+    written
+        .and_then(|()| fs::rename(&tmp_path, &artifact_path))
+        .map_err(|error| {
+            let _ = fs::remove_file(&tmp_path);
+            format!(
+                "commit startup doctor artifact {} -> {}: {error}",
+                tmp_path.display(),
+                artifact_path.display()
+            )
+        })?;
     Ok(Some(artifact_path))
 }
 

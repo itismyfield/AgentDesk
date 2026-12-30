@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::anchor_bindings::FILE as ANCHOR_BINDINGS_FILE;
+use super::ANCHOR_BINDINGS_FILE;
 use super::rotation::{BOUNDARY_FILE, BindingPublication, Rotation};
 use super::spool::{self, source_key};
 use super::{
@@ -313,11 +313,15 @@ impl ChannelStore {
             durable::sweep_tmp(&stage)?;
             let ledger = durable::LockedFile::try_lock(File::open(dir.join(LEDGER_FILE))?)?;
             let (from, to) = (serde_json::to_value(old)?, serde_json::to_value(new)?);
+            let mut staging = Vec::new();
             for (index, (source, _)) in intent.paths(dir).enumerate() {
                 let file = OpenOptions::new()
                     .write(true)
                     .create_new(true)
                     .open(staged(dir, index))?;
+                staging.push(crate::domain::atomic_write::UnpublishedTemp::new(&staged(
+                    dir, index,
+                )));
                 let mut output = BufWriter::new(file);
                 match index {
                     0 => {
@@ -380,7 +384,13 @@ impl ChannelStore {
                 return Err(damage("transcript moved during source refresh"));
             }
             fsync_parent_dir(&staged(dir, 0))?;
-            publish(dir, &Publication::Refresh(intent))?;
+            let published = publish(dir, &Publication::Refresh(intent));
+            if published.is_ok() || dir.join(INTENT).try_exists().unwrap_or(true) {
+                for file in staging {
+                    file.published();
+                }
+            }
+            published?;
             store.sources = spool::recover_sources(dir, &init, &projected)?.0;
             store.spool_generation += 1;
             store.ledger = projected;

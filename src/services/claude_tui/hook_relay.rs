@@ -529,8 +529,6 @@ fn write_hook_relay_failure_marker(
     request: HookRelayFailureMarkerWriteRequest,
 ) -> Result<(), String> {
     let HookRelayFailureMarkerWriteRequest { marker_dir, marker } = request;
-    std::fs::create_dir_all(&marker_dir)
-        .map_err(|err| format!("create hook relay failure marker dir: {err}"))?;
     let filename = format!(
         "{}-{}-{}-{}.json",
         marker_component(&marker.session_id),
@@ -539,23 +537,18 @@ fn write_hook_relay_failure_marker(
         uuid::Uuid::new_v4().simple()
     );
     let marker_path = marker_dir.join(filename);
-    let temp_path =
-        marker_path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4().simple()));
-    let rendered = serde_json::to_vec(&marker)
+    let rendered = serde_json::to_string(&marker)
         .map_err(|err| format!("serialize hook relay failure marker: {err}"))?;
-    std::fs::write(&temp_path, rendered).map_err(|err| {
-        format!(
-            "write hook relay failure marker temp {}: {err}",
-            temp_path.display()
-        )
-    })?;
-    std::fs::rename(&temp_path, &marker_path).map_err(|err| {
-        let _ = std::fs::remove_file(&temp_path);
-        format!(
-            "publish hook relay failure marker {}: {err}",
-            marker_path.display()
-        )
-    })?;
+    crate::domain::atomic_write::prepare(&marker_path, &rendered)
+        .and_then(|prepared| prepared.publish())
+        .map_err(|failed| {
+            format!(
+                "{} hook relay failure marker {}: {}",
+                failed.stage.prefix(),
+                marker_path.display(),
+                failed.error
+            )
+        })?;
     Ok(())
 }
 

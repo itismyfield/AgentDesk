@@ -108,20 +108,27 @@ const DISCORD_CONTENT_HARD_CAP_UNITS: usize = crate::domain::message_split::DISC
 const DISCORD_CONTENT_LIMIT_ERROR: &str =
     "Invalid Form Body (content: BASE_TYPE_MAX_LENGTH Must be 2000 or fewer in length)";
 
+pub(super) fn content_too_long(status: reqwest::StatusCode, path: &str, code: &str) -> bool {
+    status == reqwest::StatusCode::BAD_REQUEST
+        && path == "content"
+        && code == "BASE_TYPE_MAX_LENGTH"
+}
+
 pub fn classify_discord_post_error(error: serenity::Error) -> DispatchMessagePostError {
     let detail = crate::utils::redact::redact_known_secrets(&error.to_string());
-    let lowered = detail.to_ascii_lowercase();
-    let kind = if detail.contains("BASE_TYPE_MAX_LENGTH")
-        || lowered.contains("2000 or fewer in length")
-        || lowered.contains("length")
-    {
-        DispatchMessagePostErrorKind::MessageTooLong
-    } else {
-        DispatchMessagePostErrorKind::Other
-    };
     if let serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) = &error
         && let Ok(status) = reqwest::StatusCode::from_u16(response.status_code.as_u16())
     {
+        let kind = if response
+            .error
+            .errors
+            .iter()
+            .any(|error| content_too_long(status, &error.path, &error.code))
+        {
+            DispatchMessagePostErrorKind::MessageTooLong
+        } else {
+            DispatchMessagePostErrorKind::Other
+        };
         return DispatchMessagePostError::http(
             kind,
             status,
@@ -129,6 +136,13 @@ pub fn classify_discord_post_error(error: serenity::Error) -> DispatchMessagePos
             detail,
         );
     }
+    let kind = match &error {
+        serenity::Error::Model(serenity::ModelError::MessageTooLong(_))
+        | serenity::Error::Other(DISCORD_CONTENT_LIMIT_ERROR) => {
+            DispatchMessagePostErrorKind::MessageTooLong
+        }
+        _ => DispatchMessagePostErrorKind::Other,
+    };
     DispatchMessagePostError::new(kind, detail).with_unsent(certainly_unsent(&error))
 }
 
@@ -730,6 +744,50 @@ mod tests {
     use crate::domain::message_split::DISCORD_MSG_LIMIT;
     use crate::services::chat::formatting::discord_message_units;
     use poise::serenity_prelude::{CreateActionRow, CreateButton, EditMessage, HttpBuilder};
+
+    #[tokio::test]
+    async fn only_content_max_length_or_local_content_rejection_allows_compaction() {
+        use super::serenity::{Error, ModelError};
+        use crate::services::chat::test_fixtures::discord_http::MockDiscord;
+        use serde_json::json;
+        for (field, code, expected) in [
+            ("content", "BASE_TYPE_MAX_LENGTH", true),
+            ("name", "BASE_TYPE_MAX_LENGTH", false),
+            ("content", "BASE_TYPE_MIN_LENGTH", false),
+        ] {
+            let mock = MockDiscord::start_with(std::sync::Arc::new(move |_, _| {
+                Some((
+                    400,
+                    json!({
+                        "code":50035,"message":"Invalid Form Body","errors":{(field):{
+                            "_errors":[{"code":code,"message":"Must be 100 or fewer in length"}]}}
+                    }),
+                ))
+            }))
+            .await;
+            let error = super::post_message(
+                &mock.http,
+                ChannelId::new(7354),
+                super::text_message(None).content("body"),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                super::classify_discord_post_error(error).is_length_error(),
+                expected
+            );
+        }
+        for (error, expected) in [
+            (Error::Other(DISCORD_CONTENT_LIMIT_ERROR), true),
+            (ModelError::MessageTooLong(1).into(), true),
+            (Error::Other("timeout reading content-length"), false),
+        ] {
+            assert_eq!(
+                super::classify_discord_post_error(error).is_length_error(),
+                expected
+            );
+        }
+    }
 
     #[tokio::test]
     async fn stopped_answer_keeps_one_body_in_the_card_and_on_text_fallback() {

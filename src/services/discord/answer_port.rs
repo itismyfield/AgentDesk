@@ -375,6 +375,7 @@ impl DiscordPort for GatewayPort {
         channel: u64,
         caption: String,
         origin: Option<output::Artifact>,
+        reply_to: Option<u64>,
         bytes: Vec<u8>,
         filename: String,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
@@ -390,7 +391,7 @@ impl DiscordPort for GatewayPort {
                     return PostOutcome::Withheld(format!("attachment transport: {reason:?}"));
                 }
             };
-            attachment::post(&transport, channel, payload, bytes, filename).await
+            attachment::post(&transport, channel, payload, reply_to, bytes, filename).await
         };
         owner_guarded(self.owner.clone(), channel, caption, origin, request)
     }
@@ -565,6 +566,7 @@ mod tests {
                 CHANNEL,
                 "caption".into(),
                 None,
+                Some(71),
                 image.to_vec(),
                 "sample.png".into(),
             ),
@@ -580,6 +582,7 @@ mod tests {
             b"payload_json".as_slice(),
             br#""flags":4"#,
             b"caption",
+            br#""message_id":"71""#,
             b"files[0]",
             b"sample.png",
             image,
