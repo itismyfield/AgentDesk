@@ -300,7 +300,8 @@ async fn read_channel_messages(
     params: &MessagesQuery,
     message_read_channel_ids: &[NonZeroU64],
 ) -> AppResult<Reply> {
-    let mut query_params = vec![("limit", params.limit.unwrap_or(10).min(100).to_string())];
+    let limit = params.limit.unwrap_or(10).min(100);
+    let mut query_params = vec![("limit", limit.to_string())];
     for (key, value) in [("before", &params.before), ("after", &params.after)] {
         if let Some(raw) = value.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             if !raw.bytes().all(|c| c.is_ascii_digit()) || raw.parse::<NonZeroU64>().is_err() {
