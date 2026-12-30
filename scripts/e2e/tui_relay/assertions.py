@@ -14,6 +14,7 @@ import os
 import re
 from typing import Any, Sequence
 
+from .message_text import diagnostic_text, strip_operational_alert_origin
 from .tool_cards import is_tool_card, tool_card_body
 from .turn_summary import TURN_SUMMARY_PATTERN, is_turn_summary, turn_summary_body
 from .status_chrome import no_status_chrome, turn_summary_after_body
@@ -148,25 +149,6 @@ def is_our_send(message: dict[str, Any]) -> bool:
 
 # The direct-input notice quotes the injected text, so it is never a provider body.
 DIRECT_INPUT_NOTICE = re.compile(r"^(?:터미널에 직접 주입된 입력 \(tmux : `[^`]+`\):|-# ⌨️ )")
-_OPERATIONAL_ALERT_ORIGIN = "[origin=operational_alert]"
-_HIDDEN_OPERATIONAL_ALERT_ORIGIN = "".join(
-    "\u200c" if bit == "1" else "\u200b"
-    for byte in _OPERATIONAL_ALERT_ORIGIN.encode() for bit in f"{byte:08b}"
-)
-
-
-def strip_operational_alert_origin(body: str) -> tuple[str, bool]:
-    """Recognize only the producer's exact prefix, including Discord subtext."""
-    prefix = "-# " if body.startswith("-# ") else ""
-    content = body[len(prefix):]
-    for origin in (_OPERATIONAL_ALERT_ORIGIN, _HIDDEN_OPERATIONAL_ALERT_ORIGIN):
-        if content.startswith(origin):
-            return prefix + content[len(origin):].lstrip(), True
-    return body, False
-
-
-def diagnostic_text(body: str) -> str:
-    return re.sub(r"[\u200b-\u200f\u2060-\u2064\ufeff]", "", body)
 
 
 def provider_bot_id(provider: str) -> str:
