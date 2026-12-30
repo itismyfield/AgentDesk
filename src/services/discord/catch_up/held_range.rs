@@ -3,10 +3,13 @@ use poise::serenity_prelude::Message;
 use super::api::FetchError;
 use super::{CATCH_UP_FETCH_LIMIT, CatchUpFetchRequest};
 
-pub(super) async fn complete(
-    mut fetch: impl AsyncFnMut(CatchUpFetchRequest) -> Result<Vec<Message>, FetchError>,
+pub(super) async fn complete<Fut>(
+    mut fetch: impl FnMut(CatchUpFetchRequest) -> Fut + Send,
     mut messages: Vec<Message>,
-) -> Result<Vec<Message>, FetchError> {
+) -> Result<Vec<Message>, FetchError>
+where
+    Fut: Future<Output = Result<Vec<Message>, FetchError>> + Send,
+{
     if messages.len() < usize::from(CATCH_UP_FETCH_LIMIT) {
         return Ok(messages);
     }
