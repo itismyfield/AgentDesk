@@ -182,9 +182,11 @@ impl DiscordPort for FakePort {
         channel: u64,
         caption: String,
         _: Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
+        reply_to: Option<u64>,
         bytes: Vec<u8>,
         filename: String,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
+        self.reply_to.lock().unwrap().push(reply_to);
         self.attachments.lock().unwrap().push((filename, bytes));
         self.post(channel, caption)
     }

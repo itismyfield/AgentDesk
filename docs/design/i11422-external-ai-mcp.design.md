@@ -78,3 +78,16 @@ remote_agent_requests의 request_text와 input_digest를 같은 행에 저장한
 지원 문서는 연결 기능 존재의 근거이며 사용자의 실제 계정 권한, 현재 IdP 호환성, 실물 왕복은 미확인. 그록봇·피클·뮤즈 비공식 경로는 조사·구현 범위 밖.
 
 2026-12-28에 [Gemini 맞춤 앱 안내](https://support.google.com/gemini/answer/17209137)와 [Google OAuth 안내](https://developers.google.com/connected-apps/mcp/oauth)를 다시 확인했다. Gemini는 쓰기 도구인 submit_work를 호출할 때마다 사용자에게 확인을 받는다. 에이전트 실행은 별도로 Decision 포럼에서 소유자가 승인한다.
+
+## 피클과 뮤즈
+
+2026-12-30에 공개 약관을 확인했다. 두 앱 모두 실제 계정으로 AgentDesk 우편함을 통해 일을 주고받을 수 있는지는 확인하지 못했다.
+
+| 서비스 | 일을 보내는 방법 | 답을 받는 방법 | 약관상 제한 |
+|---|---|---|---|
+| [피클](https://www.pickle.com/ko) | `ask-external --service pickle`로 일을 맡긴다. [앱에 지시문을 넣어](../../sidecars/remote-agent-mailbox/README.md#피클-앱에-붙여-넣을-글) 처음에는 10분마다 `POST /pickle/pull`로 한 건씩 가져오도록 한다. | 답변 기한은 서버가 일을 접수한 때부터 40분이다. 앱이 `POST /pickle/reply`로 요청 번호와 답을 보내면 원래 명령에서 읽는다. 대기가 끝났으면 `--request-id`로 이어 읽는다. 예약 실행 때 앱이 열쇠를 안전하게 헤더에 넣을 수 있는지는 미확인이다. | [피클 이용약관 제8조](https://pickle.com/terms-of-service)는 공식 앱 밖에서 피클에 접속하거나 데이터를 긁어 모으거나 보안·사용 제한을 우회하는 행위를 금지한다. 방문할 사이트가 자동 접근을 허용하는지도 확인해야 한다. |
+| [메타 뮤즈](https://ai.meta.com/muse/) | 앱이나 WhatsApp 대화에서 일을 맡긴다. [예약 작업](https://muse.ai/blog/how-we-designed-muse)도 지원한다. | 같은 대화에서 답을 읽는다. AgentDesk에서 답을 받는 연결은 없다. | [Muse 추가 서비스 약관](https://muse.ai/terms) 제4조 ‘제한’은 자동화 사실을 숨기려고 여러 시스템의 동작을 연결하거나 AI 에이전트를 조작·통제하려는 지침을 웹사이트나 콘텐츠에 심는 행위를 금지한다. |
+
+뮤즈의 2026-12-22 시행 약관 제4조에서 외부 프로그램의 앱 자동 조작을 일괄 금지하는 문구는 찾지 못했다. 미국·캐나다에 적용되는 제19조 ‘분쟁’은 무단 이용의 예로 자동화된 방법을 들며 중재 예외를 정한다. 예약 기능이 있다는 이유로 외부 자동 조작까지 허용된다고 볼 수는 없다.
+
+제7조 ‘사용자 진술 및 보증’은 사람이 작업을 감독하고 검토해 잘못을 바로잡도록 요구한다. [메타의 권한 및 승인 안내](https://www.meta.com/en-gb/help/superintelligence/1385290430137537/)에서 접근 범위와 승인 방식을 확인할 수 있다.

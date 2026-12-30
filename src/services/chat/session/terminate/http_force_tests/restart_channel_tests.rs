@@ -307,10 +307,22 @@ fn terminal_child(
 
 async fn terminal_node(
     rig: &hosted::P11TerminationRig,
-    [hc, rex]: &Cores,
+    cores: &Cores,
     parent: Option<u64>,
 ) -> (Node, impl Drop) {
-    let node = Node::bind(rig, hosted::HostedState::Bound, None).await;
+    let (node, hosts) = bound_hc_node(rig, cores, parent, 0).await;
+    node.start(51, "terminal-turn").await;
+    (node, hosts)
+}
+
+async fn bound_hc_node(
+    rig: &hosted::P11TerminationRig,
+    [hc, rex]: &Cores,
+    parent: Option<u64>,
+    generation: u64,
+) -> (Node, impl Drop) {
+    let bound = Some(hosted::HostedState::Bound);
+    let node = Node::bind_booted(rig, bound, None, &ProviderKind::Claude, generation).await;
     seed_selector(&node).await;
     let row = (&*node.shared.token_hash, &*node.key);
     let mut record = rig.record_as(row, hosted::HostedState::Bound, "claude");
@@ -320,7 +332,6 @@ async fn terminal_node(
         hc.thread_installer((hosted::NODE, &parent, &ProviderKind::Claude), &[rex])();
     }
     install_owner(&node).await;
-    node.start(51, "terminal-turn").await;
     (node, hosts)
 }
 
@@ -1590,7 +1601,6 @@ async fn clear_before_seed(
             .iter()
             .all(|text| !text.contains("새 세션으로 시작해요")
                 && !text.contains("인사말을 대기열에 등록")
-                && !text.contains(restart::GREETING_STARTED)
                 && !text.contains(&restart::hosted::greeting(SeedStatus::Settled))),
         "no successful restart is reported: {response:?}"
     );
@@ -2481,6 +2491,19 @@ fn recover_receipted_join(name: &str, clear: bool) {
         assert_eq!(kept["input"]["phase"], "may_have_sent");
         assert_eq!(kept["disposition"], "native_held");
         assert_eq!(kept["reason"]["kind"], "unconfirmed");
+        let (discord, server) = refusing_gateway(&node).await;
+        if !clear {
+            writer_check(&node).await;
+            assert_notices(&discord, 0);
+            assert!(
+                retained(&node)
+                    .await
+                    .iter()
+                    .any(|(text, _)| text == "second")
+            );
+            assert!(items(&node).await.is_empty());
+        }
+        discord.allow_channel(CHANNEL);
         if clear {
             let report = clear_channel_session_state(
                 turn_io(&http),
@@ -2494,7 +2517,8 @@ fn recover_receipted_join(name: &str, clear: bool) {
             assert!(report.confirmed(), "{report:?}");
             assert_eq!(report.discarded_count(), Some(0));
         } else {
-            assert!(writer_check(&node).await);
+            writer_check(&node).await;
+            told_once(&discord);
         }
         assert!(retained(&node).await.is_empty());
         let held = node.shared.clone();
@@ -2515,6 +2539,22 @@ fn recover_receipted_join(name: &str, clear: bool) {
         );
         let original = serde_json::from_value(kept["input"]["original"].clone()).unwrap();
         assert_join_not_replayed(&node, original).await;
+        assert_notices(&discord, usize::from(!clear));
+        if !clear {
+            assert!(
+                discord
+                    .channel_posts
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(channel, text)| {
+                        *channel == CHANNEL
+                            && text.contains("이 글에 대한 답을 마치지 못했어요")
+                            && text.contains("second")
+                    })
+            );
+        }
+        server.abort();
         assert_eq!(
             rig.writes(),
             [(hosted::SINGLE_PANE_TERMINATION.to_owned(), at.pane_id)]
@@ -2575,14 +2615,18 @@ async fn refusing_gateway(
 }
 
 fn told_once(discord: &discord_mock::DiscordMockState) {
+    assert_notices(discord, 1);
+}
+
+fn assert_notices(discord: &discord_mock::DiscordMockState, count: usize) {
     let posts = discord.channel_posts.lock().unwrap();
     let told = posts
         .iter()
-        .filter(|(_, text)| text.contains("대화를 옮기느라 답을 받지 못했어요"));
+        .filter(|(_, text)| text.contains("이 글에 대한 답을 마치지 못했어요"));
     assert_eq!(
         told.count(),
-        1,
-        "only the answered input is told to resend: {posts:?}"
+        count,
+        "only unanswered inputs should have a resend notice: {posts:?}"
     );
 }
 
@@ -2847,7 +2891,7 @@ fn a_switched_card_input_is_offered_once_and_the_next_message_starts_pg() {
         let sent = discord.requests_for(CHANNEL);
         let notices: Vec<_> = sent
             .iter()
-            .filter(|r| r.starts_with("POST ") && r.contains("대화를 옮기느라"))
+            .filter(|r| r.starts_with("POST ") && r.contains("이 글에 대한 답을 마치지 못했어요"))
             .collect();
         assert_eq!(
             *launched.lock().unwrap(),
@@ -3030,6 +3074,98 @@ async fn left_rex(node: &Node, [_, rex]: &Cores, told: &[String]) {
     assert!(!rex.world().sessions[0].live);
     assert!(test_turn::active(&node.shared, channel()).await.is_none());
     end_switch(CHANNEL, false);
+}
+
+enum FirstPost {
+    Open,
+    Answered,
+    Unreadable,
+    Refused,
+}
+
+#[test]
+fn terminal_moves_running_hc_to_rex_and_tells_first_post_once_pg() {
+    move_first_post(
+        "restart_channel_tests::terminal_moves_running_hc_to_rex_and_tells_first_post_once_pg",
+        FirstPost::Open,
+        1,
+    );
+}
+
+#[test]
+fn terminal_preserves_the_answer_before_the_writer_polls_pg() {
+    move_first_post(
+        "restart_channel_tests::terminal_preserves_the_answer_before_the_writer_polls_pg",
+        FirstPost::Answered,
+        0,
+    );
+}
+
+#[test]
+fn terminal_tells_the_first_post_if_its_log_disappears_pg() {
+    move_first_post(
+        "restart_channel_tests::terminal_tells_the_first_post_if_its_log_disappears_pg",
+        FirstPost::Unreadable,
+        1,
+    );
+}
+
+#[test]
+fn terminal_moves_and_retries_a_refused_first_notice_pg() {
+    move_first_post(
+        "restart_channel_tests::terminal_moves_and_retries_a_refused_first_notice_pg",
+        FirstPost::Refused,
+        1,
+    );
+}
+
+fn move_first_post(name: &str, case: FirstPost, expected: usize) {
+    use crate::services::chat::dl_turn_finalizer_unix_test_host::native_root_tests::RunningTurn;
+    let Some((rig, cores, runtime, root)) = terminal_child(name, None) else {
+        return;
+    };
+    runtime.block_on(async {
+        let (node, _hosts) = bound_hc_node(&rig, &cores, None, 1).await;
+        let root = root.path().canonicalize().unwrap();
+        let stored = StoredRuntime::at(&root);
+        stored.attach(&node.shared);
+        let (discord, server) = refusing_gateway(&node).await;
+        if !matches!(case, FirstPost::Refused) {
+            discord.allow_channel(CHANNEL);
+        }
+        node.shared
+            .turn_view_reconciler
+            .record_test_reactions(test_outbound(Arc::new(serenity::Http::new(""))));
+        let target = json!({"host":"herdr_core", "root":crate::config::runtime_root().unwrap(),
+            "owner":node.key.rsplit_once(':').unwrap().1, "execution_nonce":hosted::EXECUTION});
+        let mut turn = RunningTurn::start(&node.shared, &root, CHANNEL, target).await;
+        let _log = turn.log_at(&root).await;
+        match case {
+            FirstPost::Answered => turn.answered(),
+            FirstPost::Unreadable => {
+                std::fs::remove_file(root.join("runtime/running.jsonl")).unwrap()
+            }
+            FirstPost::Open | FirstPost::Refused => {}
+        }
+        let told = switch_terminal_for_tests(&data(&node), channel(), "rex", "900812845")
+            .await
+            .unwrap();
+        assert_eq!(switching(CHANNEL), Some(HostKind::Rex), "{told:?}");
+        assert_eq!(hosted::row(&node.pool, &node.key).await, retired());
+        assert!(!cores[0].world().sessions[0].live);
+        assert!(test_turn::active(&node.shared, channel()).await.is_none());
+        if matches!(case, FirstPost::Refused) {
+            assert_notices(&discord, 0);
+            discord.allow_channel(CHANNEL);
+            assert!(writer_check(&node).await);
+        }
+        writer_check(&node).await;
+        assert_notices(&discord, expected);
+        turn.assert_retired(matches!(case, FirstPost::Answered))
+            .await;
+        server.abort();
+        node.finish().await;
+    });
 }
 
 #[test]
@@ -3309,6 +3445,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
             assert!(rig.pane_gone());
             assert_eq!(node.effects(&rig).await.closes(), 1);
             assert_eq!(selectors(&node).await, conversation);
+            told_once(&discord);
             assert!(node.shared.restart.input_grants.stopped());
             assert!(items(&node).await.is_empty());
             drop(_turn);
@@ -3519,7 +3656,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
                 .lock()
                 .unwrap()
                 .iter()
-                .all(|(_, body)| !body.contains("대화를 옮기느라 답을 받지 못했어요"))
+                .all(|(_, body)| !body.contains("이 글에 대한 답을 마치지 못했어요"))
         );
         assert_eq!(cancels.load(Ordering::SeqCst), 0);
         api.abort();

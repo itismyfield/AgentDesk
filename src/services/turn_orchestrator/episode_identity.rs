@@ -40,6 +40,7 @@ pub(super) enum ReleaseCommit {
             native_settlement::EffectClaim,
             native_settlement::OriginalGroup,
         )>,
+        bool,
     ),
 }
 
@@ -74,6 +75,7 @@ impl ChannelMailboxHandle {
         &self,
         claim: native_settlement::EffectClaim,
         original: native_settlement::OriginalGroup,
+        pending_notice: bool,
         actor: Arc<CancelToken>,
         before: Instant,
         persistence: QueuePersistenceContext,
@@ -84,7 +86,10 @@ impl ChannelMailboxHandle {
             expected_user_message_id: MessageId::new(episode.user_message_id),
             active_started_before: Some(before),
             turn_nonce_guard: TurnNonceGuard::exact(Some(episode.turn_nonce.clone())),
-            commit: Some(ReleaseCommit::Native(Box::new((claim, original)))),
+            commit: Some(ReleaseCommit::Native(
+                Box::new((claim, original)),
+                pending_notice,
+            )),
             persistence,
         };
         Some(self.request_finish_if_matches(request).await)
@@ -180,7 +185,7 @@ pub(super) fn finish_turn_if_matches(
     }
     let allowed = match commit {
         #[cfg(unix)]
-        Some(ReleaseCommit::Native(release)) => {
+        Some(ReleaseCommit::Native(release, pending_notice)) => {
             let (claim, (key, originals)) = *release;
             if let Some(episode) = claim.episode().filter(|episode| {
                 claim.step() == native_settlement::EffectStep::ReleaseLease
@@ -194,6 +199,7 @@ pub(super) fn finish_turn_if_matches(
                     (&claim.attempt().namespace, &claim.attempt().key),
                     &key,
                     &originals,
+                    pending_notice,
                 )
             } else {
                 Err("native lease release claim changed".into())
@@ -320,6 +326,15 @@ impl ChannelMailboxState {
             active_turn_nonce: self.active_turn_nonce.clone(),
             active_turn_kind: self.active_turn_kind,
             v2_queue: self.v2_queue(),
+            queued_message: self.queued_head.v2.as_ref().is_some_and(|owner| {
+                owner
+                    .snapshot
+                    .items
+                    .iter()
+                    .rev()
+                    .take(owner.waiting())
+                    .any(|item| item.is_message())
+            }),
             v2_front: self.v2_front(),
             active_absorbed_source_ids: self.active_absorbed_source_ids.clone(),
             claim_observation: self.claim_log.observation(),

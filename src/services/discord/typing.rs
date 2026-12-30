@@ -52,6 +52,7 @@ mod tests {
     async fn recorded_typing_belongs_only_to_the_live_controller() {
         use super::super::supervisor::tests::{Fake, IDLE};
         use super::*;
+        use crate::services::chat::status::test_support::observation::WaitingInput;
         use adk_runtime::services::agy_acp::relay::launch::{
             prompt_recorded,
             recorded_fixture::{Observation, TestRelay},
@@ -59,6 +60,7 @@ mod tests {
         };
         use adk_runtime::services::tui_o::ownership::OwnershipGate;
         use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+        let _runtime = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let root = tempfile::tempdir().unwrap();
         let channel = 808317;
         let relay = TestRelay::scripted_on(
@@ -102,7 +104,10 @@ done"#,
         sender.sync_recorded(now, |c| recorded_typing(c, &gate, "fixture"));
         tokio::task::yield_now().await;
         assert_eq!(fake.typed_secs(channel).len(), 1);
+        let waiting = WaitingInput::enqueue(channel).await;
+        waiting.check(true).await;
         drop(drive);
+        waiting.check(false).await;
         sender.sync_recorded(now + std::time::Duration::from_secs(10), |c| {
             recorded_typing(c, &gate, "fixture")
         });

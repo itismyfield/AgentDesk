@@ -97,7 +97,7 @@ class RealKeeperTests(ResourceFixture):
             value = os.environ.get("ADK_TEST_" + field.upper())
             self.assertIsNotNone(value, "explicit private-resource binary required: " + field)
             self.spec[field] = str(Path(value))
-        self.kinds = ["postgres"] + (["tmux"] if shutil.which("tmux", path="/usr/bin:/bin") else []) + ["hc"]
+        self.kinds = ["postgres", "hc"]
         self.binary = self.worktree / "target/debug/agentdesk"
         self.binary.parent.mkdir(parents=True)
         (self.worktree / ".git/info/exclude").write_text("target/\n")

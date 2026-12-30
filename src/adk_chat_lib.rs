@@ -258,7 +258,6 @@ pub mod services {
             channel_runs_turn, settled_turn_channels, settled_turn_channels_by,
             settlement_holds_turn_or_unreadable,
         };
-        use mailbox_stop::mailbox_cancel_active_turn;
         pub use queue::input_owner::ingress::takes_start as owner_takes_start;
         #[cfg(all(any(test, feature = "test-support"), unix))]
         pub use queue::input_owner::ingress::{

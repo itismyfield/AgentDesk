@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{Outcome, SessionOutput, StopReason, TurnOutput};
-pub(in super::super) type PermissionFrames = BTreeMap<u64, (Value, String, Value)>;
+type Question = (Value, String, Value);
+pub(in super::super) type PermissionFrames = BTreeMap<u64, Question>;
 use crate::services::agy_acp::relay::{
     Controller, Direction, Entry, Header, Prefix, Record, invalid, journal,
     steering::{Steered, steered},
@@ -23,6 +24,30 @@ use crate::services::agy_acp::{
 use crate::services::tui_o::store::agy_delivery::{TurnKey, TurnLease, survey};
 
 const REFUSAL: &str = "\n권한을 확인할 수 없어 요청을 거절했어요.\n";
+
+type Replies = BTreeMap<u64, Reply>;
+
+struct Reply {
+    cause: u64,
+    question: Question,
+    retry: bool,
+    denied: bool,
+}
+
+fn finish_reply(
+    replies: &mut Replies,
+    pending: &mut PermissionFrames,
+    start: u64,
+    unsent: bool,
+) -> bool {
+    let Some(reply) = replies.remove(&start) else {
+        return false;
+    };
+    if unsent && reply.retry {
+        pending.insert(reply.cause, reply.question);
+    }
+    !unsent && reply.denied
+}
 
 fn reply_notice(method: &str, params: &Value, raw: &[u8], session: &str) -> Option<String> {
     let reply: Value = serde_json::from_slice(raw).ok()?;
@@ -633,7 +658,7 @@ struct Fold {
     frozen: bool,
     cancelling: bool,
     cancel: Option<(u64, u64, bool)>,
-    replies: BTreeSet<u64>,
+    replies: Replies,
     pending: PermissionFrames,
 }
 
@@ -726,10 +751,15 @@ impl Fold {
             Record::WriteResult {
                 accepted_start,
                 complete,
-                ..
+                unsent,
             } => {
-                if *complete {
-                    self.replies.remove(accepted_start);
+                if *complete || *unsent {
+                    prompt.permission_denied |= finish_reply(
+                        &mut self.replies,
+                        &mut self.pending,
+                        *accepted_start,
+                        *unsent,
+                    );
                 }
                 if let Some(member) = self
                     .members
@@ -752,21 +782,30 @@ impl Fold {
                         return Err(invalid("agy recovered reply changed its cause"));
                     }
                     use crate::services::agent_protocol::choice::ChoiceRequest;
-                    if method == "session/request_permission"
+                    let denied = if method == "session/request_permission"
                         && params["sessionId"] == prompt.session
                         && let ChoiceRequest::Approval { deny: Some(id), .. } =
                             wire::approval(&params)
                         && let Ok(reply) = serde_json::from_slice::<Value>(&action.raw)
-                        && reply["result"] == wire::permission_outcome(Some(&id))
                     {
-                        prompt.permission_denied = true;
-                    }
+                        reply["result"] == wire::permission_outcome(Some(&id))
+                    } else {
+                        false
+                    };
                     if let Some(notice) =
                         reply_notice(&method, &params, &action.raw, &prompt.session)
                     {
                         self.session.turn.body.push_str(&notice);
                     }
-                    self.replies.insert(entry.span.start);
+                    self.replies.insert(
+                        entry.span.start,
+                        Reply {
+                            cause: action.cause,
+                            retry: action.is_choice() && wire::plan_exit(&params).is_none(),
+                            question: (id, method, params),
+                            denied,
+                        },
+                    );
                 }
                 if let Some(Inbound::Request {
                     id: other_id,
@@ -830,6 +869,8 @@ impl Fold {
                     }
                     Some(Inbound::Notification { method, params }) => {
                         if method == "$/cancel_request" {
+                            self.replies
+                                .retain(|_, reply| reply.question.0 != params["requestId"]);
                             self.pending
                                 .retain(|_, (id, _, _)| *id != params["requestId"]);
                         }
@@ -945,6 +986,7 @@ pub struct Segments {
     turn_task: bool,
     stopping: bool,
     pub unanswered: PermissionFrames,
+    replies: Replies,
     pub(crate) last_input: u64,
     pub foreground: Option<(String, u64)>,
     pub current: Option<RecordedPrompt>,
@@ -964,6 +1006,7 @@ impl Segments {
             turn_task: false,
             stopping: false,
             unanswered: PermissionFrames::new(),
+            replies: Replies::new(),
             last_input: 0,
             foreground: None,
             current: None,
@@ -1058,18 +1101,41 @@ impl Segments {
         let mut over = false;
         match &entry.record {
             Record::Intent { body, .. } if body["kind"] == AUTONOMOUS_STOP => self.stopping = true,
+            Record::WriteResult {
+                accepted_start,
+                unsent,
+                ..
+            } => {
+                finish_reply(
+                    &mut self.replies,
+                    &mut self.unanswered,
+                    *accepted_start,
+                    *unsent,
+                );
+            }
             Record::Accepted { action, .. } if action.direction == Direction::Response => {
-                if let Some((_, method, params)) = self.unanswered.remove(&action.cause)
-                    && let Some(notice) =
+                if let Some((id, method, params)) = self.unanswered.remove(&action.cause) {
+                    if action.is_choice() && wire::plan_exit(&params).is_none() {
+                        self.replies.insert(
+                            entry.span.start,
+                            Reply {
+                                cause: action.cause,
+                                question: (id, method, params),
+                                retry: true,
+                                denied: false,
+                            },
+                        );
+                    } else if let Some(notice) =
                         reply_notice(&method, &params, &action.raw, self.session())
-                    && self.requests.is_empty()
-                    && self.foreground.is_some()
-                {
-                    if self.current.is_none() {
-                        self.start(entry.span.start);
-                        over = true;
+                        && self.requests.is_empty()
+                        && self.foreground.is_some()
+                    {
+                        if self.current.is_none() {
+                            self.start(entry.span.start);
+                            over = true;
+                        }
+                        self.session.turn.body.push_str(&notice);
                     }
-                    self.session.turn.body.push_str(&notice);
                 }
             }
             Record::Accepted { action, .. }
@@ -1096,6 +1162,8 @@ impl Segments {
                     self.requests.remove(&id);
                 }
                 Some(Inbound::Notification { method, params }) if method == "$/cancel_request" => {
+                    self.replies
+                        .retain(|_, reply| reply.question.0 != params["requestId"]);
                     self.unanswered
                         .retain(|_, (id, _, _)| *id != params["requestId"]);
                 }

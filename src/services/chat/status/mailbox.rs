@@ -20,7 +20,8 @@ pub(super) struct MailboxHealthSnapshot {
     pub(super) channel_id: u64,
     pub(super) has_cancel_token: bool,
     pub(super) queue_depth: usize,
-    #[cfg(unix)]
+    #[serde(skip)]
+    pub(super) queued_message: bool,
     pub(super) front_wait: Option<crate::services::chat::queue::input_owner::hold_once::FrontWait>,
     pub(super) queue_holds_input: Option<bool>,
     pub(super) recovery_started: bool,

@@ -194,6 +194,7 @@ pub struct RuntimePorts {
         Option<&'a crate::services::tui_o::shadow::tap::TuiOConfig>,
     ) -> PortFuture<'a, ()>,
     pub prepare_owner: fn(&SharedData) -> PortFuture<'_, bool>,
+    pub steer_waiting: fn(&Arc<SharedData>, ChannelId) -> PortFuture<'_, bool>,
     pub prepare_attachments: PrepareAttachmentsPort,
     pub routine_owner: fn(&RuntimeHttpCache) -> Option<RoutineOwner>,
     pub fallback_notice: fn(&RuntimeHttpCache) -> Option<NoticeSender>,

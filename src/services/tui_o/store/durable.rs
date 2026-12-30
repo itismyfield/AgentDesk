@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 
 use super::{StoreError, damage};
+use crate::domain::atomic_write::UnpublishedTemp;
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::platform::private_file::create_private;
 
@@ -36,12 +37,15 @@ fn write_synced(
     path: &Path,
     bytes: &[u8],
     create: impl FnOnce(&Path) -> io::Result<File>,
-) -> io::Result<()> {
+) -> io::Result<UnpublishedTemp> {
+    let created = create(path)?;
+    let temp = UnpublishedTemp::new(path);
+    let mut file = created;
     #[cfg(any(test, feature = "test-support"))]
     fault::strike(path, fault::Step::Write)?;
-    let mut file = create(path)?;
     file.write_all(bytes)?;
-    file.sync_all()
+    file.sync_all()?;
+    Ok(temp)
 }
 
 pub(super) fn sweep_tmp(dir: &Path) -> io::Result<()> {
@@ -66,11 +70,12 @@ pub(crate) fn unlink_synced(path: &Path, allow_missing: bool) -> io::Result<()> 
 
 pub(super) fn create_once(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = tmp_path(path);
-    let published = write_synced(&tmp, bytes, |tmp| File::create_new(tmp))
-        .and_then(|()| fs::hard_link(&tmp, path))
-        .and_then(|()| fsync_parent_dir(path));
-    let removed = fs::remove_file(&tmp);
-    published.and(removed)
+    let temp = write_synced(&tmp, bytes, |tmp| File::create_new(tmp))?;
+    fs::hard_link(&tmp, path)?;
+    fsync_parent_dir(path)?;
+    fs::remove_file(&tmp)?;
+    temp.published();
+    Ok(())
 }
 
 pub(super) fn ensure_schema_one_floor(root: &Path, name: &str, label: &str) -> io::Result<()> {
@@ -107,8 +112,10 @@ pub(crate) fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     #[cfg(windows)]
     {
         let tmp = tmp_path(path);
-        write_synced(&tmp, bytes, |tmp| create_private(tmp, false))?;
-        crate::services::platform::private_file::windows::rename_write_through(&tmp, path)
+        let temp = write_synced(&tmp, bytes, |tmp| create_private(tmp, false))?;
+        crate::services::platform::private_file::windows::rename_write_through(&tmp, path)?;
+        temp.published();
+        Ok(())
     }
 }
 
@@ -118,8 +125,9 @@ fn replace_with(
     create: impl FnOnce(&Path) -> io::Result<File>,
 ) -> io::Result<()> {
     let tmp = tmp_path(path);
-    write_synced(&tmp, bytes, create)?;
+    let temp = write_synced(&tmp, bytes, create)?;
     fs::rename(&tmp, path)?;
+    temp.published();
     #[cfg(any(test, feature = "test-support"))]
     fault::strike(path, fault::Step::ReplaceDirSync)?;
     fsync_parent_dir(path)

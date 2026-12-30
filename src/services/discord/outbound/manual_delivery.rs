@@ -158,6 +158,7 @@ impl TextStyle {
 }
 #[derive(Clone)]
 pub(super) struct SerenityManualOutboundClient {
+    pub(super) slots: Option<Arc<crate::services::chat::discord_io::ApiSlots>>,
     pub(super) http: Arc<serenity::Http>,
     pub(super) style: TextStyle,
     pub(super) preview_parent: Option<ChannelId>,
@@ -601,6 +602,9 @@ impl SerenityManualOutboundClient {
         use crate::services::chat::session_runtime::known_thread_parent;
         use crate::services::session_host::surface_policy::{Relation, relation};
         let channel = parse_channel_id(target_channel)?;
+        if let Some(slots) = &self.slots {
+            crate::services::chat::discord_io::rate_limit_wait(slots, channel).await;
+        }
         let hint = self.preview_parent.filter(|_| {
             known_thread_parent(channel).is_none() && relation(channel.get()) == Relation::NotChild
         });

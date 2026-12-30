@@ -122,6 +122,14 @@ pub trait DiscordPort: Send + Sync + 'static {
         None
     }
 
+    fn verified_human_input(
+        &self,
+        _channel: u64,
+        _message: u64,
+    ) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
     fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
         self.output_scope().map(|scope| &scope.pool)
     }
@@ -175,10 +183,11 @@ pub trait DiscordPort: Send + Sync + 'static {
         channel: u64,
         caption: String,
         origin: Option<output::Artifact>,
+        reply_to: Option<u64>,
         bytes: Vec<u8>,
         filename: String,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
-        let _ = (channel, caption, origin, bytes, filename);
+        let _ = (channel, caption, origin, reply_to, bytes, filename);
         std::future::ready(PostOutcome::Withheld(
             "writer port has no attachment upload".into(),
         ))

@@ -2,10 +2,11 @@ use tokio::sync::watch;
 
 use super::adoption::{self, Hold};
 use super::binding::{BindingEvent, BindingEvents, BindingRecord, BindingTarget, bound_source};
-use super::deferred::{self, Waiting};
-use super::host::{BootRetry, HostIo, release, until_owned};
+use super::deferred;
+use super::host::{BootRetry, HostIo, Waiting, release, until_owned};
 use crate::services::tui_o::channel_policy::{Adoption, Candidate};
 use crate::services::tui_o::ownership::OwnershipGate;
+use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::OStore;
 
@@ -17,6 +18,7 @@ pub(super) struct Wake {
     config: watch::Receiver<Option<std::sync::Arc<crate::config::Config>>>,
     binding_open: bool,
     config_open: bool,
+    quick: Option<u8>,
     retry: BootRetry,
 }
 
@@ -27,22 +29,108 @@ impl Wake {
             config: crate::config_live_reload::subscribe(),
             binding_open: true,
             config_open: true,
+            quick: None,
             retry: BootRetry::default(),
         }
     }
 
-    pub(super) async fn wait(&mut self) {
-        let retry = std::time::Duration::from_secs(5);
+    pub(super) async fn wait(&mut self) -> bool {
+        let retry = match &mut self.quick {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                std::time::Duration::from_millis(250)
+            }
+            _ => std::time::Duration::from_secs(5),
+        };
         tokio::select! {
             result = self.binding.changed(), if self.binding_open => {
                 self.binding_open = result.is_ok();
                 self.retry.reset();
+                true
             }
             result = self.config.changed(), if self.config_open => {
                 self.config_open = result.is_ok();
                 self.retry.reset();
+                true
             }
-            () = self.retry.wait(retry) => {}
+            () = self.retry.wait(retry) => false
+        }
+    }
+}
+
+pub(super) struct Observed {
+    seq: u64,
+    files: Vec<(SourceId, Option<Fingerprint>)>,
+}
+
+impl Observed {
+    pub(super) fn new(events: &[BindingEvent]) -> Self {
+        let files = events
+            .iter()
+            .filter_map(bound_source)
+            .map(|source| (source.clone(), Fingerprint::path(source).ok()))
+            .collect();
+        Self {
+            seq: events.last().map_or(0, |event| event.seq),
+            files,
+        }
+    }
+
+    pub(super) async fn wait<I: HostIo>(&self, wake: &mut Wake, at: &Waiting<'_, I>, hold: Hold) {
+        use notify::Watcher;
+        let mut owner = at.gate.subscribe();
+        let epoch = at.gate.current().epoch();
+        let signal = std::sync::Arc::new(tokio::sync::Notify::new());
+        let _watch = if hold == Hold::OpenTurn
+            && let Some((source, _)) = self.files.last()
+        {
+            let wake = signal.clone();
+            notify::recommended_watcher(move |_: notify::Result<notify::Event>| wake.notify_one())
+                .ok()
+                .and_then(|mut watcher| {
+                    watcher
+                        .watch(&source.path, notify::RecursiveMode::NonRecursive)
+                        .ok()?;
+                    Some(watcher)
+                })
+        } else {
+            None
+        };
+        let mut first = at.candidate.first_changes();
+        loop {
+            tokio::select! {
+                _ = owner.wait_for(|now| now.epoch() != epoch) => return,
+                _ = signal.notified() => {},
+                _ = first.changed() => return,
+                changed = wake.wait() => if changed {return;},
+            }
+            if at.candidate.peek() != Adoption::Deferred || !super::host::owned_now(at.gate) {
+                return;
+            }
+            let unchanged = match hold {
+                Hold::Binding | Hold::OpenTurn => {
+                    self.files
+                        .iter()
+                        .all(|(source, old)| Fingerprint::path(source).ok() == *old)
+                        && at
+                            .log
+                            .binding_events_since(at.channel, self.seq)
+                            .is_ok_and(|new| new.is_empty())
+                }
+                Hold::Mailbox => at.io.intake_busy(at.channel).await,
+                Hold::Intake => at
+                    .io
+                    .activation_facts(at.channel, at.provider)
+                    .await
+                    .is_ok_and(|facts| {
+                        facts.final_blocker(at.candidate).is_none()
+                            && facts.transient_blocker().is_some()
+                    }),
+                Hold::Final | Hold::Retry => false,
+            };
+            if !unchanged {
+                return;
+            }
         }
     }
 }
@@ -68,7 +156,7 @@ async fn unbound<I: HostIo>(
     io: &I,
     at: (u64, ShadowProvider),
     ((store, log), candidate, gate): ((&OStore, &I::Bindings), &Candidate, &OwnershipGate),
-) -> Result<bool, String> {
+) -> Result<bool, adoption::Refused> {
     super::host::first_init::prelaunch_once(io, at, store, log, candidate, (gate, false)).await
 }
 
@@ -91,7 +179,8 @@ pub async fn activate<I: HostIo>(
     let alarms = io.alarms();
     let mut wake = Wake::new(log, channel);
     let mut checked = false;
-    let at = claude::Channel {
+    let at = Waiting {
+        provider,
         io,
         channel,
         store,
@@ -99,7 +188,7 @@ pub async fn activate<I: HostIo>(
         candidate,
         gate,
     };
-    let (mut short, mut logged) = (0, None);
+    let (mut logged, mut skipped) = (None, None);
     loop {
         if candidate.peek() != Adoption::Deferred {
             return false;
@@ -135,13 +224,15 @@ pub async fn activate<I: HostIo>(
                     return false;
                 }
             };
+            let observed = Observed::new(&events);
             let parts = ((store, log), candidate, gate);
             let refusal = match unbound(io, (channel, provider), parts).await {
                 Ok(done) => return done,
                 Err(reason) => reason,
             };
             let floor = candidate.fix_late_boundary(|| events.last().map_or(0, |event| event.seq));
-            let mut looked = claude::look(&at, &events, floor, &refusal).await;
+            let prelaunch = refusal.to_string();
+            let mut looked = claude::look(&at, &events, floor, &prelaunch).await;
             if let claude::Look::Pass(_) = &looked
                 && let Some(first) = claude::look_first_successor(&at, &events).await
             {
@@ -159,48 +250,32 @@ pub async fn activate<I: HostIo>(
                     release(candidate, &alarms, channel, &detail);
                     return false;
                 }
-                claude::Look::Wait(detail) => {
+                claude::Look::Wait(detail, hold) => {
                     if logged.as_ref() != Some(&detail) {
                         tracing::info!(channel, detail, "[tui_o] Claude takeover waits");
                         logged = Some(detail);
                     }
-                    if short < 40 {
-                        short += 1;
-                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                        continue;
-                    }
-                    wake.wait().await;
+                    wake.quick.get_or_insert(40);
+                    observed.wait(&mut wake, &at, hold).await;
                     continue;
                 }
                 claude::Look::Pass(detail) => {
-                    if logged.as_ref() != Some(&detail) {
-                        tracing::info!(
-                            channel,
-                            detail,
-                            "[tui_o] Claude takeover skips this source"
-                        );
-                        logged = Some(detail);
+                    let reasons = (detail, prelaunch);
+                    if skipped.as_ref() != Some(&reasons) {
+                        tracing::info!(channel, floor, detail = %reasons.0, prelaunch = %reasons.1, "[tui_o] Claude takeover skips this source");
+                        skipped = Some(reasons);
                     }
                 }
             }
             if candidate.child_surface().is_some() {
-                wake.wait().await;
+                observed.wait(&mut wake, &at, refusal.hold).await;
                 continue;
             }
-            short = 0;
+            wake.quick = None;
             let Some(refused) = adoption::logged(&events).err() else {
-                let waiting = Waiting {
-                    io,
-                    channel,
-                    provider,
-                    candidate,
-                    gate,
-                    store,
-                    log,
-                };
-                match deferred::attempt(&waiting, events, true).await {
+                match deferred::attempt(&at, events, true).await {
                     Ok(()) => return true,
-                    Err(refused) if deferred::stop_after_refusal(&waiting, &alarms, &refused) => {
+                    Err(refused) if deferred::stop_after_refusal(&at, &alarms, &refused) => {
                         return false;
                     }
                     Err(refused) => {
@@ -208,9 +283,9 @@ pub async fn activate<I: HostIo>(
                         if logged.replace(detail.clone()) != Some(detail.clone()) {
                             tracing::info!(channel, detail, "[tui_o] transcript adoption waits");
                         }
+                        observed.wait(&mut wake, &at, refused.hold).await;
                     }
                 }
-                wake.wait().await;
                 continue;
             };
             let no_bound_source = first_bound(&events).is_none()
@@ -228,6 +303,10 @@ pub async fn activate<I: HostIo>(
                     .observe_late_adoption_reason("binding log did not prove an adoptable source");
                 release(candidate, &alarms, channel, &refused.to_string());
                 return false;
+            }
+            if refused.hold == Hold::Binding {
+                observed.wait(&mut wake, &at, Hold::Binding).await;
+                continue;
             }
         }
         wake.wait().await;

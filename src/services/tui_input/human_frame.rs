@@ -66,6 +66,12 @@ pub fn preserved_decision_body(
     Some(format!("{prefix}{gap}{body}"))
 }
 
+const JOINED: &str = "앞서 받은 요청과 아래 글에 모두 답해 주세요.\n";
+
+pub fn joined_body(body: &str) -> String {
+    format!("{JOINED}{body}")
+}
+
 pub fn plain_inject(_source: &str, author: &str, name: &str, nonce: &str, body: &str) -> String {
     let tag = if is_nonce(nonce) {
         format!(" · {nonce}")
@@ -81,11 +87,14 @@ fn is_nonce(text: &str) -> bool {
 
 pub fn author_and_body(framed: &str) -> Option<(std::num::NonZeroU64, &str)> {
     let (header, body) = framed.strip_prefix("[User: ")?.split_once(']')?;
-    let (_, author) = untagged(header)
-        .0
-        .strip_suffix(')')?
-        .rsplit_once(" (ID: ")?;
+    let (who, nonce) = untagged(header);
+    let (_, author) = who.strip_suffix(')')?.rsplit_once(" (ID: ")?;
     let body = body.strip_prefix([' ', '\n']).unwrap_or(body);
+    let body = if nonce.is_empty() {
+        body
+    } else {
+        body.strip_prefix(JOINED).unwrap_or(body)
+    };
     Some((author.parse().ok()?, body))
 }
 

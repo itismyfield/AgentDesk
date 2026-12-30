@@ -44,14 +44,22 @@ async fn directory_ready(path: Option<PathBuf>) {
 }
 
 pub(crate) fn watch_directory(
-    parent: &std::path::Path,
+    target: &std::path::Path,
     changed: watch::Sender<bool>,
-) -> notify::Result<notify::RecommendedWatcher> {
+) -> notify::Result<(notify::RecommendedWatcher, PathBuf)> {
+    let parent = target.ancestors().find(|at| at.is_dir()).unwrap_or(target);
     let directory = parent.to_owned();
+    let missing = (parent != target).then(|| target.to_owned());
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         use notify::EventKind;
         use notify::event::{AccessKind::Close, AccessMode::Write};
         if matches!(&event, Ok(e) if matches!(e.kind, EventKind::Access(kind) if kind!=Close(Write)))
+        {
+            return;
+        }
+        if let (Some(target), Ok(e)) = (&missing, &event)
+            && !e.need_rescan()
+            && !e.paths.iter().any(|path| target.starts_with(path))
         {
             return;
         }
@@ -61,5 +69,5 @@ pub(crate) fn watch_directory(
         changed.send_if_modified(|open| *open && std::mem::replace(open, valid));
     })?;
     watcher.watch(parent, RecursiveMode::NonRecursive)?;
-    Ok(watcher)
+    Ok((watcher, parent.to_owned()))
 }

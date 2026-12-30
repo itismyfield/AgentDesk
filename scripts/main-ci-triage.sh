@@ -189,7 +189,7 @@ log_has_infra_termination() {
   local log_path="$1"
   [[ -f "$log_path" ]] || return 1
   grep -E -i -q -- \
-    'signal[: ]+(9|15)([^0-9]|$)|sig(term|kill)|terminated on line [0-9]+ by signal|(exit(ed)?|code|status)[^0-9]*143([^0-9]|$)|the operation was cancell?ed|runner has received a shutdown signal' \
+    '(^|[[:space:](])(signal[: ]+(9|15)|(exit(ed)?( with)?|code|status)[: =]+143)([^[:alnum:]_]|$)|terminated on line [0-9]+ by signal|the operation was cancell?ed|runner has received a shutdown signal' \
     "$log_path"
 }
 

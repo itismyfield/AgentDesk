@@ -295,13 +295,6 @@ fn should_pace_before_scan(already_scanned: bool) -> bool {
     already_scanned
 }
 
-async fn catch_up_scan_pace_gap() {
-    let pace = catch_up_scan_pace();
-    if !pace.is_zero() {
-        tokio::time::sleep(pace).await;
-    }
-}
-
 fn catch_up_intervention_created_at(
     scan_wall_time: chrono::DateTime<chrono::Utc>,
     scan_instant: Instant,
@@ -457,6 +450,10 @@ pub(crate) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
         })
     },
     prepare_owner: |s| Box::pin(answer_host::prepare_owner_rest(s)),
+    steer_waiting: |shared, channel| {
+        let drive = super::input::start::provider_dispatch::owner_input::drive(shared, channel);
+        Box::pin(super::queue::input_owner::drive::steer_waiting(drive))
+    },
     prepare_attachments: |pool, id, items| {
         Box::pin(super::input::start::attachments::prepare_portable_attachments(pool, id, items))
     },
@@ -819,7 +816,7 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
         let paced = boot.is_some() && should_pace_before_scan(scanned);
         let gap = async {
             if paced {
-                catch_up_scan_pace_gap().await;
+                clock.scan_gap(catch_up_scan_pace()).await;
             }
         };
         tokio::pin!(gap);
@@ -895,7 +892,7 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
             continue;
         }
         if boot.is_none() && should_pace_before_scan(scanned) {
-            catch_up_scan_pace_gap().await;
+            clock.scan_gap(catch_up_scan_pace()).await;
         }
         scanned = true;
         scans.push(async move {

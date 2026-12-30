@@ -32,6 +32,19 @@ async fn registered_bot_steers_active_acp_turn_without_queue_or_duplicate_delive
     }
 }
 
+const FIFO: u64 = 100_000_833_900_051;
+const WOKEN: u64 = FIFO + 1;
+
+#[tokio::test(flavor = "current_thread")]
+async fn queued_agy_input_joins_timer_in_order_once_pg() {
+    Box::pin(recorded_sealed_exit(false, Some(FIFO), None, None)).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn timer_woken_agy_input_joins_once_pg() {
+    Box::pin(recorded_sealed_exit(false, Some(WOKEN), None, None)).await;
+}
+
 const STOP_JOIN_PROBE: u64 = 100_000_833_900_050;
 const STOPPED_INPUTS: [&str; 3] = ["stopped discord", "stopped http", "stopped imessage"];
 
@@ -76,8 +89,9 @@ fn assert_steering_input(input: &str, name: &str, author: u64, body: &str) {
     let (who, nonce) = crate::services::tui_input::human_frame::untagged(header);
     assert_eq!(who, format!("{name} (ID: {author})"));
     assert!(!nonce.is_empty());
-    let gap = if body.contains('\n') { "\n" } else { " " };
-    assert_eq!(content, format!("{gap}{body}"));
+    assert!(content.starts_with("\n앞서 받은 요청과 아래 글에 모두 답해 주세요.\n"));
+    let (_, original) = crate::services::tui_input::human_frame::author_and_body(input).unwrap();
+    assert_eq!(original, body);
 }
 
 async fn owned_inputs(shared: &Arc<SharedData>, channel: ChannelId) -> Vec<u64> {
@@ -90,7 +104,7 @@ async fn owned_inputs(shared: &Arc<SharedData>, channel: ChannelId) -> Vec<u64> 
     read.await.unwrap()
 }
 
-async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
+async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64, older: Option<u64>) {
     use crate::services::chat::status::test_support;
     use axum::{
         body::{Body, to_bytes},
@@ -171,14 +185,24 @@ async fn steer_http(shared: &Arc<SharedData>, channel: ChannelId, id: u64) {
     }
     let pending = ["acp-silent", "acp-waiting-0", "acp-waiting-1"].map(http_id);
     assert_eq!(owned_inputs(shared, channel).await, pending);
+    if let Some(first) = older {
+        admit_fixture(
+            shared,
+            channel,
+            MessageId::new(first),
+            &format!("input {first}"),
+        )
+        .await;
+        taken(send(&body).await.unwrap(), "injected").await;
+    }
     let (first, second) = tokio::join!(send(&body), send(&body));
     for response in [first, second] {
         let answer = taken(response.unwrap(), "injected").await;
         assert_eq!(answer["turn_id"], format!("discord:{channel}:{id}"));
     }
     let inputs: Vec<String> =
-        sqlx::query_scalar("SELECT original FROM agy_acp_steering WHERE channel_id=$1")
-            .bind(channel.to_string())
+        sqlx::query_scalar("SELECT original FROM agy_acp_steering WHERE channel_id=$1 AND ($2::text IS NULL OR message_id<>$2)")
+            .bind(channel.to_string()).bind(older.map(|v| v.to_string()))
             .fetch_all(&pool)
             .await
             .unwrap();
@@ -945,15 +969,20 @@ async fn recorded_sealed_exit(
     use uuid::Uuid;
 
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let fifo = bot.filter(|id| matches!(*id, FIFO | WOKEN));
     let stop_probe = bot == Some(STOP_JOIN_PROBE);
-    let booted = restart || stop_probe;
+    let booted = restart || stop_probe || fifo == Some(FIFO);
     let _outgoing = booted.then(|| boot(true));
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let provider = ProviderKind::Antigravity;
     let channel = ChannelId::new(833_900_001);
     let (completion_key, said) = completion.unzip();
-    let original = MessageId::new(completion_key.unwrap_or(100_000_833_900_002));
+    let original = MessageId::new(if fifo.is_some() {
+        http_id("timer-wake")
+    } else {
+        completion_key.unwrap_or(100_000_833_900_002)
+    });
     let answered = restart || completion_key.is_some();
     let said = said.unwrap_or(if answered { &["recovered answer"] } else { &[] });
     let user = UserId::new(833_900_003);
@@ -1067,8 +1096,34 @@ async fn recorded_sealed_exit(
         assert_eq!(adopted.await, Ok(true));
     };
     own(&shared).await;
-    assert!(mailbox_try_start_turn(&shared, channel, cancel.clone(), user, original).await);
-    increment_global_active(&shared, "recorded AGY fixture");
+    if let Some(id) = fifo {
+        let first = MessageId::new(id);
+        if id == WOKEN {
+            let (state, token, owner) = claimed_queued(&shared, channel, &[first]).await;
+            let replay = ReplayIo {
+                send: Arc::new(|_, _| panic!("timer wake must keep the input")),
+                wake: Arc::new(|_, _| {}),
+            };
+            settle_owner_setup(
+                &replay,
+                &shared,
+                &state,
+                &token,
+                owner,
+                SetupError::TimerWoken,
+            )
+            .await;
+            assert_eq!(owned_inputs(&shared, channel).await, [id]);
+        } else {
+            shared
+                .mailbox(channel)
+                .restore_active_turn(cancel.clone(), user, original)
+                .await;
+        }
+    } else {
+        assert!(mailbox_try_start_turn(&shared, channel, cancel.clone(), user, original).await);
+        increment_global_active(&shared, "recorded AGY fixture");
+    }
     let delivery_dir = root
         .path()
         .join(format!("o_store/{channel_name}/agy-delivery"));
@@ -1115,6 +1170,11 @@ async fn recorded_sealed_exit(
             steering_person.metadata.as_ref(),
         )
         .unwrap();
+    let person_message = match fifo {
+        Some(FIFO) => http_id("acp-http-steer"),
+        Some(id) => id + 10,
+        None => person_message,
+    };
     let mut steered_bot = None;
     let mut stopped_inputs = Vec::new();
     let mut stopped_server = None;
@@ -1148,13 +1208,35 @@ async fn recorded_sealed_exit(
             } else {
                 Some(steering_tests::seat(completion.as_mut().unwrap(), &relay_dir, &header, turn, gateway).await)
             };
-            if stop_probe {
+            if fifo.is_some() {
+                use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
+                let seat = active(channel.get()).unwrap();
+                let offer = async |message| offer_seat(&shared, (channel.get(), &seat), &pool, message, "later input".into()).await;
+                if id == FIFO {
+                    Box::pin(steer_http(&shared, channel, person_message, Some(id))).await;
+                } else {
+                    shared.wake_owner_drive(channel);
+                    while !owned_inputs(&shared, channel).await.is_empty() {
+                        tokio::task::yield_now().await;
+                    }
+                    assert_eq!(offer(person_message).await, SteeringOffer::Joined);
+                }
+                assert_eq!(offer(id).await, SteeringOffer::Joined);
+                let unconfirmed = id + 20;
+                sqlx::query("INSERT INTO agy_acp_steering
+                    (channel_id,message_id,turn_id,turn_nonce,execution_nonce,relay_log,original)
+                    SELECT channel_id,$1,turn_id,turn_nonce,execution_nonce,relay_log,'not sent'
+                    FROM agy_acp_steering WHERE channel_id=$2 AND message_id=$3")
+                    .bind(unconfirmed.to_string()).bind(channel.to_string()).bind(id.to_string())
+                    .execute(&pool).await.unwrap();
+                assert_eq!(offer(unconfirmed).await, SteeringOffer::Held);
+            } else if stop_probe {
                 let (inputs, server) = Box::pin(stopped_join_inputs(&shared, channel, user, steering_person)).await;
                 stopped_inputs = inputs;
                 stopped_server = Some(server);
             } else {
             if id >= crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE {
-                Box::pin(steer_http(&shared, channel, id)).await;
+                Box::pin(steer_http(&shared, channel, id, None)).await;
             } else {
                 let message = Box::pin(payload_tests::steer_bot(&shared, channel, id)).await;
                 Box::pin(assert_bot_recovery(&message, false)).await;
@@ -1231,6 +1313,19 @@ async fn recorded_sealed_exit(
         }
     }), WAIT_CAP).await;
 
+    if let Some(id) = fifo {
+        let frames = std::fs::read_to_string(root.path().join("acp-received")).unwrap();
+        let first = format!("input {id}");
+        assert_eq!(frames.matches(&first).count(), 1);
+        let later = if id == FIFO {
+            "bot update"
+        } else {
+            "later input"
+        };
+        assert_eq!(frames.matches(later).count(), 1);
+        assert!(frames.find(&first).unwrap() < frames.find(later).unwrap());
+        return;
+    }
     if restart && replacement.is_none() {
         replacement = Some(boot(true));
         assert!(shared.restart.current_generation < process_generation());
@@ -3470,6 +3565,14 @@ async fn clear_active_prompt(
 
     let original = MessageId::new(833_900_000_000_101);
     let joined = MessageId::new(original.get() + 1);
+    let name = shared.provider.as_str();
+    let mut config = crate::config::Config::default();
+    config.agents = serde_yaml::from_str(&format!(
+        "[{{id: relay, name: Relay, provider: {name}, channels: {{{name}: '{channel}'}}}}]"
+    ))
+    .unwrap();
+    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    crate::config_live_reload::install(config);
     let (_, token) = start_queued(shared, channel, &[original]).await;
     let pool = shared.pg_pool.as_ref().unwrap();
     let turn = TurnKey {
@@ -3566,6 +3669,10 @@ async fn clear_active_prompt(
     .await
     .unwrap();
     drop(controller);
+    let discord =
+        crate::services::chat::test_fixtures::discord_http::MockDiscord::channel(channel.get())
+            .await;
+    let _http = crate::services::chat::outbound::test_rest::install(discord.http.clone());
     let http = offline_http();
     shared
         .turn_view_reconciler
@@ -3612,8 +3719,16 @@ async fn clear_active_prompt(
         .await
         .unwrap();
         let target = (channel.get(), seat.as_ref());
+        use crate::services::tui_input::human_frame::{joined_body, plain_inject};
+        let framed = plain_inject(
+            "discord",
+            "42",
+            "user",
+            "a1b2c3d4",
+            &joined_body("joined input"),
+        );
         assert_eq!(
-            offer_seat(shared, target, pool, joined.get(), "joined input".into()).await,
+            offer_seat(shared, target, pool, joined.get(), framed).await,
             SteeringOffer::Joined
         );
         shared
@@ -3701,7 +3816,38 @@ async fn clear_active_prompt(
         )) if reason == if normal_first { output::StopReason::EndTurn } else { output::StopReason::Cancelled }
     ));
     {
+        let sent = discord.successful_requests_for(channel.get());
+        if complete_joined || normal_first {
+            assert_eq!(
+                sent.iter()
+                    .filter(|r| r.starts_with("POST ") && r.contains("joined input"))
+                    .count(),
+                usize::from(!normal_first),
+                "{sent:?}"
+            );
+        }
+        if complete_joined && !normal_first {
+            let post = sent
+                .iter()
+                .find(|r| r.starts_with("POST ") && r.contains("joined input"))
+                .unwrap();
+            assert!(
+                post.contains("다시 보내기") && !post.contains("a1b2c3d4"),
+                "{post}"
+            );
+        }
         let posted = wire.0.lock().unwrap();
+        assert!(
+            posted
+                .iter()
+                .all(|body| !body.contains("답변 중에 넣은 글이 읽혔는지")),
+            "{posted:?}"
+        );
+        assert!(
+            posted
+                .iter()
+                .all(|body| !body.contains("따로 하실 일은 없어요."))
+        );
         assert_eq!(
             posted
                 .iter()

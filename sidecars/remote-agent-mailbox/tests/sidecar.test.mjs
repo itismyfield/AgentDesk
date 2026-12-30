@@ -1375,11 +1375,11 @@ async function pickleClient(t) {
 test('Pickle redelivers after restart until one final, respecting the original deadline', async (t) => {
   const { f, cfg, post, register } = await pickleClient(t)
   await f.restart(cfg)
-  const request_id = randomUUID(), deadline = f.now() + 7200000
+  const request_id = randomUUID(), deadline = f.now() + 2400000
   const answer = { request_id, text: '결과' }
   assert.equal((await register(request_id, deadline)).status, 202)
   assert.equal((await post('reply', answer)).status, 404)
-  f.advance(3600000)
+  f.advance(600000)
   const task = await (await post('pull')).json()
   assert.deepEqual(task, {
     request_id,
@@ -1396,11 +1396,11 @@ test('Pickle redelivers after restart until one final, respecting the original d
   const late = randomUUID()
   assert.equal((await register(late, deadline)).status, 202)
   assert.equal((await (await post('pull')).json()).request_id, late)
-  assert.equal((await register(late, deadline + 7200000)).status, 202)
-  f.advance(3600000)
+  assert.equal((await register(late, deadline + 2400000)).status, 202)
+  f.advance(deadline - f.now())
   assert.equal((await post('pull')).status, 204)
   const next = randomUUID()
-  assert.equal((await register(next, f.now() + 7200000)).status, 202)
+  assert.equal((await register(next, f.now() + 2400000)).status, 202)
   assert.equal((await post('reply', { request_id: late, text: 'too late' })).status, 410)
   assert.deepEqual(f.wire.filter(m => m.kind === 'pickle_final'), [{ ...answer, kind: 'pickle_final' }])
   assert.equal((await (await post('pull')).json()).request_id, next)
@@ -1426,7 +1426,7 @@ test('Pickle key is revocable, isolated from OAuth and limited to its own work',
   await f.subscribe()
   assert.equal((await f.register(dot)).status, 202)
   assert.equal((await post('pull')).status, 204)
-  assert.equal((await register(request_id, f.now() + 7200000)).status, 202)
+  assert.equal((await register(request_id, f.now() + 2400000)).status, 202)
   assert.equal((await f.call('read_request', { request_id })).isError, true)
   assert.match((await f.call('reply', answer)).content[0].text, /404/)
   assert.equal((await post('pull', { service: 'dot' })).status, 400)

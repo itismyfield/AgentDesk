@@ -8,14 +8,21 @@ pub(super) async fn post(
     transport: &RepostHttp,
     channel: u64,
     caption: String,
+    reply_to: Option<u64>,
     bytes: Vec<u8>,
     filename: String,
 ) -> PostOutcome {
     let metadata = serenity::CreateAttachment::bytes(Vec::new(), filename.clone());
-    let message = crate::services::chat::http::text_message(None)
-        .content(caption)
-        .allowed_mentions(crate::services::chat::http::relay_allowed_mentions())
-        .add_file(metadata);
+    use crate::domain::ids::{ChannelId, MessageId};
+    use crate::services::chat::http;
+    let message = http::outbound_text(
+        &caption,
+        http::NO_LINK_PREVIEWS,
+        reply_to.map(|id| (ChannelId::new(channel), MessageId::new(id))),
+        false,
+        None,
+    )
+    .add_file(metadata);
     let payload = match serde_json::to_string(&message) {
         Ok(payload) => payload,
         Err(error) => return PostOutcome::Withheld(format!("attachment payload: {error}")),

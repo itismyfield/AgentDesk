@@ -37,6 +37,11 @@ fn a_session_whose_program_reports_work_or_a_question_does_not_rest() {
 
 #[test]
 fn only_a_claude_followup_can_pass_an_unlabelled_permission_status() {
+    use crate::domain::provider::ProviderKind;
+    use crate::services::claude_tui::{
+        host_input::{HostedPane, InputRefusal, InputRun},
+        readiness::WaitCause,
+    };
     each(|core, running| {
         for msg in [
             "trust this folder",
@@ -50,6 +55,10 @@ fn only_a_claude_followup_can_pass_an_unlabelled_permission_status() {
         core.world().sessions[0].ask("permission", "");
         let first = running.submit("first").unwrap();
         assert!(matches!(first.mutation, HostMutation::Refused(_)));
+        assert_eq!(
+            running.paste(&ProviderKind::Claude, "first"),
+            InputRun::Refused(InputRefusal::Waits(WaitCause::Dialog))
+        );
         let next = running.submit_checked("followup", true).unwrap();
         assert_eq!(next.mutation, HostMutation::Confirmed);
         assert_eq!(core.world().sessions[0].typed, ["followup"]);

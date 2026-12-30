@@ -45,6 +45,10 @@ enum Request {
     Cancel(CancelExecution),
     StopPrompt(PromptStop),
     Steer(SteerRequest),
+    CheckQuiet {
+        header: Header,
+        end: u64,
+    },
     RetireQuiet {
         header: Header,
         end: u64,
@@ -201,6 +205,12 @@ pub(super) async fn serve(mut socket: Server, shared: Shared) -> io::Result<()> 
         let accepted = shared.with(move |state| state.steer(request)).await?;
         return write(&mut socket, &Reply::Steered(accepted)).await;
     }
+    if let Request::CheckQuiet { header, end } = first {
+        let ready = shared
+            .with(move |state| Ok(state.can_retire_quiet(&header, end)))
+            .await?;
+        return write(&mut socket, &Reply::Retiring(ready)).await;
+    }
     if let Request::RetireQuiet { header, end } = first {
         let admitted = shared
             .with(move |state| Ok(state.retire_quiet(&header, end)))
@@ -287,6 +297,7 @@ pub(super) async fn serve(mut socket: Server, shared: Shared) -> io::Result<()> 
                     | Request::Cancel(_)
                     | Request::StopPrompt(_)
                     | Request::Steer(_)
+                    | Request::CheckQuiet { .. }
                     | Request::RetireQuiet { .. }
                     | Request::Retire { .. }
                     | Request::Close(_)
@@ -451,6 +462,10 @@ pub(crate) async fn fence_steering(
 
 pub(crate) async fn retire_idle(dir: &Path, header: Header, end: u64) -> io::Result<bool> {
     retire(dir, Request::Retire { header, end }).await
+}
+
+pub(crate) async fn check_quiet(dir: &Path, header: Header, end: u64) -> io::Result<bool> {
+    retire(dir, Request::CheckQuiet { header, end }).await
 }
 
 pub async fn retire_quiet(dir: &Path, header: Header, end: u64) -> io::Result<bool> {

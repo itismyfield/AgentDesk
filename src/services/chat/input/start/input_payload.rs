@@ -40,8 +40,14 @@ impl TurnContext<'_> {
 
 pub fn steering_frame(source: &str, author: u64, name: &str, body: &str) -> String {
     use crate::services::claude_tui::busy_inject::fresh_nonce;
-    use crate::services::tui_input::human_frame::plain_inject;
-    plain_inject(source, &author.to_string(), name, &fresh_nonce(), body)
+    use crate::services::tui_input::human_frame::{joined_body, plain_inject};
+    plain_inject(
+        source,
+        &author.to_string(),
+        name,
+        &fresh_nonce(),
+        &joined_body(body),
+    )
 }
 
 pub fn render_input_chunks(
