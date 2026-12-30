@@ -264,6 +264,140 @@ async fn owner_http_symmetric_real_rest_uses_execution_scope_without_gateway_con
     pool.close().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn switching_a_stream_owner_to_screen_admits_the_opening_turn_pg() {
+    if cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::switching_a_stream_owner_to_screen_admits_the_opening_turn_pg"
+    )) {
+        switch_stream_to_screen(false).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn switching_a_stream_thread_with_a_saved_session_to_screen_pg() {
+    if cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::switching_a_stream_thread_with_a_saved_session_to_screen_pg"
+    )) {
+        switch_stream_to_screen(true).await;
+    }
+}
+
+#[cfg(unix)]
+async fn switch_stream_to_screen(thread: bool) {
+    use crate::domain::channel::ChannelInfo;
+    use crate::domain::{host_observation::HostKind::HerdrCore, ids::ChannelId};
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::chat::{
+        Data, actions::admit_mode_for_tests, adk_session, outbound::test_rest,
+    };
+    use adk_runtime::services::turn_host::{ExecutionMode, refusal_before_turn};
+    use session_host::{
+        registry::session_core_rig_tests::{FakeCore, boot_config},
+        surface_policy::{VerifiedSurface, mode},
+        thread_host::{Mode, saved_mode_for_test},
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (parent, provider) = (73_369_451, ProviderKind::Claude);
+    let id = if thread { 733_694_510_000_001 } else { parent };
+    let core = FakeCore::start(HerdrCore);
+    let config = boot_config(
+        ("mac-b", &parent.to_string(), &provider),
+        HerdrCore,
+        &[&core],
+    );
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    crate::config_live_reload::install(config);
+    let _selected = select(
+        &provider,
+        parent,
+        "mac-b",
+        if thread { "mac-b" } else { "mac-a" },
+    );
+    let boot = cutover::boot_snapshot().unwrap();
+    if thread {
+        let info = ChannelInfo::thread_for_test(id, parent);
+        boot.reserve_boot_children(&[(id, parent)]);
+        assert!(boot.resolve_child_for_test(
+            id,
+            VerifiedSurface::from_discord_for_test(&info, ClaudeTui).unwrap()
+        ));
+        crate::services::tui_o::ownership::gate("claude").acquired();
+    } else {
+        execution::tests::admission(&pool, "claude", id, "mac-b").await;
+        let permit = execution::read(&pool, "claude", id, "mac-b")
+            .await
+            .unwrap()
+            .unwrap();
+        boot.install_execution(id, Some(Ok(permit)));
+    }
+    let discord = Discord::new().await;
+    let _rest = test_rest::install(discord.http.clone());
+    let role = if thread { "gateway" } else { "standby" };
+    let (_registry, shared) = runtime(&pool, provider.clone(), parent, role).await;
+    saved_mode_for_test(id, Some(Mode::Stream));
+    let _tasks = host::start(ShadowProvider::Claude, thread, || {
+        parts_with_rest(&shared, &provider, None, Some(discord.http.clone()))
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !host::channel_accepts(id) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the writer must accept input before the first conversation");
+    let channel = ChannelId::new(id);
+    let name = if thread {
+        format!("bind-t{id}")
+    } else {
+        "bind".into()
+    };
+    let key = adk_session::build_adk_session_key(&shared, channel, &provider, Some(&name))
+        .await
+        .unwrap();
+    if thread {
+        sqlx::query("INSERT INTO sessions(session_key, provider, status, identity_kind, discord_token_hash, channel_id, thread_channel_id, raw_provider_session_id)
+            VALUES ($1, 'claude', 'disconnected', 'discord_channel', $2, $3, $3, 'previous')")
+            .bind(&key)
+            .bind(&shared.token_hash).bind(id.to_string()).execute(&pool).await.unwrap();
+    }
+    let data = Data {
+        provider: provider.clone(),
+        shared,
+        token: "test-token".into(),
+    };
+    let opening = pool.clone();
+    let (admitted, mut result) = tokio::sync::oneshot::channel();
+    let start = async move {
+        let refusal = refusal_before_turn(
+            Some(&opening),
+            &ProviderKind::Claude,
+            id,
+            || async move { Some(key) },
+            ExecutionMode::Interactive,
+        )
+        .await;
+        admitted.send(refusal.clone()).unwrap();
+        refusal.map_or(Ok(()), |why| Err(why.to_string()))
+    };
+    let switch = admit_mode_for_tests(&data, channel, (Mode::Tui, false), start)
+        .await
+        .unwrap()
+        .unwrap();
+    switch.begin(None).await.unwrap().settle(true).await;
+    let selected = mode(&provider, id);
+    host::process_readiness().retire(id).await;
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(result.try_recv(), Ok(None));
+    assert_eq!(selected, Ok(Mode::Tui));
+}
+
 #[tokio::test]
 async fn owner_host_fresh_claude_starts_without_gateway_and_restarts_same_pg_generation_pg() {
     if !cutover::test_override::isolated_binding_case(concat!(

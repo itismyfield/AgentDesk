@@ -26,12 +26,17 @@ exec "${AGENTDESK_REPO_DIR:-$HOME/.adk/release/workspaces/agentdesk}/skills/agen
 
 ## 창 하나를 사용자에게 넘기기
 
-직접 해 본 방법은 `--tried`, 카드에 올릴 짧은 이유는 `--blocked`에 적는다. 이유에는 비밀을 넣지 않는다. 사람만 할 수 있는 일에는 두 칸 대신 `--human-only`로 payment, verification, terms, password, captcha, trust 중 하나를 고른다. 링크만 만들 때도 같다.
+로그인은 풀려 있는 1Password의 패스키나 자동 채우기로 직접 한다(`autofill-login`). 맥북과 맥미니 중 1Password가 풀려 있는 쪽을 쓰고, 둘 다 잠겨 있으면 푸는 것만 부탁한다. 암호나 일회용 코드를 글자로 치지 않는다. 허락이 필요한 일은 결정 포럼에서 승인만 받고 직접 누른다. 넘기는 것은 폰 인증, 캡차, 결제, Claude가 신뢰와 권한을 묻는 창뿐이다. 로그인이나 약관 화면은 직접 해 보고 막혔을 때만 `--tried`와 `--blocked`를 적어 넘긴다.
+
+직접 해 본 방법은 `--tried`, 카드에 올릴 짧은 이유는 `--blocked`에 적는다. 이유에는 비밀을 넣지 않는다. 사람만 할 수 있는 일에는 두 칸 대신 `--human-only`로 payment, verification(폰으로 온 코드나 폰 승인), captcha, trust 중 하나를 고른다. 링크만 만들 때도 같다. `--no-thumbnail`은 일회용 코드나 카드 번호가 보일 때만 붙인다.
 
 ```bash
 agentdesk screen-handoff --agent writer --channel 42 --title "보고서" --task "저장할 폴더를 골라 주세요" --tried "기본 폴더 저장을 시도함" --blocked "폴더를 고르는 창을 조작할 수 없어요"
-agentdesk screen-handoff --agent writer --channel 42 --title "주문" --task "결제를 승인해 주세요" --human-only payment --no-thumbnail
+agentdesk screen-handoff --agent writer --channel 42 --title "주문" --task "결제를 승인해 주세요" --human-only payment
+agentdesk screen-handoff --agent writer --close "만들 때 받은 링크"
 ```
+
+넘긴 뒤 스스로 풀렸으면 `--close`로 바로 닫는다. 열려 있는 화면은 배포를 기다리게 한다. 카드는 "이제 필요 없어요"로 바뀌고 에이전트를 다시 깨우지 않는다. 자기가 연 것만 닫을 수 있고, 이미 닫힌 링크를 닫아도 성공이다.
 
 `POST /api/handoffs`에는 `tried`와 `blocked`를 함께 보내거나 `human_only`만 보낸다. 이유는 한 줄 100자 이내다. 서버가 재시작되면 공유는 끝난다. 이미 열어 둔 화면에서 완료 접수를 확인하지 못하면 원래 기한 안에 완료를 다시 누를 수 있다. 정기 작업의 대기는 재시작 뒤 이어지지 않는다.
 

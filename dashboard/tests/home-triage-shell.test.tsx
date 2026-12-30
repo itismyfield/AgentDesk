@@ -176,7 +176,7 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
     ]);
   });
 
-  it("promotes quota pause with KST reset, server degraded health detail, and 1-click stale-session reconcile", async () => {
+  it("promotes quota pause with KST reset, server degraded health detail, and stalled session alerts", async () => {
     const now = Date.parse("2026-11-24T04:15:00Z");
     const resetEpochSec = Math.floor(Date.parse("2026-11-25T00:00:00Z") / 1000);
     const usageRows = buildUsageRows([
@@ -216,7 +216,6 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
     expect(alerts[0].detail).toContain("11/25 09:00 초기화");
     expect(describeHealthReasons(health, tr)).toContain("claude Discord 봇 연결 끊김");
 
-    const onReconcile = vi.fn();
     await renderWithProviders(
       <div>
         <HomeTodoCard
@@ -226,7 +225,6 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
           decisions="ok"
           projects="ok"
           tr={tr}
-          onReconcileSession={onReconcile}
         />
         <HomeSystemCard
           healthState={{ data: health, failed: false, at: now }}
@@ -235,10 +233,6 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
         />
       </div>,
     );
-
-    const cleanBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("정리"))!;
-    await act(async () => { cleanBtn.click(); });
-    expect(onReconcile).toHaveBeenCalledWith(staleSession.session_key);
 
     const whyBtn = container.querySelector<HTMLButtonElement>('[data-testid="home-system-reasons-toggle"]')!;
     await act(async () => { whyBtn.click(); });
@@ -361,7 +355,7 @@ describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats t
       trigger.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
     });
     const pauseButtons = container.querySelectorAll<HTMLButtonElement>(".aui-running-now-icon-button");
-    expect(pauseButtons.length).toBe(2);
+    expect(pauseButtons.length).toBe(1);
     await act(async () => { pauseButtons[0].click(); });
     expect(onStop).toHaveBeenCalledWith("agent:ada");
   });

@@ -15,7 +15,7 @@
 | `DELETE` | `/api/agents/{id}` | `agents_crud::delete_agent` | `src/server/routes/agents_crud.rs:420` | `src/server/routes/domains/agents.rs:20` |
 | `GET` | `/api/agents/{id}` | `agents_crud::get_agent` | `src/server/routes/agents_crud.rs:227` | `src/server/routes/domains/agents.rs:20` |
 | `PATCH` | `/api/agents/{id}` | `agents_crud::update_agent` | `src/server/routes/agents_crud.rs:295` | `src/server/routes/domains/agents.rs:20` |
-| `GET` | `/api/agents/{id}/anchors` | `prompt_audit::anchors` | `src/server/routes/prompt_audit.rs:116` | `src/server/routes/domains/runtime.rs:153` |
+| `GET` | `/api/agents/{id}/anchors` | `prompt_audit::anchors` | `src/server/routes/prompt_audit.rs:125` | `src/server/routes/domains/runtime.rs:153` |
 | `GET` | `/api/agents/{id}/dispatched-sessions` | `agents::agent_dispatched_sessions` | `src/server/routes/agents.rs:155` | `src/server/routes/domains/runtime.rs:122` |
 | `POST` | `/api/agents/{id}/duplicate` | `agents_crud::duplicate_agent` | `src/server/routes/agents_crud.rs:359` | `src/server/routes/domains/agents.rs:34` |
 | `GET` | `/api/agents/{id}/execution-node` | `execution_requirements::get_node` | `src/server/routes/execution_requirements.rs:27` | `src/server/routes/domains/agents.rs:30` |
@@ -23,7 +23,7 @@
 | `POST` | `/api/agents/{id}/handoff` | `agents::agent_handoff` | `src/server/routes/agents.rs:494` | `src/server/routes/domains/agents.rs:36` |
 | `GET` | `/api/agents/{id}/input-result` | `agents_input_result::input_result` | `src/server/routes/agents_input_result.rs:25` | `src/server/routes/domains/runtime.rs:142` |
 | `POST` | `/api/agents/{id}/message` | `agents::agent_message` | `src/server/routes/agents.rs:455` | `src/server/routes/domains/agents.rs:35` |
-| `GET` | `/api/agents/{id}/prompt-audit` | `prompt_audit::prompt` | `src/server/routes/prompt_audit.rs:87` | `src/server/routes/domains/runtime.rs:152` |
+| `GET` | `/api/agents/{id}/prompt-audit` | `prompt_audit::prompt` | `src/server/routes/prompt_audit.rs:96` | `src/server/routes/domains/runtime.rs:152` |
 | `POST` | `/api/agents/{id}/remote-requests` | `agents_input_result::remote_request` | `src/server/routes/agents_input_result.rs:67` | `src/server/routes/domains/runtime.rs:146` |
 | `GET` | `/api/agents/{id}/session-evidence` | `super::super::session_evidence::get` | `src/server/routes/session_evidence.rs:10` | `src/server/routes/domains/agents.rs:26` |
 | `GET` | `/api/agents/{id}/skills` | `agents::agent_skills` | `src/server/routes/agents.rs:137` | `src/server/routes/domains/agents.rs:37` |
@@ -166,7 +166,7 @@
 | `POST` | `/api/provider-auth-profiles/{provider}/login-complete` | `provider_auth_profiles::login_complete` | `src/server/routes/provider_auth_profiles.rs:281` | `src/server/routes/domains/integrations.rs:30` |
 | `POST` | `/api/provider-auth-profiles/{provider}/login-start` | `provider_auth_profiles::login_start` | `src/server/routes/provider_auth_profiles.rs:230` | `src/server/routes/domains/integrations.rs:26` |
 | `PUT` | `/api/provider-auth-profiles/{provider}/primary` | `provider_auth_profiles::set_primary_profile` | `src/server/routes/provider_auth_profiles.rs:214` | `src/server/routes/domains/integrations.rs:34` |
-| `DELETE` | `/api/provider-auth-profiles/{provider}/{profile_id}` | `provider_auth_profiles::remove_profile` | `src/server/routes/provider_auth_profiles.rs:342` | `src/server/routes/domains/integrations.rs:38` |
+| `DELETE` | `/api/provider-auth-profiles/{provider}/{profile_id}` | `provider_auth_profiles::remove_profile` | `src/server/routes/provider_auth_profiles.rs:343` | `src/server/routes/domains/integrations.rs:38` |
 | `GET` | `/api/provider-cli` | `provider_cli_api::get_provider_cli_status` | `src/server/routes/provider_cli_api.rs:11` | `src/server/routes/domains/runtime.rs:118` |
 | `GET` | `/api/rate-limits` | `analytics::rate_limits` | `src/server/routes/analytics.rs:168` | `src/server/routes/domains/analytics.rs:20` |
 | `POST` | `/api/rate-limits/ingest` | `analytics::ingest::ingest` | `src/server/routes/analytics/ingest.rs:146` | `src/server/routes/domains/analytics.rs:21` |

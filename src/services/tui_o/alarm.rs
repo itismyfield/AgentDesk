@@ -1181,19 +1181,32 @@ mod postgres_tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn transferred_writer_does_not_announce_a_stall_but_the_new_owner_can_pg() {
+        use crate::domain::host_observation::HostKind;
         use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
         use crate::services::cluster::intake_router_hook::owner_record::{
             TransferOutcome, transfer_owner_in_tx,
         };
+        use crate::services::session_host::{
+            terminal_choice::restored,
+            thread_host::{Mode, note_live},
+        };
         use crate::services::tui_o::{
             channel_policy, cutover,
             ownership::execution,
+            shadow::ShadowProvider,
             writer::{
                 deliver::{ChannelWriter, Step},
+                host::{self, HostParts, test_io::TestHost},
                 test_support::{CHANNEL, Harness, piece},
             },
         };
 
+        if !cutover::test_override::isolated_binding_case(concat!(
+            module_path!(),
+            "::transferred_writer_does_not_announce_a_stall_but_the_new_owner_can_pg"
+        )) {
+            return;
+        }
         let _root = crate::config::TestRuntimeRootGuard::new();
         let _channels = cutover::test_override::force_channels(&[(CHANNEL, CodexTui)]);
         let boot = cutover::boot_snapshot().unwrap();
@@ -1233,6 +1246,29 @@ mod postgres_tests {
 
         let new = read("new").await.unwrap().unwrap();
         boot.install_execution(CHANNEL, Some(Ok(new.clone())));
+        let io = TestHost::new([]);
+        *io.permit.lock().unwrap() = Some(new.clone());
+        let start = |dir_fsync_flushes| {
+            host::start_managed(
+                ShadowProvider::Codex,
+                false,
+                cutover::boot_ownership_with(dir_fsync_flushes),
+                || HostParts {
+                    io: io.clone(),
+                    gate: new.gate(),
+                    runtime_root: None,
+                    readiness: Arc::default(),
+                },
+            )
+        };
+        note_live(CHANNEL, Some((HostKind::HerdrCore, Mode::Stream)));
+        let _ = start(false);
+        restored(Err("mode read failed".into())).unwrap_err();
+        let _ = start(false);
+        restored(Ok(())).unwrap();
+        let after_move = io.alarms.0.lock().unwrap().clone();
+        let _ = start(true);
+        note_live(CHANNEL, None);
         let mut current = writer(&new);
         let failure = execution::ReadError::temporary("read failed");
         boot.suspend_execution_observation("codex", CHANNEL, failure);
@@ -1243,6 +1279,11 @@ mod postgres_tests {
         db.drop().await;
         assert!(h.port.posts().is_empty());
         assert!(stale.is_empty(), "{stale:?}");
+        assert!(after_move.is_empty(), "{after_move:?}");
+        assert!(matches!(
+            io.alarms.0.lock().unwrap().as_slice(),
+            [(CHANNEL, WriterAlarm::Halted { .. })]
+        ));
         assert!(matches!(
             super::tests::sent(&recorder).as_slice(),
             [(CHANNEL, _)]

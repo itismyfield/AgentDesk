@@ -132,6 +132,8 @@ it("maps taps and drags on a 3x zoomed image within 2 window pixels", async () =
   await pointer("pointerup", 70);
   await pointer("pointerup", 130, 2);
   expect(image().getBoundingClientRect().width).toBeCloseTo(1200);
+  image().parentElement!.getBoundingClientRect = () => new DOMRect();
+  await loaded();
   await tap(160);
   await ack();
   await pointer("pointerdown", 160);
