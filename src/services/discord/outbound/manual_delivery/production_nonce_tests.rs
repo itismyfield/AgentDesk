@@ -43,10 +43,10 @@ async fn discord_rest(State(state): State<WireState>, request: Request<Body>) ->
 
 #[tokio::test]
 async fn manual_delivery_posts_preserve_discord_length_rejection() {
-    let detail = "Invalid Form Body: BASE_TYPE_MAX_LENGTH";
+    let detail = "Invalid Form Body (content: too long)";
     let api = await_within(
         MockDiscord::start_with(Arc::new(move |_, _| {
-            Some((400, serde_json::json!({"code": 50035, "message": detail})))
+            Some((400, serde_json::json!({"code":50035,"message":"Invalid Form Body","errors":{"content":{"_errors":[{"code":"BASE_TYPE_MAX_LENGTH","message":"too long"}]}}})))
         })),
         WAIT_CAP,
     )

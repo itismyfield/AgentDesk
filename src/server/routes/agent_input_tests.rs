@@ -237,10 +237,37 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
         ids.map(|id| json!({"id": id, "name": "Legacy", "provider": "claude"}))
     ))
     .unwrap();
+    config.discord.secretary_channels = vec!["7340001".into()];
+    config.agents.extend(
+        serde_json::from_value::<Vec<_>>(json!([
+            {"id": "desk", "name": "Desk", "provider": "codex",
+             "channels": {"codex": {"id": "7340001", "name": "desk-room"}}},
+            {"id": "hidden", "name": "Hidden", "provider": "claude", "peer_directory": false},
+            {"id": "plain", "name": "Plain", "provider": "claude", "peer_keywords": ["minutes"]}
+        ]))
+        .unwrap(),
+    );
     crate::config::save_to_path(&crate::runtime_layout::config_file_path(&root), &config).unwrap();
     crate::services::settings::startup::sync_agents_from_config_pg(&pool, &config.agents)
         .await
         .unwrap();
+    sqlx::query("UPDATE agents SET discord_channel_id = NULL, discord_channel_cdx = 'desk-room' WHERE id = 'desk'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, Json(list)) = agents_crud::list_agents(State(state.clone()))
+        .await
+        .unwrap();
+    let list = json!(list);
+    for (id, keywords) in [
+        ("desk", Value::Null),
+        ("hidden", Value::Null),
+        ("plain", json!(["minutes"])),
+    ] {
+        let mut agents = list["agents"].as_array().unwrap().iter();
+        let agent = agents.find(|agent| agent["id"] == id).unwrap();
+        assert_eq!(agent["peer_keywords"], keywords, "{id}");
+    }
     for id in ids {
         let (status, Json(agent)) = agents_crud::get_agent(State(state.clone()), Path(id.into()))
             .await

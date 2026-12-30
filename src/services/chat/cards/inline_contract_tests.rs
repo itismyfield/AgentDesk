@@ -244,3 +244,45 @@ async fn summary_then_body_completion_preserves_both_delivery_receipts_pg() {
     assert_eq!(snapshot(&pool, &complete).await, after);
     database.drop().await;
 }
+
+#[tokio::test]
+async fn completion_updates_render_the_count_and_remove_obsolete_parts_pg() {
+    let (database, pool) = database("long completion card edits").await;
+    let transport = Transport::default();
+    let card = |summary: &str| event("long-update", None, Some("completed"), summary, "done");
+    let long = card(&"긴".repeat(2200));
+    let first = deliver(&pool, &transport, &long).await;
+    let posted = transport.posts.lock().unwrap().clone();
+    assert!(posted.len() > 1);
+    let join = |calls: &[WireCall]| {
+        calls
+            .iter()
+            .map(|call| call.content.as_str())
+            .collect::<String>()
+    };
+    assert_eq!(join(&posted), long.payload.render(1));
+    let updated = card(&"새".repeat(2200));
+    let edit = deliver(&pool, &transport, &updated).await;
+    assert_eq!(edit.message_id, first.message_id);
+    let shown = join(&transport.edits.lock().unwrap());
+    assert!(shown.contains("갱신 2회"));
+    assert_eq!(shown, updated.payload.render(2));
+    let short = card("끝");
+    assert_eq!(
+        deliver(&pool, &transport, &short).await.message_id,
+        first.message_id
+    );
+    assert_eq!(transport.latest().content, short.payload.render(3));
+    assert_eq!(
+        *transport.deleted.lock().unwrap(),
+        posted[1..].iter().map(|p| p.message_id).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        deliver(&pool, &transport, &long).await.message_id,
+        first.message_id
+    );
+    let restored =
+        transport.latest().content + &join(&transport.posts.lock().unwrap()[posted.len()..]);
+    assert_eq!(restored, long.payload.render(4));
+    database.drop().await;
+}

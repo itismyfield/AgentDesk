@@ -116,6 +116,7 @@ impl Transport for GatewayPort {
                     channel,
                     piece.payload.clone(),
                     origin,
+                    piece.reply_to,
                     bytes.clone(),
                     filename.clone(),
                 )

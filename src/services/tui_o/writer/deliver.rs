@@ -721,7 +721,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     let post: Request = match attachment {
                         Some(image) => Box::pin(port.post_unit_attachment(
                             channel, piece.payload.clone(), origin.clone(),
-                            image.bytes.clone(), image.filename.clone(),
+                            reply_to, image.bytes.clone(), image.filename.clone(),
                         )),
                         None => Box::pin(port.post_origin_reply(
                             channel, piece.payload.clone(), origin.clone(),

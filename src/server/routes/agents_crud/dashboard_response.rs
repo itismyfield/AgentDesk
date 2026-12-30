@@ -30,6 +30,7 @@ pub(super) struct AgentListItem {
     pub(super) personality: (),
     pub(super) current_task_id: Option<String>,
     pub(super) current_thread_channel_id: Option<String>,
+    pub(super) peer_keywords: Option<Vec<String>>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]

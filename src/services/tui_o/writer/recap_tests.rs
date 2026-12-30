@@ -140,7 +140,10 @@ async fn recap_uuid_survives_replay_restart_and_fork() {
 
 #[test]
 fn recap_split_pieces_keep_subtext_and_body() {
+    let long_line = "🧭".repeat(993);
+    let multiline = format!("{long_line}\n\n끝");
     let texts = [
+        multiline.clone(),
         "🧭".repeat(2200),
         "a".repeat(1987),
         "a".repeat(1988),
@@ -170,18 +173,20 @@ fn recap_split_pieces_keep_subtext_and_body() {
         assert_eq!(work.len(), planned.len());
         let mut first = true;
         let mut restored = String::new();
+        let mut rendered = String::new();
         for (item, digest) in work.iter().zip(planned) {
             let Derived::Piece(piece) = item else {
                 panic!("{item:?}");
             };
             let units = piece.payload.encode_utf16().count();
-            assert!(units <= 2000, "piece units={units}");
+            assert!((1..=2000).contains(&units), "piece units={units}");
             assert_eq!(digest.units as usize, units);
             assert_eq!(
                 digest.sha256,
                 hex::encode(sha2::Sha256::digest(piece.payload.as_bytes()))
             );
-            for line in piece.payload.split('\n') {
+            rendered.push_str(&piece.payload);
+            for line in piece.payload.split_terminator('\n') {
                 let body = line
                     .strip_prefix("-# ")
                     .unwrap_or_else(|| panic!("missing subtext prefix: {line:?}"));
@@ -194,6 +199,9 @@ fn recap_split_pieces_keep_subtext_and_body() {
             }
         }
         assert!(!first);
+        if text == multiline {
+            assert_eq!(rendered, format!("-# 🧭 recap\n-# {long_line}\n-# \n-# 끝"));
+        }
         assert_eq!(
             restored,
             text.lines().collect::<String>(),

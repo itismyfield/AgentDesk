@@ -26,6 +26,7 @@ pub(super) fn production_manual_outbound_client(
     SerenityManualOutboundClient {
         http,
         style: TextStyle::Text(false),
+        slots: None,
         preview_parent: None,
         handoff: None,
     }
@@ -440,6 +441,7 @@ pub async fn send_manual_message<'a>(
     };
     let outbound_client = SerenityManualOutboundClient {
         style: TextStyle::new(false, title),
+        slots: Some(bot_http::clients(registry).api_timestamps.clone()),
         preview_parent,
         handoff: options.handoff.take(),
         ..production_manual_outbound_client(http)

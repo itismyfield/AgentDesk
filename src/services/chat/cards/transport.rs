@@ -68,6 +68,13 @@ pub trait TaskCardTransport: Send + Sync {
         status: Option<&'static str>,
     ) -> Result<(), TaskCardTransportError>;
 
+    async fn delete_card(
+        &self,
+        bot: &CardBot,
+        channel_id: u64,
+        message_id: u64,
+    ) -> Result<(), TaskCardTransportError>;
+
     async fn reconcile_card_post(
         &self,
         _bot: &CardBot,

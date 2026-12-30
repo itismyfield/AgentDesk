@@ -35,10 +35,18 @@ pub fn mailbox_parts(mut text: &str) -> Vec<&str> {
 }
 
 pub fn split_message(text: &str) -> Vec<String> {
-    split(text, false, PLAIN_MESSAGE_SPLIT_LIMIT, None)
+    split_with_source_ranges(text)
         .into_iter()
         .map(|(text, _)| text)
         .collect()
+}
+
+pub fn inline_parts(text: &str) -> Vec<String> {
+    if needs_multiple_messages(text) {
+        split_message(text)
+    } else {
+        vec![text.to_owned()]
+    }
 }
 
 pub fn split_message_with_limit(text: &str, max_units: usize) -> Vec<String> {

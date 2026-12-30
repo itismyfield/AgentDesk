@@ -1,14 +1,14 @@
 import { randomBytes } from 'node:crypto'
 import { answer } from './answer.ts'
 import type { VoiceBudget } from './budget.ts'
-import { classify, turnRequest, VoiceScope, type Classified } from './classify.ts'
+import { classify, specialist, turnRequest, VoiceScope, type Classified } from './classify.ts'
 import type { VoiceCall, VoiceEvent } from './events.ts'
-import { goodbye, notice, phraseClips, unanswered, written } from './fillers.ts'
+import { goodbye, notice, phraseClips, unanswered, written, type FillerGroup } from './fillers.ts'
 import { listen, type Settle, type Turn } from './listen.ts'
-import { modelConfig, ttsModels, type ModelConfig, type VoiceTransport } from './model_config.ts'
+import { modelConfig, type ModelConfig, type VoiceTransport } from './model_config.ts'
 import { recording, recent, said, handoff } from './record.ts'
-import { voicePlayer } from './player.ts'
-import { results, snowflake, statusText, type Api, type Speech, type Target } from './results.ts'
+import { cutMark, voicePlayer } from './player.ts'
+import { brief, called, dropped, label, later, ledger, self, snowflake, statusText, type Agent, type Answering, type Api, type Job, type Speech, type Target } from './results.ts'
 import { voiceTransport } from './transport.ts'
 import { synthesize, type SpokenClip } from './tts.ts'
 
@@ -16,7 +16,8 @@ interface Binding extends Target {
   callId: string; generation: number; guildId: string; ownerId: string; ownerVerified: boolean; externalConsent: boolean
 }
 interface Ports {
-  config?: ModelConfig; split?: boolean; lateMs?: number; budget: VoiceBudget; call: VoiceCall; api: Api; interaction: VoiceTransport['interaction']
+  config?: ModelConfig; split?: boolean; lateMs?: number; budget: VoiceBudget; call: VoiceCall; api: Api; interaction: VoiceTransport['interaction']; speech: VoiceTransport['speech']
+  jobs?: Job[]
   authorized(binding: Readonly<Binding>): boolean
   changed?(): void
   noticeDropped?(reason: string): void
@@ -24,7 +25,6 @@ interface Ports {
   failed(): void
 }
 type Play = ReturnType<ReturnType<typeof voicePlayer>['stream']>
-type Pending = { ref: string; name: string; content: string; id: string; announced: boolean; play?: Play }
 type Instruction = Classified & { foreground: Promise<string | undefined>; unconfirmed?: boolean }
 type Decision = {
   ok: boolean; multiple: boolean; expires_at?: string
@@ -34,6 +34,7 @@ type Decision = {
   options: { label: string }[]
 }
 const options = ['승인', '거절'].map(label => ({ label, recommendation_percent: 50 }))
+const stopped = new Error(dropped)
 const unknown = '음성 요청을 보냈는지 확인 못 했어. 글방을 봐 줘. 다시 보내지는 않을게.'
 const murmur = /^\s*(?:(?:응|네|예|그래|으?음|어|아하?|오|와|흠|맞아|좋아|알았어|알겠어|그렇지|그렇구나|그렇네|콜록)[\s,.!~…]*)+(?:(?:진행)?해(?:\s*줘)?[\s.!]*)?$/
 const halt = /^\s*(그만|멈춰|멈추|조용|스톱|잠깐)/
@@ -50,51 +51,58 @@ export function connectVoice(input: Binding, ports: Ports) {
   const log = recording(db, callId, generation, ports.changed)
   const { reference } = log
   const config = modelConfig(ports.config)
-  const sets = new Map(ttsModels.map(tts => [tts, phraseClips(ports.budget, { ...config, tts })]))
-  ports.budget.ttsModel(config.tts)
+  const clips = phraseClips(ports.budget)
   const savedClip = (text: string): SpokenClip | undefined => {
-    const pcm16 = sets.get(ports.budget.voiceModel!)?.read(text)
+    const pcm16 = clips.read(text)
     if (pcm16) return { text, pcm16, stream: 'end' }
   }
   const cached = (text: string) => valid() ? savedClip(text)?.pcm16 : undefined
-  const player = voicePlayer(call, cached, ports.lateMs, log.heard, log.first, { paused: log.paused, noticeDropped: ports.noticeDropped })
+  const used = db.prepare("SELECT transcript FROM voice_log WHERE kind='filler' ORDER BY rowid").all().map(row => String(row.transcript).replace(cutMark, ''))
+  const player = voicePlayer(call, cached, ports.lateMs, (text, kind, refs = []) => {
+    log.heard(text, kind, refs)
+    if (kind === 'result' && !text.endsWith(cutMark)) work.told(refs, 'full')
+  }, (kind, refs) => {
+    log.first(kind, refs)
+    work.sounded(kind, refs)
+  }, { paused: log.paused, noticeDropped: ports.noticeDropped, used })
   const speaker = { userId: ownerId, generation, text: '안내', confidence: 1 }
   function valid() {
     return joined && !left && scope.accepts(speaker) && ports.authorized(binding) === true
   }
-  const work = results(binding, read, say, () => !composing && player.idle())
-  let pending: Pending | undefined, timer: NodeJS.Timeout | undefined
+  const work = ledger(ports.jobs ?? [], binding, read, db,
+    (text, kind, refs) => { void say(text, kind, player.stream(generation, ownerId, { kind, refs })) }, player.idle)
+  const plays = new WeakMap<Job, Play>()
+  let agents: Agent[] = [], timer: NodeJS.Timeout | undefined
   let joined = false, left = false, polling = false
-  let speech = Promise.resolve()
-  let composing: { asked: string[]; uncertain?: string; signal: AbortSignal; cut(): void } | undefined
+  let speech = Promise.resolve(), sends: Promise<unknown> = speech, stops = 0
   const timed = db.prepare(`UPDATE voice_answers SET first_text_ms=?,first_clip_ms=?,requests=?,rejected=?,audio=? WHERE ref=?`)
-  function request(path: string, body?: unknown, signal?: AbortSignal) {
-    const signals = [AbortSignal.timeout(10_000)]
-    if (!path.endsWith('/close')) {
+  function request(path: string, body?: unknown, signal?: AbortSignal, before?: () => void) {
+    const signals = [AbortSignal.timeout(path.endsWith('/handoff') ? 30_000 : 10_000)]
+    if (!/\/(close|cancel)$/.test(path)) {
       if (!valid()) throw new Error('expired call')
-      signals.push(scope.signal)
+      if (!path.endsWith('/handoff')) signals.push(scope.signal)
     }
     if (signal) signals.push(signal)
     const headers = new Headers({ 'content-type': 'application/json' })
     if (path.startsWith('/api/decisions')) headers.set('x-agentdesk-decision-owner', capability)
     return ports.api(path, { method: body ? 'POST' : 'GET', headers, body: JSON.stringify(body),
-      redirect: 'error', signal: AbortSignal.any(signals) })
+      redirect: 'error', signal: AbortSignal.any(signals) }, before)
   }
-  async function read<T>(path: string, body?: object): Promise<T> {
-    const response = await request(path, body)
+  async function read<T>(path: string, body?: object, before?: () => void): Promise<T> {
+    const response = await request(path, body, undefined, before)
     if (!response.ok) {
       if (!body && response.status === 404) return null as T
-      throw new Error('voice API unavailable')
+      throw new Error(await response.text().catch(() => ''), { cause: response.status })
     }
     return JSON.parse(await response.text(), (key, value, context?: { source?: string }) =>
       typeof value === 'number' && key.endsWith('_id') ? context?.source : value)
   }
-  const io: VoiceTransport = { interaction: ports.interaction, decision: voiceTransport(request).decision }
+  const io: VoiceTransport = { interaction: ports.interaction, speech: ports.speech, decision: voiceTransport(request).decision }
   async function unheard(text: string, posted = false) {
     failed()
-    const sent = posted || !!text && await send('notify', text).then(() => true, () => false)
+    const sent = posted || !!text && await send(text).then(() => true, () => false)
     replay(sent ? written : unanswered)
-    if (!text && valid()) await send('notify', unanswered)
+    if (!text && valid()) await send(unanswered)
   }
   function replay(text: string) {
     const play = player.stream(generation, ownerId, { kind: 'notice' }), saved = savedClip(text)
@@ -102,6 +110,8 @@ export function connectVoice(input: Binding, ports: Ports) {
     play.close()
   }
   async function say(text: string, kind: Speech = 'notice', play = player.stream(generation, ownerId, { kind })) {
+    if (!valid()) return
+    play.texted()
     if (kind === 'intro' || kind === 'arrival') {
       try { await call.waitForSend?.(AbortSignal.any([play.signal, AbortSignal.timeout(5000)])) }
       catch {
@@ -111,15 +121,14 @@ export function connectVoice(input: Binding, ports: Ports) {
       if (play.signal.aborted || !valid()) return
     }
     const saved = kind !== 'result' && savedClip(text)
-    if (saved && valid()) {
+    if (saved) {
       play(saved)
-      play.close()
-      return
+      return play.close()
     }
     speech = speech.then(async () => {
       if (!valid() || play.signal.aborted) return
       try {
-        const result = await synthesize(scope, speaker, config, text, io, { signal: play.signal, play(clip) { if (valid()) play(clip) } })
+        const result = await synthesize(scope, speaker, text, io, { signal: play.signal, play(clip) { if (valid()) play(clip) } })
         if ('error' in result && valid() && !play.signal.aborted) {
           if (kind === 'intro' || kind === 'arrival') ports.noticeDropped?.(kind + ':synthesis:' + result.error)
           play.close()
@@ -129,64 +138,81 @@ export function connectVoice(input: Binding, ports: Ports) {
     }).catch(failed)
     return speech
   }
-  async function send(bot: 'command' | 'notify', content: string) {
+  async function send(content: string) {
     const r = await read<{ ok: boolean; channel_id: string; message_id: string; bot: string }>(
-      '/api/discord/send', { channel_id: channelId, content, bot })
-    if (!r.ok || r.bot !== bot || r.channel_id !== channelId || !snowflake(r.message_id)) throw new Error('no receipt')
-    return r.message_id
+      '/api/discord/send', { channel_id: channelId, content, bot: 'notify' })
+    if (!r.ok || r.bot !== 'notify' || r.channel_id !== channelId || !snowflake(r.message_id)) throw new Error('no receipt')
   }
-  function respond(p: Pending, text: string) {
-    say(text, 'notice', p.play)
-    p.play = undefined
+  function respond(job: Job, text: string) {
+    const play = job.halted ? undefined : plays.get(job)
+    plays.delete(job)
+    return say(text, 'reply', play ?? player.stream(generation, ownerId, { kind: 'reply', refs: [job.ref] }))
   }
-  async function deliver(p: Pending) {
+  const finish = (work: Promise<void>) => (sends = Promise.allSettled([sends, work]), work)
+  const deliver = (job: Job) => finish(handOver(job))
+  async function handOver(job: Job) {
     if (!valid()) return
     const claim = db.prepare(`UPDATE voice_requests SET state='sending' WHERE ref=? AND content=? AND
-      decision IS ? AND state='waiting' AND owner=? AND channel=? AND agent=?`)
-    if (!claim.run(p.ref, p.content, p.id || null, ownerId, channelId, agentId).changes) return p.play?.close()
+      decision IS ? AND state IN ('waiting','held') AND owner=? AND channel=? AND agent=?`)
+    if (!claim.run(job.ref, job.content, job.decision ?? null, ownerId, channelId, job.agent).changes) return plays.get(job)?.close()
+    const again = job.state === 'held'
+    Object.assign(job, { state: 'sending', halted: false })
     try {
-      const id = await send('command', p.content)
-      db.prepare("UPDATE voice_requests SET state='sent', message=? WHERE ref=?").run(id, p.ref)
-      work.track(id, p.name)
-      if (!p.id) p.play?.close()
-    } catch { respond(p, unknown); failed() }
+      const r = await read<{ ok: boolean; origin_id: string; turn_id: string }>(`/api/agents/${encodeURIComponent(job.agent)}/handoff`, {
+        from_agent_id: agentId, requester_channel_id: channelId, prompt: job.content, origin_id: job.ref, delegation: true, expect_reply: false, requester_key: db.prepare('SELECT key FROM voice_key').get()!.key }, () => { if (job.halted) throw stopped })
+      if (!r.ok || r.origin_id !== job.ref) throw new Error('no receipt')
+      job.turn = r.turn_id
+      work.sent(job)
+      if (job.halted) return void respond(job, await work.stop(job))
+      const asked = brief(job.name, label(agents, job.agent))
+      void respond(job, job.to === self ? `${asked}, 하는 건 내가 직접 ${job.direct ? '찾아볼게' : '할게'}.` : `${job.to}한테 ${asked}, 하고 맡겼어.`)
+    } catch (error) {
+      const status = error instanceof Error ? Number(error.cause) : 0
+      if (error === stopped || status === 403 && String(error).includes('delegation_worker_cannot_delegate')) {
+        const kept = work.hold(job)
+        if (!kept || !again) void respond(job, kept ? later : dropped)
+        return
+      }
+      const refused = status >= 400 && status < 500
+      if (refused) work.fail(job, '받는 쪽에서 거절해서 시작하지 않았어.', 'refused')
+      void respond(job, refused ? `${job.to === self ? '일을 시작하지' : job.to + '한테 보내지'} 못했어. 아직 아무한테도 맡기지 않았어.` : unknown)
+      job.halted = undefined
+      failed()
+    }
   }
-  async function close(p: Pending) {
-    db.prepare("UPDATE voice_requests SET state='expired' WHERE ref=? AND state='waiting'").run(p.ref)
-    if (p.id) await read('/api/decisions/' + p.id + '/close', { body: '통화 종료로 요청이 만료됐습니다.' })
+  async function close(job: Job) {
+    work.fail(job, '결정 글이 닫혀서 시작하지 않았어.', 'expired')
+    if (job.decision) await read('/api/decisions/' + job.decision + '/close', { body: '통화에서 요청을 닫았습니다.' })
   }
-  async function approval(p: Pending) {
-    if (!p.id) return
-    const d = await read<Decision>('/api/decisions/' + p.id)
-    if (!valid() || p !== pending || d?.request_id !== p.id || d.ref !== p.ref || d.context !== p.content ||
+  async function approval(p: Job) {
+    if (!p.decision) return
+    const d = await read<Decision>('/api/decisions/' + p.decision)
+    if (!valid() || p.state !== 'waiting' || d?.request_id !== p.decision || d.ref !== p.ref || d.context !== p.content ||
         d.agent_id !== agentId || d.target_channel_id !== channelId || d.logical_channel_id !== (parentId ?? channelId) ||
         !d.ok || d.record_only !== true || d.multiple !== false || d.recipient != null || d.expires_at != null ||
         d.options?.length !== 2 || options.some((o, i) => d.options[i]?.label !== o.label)) return
     if (d.publication === 'post_failed') {
-      pending = undefined
       await close(p)
       return respond(p, '확인 글을 못 올렸어.')
     }
     if (d.publication !== 'disabled') return
     if (d.lifecycle === 'closed') {
-      pending = undefined
-      p.play?.close(); p.play = undefined
+      plays.get(p)?.close(); plays.delete(p)
       if (d.closed_at === null && d.selected_option === 1 && d.selected_options?.length === 1 && d.selected_options[0] === 1)
         await deliver(p)
-      else db.prepare("UPDATE voice_requests SET state='declined' WHERE ref=?").run(p.ref)
+      else work.fail(p, '승인하지 않아서 시작하지 않았어.', 'declined')
     } else if (!p.announced && d.lifecycle === 'open' && d.selected_option === null && snowflake(d.forum_thread_id)) {
       p.announced = true
-      respond(p, '방금 말한 일은 네가 골라 줘야 시작해. 결정 글에서 승인하거나 거절해 줘.')
-      await send('notify', '음성 요청 확인 https://discord.com/channels/' + guildId + '/' + d.forum_thread_id)
+      void respond(p, '방금 말한 일은 네가 골라 줘야 시작해. 결정 글에서 승인하거나 거절해 줘.')
+      await send('음성 요청 확인 https://discord.com/channels/' + guildId + '/' + d.forum_thread_id)
     }
   }
-  async function converse(u: Turn, instruction: Instruction, fill?: 'check' | 'neutral' | 'think') {
-    const hint = actions.find(x => x === instruction.uncertain)
-    const open = composing?.signal.aborted ? undefined : composing
-    const asked = [...open?.asked ?? [], reference(u)], uncertain = hint ?? open?.uncertain
-    open?.cut()
-    const play = player.stream(generation, ownerId, { kind: 'reply', refs: asked }, fill)
-    const mine = composing = { asked, uncertain, signal: play.signal, cut: play.cut }
+  async function converse(u: Turn, instruction: Instruction, open?: Answering, fill?: FillerGroup, asked = [...open?.asked ?? [], reference(u)]) {
+    const uncertain = actions.find(x => x === instruction.uncertain) ?? open?.uncertain
+    const play = player.stream(generation, ownerId, { kind: 'reply', refs: asked }, fill && { group: fill, endMs: u.endMs })
+    const mine = work.begin({ asked, uncertain, play })
+    let queued = false
+    const speak = (clip: SpokenClip) => { if (valid()) { queued = true; play(clip) } }
     try {
       const tasks = work.tasks(await instruction.foreground)
       if (!valid() || play.signal.aborted) return
@@ -195,22 +221,20 @@ export function connectVoice(input: Binding, ports: Ports) {
       const lines = log.read()
       const text = lines.filter(l => asked.includes(l.ref)).map(l => l.text).join('\n')
       const context = { conversation: lines.filter(x => !asked.includes(x.ref)).map(said), tasks,
-        recording_policy: notice, waiting_decision: pending?.name, uncertain_intent: uncertain, tasks_unconfirmed: instruction.unconfirmed }
-      const result = await answer(scope, { ...u, text }, config, io, clip => {
-        if (composing === mine) composing = undefined
-        if (valid()) play(clip)
-      }, ports.split, play.signal, context, () => {
+        recording_policy: notice, uncertain_intent: uncertain, tasks_unconfirmed: instruction.unconfirmed }
+      const result = await answer(scope, { ...u, text }, config, io, speak, ports.split, play.signal, context, () => {
+        play.texted()
         if (valid()) for (const ref of asked) db.prepare('UPDATE voice_answers SET text_ms=?-end_ms WHERE ref=?').run(Date.now(), ref)
       })
-      if (!left) timed.run(result.firstTextMs ?? null, result.firstClipMs ?? null, result.requests, result.rejected, result.audio, reference(u))
+      if (!left) timed.run(result.firstTextMs ?? null, result.firstClipMs ?? null, result.requests, result.rejected, result.audio, asked.at(-1)!)
       if (!valid() || play.signal.aborted || result.audio === 'ready') return
       if (status && result.firstClipMs === undefined) {
         if (!result.completed) { failed(); return await say(status, 'reply', play) }
         const saved = savedClip(status)
         if (saved) {
           failed()
-          play(saved)
-          return send('notify', result.text)
+          speak(saved)
+          return send(result.text)
         }
       }
       play.close()
@@ -218,8 +242,66 @@ export function connectVoice(input: Binding, ports: Ports) {
       failed()
       replay(unanswered)
     } finally {
-      if (composing === mine) composing = undefined
+      if (!queued) work.end(mine)
       play.close()
+    }
+  }
+  function fields() {
+    return agents.flatMap(({ id, peer_keywords: words }): [string, string][] =>
+      words && id !== agentId ? [[id, [label(agents, id), ...words.length ? [words.slice(0, 4).join(', ')] : []].join(': ')]] : [])
+  }
+  async function entrust(u: Turn, result: Classified) {
+    if (work.find('waiting')) return say('아직 고르지 않은 결정 글이 있어. 그것부터 골라 주고 새 일은 다시 말해 줘.', 'reply')
+    const asking = work.find('asking'), before = stops
+    const action = result.intent === 'research' || result.intent === 'work'
+    const direct = (!action || result.route === 'direct') && asking?.direct !== false
+    const text = [asking?.name, action || !asking ? u.text : ''].filter(Boolean).join('\n')
+    const draft = turnRequest(scope, { ...u, text }, { intent: 'work', route: direct ? 'direct' : 'approval-draft' })
+    if (!draft) return
+    try { agents = (await read<{ agents: Agent[] }>('/api/agents')).agents } catch {
+      failed()
+      if (asking) work.fail(asking, '에이전트 목록을 확인 못 해서 보내지 않았어.', 'refused')
+      return say('에이전트 목록을 확인 못 해서 보내지 않았어.', 'reply')
+    }
+    if (!valid()) return
+    const found = asking ? called(u.text, asking.choices ?? agents, true) : called(u.text, agents)
+    const id = found[0]?.id ?? await specialist(scope, u, io, fields())
+    if (!valid()) return
+    if (before !== stops) return say(dropped, 'reply')
+    const job: Job = asking ?? work.add({ ref: reference(u), origin: reference(u), agent: '', to: '', name: u.text, content: '', state: 'asking', told: 'full' })
+    job.direct = direct
+    if (found.length > 1 || id === 'unlisted') {
+      if (found.length) job.choices = found
+      const names = found.map(agent => label(agents, agent.id)), same = new Set(names).size < names.length
+      return say(found.length ? names.map((name, i) => same ? `${name}(${found[i].id})` : name).join(', ') + ' 중에 누구한테 맡길까?' : '목록에 없는 이름이야. 누구한테 맡길까?', 'reply')
+    }
+    const { ref } = job
+    job.agent = agents.find(agent => agent.id === id)?.id ?? agentId
+    job.to = job.agent === agentId ? self : label(agents, job.agent)
+    job.content = handoff(log.read().filter(l => l.ref !== ref && l.ref !== reference(u)), direct ? draft.note : '음성에서 온 요청, 잘못 들었을 수 있음.', draft.request)
+    if (job.content.length > 1200) {
+      work.fail(job, '요청이 너무 길어서 보내지 않았어.', 'refused')
+      return say('요청이 너무 길어. 글로 남겨 줘.')
+    }
+    const insert = db.prepare("INSERT OR IGNORE INTO voice_requests(ref,owner,channel,agent,content,state) VALUES(?,?,?,?,?,'waiting')")
+    if (!insert.run(ref, ownerId, channelId, job.agent, job.content).changes) return
+    Object.assign(job, { state: 'waiting', told: 'no' })
+    plays.set(job, player.stream(generation, ownerId, { kind: 'reply', refs: [reference(u)] }, { group: 'work', endMs: u.endMs }))
+    if (direct) return deliver(job)
+    try {
+      const d = await read<{ ok: boolean; request_id: string }>('/api/decisions', { agent_id: agentId, target: { channel_id: channelId },
+        ref, record_only: true, title: job.agent === agentId ? '이 음성 요청을 실행할까요?' : `이 음성 요청을 ${job.to}에게 맡길까요?`, context: job.content, options })
+      if (!d.ok || !/^[a-f0-9-]{36}$/.test(d.request_id)) throw new Error('invalid decision')
+      job.decision = d.request_id
+      db.prepare('UPDATE voice_requests SET decision=? WHERE ref=?').run(job.decision, ref)
+      if (!valid() || job.halted) return close(job)
+      await approval(job)
+    } catch (error) {
+      if (!job.decision) {
+        work.fail(job, '결정 글을 확인 못 해서 보내지 않았어.', 'expired')
+        void respond(job, '결정 글을 확인 못 해서 요청을 보내지 않았어.')
+      }
+      throw error
     }
   }
   async function accept(u: Turn, result: Instruction | 'clarify' | undefined, settle: Settle) {
@@ -232,49 +314,34 @@ export function connectVoice(input: Binding, ports: Ports) {
     }
     const { intent, uncertain } = result
     if (intent === 'not_for_me') return settle()
-    settle(intent === 'stop' || intent === 'stop_speaking' || (uncertain && halted) ? 'stop' : 'continued')
+    const stopping = intent === 'stop' || intent === 'stop_speaking' || (!!uncertain && halted)
+    const taken = work.take(), open = stopping ? undefined : taken
+    settle(stopping ? 'stop' : 'continued')
+    const asking = work.find('asking')
+    const resolved = !stopping && !!asking && called(u.text, asking.choices ?? agents, true).length === 1
+    if (asking && !resolved) work.fail(asking, '누구한테 맡길지 정하지 못해서 보내지 않았어.', 'refused')
     if (intent === 'stop_speaking') return
-    if (intent === 'stop') return work.cancel(await result.foreground)
-    if (intent === 'status') return converse(u, result, 'check')
-    if (intent === 'think') return converse(u, result, 'think')
-    if (result.route === 'conversation') return converse(u, result, uncertain && halted ? undefined : 'neutral')
-    if (intent === 'approval') return say(pending ? '승인이나 거절은 결정 글에서 골라 줘.' : '지금 기다리는 결정은 없어. 맡길 일이 있으면 무슨 일인지 말해 줘.', 'reply')
-    if (pending) return say('아직 고르지 않은 결정 글이 있어. 그것부터 골라 주고 새 일은 다시 말해 줘.', 'reply')
-    const draft = turnRequest(scope, u, result)
-    if (!draft) return
-    const ref = reference(u)
-    const direct = result.route === 'direct' && result.intent === 'research'
-    const content = handoff(log.read().filter(l => l.ref !== ref), direct ? draft.note : '음성에서 온 요청, 잘못 들었을 수 있음.', draft.request)
-    if (content.length > 1200) return say('요청이 너무 길어. 글로 남겨 줘.')
-    const p: Pending = { ref, name: draft.request, content, id: '', announced: false }
-    const insert = db.prepare("INSERT OR IGNORE INTO voice_requests(ref,owner,channel,agent,content,state) VALUES(?,?,?,?,?,'waiting')")
-    if (!insert.run(ref, ownerId, channelId, agentId, content).changes) return
-    p.play = player.stream(generation, ownerId, { kind: 'notice', refs: [ref] }, 'work')
-    if (direct) return deliver(p)
-    pending = p
+    if (intent === 'stop') stops++
+    if (intent === 'stop') return finish(work.cancel(result.foreground, job => close(job).catch(failed)))
+    if (!resolved && intent === 'status') return converse(u, result, open, 'check')
+    if (!resolved && intent === 'think') return converse(u, result, open, 'think')
+    if (!resolved && result.route === 'conversation') return converse(u, result, open, uncertain && halted ? undefined : 'neutral')
+    const owed = open && !open.uncertain ? work.begin({ asked: open.asked }) : undefined
     try {
-      const d = await read<{ ok: boolean; request_id: string }>('/api/decisions', { agent_id: agentId, target: { channel_id: channelId },
-        ref, record_only: true, title: '이 음성 요청을 실행할까요?', context: content, options })
-      if (!d.ok || !/^[a-f0-9-]{36}$/.test(d.request_id)) throw new Error('invalid decision')
-      p.id = d.request_id
-      db.prepare('UPDATE voice_requests SET decision=? WHERE ref=?').run(p.id, ref)
-      if (!valid()) return close(p)
-      await approval(p)
-    } catch (error) {
-      if (!p.id) {
-        pending = undefined
-        respond(p, '결정 글을 확인 못 해서 요청을 보내지 않았어.')
-      }
-      throw error
+      if (!resolved && intent === 'approval') await say(work.find('waiting') ? '승인이나 거절은 결정 글에서 골라 줘.' : '지금 기다리는 결정은 없어. 맡길 일이 있으면 무슨 일인지 말해 줘.', 'reply')
+      else await entrust(u, result)
+    } finally {
+      if (owed && work.end(owed) && valid()) void converse(u, { ...result, intent: 'chat' }, owed, 'neutral', owed.asked).catch(failed)
     }
   }
   function context() {
     const speaking = player.playing(), lines = log.read()
     const last = lines.findLast(l => l.role === 'user' || l.kind === 'reply' || l.kind === 'result')
     const question = /[?？]\s*$/
-    const asked = question.test(speaking) || (last?.role === 'assistant' && question.test(last.text))
-    const scene = { recent: recent(lines).map(said), opening: log.opening(), speaking: !!speaking, assistant_asked: asked, waiting_decision: !!pending }
-    return { scene, key: JSON.stringify([scene, speaking, pending?.ref]) }
+    const asked = !!work.find('asking') || question.test(speaking) || (last?.role === 'assistant' && question.test(last.text))
+    const waiting = work.find('waiting')
+    const scene = { recent: recent(lines).map(said), opening: log.opening(), speaking: !!speaking, assistant_asked: asked, waiting_decision: !!waiting, agents: [...new Set(agents.flatMap(agent => [agent.name_ko, agent.name, agent.id]).filter(name => name != null))] }
+    return { scene, key: JSON.stringify([scene, speaking, waiting?.ref]) }
   }
   let lastActive: string | undefined
   function observeWork() {
@@ -285,7 +352,7 @@ export function connectVoice(input: Binding, ports: Ports) {
   async function decide(turn: Turn, signal: AbortSignal, observed?: ReturnType<typeof observeWork>) {
     const { scene, key } = context()
     if (!valid() || signal.aborted) return { key: '' }
-    if (!scene.opening && murmur.test(turn.text) && !scene.assistant_asked && (scene.speaking || !pending)) return { key }
+    if (!scene.opening && murmur.test(turn.text) && !scene.assistant_asked && (scene.speaking || !scene.waiting_decision)) return { key }
     if (!scope.accepts(turn)) return { key, result: 'clarify' as const }
     const foreground = observed ?? observeWork()
     const result = await classify(scope, turn, io, scene, signal)
@@ -331,7 +398,12 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (polling || left || !joined) return
     if (!valid()) return leave()
     polling = true
-    try { await Promise.all([work.poll(failed).catch(failed), pending && approval(pending).catch(failed)]) }
+    try {
+      const waiting = work.busy() ? undefined : work.find('waiting')
+      await Promise.all([work.poll(failed).catch(failed), waiting && approval(waiting).catch(failed)])
+      const kept = work.busy() ? undefined : work.find('held')
+      if (kept) await deliver(kept)
+    }
     finally { polling = false }
   }
   async function leave() {
@@ -343,7 +415,9 @@ export function connectVoice(input: Binding, ports: Ports) {
     const listening = receiveAudio(event)
     player.observe(event)
     await listening
-    if (pending) await close(pending).catch(failed)
+    work.leave()
+    const waiting = work.find('waiting')
+    await Promise.all([waiting && close(waiting).catch(failed), Promise.race([sends, new Promise(done => setTimeout(done, 30_000).unref())])])
   }
   async function receive(event: VoiceEvent) {
     if (event.generation !== generation || left || (!joined && event.type !== 'joined')) return
@@ -355,10 +429,11 @@ export function connectVoice(input: Binding, ports: Ports) {
       if (await receiveAudio(event) === false) throw new Error('voice models unavailable')
       if (!valid()) return leave()
       say(notice, 'intro')
+      void read<{ agents: Agent[] } | null>('/api/agents').then(list => { agents = list?.agents ?? [] }).catch(failed)
       timer = setInterval(poll, 3000).unref()
       const debts = db.prepare("SELECT ref FROM recent_voice_requests WHERE state='sending' AND owner=? AND channel=?")
       for (const { ref } of debts.all(ownerId, channelId))
-        void send('notify', unknown).then(() => db.prepare("UPDATE voice_requests SET state='unknown' WHERE ref=?").run(ref)).catch(failed)
+        void send(unknown).then(() => db.prepare("UPDATE voice_requests SET state='unknown' WHERE ref=?").run(ref)).catch(failed)
       return
     }
     if (!valid()) return leave()

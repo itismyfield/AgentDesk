@@ -44,6 +44,9 @@ fn headless_status_and_turn_identity_pass_through_the_handoff_response() {
 async fn thread_worker_dispatch_and_recursion_guard_pg() {
     use crate::domain::ids::{ChannelId, MessageId, UserId};
     use crate::server::routes::{AppState, agents::agent_handoff};
+    use crate::services::agents::delegation::{
+        DelegationTerms, handoff_origin, record_target, thread_worker::key_hash,
+    };
     use crate::services::chat::admin_host_guard::tests::api_child;
     use crate::services::chat::status::test_support::{HeadlessHost, admit_child_thread};
     use crate::services::chat::{
@@ -89,6 +92,7 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     let secret = ["ghp", "0123456789abcdefABCDEF0123456789abcd"].join("_");
     let first_line = format!("환불 {secret} 내역 {}", "가".repeat(60));
     let prompt = format!("{first_line}\n시험 표식");
+    let key = std::sync::Mutex::new(None::<&str>);
     let delegate = async |to: &str, origin: &str, channel: Option<u64>, check: Option<bool>| {
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = AppState {
@@ -102,6 +106,7 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
         let body = serde_json::from_value(serde_json::json!({
             "from_agent_id":AGENT, "prompt":prompt, "delegation":true,
             "origin_id":origin, "requester_channel_id":channel.map(|id| id.to_string()),
+            "requester_key":*key.lock().unwrap(),
             "message_kind":"user_decision",
             "next_check_at":check.map(|_| due.to_rfc3339())
         }))
@@ -153,6 +158,31 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     assert!(busy(parent, 7_336_100).await);
     let beside_worker = delegate("expert", "G-3", Some(parent.get()), None).await;
     mailbox_finish_turn(&host.shared, &ProviderKind::Claude, parent).await;
+    let earlier = handoff_origin(&host.pool, AGENT, "expert", true, None, None, None)
+        .await
+        .unwrap();
+    let terms = DelegationTerms {
+        requester_agent: Some(AGENT.into()),
+        requester_key: Some(key_hash("known")),
+        ..Default::default()
+    };
+    let metadata = earlier.metadata.as_ref();
+    record_target(&host.pool, metadata, 7_336_004, &terms, None)
+        .await
+        .unwrap();
+    for (origin, presented, channel, allowed) in [
+        ("K-1", "known", parent, true),
+        ("K-2", "forged", parent, false),
+        ("K-3", "known", thread, false),
+    ] {
+        *key.lock().unwrap() = Some(presented);
+        let answer = delegate("expert", origin, Some(channel.get()), None).await;
+        if allowed {
+            assert_eq!(answer, without_worker, "{origin}");
+        } else {
+            assert_eq!(answer, (403, refused.clone()), "{origin}");
+        }
+    }
     let state = input_mailbox_for_test(&host.shared, thread.get())
         .v2_request(|owner| owner.as_ref().unwrap().json())
         .await
@@ -190,7 +220,7 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     let (_, ended_worker) = delegate("expert", "G-4", Some(thread.get()), None).await;
     let kept: Option<i64> = sqlx::query_scalar(
         "SELECT (detail->>'next_check_at_ms')::BIGINT FROM audit_logs
-          WHERE entity_type = 'delegation_target'",
+          WHERE entity_type = 'delegation_target' AND detail ? 'thread_parent'",
     )
     .fetch_one(&host.pool)
     .await
