@@ -232,7 +232,8 @@ impl SharedData {
         if !excerpt.is_empty() {
             notice.push_str(&format!("\n> {excerpt}"));
         }
-        notice.push_str("\n이미 시작한 일을 두 번 할 수 있어 자동으로 다시 보내지 않아요.");
+        notice.push('\n');
+        notice.push_str(crate::services::chat::queue::retained_notice::NO_AUTO_RESEND);
         let target = binding(parent).filter(|(_, p)| *p == self.provider);
         let mut model = json!({});
         if let Some(item) = item.filter(|_| target.is_some()) {
@@ -276,7 +277,7 @@ impl SharedData {
                     &notice,
                     token,
                     format!("restart-{message}"),
-                    Some("답을 받지 못한 글"),
+                    Some("답을 마치지 못한 글"),
                 )
                 .await
                 .map(drop);
@@ -742,8 +743,10 @@ pub async fn settle(
         Some("started" | "queued" | "injected") => ("confirmed", None),
         Some("unconfirmed" | "admission_unknown") => ("unknown", None),
         Some("attachment_unavailable") => ("idle", Some(MISSING_FILES)),
-        Some("author_not_allowed") => ("idle", Some("보내지 못함: 입력 권한이 없습니다")),
-        _ if rejected => ("idle", Some("보내지 못함: 입력을 받지 않는 채널입니다")),
+        Some("author_not_allowed") => {
+            ("idle", Some("보내지 못함: 여기에 글을 보낼 권한이 없어요."))
+        }
+        _ if rejected => ("idle", Some("보내지 못함: 이 채널은 글을 받지 않아요.")),
         _ => return Err("card delivery pending".into()),
     };
     let closed = state == "confirmed" && body["oneShot"] == true;
@@ -773,7 +776,7 @@ async fn project(
     let done = card.delivery_state != "pending";
     let phase = match (card.delivery_state.as_str(), &card.refused) {
         ("pending", _) => Phase::Pressed("보내는 중", card.pressed as usize),
-        ("unknown", _) => Phase::Pressed("전달을 확인하지 못함", card.pressed as usize),
+        ("unknown", _) => Phase::Pressed("전달 여부 미확인", card.pressed as usize),
         _ if card.closed => Phase::Pressed("보냄", card.pressed as usize),
         (_, Some(reason)) => Phase::Refused(reason),
         _ => Phase::Live,
@@ -1027,7 +1030,7 @@ pub(super) async fn modal_submit(
         Ok(false) => "지금은 이 입력을 받을 수 없어요.",
         Err(error) => {
             tracing::warn!(%error,"card form unconfirmed");
-            "전달됐는지 확인하지 못했어요."
+            crate::services::chat::queue::retained_notice::UNCONFIRMED_NOTICE
         }
     };
     m.edit_response(ctx, text_reply::edit().content(answer))
@@ -1083,7 +1086,7 @@ pub(super) async fn component(
                 reason.0
             } else {
                 tracing::warn!(%error,"card action unconfirmed");
-                "전달됐는지 확인하지 못했어요."
+                crate::services::chat::queue::retained_notice::UNCONFIRMED_NOTICE
             }
         }
     };

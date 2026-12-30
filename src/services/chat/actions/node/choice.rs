@@ -62,24 +62,18 @@ fn hostname(name: Option<&str>, nodes: &[serde_json::Value]) -> String {
 }
 
 pub fn computer_name(id: &str, nodes: Option<&[serde_json::Value]>) -> String {
-    match id {
-        "실행 중인 세션 없음" => "없음".into(),
-        "확인 불가" => id.into(),
-        _ => {
-            let Some(nodes) = nodes else {
-                return "확인 불가".into();
-            };
-            let node = nodes.iter().find(|n| n["instance_id"] == id);
-            use crate::services::cluster::node_registry::resolve_self_instance_id_without_config;
-            if node.is_none()
-                && (id == "single-node" || id == resolve_self_instance_id_without_config())
-            {
-                let local = crate::services::platform::hostname_short();
-                return hostname(Some(&local), nodes);
-            }
-            hostname(node.and_then(|n| n["hostname"].as_str()), nodes)
-        }
+    use super::super::channel_settings::notices::NO_SESSION;
+    use crate::services::cluster::node_registry::resolve_self_instance_id_without_config as local;
+    let nodes = match (id, nodes) {
+        ("실행 중인 세션 없음" | NO_SESSION, _) => return "없음".into(),
+        ("확인 불가", _) | (_, None) => return "확인 불가".into(),
+        (_, Some(nodes)) => nodes,
+    };
+    let node = nodes.iter().find(|n| n["instance_id"] == id);
+    if node.is_none() && (id == "single-node" || id == local()) {
+        return hostname(Some(&crate::services::platform::hostname_short()), nodes);
     }
+    hostname(node.and_then(|n| n["hostname"].as_str()), nodes)
 }
 
 impl NodeChoice {
@@ -105,14 +99,14 @@ pub async fn channel_node_override(
         .map(|row| row.and_then(|preference| preference.home_instance_id))
 }
 
-pub const STREAM_REQUIRED: &str = "Windows에서는 화면 모드를 실행할 수 없어요. /tuimode에서 공식 통신 방식을 선택한 뒤 다시 시도해 주세요.";
+pub const STREAM_REQUIRED: &str = "Windows에서는 화면 모드를 쓸 수 없어요. /tuimode에서 공식 통신 방식을 고른 뒤 다시 시도해 주세요.";
 pub const UNCLEAR: &str = "현재 컴퓨터에서 대화를 안전하게 종료할 수 있는지 확인하지 못했어요. 연결과 대기 중인 글을 확인한 뒤 다시 시도해 주세요.";
 
 pub fn home_write_note(outcome: &WriteOutcome) -> &'static str {
     match outcome {
-        WriteOutcome::Applied(_) | WriteOutcome::Reused(_) => "저장했습니다",
+        WriteOutcome::Applied(_) | WriteOutcome::Reused(_) => "저장했어요",
         WriteOutcome::Conflict(_) => {
-            "저장 여부 미확정입니다. `/node`로 현재 설정을 다시 확인하세요"
+            "저장 여부를 확인하지 못했어요. `/node`로 현재 설정을 확인해 주세요."
         }
     }
 }

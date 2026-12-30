@@ -12,8 +12,8 @@ pub mod codex_stop_delivery;
 pub mod codex_stop_delivery_hook_test_support;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod codex_stop_delivery_test_support;
-#[cfg(unix)]
 mod codex_stop_verdict;
+pub use codex_stop_verdict::{HostedDelivery, HostedStop};
 pub mod judged_stop;
 pub mod stop_host;
 
@@ -30,7 +30,7 @@ pub(in crate::services::chat) use notice::{ALREADY_STOPPING_RESPONSE, STOPPING_R
 
 mod notice {
     pub const STOPPING_RESPONSE: &str = "작업을 멈춰 달라고 요청했어요. 멈추면 알려 드릴게요.";
-    pub const ALREADY_STOPPING_RESPONSE: &str = "이미 중지 중이에요.";
+    pub const ALREADY_STOPPING_RESPONSE: &str = "이미 중지 요청을 받았어요. 다시 보내지 않아요.";
     pub const UNCONFIRMED_RESPONSE: &str = "중지 요청이 전달됐는지 확인하지 못했어요. 자동으로 다시 보내지 않아요. 작업 상태를 확인해 주세요.";
 
     pub fn observed_stop_text(sent: bool) -> &'static str {

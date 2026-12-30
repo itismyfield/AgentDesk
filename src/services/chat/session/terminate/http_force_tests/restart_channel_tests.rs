@@ -357,7 +357,7 @@ async fn clear_drops_the_moved_conversation(node: &Node) {
     let stored = terminal_moves(&node.pool).await.unwrap();
     assert_eq!(stored, [(CHANNEL, Ok(moved))]);
     assert!(
-        matches!(replies.as_slice(), [reply] if reply.contains("세션을 초기화했어요.")),
+        matches!(replies.as_slice(), [reply] if reply.contains("대화 세션을 초기화했어요.")),
         "{replies:?}"
     );
     end_switch(CHANNEL, false);
@@ -692,7 +692,7 @@ fn clear_and_an_overlapping_mode_change_explain_the_switch_in_progress() {
             );
         })
         .await;
-        let refusal = "전환 중이에요. 전환이 끝난 뒤 다시 시도해 주세요.";
+        let refusal = "세션 전환 중이에요. 전환이 끝난 뒤 다시 시도해 주세요.";
         assert_eq!(replies, [refusal, refusal]);
         node.finish().await;
     });
@@ -1218,7 +1218,7 @@ fn restart_common_commits_the_greeting_before_the_close_and_answers_a_replay_fro
         let replay = invoke(&node, 900_812_811).await;
         let last = replay.last().unwrap();
         assert!(
-            last.contains("이미 처리한 재시작 요청") && last.contains("인사말을 대기열에 등록"),
+            last.contains("이미 처리한 다시 시작 요청") && last.contains("인사말을 대기열에 등록"),
             "{replay:?}"
         );
         assert_eq!(rig.writes(), writes, "a replayed operation closes nothing");
@@ -1526,7 +1526,7 @@ async fn clear_before_seed(
     ));
     let replies = text_clear(&node).await;
     assert!(
-        matches!(replies.as_slice(), [reply] if reply.contains("세션을 초기화했어요.") && !reply.contains("대기 메시지")),
+        matches!(replies.as_slice(), [reply] if reply.contains("대화 세션을 초기화했어요.") && !reply.contains("대기 중인 글")),
         "{replies:?}"
     );
     assert_eq!(
@@ -1593,7 +1593,7 @@ async fn clear_before_seed(
     assert!(
         response
             .last()
-            .is_some_and(|text| text.contains("겹친 비우기 요청")),
+            .is_some_and(|text| text.contains("겹친 세션 초기화 요청")),
         "clear cancels this restart: {response:?}"
     );
     assert!(

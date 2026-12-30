@@ -719,7 +719,8 @@ async fn boot_input_recovery_clears_writer_starting_notice_pg() {
 
     const CASE: &str =
         "boot_input_gateway_tests::boot_input_recovery_clears_writer_starting_notice_pg";
-    const HELD: &str = "대화를 준비하고 있어요. 준비되면 바로 처리해요. 따로 하실 일은 없어요.";
+    const HELD: &str =
+        "대화 준비 중이에요. 준비되면 자동으로 전달해요. 바로 처리해요. 따로 하실 일은 없어요.";
     if !cutover::test_override::isolated_binding_case(&format!(
         "{}::{CASE}",
         module_path!().rsplit_once("::").unwrap().0,

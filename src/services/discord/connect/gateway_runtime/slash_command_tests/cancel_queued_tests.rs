@@ -257,7 +257,7 @@ fn cancel_queued_live_just_notified_front_is_present_and_cancelable() {
             message["content"] == ""
                 && message["embeds"][0]["title"] == "전달 대기"
                 && message["embeds"][0]["description"]
-                    == "글을 보관했어요. 작업 창에서 질문에 답하면 자동으로 전달해요."
+                    == "글을 보관했어요. 작업 창에서 질문에 답하면 글을 자동으로 전달해요."
         }));
         rig.writes.lock().unwrap().clear();
         handle

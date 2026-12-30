@@ -30,7 +30,7 @@ pub(in crate::services::chat::actions) fn parse_queued_message_id(raw: &str) -> 
         .map(MessageId::new)
 }
 
-#[doc = "지정한 대기 글을 취소합니다. 번호를 비우면 기다리는 글만 모두 취소합니다"]
+#[doc = "지정한 대기 중인 글을 취소합니다. 번호를 비우면 기다리는 글만 모두 취소합니다"]
 #[poise::command(slash_command, rename = "cancel-queued")]
 pub(in crate::services::chat) async fn cmd_cancel_queued(
     ctx: Context<'_>,
@@ -157,35 +157,32 @@ fn label(
 
 pub(super) fn clear_reply(report: &CancelAllReport) -> String {
     if report.error.is_some() || report.count_unknown {
+        let reason = report
+            .error
+            .as_deref()
+            .unwrap_or("대기 중인 글 수를 확인하지 못했어요.");
+        let reason = text_reply::command_reason(reason);
         return format!(
-            "대기열 비우기의 저장 완료를 확인하지 못했어요. 재시작 후 입력이 복원될 수 있어요. {}",
-            text_reply::command_reason(
-                report
-                    .error
-                    .as_deref()
-                    .unwrap_or("대기 글 수를 확인하지 못했어요.")
-            )
+            "대기열 비우기 저장을 확인하지 못했어요. 재시작 후 글이 복원될 수 있어요. {reason}"
         );
     }
+    let queued = report.queued.len();
+    let retained = report.retained.len();
+    let total = queued + retained;
     let mut lines = vec![format!(
-        "대기 {}개와 보관 {}개, 총 {}개를 비웠어요(전달 직전 포함).",
-        report.queued.len(),
-        report.retained.len(),
-        report.queued.len() + report.retained.len()
+        "대기 중인 글 {queued}개와 보관 {retained}개, 총 {total}개를 비웠어요(전달 직전 포함)."
     )];
-    for item in report.queued.iter().chain(&report.retained) {
-        lines.push(excerpt(item));
-    }
-    if report.uncertain > 0 {
+    lines.extend(report.queued.iter().chain(&report.retained).map(excerpt));
+    let uncertain = report.uncertain;
+    if uncertain > 0 {
         lines.push(format!(
-            "보관 {}개는 전송 여부가 불확정이어서 기록과 늦은 전달 확인을 보존했어요.",
-            report.uncertain
+            "보관 {uncertain}개는 전송 여부가 불확정이어서 기록과 늦은 전달 확인을 보존했어요."
         ));
     }
-    if report.kept > 0 {
+    let kept = report.kept;
+    if kept > 0 {
         lines.push(format!(
-            "유지 {}개: 진행 중인 입력은 그대로 진행합니다(결과는 평소처럼 안내될 수 있음).",
-            report.kept
+            "유지 {kept}개 · 진행 중인 글은 계속 처리해요. 평소처럼 결과를 알릴 수 있어요."
         ));
     }
     lines.join("\n")

@@ -22,7 +22,7 @@ pub(in crate::services::chat) async fn cmd_sidecar(ctx: Context<'_>) -> Result<(
             ctx,
             CreateReply::default()
                 .ephemeral(true)
-                .content("등록된 Sidecar 호스트가 없습니다."),
+                .content("등록된 Sidecar 호스트가 없어요."),
         )
         .await?;
         return Ok(());
@@ -32,7 +32,7 @@ pub(in crate::services::chat) async fn cmd_sidecar(ctx: Context<'_>) -> Result<(
             CreateReply::default()
                 .ephemeral(true)
                 .content(
-                    "**Sidecar 연결**\n호스트 Mac을 고르면 해당 Mac의 기기 목록이 갱신돼요. 기기를 선택한 후 `연결`(또는 `해제`)을 누르세요.",
+                    "**Sidecar 연결**\n호스트 Mac을 고르면 기기 목록이 갱신돼요. 기기를 고르고 `연결` 또는 `해제`를 눌러 주세요.",
                 )
                 .components(components),
         )

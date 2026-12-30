@@ -193,7 +193,7 @@ fn collapsed(text: &str) -> String {
 }
 
 fn released_answer(user: u64, choice: &str) -> String {
-    format!("<@{user}>의 ‘{choice}’ 답을 보냈고 창이 닫혔어요. 결과를 확인하지 못했어요.")
+    format!("<@{user}>의 ‘{choice}’ 답을 보냈지만 결과를 확인하지 못했어요. 창이 닫혔어요.")
 }
 
 fn asked_in(window: &ChoiceWindow, asked: &ChoiceRequest) -> bool {
@@ -330,7 +330,7 @@ pub(super) async fn active_project_thread(
 fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     use BlockedKind::*;
     if window.first_screen && window.record.is_none() {
-        let text = "시작하지 못함 · Claude에서 시작 신호가 오지 않았어요. 작업을 실행한 컴퓨터에서 Claude 창을 열고 로그인, 폴더 신뢰, 첫 안내 중 화면에 나온 절차를 마쳐 주세요. 시작 신호가 오면 작업을 이어 가요.";
+        let text = "시작하지 못함 · Claude 시작 신호가 오지 않았어요. 실행 컴퓨터의 Claude 창에서 화면에 나온 로그인, 폴더 신뢰 또는 첫 안내 절차를 마쳐 주세요. 신호가 오면 작업을 이어 가요.";
         return project.then(|| Prompt {
             first_screen: true,
             missing_start: true,
@@ -351,7 +351,11 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     let claude = window.owner.provider == "claude";
     let (kind_name, why, action) = match kind {
         _ if !claude && !project && choice.is_none() && kind != Some(Permission) => return None,
-        Some(Question) => ("질문", "선택지를 확인하지 못했어요.", "답해 주세요."),
+        Some(Question) => (
+            "질문",
+            "선택지를 확인하지 못했어요.",
+            "질문을 확인하고 답해 주세요.",
+        ),
         Some(Permission) if window.folder_trust() => (
             "권한 요청",
             "폴더 설정과 훅이 명령을 실행할 수 있어요.",
@@ -360,10 +364,10 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         Some(Permission) => (
             "권한 요청",
             "요청 이유와 선택지를 확인하지 못했어요.",
-            "허용하거나 거절해 주세요. 진행 중인 작업은 `!stop`으로 멈출 수 있어요.",
+            "요청한 권한을 확인하고 직접 선택해 주세요. 작업은 `!stop`으로 멈출 수 있어요.",
         ),
         _ if !project && !window.first_screen => return None,
-        Some(Auth) => ("로그인 요청", "계정 확인이 필요해요.", "로그인해 주세요."),
+        Some(Auth) => ("로그인 요청", "계정 인증이 필요해요.", "로그인해 주세요."),
         None => (
             if window.first_screen {
                 "초기 설정"
@@ -419,7 +423,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     };
     if let Some(agent) = agent {
         let agent = collapsed(&choice_text(&agent).0);
-        let who = format!("Claude의 서브에이전트 {agent}");
+        let who = format!("Claude의 하위 에이전트 {agent}");
         prompt.title = format!("{} · {kind_name}", who.trim_end());
     }
     prompt.request = Some((seq, id.clone()));
@@ -495,9 +499,9 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             let shown = permission_text(&text, &mut changes);
             let incomplete = text.chars().count() > 900 || discord_message_units(&shown) > 2400;
             let instruction = if multiple && record.is_some() {
-                "이 창의 여러 선택지를 여기서 보낼 수 없어요. 터미널에서 답해 주세요."
+                "여기선 여러 선택지를 보낼 수 없어요. 터미널에서 답해 주세요."
             } else if incomplete {
-                "질문을 그대로 표시할 수 없어 터미널에서만 답할 수 있어요."
+                "질문을 그대로 표시할 수 없어요. 터미널에서만 답해 주세요."
             } else {
                 prompt.kept = keep_choice_request(&window.nonce, &id);
                 if multiple {

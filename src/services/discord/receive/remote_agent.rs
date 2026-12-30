@@ -98,7 +98,7 @@ pub async fn consumes(
         Ok(true)
     }
     .await;
-    let notice = "접수를 확인하지 못했어요. 잠시 뒤 다시 보내 주세요.";
+    let notice = "접수 여부를 확인하지 못했어요. 잠시 뒤 다시 보내 주세요.";
     if result.is_err()
         && http::send_notice(&ctx.http, channel, notice, UNCONFIRMED_TITLE, Some(message))
             .await

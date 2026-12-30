@@ -595,7 +595,7 @@ mod subagent_card_regressions {
         assert!(tick(&mut tail, &mock, channel, parent.path()).await);
         let calls = card_writes(mock.requests_for(channel));
         assert_eq!(calls.len(), 2, "waiting should edit once: {calls:?}");
-        assert!(calls[1].contains("기다리는 중") && !calls[1].contains("완료"));
+        assert!(calls[1].contains("대기") && !calls[1].contains("완료"));
 
         let finished = task_notification(
             "2026-12-05T14:08:02Z",
@@ -747,7 +747,7 @@ mod subagent_card_regressions {
                 assert!(tick(&mut tail, &mock, channel, parent.path()).await);
             }
             let calls = card_writes(mock.successful_requests_for(channel));
-            assert!(calls.last().unwrap().contains("기다리는 중"), "{calls:?}");
+            assert!(calls.last().unwrap().contains("대기"), "{calls:?}");
             assert_eq!(subagent_cards(&token), [(channel, 871491)]);
 
             let failed = task_notification(
@@ -782,7 +782,7 @@ mod subagent_card_regressions {
             let mut expected = vec![
                 ("진행 중", 0x3498DB),
                 ("완료", 0x2ECC71),
-                ("기다리는 중", 0x95A5A6),
+                ("대기", 0x95A5A6),
                 ("실패", 0xE74C3C),
             ];
             if !ended_first {
@@ -1685,7 +1685,7 @@ mod subagent_card_regressions {
                 card_writes(mock.successful_requests_for(channel))
                     .last()
                     .unwrap()
-                    .contains("알 수 없음")
+                    .contains("확인 불가")
             );
             assert!(store::subagent_cards(token).is_empty());
         }
@@ -1788,9 +1788,7 @@ mod subagent_card_regressions {
         await_within(drain(), WAIT_CAP).await;
         let waiting = displayed();
         assert!(
-            waiting.contains("기다리는 중")
-                && !waiting.contains("완료")
-                && !waiting.contains("Done"),
+            waiting.contains("대기") && !waiting.contains("완료") && !waiting.contains("Done"),
             "{waiting}"
         );
         assert_eq!(store::subagent_cards(token), [(channel, message)]);

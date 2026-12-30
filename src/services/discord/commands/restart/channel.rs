@@ -47,17 +47,15 @@ where
     #[cfg(not(unix))]
     let _ = operation_id;
     log_command_received!(channel_id.get(), user_name, command_name);
-    say("♻ 세션 재시작 중...".into()).await?;
+    say("♻ 세션 다시 시작 중…".into()).await?;
 
     let (shared, provider) = (&data.shared, &data.provider);
     let pool = shared.pg_pool.as_ref();
     let token = Some(shared.token_hash.as_str());
     match host_decision(pool, token, Some(provider), channel_id.get()).await {
         HostDecision::Hold(reason) => {
-            return say(format!(
-                "♻ 실행 호스트를 확인하지 못해 재시작하지 않았어요({reason})"
-            ))
-            .await;
+            use super::super::channel_settings::notices::NO_HOST;
+            return say(format!("♻ {NO_HOST} 다시 시작하지 않았어요. {reason}")).await;
         }
         #[cfg(unix)]
         HostDecision::Hosted { .. } => {
@@ -77,7 +75,7 @@ where
         HostDecision::Unconfigured => {}
     }
     if let Some(reason) = restart_refusal(shared, provider, channel_id).await {
-        return say(format!("♻ 세션을 재시작하지 않았어요: {reason}")).await;
+        return say(format!("♻ 세션을 다시 시작하지 않았어요. {reason}")).await;
     }
     Ok(())
 }
@@ -146,7 +144,7 @@ where
     if waiting.is_some() && !epoch.unchanged() {
         drop(switch);
         drop(waiting);
-        return say("세션을 지워서 전환 요청을 취소했어요.".into()).await;
+        return say("세션 초기화로 전환 요청을 취소했어요.".into()).await;
     }
     let by = (id, "/terminal", requester);
     let gate = waiting.map_or_else(|| Gate::begin(shared, channel_id, false), Ok);

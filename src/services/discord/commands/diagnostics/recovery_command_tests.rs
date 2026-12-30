@@ -120,7 +120,7 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     }
     let (_, details) = build_status_report(&data.shared, &data.provider, channel).await;
     assert!(
-        details.contains("- 실행 노드: `실행 중인 세션 없음`"),
+        details.contains("- 실행 노드: `실행 중인 세션이 없어요.`"),
         "{details}"
     );
     assert!(!details.contains("unsupported-host"), "{details}");
@@ -365,7 +365,9 @@ async fn reports_after_a_restart_show_the_stored_session_of_the_thread_pg() {
         let health = build_health_report(&shared, &provider).await;
         let (front, parent_status) =
             build_status_report(&shared, &provider, ChannelId::new(parent)).await;
-        assert!(front.state.contains("작업 중") && front.state.contains("대기 중인 글 확인 불가"));
+        assert!(
+            front.state.contains("작업 진행 중") && front.state.contains("대기 중인 글 확인 불가")
+        );
         assert!(
             parent_status.contains("- 실행 노드: `node-a`"),
             "{parent_status}"

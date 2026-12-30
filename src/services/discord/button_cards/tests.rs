@@ -1008,7 +1008,7 @@ async fn card_unknown_does_not_mint_new_origin_pg() {
         assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
         let parts = f.parts();
         let line = &parts.last().unwrap()["content"];
-        assert_eq!(line, "전달을 확인하지 못함 · A");
+        assert_eq!(line, "전달 여부 미확인 · A");
         assert_eq!(parts[9]["components"][0]["disabled"], true);
         f.finish().await;
     }
@@ -1105,14 +1105,14 @@ async fn refused_card_is_revived_only_when_input_was_never_admitted_pg() {
             assert!(outcome.is_err());
             f.check("unknown", 1, "active").await;
             assert_eq!(button["disabled"], true);
-            assert_eq!(line, "전달을 확인하지 못함 · 보내기");
+            assert_eq!(line, "전달 여부 미확인 · 보내기");
             assert!(!f.press(1, 1).await);
         } else {
             assert!(!outcome.unwrap());
             f.check("idle", 1, "active").await;
             assert!(button.get("disabled").is_none());
             assert_eq!(button["label"], "보내기");
-            assert_eq!(line, "보내지 못함: 입력 권한이 없습니다");
+            assert_eq!(line, "보내지 못함: 여기에 글을 보낼 권한이 없어요.");
             assert!(f.press(1, 1).await);
             assert!(f.deliver().await.unwrap());
             f.check("confirmed", 2, "closed").await;

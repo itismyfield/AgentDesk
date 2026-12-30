@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::domain::ids::ChannelId;
 
 use super::super::channel_settings::{
-    Change, EFFORT_REFUSED, SettingOutcome::*, SettingResult, unchanged,
+    Change, EFFORT_REFUSED, SettingOutcome::*, SettingResult, notices, unchanged,
 };
 use super::super::config::provider_settings::{inherited_launch_role, resume_channel_labels};
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -80,7 +80,7 @@ async fn identity(
             let id = &session.session_id;
             if id.is_some() || session.current_path.is_some() {
                 if !wait_for_id && id.is_none() {
-                    return Err("실행 중인 세션의 번호를 찾지 못했어요".into());
+                    return Err(notices::NO_NUMBER.into());
                 }
                 let cwd = session
                     .current_path
@@ -95,10 +95,10 @@ async fn identity(
         }
     }
     let HostedLookup::Found(row) = recorded(shared, provider, channel).await else {
-        return Err("실행 중인 세션이 없어요".into());
+        return Err(notices::NO_SESSION.into());
     };
     let HostedRecord::Known(record) = row.record else {
-        return Err("세션 실행 기록을 확인하지 못했어요".into());
+        return Err(notices::NO_RECORD.into());
     };
     let parse = crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
     let (_, name) = parse(&record.owner.logical_key).ok_or("세션에 연결된 채널을 찾지 못했어요")?;
@@ -134,7 +134,7 @@ pub async fn target_at(
         return Err("채널에 연결된 세션을 읽지 못했어요".into());
     };
     let HostedRecord::Known(ref record) = found.record else {
-        return Err("세션 실행 기록을 확인하지 못했어요".into());
+        return Err(notices::NO_RECORD.into());
     };
     let owner = &record.owner;
     let pending = wait_for_id && record.state == HostedState::Pending && record.expected.is_some();
@@ -177,7 +177,7 @@ pub async fn target_at(
     let (cwd, recorded_agent, native) = metadata;
     let cwd = cwd.ok_or("채널 작업 폴더를 찾지 못했어요")?;
     if !wait_for_id && native.is_none() {
-        return Err("실행 중인 세션의 번호를 찾지 못했어요".into());
+        return Err(notices::NO_NUMBER.into());
     }
     if recorded_agent != agent
         || cached_cwd.is_some_and(|path| path != cwd)
@@ -185,7 +185,7 @@ pub async fn target_at(
     {
         return Err("작업 폴더, 에이전트 또는 세션이 채널 설정과 달라요".into());
     }
-    let pane = registry::execution_host(record).ok_or("세션의 실행 컴퓨터를 확인하지 못했어요")?;
+    let pane = registry::execution_host(record).ok_or(notices::NO_HOST)?;
     if pending {
         if pane.presence() != Some(HostPresence::Present) {
             return Err("세션 실행 여부를 확인하지 못했어요".into());
@@ -244,18 +244,17 @@ impl Command {
                 || handle.block_on(target_at(&reader, &ProviderKind::Claude, channel, None));
             let original = target()?;
             let (record, logical, native) = &original;
-            let run = hosted_run::of(record)
-                .ok_or_else(|| "세션의 실행 컴퓨터를 확인하지 못했어요".to_owned())?;
+            let run = hosted_run::of(record).ok_or_else(|| notices::NO_HOST.to_owned())?;
             let request = SettingRequest {
                 setting,
                 channel_model: model.as_deref(),
                 logical_key: logical,
                 provider_session: native
                     .as_deref()
-                    .ok_or_else(|| "실행 중인 세션의 번호를 찾지 못했어요".to_owned())?,
+                    .ok_or_else(|| notices::NO_NUMBER.to_owned())?,
                 current: &|| match target()? {
                     now if now == original => Ok(()),
-                    _ => Err("채널의 실행 세션이 바뀌었어요".into()),
+                    _ => Err(notices::SESSION_CHANGED.into()),
                 },
                 timeout,
             };
@@ -333,14 +332,15 @@ fn with_next_step(setting: LiveSetting, error: SettingError) -> SettingResult {
         (LiveSetting::Fast(_), SettingError::NotSent(_)) => {
             (Refused, "빠른 모드를 바꾸지 않았어요.")
         }
-        (LiveSetting::Effort(_), _) => (Failed, "추론 강도가 적용됐는지 확인하지 못했어요."),
-        (LiveSetting::Fast(_), _) => (Failed, "빠른 모드가 적용됐는지 확인하지 못했어요."),
+        (LiveSetting::Effort(_), _) => (Failed, "추론 강도 적용 여부를 확인하지 못했어요."),
+        (LiveSetting::Fast(_), _) => (Failed, "빠른 모드 적용 여부를 확인하지 못했어요."),
     };
     let reason = command_reason(error);
+    let reason = reason.trim_end_matches('.');
     (
         outcome,
         format!(
-            "{told} {reason}. 채널의 Claude 화면을 확인하고 입력할 수 있을 때 같은 명령을 다시 실행해 주세요."
+            "{told} {reason}. 채널의 Claude 화면을 보고 입력 가능할 때 같은 명령을 다시 실행해 주세요."
         ),
     )
 }

@@ -265,9 +265,10 @@ def _user_text(entry):
 
 
 CLEAR_REFUSAL_PREFIXES = ("세션을 초기화하지 못했어요:",)
-PARTIAL_CLEAR_PREFIX = "대기 메시지 수를 확인하지 못했어요.\n"
+PARTIAL_CLEAR_PREFIX = ("대기 메시지 수를 확인하지 못했어요.\n", "대기 중인 글 수를 확인하지 못했어요.\n")
 CLEAR_INCOMPLETE_WARNINGS = (
     "이전 세션 프로세스의 종료를 확인하지 못했어요.",
+    "이전 세션 프로세스 종료를 확인하지 못했어요.",
     "실행 중이던 턴의 종료를 확인하지 못했어요.",
     "일부 정리를 완료하지 못했어요.",
     "일부 저장을 한 번 재시도했지만 완료하지 못했어요.",

@@ -652,7 +652,7 @@ async fn turn_without_spoken_cards_posts_and_stores_the_whole_text_once() {
 #[tokio::test]
 async fn turn_cut_at_the_length_limit_after_a_tool_posts_only_the_notice() {
     let (shown, stored) = Resumed::finished(&[runs("git status")], "max_tokens").await;
-    let notice = "(agy 응답이 길이 한도에서 잘렸습니다.)";
+    let notice = "(agy 답이 길이 한도에서 잘렸어요.)";
     assert_eq!(shown, ["Part one.", "git status", notice]);
     assert_eq!(stored, Some(format!("Part one. \n\n{notice}")));
 }

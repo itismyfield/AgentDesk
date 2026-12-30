@@ -26,12 +26,13 @@ pub struct Plan {
 pub(super) const FAILED_FOOTER: &str = "-# Antigravity 실행 실패";
 pub const DONE_FOOTER: &str = "-# 완료";
 pub(super) const DONE_SPLIT_VERSION: u32 = 2;
-pub(super) const LOST_NOTICE: &str = "이전 대화를 잇지 못했어요. 필요한 내용을 다시 알려 주세요.";
+pub(super) const LOST_NOTICE: &str =
+    "이전 대화를 이어 가지 못했어요. 필요한 내용을 다시 알려 주세요.";
 pub(super) const STEERING_NOTICE: &str =
     "작업 중에 보낸 글을 모두 처리하지 못했어요. 빠진 글만 다시 보내 주세요.";
 pub(super) const UNREAD_NOTICE: &str =
     "답변 중에 넣은 글이 읽혔는지 확인되지 않았어요. 필요하면 다시 보내 주세요.";
-pub(super) const UNCONFIRMED_NOTICE: &str = "전달됐는지 확인하지 못했어요.";
+pub(super) use crate::services::chat::queue::retained_notice::UNCONFIRMED_NOTICE;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Piece {
@@ -267,8 +268,14 @@ impl Plan {
         let model = turn_summary_line::CLAUDE_MODEL_NOTICE;
         let lines = || footer_text.lines().skip(1);
         let notices = || lines().filter_map(|line| line.strip_prefix("-# "));
-        let delivery = [UNCONFIRMED_NOTICE, STEERING_NOTICE, UNREAD_NOTICE];
-        let restored = |s: &str| s.starts_with(LOST_NOTICE) || s.starts_with("최근 대화 ");
+        let old = "전달됐는지 확인하지 못했어요.";
+        let delivery = [old, UNCONFIRMED_NOTICE, STEERING_NOTICE, UNREAD_NOTICE];
+        let lost = "이전 대화를 잇지 못했어요. 필요한 내용을 다시 알려 주세요.";
+        let restored = |s: &str| {
+            [LOST_NOTICE, lost, "최근 대화 "]
+                .iter()
+                .any(|prefix| s.starts_with(*prefix))
+        };
         footer.title = match () {
             _ if shows_stop(footer_text)
                 || footer_text.lines().next() == Some(INTERRUPTED_MARK)

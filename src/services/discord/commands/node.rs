@@ -186,7 +186,7 @@ pub(in crate::services::chat) async fn handle_node_picker_interaction(
         return ephemeral_reply(ctx, component, expired).await;
     };
     if pending.owner != user_id {
-        return ephemeral_reply(ctx, component, "패널을 연 사용자만 변경할 수 있어요.").await;
+        return ephemeral_reply(ctx, component, "패널을 연 사람만 변경할 수 있어요.").await;
     }
 
     component
@@ -211,7 +211,7 @@ pub(in crate::services::chat) async fn handle_node_picker_interaction(
         return warn("이 채널의 기본 컴퓨터를 확인할 수 없어요.").await;
     };
     let Ok(nodes) = list_online_node_choices(&data.shared, &data.provider).await else {
-        return warn("컴퓨터 목록을 확인하지 못했어요.").await;
+        return warn("컴퓨터 목록을 읽지 못했어요.").await;
     };
     let Some(node) = nodes.iter().find(|node| node.instance_id == target) else {
         return warn("이 AI를 실행할 수 있는 다른 컴퓨터를 골라 주세요.").await;
