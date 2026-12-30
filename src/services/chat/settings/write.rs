@@ -1,8 +1,5 @@
 use super::*;
 use crate::config::disk_write::{check_round_trip, typed_document, yaml_child, yaml_set};
-use crate::utils::secret_file::ConfigLock;
-
-const SETTINGS_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 #[derive(Debug, Clone)]
 enum FileSnapshot {
@@ -239,16 +236,6 @@ fn save_runtime_bot_settings_checked(
     }
     let rendered = serde_json::to_vec_pretty(&obj).map_err(|err| config_io_error(path, err))?;
     write_bytes_atomically(path, &rendered)
-}
-
-pub(in crate::services::chat) fn lock_bot_settings() -> std::io::Result<(PathBuf, ConfigLock)> {
-    let json_path = bot_settings_path()
-        .ok_or_else(|| std::io::Error::other("settings runtime 경로를 찾을 수 없습니다"))?;
-    if let Some(parent) = json_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let saving = ConfigLock::acquire(&json_path, SETTINGS_LOCK_WAIT)?;
-    Ok((json_path, saving))
 }
 
 fn try_save_bot_settings(
