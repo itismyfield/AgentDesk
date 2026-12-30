@@ -1,5 +1,4 @@
-use std::io::ErrorKind;
-use std::net::{IpAddr, Ipv4Addr, TcpListener};
+use std::net::IpAddr;
 
 use serde::Serialize;
 use sqlx::postgres::PgConnectOptions;
@@ -144,15 +143,7 @@ impl PostgresTarget {
             host if host.contains(':') => format!("[{host}]"),
             host => host.to_owned(),
         };
-        let mut local_port: u16 = 15433;
-        while let Err(error) = TcpListener::bind((Ipv4Addr::LOCALHOST, local_port)) {
-            match error.kind() {
-                ErrorKind::AddrInUse | ErrorKind::PermissionDenied => {
-                    local_port = local_port.checked_add(1)?;
-                }
-                _ => return None,
-            }
-        }
+        let local_port = 15433;
         let tunnel = PostgresTunnel {
             open_command: format!(
                 "ssh -N -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L '127.0.0.1:{local_port}:{remote}:{port}' <database-ssh-alias>"

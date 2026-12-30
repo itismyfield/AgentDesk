@@ -40,6 +40,10 @@ $ErrorActionPreference = 'Stop'
         $action
     }
     function Get-ScheduledTask($TaskName) { $tasks[$TaskName] }
+    function Start-ScheduledTask($TaskName) { throw "unexpected start of $TaskName" }
+    function Export-ScheduledTask($TaskName) {
+        "<Task><Principals><Principal><UserId>$($fixture.OwnerSid)</UserId></Principal></Principals></Task>"
+    }
     function Register-ScheduledTask($TaskName, $Action, $Trigger, $Settings, $Principal) {
         $tasks[$TaskName] = @{ Actions = @($Action); Trigger = $Trigger; Policy = $Settings; Principal = $Principal }
     }
@@ -94,7 +98,11 @@ $ErrorActionPreference = 'Stop'
     }
     Test-TunnelRun $action 15433
     'PASS runtime triggers and Tailscale recovery'
+    $fixture.OwnerSid = 'S-1-5-21-4-5-6-1001'
     $tasks.runtime.Principal.UserId = 'owner'
+    try { $null = & $installer -TaskName runtime; throw 'replaced a same-name account from another domain' }
+    catch { if ($_.Exception.Message -notlike '*another principal*') { throw } }
+    $fixture.OwnerSid = $user.User.Value
     $null = & $installer @install
     $tasks.runtime.Principal.UserId = $user.User.Value
     $null = & $installer @install
@@ -109,7 +117,14 @@ $ErrorActionPreference = 'Stop'
     $null = & $installer @install
     if ($tasks['runtime-DatabaseTunnel'].Actions[0].Arguments -cne $action.Arguments) { throw 'legacy tunnel not upgraded' }
     $null = & $installer @install
-    foreach ($existing in $fixture.Legacy, $action) {
+    $legacy = $fixture.Legacy
+    $tasks['runtime-DatabaseTunnel'].State = 'Running'
+    try { $null = & $installer @install -DatabaseLocalPort 16432 -Start; throw 'changed a live tunnel' }
+    catch { if ($_.Exception.Message -notlike '*stop*database.port*') { throw } }
+    Test-TunnelRun $tasks['runtime-DatabaseTunnel'].Actions[0] 15433
+    $tasks['runtime-DatabaseTunnel'].State = 'Ready'
+    'PASS keep a running tunnel on its configured port'
+    foreach ($existing in $legacy, $action) {
         $tasks['runtime-DatabaseTunnel'].Actions = @($existing)
         try { $null = & $installer @install -DatabaseRemotePort 5433; throw 'replaced a different destination' }
         catch { if ($_.Exception.Message -notlike '*different command*') { throw } }

@@ -6,7 +6,7 @@ import { startAccessDenied } from "../startActions";
 import type { SettingsTr } from "./SettingsPanelTypes";
 import { SettingsAction, SettingsNotice, SettingsTextField } from "./SettingsPrimitives";
 
-const CODE_CLASS = "m-0 overflow-auto rounded-[var(--r-sm)] border border-[var(--line-soft)] p-3 font-mono text-xs leading-5 whitespace-pre";
+const CODE_CLASS = "m-0 rounded-[var(--r-sm)] border border-[var(--line-soft)] p-3 font-mono text-xs leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]";
 
 function unavailableReason(status: ClusterJoinInstructions["status"] | undefined, tr: SettingsTr): string {
   if (status === "cluster_disabled") return tr("허브에서 공유 PostgreSQL과 클러스터를 켠 뒤 다시 열어 주세요.", "Enable the shared PostgreSQL database and cluster on the hub, then reopen this guide.");
@@ -28,6 +28,7 @@ export function MachineJoinGuide({ tr, autoOpen = false, onAutoOpenConsumed }: {
   }, [autoOpen, onAutoOpenConsumed]);
   const [runnerId, setRunnerId] = useState("");
   const [runnerOrigin, setRunnerOrigin] = useState("");
+  const [localPort, setLocalPort] = useState("");
   const guide: UseQueryResult<ClusterJoinInstructions> = useQuery({
     queryKey: ["cluster-join-instructions"],
     queryFn: ({ signal }) => getClusterJoinInstructions(signal),
@@ -36,25 +37,30 @@ export function MachineJoinGuide({ tr, autoOpen = false, onAutoOpenConsumed }: {
   });
 
   const ready = guide.data?.status === "ready" ? guide.data : null;
+  const tunnel = ready?.postgres_tunnel;
+  const suggested = ready?.postgres.port;
+  const port = tunnel && localPort ? Number(localPort) : suggested;
+  const invalidPort = tunnel && localPort && (!/^[1-9]\d{3,4}$/.test(localPort) || Number(localPort) < 1024 || Number(localPort) > 65535);
   const node = clusterJoinId.safeParse(runnerId.trim());
   const origin = clusterJoinOrigin.safeParse(runnerOrigin.trim());
   const command = ready && node.success && origin.success && node.data !== ready.hub_instance_id && origin.data.startsWith("https://")
-    && origin.data !== ready.hub_tailnet_origin
+    && origin.data !== ready.hub_tailnet_origin && !invalidPort
     ? ["agentdesk cluster join", ...Object.entries({
       "hub-id": ready.hub_instance_id,
       "hub-origin": ready.trusted_forward_origin,
       "runner-id": node.data,
       "runner-origin": origin.data,
       "pg-host": ready.postgres.host,
-      "pg-port": ready.postgres.port,
+      "pg-port": port,
       "pg-database": ready.postgres.database,
     }).map(([name, value]) => `'--${name}=${value}'`), ...(ready.postgres_tunnel ? ["--pg-tunnel"] : [])].join(" ") : null;
 
-  const tunnel = ready?.postgres_tunnel;
   const steps = command && node.success && origin.success ? [
-    ...(tunnel ? [[tr("먼저 새 컴퓨터에서 DB 터널을 열고 합류하는 동안 켜 두세요.", "First open the database tunnel on the new device and keep it open while joining."), tunnel.open_command]] : []),
+    ...(tunnel ? [[tr("먼저 새 컴퓨터에서 DB 터널을 열고 합류하는 동안 켜 두세요.", "First open the database tunnel on the new device and keep it open while joining."),
+      tunnel.open_command.replace(`-L '127.0.0.1:${suggested}:`, `-L '127.0.0.1:${port}:`)]] : []),
     [tr("이 명령은 파일을 둔 Claude·Codex·agy 봇으로 러너를 시작해요. 이미 있는 설정 파일은 덮어쓰지 않아요.", "This command starts a runner with the Claude, Codex and agy bots from those files. It will not overwrite an existing configuration."), command],
-    ...(tunnel ? [[tr("노드가 온라인이 되면 러너와 터널을 끄고, Windows에서는 이 명령으로 둘 다 자동 기동에 등록해요.", "Once the node is online, stop the runner and tunnel. On Windows, register both for automatic startup with this command."), tunnel.autostart_command]] : []),
+    ...(tunnel ? [[tr("노드가 온라인이 되면 러너와 터널을 끄고, Windows에서는 이 명령으로 둘 다 자동 기동에 등록해요.", "Once the node is online, stop the runner and tunnel. On Windows, register both for automatic startup with this command."),
+      tunnel.autostart_command.replace(`-DatabaseLocalPort ${suggested} `, `-DatabaseLocalPort ${port} `)]] : []),
     [tr("허브 운영자가 확인하고 적용할 설정이에요. 위 명령만으로는 허브의 신뢰 목록이 바뀌지 않아요.", "Forwarding draft for the hub operator to review and apply. Joining does not change the hub's trust list."), `cluster:\n  nodes:\n    ${JSON.stringify(node.data)}:\n      trusted_forward_origin: ${origin.data}\n      allow_private_forwarding: true`],
   ] : [];
 
@@ -80,6 +86,19 @@ export function MachineJoinGuide({ tr, autoOpen = false, onAutoOpenConsumed }: {
                 <p className="m-0 text-[var(--fg-dim)]">{tr("승인받은 봇 열쇠 파일 세 개를 새 컴퓨터의 런타임 폴더에 직접 두세요: ", "Place the three approved bot credential files in the new device's runtime root yourself: ")}<code>credential/claude_bot_token</code>, <code>credential/codex_bot_token</code>, <code>credential/antigravity_bot_token</code>. {ready.postgres_tunnel
                   ? tr("저장한 설정과 파일로만 시작하니 사용자 환경 변수 AGENTDESK_TOKEN과 DATABASE_URL을 지워 주세요.", "The runner starts only from saved settings and files, so remove AGENTDESK_TOKEN and DATABASE_URL from the user environment.")
                   : tr("DB 로그인 정보는 새 컴퓨터의 DATABASE_URL 환경 변수에만 넣어 주세요. AGENTDESK_TOKEN이 있으면 파일 대신 그 봇 하나로만 시작하니 지워 주세요.", "Supply the database login only through DATABASE_URL on the new device. If AGENTDESK_TOKEN is set, the runner starts that one bot without the files; remove it to start all three.")}</p>
+                {tunnel && (
+                  <div className="flex min-w-0 flex-col gap-2">
+                    <p className="m-0">{tr("새 컴퓨터에서 터널을 열기 전에 아래 명령 중 하나로 빈 포트를 확인해 주세요. Windows와 WSL을 함께 쓰면 서로 다른 번호를 쓰세요.", "Before opening the tunnel, run one command on the new device to find a free port. Use different ports for Windows and WSL.")}</p>
+                    <span>Windows · PowerShell</span>
+                    <code className={CODE_CLASS}>{String.raw`.\scripts\install-windows-runtime-task.ps1 -FindDatabaseLocalPort`}</code>
+                    <span>WSL · Linux</span>
+                    <code className={CODE_CLASS}>{`perl -MIO::Socket::INET -E 'for (${suggested}..65535) { next unless IO::Socket::INET->new(LocalAddr=>"127.0.0.1:$_",Listen=>1); say; exit } die "No free port"'`}</code>
+                    <SettingsTextField label={tr("확인한 로컬 포트", "Local port on the new device")} inputMode="numeric" autoComplete="off"
+                      placeholder={String(suggested)} value={localPort} onChange={(event) => setLocalPort(event.target.value.trim())}
+                      hint={tr(`비워 두면 ${suggested}번을 사용해요.`, `Leave blank to use ${suggested}.`)}
+                      error={invalidPort ? tr("1024부터 65535 사이의 정수를 입력해 주세요.", "Enter a whole number from 1024 to 65535.") : undefined} />
+                  </div>
+                )}
                 {steps.map(([text, code]) => (
                   <Fragment key={text}>
                     <p className="m-0">{text}</p>

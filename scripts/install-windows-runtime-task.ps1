@@ -51,10 +51,9 @@ function Resolve-AccountSid([string]$Name) {
     [Security.Principal.NTAccount]::new($Name).Translate([Security.Principal.SecurityIdentifier]).Value
 }
 $user = [Security.Principal.WindowsIdentity]::GetCurrent()
-$identity = $user.Name
-$principal = New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited
+$principal = New-ScheduledTaskPrincipal -UserId $user.User.Value -LogonType Interactive -RunLevel Limited
 $trigger = @(
-    New-ScheduledTaskTrigger -AtLogOn -User $identity
+    New-ScheduledTaskTrigger -AtLogOn -User $user.Name
     New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)
 )
 # Cap consecutive failures at roughly sixteen hours of one-minute retries.
@@ -69,7 +68,11 @@ function Install-OwnedTask {
     $existing = Get-ScheduledTask -TaskName $Name -TaskPath '\' -ErrorAction SilentlyContinue
     if ($existing) {
         $storedOwner = $existing.Principal.UserId
-        if ($storedOwner -notmatch '^S-1-') { $storedOwner = Resolve-AccountSid $storedOwner }
+        if ($storedOwner -notmatch '^S-1-|[\\@]') {
+            $definition = [xml](Export-ScheduledTask -TaskName $Name -TaskPath '\')
+            $storedOwner = $definition.Task.Principals.Principal.UserId
+        }
+        if ($storedOwner -match '[\\@]') { $storedOwner = Resolve-AccountSid $storedOwner }
         if ($storedOwner -ne $user.User.Value) {
             throw "Task $Name belongs to another principal."
         }
@@ -93,6 +96,13 @@ function Install-OwnedTask {
         }
         if ($existing.Actions.Count -ne 1 -or !$matchesAction) {
             throw "Task $Name already runs a different command."
+        }
+        if ($LegacyAction -and [int]$Matches[1] -ne $DatabaseLocalPort) {
+            $worker = Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction SilentlyContinue
+            if ($existing.State -in 'Running','Queued' -or $worker.State -in 'Running','Queued') {
+                throw "Stop the runner and tunnel first, set database.port to $DatabaseLocalPort in agentdesk.yaml, then register again with -Start."
+            }
+            Write-Warning "Set database.port to $DatabaseLocalPort in agentdesk.yaml before starting the runner. Registration does not change it."
         }
     }
     if ($PSCmdlet.ShouldProcess($Name, 'Register current-user runtime task')) {
@@ -136,4 +146,4 @@ if ($DatabaseSshAlias) {
 $action = New-ScheduledTaskAction -Execute $binary -Argument 'dcserver' -WorkingDirectory $runtimeRoot
 Install-OwnedTask $TaskName $action 'AgentDesk runtime under the signed-in user. Requires an interactive logon; credentials remain in the user profile.'
 if ($Start -and $PSCmdlet.ShouldProcess($TaskName, 'Start AgentDesk runtime')) { Start-ScheduledTask -TaskName $TaskName }
-Write-Output "Runtime task: $TaskName; user: $identity; root: $runtimeRoot"
+Write-Output "Runtime task: $TaskName; user: $($user.Name); root: $runtimeRoot"
