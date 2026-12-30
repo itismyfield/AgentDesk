@@ -254,6 +254,21 @@ fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool)
     Some(prompt)
 }
 
+pub(super) async fn active_project_thread(
+    pool: &PgPool,
+    channel: u64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
+             WHERE r.state <> 'settled' AND r.revoked_at IS NULL AND r.evidence->>'thread_id' = $1
+               AND i.status NOT IN ('cancelled', 'done', 'failed')
+               AND r.evidence->>'cancel' IS DISTINCT FROM 'true')",
+    )
+    .bind(channel.to_string())
+    .fetch_one(pool)
+    .await
+}
+
 fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     use BlockedKind::*;
     if window.first_screen && window.record.is_none() {
@@ -1069,16 +1084,7 @@ impl Worker {
         }
         let mut row = Row::load(&self.pool, nonce).await?;
         self.preferred = row.as_ref().and_then(|r| r.card.hook().map(str::to_owned));
-        let project = window.is_some()
-            && sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
-             WHERE r.state <> 'settled' AND r.revoked_at IS NULL AND r.evidence->>'thread_id' = $1
-               AND i.status NOT IN ('cancelled', 'done', 'failed')
-               AND r.evidence->>'cancel' IS DISTINCT FROM 'true')",
-            )
-            .bind(self.channel.to_string())
-            .fetch_one(&self.pool)
-            .await?;
+        let project = window.is_some() && active_project_thread(&self.pool, self.channel).await?;
         if self.seen().await != seen {
             return Ok(Some(Duration::ZERO));
         }

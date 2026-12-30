@@ -582,6 +582,7 @@ async fn read_now(
             return Some(false);
         };
         let nonce = nonce.to_owned();
+        let now = crate::services::chat::queue::input_owner::drive::wall_ms(channel.get());
         let observed = mailbox
             .v2_request(move |slot| {
                 let Some(owner) = slot else {
@@ -591,7 +592,7 @@ async fn read_now(
                     Some(screen) => owner.observe_first_screen(&nonce, screen)?,
                     None => false,
                 };
-                Ok((wake, owner.missing_start() == Some(nonce.as_str())))
+                Ok((wake, owner.missing_start(now) == Some(nonce.as_str())))
             })
             .await;
         match observed {
@@ -679,10 +680,17 @@ async fn read_now(
                             .filter(|(nonce, _)| *nonce == read.nonce)
                             .map(|(_, s)| s);
                         match observe(&read.nonce, status).await {
-                            Some(true) => choice_window::starting(channel.get(), &read),
+                            Some(true)
+                                if stamp
+                                    .snapshot
+                                    .as_ref()
+                                    .is_some_and(|s| s.pending_start(&read.nonce)) =>
+                            {
+                                choice_window::starting(channel.get(), &read)
+                            }
                             Some(false) if status.is_some() => choice_window::clear(channel.get()),
                             Some(false) => choice_window::note(channel.get(), &read, None),
-                            None => {}
+                            Some(true) | None => {}
                         }
                     } else if let Some((nonce, Screen::Gone)) = signal {
                         let _ = observe(nonce, Some(Screen::Gone)).await;

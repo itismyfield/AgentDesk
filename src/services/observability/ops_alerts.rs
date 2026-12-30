@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -49,13 +49,14 @@ pub struct ErrorLayer {
 struct Pending {
     since: i64,
     errors: History,
-    held: Vec<(u64, Option<Held>)>,
+    held: BTreeMap<(u64, u64), Held>,
+    released: BTreeMap<u64, Instant>,
 }
 
 struct Held {
-    message: u64,
-    seconds: u64,
+    at: Instant,
     reason: String,
+    body: String,
 }
 
 impl ErrorLayer {
@@ -79,27 +80,31 @@ impl ErrorLayer {
 }
 
 pub fn held_input(channel: u64, message: u64, seconds: u64, reason: &dyn std::fmt::Debug) {
-    change_hold(
-        channel,
-        Some(Held {
-            message,
-            seconds,
-            reason: format!("{reason:?}"),
-        }),
-    );
-}
-
-pub fn released_input(channel: u64) {
-    change_hold(channel, None);
-}
-
-fn change_hold(channel: u64, hold: Option<Held>) {
     if let Some((since, _)) = ops_alerts_since()
         && SUPPRESSED.try_with(|_| ()).is_err()
         && let Some(layer) = ErrorLayer::current()
         && let Some(mut pending) = layer.pending(since)
     {
-        pending.held.push((channel, hold));
+        pending
+            .held
+            .entry((channel, message))
+            .or_insert_with(|| Held {
+                at: Instant::now(),
+                reason: format!("{reason:?}"),
+                body: format!(
+                    "<#{channel}> 글 {message} · {seconds}초째 전달 대기 · 사유 {reason:?}"
+                ),
+            });
+    }
+}
+
+pub fn released_input(channel: u64) {
+    if let Some((since, _)) = ops_alerts_since()
+        && SUPPRESSED.try_with(|_| ()).is_err()
+        && let Some(layer) = ErrorLayer::current()
+        && let Some(mut pending) = layer.pending(since)
+    {
+        pending.released.insert(channel, Instant::now());
     }
 }
 
@@ -297,7 +302,7 @@ impl Batch {
     fn take(since: i64) -> Option<Self> {
         let layer = ErrorLayer::current()?;
         let entries = std::mem::take(&mut *layer.pending(since)?);
-        if entries.errors.is_empty() && entries.held.is_empty() {
+        if entries.errors.is_empty() && entries.held.is_empty() && entries.released.is_empty() {
             return None;
         }
         Some(Self { layer, entries })
@@ -307,8 +312,10 @@ impl Batch {
 impl Drop for Batch {
     fn drop(&mut self) {
         if let Some(mut pending) = self.layer.pending(self.entries.since) {
-            self.entries.held.append(&mut pending.held);
-            pending.held = std::mem::take(&mut self.entries.held);
+            pending.held.append(&mut self.entries.held);
+            for (channel, at) in std::mem::take(&mut self.entries.released) {
+                pending.released.entry(channel).or_insert(at);
+            }
             for (hash, error) in std::mem::take(&mut self.entries.errors) {
                 pending.errors.entry(hash).or_default().merge(error);
             }
@@ -630,7 +637,9 @@ struct Queue {
     waiting: Input,
     active: Option<Input>,
     #[serde(default)]
-    held_reasons: BTreeMap<u64, String>,
+    recent_held: VecDeque<String>,
+    #[serde(default)]
+    active_holds: BTreeSet<(u64, String)>,
     #[serde(default)]
     deferred: BTreeMap<String, Deferred>,
 }
@@ -830,33 +839,37 @@ async fn prepare(
         text.chars().take(1000).collect::<String>()
     };
     if let Some(batch) = batch {
-        for (channel, hold) in &batch.entries.held {
-            let Some(Held {
-                message,
-                seconds,
-                reason,
-            }) = hold
-            else {
-                changed |= queue.held_reasons.remove(channel).is_some();
-                continue;
+        let mut reopened = BTreeSet::new();
+        for (&(channel, message), held) in &batch.entries.held {
+            let active = if batch
+                .entries
+                .released
+                .get(&channel)
+                .is_some_and(|at| *at < held.at)
+            {
+                &mut reopened
+            } else {
+                &mut queue.active_holds
             };
-            if queue.held_reasons.get(channel) == Some(reason) {
+            if !active.insert((channel, held.reason.clone())) {
                 continue;
             }
-            queue.held_reasons.insert(*channel, reason.clone());
             changed = true;
-            let body =
-                format!("<#{channel}> 글 {message} · {seconds}초째 전달 대기 · 사유 {reason}");
-            let incident = format!("held:{channel}:{message}:{}", uuid::Uuid::new_v4());
-            queue.deferred.insert(
-                incident,
-                Deferred {
-                    channel: *channel,
+            let id = format!("held:{channel}:{message}");
+            if !queue.recent_held.contains(&id) {
+                queue.deferred.entry(id).or_insert_with(|| Deferred {
+                    channel,
                     created: now,
-                    line: line(&body),
-                },
-            );
+                    line: line(&held.body),
+                });
+            }
         }
+        let previous = queue.active_holds.len();
+        queue
+            .active_holds
+            .retain(|(channel, _)| !batch.entries.released.contains_key(channel));
+        changed |= queue.active_holds.len() != previous;
+        queue.active_holds.append(&mut reopened);
     }
     let input = &mut queue.waiting;
     for (incident, body) in report.alerts.drain(..) {
@@ -873,9 +886,11 @@ async fn prepare(
             Ok(false) => input.push(setting, id, || std::mem::take(&mut held.line)),
             Ok(true) => {}
         }
+        queue.recent_held.push_front(id.clone());
         changed = true;
         false
     });
+    queue.recent_held.truncate(LIMIT);
     let sending = ready && queue.active.is_none() && input.retry_at <= now.timestamp();
     if sending && input.count < GUARANTEED_DETAILS {
         for (incident, body) in project_waits(tx, now, GUARANTEED_DETAILS - input.count).await? {

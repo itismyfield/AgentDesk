@@ -2,14 +2,28 @@ use std::cell::RefCell;
 
 use sqlx::PgPool;
 
-use super::{load, start_logged};
+use super::{load, start_log_read};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedOwner, HostedRecord, HostedState,
 };
 use crate::domain::retry_wait::RetryCause as Cause;
 use crate::services::claude_tui::busy_inject::Screen;
 
-pub type CauseRead = Box<dyn FnMut(fn(&HostedExecution) -> bool) -> Screen + Send>;
+pub enum Probe {
+    Observed(Screen),
+    Unstarted(PgPool),
+}
+
+impl Probe {
+    pub fn screen(&self) -> Screen {
+        match self {
+            Self::Observed(screen) => *screen,
+            Self::Unstarted(_) => Screen::Unknown,
+        }
+    }
+}
+
+pub type CauseRead = Box<dyn FnMut(fn(&HostedExecution) -> Option<bool>) -> Probe + Send>;
 
 pub type RetryObservation = (Cause, CauseRead);
 
@@ -87,44 +101,57 @@ pub fn read(
     session: Option<String>,
     cause: Cause,
 ) -> CauseRead {
+    use Probe::Observed;
     let mut waiting = false;
     Box::new(move |blocked| {
         let Some(nonce) = cause.nonce() else {
-            return Screen::Gone;
+            return Observed(Screen::Gone);
         };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return Screen::Unknown;
+            return Observed(Screen::Unknown);
         };
         let record = match runtime.block_on(load(&pool, &owner)) {
             HostedLookup::Found(found) => found.record,
-            HostedLookup::Missing => return Screen::Ready,
-            _ => return Screen::Unknown,
+            HostedLookup::Missing => return Observed(Screen::Ready),
+            _ => return Observed(Screen::Unknown),
         };
         let record = match record {
             HostedRecord::Known(record) => record,
-            HostedRecord::Legacy => return Screen::Ready,
-            HostedRecord::Unknown(_) => return Screen::Unknown,
+            HostedRecord::Legacy => return Observed(Screen::Ready),
+            HostedRecord::Unknown(_) => return Observed(Screen::Unknown),
         };
         if record.execution_nonce != nonce || record.state == HostedState::Retired {
-            return Screen::Ready;
+            return Observed(Screen::Ready);
         }
         match cause {
-            Cause::PendingUnplaced { .. } => Screen::Unknown,
-            _ if record.state == HostedState::Bound => Screen::Ready,
-            Cause::PendingUnproven { .. } if record.expected.is_none() => Screen::Unknown,
-            Cause::PendingUnproven { .. } => Screen::Ready,
-            _ if blocked(&record) => {
-                waiting = true;
-                Screen::Blocked
+            Cause::PendingUnplaced { .. } => return Observed(Screen::Unknown),
+            _ if record.state == HostedState::Bound => return Observed(Screen::Ready),
+            Cause::PendingUnproven { .. } if record.expected.is_none() => {
+                return Observed(Screen::Unknown);
             }
-            _ if waiting
-                || session.as_ref().is_none_or(|session| {
-                    start_logged(channel, &owner.logical_key, nonce, session)
-                }) =>
+            Cause::PendingUnproven { .. } => return Observed(Screen::Ready),
+            _ => {}
+        }
+        let live = blocked(&record);
+        if live == Some(true) {
+            waiting = true;
+            return Observed(Screen::Blocked);
+        }
+        let Some(session) = session.as_deref().filter(|_| !waiting) else {
+            return Observed(Screen::Ready);
+        };
+        match start_log_read(channel, &owner.logical_key, nonce, session) {
+            Ok(true) => Observed(Screen::Ready),
+            Ok(false)
+                if live == Some(false)
+                    && matches!(
+                        cause,
+                        Cause::OwnLaunchTimeout { .. } | Cause::PendingUnstarted { .. }
+                    ) =>
             {
-                Screen::Ready
+                Probe::Unstarted(pool.clone())
             }
-            _ => Screen::Unknown,
+            _ => Observed(Screen::Unknown),
         }
     })
 }
