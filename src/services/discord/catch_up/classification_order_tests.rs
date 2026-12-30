@@ -1426,6 +1426,7 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
     });
     let mid = ids::message_id(msg.id);
     let old = message_id_with_age(3, Duration::from_secs(4000));
+    let followup = message_id_with_age(5, Duration::from_secs(540));
     let mut messages = (1..=50)
         .map(|n| {
             discord_message(
@@ -1437,6 +1438,10 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
             )
         })
         .collect::<Vec<_>>();
+    messages.insert(
+        0,
+        discord_message(thread, followup, HUMAN_ID, false, "follow-up"),
+    );
     messages.extend([
         msg,
         discord_message(thread, old, HUMAN_ID, false, "before first scan"),
@@ -1451,7 +1456,7 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
             .await
             .is_empty()
     );
-    assert_eq!(queued_sources(&shared, thread).await, [old, mid]);
+    assert_eq!(queued_sources(&shared, thread).await, [old, mid, followup]);
     let mailbox =
         crate::services::chat::catch_up::fixtures::queued_items_for_tests(&shared, thread).await;
     assert_eq!(
