@@ -321,10 +321,8 @@ export function connectVoice(input: Binding, ports: Ports) {
     const resolved = !stopping && !!asking && called(u.text, asking.choices ?? agents, true).length === 1
     if (asking && !resolved) work.fail(asking, '누구한테 맡길지 정하지 못해서 보내지 않았어.', 'refused')
     if (intent === 'stop_speaking') return
-    if (intent === 'stop') {
-      stops++
-      return work.cancel(result.foreground, job => close(job).catch(failed))
-    }
+    if (intent === 'stop') stops++
+    if (intent === 'stop') return work.cancel(result.foreground, job => close(job).catch(failed))
     if (!resolved && intent === 'status') return converse(u, result, open, 'check')
     if (!resolved && intent === 'think') return converse(u, result, open, 'think')
     if (!resolved && result.route === 'conversation') return converse(u, result, open, uncertain && halted ? undefined : 'neutral')

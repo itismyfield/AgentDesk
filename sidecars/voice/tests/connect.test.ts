@@ -7,7 +7,7 @@ import { setImmediate } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { openVoiceDb, prune, VoiceBudget } from '../src/budget.ts'
-import { notice, written, unanswered, running } from '../src/fillers.ts'
+import { absent, notice, written, unanswered, running } from '../src/fillers.ts'
 import { prepareModels } from '../src/listen.ts'
 import { connectVoice } from '../src/connect.ts'
 import { roomChat } from '../src/chat.ts'
@@ -1575,6 +1575,25 @@ test('voice_stop_reaches_work_that_is_on_its_way', async t => {
     assert.deepEqual(f.cancels, at === 'posting' && to === 'agent' ? [{ thread, expected_message_id: id }] : [])
     if (heard) assert.equal(f.played.filter(text => heard.test(text)).length, 1, String(f.played))
     assert.equal(f.closed.length, at === 'deciding' ? 1 : 0)
+    if (at === 'posting') assert.ok(!f.played.includes(absent))
+  })
+  await t.test('a decision post still being written, then a lost reply', async t => {
+    const f = await room(t), gate = Promise.withResolvers<void>()
+    Object.assign(f.state, { answer: 'work', posting: gate.promise })
+    const asking = f.say('오비서한테 초안을 지우라고 해 줘')
+    await setImmediate()
+    f.state.answer = 'stop'
+    await f.say('멈춰')
+    gate.resolve()
+    await asking
+    await f.drain()
+    assert.equal(f.closed.length, 1)
+    Object.assign(f.state, { answer: 'research', handoffStatus: 503 })
+    await f.say('날씨 찾아줘')
+    f.state.answer = 'stop'
+    await f.say('멈춰')
+    await f.drain()
+    assert.match(f.played.at(-1)!, /글방 카드에서 멈춰 줘/)
   })
 })
 test('voice_unanswered_send_does_not_hold_back_kept_work', async t => {
