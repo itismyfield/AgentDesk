@@ -13,7 +13,7 @@ file. `Description` comes from the variable-name table in
 Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this file drifts.
 
 - AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 55
-- Platform and third-party variables: 38
+- Platform and third-party variables: 39
 
 ## AgentDesk variables
 
@@ -116,4 +116,5 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `USERPROFILE` | `src/services/platform/binary_resolver.rs`, `src/utils/home_path.rs` |  |
 | `VOLTA_HOME` | `src/services/platform/binary_resolver.rs` |  |
 | `WAYLAND_DISPLAY` | `src/cli/dashboard.rs`, `src/services/platform/binary_resolver.rs` |  |
+| `XDG_DATA_HOME` | `src/services/cswap.rs` |  |
 | `XDG_RUNTIME_DIR` | `src/services/session_host/registry.rs` |  |
