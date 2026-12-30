@@ -497,5 +497,5 @@ pub fn command_reason(error: impl std::fmt::Display) -> String {
         return detail;
     }
     tracing::warn!(%detail, "Discord command refused");
-    "내부 오류가 발생했어요. 잠시 뒤 다시 시도해 주세요".into()
+    "내부 오류로 명령을 실행하지 못했어요. 잠시 뒤 다시 시도해 주세요.".into()
 }

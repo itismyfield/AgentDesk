@@ -160,8 +160,9 @@ mod access {
                     None
                 }
                 HostDecision::Hold(reason) => {
+                    use crate::services::chat::actions::channel_settings::notices::NO_HOST;
                     return Err(io::Error::other(format!(
-                        "실행 호스트를 확인하지 못해 설정을 바꾸지 않았어요({reason})"
+                        "{NO_HOST} 설정을 바꾸지 않았어요. {reason}"
                     )));
                 }
             };

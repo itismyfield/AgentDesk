@@ -451,16 +451,12 @@ pub(super) async fn handle_sidecar_interaction(
         })
         .map(|entry| entry.owner)
     else {
-        return ephemeral_reply(
-            ctx,
-            component,
-            "이 Sidecar 패널이 만료됐습니다. `/sidecar`를 다시 실행하세요.",
-        )
-        .await;
+        let expired = "Sidecar 패널 선택 기한이 지났어요. `/sidecar`를 다시 실행해 주세요.";
+        return ephemeral_reply(ctx, component, expired).await;
     };
 
     if owner != user_id {
-        return ephemeral_reply(ctx, component, "패널을 연 사용자만 조작할 수 있습니다.").await;
+        return ephemeral_reply(ctx, component, "패널을 연 사람만 조작할 수 있어요.").await;
     }
 
     match action {
@@ -472,8 +468,7 @@ pub(super) async fn handle_sidecar_interaction(
                 return Ok(());
             };
             if !SIDECAR_MACS.iter().any(|(id, _)| id == &mac) {
-                return ephemeral_reply(ctx, component, "등록되지 않은 Sidecar 호스트입니다.")
-                    .await;
+                return ephemeral_reply(ctx, component, "등록되지 않은 Sidecar 호스트예요.").await;
             }
             component
                 .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
@@ -522,12 +517,8 @@ pub(super) async fn handle_sidecar_interaction(
                 .map(|s| (s.mac.clone(), s.device.clone()))
                 .unwrap_or((None, None));
             let (Some(mac), Some(device)) = (mac, device) else {
-                return ephemeral_reply(
-                    ctx,
-                    component,
-                    "호스트 Mac과 기기를 모두 선택한 뒤 눌러주세요.",
-                )
-                .await;
+                let choose = "호스트 Mac과 기기를 모두 선택한 뒤 눌러주세요.";
+                return ephemeral_reply(ctx, component, choose).await;
             };
 
             component
@@ -540,26 +531,29 @@ pub(super) async fn handle_sidecar_interaction(
                 "  [{ts}] ◀ [{user_name}] /sidecar {action} mac={mac} device={device} status={status:?}"
             );
 
-            let head = match (status, action) {
-                (SidecarActionStatus::Succeeded, "connect") => {
-                    format!("✅ **{mac}** 에 `{device}` Sidecar 연결됨")
+            let target = format!("**{mac}**");
+            let mut body = match status {
+                SidecarActionStatus::Succeeded if action == "connect" => {
+                    format!("✅ {target} 에 `{device}` Sidecar 연결됨")
                 }
-                (SidecarActionStatus::Succeeded, _) => {
-                    format!("✅ **{mac}** 에서 `{device}` Sidecar 해제됨")
+                SidecarActionStatus::Succeeded => {
+                    format!("✅ {target} 에서 `{device}` Sidecar 해제됨")
                 }
-                (SidecarActionStatus::Failed, "connect") => {
-                    format!("⛔ **{mac}** `{device}` 연결 실패")
+                SidecarActionStatus::Failed => {
+                    let label = if action == "connect" {
+                        "연결"
+                    } else {
+                        "해제"
+                    };
+                    format!("⛔ {target} `{device}` {label} 실패")
                 }
-                (SidecarActionStatus::Failed, _) => format!("⛔ **{mac}** `{device}` 해제 실패"),
-                (SidecarActionStatus::Unconfirmed, _) => {
-                    format!("⚠️ **{mac}** `{device}` 원격 결과 미확인")
+                SidecarActionStatus::Unconfirmed => {
+                    format!("⚠️ {target} `{device}` 원격 결과 미확인")
                 }
             };
-            let body = if detail.is_empty() {
-                head
-            } else {
-                format!("{head}\n```\n{detail}\n```")
-            };
+            if !detail.is_empty() {
+                body.push_str(&format!("\n```\n{detail}\n```"));
+            }
 
             component
                 .edit_response(ctx, text_reply::edit().content(body).components(Vec::new()))
@@ -567,7 +561,7 @@ pub(super) async fn handle_sidecar_interaction(
             SIDECAR_PENDING.remove(&message_id);
             Ok(())
         }
-        _ => ephemeral_reply(ctx, component, "알 수 없는 Sidecar 동작입니다.").await,
+        _ => ephemeral_reply(ctx, component, "지원하지 않는 Sidecar 동작이에요.").await,
     }
 }
 

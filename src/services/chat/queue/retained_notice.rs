@@ -10,6 +10,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, timeout_at};
 
+pub(crate) const UNCONFIRMED_NOTICE: &str = "보낸 글이 전달됐는지 확인하지 못했어요.";
+pub(crate) const NO_AUTO_RESEND: &str =
+    "이미 시작한 일이 두 번 실행될 수 있어 자동으로 다시 보내지 않아요.";
 pub const HOST_CHANGE: &str = "대화를 시작한 컴퓨터와 지금 설정이 달라요. 관리자에게 이전 컴퓨터에서 대화를 끝낸 뒤 설정을 확인하고 다시 시작해 달라고 알려 주세요. 종료가 확인될 때까지 연결을 유지해 주세요.";
 
 async fn enqueue_notice(
@@ -169,37 +172,23 @@ pub async fn enqueue(
     .map_err(|error| error.to_string())?;
     let key = format!("retained:{:x}", Sha256::digest(bytes));
     let refused = kind == Some("readiness_unproven");
-    let host_change;
-    let body = match kind {
-        _ if refused => {
-            "대화가 준비되지 않아 글을 전달하지 못했어요. 원문을 보관하지 않으니 새 글로 다시 보내 주세요."
-        }
-        _ if entry["reason"]["reason"] == "readiness_cap: first_screen_closed" => {
-            "확인 창이 닫혀 글을 전달하지 못했어요. 새 글로 다시 보내 주세요."
-        }
-        _ if entry["disposition"] == "opaque_unsent" => {
-            "일부 글은 이미 접수돼 나머지를 보관했어요. 중복 실행을 막으려면 필요한 새 부분을 따로 보내 주세요."
-        }
-        Some("retained_retry_required")
-            if entry["reason"]["reason"] == "start_rejected: hosted_session_unconfigured" =>
-        {
-            host_change = format!("{HOST_CHANGE} 원문은 보관했어요. 재시작 후 다시 보내 주세요.");
-            host_change.as_str()
-        }
-        Some("retained_retry_required") => {
-            "글을 전달하지 못해 원문을 보관했어요. 필요하면 다시 보내 주세요."
-        }
-        _ => {
-            "전달 여부를 확인하지 못해 원문을 보관했어요. 자동으로 다시 보내지 않아요. 중복 실행을 막으려면 결과를 먼저 확인해 주세요."
-        }
+    let reason = &entry["reason"]["reason"];
+    let mut body = match kind {
+        _ if refused => "대화가 준비되지 않아 글을 전달하지 못했어요. 원문을 보관하지 않으니 새 글로 다시 보내 주세요.".to_owned(),
+        _ if reason == "readiness_cap: first_screen_closed" => "확인 창이 닫혀 글을 전달하지 못했어요. 새 글로 다시 보내 주세요.".into(),
+        _ if entry["disposition"] == "opaque_unsent" => "일부 글은 이미 접수돼 나머지를 보관했어요. 중복 실행을 막으려면 필요한 새 부분을 따로 보내 주세요.".into(),
+        Some("retained_retry_required") if reason == "start_rejected: hosted_session_unconfigured" => format!("{HOST_CHANGE} 원문은 보관했어요. 재시작 후 다시 보내 주세요."),
+        Some("retained_retry_required") => "글을 전달하지 못해 원문을 보관했어요. 필요하면 다시 보내 주세요.".into(),
+        _ => format!("{UNCONFIRMED_NOTICE} 원문은 보관했어요. {NO_AUTO_RESEND} 결과를 먼저 확인해 주세요."),
     };
     let reason_code = if refused {
         "refused.readiness_unproven"
     } else {
         "retained.unconfirmed"
     };
-    let detail = original_detail(input, channel, lookup).await;
-    let body = format!("{body}{}", detail.unwrap_or_default());
+    if let Some(detail) = original_detail(input, channel, lookup).await {
+        body.push_str(&detail);
+    }
     enqueue_notice(pool, provider, channel, &body, reason_code, &key).await
 }
 

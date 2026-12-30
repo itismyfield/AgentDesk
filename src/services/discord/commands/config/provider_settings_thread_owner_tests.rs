@@ -43,7 +43,7 @@ async fn a_threads_settings_owner_follows_its_own_execution_pg() {
             .await
             .unwrap_err()
             .to_string()
-            .contains("노드 `other` 소유 채널")
+            .contains("컴퓨터 `other`가 맡은 채널")
     );
     let mut owner =
         crate::db::dispatched_sessions::hosted_execution::test_support::owner(&thread.to_string());
@@ -57,7 +57,7 @@ async fn a_threads_settings_owner_follows_its_own_execution_pg() {
     launch.socket_addr = "/adk/hosted/agentdesk.sock".into();
     seed(Some(serde_json::to_value(&pending).unwrap())).await;
     let remote = check().await.unwrap_err().to_string();
-    assert!(remote.contains("노드 `other` 소유 채널"), "{remote}");
+    assert!(remote.contains("컴퓨터 `other`가 맡은 채널"), "{remote}");
 
     let mut bound = record(&owner, "nonce-owner", HostedState::Bound);
     let at = bound.location.as_mut().unwrap();
@@ -66,7 +66,7 @@ async fn a_threads_settings_owner_follows_its_own_execution_pg() {
     seed(Some(serde_json::to_value(&bound).unwrap())).await;
     let unavailable = check().await.unwrap_err().to_string();
     assert!(
-        unavailable.starts_with("실행 호스트를 확인하지 못해 설정을 바꾸지 않았어요("),
+        unavailable.starts_with("세션의 실행 컴퓨터를 확인하지 못했어요. 설정을 바꾸지 않았어요. "),
         "{unavailable}"
     );
 

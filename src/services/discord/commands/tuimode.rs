@@ -24,11 +24,10 @@ pub enum TuiMode {
 const NOT_READY: &str = "agy의 화면 모드는 아직 준비 중이에요. 지금 방식 그대로 써 주세요.";
 
 #[cfg(unix)]
-const STARTS_NEW: &str = "이 채널의 agy 대화는 예전 폴더에 있어서 화면 모드에서는 이어지지 않아요. 켜면 새 대화로 시작하고, 새 대화는 개인 agy 목록에도 보여요. 그래도 켜려면 `/tuimode on-new`를 골라 주세요. 지금 대화를 계속하려면 그대로 두면 돼요.";
+const STARTS_NEW: &str = "이 채널의 agy 대화는 예전 폴더에 있어 화면 모드로 이어 받을 수 없어요. `/tuimode on-new`로 켜면 개인 agy 목록에도 보이는 새 대화를 시작해요. 지금 대화를 이어 가려면 그대로 두세요.";
 
 #[cfg(not(unix))]
-const OFFICIAL_ONLY: &str =
-    "Windows에서는 화면 모드를 실행할 수 없어서 공식 통신 방식으로만 답해요.";
+const OFFICIAL_ONLY: &str = "Windows에서는 화면 모드를 쓸 수 없어요. 공식 통신 방식으로만 답해요.";
 
 #[doc = "채널이 화면(on)으로 답할지 공식 통신 방식(off)으로 답할지 정합니다"]
 #[poise::command(slash_command, rename = "tuimode")]
@@ -70,7 +69,10 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
         .await
         {
             tracing::warn!(channel_id = %at.1, %why, "tuimode thread lookup failed");
-            return say("상위 채널을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.".into()).await;
+            return say(
+                "스레드의 부모 채널을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.".into(),
+            )
+            .await;
         }
         let wanted = mode.map(|mode| match mode {
             TuiMode::On | TuiMode::OnNew => Mode::Tui,
@@ -147,9 +149,9 @@ pub(in crate::services::chat) mod native {
         let now = current_mode(provider, channel, old);
         let origin = match (saved_mode(channel), relation(channel)) {
             _ if now != mode(provider, channel) => "예전 대화를 이어 감",
-            (Some(saved), Relation::Child { .. }) if now != Ok(saved) => "상위 채널을 따름",
+            (Some(saved), Relation::Child { .. }) if now != Ok(saved) => "부모 채널을 따름",
             (Some(_), _) => "이 채널에서 직접 지정",
-            (None, Relation::Child { .. }) => "상위 채널을 따름",
+            (None, Relation::Child { .. }) => "부모 채널을 따름",
             (None, _) => "기본값",
         };
         match now {

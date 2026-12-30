@@ -185,13 +185,10 @@ mod tests {
     #[test]
     fn compact_readiness_timeout_explains_how_to_retry() {
         let notice = prompt_ready_timeout_notice(&ProviderKind::Claude);
+        assert!(notice.contains("/compact를 전달하지 않았어요."), "{notice}");
+        assert!(notice.contains("자동 재시도는 없어요."), "{notice}");
         assert!(
-            notice.contains("/compact 명령을 전달하지 않았습니다."),
-            "{notice}"
-        );
-        assert!(notice.contains("자동 재시도하지 않으니"), "{notice}");
-        assert!(
-            notice.contains("현재 작업이 끝난 뒤 /compact 명령을 다시 실행해 주세요."),
+            notice.contains("현재 작업이 끝난 뒤 다시 시도해 주세요."),
             "{notice}"
         );
     }
@@ -278,7 +275,7 @@ mod host_guard_tests {
             notice.starts_with("/compact를 전달하지 않았어요"),
             "{notice}"
         );
-        assert!(notice.contains("노드 `remote-node` 소유"), "{notice}");
+        assert!(notice.contains("컴퓨터 `remote-node`가 맡은"), "{notice}");
         db.drop().await;
     }
 }

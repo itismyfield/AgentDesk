@@ -1,6 +1,7 @@
 use super::super::super::SharedData;
 use super::super::channel_settings::{
     AFTER_REPLY, EFFORT_REFUSED, NEXT, SettingOutcome::*, SettingResult, Target, effort_saved,
+    notices,
 };
 use super::super::effort_capability::DEFAULT_EFFORT;
 use super::hosted_settings;
@@ -78,15 +79,13 @@ pub(super) async fn save_effort(
         }
         return command.effort(token, level).await;
     }
-    let result = super::super::config::effort::update_channel_effort(
-        shared, token, channel_id, provider, level,
-    )
-    .await;
+    let save = super::super::config::effort::update_channel_effort;
+    let result = save(shared, token, channel_id, provider, level).await;
     let applies = match method {
         AcpOption if channel_runs_turn(shared, channel_id).await => AFTER_REPLY,
         AcpOption => NEXT,
-        Hosted(_) if level == DEFAULT_EFFORT => "다음 세션부터 적용돼요.",
-        Hosted(_) => "다음에 Claude TUI를 시작할 때 적용돼요.",
+        Hosted(_) if level == DEFAULT_EFFORT => notices::NEXT_SESSION,
+        Hosted(_) => return effort_saved(result, level, &notices::next_tui(provider)),
     };
     effort_saved(result, level, applies)
 }
