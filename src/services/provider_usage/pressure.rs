@@ -93,10 +93,19 @@ impl ProviderPressureSnapshot {
     }
 
     pub fn at_work_line(&self, pct: u64, free_sec: i64, stale_sec: i64, now: i64) -> bool {
-        self.current(stale_sec, now).is_some_and(|current| {
-            let mut buckets = current.buckets.iter();
-            buckets.any(|bucket| bucket.at_work_line(pct, free_sec, now))
-        })
+        self.work_reset(pct, free_sec, stale_sec, now).is_some()
+    }
+
+    pub(super) fn work_reset(&self, pct: u64, free_sec: i64, stale: i64, now: i64) -> Option<i64> {
+        self.current(stale, now)?
+            .buckets
+            .iter()
+            .filter(|b| b.at_work_line(pct, free_sec, now))
+            .map(|b| {
+                b.reset_at
+                    .map_or(now + 60, |at| at.saturating_sub(free_sec))
+            })
+            .max()
     }
 }
 

@@ -16,6 +16,8 @@ pub struct ProviderAuthProfileDef {
     pub provider: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cswap_account: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
 }
@@ -27,6 +29,7 @@ pub struct ProviderAuthOverlay {
     pub env: BTreeMap<String, String>,
     pub unset: BTreeSet<String>,
     pub home: Option<PathBuf>,
+    pub cswap_account: Option<String>,
 }
 
 impl ProviderAuthOverlay {
@@ -37,6 +40,7 @@ impl ProviderAuthOverlay {
             env: BTreeMap::new(),
             unset: BTreeSet::new(),
             home: None,
+            cswap_account: None,
         }
     }
 
@@ -74,6 +78,8 @@ pub struct FallbackPolicy {
     pub enabled: bool,
     pub fallback_profile: Option<String>,
     pub priority: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub project_profiles: Vec<String>,
     pub cooldown_secs: u32,
 }
 
@@ -83,6 +89,7 @@ impl Default for FallbackPolicy {
             enabled: true,
             fallback_profile: None,
             priority: Vec::new(),
+            project_profiles: Vec::new(),
             cooldown_secs: 300,
         }
     }

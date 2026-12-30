@@ -3050,6 +3050,31 @@ done"#,
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_permission_expires_as_refused() {
+        let ask = json!({"options":[{"kind":"allow_once","optionId":"once"}],
+            "toolCall":{"toolCallId":"call","kind":"execute","rawInput":{"command":"pwd"}}});
+        let header = Header::new(808_121, Uuid::new_v4(), "fixture".into());
+        let key = TurnKey::autonomous(808_121.try_into().unwrap(), header.execution_nonce, 1);
+        let gate = OwnershipGate::default();
+        let epoch = gate.acquired();
+        let source = (Path::new(""), &header, key);
+        assert!(begin_display(source, (&gate, epoch), None));
+        for ai in Dialect::ALL {
+            let answer = || TurnDisplay::form((&header, epoch), 1, &ask, true, true, ai);
+            assert_eq!(answer(), Some(None), "{ai:?}");
+            let shown = recorded_state(808_121).unwrap();
+            shown.permission_shown();
+            tokio::time::advance(Duration::from_secs(89)).await;
+            assert_eq!(answer(), Some(None), "{ai:?}");
+            tokio::time::advance(Duration::from_secs(2)).await;
+            assert!(!shown.pick("allow".into(), || {}), "{ai:?}");
+            assert_eq!(answer(), None, "{ai:?}");
+        }
+        let refused = json!({"outcome":{"outcome":"cancelled"}});
+        assert_eq!(wire::permission_outcome(wire::plan_exit(&ask)), refused);
+    }
+
     #[tokio::test]
     async fn recovered_prompt_after_authority_change_forwards_mailbox_stop_and_denies_permission() {
         let root = tempfile::tempdir_in("/tmp").unwrap();

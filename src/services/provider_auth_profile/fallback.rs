@@ -38,13 +38,20 @@ impl FallbackPolicyRuntime for FallbackPolicy {
                 provider.as_str()
             ));
         }
-        for id in self.fallback_profile.iter().chain(self.priority.iter()) {
-            if id == DEFAULT_PROFILE_ID {
+        let normal = self.fallback_profile.iter().chain(&self.priority);
+        for (id, project) in normal
+            .map(|id| (id, false))
+            .chain(self.project_profiles.iter().map(|id| (id, true)))
+        {
+            if !project && id == DEFAULT_PROFILE_ID {
                 continue;
             }
             let def = catalog
                 .get(id)
                 .ok_or_else(|| format!("unknown fallback auth_profile '{id}'"))?;
+            if project != def.cswap_account.is_some() {
+                return Err(format!("cswap profiles must be project-only: '{id}'"));
+            }
             if intern_provider(&def.provider).map_err(|e| e.to_string())? != *provider {
                 return Err(format!(
                     "fallback auth_profile '{id}' belongs to a different provider"
@@ -149,9 +156,13 @@ pub(crate) fn launch_account(
     provider: &ProviderKind,
     channel: u64,
     candidates: &[String],
-    choose: impl FnOnce(Option<&str>) -> Option<String>,
+    project: Option<&(u64, Option<String>)>,
+    valid: impl Fn(&str) -> bool,
     preview: bool,
 ) -> Option<String> {
+    let choose = crate::services::provider_usage::auth_profiles::launch_choice(
+        provider, candidates, project, valid,
+    );
     let now = chrono::Utc::now().timestamp();
     let router = ROUTER.get_or_init(|| Mutex::new(Router::default()));
     let mut router = router.lock().unwrap_or_else(|p| p.into_inner());
@@ -164,19 +175,7 @@ pub fn select_for_launch(
     candidates: &[String],
     available: impl Fn(&str) -> bool,
 ) -> Option<String> {
-    let choose = |prior: Option<&str>| configured(candidates, prior, available);
-    launch_account(provider, channel, candidates, choose, false)
-}
-
-pub(crate) fn configured(
-    candidates: &[String],
-    prior: Option<&str>,
-    available: impl Fn(&str) -> bool,
-) -> Option<String> {
-    prior
-        .filter(|id| candidates.iter().any(|c| c == id) && available(id))
-        .map(str::to_owned)
-        .or_else(|| candidates.iter().find(|id| available(id)).cloned())
+    launch_account(provider, channel, candidates, None, available, false)
 }
 
 #[cfg(test)]

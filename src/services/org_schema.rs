@@ -9,20 +9,22 @@ use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmu
 use crate::services::agent_identity::{self, identity_from_parts, identity_label};
 use crate::services::channel_roles::RegisteredChannelBinding;
 use crate::services::channel_roles::config_projection::org_role_binding;
-use crate::services::provider_auth_profile::ProviderAuthProfileDef;
+use crate::services::provider_auth_profile::{
+    ProviderAuthOverlay, ProviderAuthProfileDef, resolve,
+};
 use crate::utils::format::expand_tilde_string as expand_tilde;
 
-use crate::services::org_catalog::OrgSchema;
 use crate::services::org_catalog::configured_auth_profile;
+use crate::services::org_catalog::{AuthCatalogSnapshot, OrgSchema, fallback_candidates};
 
+use crate::services::cswap::{ClaudeAccountsResponse, CswapService};
 pub use crate::services::org_catalog::parse_org_schema;
 
 pub(crate) fn load_org_schema() -> Option<OrgSchema> {
     crate::services::org_catalog::load_runtime_document_at(org_schema_path().as_deref())
 }
 
-fn load_org_schema_for_auth()
--> Result<Option<crate::services::org_catalog::AuthCatalogSnapshot>, String> {
+fn load_org_schema_for_auth() -> Result<Option<AuthCatalogSnapshot>, String> {
     let Some(path) = org_schema_path() else {
         return Ok(None);
     };
@@ -50,7 +52,7 @@ pub use crate::services::provider_auth_profile::queries::provider_auth_catalog;
 pub fn spawn_auth_overlay(
     provider: ProviderKind,
     channel_id: Option<u64>,
-) -> Result<crate::services::provider_auth_profile::ProviderAuthOverlay, String> {
+) -> Result<ProviderAuthOverlay, String> {
     let context = crate::services::platform::active_provider_context(provider.as_str());
     let channel_id = channel_id.or_else(|| {
         context
@@ -70,7 +72,7 @@ pub fn spawn_auth_overlay(
 }
 
 fn configured_launch_profile(
-    schema: Option<&crate::services::org_catalog::AuthCatalogSnapshot>,
+    schema: Option<&AuthCatalogSnapshot>,
     provider: &ProviderKind,
     channel_id: Option<u64>,
     agent_id: Option<&str>,
@@ -122,26 +124,18 @@ fn configured_launch_profile(
         })
 }
 
-type LaunchParts = (
-    crate::services::provider_auth_profile::ProviderAuthOverlay,
-    Option<(u64, FallbackPolicy)>,
-);
+type LaunchParts = (ProviderAuthOverlay, Option<(u64, FallbackPolicy)>);
 
 fn launch_overlay_parts(
-    schema: Option<&crate::services::org_catalog::AuthCatalogSnapshot>,
+    schema: Option<&AuthCatalogSnapshot>,
     provider: &ProviderKind,
     channel_id: Option<u64>,
     agent_id: Option<&str>,
     catalog: &HashMap<String, ProviderAuthProfileDef>,
 ) -> Result<LaunchParts, String> {
     let profile = configured_launch_profile(schema, provider, channel_id, agent_id);
-    let primary = crate::services::provider_auth_profile::resolve(
-        provider.clone(),
-        profile.as_deref(),
-        None,
-        catalog,
-    )
-    .map_err(|error| error.to_string())?;
+    let primary = resolve(provider.clone(), profile.as_deref(), None, catalog)
+        .map_err(|error| error.to_string())?;
     let route = channel_id.map(|channel| {
         let policy = schema
             .and_then(|schema| schema.fallback_policies.get(provider.as_str()))
@@ -154,7 +148,7 @@ fn launch_overlay_parts(
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn configured_launch_profile_for_test(
-    schema: Option<&crate::services::org_catalog::AuthCatalogSnapshot>,
+    schema: Option<&AuthCatalogSnapshot>,
     provider: &ProviderKind,
     channel_id: Option<u64>,
     agent_id: Option<&str>,
@@ -164,7 +158,7 @@ pub fn configured_launch_profile_for_test(
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn launch_overlay_parts_for_test(
-    schema: Option<&crate::services::org_catalog::AuthCatalogSnapshot>,
+    schema: Option<&AuthCatalogSnapshot>,
     provider: &ProviderKind,
     channel_id: Option<u64>,
     agent_id: Option<&str>,
@@ -181,9 +175,6 @@ fn fallback_selects(provider: &ProviderKind, policy: &FallbackPolicy) -> bool {
 pub fn channel_launch_profiles(
     channel: std::num::NonZeroU64,
 ) -> Option<(ProviderKind, Vec<String>)> {
-    use crate::services::org_catalog::fallback_candidates;
-    use crate::services::provider_auth_profile::resolve;
-
     let channel = channel.get();
     let binding =
         crate::services::channel_roles::direct_role_binding(ChannelId::new(channel), None)?;
@@ -211,6 +202,112 @@ pub fn channel_launch_profiles(
     Some((provider, profiles))
 }
 
+fn project_ids(schema: &AuthCatalogSnapshot) -> Option<&[String]> {
+    let ids = &schema.fallback_policies.get("claude")?.project_profiles;
+    (!ids.is_empty()).then_some(ids)
+}
+
+pub fn project_accounts_enabled() -> bool {
+    let schema = load_org_schema_for_auth().ok().flatten();
+    schema.as_ref().and_then(project_ids).is_some()
+}
+
+pub fn legacy_claude_profile(previous: Option<String>) -> Option<String> {
+    let id = previous?;
+    if id == "default" {
+        return Some(id);
+    }
+    let schema = load_org_schema_for_auth().ok()??;
+    let profile = schema.profiles.get(&id)?;
+    profile.cswap_account.is_none().then_some(id)
+}
+
+pub async fn refresh_project_accounts() -> Option<ClaudeAccountsResponse> {
+    if !project_accounts_enabled() {
+        return None;
+    }
+    with_accounts(false, Some).await
+}
+
+async fn with_accounts<T>(
+    held: bool,
+    select: impl Fn(ClaudeAccountsResponse) -> Option<T>,
+) -> Option<T> {
+    if !cfg!(unix) || !crate::config::allows_host_defaults() {
+        return None;
+    }
+    let service = CswapService::global();
+    let list = || service.list_accounts(crate::services::platform::hostname_short(), None);
+    let first = list().await.ok().and_then(&select);
+    if held && first.is_none() {
+        service.invalidate_list_cache().await;
+        return list().await.ok().and_then(select);
+    }
+    first
+}
+
+pub async fn project_account(
+    provider: &str,
+    held: Option<&str>,
+    makes: bool,
+    danger: Option<u64>,
+) -> Result<Option<String>, i64> {
+    if provider != "claude" {
+        return Ok(None);
+    }
+    let retry = || chrono::Utc::now().timestamp() + 600;
+    let schema = load_org_schema_for_auth().map_err(|_| retry())?;
+    let Some((schema, ids)) = schema.as_ref().and_then(|s| Some((s, project_ids(s)?))) else {
+        return held.map_or(Ok(None), |_| Err(retry()));
+    };
+    let danger = danger.ok_or_else(retry)?;
+    with_accounts(held.is_some(), |accounts| {
+        let candidates = ids.iter().filter_map(|id| {
+            let alias = schema.profiles.get(id)?.cswap_account.as_deref()?;
+            held.is_none_or(|h| h == id).then_some((id.as_str(), alias))
+        });
+        crate::services::provider_usage::auth_profiles::project_choice(
+            &accounts, candidates, makes, danger,
+        )
+    })
+    .await
+    .ok_or_else(retry)?
+    .map(Some)
+}
+
+fn project_launch(
+    schema: Option<&AuthCatalogSnapshot>,
+    held: Option<&str>,
+) -> Option<Result<ProviderAuthOverlay, String>> {
+    use crate::services::provider_auth_profile::{overlay_for_home, validate_instance_overlay};
+    use tokio::runtime::{Builder, Handle};
+    let id = held?;
+    let saved = schema.and_then(|s| s.profiles.get(id));
+    if id == "default" || saved.is_some_and(|p| p.cswap_account.is_none()) {
+        return None;
+    }
+    let find = async {
+        let alias = saved?.cswap_account.as_deref()?;
+        if !project_ids(schema?)?.iter().any(|p| p == id) {
+            return None;
+        }
+        let home = with_accounts(true, |a| Some(a.project_session(alias)?.0)).await?;
+        let mut overlay = overlay_for_home(ProviderKind::Claude, id, &home);
+        overlay.cswap_account = Some(alias.to_owned());
+        validate_instance_overlay(&overlay).ok()?;
+        Some(overlay)
+    };
+    let selected = match Handle::try_current() {
+        Ok(runtime) => runtime.block_on(find),
+        Err(_) => Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()
+            .and_then(|runtime| runtime.block_on(find)),
+    };
+    Some(selected.ok_or_else(|| "프로젝트 계정 한도를 기다립니다.".to_owned()))
+}
+
 enum AccountLookup {
     Launch,
     Preview(Option<(u64, Option<String>)>),
@@ -221,14 +318,10 @@ fn routed_launch_overlay(
     channel_id: Option<u64>,
     agent_id: Option<&str>,
     lookup: AccountLookup,
-) -> Result<crate::services::provider_auth_profile::ProviderAuthOverlay, String> {
-    use crate::services::provider_auth_profile::resolve;
-
+) -> Result<ProviderAuthOverlay, String> {
     let schema = load_org_schema_for_auth()?;
-    let catalog = schema
-        .as_ref()
-        .map(|schema| schema.profiles.clone())
-        .unwrap_or_default();
+    let empty = HashMap::new();
+    let catalog = schema.as_ref().map_or(&empty, |s| &s.profiles);
     let preview = matches!(lookup, AccountLookup::Preview(_));
     let project = match lookup {
         AccountLookup::Preview(project) => project,
@@ -240,23 +333,25 @@ fn routed_launch_overlay(
                 .and_then(|ctx| ctx.project_account)
         }
     };
+    if provider == &ProviderKind::Claude
+        && let Some((_, held)) = &project
+        && let Some(choice) = project_launch(schema.as_ref(), held.as_deref())
+    {
+        return choice;
+    }
     let (primary_overlay, fallback_route) = launch_overlay_parts(
         schema.as_ref(),
         provider,
         project.as_ref().map(|p| p.0).or(channel_id),
         agent_id,
-        &catalog,
+        catalog,
     )?;
     let Some((channel, policy)) = fallback_route else {
         return Ok(primary_overlay);
     };
     let selected = if fallback_selects(provider, &policy) {
-        let candidates = crate::services::org_catalog::fallback_candidates(
-            &policy,
-            provider,
-            &primary_overlay.profile_id,
-            &catalog,
-        );
+        let candidates =
+            fallback_candidates(&policy, provider, &primary_overlay.profile_id, catalog);
         let valid = |id: &str| {
             use crate::services::provider_auth::{
                 ProviderAuthSpec, detect_provider_credentials_with_overlay,
@@ -264,7 +359,7 @@ fn routed_launch_overlay(
             use crate::services::provider_auth_profile::{
                 detect_relative_paths, provider_credential_env_keys,
             };
-            let Ok(overlay) = resolve(provider.clone(), Some(id), None, &catalog) else {
+            let Ok(overlay) = resolve(provider.clone(), Some(id), None, catalog) else {
                 return false;
             };
             if project.is_none() {
@@ -278,24 +373,19 @@ fn routed_launch_overlay(
             detect_provider_credentials_with_overlay(provider.as_str(), &spec, Some(&overlay))
                 .credential_present
         };
-        let choose = crate::services::provider_usage::auth_profiles::launch_choice(
-            provider,
-            &candidates,
-            project.as_ref(),
-            valid,
-        );
         crate::services::provider_auth_profile::fallback::launch_account(
             provider,
             channel_id.unwrap_or(channel),
             &candidates,
-            choose,
+            project.as_ref(),
+            valid,
             preview,
         )
         .ok_or_else(|| format!("no configured {} auth profile", provider.as_str()))?
     } else {
         primary_overlay.profile_id
     };
-    resolve(provider.clone(), Some(&selected), None, &catalog).map_err(|error| error.to_string())
+    resolve(provider.clone(), Some(&selected), None, catalog).map_err(|error| error.to_string())
 }
 
 pub fn preview_resume_launch_overlay(
@@ -303,7 +393,7 @@ pub fn preview_resume_launch_overlay(
     channel: u64,
     agent_id: Option<&str>,
     project: Option<(u64, Option<String>)>,
-) -> Result<crate::services::provider_auth_profile::ProviderAuthOverlay, String> {
+) -> Result<ProviderAuthOverlay, String> {
     routed_launch_overlay(
         provider,
         Some(channel),
@@ -316,7 +406,7 @@ fn spawn_auth_overlay_for_context(
     provider: ProviderKind,
     channel_id: Option<u64>,
     agent_id: Option<&str>,
-) -> Result<crate::services::provider_auth_profile::ProviderAuthOverlay, String> {
+) -> Result<ProviderAuthOverlay, String> {
     let overlay = routed_launch_overlay(&provider, channel_id, agent_id, AccountLookup::Launch)?;
     if let Some(binding) = channel_id.and_then(|id| org_role_binding(ChannelId::new(id), None)) {
         if let Some(bound_provider) = binding.provider {
@@ -342,7 +432,7 @@ fn spawn_auth_overlay_for_context(
 pub fn overlay_from_tmux_session(
     provider: ProviderKind,
     session_name: &str,
-) -> Result<crate::services::provider_auth_profile::ProviderAuthOverlay, String> {
+) -> Result<ProviderAuthOverlay, String> {
     let context = crate::services::platform::active_provider_context(provider.as_str());
     let channel_id = context
         .as_ref()
@@ -353,9 +443,16 @@ pub fn overlay_from_tmux_session(
                 .and_then(|(_, channel)| channel.parse().ok())
         });
     use crate::config::test_instance::environment;
-    use crate::services::provider_auth_profile::{overlay_for_home, resolve};
+    use crate::services::provider_auth_profile::overlay_for_home;
     use crate::services::session_host::terminal_choice::registration;
     if let Some(at) = channel_id.and_then(registration).and_then(|m| m.original) {
+        if provider == ProviderKind::Claude
+            && let Some((_, held)) = context.as_ref().and_then(|c| c.project_account.as_ref())
+            && let Some(choice) =
+                project_launch(load_org_schema_for_auth()?.as_ref(), held.as_deref())
+        {
+            return choice;
+        }
         let Some(home) = at.home else {
             return resolve(provider, None, None, &Default::default())
                 .map_err(|error| error.to_string());
@@ -443,22 +540,12 @@ fn launch_accounts(
             };
         homes.push(primary.home);
         if let Some((_, policy)) = route {
-            for id in crate::services::org_catalog::fallback_candidates(
-                &policy,
-                provider,
-                &primary.profile_id,
-                catalog,
-            )
-            .into_iter()
-            .skip(1)
+            for id in fallback_candidates(&policy, provider, &primary.profile_id, catalog)
+                .into_iter()
+                .skip(1)
             {
                 routed = true;
-                if let Ok(overlay) = crate::services::provider_auth_profile::resolve(
-                    provider.clone(),
-                    Some(&id),
-                    None,
-                    catalog,
-                ) {
+                if let Ok(overlay) = resolve(provider.clone(), Some(&id), None, catalog) {
                     homes.push(overlay.home);
                 }
             }
@@ -577,6 +664,235 @@ mod tests {
     use super::*;
     use crate::services::agent_identity::identity_label;
     use crate::services::dashboard_response::AgentIdentityResponse;
+
+    #[test]
+    fn cswap_profiles_require_exclusive_claude_aliases() {
+        let org = "version: 1\nagents: {}\nprovider_auth_profiles:\n  p: {provider: claude, cswap_account: fixture}\nprovider_auth_fallbacks:\n  claude: {project_profiles: [p]}\n";
+        parse_org_schema(org).unwrap();
+        for invalid in [
+            org.replace("fixture", "fixture, home: ~/tmp"),
+            org.replace("fixture", "fixture, env: {ANTHROPIC_API_KEY: x}"),
+            org.replace("fixture", &uuid::Uuid::new_v4().as_u128().to_string()),
+            org.replace("fixture", "--help"),
+            org.replace("claude", "codex"),
+            org.replace("project_profiles", "priority"),
+            org.replace("[p]", "[default]"),
+        ] {
+            assert!(parse_org_schema(&invalid).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_launch_keeps_its_cswap_account_and_waits_for_quota() {
+        crate::config::snapshot_reader_support::isolated(|| {
+            use crate::services::agy_acp::{CLAUDE_CLI, ProviderTurnRequest, installed};
+            use crate::services::claude::tui_session_launch::prepare_claude_hosted_launch;
+            use crate::services::claude_command::ClaudeBinary;
+            use crate::services::platform::with_provider_execution_context;
+            use crate::services::provider_cli::ProviderExecutionContext;
+            use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
+            use serde_json::json;
+            use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+            let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+            let cwd = root.path().canonicalize().unwrap();
+            let executable = |name: &str, body: &str| {
+                let path = cwd.join(name);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, format!("#!/bin/bash\nset -eu\n{body}\n")).unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+                path
+            };
+            let fake = executable(
+                "bin/cswap",
+                r#"
+[[ "$1" = --switch-to || -z "${CLAUDE_CONFIG_DIR+x}" ]]
+case "$1" in
+  --list)
+    if [[ -s "$0.once" ]]; then cat "$0.once"; : > "$0.once"; else cat "$0.list"; fi;;
+  --switch-to) echo '{"switched":true}';;
+  run) [[ "$3" = --require-session && "$4" = -- ]]; export SELECTED="$2"; shift 4; exec claude "$@";;
+  *) exit 1;;
+esac"#,
+            );
+            let claude = executable(
+                "chosen cli/claude",
+                r#"
+if [[ $1 = --version ]]; then echo '2.1.346 (Claude Code)'; exit; fi
+printf '%s\n' "$SELECTED" "$@""#,
+            );
+            let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
+            let _env = [
+                set("HOME", &cwd),
+                set("XDG_DATA_HOME", &cwd),
+                set("CLAUDE_CONFIG_DIR", &cwd),
+                set("AGENTDESK_CSWAP_PATH", &fake),
+                set("AGENTDESK_CLAUDE_PATH", &claude),
+            ];
+            let org = org_schema_path().unwrap();
+            fs::create_dir_all(org.parent().unwrap()).unwrap();
+            let ids = [(); 4].map(|_| format!("p{}", uuid::Uuid::new_v4().simple()));
+            let aliases = ids.each_ref().map(|id| format!("alias-{id}"));
+            let mut schema = json!({"version":1,"agents":{}});
+            for (id, alias) in ids.iter().zip(&aliases) {
+                schema["provider_auth_profiles"][id] =
+                    json!({"provider":"claude","cswap_account":alias});
+            }
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            fs::write(&org, schema.to_string()).unwrap();
+            assert!(rt.block_on(refresh_project_accounts()).is_none());
+            let choose =
+                |held: Option<&str>| rt.block_on(project_account("claude", held, true, Some(100)));
+            assert!(choose(None).unwrap().is_none());
+            schema["provider_auth_fallbacks"]["claude"]["project_profiles"] = json!(ids);
+            fs::write(&org, schema.to_string()).unwrap();
+            let base = uuid::Uuid::new_v4().as_fields().0 as u64;
+            let slots: [u64; 4] = std::array::from_fn(|i| base + i as u64);
+            let sample = |five_hour: [u8; 4], active: usize| {
+                let rows = five_hour.into_iter().enumerate().map(|(i, pct)| json!({
+                    "alias":aliases[i],"email":format!("{}+x",ids[i]),"number":slots[i],"active":i==active,
+                    "usageStatus":if i==1 {"unavailable"} else {"ok"},"usageAgeSeconds":0,
+                    "usage":{"fiveHour":{"pct":pct},"sevenDay":{"pct":10}}
+                })).collect::<Vec<_>>();
+                let list = json!({"activeAccountNumber":slots[active],"accounts":rows});
+                fs::write(fake.with_extension("list"), list.to_string()).unwrap();
+                rt.block_on(CswapService::global().switch_account(&aliases[active]))
+                    .unwrap();
+            };
+            sample([0, 0, 80, 30], 0);
+            let preview = |held| {
+                preview_resume_launch_overlay(&ProviderKind::Claude, 42, None, Some((41, held)))
+            };
+            let chosen = choose(None).unwrap();
+            assert_eq!(chosen.as_ref(), Some(&ids[3]));
+            assert!(
+                spawn_auth_overlay(ProviderKind::Claude, Some(42))
+                    .unwrap()
+                    .is_default()
+            );
+            let ctx = ProviderExecutionContext {
+                provider: "claude".into(),
+                channel_id: Some("42".into()),
+                project_account: Some((41, chosen.clone())),
+                ..Default::default()
+            };
+            let overlay = with_provider_execution_context(ctx, || {
+                overlay_from_tmux_session(ProviderKind::Claude, "project")
+            })
+            .unwrap();
+            assert!(
+                overlay
+                    .home
+                    .as_ref()
+                    .unwrap()
+                    .ends_with(format!("sessions/{}-{}_x", slots[3], ids[3]))
+            );
+            let auth =
+                crate::services::provider_auth_profile::overlay_shell_env_lines(&overlay).unwrap();
+            let id = uuid::Uuid::new_v4().to_string();
+            let binding = PreparedIncarnation::prepare_at(
+                "claude",
+                "project",
+                Some(42),
+                Some(&id),
+                false,
+                None,
+            )
+            .unwrap();
+            let hosted = prepare_claude_hosted_launch(
+                &binding,
+                &cwd,
+                (&id, None),
+                None,
+                (None, None, None),
+                "http://localhost/unused".into(),
+                (
+                    &auth,
+                    overlay.home.as_deref(),
+                    overlay.cswap_account.as_deref(),
+                ),
+            )
+            .unwrap();
+            let output = Command::new("bash")
+                .args(["-c", &hosted.command])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{:?}", output.stderr);
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(text.lines().next(), Some(aliases[3].as_str()));
+            assert!(text.lines().any(|arg| arg == id));
+            executable(
+                "acp-agents/node_modules/.bin/claude-agent-acp",
+                r#"exec "$CLAUDE_CODE_EXECUTABLE" "$@""#,
+            );
+            CLAUDE_CLI.get_or_init(|| || ClaudeBinary::resolve().map(|(_, r)| r));
+            let request = ProviderTurnRequest {
+                provider: ProviderKind::Claude,
+                auth_overlay: overlay,
+                working_directory: cwd,
+                prompt: String::new(),
+                system_prompt: None,
+                tool_policy: Default::default(),
+                model: None,
+                effort: None,
+                fast: None,
+                compact_percent: None,
+                env: vec![],
+                code_mode: None,
+                timeout: std::time::Duration::from_secs(10),
+            };
+            let launch = installed(&request, 42).unwrap();
+            sample([0, 0, 20, 70], 1);
+            assert_eq!(choose(None).unwrap().as_ref(), Some(&ids[0]));
+            let result = Command::new(launch.program)
+                .envs(launch.env)
+                .arg("two words")
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8(result.stdout).unwrap(),
+                format!("{}\ntwo words\n", aliases[3])
+            );
+            rt.block_on(CswapService::global().switch_account(&aliases[1]))
+                .unwrap();
+            fs::write(fake.with_extension("once"), r#"{"accounts":[]}"#).unwrap();
+            assert_eq!(preview(chosen.clone()).unwrap().profile_id, ids[3]);
+            assert!(preview(Some("default".into())).unwrap().is_default());
+            let check_retry = |id: &str| {
+                let earliest = chrono::Utc::now().timestamp() + 600;
+                let until = choose(Some(id)).unwrap_err();
+                assert!((earliest..=chrono::Utc::now().timestamp() + 600).contains(&until));
+            };
+            sample([80, 0, 70, 5], 3);
+            check_retry(&ids[3]);
+            assert!(preview(chosen.clone()).unwrap_err().contains("한도"));
+            assert_eq!(choose(None).unwrap().as_ref(), Some(&ids[2]));
+            assert!(preview(None).unwrap().is_default());
+            sample([0, 0, 10, 100], 0);
+            check_retry(&ids[1]);
+            assert!(choose(chosen.as_deref()).is_err());
+            assert_eq!(preview(chosen).unwrap().profile_id, ids[3]);
+            assert_eq!(choose(None).unwrap().as_ref(), Some(&ids[2]));
+            sample([0, 0, 100, 100], 0);
+            assert!(
+                rt.block_on(project_account("claude", None, false, Some(100)))
+                    .is_err()
+            );
+            assert!(choose(None).is_err());
+            schema["provider_auth_fallbacks"]["claude"]["project_profiles"] = json!([]);
+            fs::write(&org, schema.to_string()).unwrap();
+            assert!(preview(Some(ids[3].clone())).unwrap_err().contains("한도"));
+            assert!(preview(None).unwrap().is_default());
+            assert!(
+                preview(legacy_claude_profile(Some("removed".into())))
+                    .unwrap()
+                    .is_default()
+            );
+            fs::rename(&org, org.with_extension("saved")).unwrap();
+            assert!(preview(Some(ids[3].clone())).unwrap_err().contains("한도"));
+            assert!(preview(Some("default".into())).unwrap().is_default());
+        });
+    }
 
     #[test]
     fn predicted_launch_home_is_promised_only_when_every_launch_agent_reads_the_same_home() {

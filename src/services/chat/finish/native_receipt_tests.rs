@@ -1416,7 +1416,12 @@ async fn accepted_stop_needs_idle_and_a_late_receipt_still_wins_once_pg() {
 }
 
 #[tokio::test]
-async fn codex_releases_a_scheduled_turn_after_the_submitted_prompt_is_trimmed_pg() {
+async fn scheduled_turn_releases_after_the_provider_submits_the_prompt_pg() {
+    scheduled_turn(ProviderKind::Codex, 940_000_000_012_552).await;
+    scheduled_turn(ProviderKind::Claude, 940_000_000_012_553).await;
+}
+
+async fn scheduled_turn(provider: ProviderKind, channel: u64) {
     use crate::domain::human_input::native_source::Source;
     use crate::services::chat::input::{
         answer_style::build_headless_trigger_context, input_payload::TurnContext,
@@ -1425,22 +1430,24 @@ async fn codex_releases_a_scheduled_turn_after_the_submitted_prompt_is_trimmed_p
     let root = process_root();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let channel = 940_000_000_012_552;
-    let shared = codex_shared(&pool, &root, channel).await;
-    let path = root.join("runtime/reused.jsonl");
+    let codex = provider == ProviderKind::Codex;
+    let shared = receipt_boot(&pool, &root, provider.clone(), 1, channel).await;
+    let path = root.join(format!("runtime/reused-{channel}.jsonl"));
     let mut log = File::create(&path).unwrap();
-    start_codex_turn(&mut log, "native", "prior");
-    for row in codex_input("prior", "previous")
-        .into_iter()
-        .chain(codex_reply("prior", "previous answer", "final_answer"))
-        .chain([codex_event("task_complete", "prior")])
-    {
-        writeln!(log, "{row}").unwrap();
+    if codex {
+        start_codex_turn(&mut log, "native", "prior");
+        for row in codex_input("prior", "previous")
+            .into_iter()
+            .chain(codex_reply("prior", "previous answer", "final_answer"))
+            .chain([codex_event("task_complete", "prior")])
+        {
+            writeln!(log, "{row}").unwrap();
+        }
     }
     let source = Source {
         origin: Source::origin(
             receipt_target(&shared, &root, channel).await,
-            "codex".into(),
+            provider.as_str().into(),
             "native".into(),
             path.clone(),
         ),
@@ -1449,7 +1456,10 @@ async fn codex_releases_a_scheduled_turn_after_the_submitted_prompt_is_trimmed_p
         binding_watermark: None,
     };
     let source_name = crate::domain::agent_handoff::ROUTINE_SOURCE;
-    let content = "  leading space\n\n  원문  \n".to_string();
+    let mut content = "  leading space\n\n  원문  \n".to_string();
+    if !codex {
+        content.push('\n');
+    }
     let origin = "routine:123:run:456";
     let metadata = json!({"human_input":{"origin_id":origin}});
     let prompt = TurnContext {
@@ -1463,10 +1473,14 @@ async fn codex_releases_a_scheduled_turn_after_the_submitted_prompt_is_trimmed_p
         user_input: crate::services::chat::decision_drain::turn_input(&content),
     }
     .build();
-    let frame = crate::services::codex_tui::input::submission::owned_prompt_frame(&prompt).unwrap();
+    let frame = if codex {
+        crate::services::codex_tui::input::submission::owned_prompt_frame(&prompt).unwrap()
+    } else {
+        prompt
+    };
     let message = 10_948_959_568_381_921_679;
     let mut run = b2b_context(channel, message);
-    run.provider = ProviderKind::Codex;
+    run.provider = provider.clone();
     run.user_text = content;
     run.input_origin_ids.push(origin.into());
     run.session_id = Some("native".into());
@@ -1481,7 +1495,7 @@ async fn codex_releases_a_scheduled_turn_after_the_submitted_prompt_is_trimmed_p
     let (turn, _) = b2b_active(&f, &shared).await;
     let capture = SupplyCapture::resume_at(
         &f,
-        &root.join("writer"),
+        &root.join(format!("writer-{channel}")),
         true,
         source.offset,
         hex::encode(Sha256::digest(std::fs::read(&path).unwrap())),
@@ -1490,7 +1504,7 @@ async fn codex_releases_a_scheduled_turn_after_the_submitted_prompt_is_trimmed_p
     let finish = serve_writer(
         channel,
         &shared,
-        ShadowProvider::Codex,
+        ShadowProvider::parse(provider.as_str()).unwrap(),
         capture.writer,
         capture.bindings,
     );
@@ -1510,7 +1524,9 @@ async fn codex_releases_a_scheduled_turn_after_the_submitted_prompt_is_trimmed_p
         .unwrap()
     };
     r3_authorized(&shared, channel, &id, &key).await;
-    start_codex_turn(&mut log, "native", "one");
+    if codex {
+        start_codex_turn(&mut log, "native", "one");
+    }
     let mailbox = shared.mailbox(turn.channel_id);
     owner
         .lock()
@@ -1518,20 +1534,29 @@ async fn codex_releases_a_scheduled_turn_after_the_submitted_prompt_is_trimmed_p
         .retain_native_custody(&mailbox, &id)
         .await
         .unwrap();
-    for row in codex_input("one", frame.trim())
-        .into_iter()
-        .chain(codex_reply("one", "working", "commentary"))
-    {
-        writeln!(log, "{row}").unwrap();
+    if codex {
+        for row in codex_input("one", frame.trim())
+            .into_iter()
+            .chain(codex_reply("one", "working", "commentary"))
+        {
+            writeln!(log, "{row}").unwrap();
+        }
+        posted("working").await;
+        writeln!(log, "{}", codex_event("task_complete", "other")).unwrap();
+        for row in codex_reply("one", "done", "final_answer") {
+            writeln!(log, "{row}").unwrap();
+        }
+        posted("done").await;
+        assert!(mailbox.has_active_turn().await.unwrap());
+        writeln!(log, "{}", codex_event("task_complete", "one")).unwrap();
+    } else {
+        let pasted =
+            format!("\n\n<pasted_content id=\"abcd\">\n{frame}</pasted_content id=\"abcd\">\n");
+        writeln!(log, "{}", user("own", &pasted)).unwrap();
+        writeln!(log, "{}", answer("answer", "done")).unwrap();
+        writeln!(log, "{CLOSE}").unwrap();
+        posted("done").await;
     }
-    posted("working").await;
-    writeln!(log, "{}", codex_event("task_complete", "other")).unwrap();
-    for row in codex_reply("one", "done", "final_answer") {
-        writeln!(log, "{row}").unwrap();
-    }
-    posted("done").await;
-    assert!(mailbox.has_active_turn().await.unwrap());
-    writeln!(log, "{}", codex_event("task_complete", "one")).unwrap();
     let released = poll_within(
         async || {
             let current = mailbox.try_snapshot().await.unwrap();
@@ -1549,7 +1574,7 @@ async fn codex_releases_a_scheduled_turn_after_the_submitted_prompt_is_trimmed_p
     db.drop().await;
     assert!(
         released.is_ok(),
-        "finished Codex turn still holds input: {saved:?}"
+        "finished {provider:?} turn still holds input: {saved:?}"
     );
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].1.as_deref(), Some("completed"));

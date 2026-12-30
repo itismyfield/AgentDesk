@@ -122,7 +122,7 @@ export default function AgentSetupWizard({
 
   const title = mode === "duplicate" ? tr("에이전트 복제", "Duplicate agent") : tr("에이전트 생성", "Create agent");
   const providerHint = providerCatalog.loading
-    ? tr("Provider 목록을 불러오는 중이에요.", "Loading providers…")
+    ? tr("AI 서비스 목록을 불러오는 중이에요.", "Loading providers…")
     : providerCatalog.error
       ? tr("목록을 불러오지 못해 기본 목록을 보여 줘요.", "Could not load the list; showing the built-in one.")
       : undefined;
@@ -258,7 +258,7 @@ export default function AgentSetupWizard({
                     {field(tr("채널 ID", "Channel ID"), draft.channelId, (channelId) => { setChannelTouched(true); setDraft({ ...draft, channelId }); }, "123456789012345678",
                       channelTouched && !CHANNEL_ID_RE.test(draft.channelId.trim()) && tr("채널 ID는 숫자 10~32자리예요.", "Enter a 10–32 digit channel ID."), () => setChannelTouched(true))}
                     <Select
-                      label="Provider"
+                      label={tr("AI 서비스", "Provider")}
                       value={draft.provider}
                       onChange={(provider) => {
                         setDraft({ ...draft, provider: provider as CliProvider });
@@ -334,7 +334,6 @@ export default function AgentSetupWizard({
               {currentStep === "workspace" && (
                 <WizardSection
                   title={tr("작업 폴더와 MCP", "Workspace and MCP")}
-                  description={tr("스킬 목록은 setup API로 그대로 보내요.", "The skills go to the setup API as written.")}
                 >
                   <div className="grid gap-4 md:grid-cols-2">
                     <TextArea
@@ -386,14 +385,14 @@ export default function AgentSetupWizard({
               {currentStep === "preview" && (
                 <WizardSection
                   title={tr("미리 보고 만들기", "Preview and create")}
-                  description={tr("dry-run으로 바뀔 파일과 설정을 먼저 봐요. 실패하면 되돌린 결과를 보고 여기서 다시 해요.", "A dry-run shows the file and config changes first. On failure, check what was rolled back and retry here.")}
+                  description={tr("만들기 전에 바뀔 파일과 설정을 확인해요.", "Review the file and config changes before you create the agent.")}
                 >
                   <div className="grid gap-4 @3xl:grid-cols-[minmax(0,1fr)_minmax(280px,0.8fr)]">
                     <div className="min-w-0">
                       <div className="grid gap-2 text-xs text-(--fg-dim)">
                         <div>{tr("역할 ID", "Role ID")}: <span className="text-(--fg)">{draft.agentId}</span></div>
                         <div>{tr("채널 ID", "Channel ID")}: <span className="text-(--fg)">{draft.channelId || "--"}</span></div>
-                        <div>Provider: <span className="text-(--fg)">{draft.provider}</span></div>
+                        <div>{tr("AI 서비스", "Provider")}: <span className="text-(--fg)">{draft.provider}</span></div>
                         <div>{tr("프롬프트", "Prompt")}: <span className="text-(--fg)">{mode === "duplicate" ? tr("원본 복사", "Copy of the source") : draft.promptTemplatePath}</span></div>
                         <div>{tr("스킬", "Skills")}: <span className="text-(--fg)">{parseSkills(draft.skillsText).join(", ") || "--"}</span></div>
                         <div>
@@ -412,7 +411,7 @@ export default function AgentSetupWizard({
                     </div>
                     <div className="max-h-80 min-w-0 overflow-auto">
                       <div className="text-xs font-medium text-(--fg-muted)">
-                        {tr("Dry-run 결과", "Dry-run result")}
+                        {tr("미리 보기 결과", "Preview result")}
                       </div>
                       <pre className="mt-2 whitespace-pre-wrap text-xs leading-5 text-(--fg-dim)">
                         {preview
@@ -426,7 +425,7 @@ export default function AgentSetupWizard({
                   {(preview?.errors?.length || liveValidation?.errors?.length) ? (
                     <WizardNotice tone="warn" className="mt-3">
                       <div className="text-xs">
-                        <div className="font-semibold">{tr("Dry-run 경고", "Dry-run warnings")}</div>
+                        <div className="font-semibold">{tr("미리 보기 경고", "Preview warnings")}</div>
                         <ul className="mt-1 list-disc pl-5">
                           {(preview?.errors ?? liveValidation?.errors ?? []).map((e, i) => (
                             <li key={i}>{e.message}</li>

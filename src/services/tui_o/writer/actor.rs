@@ -238,7 +238,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                         unit_key: piece.unit_key.clone(),
                         index: piece.piece_index,
                         payload: piece.payload.clone(),
-                        summary: piece.summary,
+                        summary: piece.summary.map(|notice| notice.outcome()),
                         notice_origin: piece.notice_origin.clone(),
                         reply: self
                             .writer

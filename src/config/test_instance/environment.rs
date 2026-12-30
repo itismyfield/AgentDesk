@@ -523,6 +523,7 @@ pub fn resolve_profile(
     }
     let unset = provider_credential_env_keys(&ProviderKind::Claude);
     Ok(Some(ProviderAuthOverlay {
+        cswap_account: None,
         profile_id,
         provider: ProviderKind::Claude,
         home,

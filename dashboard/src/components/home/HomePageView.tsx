@@ -233,7 +233,7 @@ export default function HomePageView({
         onOpenChange={(open) => { if (!open) setStopTarget(null); }}
         danger
         title={tr(`${stopName}의 응답을 중단할까요?`, `Stop ${stopName}'s running turn?`)}
-        description={tr("진행 중인 응답만 멈추고 대기열에 남은 작업은 유지돼요.", "Only the running turn stops; queued items stay.")}
+        description={tr("기다리는 메시지는 그대로 남아요.", "Queued messages stay.")}
         cancelLabel={tr("취소", "Cancel")}
         confirmLabel={tr("응답 중단", "Stop turn")}
         onConfirm={() => (stopTarget ? confirmStopAgentTurn(stopTarget) : undefined)}

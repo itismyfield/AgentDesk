@@ -1,11 +1,4 @@
-pub fn is_prompt_too_long_message(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    lower.contains("prompt is too long")
-        || lower.contains("prompt too long")
-        || lower.contains("context_length_exceeded")
-        || lower.contains("conversation too long")
-        || lower.contains("context window")
-}
+pub use crate::domain::provider_error::is_prompt_too_long_message;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderProseDiagnostic {

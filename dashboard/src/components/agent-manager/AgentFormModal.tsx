@@ -85,7 +85,7 @@ export default function AgentFormModal({
               <Checkbox
                 data-testid="confirm-masked-prompt-save" checked={confirmMaskedSave}
                 onChange={(event) => setConfirmMaskedSave(event.target.checked)}
-                label={tr("프롬프트 본문에 마스킹 문자열(***)이 포함된 것을 확인했으며 그대로 저장할게요.", "I confirmed the prompt contains masked (***) strings and want to save anyway.")}
+                label={tr("본문의 ***를 그대로 저장할게요.", "Save the *** in the prompt as is.")}
               />
             ) : null}
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
@@ -110,10 +110,10 @@ export default function AgentFormModal({
                 <EmojiPicker id="agent-emoji" value={formValues.avatar_emoji} onChange={(emoji) => setValue("avatar_emoji", emoji, { shouldDirty: true, shouldValidate: true })} />
               </div>
               <Select
-                id="agent-provider" label={tr("메인 Provider", "Main provider")} value={formValues.cli_provider}
+                id="agent-provider" label={tr("기본 AI 서비스", "Main provider")} value={formValues.cli_provider}
                 onChange={(value) => setValue("cli_provider", value, { shouldDirty: true, shouldValidate: true })}
                 disabled={providerCatalog.loading}
-                hint={providerCatalog.loading ? tr("Provider 목록을 불러오는 중이에요.", "Loading providers…") : providerCatalog.error ? tr("목록을 불러오지 못해 기본 목록을 보여 줘요.", "Could not load the list; showing the built-in one.") : undefined}
+                hint={providerCatalog.loading ? tr("AI 서비스 목록을 불러오는 중이에요.", "Loading providers…") : providerCatalog.error ? tr("목록을 불러오지 못해 기본 목록을 보여 줘요.", "Could not load the list; showing the built-in one.") : undefined}
                 options={providerCatalog.selectableIds.map((p) => ({ value: p, label: catalogLabel(providerCatalog.entries, p) }))}
               />
             </div>

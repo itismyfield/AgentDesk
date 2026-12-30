@@ -48,6 +48,6 @@ describe("buildAttention", () => {
     });
     expect(rows).toHaveLength(1);
     expect(rows[0].reasons[0].chip).toBe("같은 일 반복");
-    expect(rows[0].reasons[0].detail).toContain("Read 동일 호출이 4회");
+    expect(rows[0].reasons[0].detail).toContain("Read: 같은 호출을 4번");
   });
 });

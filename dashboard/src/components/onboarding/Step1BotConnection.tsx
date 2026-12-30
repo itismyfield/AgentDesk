@@ -115,8 +115,8 @@ export function Step1BotConnection({
     <div className={stepBox}>
       <StepIntro headingRef={stepHeadingRef} title={tr("Discord 봇 연결", "Connect Discord Bots")}>
         {tr(
-          "봇이 두 개 이상 필요해요. 에이전트를 실행하는 AI 서비스 봇과 메시지를 나르는 커맨드 봇이에요.",
-          "AgentDesk runs AI agents through Discord bots. You need at least 2 bots (Provider + Command).",
+          "AI 서비스 봇과 커맨드 봇을 하나씩은 연결해 주세요.",
+          "Connect at least one provider bot and the command bot.",
         )}
       </StepIntro>
 
@@ -129,7 +129,6 @@ export function Step1BotConnection({
             </span>
           ))}
         </div>
-        <figcaption><Cap>{tr("Discord에서 두 봇이 함께 일하는 모습", "Discord Provider & Command Orchestration")}</Cap></figcaption>
       </figure>
 
       <details open className="group border-y py-1" style={{ borderColor: borderLight }}>
@@ -153,15 +152,11 @@ export function Step1BotConnection({
       <WizardSection
         title={tr("AI 서비스 봇", "Provider Bot")}
         note={tr("필수", "Required")}
-        tip={tr(
-          "에이전트의 AI 세션을 실행하는 봇이에요. Discord에서 메시지를 받으면 고른 AI 서비스의 CLI를 실행해요.",
-          "Runs AI sessions for agents.\nWhen a message arrives, this bot\nlaunches the selected provider CLI.",
-        )}
       >
         <p className="m-0 text-[13px] leading-5 break-keep text-[var(--fg-dim)]">
           {tr(
-            "에이전트의 AI 세션을 실행하고 답변을 게시해요.",
-            "Runs the AI sessions for your agents and posts their answers.",
+            "메시지를 받으면 고른 AI 서비스를 실행하고 답변을 올려요.",
+            "Runs the chosen provider when a message arrives and posts the answer.",
           )}
         </p>
         {providerBots.map((bot, i) => (
@@ -225,15 +220,11 @@ export function Step1BotConnection({
       <WizardSection
         title={tr("커맨드 봇", "Command Bot")}
         note={tr("필수", "Required")}
-        tip={tr(
-          "에이전트끼리 일을 부탁하고 결과를 돌려줄 때 쓰는 봇이에요. 처음 설정할 때 채널을 만들고 다른 봇의 권한도 정해요. 메시지가 섞이지 않게 별도 봇이어야 해요.",
-          "Used for agent-to-agent communication.\nAgent A sends tasks to Agent B through this bot.\n\nAlso creates Discord channels during onboarding\nand manages channel permissions for other bots.\n(Must be a separate bot to prevent conflicts)",
-        )}
       >
         <p className="m-0 text-[13px] leading-5 break-keep text-[var(--fg-dim)]">
           {tr(
-            "이 봇이 보낸 메시지를 받으면 에이전트가 답을 시작해요. 에이전트끼리 일을 주고받을 때 써요.",
-            "Messages from this bot become agent input and start a turn. Agents use it to hand work to each other.",
+            "에이전트끼리 일을 주고받을 때 쓰는 봇이라, 이 봇의 메시지에는 에이전트가 답해요. 다른 봇과 토큰이 달라야 해요.",
+            "Agents use this bot to hand work to each other, so they answer its messages. Its token must differ from the other bots'.",
           )}
         </p>
         {tokenField("command", tr("커맨드 봇 토큰", "Command bot token"),
@@ -242,22 +233,18 @@ export function Step1BotConnection({
           <VerifiedBot info={commandBotInfo} inviteUrl={makeInviteUrl(commandBotInfo.bot_id!, permissions.command)} inviteLabel={tr("서버에 초대 (관리자 권한)", "Invite to server (Admin)")} />
         ) : null}
         <Cap className="leading-[18px] break-keep">
-          {tr("관리자 권한으로 초대해요. 채널 만들기와 봇 권한 설정을 대신해요.", "Invited with Administrator permission. Handles channel creation and bot permission setup automatically.")}
+          {tr("채널을 만들고 봇 권한을 정할 수 있게 관리자 권한으로 초대해요.", "Invited as Administrator so it can create channels and set bot permissions.")}
         </Cap>
       </WizardSection>
 
       <WizardSection
         title={tr("알림 봇", "Notification Bot")}
         note={tr("선택", "Optional")}
-        tip={tr(
-          "시스템 상태와 오류만 알리는 봇이에요. 에이전트는 이 봇의 메시지에 반응하지 않아요.",
-          "Only for system status and error notifications.\nAgents don't respond to this bot's messages.\nOptional - core features work without it.",
-        )}
       >
         <p className="m-0 text-[13px] leading-5 break-keep text-[var(--fg-dim)]">
           {tr(
             "상태와 오류 알림만 보내요. 이 봇의 메시지에는 에이전트가 답하지 않아요.",
-            "Sends status and error notices only. Its messages never start a turn.",
+            "Sends status and error notices only. Agents do not answer its messages.",
           )}
         </p>
         {tokenField("notify", notifyLabel, notifyLabel, notifyToken, notifyBotInfo, setNotifyToken)}
@@ -291,8 +278,8 @@ export function Step1BotConnection({
         {!providerBotsReady || !commandReady ? (
           <Cap className="leading-[18px] break-keep">
             {tr(
-              "검증을 건너뛰어도 되지만, 두 필수 봇을 검증하고 초대해야 마지막 단계에서 설정을 마칠 수 있어요.",
-              "You can skip validation, but the last step cannot finish until both required bots are validated and invited.",
+              "지금은 건너뛰어도 되지만, 필수 봇 두 개를 검증하고 초대해야 설정을 마칠 수 있어요.",
+              "You can skip this for now, but setup cannot finish until both required bots are validated and invited.",
             )}
           </Cap>
         ) : null}

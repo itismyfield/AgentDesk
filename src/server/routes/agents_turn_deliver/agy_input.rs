@@ -34,10 +34,11 @@ pub(super) fn validate_origin<'a>(
 pub(super) async fn deliver(
     audit: &DeliveryAudit<'_>,
     gate: WriterGate,
-    request: HumanInputRequest,
+    mut request: HumanInputRequest,
     (agent, ValidOrigin(origin, source), notice): (&str, ValidOrigin<'_>, Option<&str>),
     obligations_enabled: bool,
     approval: Option<&mut super::card::Approval<'_>>,
+    resend: Option<crate::services::chat::button_cards::ResendAttachments>,
 ) -> RouteResponse {
     let (pool, registry, target) = (audit.pool, audit.registry, audit.target);
     let destination = target.channel_id;
@@ -62,7 +63,7 @@ pub(super) async fn deliver(
     } else {
         "external"
     };
-    let hash = agy_input::request_hash(&input, logical_channel);
+    let mut hash = agy_input::request_hash(&input, logical_channel);
     if let Some(response) = admission::replay_with_hash(pool, &input, storage_source, &hash).await {
         return response;
     }
@@ -71,6 +72,12 @@ pub(super) async fn deliver(
     };
     if selection.logical_channel != logical_channel {
         return failure(StatusCode::SERVICE_UNAVAILABLE, "agy_writer_target_changed");
+    }
+    if let Err(response) = origin_admission::prepare_resend(pool, &mut request, resend).await {
+        return response;
+    }
+    if request.text != text {
+        agy_input::bind_queued_text(&mut hash, &input, &request.text);
     }
     let binding = imsg_reply::ReplyObligation::new(pool.clone(), origin);
     let author = request.author_id;

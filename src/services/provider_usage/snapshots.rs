@@ -28,10 +28,26 @@ pub fn is_deferring(provider: &str, danger_pct: Option<u64>, now: i64) -> bool {
     with_pressure(|map| is_deferring_snapshot(map.get(provider), danger_pct, now))
 }
 
-pub fn is_at_work_line(provider: &str, pct: u64, free_sec: i64, now: i64) -> bool {
+pub fn project_reset(
+    provider: &str,
+    routed: bool,
+    makes: bool,
+    danger: Option<u64>,
+    now: i64,
+) -> Option<i64> {
+    if !routed && danger.is_none() {
+        return Some(now + 60);
+    }
+    let line = super::policy::work_line();
     with_pressure(|map| {
-        map.get(provider)
-            .is_some_and(|snapshot| snapshot.at_work_line(pct, free_sec, i64::MAX, now))
+        let quota = map.get(provider)?;
+        let limit = danger
+            .filter(|_| !routed)
+            .and_then(|pct| quota.reset(pct, i64::MAX, now));
+        let work = makes
+            .then(|| quota.work_reset(line.pct, line.free_sec, i64::MAX, now))
+            .flatten();
+        limit.max(work)
     })
 }
 

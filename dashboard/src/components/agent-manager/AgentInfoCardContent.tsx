@@ -319,7 +319,7 @@ export function AgentInfoCardContent({
         onOpenChange={setConfirmStopOpen}
         danger
         title={tr("지금 하는 응답을 중단할까요?", "Stop the running turn now?")}
-        description={tr("현재 실행을 멈추고 대기 중인 메시지는 유지해요.", "Stops the active turn while keeping queued messages.")}
+        description={tr("기다리는 메시지는 그대로 남아요.", "Queued messages stay.")}
         confirmLabel={tr("응답 중단", "Stop turn")}
         cancelLabel={tr("취소", "Cancel")}
         onConfirm={confirmStopTurn}

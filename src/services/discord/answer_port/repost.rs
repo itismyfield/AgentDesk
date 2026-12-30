@@ -311,7 +311,8 @@ impl BoundedTransport for RepostHttp {
         let channel_id = ChannelId::new(envelope.channel);
         let flags = (self.link_preview_flags)(envelope.body.then_some(channel_id));
         let message = repost_message(envelope, flags);
-        let body = crate::services::chat::http::notice_bytes(message, envelope.title);
+        let body =
+            crate::services::chat::http::notice_bytes(message, envelope.title, envelope.resend_to);
         async move {
             let hold =
                 match acquire_output(scope.as_ref(), channel_id.get(), &payload, origin.as_ref())

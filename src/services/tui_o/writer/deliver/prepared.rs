@@ -228,11 +228,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     pub(super) fn piece_origins(
         &self,
         key: &PieceKey,
-    ) -> (
-        Option<Artifact>,
-        Option<u64>,
-        Option<crate::services::turn_summary_line::Outcome>,
-    ) {
+    ) -> (Option<Artifact>, Option<u64>, Option<super::PreparedNotice>) {
         let ledger = self.store.ledger();
         let Some((serial, piece)) = ledger.latest_piece(key.unit(), key.piece_index()) else {
             return (None, None, None);

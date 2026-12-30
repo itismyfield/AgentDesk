@@ -207,7 +207,7 @@ describe("AgentsTab detail and filters", () => {
     await flush();
     act(() => document.querySelector<HTMLButtonElement>('[data-testid="agents-row-agent-ada"]')!.click());
     await flush();
-    const account = () => Array.from(detail().querySelectorAll('[role="combobox"]')).find((node) => node.getAttribute("aria-labelledby")?.split(" ").some((id) => document.getElementById(id)?.textContent === "Provider Account"))!;
+    const account = () => Array.from(detail().querySelectorAll('[role="combobox"]')).find((node) => node.getAttribute("aria-labelledby")?.split(" ").some((id) => document.getElementById(id)?.textContent === "Provider account"))!;
     expect(account().textContent).toBe("work");
     expect(detail().querySelector('[data-testid="agent-detail-connections"]')!.textContent).not.toContain("Discord routes");
 
@@ -383,7 +383,7 @@ describe("active provider resolution, connections and setup", () => {
     await flush();
 
     const modal = document.querySelector('[data-testid="agents-sessions"]')!;
-    expect(modal.textContent).toContain("에이전트에 붙지 않은 채 열려 있는 세션이에요.");
+    expect(modal.textContent).toContain("에이전트와 연결되지 않은 채 열려 있는 세션이에요.");
     expect(modal.textContent).not.toContain("나 부서");
     expect(modal.querySelector('[data-session-row="p1"]')).not.toBeNull();
     expect(modal.querySelector('[data-session-row="t0"]')).toBeNull();

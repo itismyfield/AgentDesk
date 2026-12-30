@@ -243,8 +243,8 @@ export function Step3AgentSelection({
           </button>
           <Cap className="min-w-[14rem] flex-1 leading-[18px] break-keep">
             {tr(
-              "추가한 뒤 펼쳐서 ‘AI 초안’을 누르면 프롬프트 초안을 만들어 줘요. 영문 칸은 비워도 돼요.",
-              "Expand an added agent and press AI Draft for a first prompt. The English fields can stay empty.",
+              "추가한 뒤 펼쳐서 ‘AI 초안’을 누르면 프롬프트 초안을 만들어 줘요.",
+              "Expand an added agent and press AI Draft for a first prompt.",
             )}
           </Cap>
         </div>

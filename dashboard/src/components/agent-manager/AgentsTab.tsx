@@ -138,7 +138,7 @@ export default function AgentsTab({
               onSelect: () => onDeleteAgent(agent.id),
               confirm: {
                 title: tr(`${name}을(를) 삭제할까요?`, `Delete ${name}?`),
-                description: tr("에이전트 설정이 지워지고 되돌릴 수 없어요.", "The agent's settings are removed for good."),
+                description: tr("에이전트 설정이 지워지고 되돌릴 수 없어요. 프롬프트 파일과 Discord 채널은 남아요.", "The agent's settings are removed for good. Its prompt file and Discord channel stay."),
                 confirmLabel: tr("삭제", "Delete"),
                 cancelLabel: tr("취소", "Cancel"),
               },

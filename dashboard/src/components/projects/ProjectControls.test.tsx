@@ -225,7 +225,7 @@ it("reconciles a lost finish response and never repeats the escalation against a
   };
   await show();
   await click("현재 단계 마무리");
-  expect(el.textContent).toContain("응답 유실 후 적용을 확인했어요");
+  expect(el.textContent).toContain("서버 응답은 놓쳤지만 변경은 적용됐어요");
   expect(button("재개").disabled).toBe(true);
   await click("즉시 중단");
   expect(el.textContent).toContain("적용 여부를 확인할 수 없어요");
