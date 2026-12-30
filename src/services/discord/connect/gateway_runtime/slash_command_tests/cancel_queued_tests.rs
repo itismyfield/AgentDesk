@@ -95,8 +95,6 @@ async fn ambiguous_cancel() {
     let originals = ["alpha".to_owned(), "beta".to_owned(), item(C).text];
     assert_eq!(queue_texts(&data.shared, channel().get()).await, originals);
     let assert_refused = async |reserved: bool| {
-        rig.writes.lock().unwrap().clear();
-        rig.replies.lock().unwrap().clear();
         let reply = content(&rig.invoke_cancel(&data, Some(&S.to_string())).await);
         assert_eq!(
             queue_texts(&data.shared, channel().get()).await,
