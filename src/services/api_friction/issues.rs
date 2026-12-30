@@ -634,7 +634,13 @@ mod tests {
         assert!(!visible.contains("@someone"));
         assert!(!visible.contains("- [x]"));
         let criterion = visible.split_once("## 완료 기준\n- [ ] ").unwrap().1.trim();
-        assert!(criterion.contains("작업이 멈춤") && criterion.ends_with("막히지 않는다."));
+        assert!(criterion.chars().count() <= 94, "{criterion}");
+        assert!(criterion.contains("작업이 멈춤"));
+        assert!(criterion.contains("/api/github/issues/create"));
+        assert!(
+            criterion.ends_with("다시 시도해도 막히지 않는다."),
+            "{criterion}"
+        );
         assert!(body.contains(&pattern.endpoint));
         assert!(!body.contains("Provide a clearer"));
     }
