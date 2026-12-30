@@ -16,6 +16,7 @@ use crate::services::chat::{marks::TurnViewTarget, receipt_settle};
 use crate::services::tui_input::human_frame::history::v2::native::{
     Disposition as LegacyDisposition, proof::Evidence,
 };
+use crate::services::turn_orchestrator::PendingQueueItem;
 use crate::services::turn_orchestrator::native_settlement::{
     Attempt, AttemptId, Command, Control, Disposition, EffectCapture, EffectClaim,
     EffectConfirmation, EffectReason, EffectStep, OriginalGroup, Outcome,
@@ -267,7 +268,48 @@ impl SharedData {
     }
 }
 
+pub(super) async fn notify_unanswered<R: Future<Output = Result<(), String>>>(
+    originals: impl Iterator<Item = u64>,
+    items: &[PendingQueueItem],
+    reply: impl Fn(u64, Option<PendingQueueItem>) -> R,
+) -> Result<(), String> {
+    for message in originals {
+        let original = items
+            .iter()
+            .find(|item| item.message_id == message || item.source_message_ids.contains(&message));
+        reply(message, original.cloned()).await?;
+    }
+    Ok(())
+}
+
 impl NativeEffectPorts<'_> {
+    pub(super) async fn untold_inputs(
+        &self,
+        channel: ChannelId,
+        only: Option<String>,
+    ) -> Result<Vec<(String, Vec<PendingQueueItem>)>, String> {
+        let shared = self.shared;
+        let mailbox = shared.mailbox(channel);
+        let persistence = shared.queue_persistence_context(&shared.provider);
+        mailbox.v2_ensure_channel(&persistence, channel).await?;
+        mailbox
+            .v2_request(move |slot| {
+                let queue = slot.as_mut().ok_or("native queue unavailable")?;
+                queue.recover()?;
+                let held = queue.snapshot.retained_inputs.iter().rev();
+                Ok(held
+                    .filter_map(|entry| {
+                        let key = entry.untold_native()?;
+                        if only.as_ref().is_some_and(|wanted| wanted != &key) {
+                            return None;
+                        }
+                        Some((key, entry.input.members().cloned().collect::<Vec<_>>()))
+                    })
+                    .collect())
+            })
+            .await
+    }
+
     pub async fn drive(&self, channel: &ChannelOwner, id: &AttemptId) -> Result<bool, String> {
         self.drive_execution(channel, id, false).await
     }
@@ -453,10 +495,9 @@ impl NativeEffectPorts<'_> {
                 ) && claim.capture().reason == EffectReason::Outcome
                     && claim.capture().proof.is_some()
                 {
-                    use super::active_supply::{notify_unanswered, untold_inputs};
                     let channel = ChannelId::new(claim.channel());
                     let key = claim.attempt().key.clone();
-                    for (_, items) in untold_inputs(self.shared, channel, Some(key)).await? {
+                    for (_, items) in self.untold_inputs(channel, Some(key)).await? {
                         let ids = original
                             .1
                             .iter()
