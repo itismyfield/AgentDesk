@@ -144,14 +144,13 @@ fn listing_summary(title: &str) -> Option<String> {
         return None;
     }
     description_text(title, true)?;
-    let prefix = if path.starts_with(['/', '~'])
+    if path.starts_with(['/', '~'])
         || matches!(path, "." | "..")
         || path.starts_with("./")
         || path.starts_with("../")
     {
-        ""
+        Some(format!("ls {path}"))
     } else {
-        "./"
-    };
-    Some(format!("ls {prefix}{path}"))
+        Some("ls".into())
+    }
 }

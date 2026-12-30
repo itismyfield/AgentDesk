@@ -718,7 +718,7 @@ fn official_and_screen_turns_post_the_same_cards_thoughts_and_footer() {
     let reset = start + Duration::minutes(50) + Duration::seconds(30);
     let session = Uuid::new_v4().to_string();
     let thought = "확인 중입니다.\n".repeat(240);
-    let path = "missing-file";
+    let path = "./missing-file";
     let mut screen = Vec::new();
     let mut official = Vec::new();
     for provider in [ShadowProvider::Claude, ShadowProvider::Codex] {
@@ -803,7 +803,7 @@ fn official_and_screen_turns_post_the_same_cards_thoughts_and_footer() {
             );
             feed(
                 json!({"type":"response_item","payload":{"type":"custom_tool_call","id":"c","call_id":"call",
-                "name":"exec","input":format!("await tools.exec_command({{cmd:'ls ./{path}'}})")}}),
+                "name":"exec","input":format!("await tools.exec_command({{cmd:'ls {path}'}})")}}),
             );
             feed(
                 json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"t",
@@ -1101,7 +1101,7 @@ fn acp_activity_preserves_order_and_updates_existing_card_identity() {
         prompt(3),
         update(json!({
             "sessionUpdate":"tool_call","toolCallId":"exec-b","name":"exec_command",
-            "kind":"read","status":"in_progress","title":"List files in 'x'"
+            "kind":"read","status":"in_progress","title":"List files in 'passwd'"
         })),
         update(json!({
             "sessionUpdate":"tool_call_update","toolCallId":"exec-b","status":"failed",
@@ -1112,7 +1112,7 @@ fn acp_activity_preserves_order_and_updates_existing_card_identity() {
     ];
     assert_eq!(
         payloads(codex.append(&listing)),
-        ["-# ▸ Bash  Bash · ls ./x  ✗"]
+        ["-# ▸ Bash  Bash · ls  ✗"]
     );
     for mut other in [agent("claude-agent-acp"), Recording::new()] {
         assert_eq!(payloads(other.append(&listing)), ["-# ▸ Bash  exit 1  ✗"]);
