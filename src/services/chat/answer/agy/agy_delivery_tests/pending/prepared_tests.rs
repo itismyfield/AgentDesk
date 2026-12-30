@@ -3363,12 +3363,9 @@ async fn recover_stopping_screen(kind: HostKind, state: &'static str, command: b
 #[test]
 fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
     use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
+    use crate::test_support::wait::join_within;
     use std::io::Write;
 
-    let parent = CHANNEL - 1;
-    let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
-    begin_move(parent, HostKind::HerdrCore, None, Some(Mode::Tui));
-    end_switch(parent, true);
     for (lost_ack, landed, second, combined, expected_posts) in [
         (true, false, "bravo", None, [0, 1, 1]),
         (true, true, "bravo", None, [1, 1, 0]),
@@ -3383,7 +3380,7 @@ fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
             [0, 0, 1],
         ),
     ] {
-        settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
+        let check = async move |rig: &mut Rig, log: Log| {
             let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
                 "HOME", &rig.root,
             );
@@ -3489,7 +3486,15 @@ fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
             let counts = ["answer A", "answer B", "빠진 글만 다시 보내 주세요"]
                 .map(|text| posts_of(rig, text));
             assert_eq!(counts, expected_posts, "{:?}", contents(&rig.wire));
+        };
+        let turn = std::thread::spawn(move || {
+            let parent = CHANNEL - 1;
+            let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
+            begin_move(parent, HostKind::HerdrCore, None, Some(Mode::Tui));
+            end_switch(parent, true);
+            settled_turn(Dialect::Agy, "one", check);
         });
+        join_within(turn, WAIT_CAP);
     }
 }
 
