@@ -118,6 +118,10 @@ pub const BINDING_HEADER: &str = "x-agentdesk-binding-context";
 const CONTEXT_LIMIT: u64 = 16 * 1024;
 const HEADER_LIMIT: usize = 32 * 1024;
 
+pub(crate) fn is_context_env(key: &str) -> bool {
+    key == CONTEXT_ENV || cfg!(windows) && key.eq_ignore_ascii_case(CONTEXT_ENV)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AbsentReason {
     EnvUnset,
