@@ -7739,8 +7739,8 @@
         "type": "array"
       },
       "id": {
-        "description": "Project id in the URL. The JSON body also requires id for the new item.",
-        "location": "path",
+        "description": "Use the project id in the URL and the new item's id as the top-level `id` in the JSON body. The item id must be unique within the project and cannot change. Use 1 to 64 lowercase letters, digits, hyphens or underscores.",
+        "location": "path, body",
         "required": true,
         "type": "string"
       },
@@ -7797,12 +7797,6 @@
         "location": "body",
         "required": true,
         "type": "string"
-      },
-      "body.id": {
-        "description": "Send as the top-level JSON key id. Use 1 to 64 lowercase letters, digits, hyphens or underscores. Unique within the project and immutable.",
-        "type": "string",
-        "location": "body",
-        "required": true
       }
     },
     "path": "/api/projects/{id}/items",

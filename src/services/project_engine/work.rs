@@ -262,7 +262,7 @@ fn form(case: &Case, stage: &Stage, run: &Run, criteria: &[Criterion]) -> Value 
                     .collect::<Map<_, _>>();
                 report = json!({"candidates": drafts});
                 if judge.criteria.is_some() {
-                    report["pick"] = json!(run.input.candidates.iter().next());
+                    report["pick"] = json!(run.input.candidates.first());
                     report["reason"] = json!("선택한 이유");
                 }
             }

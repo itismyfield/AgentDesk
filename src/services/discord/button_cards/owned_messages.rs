@@ -35,8 +35,8 @@ pub(super) async fn delete_verified(
     let value = http::channel_message_value(bot, channel, message)
         .await
         .map_err(discord_error)?;
-    if value["id"] != message.get().to_string() || value["channel_id"] != channel.get().to_string()
-    {
+    let message_id = message.to_string();
+    if value["id"] != message_id || value["channel_id"] != channel.to_string() {
         return Err((Code::FORBIDDEN, "message_scope_mismatch"));
     }
     if value["author"]["bot"] != true {
@@ -45,7 +45,7 @@ pub(super) async fn delete_verified(
     let me = adk_runtime::services::discord_http::admitted(bot.get_current_user())
         .await
         .map_err(discord_error)?;
-    if !value["webhook_id"].is_null() || value["author"]["id"] != me.id.get().to_string() {
+    if !value["webhook_id"].is_null() || value["author"]["id"] != me.id.to_string() {
         return Err((Code::FORBIDDEN, "other_bot_message"));
     }
     if awaiting_input(&value["components"]) || sqlx::query_scalar::<_, bool>(
@@ -53,7 +53,7 @@ pub(super) async fn delete_verified(
                        WHERE r.closed_at IS NULL AND p.forum_message_id=$1)
              OR EXISTS(SELECT FROM discord_chat_cards
                        WHERE card_message_id=$2 AND status='active' AND expires_at>NOW())"
-    ).bind(message.get().to_string()).bind(message.get() as i64)
+    ).bind(message_id).bind(message.get() as i64)
         .fetch_one(pool).await.map_err(|_| (Code::SERVICE_UNAVAILABLE, "card_state_unavailable"))? {
         return Err((Code::CONFLICT, "awaiting_input"));
     }
