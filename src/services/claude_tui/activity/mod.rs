@@ -12,6 +12,7 @@ use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::session_host::{self, Osc7501State};
 use chrono::{DateTime, Utc};
 pub(super) use hooks::observe_hook;
+pub(crate) use hooks::submitted;
 #[cfg(any(test, feature = "test-support"))]
 pub use hooks::{
     bind_source_for_tests, deliver_hook_for_tests, deliver_hook_payload_for_tests,

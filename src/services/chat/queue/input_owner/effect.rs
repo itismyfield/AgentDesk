@@ -87,8 +87,9 @@ async fn release(
         #[cfg(any(test, feature = "test-support"))]
         Settler::Unowned(clock) => return unowned::release(mailbox, key, died, clock()).await,
     };
+    let stopped = !died && stopped.await;
     let mut store = owner.lock().await;
-    let mut ended = store.finish_unissued(mailbox, &key, stopped()).await;
+    let mut ended = store.finish_unissued(mailbox, &key, stopped).await;
     if died && ended.is_ok() {
         ended = store.recover_no_first_keys(mailbox).await;
     }
@@ -140,8 +141,12 @@ pub(super) async fn run_with_owner(
             || matches!(&completion, Completion::Held(_));
         let refused = matches!(&completion, Completion::Refused(_));
         let native_ticket = if let Some(native) = outcome.settled.native() {
+            let stopped = match &settler {
+                Settler::Native(_, _, stopped) => stopped.clone().await,
+                #[cfg(any(test, feature = "test-support"))]
+                Settler::Unowned(_) => false,
+            };
             let mut store = native.owner.lock().await;
-            let stopped = matches!(&settler, Settler::Native(_, _, stopped) if stopped());
             if stopped {
                 proof.mark_user_stop();
             }

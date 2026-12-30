@@ -125,6 +125,7 @@ fn handoff_through(
             })?;
             let completion = match native {
                 Some(owner) => {
+                    use futures::FutureExt;
                     let intent = Intent::Follower;
                     pump::submit_channel_front(
                         &mailbox,
@@ -136,7 +137,7 @@ fn handoff_through(
                         (
                             owner,
                             GrantFence::new(Default::default(), Default::default()),
-                            std::sync::Arc::new(|| false),
+                            futures::future::ready(false).boxed().shared(),
                         ),
                     )
                     .await?

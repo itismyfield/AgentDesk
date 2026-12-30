@@ -47,12 +47,12 @@ impl Producer {
         }
     }
 
-    async fn unwind(&self) {
+    async fn unwind(&self) -> bool {
         let Some(actor) = &self.actor else {
-            return;
+            return false;
         };
         if self.key.generation != self.shared.restart.current_generation {
-            return;
+            return false;
         }
         let finish = crate::services::chat::mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
             &self.shared, &self.shared.provider, self.key.channel_id, self.key.user_msg_id.into(),
@@ -64,15 +64,9 @@ impl Producer {
                 .cancelled
                 .store(true, std::sync::atomic::Ordering::Relaxed);
             crate::services::chat::saturating_decrement_global_active(&self.shared);
-            if finish.has_pending {
-                crate::services::chat::schedule_deferred_idle_queue_kickoff(
-                    self.shared.clone(),
-                    self.shared.provider.clone(),
-                    self.key.channel_id,
-                    "native_pre_key_unwind",
-                );
-            }
+            return finish.has_pending;
         }
+        false
     }
 
     fn wrap_channel(
@@ -121,7 +115,12 @@ impl Producer {
         clock: Clock,
         leaf: effect::Leaf,
     ) -> Result<effect::Completion, Failure> {
+        use futures::FutureExt;
         let producer = Arc::new(self);
+        let release = {
+            let producer = producer.clone();
+            async move { producer.unwind().await }.shared()
+        };
         let submitted = async {
             let owners = producer
                 .shared
@@ -144,7 +143,11 @@ impl Producer {
                 (
                     owner,
                     producer.shared.restart.grant_fence(),
-                    Arc::new(move || actor.as_deref().is_some_and(CancelToken::user_stopped)),
+                    release
+                        .clone()
+                        .map(move |_| actor.as_deref().is_some_and(CancelToken::user_stopped))
+                        .boxed()
+                        .shared(),
                 ),
             )
             .await
@@ -154,8 +157,13 @@ impl Producer {
             Ok(completion) => matches!(completion, effect::Completion::NotSent(_)),
             Err(failure) => failure.proof().no_key(),
         };
-        if unsent {
-            producer.unwind().await;
+        if (unsent || release.peek().is_some()) && release.await {
+            crate::services::chat::schedule_deferred_idle_queue_kickoff(
+                producer.shared.clone(),
+                producer.shared.provider.clone(),
+                producer.key.channel_id,
+                "native_pre_key_unwind",
+            );
         }
         submitted
     }

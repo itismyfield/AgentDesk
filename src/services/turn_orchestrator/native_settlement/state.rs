@@ -1985,7 +1985,7 @@ impl ChannelStore {
                 if stopped && !restored && !state.control_holds_input(&id, input) {
                     self.commit_event(SettlementEvent::ConfirmNativeRefusal(NativeRefusal {
                         attempt: id.clone(),
-                        debt: NoKeyQueueDebt::Cancelled,
+                        debt: NoKeyQueueDebt::cancelled(),
                     }))
                     .await?;
                 } else {
@@ -1993,7 +1993,14 @@ impl ChannelStore {
                 }
             }
             Abandoned { .. } if attr.queue_refusal == Some(NoKeyQueueDebt::Interrupted) => (),
-            NotSent { .. } if attr.queue_refusal == Some(NoKeyQueueDebt::Cancelled) => (),
+            NotSent { .. }
+                if attr
+                    .queue_refusal
+                    .as_ref()
+                    .is_some_and(NoKeyQueueDebt::is_cancelled) =>
+            {
+                ()
+            }
             _ => return Ok(()),
         }
         self.finish_return(mailbox, &id).await
@@ -2073,7 +2080,7 @@ impl ChannelStore {
                 Ok(NativeRefusal {
                     attempt: attempt.clone(),
                     debt: if proof.hosted_user_stop() {
-                        NoKeyQueueDebt::Cancelled
+                        NoKeyQueueDebt::cancelled()
                     } else if requeue {
                         NoKeyQueueDebt::Interrupted
                     } else {

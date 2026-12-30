@@ -1337,6 +1337,46 @@ async fn keyed_followers_settle_or_return_to_the_queue_after_restart() {
 }
 
 #[tokio::test]
+async fn cancelled_no_key_uses_the_existing_refusal_format_and_recovers_once() {
+    use super::super::phase::NoKeyQueueDebt;
+    let (_dir, root, _) = owned_root();
+    let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+    let channel = 905419;
+    let (mailbox, key, item) = reserve_sources(&root, channel, "stopped", &[42]).await;
+    let mut store = open_native(&root, channel);
+    let epoch = store.settlement().epoch();
+    store
+        .with_first_key(epoch, &mailbox, &key, &item, |_, _, _| ())
+        .await
+        .unwrap();
+    let attempt = native_id("stopped");
+    fixtures::commit(
+        &mut store,
+        SettlementEvent::ConfirmNativeRefusal(NativeRefusal {
+            attempt: attempt.clone(),
+            debt: NoKeyQueueDebt::cancelled(),
+        }),
+    )
+    .unwrap();
+    let attr = store
+        .settlement()
+        .attempt(&attempt)
+        .unwrap()
+        .attribution
+        .as_ref()
+        .unwrap();
+    assert!(serde_json::to_value(attr).unwrap()["live"]["queue_refusal"]["Refused"].is_string());
+    drop(store);
+    let mut store = open_native(&root, channel);
+    store.recover_no_first_keys(&mailbox).await.unwrap();
+    store.recover_no_first_keys(&mailbox).await.unwrap();
+    assert!(!store.settlement().native_retry_pending());
+    let queue = on_queue(&mailbox).await;
+    assert_eq!(queue["items"], json!([]));
+    assert_eq!(queue["retained_inputs"], json!([]));
+}
+
+#[tokio::test]
 async fn native_retry_protects_a_refused_queue_entry_until_acknowledgment() {
     let (_dir, root, _) = owned_root();
     let _env = crate::config::set_agentdesk_root_for_test(&root.1);

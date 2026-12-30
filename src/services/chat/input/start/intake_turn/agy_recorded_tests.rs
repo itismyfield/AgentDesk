@@ -4238,6 +4238,7 @@ enum FailedStage {
     GatewayLost,
     PlacementRefused,
     UserStop,
+    StoppedAfterGatewayLoss,
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -4252,6 +4253,7 @@ async fn agy_start_failure_at_any_stage_frees_the_channel_and_queue_pg() {
         GatewayLost,
         PlacementRefused,
         FailedStage::UserStop,
+        FailedStage::StoppedAfterGatewayLoss,
     ]
     .into_iter()
     .enumerate()
@@ -4378,7 +4380,10 @@ async fn failed_start(
         origin: None,
         inputs: Vec::new(),
     };
-    if matches!(stage, FailedStage::GatewayLost) {
+    if matches!(
+        stage,
+        FailedStage::GatewayLost | FailedStage::StoppedAfterGatewayLoss
+    ) {
         gate.lost();
     }
     let waiting_files = vec!["session-file".into()];
@@ -4390,7 +4395,10 @@ async fn failed_start(
     }
     let mut input = ChannelInput::new(&shared, channel, vec!["queue-file".into()], true);
     input.take().await;
-    let stopped = matches!(stage, FailedStage::UserStop);
+    let stopped = matches!(
+        stage,
+        FailedStage::UserStop | FailedStage::StoppedAfterGatewayLoss
+    );
     if stopped {
         use crate::services::chat::stop::{CommandStop, begin_user_stop};
         let stop = begin_user_stop(&shared, &shared.provider, channel, "!stop").await;

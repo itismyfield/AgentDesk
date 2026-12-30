@@ -574,12 +574,9 @@ async fn late_stop(
     if state.arm_late_stop(run.clone().into_stop()) {
         return HostedDelivery::NotSent(HostedNotSent::Pending);
     }
-    let after = state.seen_progress().unwrap_or(0);
-    let delivery = run.attempt(shared, token).await;
-    if delivery.is_some_and(|result| retries(provider, result)) {
-        state.retry_late_stop(run.into_stop(), after);
-    }
-    delivery.unwrap_or(HostedDelivery::NotSent(HostedNotSent::Generation))
+    run.attempt(shared, token)
+        .await
+        .unwrap_or(HostedDelivery::NotSent(HostedNotSent::Generation))
 }
 
 fn retries(provider: &ProviderKind, delivery: HostedDelivery) -> bool {
@@ -612,13 +609,23 @@ impl LateRun {
         token: &Arc<CancelToken>,
     ) -> Option<HostedDelivery> {
         let mailbox = shared.mailbox_peek(self.channel)?;
-        let current = mailbox.cancel_token().await.ok()??;
-        if !Arc::ptr_eq(&current, token) || token.is_completion_cleanup() {
-            return None;
+        let state = token.hosted_interrupt_state()?;
+        loop {
+            let after = state.seen_progress()?;
+            let current = mailbox.cancel_token().await.ok()??;
+            if !Arc::ptr_eq(&current, token) || token.is_completion_cleanup() {
+                return None;
+            }
+            let expected = self.expected.as_ref();
+            let delivery =
+                interrupt_hosted_on_row(&self.pool, token, &self.provider, expected, self.until)
+                    .await;
+            if !retries(&self.provider, delivery)
+                || state.retry_late_stop(self.clone().into_stop(), after)
+            {
+                return Some(delivery);
+            }
         }
-        let expected = self.expected.as_ref();
-        let send = interrupt_hosted_on_row(&self.pool, token, &self.provider, expected, self.until);
-        Some(send.await)
     }
 
     fn into_stop(self) -> LateStop {
@@ -630,10 +637,6 @@ impl LateRun {
             let previous =
                 crate::services::provider::cancel_token_claude_interrupt::HOSTED_CANCEL_OVERRIDE
                     .replace(self.enabled);
-            let after = token
-                .hosted_interrupt_state()
-                .and_then(|state| state.seen_progress())
-                .unwrap_or(0);
             let attempt = self.attempt(&shared, &token);
             let delivery = self.handle.block_on(attempt);
             if delivery == Some(HostedDelivery::NotSent(HostedNotSent::Idle)) {
@@ -649,11 +652,6 @@ impl LateRun {
                 ?delivery,
                 "hosted late user stop"
             );
-            if delivery.is_some_and(|result| retries(&self.provider, result))
-                && let Some(state) = token.hosted_interrupt_state()
-            {
-                state.retry_late_stop(self.clone().into_stop(), after);
-            }
         })
     }
 }

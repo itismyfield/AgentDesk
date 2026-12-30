@@ -11,7 +11,9 @@ use super::{
     CancelToken, ChannelId, ExecutionContext, HeadlessTurnStartError, IntakeExecution, MessageId,
     ProviderKind, SharedData,
     intake_turn::race_loss::ChannelInput,
-    intake_turn::replay_start::{OwnedEnd, SetupError, TRANSITION_BUSY, settle_owner_setup},
+    intake_turn::replay_start::{
+        OwnedEnd, SetupError, TRANSITION_BUSY, pending_setup, settle_owner_setup,
+    },
 };
 use crate::services::agy_acp::{
     ProviderTurnRequest, ToolPolicy,
@@ -643,6 +645,9 @@ impl<P: LatePort> Handoff<P> {
             Ok(pair) => pair,
             Err(ProduceFailure::Held(error) | ProduceFailure::Disconnected(error)) => {
                 if let Some(owner) = deferred(None).await {
+                    let Some(owner) = pending_setup(Some(owner), &self.cancel).await else {
+                        return Err(Internal(error));
+                    };
                     owner.settle(OwnedEnd::NextTurn).await;
                 }
                 if disconnected {

@@ -342,6 +342,7 @@ fn claude_stop_waits_for_its_submitted_turn_and_never_escapes_a_successor_pg() {
             (841, false, false, 1),
             (842, true, false, 0),
             (843, true, true, 0),
+            (844, false, false, 1),
         ] {
             let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
             case.screen(false);
@@ -357,18 +358,26 @@ fn claude_stop_waits_for_its_submitted_turn_and_never_escapes_a_successor_pg() {
             if next {
                 case.append_claude_row(json!({"type":"user","uuid":"turn-b","sessionId":"parent","timestamp":chrono::Utc::now(),"message":{"role":"user","content":"next"}}));
             }
-            if !ended || next {
+            let delayed_working = n == 844;
+            if !delayed_working && (!ended || next) {
                 case.append_claude_row(json!({
                     "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
                         {"type":"tool_use","id":"fg","name":"Bash","input":{"command":"sleep 90"}}
                     ]}
                 }));
                 case.claude_tool_hook(PreToolUse, "fg");
+                case.append_claude_row(json!({
+                    "type":"user","uuid":"note","origin":{"kind":"task-notification"},
+                    "sessionId":"parent","timestamp":chrono::Utc::now(),
+                    "message":{"role":"user","content":"background result"}
+                }));
             }
             let state = case.token.hosted_interrupt_state().unwrap();
             let install = case.rig.thread_installer();
             let root = root.to_owned();
             let rows = std::fs::read_to_string(&case.path).unwrap();
+            let live = state.clone();
+            let binding_root = root.clone();
             runtime.block_on(async move {
                 tokio::task::spawn_blocking(move || {
                     let _root = TestBindingRoot::enter(Some(&root));
@@ -382,6 +391,21 @@ fn claude_stop_waits_for_its_submitted_turn_and_never_escapes_a_successor_pg() {
                 .await
                 .unwrap();
             });
+            if delayed_working {
+                assert_eq!(case.escapes(), 0);
+                case.screen(true);
+                let install = case.rig.thread_installer();
+                runtime.block_on(async move {
+                    tokio::task::spawn_blocking(move || {
+                        let _root = TestBindingRoot::enter(Some(&binding_root));
+                        install();
+                        live.retry_on_activity(|id| id == "turn-a");
+                        live.retry_on_activity(|_| true);
+                    })
+                    .await
+                    .unwrap();
+                });
+            }
             assert_eq!(case.escapes(), keys);
             let _ = text_stop(&case, runtime);
             assert_eq!(case.escapes(), keys);

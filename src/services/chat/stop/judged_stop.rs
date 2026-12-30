@@ -301,15 +301,67 @@ async fn command_target(
     command: Option<&str>,
     until: Option<Instant>,
 ) -> Result<(ChannelStop, bool), Option<CommandStop>> {
-    let view = ChannelStop::observe(shared.mailbox_peek(channel), channel)
-        .await
-        .map_err(|_| command.map(|_| CommandStop::HostRefused))?;
-    shared.http.claude_turns.remove(&channel);
+    let observe = || ChannelStop::observe(shared.mailbox_peek(channel), channel);
+    let unobserved = |_| command.map(|_| CommandStop::HostRefused);
+    let mut view = observe().await.map_err(unobserved)?;
+    let (mut withdrawn, admitted) = match &shared.pg_pool {
+        Some(pool) => {
+            let _handoff =
+                crate::services::chat::session_transition::continuation_handoff(channel).await;
+            shared.http.claude_turns.remove(&channel);
+            if view
+                .as_ref()
+                .is_none_or(|(_, v)| v.cancel_token.is_none() && v.v2_front.is_none())
+            {
+                view = observe().await.map_err(unobserved)?;
+            }
+            crate::db::chat_cards::withdraw_continuation(pool, channel.get())
+                .await
+                .inspect_err(|error| tracing::warn!(%channel, %error, "continuation not withdrawn"))
+                .unwrap_or_default()
+        }
+        None => {
+            shared.http.claude_turns.remove(&channel);
+            (false, Vec::new())
+        }
+    };
     let active =
         |mailbox, token| ChannelStop::judge_token(shared, provider, channel, mailbox, token, None);
     let mut waiting = None;
     let mut cleanup = None;
     if let Some((mailbox, view)) = view {
+        if !admitted.is_empty() && matches!(command, Some("!stop" | "/stop")) {
+            let target = view
+                .active_user_message_id
+                .map(MessageId::get)
+                .or_else(|| view.v2_front.as_ref().map(|front| front.source.0));
+            let queued = mailbox
+                .v2_request(move |slot| {
+                    let Some(owner) = slot.as_ref() else {
+                        return Ok(Vec::new());
+                    };
+                    Ok(admitted
+                        .into_iter()
+                        .filter(|origin| {
+                            owner
+                                .message_of(origin, 0)
+                                .is_some_and(|id| Some(id) != target)
+                        })
+                        .collect::<Vec<_>>())
+                })
+                .await;
+            for origin in queued.unwrap_or_default() {
+                use crate::services::turn_orchestrator::QueuedCancelTarget;
+                let (result, _) = crate::services::chat::queue::cancel_queued_with_audit(
+                    shared,
+                    provider,
+                    channel,
+                    QueuedCancelTarget::Origin(origin),
+                )
+                .await;
+                withdrawn |= result.removed.is_some();
+            }
+        }
         if let Some(token) = view.cancel_token {
             if !token.is_completion_cleanup() {
                 let owns_front = view.v2_front.is_some_and(|front| {
@@ -322,13 +374,6 @@ async fn command_target(
             waiting = view.v2_front.map(|front| (mailbox, front.source));
         }
     }
-    let withdrawn = match &shared.pg_pool {
-        Some(pool) => crate::db::chat_cards::withdraw_continuation(pool, channel.get())
-            .await
-            .inspect_err(|error| tracing::warn!(%channel, %error, "continuation not withdrawn"))
-            .unwrap_or(false),
-        None => false,
-    };
     if withdrawn && waiting.is_none() {
         return Err(Some(CommandStop::ContinuationWithdrawn));
     }

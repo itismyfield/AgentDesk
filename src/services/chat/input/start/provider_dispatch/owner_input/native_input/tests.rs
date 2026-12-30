@@ -826,6 +826,10 @@ mod pre_key {
                     && token.cancelled.load(std::sync::atomic::Ordering::Acquire)
             );
             if late_stop {
+                let stale = mailbox
+                    .admit_hosted_user_stop_if_current(token.clone(), "!stop".into())
+                    .await;
+                assert!(stale.token.is_none());
                 token.publish_cancel("explicit_stop");
             }
             let host = TurnHost::NonTerminal;

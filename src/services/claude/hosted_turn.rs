@@ -112,6 +112,7 @@ pub(crate) trait Seat: HostedPane + Sized + 'static {
     fn of(record: &HostedExecution) -> Result<Self, String>;
     fn confirmed(&self) -> bool;
     fn gone(&self) -> bool;
+    fn working(&self) -> bool;
     fn moved(_channel: u64) -> Option<EffortResume> {
         None
     }

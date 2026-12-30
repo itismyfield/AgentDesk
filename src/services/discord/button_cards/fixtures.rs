@@ -46,7 +46,7 @@ pub async fn pending_continuation(pool: &PgPool, agent: &str, channel: u64, mess
         message: message.into(),
         user: 200,
         interaction: None,
-        automatic: Some((message - 1, token.clone())),
+        automatic: Some((message - 1, token.clone(), "모델 안내".into())),
     };
     let accepted = accept(pool, trigger, "claude", None, |_, _| true)
         .await

@@ -380,12 +380,30 @@ async fn claimed_stop_and_start_serialize_without_losing_the_next_input() {
             assert!(mailbox_holds(&shared, channel, &token).await);
             let provider = shared.provider.clone();
             let stopped = token.clone();
-            tokio::task::spawn_blocking(move || {
+            let producer = tokio::task::spawn_blocking(move || {
                 turn.dispatch_before_host_ready(&provider, id, stopped)
-            })
+                    .is_ok()
+            });
+            let (_tx, rx) = std::sync::mpsc::channel();
+            let context = crate::services::chat::finish::execution_context::ExecutionContext::new(
+                shared.provider.clone(),
+                id,
+                7,
+                id + 1,
+                "queued".into(),
+            );
+            crate::services::chat::input::start::writer_turn::finish(
+                shared.clone(),
+                token.clone(),
+                context,
+                rx,
+                producer,
+                false,
+            )
             .await
             .unwrap()
-            .unwrap();
+            .unwrap_err();
+            assert!(!mailbox_holds(&shared, channel, &token).await);
         } else {
             assert_eq!(answer, "시작하기 전에 멈췄어요.");
             assert_eq!(waiting(&mailbox).await, [id + 2]);
@@ -397,6 +415,19 @@ async fn claimed_stop_and_start_serialize_without_losing_the_next_input() {
                 .started
         );
         assert_eq!(waiting(&mailbox).await, [id + 2]);
+        let (next, _next_result) = OwnerTurn::claimed_for_test(&shared, channel).await;
+        let front = next.claim().front().clone();
+        assert_eq!(front.1.message_id, id + 2);
+        assert!(
+            mailbox
+                .try_start_owner_front(
+                    (Arc::new(CancelToken::new()), UserId::new(7)),
+                    front,
+                    shared.queue_persistence_context(&shared.provider),
+                )
+                .await
+                .started
+        );
     }
 }
 

@@ -356,9 +356,12 @@ impl Failure {
         let proof = error.proof();
         let unsent = !self.recovery.repaired() && !bound && proof.no_key();
         if turn.cancel.user_stopped() {
-            let settled = tokio::runtime::Handle::current()
-                .block_on(self.finish_claim(TerminalOutcome::Cancelled))?;
-            return settled.map(drop).ok_or(error);
+            if let Err(cause) = tokio::runtime::Handle::current()
+                .block_on(self.finish_claim(TerminalOutcome::Cancelled))
+            {
+                tracing::warn!(channel_id = turn.channel_id, %cause, "stopped input settlement deferred");
+            }
+            return Err(error);
         }
         if pre_key_hold && unsent && !stopped && proof == Refusal::BeforeKey(Cause::InvalidPrompt) {
             let channel = crate::domain::ids::ChannelId::new(turn.channel_id);

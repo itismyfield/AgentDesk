@@ -571,12 +571,14 @@ impl Owner {
             if head.original.channel_id != Some(ticket.channel_id) || !head.same_members(expected) {
                 return Err("native no-key recovery original cohort changed".into());
             }
-            if let NoKeyQueueDebt::Refused(reason) = debt {
-                self.retain_known_not_sent(key, reason)?;
-            } else {
-                self.finish_unsent(debt == NoKeyQueueDebt::Cancelled)?;
+            let stopped = debt.is_cancelled();
+            match debt {
+                NoKeyQueueDebt::Refused(reason) if !stopped => {
+                    self.retain_known_not_sent(key, reason)?
+                }
+                _ => self.finish_unsent(stopped)?,
             }
-        } else if debt != NoKeyQueueDebt::Cancelled {
+        } else if !debt.is_cancelled() {
             let queued = expected.iter().all(|identity| {
                 self.snapshot.items.iter().any(|item| {
                     item.channel_id == Some(ticket.channel_id)
