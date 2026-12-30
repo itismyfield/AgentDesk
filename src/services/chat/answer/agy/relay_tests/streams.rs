@@ -160,9 +160,17 @@ impl Stream {
     }
 
     async fn start_on(dialect: Dialect, channel: u64, base: &Path) -> Self {
+        Self::with_gate(dialect, channel, base, ownership::gate(dialect.id())).await
+    }
+
+    async fn with_gate(
+        dialect: Dialect,
+        channel: u64,
+        base: &Path,
+        gate: Arc<OwnershipGate>,
+    ) -> Self {
         let root = tempfile::tempdir_in(base).unwrap();
         let (relay, peer) = Peer::start_as(root.path(), dialect.id(), channel).await;
-        let gate = ownership::gate(dialect.id());
         Self {
             root,
             relay,
@@ -193,7 +201,11 @@ impl Stream {
     }
 
     async fn settled(dialect: Dialect) -> Self {
-        let mut stream = Self::start(dialect).await;
+        Self::start(dialect).await.first_answer().await
+    }
+
+    async fn first_answer(mut self) -> Self {
+        let stream = &mut self;
         let first = stream.relay.request(None);
         let (done, seen) = stream
             .turn(first, async |agent: &mut Agent| {
@@ -205,7 +217,7 @@ impl Stream {
         done.unwrap();
         assert_eq!(seen.bound.as_deref(), Some(stream.agent.session()));
         stream.relay.reattach();
-        stream
+        self
     }
 
     fn source(&self) -> (std::path::PathBuf, Header) {
@@ -252,7 +264,7 @@ impl Stream {
     }
 
     fn journals(&self) -> Vec<Value> {
-        survey(self.root.path(), CHANNEL)
+        survey(self.root.path(), self.relay.key.destination.get())
             .unwrap()
             .iter()
             .map(|state| serde_json::to_value(state).unwrap())
@@ -1680,6 +1692,48 @@ async fn consecutive_autonomous_turns_are_each_published_once_pg() {
     }
     pool.close().await;
     db.drop().await;
+}
+
+#[tokio::test]
+async fn a_queued_followup_waits_for_live_autonomous_output_only() {
+    use crate::services::chat::status::test_support::observation::WaitingInput;
+    let _runtime = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let channel = 808318;
+    let mut stream = await_within(
+        async {
+            Stream::with_gate(Dialect::Agy, channel, Path::new("/tmp"), Arc::default())
+                .await
+                .first_answer()
+                .await
+        },
+        WAIT_CAP,
+    )
+    .await;
+    let wire = Wire::default();
+    stream.watch(&wire);
+    stream.agent.say("working").await;
+    within(until(|| !stream.journals().is_empty())).await;
+    let waiting = WaitingInput::enqueue(channel).await;
+    waiting.check(true).await;
+    skip(Duration::from_secs(300)).await;
+    waiting.check(false).await;
+    stream.agent.say(" again").await;
+    waiting.wait_until_active().await;
+    waiting.check(true).await;
+    skip(Duration::from_secs(300)).await;
+    waiting.check(false).await;
+    let mut call = tool();
+    call["status"] = json!("in_progress");
+    stream.agent.update(call).await;
+    waiting.wait_until_active().await;
+    skip(Duration::from_secs(360)).await;
+    waiting.check(true).await;
+    drop(stream.agent);
+    await_within(&mut stream.relay.running, WAIT_CAP)
+        .await
+        .unwrap()
+        .unwrap();
+    waiting.check(false).await;
 }
 
 #[tokio::test]

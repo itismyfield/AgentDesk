@@ -154,6 +154,20 @@ pub async fn restore_live_tui_provider_session_from_binding(
     None
 }
 
+pub(super) fn has_delivery_options(metadata: Option<&serde_json::Value>) -> bool {
+    metadata_silent_flag(metadata) || metadata_delivery_bot(metadata).is_some()
+}
+
+pub(in crate::services::chat) fn can_steer(
+    source: Option<&str>,
+    metadata: Option<&serde_json::Value>,
+) -> bool {
+    use crate::domain::agent_handoff::{InterruptPolicy, is_routine_input};
+    !has_delivery_options(metadata)
+        && !InterruptPolicy::waits_for_turn(metadata)
+        && !is_routine_input(source, metadata)
+}
+
 pub fn metadata_silent_flag(metadata: Option<&serde_json::Value>) -> bool {
     metadata
         .and_then(|value| value.get("silent"))

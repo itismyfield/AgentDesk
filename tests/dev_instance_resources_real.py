@@ -50,18 +50,18 @@ class RealResourceTests(ResourceFixture):
 
     def test_actual_private_postgres_and_hc_close(self):
         owner = self.owner().start()
-        self.assertEqual(len(owner.items), 3, "every foreground resource must actually start")
         self.assertTrue(all(child.poll() is None for child in owner.items))
         witness = owner.witness()
+        self.assertCountEqual((item["kind"] for item in witness["resources"]), ["postgres", "hc"])
         self.assertEqual(resources.live_terminals(self.manifest, {}, time.monotonic() + 2), [])
         pg = self.manifest["postgres"]
         self.assertEqual(witness["postgres"]["data_directory"], pg["data_dir"])
         self.assertEqual(witness["postgres"]["port"], pg["port"])
         self.assertEqual(witness["postgres"]["user"], pg["role"])
         self.assertEqual(witness["postgres"]["database"], pg["database"])
-        self.assertEqual(witness["postgres"]["peer_pid"], owner.items[0].pid)
-        self.assertEqual(witness["tmux"]["peer_pid"], owner.items[1].pid)
-        self.assertEqual(witness["hc"]["peer_pid"], owner.items[2].pid)
+        for item in witness["resources"]:
+            self.assertEqual(witness[item["kind"]]["peer_pid"], item["pid"])
+        self.assertFalse(os.path.lexists(self.manifest["hosts"]["tmux"]["socket"]))
         alias = self.root / (".s.PGSQL." + str(pg["port"]))
         original = Path(pg["socket_dir"]) / alias.name
         self.assertEqual(alias.stat().st_ino, original.stat().st_ino)
@@ -71,7 +71,7 @@ class RealResourceTests(ResourceFixture):
                         "actual SQL must use the verified private Unix socket, never TCP")
         self.assertTrue(owner.close(time.monotonic() + 10))
         self.assertTrue(all(child.poll() is not None for child in owner.items))
-        self.assertEqual(owner.witness()["close_order"], ["hc", "tmux", "postgres"])
+        self.assertEqual(owner.witness()["close_order"], ["hc", "postgres"])
         self.assertFalse(any(path.is_socket() for path in self.root.rglob("*")))
         self.assertTrue(owner.close(time.monotonic() + 1))
         self.report(owner, "private-pg-hc-up-down")
@@ -120,10 +120,10 @@ class RealResourceTests(ResourceFixture):
         with mock.patch.object(host, "start_hc", side_effect=InstanceError("synthetic hc start failure")):
             with self.assertRaises(InstanceError):
                 owner.start()
-        self.assertEqual(len(owner.items), 2)
+        self.assertEqual([item["kind"] for item in owner.witness()["resources"]], ["postgres"])
         self.assertIsNotNone(owner.items[0].poll(), "rollback stack must retain and stop its PG handle")
         self.assertTrue(owner.witness()["known_resources_closed"])
-        self.assertEqual(owner.witness()["close_order"], ["tmux", "postgres"])
+        self.assertEqual(owner.witness()["close_order"], ["postgres"])
         self.report(owner, "partial-start-reverse-rollback")
 
     def test_hc_publication_failure_preserves_spawn_before_publication(self):
@@ -131,9 +131,9 @@ class RealResourceTests(ResourceFixture):
         with mock.patch.object(host, "_publish_owner", side_effect=InstanceError("synthetic publication failure")):
             with self.assertRaises(InstanceError):
                 owner.start()
-        self.assertEqual(len(owner.items), 3)
+        self.assertCountEqual((item["kind"] for item in owner.witness()["resources"]), ["postgres", "hc"])
         self.assertTrue(all(child.poll() is not None for child in owner.items), "all original handles must be reaped")
-        self.assertEqual(owner.witness()["close_order"], ["hc", "tmux", "postgres"])
+        self.assertEqual(owner.witness()["close_order"], ["hc", "postgres"])
         self.report(owner, "spawn-before-publication-rollback")
 
     def test_foreign_hc_receipt_holds_without_signalling(self):

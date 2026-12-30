@@ -129,13 +129,10 @@ def _socket_witnesses(root, live_sockets):
                 declaration["hosts"]["hc"]["socket"] != str(root / "runtime/hc/socket")):
             raise ValueError()
         allowed = {root / "postgres/socket" / f".s.PGSQL.{port}", root / f".s.PGSQL.{port}",
-                   hc, root / "runtime/keeper.sock",
-                   root / "runtime/tmux/socket"}
+                   hc, root / "runtime/keeper.sock"}
         result = {}
         for value, identity in live_sockets.items():
             path = safe_absolute(value)
-            if path == root / "runtime/tmux/socket" and declaration["hosts"]["tmux"]["socket"] != str(path):
-                raise ValueError()
             pane = path.parent == root / "tmp/cc-socks" and re.fullmatch(r"[1-9][0-9]*\.sock", path.name)
             holder = hc_holder_socket(path, hc) and str(hc) in live_sockets
             if (path not in allowed and not pane and not holder) or type(identity) is not tuple or len(identity) != 2 \

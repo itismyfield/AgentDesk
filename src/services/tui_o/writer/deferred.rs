@@ -1,22 +1,9 @@
 use super::activation;
 use super::adoption::{self, Hold, Refused, Snapshot};
 use super::binding::{BindingEvent, BindingEvents};
-use super::host::{FencedFacts, HostIo, release, stop, until_owned};
-use super::late_adopt::Wake;
-use crate::services::tui_o::channel_policy::{Adoption, Candidate};
-use crate::services::tui_o::ownership::OwnershipGate;
-use crate::services::tui_o::shadow::ShadowProvider;
-use crate::services::tui_o::store::OStore;
-
-pub(super) struct Waiting<'a, I: HostIo> {
-    pub(super) io: &'a I,
-    pub(super) channel: u64,
-    pub(super) provider: ShadowProvider,
-    pub(super) candidate: &'a Candidate,
-    pub(super) gate: &'a OwnershipGate,
-    pub(super) store: &'a OStore,
-    pub(super) log: &'a I::Bindings,
-}
+use super::host::{FencedFacts, HostIo, Waiting, release, stop, until_owned};
+use super::late_adopt::{Observed, Wake};
+use crate::services::tui_o::channel_policy::Adoption;
 
 pub(super) async fn pin(
     events: Vec<BindingEvent>,
@@ -45,6 +32,7 @@ pub(super) async fn retry<I: HostIo>(waiting: Waiting<'_, I>) -> bool {
             .log
             .binding_events_since(channel, 0)
             .map(super::renumbered::first_named);
+        let observed = Observed::new(events.as_deref().unwrap_or_default());
         let result = match events {
             Ok(events) => attempt(&waiting, events, false).await,
             Err(detail) => Err(Refused::retry(detail)),
@@ -57,9 +45,9 @@ pub(super) async fn retry<I: HostIo>(waiting: Waiting<'_, I>) -> bool {
                 if logged.replace(detail.clone()) != Some(detail.clone()) {
                     tracing::info!(channel, detail, "[tui_o] transcript adoption waits");
                 }
+                observed.wait(&mut wake, &waiting, refused.hold).await;
             }
         }
-        wake.wait().await;
     }
     false
 }
@@ -97,7 +85,8 @@ pub(super) async fn attempt<I: HostIo>(
         ));
     };
     if io.intake_busy(channel).await {
-        return Err(Refused::retry(
+        return Err(Refused::new(
+            Hold::Mailbox,
             "an active turn or pending input holds the channel",
         ));
     }
@@ -115,6 +104,9 @@ pub(super) async fn attempt<I: HostIo>(
             .map_err(Refused::retry)?;
         if let Some(detail) = facts.final_blocker(waiting.candidate) {
             return Err(Refused::new(Hold::Final, detail));
+        }
+        if let Some(detail) = facts.transient_blocker() {
+            return Err(Refused::new(Hold::Intake, detail));
         }
         let mut rechecked = None;
         let sources = || {

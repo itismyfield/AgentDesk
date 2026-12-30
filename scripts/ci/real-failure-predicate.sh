@@ -19,6 +19,7 @@
 # errors accompanied by `No space left on device` can be disk exhaustion. They
 # remain regressions fail-safe when mixed with those infrastructure symptoms.
 REAL_FAILURE_REGEX='test result: FAILED|error\[E|error: could not compile|panicked at|assertion .*failed|Diff in .*:[0-9]+:|SC[0-9]{4} \((error|warning|info|style)\):|FAILED \([^)]*(failures|errors)=[0-9]+|(^|[[:space:]])(FAIL|ERROR): [^[:space:]]+ \(|yaml\.(scanner|parser|composer|constructor)\.[A-Za-z]+Error:|(^|[[:space:]/])ld: cannot find '
+REAL_FAILURE_REGEX+='|"diff_gate"[[:space:]]*:[[:space:]]*"FAIL"|(^|[[:space:]])(diff_gate:[[:space:]]*FAIL([[:space:]]|$)|FAILED_CHECKS:[[:space:]]+[^[:space:]])'
 
 # Unittest emits progress before its final failure details. Accept only whole
 # progress records, with optional Actions timestamp and tab-separated job/step.
@@ -31,6 +32,7 @@ UNITTEST_VERBOSE_FAILURE='[^[:space:]]+ \(.+\) \.\.\. (FAIL|ERROR)'
 log_has_real_failure() {
   local log_path="$1"
   [[ -s "$log_path" ]] || return 1
-  grep -a -E -i -q -- "$REAL_FAILURE_REGEX" "$log_path" ||
-    grep -a -E -q -- "${UNITTEST_LOG_PREFIX}(${UNITTEST_COMPACT_FAILURE}|${UNITTEST_VERBOSE_FAILURE})[[:space:]]*$" "$log_path"
+  local strip_color=$'s/\033\\[[0-9;:]*m//g'
+  LC_ALL=C sed -E "$strip_color" "$log_path" | grep -a -E -i -- "$REAL_FAILURE_REGEX" >/dev/null ||
+    LC_ALL=C sed -E "$strip_color" "$log_path" | grep -a -E -- "${UNITTEST_LOG_PREFIX}(${UNITTEST_COMPACT_FAILURE}|${UNITTEST_VERBOSE_FAILURE})[[:space:]]*$" >/dev/null
 }

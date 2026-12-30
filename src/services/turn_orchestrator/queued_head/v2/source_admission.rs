@@ -985,13 +985,18 @@ impl Owner {
         }
         let expected = super::super::v2_types::AdmissionContext {
             original: Some(canonical),
+            settled_generation: None,
             execution: Some(execution),
         };
         let prefix = ticket.prefix();
         for snapshot in self.snapshots() {
             if snapshot.ticket_receipt(&prefix).is_some()
                 && (!snapshot.knows_receipt(&receipt)
-                    || Self::context_in(snapshot, &receipt) != Some(&expected))
+                    || !Self::context_in(snapshot, &receipt).is_some_and(|saved| {
+                        saved == &expected
+                            || (saved.settled_generation == Some(original.queued_generation)
+                                && saved.execution == expected.execution)
+                    }))
             {
                 return Err(AdmitError::Conflict(
                     "ticket original or execution context differs".into(),

@@ -228,7 +228,7 @@ impl HealthRegistry {
 
     #[cfg(unix)]
     pub async fn offer_recorded_human_steering(
-        shared: &super::SharedData,
+        shared: &std::sync::Arc<super::SharedData>,
         request: &HumanInputRequest,
     ) -> Option<HumanInputDelivery> {
         use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};

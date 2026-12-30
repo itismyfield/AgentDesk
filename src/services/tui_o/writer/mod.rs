@@ -122,6 +122,14 @@ pub trait DiscordPort: Send + Sync + 'static {
         None
     }
 
+    fn verified_human_input(
+        &self,
+        _channel: u64,
+        _message: u64,
+    ) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
     fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
         self.output_scope().map(|scope| &scope.pool)
     }

@@ -140,7 +140,7 @@ fn restart_common_refuses_future_unplaced_and_foreign_canonical_rows_pg() {
                 "{case}: a request that ends nothing warns of no lost turn: {replies:?}");
             assert!(replies.iter().all(|reply|
                 !reply.contains("종료를 확인했어요") && !reply.contains("Ready") &&
-                !reply.contains(restart::GREETING_STARTED) &&
+                !reply.contains(&restart::hosted::greeting(SeedStatus::Queued)) &&
                 !reply.contains(&restart::hosted::greeting(SeedStatus::Settled))), "{case}: {replies:?}");
             let after_row: Value = sqlx::query_scalar("SELECT to_jsonb(s) FROM sessions s WHERE session_key=$1")
                 .bind(&node.key).fetch_one(&node.pool).await.unwrap();

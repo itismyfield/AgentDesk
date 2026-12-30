@@ -72,7 +72,7 @@ pub trait RecordedObserver: Send {
     }
 
     fn heartbeat_interval(&self) -> Duration {
-        Duration::from_secs(30)
+        HEARTBEAT
     }
 
     fn heartbeat(&mut self) -> impl Future<Output = Result<(), String>> + Send {
@@ -227,6 +227,41 @@ type Authority<'a> = (&'a OwnershipGate, u64);
 
 type Selection = (Value, mpsc::Sender<bool>);
 
+const HEARTBEAT: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Default)]
+pub struct TurnProgress {
+    latest: Option<(u64, Instant)>,
+    running_tool: bool,
+}
+
+impl TurnProgress {
+    pub fn observe(&mut self, prompt: Option<&output::RecordedPrompt>, screen: Option<u64>) {
+        let prompt = prompt.filter(|p| p.terminal.is_none() && p.failure.is_none());
+        let position = prompt.map(|p| screen.unwrap_or(p.output.progress));
+        if self.latest.map(|(at, _)| at) != position {
+            self.latest = position.map(|at| (at, Instant::now()));
+        }
+        self.running_tool = prompt.is_some_and(|p| {
+            p.output.tools.iter().any(|(id, tool)| {
+                tool.status.as_deref() == Some("in_progress")
+                    && tool.ended.is_none()
+                    && (screen.is_some() || p.output.open_tools.contains(id))
+            })
+        });
+    }
+
+    pub fn observe_output(&mut self, prompt: Option<&output::RecordedPrompt>) {
+        self.observe(prompt, None);
+    }
+
+    pub fn recent(self, relay: Option<&Path>) -> bool {
+        self.latest
+            .is_some_and(|(_, at)| self.running_tool || at.elapsed() < HEARTBEAT)
+            && relay.is_none_or(|dir| matches!(exited(dir), Ok(false)))
+    }
+}
+
 #[derive(Clone)]
 pub struct TurnDisplay {
     key: TurnKey,
@@ -244,6 +279,7 @@ pub struct TurnDisplay {
     picked: Option<Selection>,
     card_deadline: Option<Instant>,
     controller: Option<uuid::Uuid>,
+    progress: TurnProgress,
     typing_bot: Option<String>,
     typing: crate::services::tui_o::turn_mode::TurnTyping,
 }
@@ -355,6 +391,7 @@ fn begin_display(
         picked: None,
         card_deadline: None,
         controller: None,
+        progress: TurnProgress::default(),
         typing_bot: None,
         typing: Default::default(),
     };
@@ -374,6 +411,14 @@ impl TurnDisplay {
             && !crate::services::session_host::execution_closing(
                 &self.execution.simple().to_string(),
             )
+    }
+
+    pub fn progressing(&self) -> bool {
+        self.controller.is_some()
+            && self.terminal.is_none()
+            && !self.failed
+            && !self.permission_pending
+            && self.progress.recent(self.log.parent())
     }
 
     pub fn relay_running(&self) -> bool {
@@ -532,6 +577,9 @@ impl output::RecordedPrompt {
 
     fn display(&self, epoch: u64) {
         update_display(self.ownership(), epoch, |current| {
+            if !current.log.as_os_str().is_empty() {
+                current.progress.observe_output(Some(self));
+            }
             if current.since.is_none() || self.terminal.is_some() {
                 current.since = Some(chrono::Utc::now());
                 current.failed = self.failure.is_some();
@@ -1247,7 +1295,14 @@ impl Screen {
                 .or_else(|| resting.then(Instant::now));
             let rests_for = |wait| rested.is_some_and(|since| since.elapsed() >= wait);
             unsure = why.as_ref().map_or(0, |_| unsure.saturating_add(1));
-            update_display(owner, epoch, |shown| shown.permission_pending = unsure > 0);
+            update_display(owner, epoch, |shown| {
+                shown.permission_pending = unsure > 0;
+                shown.progress.observe(
+                    (!gone && readable && unsure == 0 && !resting && request.is_none())
+                        .then_some(&prompt),
+                    Some(log.read),
+                );
+            });
             let ended = turn.over || gone;
             let expired = rests_for(REST_WAIT);
             let matched = turn.inputs.len() == prompt.steered.len();

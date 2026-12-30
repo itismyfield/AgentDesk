@@ -121,10 +121,11 @@ async fn prepare(
             .or_else(|| previous["default_fallback"].as_str());
         let site_change =
             managed && selected.is_none() && previous_site.is_some_and(|previous| previous != home);
-        if let Some(owner) = active.filter(|_| {
+        if let Some(owner) = active.filter(|owner| {
+            let remote_thread = channel != policy && owner.owner_instance_id != gateway;
             !site_change
-                && (managed || *routed || selected.is_some())
-                && surface == Ok(Mode::Stream)
+                && (managed || *routed || selected.is_some() || remote_thread)
+                && surface.is_ok()
         }) {
             fixed = Some(owner.owner_instance_id.clone());
         } else if let Some(node) = selected {
@@ -150,12 +151,8 @@ async fn prepare(
                     },
                 ));
             }
-            match (surface, default) {
-                (Ok(Mode::Stream), Some(node)) => {
-                    fixed = Some(node.to_owned());
-                    default_fallback = Some(home.clone());
-                }
-                (Ok(Mode::Tui), Some(node)) => {
+            if let (Ok(mode), Some(node)) = (surface, default) {
+                if mode == Mode::Tui {
                     let worker: Option<serde_json::Value> = sqlx::query_scalar(
                         "SELECT jsonb_build_object('capabilities',capabilities) FROM worker_nodes WHERE instance_id=$1")
                         .bind(node).fetch_optional(&mut *tx).await?;
@@ -166,7 +163,8 @@ async fn prepare(
                         return Ok(Placement::Blocked(IntakeBlockedReason::StreamRequired));
                     }
                 }
-                _ => {}
+                fixed = Some(node.to_owned());
+                default_fallback = Some(home.clone());
             }
         }
         if managed && fixed.is_none() {

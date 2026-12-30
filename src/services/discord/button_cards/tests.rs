@@ -14,6 +14,7 @@ use tokio::sync::Notify;
 
 #[derive(Default)]
 struct Mock {
+    failure_card: Option<tokio::sync::oneshot::Sender<(u64, Value)>>,
     attachment_pool: Option<PgPool>,
     originals: Vec<Value>,
     sent: Vec<Value>,
@@ -219,7 +220,13 @@ async fn mock_http() -> (Http, u16, tokio::task::JoinHandle<()>, Arc<Mutex<Mock>
                     return (status, Json(json!({"message":"edit failed","code":code})));
                 }
                 let mut posted = message();
-                posted["id"] = json!((7 + m.sent.len()).to_string());
+                let id = 7 + m.sent.len() as u64;
+                posted["id"] = json!(id.to_string());
+                if m.sent.last().is_some_and(|card| card["embeds"][0]["title"] == "답변 확인")
+                    && let Some(tx) = m.failure_card.take()
+                {
+                    let _ = tx.send((id, m.sent.last().unwrap().clone()));
+                }
                 (status, Json(posted))
             }
         },
@@ -587,13 +594,60 @@ async fn claude_continue_button_delivers_once_across_restart_pg() {
 }
 
 #[cfg(unix)]
+async fn failed_codex_input(f: &Fixture, message: u64, codex_target: Value) -> (u64, Value) {
+    use crate::services::chat::finish::test_support::native_turn::*;
+    use crate::services::chat::outbound::answer_port::GatewayPort;
+    use crate::services::tui_o::{
+        ownership::OwnershipGate,
+        shadow::ShadowProvider,
+        writer::host::test_io::{Alarms, AnyLease},
+    };
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        &root,
+    );
+    let shared = receipt_boot(&f.pool, &root, ProviderKind::Codex, 1, 42).await;
+    let path = root.join("runtime/input.json");
+    let (input, ..) = effect_fixture_at(&shared, &path, 42, message, true, codex_target).await;
+    b2b_active(&input, &shared).await;
+    let capture = SupplyCapture::new(&input, &root.join("writer"), true);
+    drop(capture.writer);
+    let store = &capture._store;
+    let era = store.read_era().unwrap().unwrap();
+    let gate = Arc::new(OwnershipGate::default());
+    gate.acquired();
+    let writer = SupplyWriter::<GatewayPort>::new(
+        store.open_channel(&era, 42).unwrap().unwrap(),
+        gate,
+        Arc::new(GatewayPort::new(f.http.clone(), 99)),
+        AnyLease,
+        Alarms::default(),
+    );
+    let (tx, card) = tokio::sync::oneshot::channel();
+    f.mock.lock().unwrap().failure_card = Some(tx);
+    let finish = serve_writer(42, &shared, ShadowProvider::Codex, writer, capture.bindings);
+    let source = input.ticket.source.as_ref().unwrap();
+    let mut file = std::fs::File::create(&source.transcript).unwrap();
+    codex_prompt(&mut file, &source.session_id, 1_796_439_600_250);
+    let mut end = codex_event("task_complete", "one");
+    end["payload"]["error"] = json!({"message":"server error"});
+    writeln!(file, "{end}").unwrap();
+    let card = await_within(card, WAIT_CAP).await;
+    finish().await;
+    card.unwrap()
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn expired_and_failed_notices_resend_each_surviving_input_once_after_restart_pg() {
+    use crate::services::chat::finish::test_support::native_turn::receipt_target;
     use crate::services::chat::{
         http, make_shared_data_for_tests_with_storage, outbound::answer_port::GatewayPort,
     };
     use crate::services::tui_o::writer::{DiscordPort, PostOutcome};
-    use crate::services::turn_summary_line::{Footer, Outcome, render};
     use poise::serenity_prelude::Permissions;
     let _guard = crate::config_live_reload::test_live_guard(
         crate::config::test_env_lock::acquire_shared_test_env_lock(),
@@ -605,13 +659,22 @@ async fn expired_and_failed_notices_resend_each_surviving_input_once_after_resta
     .unwrap();
     crate::config_live_reload::install(config);
     let mut f = fixture().await;
+    let codex_target = {
+        let mut codex = make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
+        Arc::get_mut(&mut codex).unwrap().provider = ProviderKind::Codex;
+        receipt_target(&codex, std::path::Path::new("/adk/hosted.sock"), 42).await
+    };
     let mut notices = Vec::new();
-    for (index, text) in ["expired", "failed", "deleted"].into_iter().enumerate() {
+    for (index, text) in ["expired", "failed", "deleted", "bot"]
+        .into_iter()
+        .enumerate()
+    {
         let id = 940_000_000_037_583 + index as u64;
         let mut original = message();
         original["id"] = json!(id.to_string());
         original["content"] = json!(text);
         original["author"]["id"] = json!("9");
+        original["author"]["bot"] = json!(text == "bot");
         if text == "expired" {
             let mut quote = message();
             quote["id"] = json!("456");
@@ -626,12 +689,10 @@ async fn expired_and_failed_notices_resend_each_surviving_input_once_after_resta
                 "attachments":[],"embeds":[]
             }}]);
         }
-        if text != "deleted" {
-            f.mock.lock().unwrap().originals.push(original.clone());
-        }
-        let posted = if text == "expired" {
+        f.mock.lock().unwrap().originals.push(original.clone());
+        let (posted, sent) = if text == "expired" {
             let source = serde_json::from_value(original).unwrap();
-            http::send_notice(
+            let id = http::send_notice(
                 &f.http,
                 ChannelId::new(42),
                 "하루가 지났어요.",
@@ -641,27 +702,21 @@ async fn expired_and_failed_notices_resend_each_surviving_input_once_after_resta
             .await
             .unwrap()
             .id
-            .get()
+            .get();
+            (id, f.mock.lock().unwrap().sent.last().unwrap().clone())
         } else {
-            let port = GatewayPort::new(f.http.clone(), 99);
-            let notice = render(Outcome::ConnectionFailed, Footer::default());
-            let PostOutcome::Created(post) = port
-                .post_origin_reply(
-                    42,
-                    notice,
-                    None,
-                    Some(id),
-                    None,
-                    (false, Some("답변 확인"), Some(id)),
-                )
-                .await
-            else {
-                panic!("missing failure notice")
-            };
-            post.id
+            failed_codex_input(&f, id, codex_target.clone()).await
         };
-        let sent = f.mock.lock().unwrap().sent.last().unwrap().clone();
         assert_eq!(sent["message_reference"]["message_id"], id.to_string());
+        if text == "bot" {
+            assert!(buttons(&sent).is_empty(), "{sent}");
+            assert!(!sent.to_string().contains("두 번 실행"), "{sent}");
+            continue;
+        }
+        assert_eq!(buttons(&sent).len(), 1, "{text}: {sent}");
+        if text == "deleted" {
+            f.mock.lock().unwrap().originals.pop();
+        }
         if text != "expired" {
             assert!(
                 sent["embeds"][0]["fields"]

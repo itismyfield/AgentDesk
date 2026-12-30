@@ -254,7 +254,9 @@ class AgyChannel:
         self.sent.append(content)
         row = self.post(content, HARNESS.assertions.OUR_BOT_ID)
         if content == "!stop":
-            self.post("중지하고 있어요...")
+            if self.fault != "stop_silent":
+                for _ in range(2 if self.fault == "stop_ack_twice" else 1):
+                    self.post("작업을 멈춰 달라고 요청했어요. 멈추면 알려 드릴게요.")
             if self.fault == "stop_ignored":
                 self.post("1 1\n" + self.active[1])
             self.post("")["embeds"] = [{"title": "답변 중단", "color": 0x3498DB,
@@ -339,7 +341,8 @@ class Driver(fixture.Fixture):
         self.assertTrue(all(Path(path).is_file() for path in report["evidence_paths"]))
 
     def test_each_broken_behaviour_fails(self):
-        for fault, answers in (("stop_ignored", 2), ("after_stop_twice", 2), ("after_stop_lost", 0),
+        for fault, answers in (("stop_ignored", 2), ("stop_silent", 2), ("stop_ack_twice", 2),
+                               ("after_stop_twice", 2), ("after_stop_lost", 0),
                                ("steer_queued", 2), ("short_answer", 0)):
             with self.subTest(fault=fault):
                 report, _sent, _spawned = self.drive(fault)
