@@ -512,9 +512,9 @@ pub async fn status(conn: &mut PgConnection, name: &str) -> ProjectResult<Value>
                      p.forum_thread_id || '/' || p.forum_message_id END AS url
              FROM decision_requests d JOIN stage_runs r ON r.id=d.stage_run_id
              JOIN project_items origin ON origin.uid=r.item_uid
-             LEFT JOIN decision_publications p ON p.request_id=d.request_id AND p.state='disabled'
+             LEFT JOIN decision_publication_status p ON p.request_id=d.request_id AND p.state='disabled'
              LEFT JOIN decision_forums f ON f.forum_id=p.forum_id AND f.state='ready'
-             WHERE origin.project_id=i.project_id AND d.forum_deleted_at IS NULL
+             WHERE origin.project_id=i.project_id AND d.scope <> 'dm' AND d.forum_deleted_at IS NULL
                AND r.revoked_at IS NULL
                AND (d.request_id::text=i.waiting->>'decision_request_id' AND origin.uid=i.uid
                     OR i.waiting->'condition'->>'kind'='decision'

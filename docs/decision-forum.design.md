@@ -7,11 +7,44 @@
 
 사용자 원칙: 거부된 입력은 옛 경로로 보내지도 보관하지도 않는다. 정상화가 먼저이고, 실패하면 이유를 분명히 보이고 버린다. 선택지 밖 의견 입력과 요청자의 reply/close도 이 기능 범위다.
 
+## 한 요청의 포럼 글과 DM
+
+보통 결정은 포럼과 수신자의 DM에 함께 올라간다. DM에는 알림을 한 번 더 울리지 않는다. 포럼에서만 일반 답글을 의견으로 읽는다. DM에서는 버튼과 여러 개 고르기를 쓴다. 소유자에게만 보내려면 다음과 같이 요청한다. ID와 번호는 실제 요청자의 값으로 바꾼다.
+
+```sh
+agentdesk decision ask --json-file - <<'JSON'
+{"agent_id":"ID","target":{"channel_id":"123"},"ref":"r1","recipient":{"dm_only":"owner"},"title":"어떤 항목을 포함할까요?","multiple":true,"options":[{"label":"표"},{"label":"요약문"}]}
+JSON
+agentdesk decision get r1
+agentdesk decision reply r1 "둘 다 고를 수 있어요." --key explanation
+```
+
+`owner` 대신 글을 올리는 봇에 등록된 Discord 사용자 ID 문자열을 넣을 수 있다. DM 전용 요청은 수신자만 받은함과 상세를 읽고 답할 수 있다. DM이 거절되면 `dm_error`를 확인한다. 공개 글로 대신 보내지 않는다. 요청자는 기존 소유권 헤더로 게시 상태(`forum_state`, `dm_state`)와 오류를 읽을 수 있다. DM 주소는 응답에 싣지 않는다.
+
+```mermaid
+stateDiagram-v2
+    [*] --> 게시대기
+    게시대기 --> 선택대기: 한 곳 이상 게시 확인
+    게시대기 --> 게시실패: 모든 발송 거절
+    선택대기 --> 전달중: 포럼·DM·앱에서 첫 선택
+    선택대기 --> 종료: 취소 또는 기한 만료
+    선택대기 --> 기록완료: 기록 전용 선택
+    전달중 --> 기록완료: 전달 결과 확정
+    기록완료 --> 종료: 처리 결과
+    종료 --> [*]
+```
+
+자리마다 발송을 한 번 선점하고 응답을 잃으면 요청 표식으로 글을 찾는다. 선택은 요청마다 하나다. 뒤늦게 고르면 먼저 기록된 답을 보여 준다. 선택, 전달 상태, 취소, 만료, 처리 결과를 남아 있는 카드에 반영한다. 한 글을 지워도 다른 글은 유지한다.
+
+앱은 연결된 사용자 세션으로 `GET /api/decision-inbox`, `GET /api/decision-inbox/{id}`, 같은 출처의 `POST /api/decision-inbox/{id}/selection`을 쓴다. 본문은 `{"option_ordinal":1}` 또는 `{"option_ordinals":[1,2]}`이다. `dashboard_changed`에서 `topic=decision`을 받으면 목록과 열어 둔 상세를 다시 읽는다. 비공개 변경의 공용 알림은 요청 번호를 감춘다.
+
+배포 직후에는 포럼과 DM에 함께 보내는 보통 결정을 쓴다. 코디가 네 컴퓨터에서 모두 새 판이 실행 중임을 확인한 뒤에만 DM 전용 결정과 시험 DM을 처음 보낸다.
+
 ## 구현 상태
 
 여섯 조각이 모두 연결됐다. 다음은 아래 설계와 실제 구현의 차이다.
 
-- 선택과 의견은 별도 테이블 없이 `decision_events`의 유일한 source key로 한 번만 받는다.
+- 선택과 의견은 별도 테이블 없이 `decision_input_events`의 유일한 source key로 한 번만 받는다.
 - 버튼 ID는 `decision:<uuid>`이며 게시 원장에 저장한다.
 - 포럼 이름은 `decision`으로 고정이다. `forum_name`, `required_tag_ids_by_category`, `reply_scan_interval_secs` 설정은 두지 않았다. 작업자는 15초마다 돌고 글 하나의 누락 보완 스캔은 60초 간격이다.
 - reply와 close의 본문 필드는 `body`다. close는 별도 idempotency key 없이 결론 본문으로 같은 호출을 가린다. 다른 결론은 409 `decision_already_closed`다.
@@ -25,13 +58,13 @@
 
 - 대시보드의 `/api/decision-inbox`와 Discord 버튼·답글은 같은 `admit` 트랜잭션을 쓴다. 요청 행을 `FOR UPDATE`로 잠그고 `selection:<request_id>`가 유일하므로 먼저 기록된 선택만 남는다. 기존 `/api/decisions`의 ask·show·reply·close 권한은 그대로다.
 - 대시보드 입력은 `decision_input_events.source = 'dashboard'`이고 `source_message_id`가 없다. 의견 알림의 멱등 키는 `COALESCE(source_message_id, event_id)`이며 답글 참조와 멘션이 없다.
-- 선택과 의견은 소유자 기기 세션만 보낼 수 있다. 연결 승인은 `src/services/discord/user_pairing.rs`가 소유자 DM으로 보낸 버튼 하나로 하고, 화면에 입력하는 코드는 없다. DB에는 임시 쿠키·버튼·세션 값의 해시만 남는다.
+- 선택과 의견은 수신자의 연결된 세션에서 보낼 수 있다. 공개 결정은 소유자도 답할 수 있다. 연결 승인은 `src/services/discord/user_pairing.rs`가 사용자 DM으로 보낸 버튼 하나로 하고, 화면에 입력하는 코드는 없다. DB에는 임시 쿠키·버튼·세션 값의 해시만 남는다.
 - 결정 테이블 트리거가 `adk_dashboard`로 변경을 알린다. `scanned_at` 갱신은 알리지 않는다.
 
 ## 받는 사람 (#10260)
 
 - 요청의 `recipient`(Discord 사용자 ID)는 `decision_requests.recipient_user_id`에 저장한다. 비우면 소유자다. 소유자이거나 글을 올리는 봇 설정의 `allowed_user_ids`에 있어야 하며, 아니면 저장 전에 403 `recipient_not_allowed`다.
-- 멘션과 버튼·답글 권한은 `src/services/discord/decisions/publication.rs`의 `Audience`가 정한다. 답할 때도 현재 설정으로 다시 확인하므로 목록에서 빠진 사람의 답은 받지 않고 멘션은 소유자로 돌아간다. 소유자는 모든 글에 답할 수 있다. 결정 글과 답글, 결론, 미응답 다시 알림을 보낼 때마다 요청 채널의 분류를 `quiet_categories`에서 확인한다. 스레드에서 요청했다면 부모 채널의 분류를 쓴다. 목록에 있는 분류에서는 수신자 멘션과 알림을 빼고 글을 올린다. 답글과 선택 권한은 그대로다.
+- 멘션과 버튼·답글 권한은 `src/services/discord/decisions/publication.rs`의 `Audience`가 정한다. 소유자는 공개 글에 답할 수 있다. 수신자가 등록 목록에서 빠지면 포럼 멘션은 소유자에게 돌아간다. 기존 답의 전달과 카드 닫기는 계속하고, 빠진 사람의 Discord 입력은 거절한다. 새 DM과 DM 답글은 소유자에게 돌려보내지 않는다. 결정 글과 답글, 결론, 미응답 다시 알림을 보낼 때마다 요청 채널의 분류를 `quiet_categories`에서 확인한다. 스레드에서 요청했다면 부모 채널의 분류를 쓴다. 목록에 있는 분류에서는 수신자 멘션과 알림을 빼고 글을 올린다. 답글과 선택 권한은 그대로다.
 - 캠페인 대기는 소유자 승인만 읽으므로 `campaign_wait`와 `recipient`를 함께 쓴 요청은 `campaign_wait_invalid`다.
 - 세션 입력의 머리는 `[사용자 결정 ref=<ref> · <이름> (ID: <id>)]`, `[사용자 의견 ref=<ref> · <이름> (ID: <id>)]`다.
 

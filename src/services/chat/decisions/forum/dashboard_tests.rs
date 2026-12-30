@@ -799,7 +799,7 @@ async fn dashboard_inbox_revalidates_pages_and_never_shows_requester_secrets_pg(
     for path in [INBOX, detail.as_str()] {
         let read = http(&app, ("GET", path), "", Value::Null).await;
         assert_eq!(read.status, 200, "{}", read.body);
-        assert_eq!(read.headers["cache-control"], "no-cache");
+        assert_eq!(read.headers["cache-control"], "private, no-cache");
         for secret in ["capability", "button_handles", CAPABILITY, &handles[0]] {
             assert!(!read.body.to_string().contains(secret), "{secret}");
         }
@@ -968,6 +968,56 @@ async fn dashboard_member_connects_by_own_dm_and_only_the_owner_manages_users_pg
         (403, "owner_required")
     );
 
+    rig.allow(&[STRANGER]).await;
+    let mut events = sqlx::postgres::PgListener::connect_with(&rig.pool)
+        .await
+        .unwrap();
+    events.listen("adk_dashboard").await.unwrap();
+    let direct = json!({"recipient":{"dm_only":STRANGER.to_string()}});
+    let (posted, body) = rig.post_ask(direct).await;
+    assert_eq!(posted, 201, "{body}");
+    let id = body["request_id"].as_str().unwrap();
+    let changed = await_within(events.recv(), WAIT_CAP).await.unwrap();
+    let change: Value = serde_json::from_str(changed.payload()).unwrap();
+    assert_eq!(change["topic"], "decision");
+    assert_eq!(change["id"], "private");
+    drop(events);
+    let detail = format!("{INBOX}/{id}");
+    let select = format!("{detail}/selection");
+    for cookie in ["", owner.as_str()] {
+        let list = http(&app, ("GET", INBOX), cookie, Value::Null).await;
+        assert_eq!(list.body["open_count"], 0);
+        assert_eq!(list.body["decisions"], json!([]));
+        let hidden = http(&app, ("GET", &detail), cookie, Value::Null).await;
+        assert_eq!(hidden.status, 404);
+    }
+    let pick = json!({"option_ordinal":2});
+    assert_eq!(
+        http(&app, ("POST", &select), &owner, pick.clone())
+            .await
+            .status,
+        404
+    );
+    let mine = http(&app, ("GET", INBOX), &session, Value::Null).await;
+    assert_eq!(mine.body["open_count"], 1);
+    assert_eq!(mine.body["decisions"][0]["request_id"], id);
+    let read = http(&app, ("GET", &detail), &session, Value::Null).await;
+    assert_eq!(read.status, 200);
+    assert!(read.body["decision"]["discord"]["thread_url"].is_null());
+    let chosen = http(&app, ("POST", &select), &session, pick).await;
+    assert_eq!(chosen.status, 201, "{}", chosen.body);
+    rig.run_worker().await;
+    assert_eq!(rig.mock.lock().unwrap().posts, 0);
+    assert!(
+        rig.mock
+            .lock()
+            .unwrap()
+            .dm_edits
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("축소")
+    );
     let moved = rig.api(Some(STRANGER));
     let paired = http(&moved, ("POST", PAIRINGS), "", json!({})).await;
     assert_eq!(paired.status, 201, "{}", paired.body);
@@ -990,5 +1040,413 @@ async fn dashboard_member_connects_by_own_dm_and_only_the_owner_manages_users_pg
     );
     let ended = http(&moved, ("GET", SESSION), &session, Value::Null).await;
     assert_eq!(ended.body["authenticated"], false);
+    rig.close().await;
+}
+
+impl Rig {
+    async fn dm(&self, id: Uuid) -> RequestRow {
+        requests::load_place(&self.pool, id, "dm")
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    fn both_show(&self, text: &str) {
+        let mock = self.mock.lock().unwrap();
+        for card in [&mock.starter, mock.dm_edits.last().unwrap()] {
+            assert!(card.to_string().contains(text), "{text} {card}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decision_rolling_workers_recover_dm_and_deliver_only_the_first_pick_pg() {
+    let rig = Rig::new().await;
+    let id = rig.ask().await;
+    let old = sqlx::query(
+        "INSERT INTO decision_publications
+        (request_id,forum_id,provider_bot_id,provider_application_id)
+        VALUES ($1,'711','12','13') ON CONFLICT (request_id) DO NOTHING",
+    )
+    .bind(id)
+    .execute(&rig.pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        old.as_database_error().unwrap().code().as_deref(),
+        Some("42P10")
+    );
+    rig.mock.lock().unwrap().lose_dm = true;
+    tokio::join!(rig.run_worker(), rig.run_worker());
+    let forum = rig.read(id).await;
+    let dm = rig.dm(id).await;
+    assert_eq!(dm.dm_message_id.as_deref(), Some("9001"));
+    assert_ne!(dm.button_handles, forum.button_handles);
+    for fake in [
+        click(&dm, STRANGER, &dm.button_handles[0], 9001),
+        click(&dm, OWNER, &forum.button_handles[0], 9001),
+        click(&dm, OWNER, &dm.button_handles[0], 9000),
+    ] {
+        assert_eq!(
+            discussion::select(&fake, &rig.shared).await.unwrap(),
+            discussion::Selection::Refused
+        );
+    }
+    let mut direct = click(&dm, OWNER, &dm.button_handles[0], 9001);
+    direct.id = serenity::InteractionId::new(9002);
+    let public = click(&forum, OWNER, &forum.button_handles[1], 800);
+    let (a, b) = tokio::join!(
+        discussion::select(&direct, &rig.shared),
+        discussion::select(&public, &rig.shared)
+    );
+    use discussion::Selection::{Previous, Recorded};
+    let label = match (a.unwrap(), b.unwrap()) {
+        (Recorded, Previous(held)) if held == "1번 「진행」" => "진행",
+        (Previous(held), Recorded) if held == "2번 「축소」" => "축소",
+        other => panic!("{other:?}"),
+    };
+    let deliveries = rig
+        .registry
+        .decision_deliveries
+        .get_or_init(Default::default);
+    tokio::join!(rig.run_worker(), rig.run_worker());
+    assert_eq!(
+        rig.count("SELECT COUNT(*) FROM decision_input_events WHERE kind='selection'")
+            .await,
+        1
+    );
+    assert_eq!(deliveries.lock().unwrap().len(), 1);
+    assert!(deliveries.lock().unwrap()[0].contains(label));
+    {
+        let mock = rig.mock.lock().unwrap();
+        assert_eq!((mock.posts, mock.dm_cards.len()), (1, 1));
+        assert_ne!(mock.dm_cards[0]["flags"].as_u64().unwrap() & 4096, 0);
+    }
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decision_dm_multi_pick_reaches_forum_and_inbox_then_result_pg() {
+    let rig = Rig::new().await;
+    let app = rig.api(Some(OWNER));
+    let id = rig
+        .ask_with(json!({"multiple":true,"options":[{"label":"가"},{"label":"나"},{"label":"다"}]}))
+        .await;
+    rig.run_worker().await;
+    let dm = rig.dm(id).await;
+    assert_eq!(dm.publication.publication, PublicationState::Disabled);
+    assert_eq!(dm.dm_message_id.as_deref(), Some("9001"));
+    let controls = Rig::card_controls(rig.mock.lock().unwrap().dm_edits.last().unwrap());
+    let press = |n: usize| click(&dm, OWNER, controls[n]["custom_id"].as_str().unwrap(), 9001);
+    let mut select = press(0);
+    select.data.kind = serenity::ComponentInteractionDataKind::StringSelect {
+        values: vec!["1".into(), "3".into()],
+    };
+    assert!(discussion::owned(&select, &rig.shared).await);
+    let gateway = async |c| {
+        rig.gateway(serenity::FullEvent::InteractionCreate {
+            interaction: serenity::Interaction::Component(c),
+        })
+        .await
+    };
+    gateway(select).await;
+    assert_eq!(rig.dm(id).await.draft, vec![1, 3]);
+    assert!(rig.read(id).await.draft.is_empty());
+    assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
+    let mut confirm = press(1);
+    confirm.id = serenity::InteractionId::new(9002);
+    gateway(confirm).await;
+    assert!(!store::draft(&rig.pool, &dm, &[2]).await.unwrap());
+    assert_eq!(
+        discussion::select(&press(1), &rig.shared).await.unwrap(),
+        discussion::Selection::Previous("1. 가, 3. 다".into())
+    );
+    rig.deliver_pending(id).await;
+    let path = format!("{INBOX}/{id}");
+    let shown = http(&app, ("GET", &path), "", Value::Null).await;
+    assert_eq!(
+        shown.body["decision"]["selection"]["ordinals"],
+        json!([1, 3])
+    );
+    rig.run_worker().await;
+    rig.both_show("1. 가, 3. 다");
+    assert!(
+        followup::result(&rig.pool, (id, CAPABILITY), "두 항목 반영")
+            .await
+            .unwrap()
+    );
+    rig.run_worker().await;
+    rig.both_show("두 항목 반영");
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decision_forum_and_http_picks_refresh_dm_and_reject_late_input_pg() {
+    for web in [false, true] {
+        let rig = Rig::new().await;
+        let app = rig.api(Some(OWNER));
+        let id = rig.ask().await;
+        rig.run_worker().await;
+        if web {
+            rig.start_bot();
+            let cookie = rig.login(&app).await;
+            let path = format!("{INBOX}/{id}/selection");
+            let answer = http(&app, ("POST", &path), &cookie, json!({"option_ordinal":1})).await;
+            assert_eq!(answer.status, 201, "{}", answer.body);
+        } else {
+            let open = rig.read(id).await;
+            let button = click(&open, OWNER, &open.button_handles[0], 800);
+            assert_eq!(
+                discussion::select(&button, &rig.shared).await.unwrap(),
+                discussion::Selection::Recorded
+            );
+        }
+        rig.run_worker().await;
+        rig.both_show("선택: ");
+        let dm = rig.dm(id).await;
+        let late = click(&dm, OWNER, &dm.button_handles[1], 9001);
+        assert_eq!(
+            discussion::select(&late, &rig.shared).await.unwrap(),
+            discussion::Selection::Previous("1번 「진행」".into())
+        );
+        rig.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decision_recorded_pick_is_delivered_after_its_recipient_is_delisted_pg() {
+    let rig = Rig::new().await;
+    rig.allow(&[RECIPIENT]).await;
+    let id = rig
+        .ask_with(json!({"recipient": RECIPIENT.to_string()}))
+        .await;
+    rig.run_worker().await;
+    let dm = rig.dm(id).await;
+    let pick = click(&dm, RECIPIENT, &dm.button_handles[0], 9001);
+    assert_eq!(
+        discussion::select(&pick, &rig.shared).await.unwrap(),
+        discussion::Selection::Recorded
+    );
+    rig.allow(&[]).await;
+    let deliveries = rig
+        .registry
+        .decision_deliveries
+        .get_or_init(Default::default);
+    rig.run_worker().await;
+    assert_eq!(deliveries.lock().unwrap().len(), 1);
+    for user in [RECIPIENT, OWNER] {
+        let late = click(&dm, user, &dm.button_handles[1], 9001);
+        assert_eq!(
+            discussion::select(&late, &rig.shared).await.unwrap(),
+            discussion::Selection::Refused
+        );
+    }
+    rig.settle_as(id, "selection", "delivered").await;
+    followup::result(&rig.pool, (id, CAPABILITY), "처리 완료")
+        .await
+        .unwrap();
+    rig.run_worker().await;
+    rig.both_show("처리 완료");
+    assert!(rig.mock.lock().unwrap().locked);
+    assert!(
+        rig.drain()
+            .await
+            .iter()
+            .any(|(status, _)| status == "200 OK")
+    );
+    assert_eq!(deliveries.lock().unwrap().len(), 1);
+    assert_eq!(
+        rig.mock.lock().unwrap().dm_recipients,
+        [RECIPIENT.to_string()]
+    );
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decision_delisted_before_post_never_redirects_a_dm_pg() {
+    let rig = Rig::new().await;
+    rig.allow(&[RECIPIENT]).await;
+    let public = rig
+        .ask_with(json!({"recipient":RECIPIENT.to_string()}))
+        .await;
+    let private = rig
+        .ask_with(json!({"ref":"r2","recipient":{"dm_only":RECIPIENT.to_string()}}))
+        .await;
+    rig.allow(&[]).await;
+    rig.run_worker().await;
+    for id in [public, private] {
+        assert_eq!(
+            rig.dm(id).await.publication.dm_error.as_deref(),
+            Some("decision_dm_forbidden")
+        );
+    }
+    assert!(rig.mock.lock().unwrap().dm_recipients.is_empty());
+    assert_eq!(rig.mock.lock().unwrap().posts, 1);
+    assert!(
+        rig.read(private)
+            .await
+            .publication
+            .forum_thread_id
+            .is_none()
+    );
+    assert!(rig.starter().0.contains("<@100>"));
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decision_forum_edit_failure_does_not_block_history_or_reminder_pg() {
+    let rig = Rig::new().await;
+    let id = rig.ask().await;
+    rig.mock.lock().unwrap().refuse_edit = true;
+    rig.run_worker().await;
+    assert!(rig.read(id).await.moderation_error.is_some());
+    rig.age_publication().await;
+    rig.sweep().await;
+    assert_eq!(
+        rig.count("SELECT COUNT(*) FROM decision_followups WHERE idempotency_key='unanswered-1'")
+            .await,
+        1
+    );
+    rig.says(OWNER, "놓친 의견");
+    rig.sweep().await;
+    assert_eq!(
+        rig.count("SELECT COUNT(*) FROM decision_input_events WHERE kind='opinion'")
+            .await,
+        1
+    );
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decision_close_during_delivery_refreshes_both_cards_after_settlement_pg() {
+    let rig = Rig::new().await;
+    let id = rig.ask().await;
+    rig.run_worker().await;
+    let dm = rig.dm(id).await;
+    let pick = click(&dm, OWNER, &dm.button_handles[0], 9001);
+    assert_eq!(
+        discussion::select(&pick, &rig.shared).await.unwrap(),
+        discussion::Selection::Recorded
+    );
+    let event = store::pending(&rig.pool, id).await.unwrap()[0].0;
+    assert!(
+        decisions::reserve_first_attempt(&rig.pool, event, "ticket")
+            .await
+            .unwrap()
+    );
+    assert!(decisions::begin_write(&rig.pool, event).await.unwrap());
+    followup::close(&rig.pool, (id, CAPABILITY), "요청 종료")
+        .await
+        .unwrap();
+    rig.run_worker().await;
+    rig.both_show("요청 종료");
+    rig.run_worker().await;
+    assert_eq!(rig.mock.lock().unwrap().lock_requests, 1);
+    rig.settle_as(id, "selection", "delivered").await;
+    rig.run_worker().await;
+    rig.both_show("세션에 전달됨");
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decision_cancel_and_expiry_close_both_cards_pg() {
+    for expired in [true, false] {
+        let rig = Rig::new().await;
+        rig.allow(&[RECIPIENT]).await;
+        let id = rig
+            .ask_with(json!({"recipient": RECIPIENT.to_string()}))
+            .await;
+        rig.run_worker().await;
+        rig.allow(&[]).await;
+        let expected = if expired {
+            rig.sql("UPDATE decision_requests SET expires_at=NOW() WHERE closed_at IS NULL")
+                .await;
+            "기한 만료"
+        } else {
+            followup::close(&rig.pool, (id, CAPABILITY), "요청 취소")
+                .await
+                .unwrap();
+            "요청 취소"
+        };
+        rig.run_worker().await;
+        rig.both_show(expected);
+        for card in [rig.read(id).await, rig.dm(id).await] {
+            assert_eq!(card.lifecycle, Lifecycle::Closed);
+            assert!(card.moderated_at.is_some());
+        }
+        rig.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decision_dm_failure_never_redirects_and_does_not_hide_forum_success_pg() {
+    let rig = Rig::new().await;
+    let (status, _) = rig
+        .post_ask(json!({"recipient":{"dm_only":STRANGER.to_string()}}))
+        .await;
+    assert_eq!(status, 403);
+    assert_eq!(rig.count("SELECT COUNT(*) FROM decision_requests").await, 0);
+    assert!(rig.mock.lock().unwrap().dm_recipients.is_empty());
+    rig.mock.lock().unwrap().refuse_dm = true;
+    let (status, failed) = rig.post_ask(json!({"recipient":{"dm_only":"owner"}})).await;
+    assert_eq!(status, 502, "{failed}");
+    assert_eq!(failed["dm_error"], "decision_dm_forbidden");
+    rig.run_worker().await;
+    assert_eq!(rig.mock.lock().unwrap().posts, 0);
+    assert_eq!(
+        rig.count("SELECT COUNT(*) FROM decision_publications WHERE place='forum'")
+            .await,
+        0
+    );
+    let (status, both) = rig.post_ask(json!({"ref":"another"})).await;
+    assert_eq!(status, 201, "{both}");
+    assert_eq!(both["dm_error"], "decision_dm_forbidden");
+    assert_eq!(both["forum_thread_id"], "800");
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decision_dm_survives_forum_deletion_without_reposting_pg() {
+    let rig = Rig::new().await;
+    let id = rig.ask().await;
+    rig.run_worker().await;
+    rig.mock.lock().unwrap().history_error = Some((StatusCode::NOT_FOUND, 10008));
+    rig.sweep().await;
+    let live = rig.read(id).await;
+    assert_eq!(live.place, "dm");
+    assert_eq!(live.lifecycle, Lifecycle::Open);
+    assert!(live.publication.forum_thread_id.is_none());
+    let other = rig
+        .ask_with(json!({"ref":"r2","recipient":{"dm_only":OWNER.to_string()}}))
+        .await;
+    rig.run_worker().await;
+    let second = rig.dm(other).await;
+    let wrong = click(&second, OWNER, &live.button_handles[0], 9002);
+    assert_eq!(
+        discussion::select(&wrong, &rig.shared).await.unwrap(),
+        discussion::Selection::Refused
+    );
+    let pick = click(&live, OWNER, &live.button_handles[1], 9001);
+    assert_eq!(
+        discussion::select(&pick, &rig.shared).await.unwrap(),
+        discussion::Selection::Recorded
+    );
+    assert!(rig.dm(other).await.selected_option.is_none());
+    assert!(
+        followup::reply(&rig.pool, (id, CAPABILITY), None, "확인했어요")
+            .await
+            .unwrap()
+    );
+    let sent = rig.drain().await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "200 OK");
+    {
+        let mock = rig.mock.lock().unwrap();
+        assert_eq!((mock.posts, mock.dm_cards.len()), (1, 2));
+        assert_eq!(
+            mock.dm_replies[0]["message_reference"]["message_id"],
+            "9001"
+        );
+    }
     rig.close().await;
 }

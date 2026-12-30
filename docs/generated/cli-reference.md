@@ -65,9 +65,9 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk unbind`](#agentdesk-unbind) | Detach this conversation or a thread after its reply |  |
 | [`agentdesk bindings`](#agentdesk-bindings) |  |  |
 | [`agentdesk decision`](#agentdesk-decision) | Ask the operator to decide, and read a Decision request |  |
-| [`agentdesk decision ask`](#agentdesk-decision-ask) | Post a Decision request from a JSON body in its category's Decision forum; with `record_only: true` the answer is only recorded for `get` and never sent to a session |  |
+| [`agentdesk decision ask`](#agentdesk-decision-ask) | Ask in the forum and by DM. Set recipient to {"dm_only":"owner"} for DM only. With record_only: true, get reads the answer and no session receives it. |  |
 | [`agentdesk decision get`](#agentdesk-decision-get) | Read one Decision request |  |
-| [`agentdesk decision reply`](#agentdesk-decision-reply) | Post a follow-up that mentions the recipient under the request |  |
+| [`agentdesk decision reply`](#agentdesk-decision-reply) | Reply on each available decision card |  |
 | [`agentdesk decision close`](#agentdesk-decision-close) | Close the request with its conclusion |  |
 | [`agentdesk decision result`](#agentdesk-decision-result) | Record one or more selected decisions in order without mentions. Repeat REQUEST BODY for each result |  |
 | [`agentdesk project`](#agentdesk-project) |  |  |
@@ -565,15 +565,15 @@ Usage: `agentdesk decision <COMMAND>`
 
 Subcommands:
 
-- `ask` — Post a Decision request from a JSON body in its category's Decision forum; with `record_only: true` the answer is only recorded for `get` and never sent to a session
+- `ask` — Ask in the forum and by DM. Set recipient to {"dm_only":"owner"} for DM only. With record_only: true, get reads the answer and no session receives it.
 - `get` — Read one Decision request
-- `reply` — Post a follow-up that mentions the recipient under the request
+- `reply` — Reply on each available decision card
 - `close` — Close the request with its conclusion
 - `result` — Record one or more selected decisions in order without mentions. Repeat REQUEST BODY for each result
 
 ### `agentdesk decision ask`
 
-Post a Decision request from a JSON body in its category's Decision forum; with `record_only: true` the answer is only recorded for `get` and never sent to a session
+Ask in the forum and by DM. Set recipient to {"dm_only":"owner"} for DM only. With record_only: true, get reads the answer and no session receives it.
 
 Usage: `agentdesk decision ask [OPTIONS]`
 
@@ -593,7 +593,7 @@ Usage: `agentdesk decision get <REQUEST>`
 
 ### `agentdesk decision reply`
 
-Post a follow-up that mentions the recipient under the request
+Reply on each available decision card
 
 Usage: `agentdesk decision reply [OPTIONS] <REQUEST> <BODY>`
 
