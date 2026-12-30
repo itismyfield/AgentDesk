@@ -51,7 +51,7 @@ class MainBuildReuseTests(unittest.TestCase):
 
         def advance(seconds):
             self.elapsed += seconds
-            self.assertLessEqual(self.elapsed, 300)
+            self.assertLessEqual(self.elapsed, 600)
 
         def command(args, **kwargs):
             if args[0] == "git":
@@ -104,6 +104,12 @@ class MainBuildReuseTests(unittest.TestCase):
 
         self.assertEqual(self.archive(runs), {42})
 
+    def test_push_with_395_seconds_left_still_supplies_main_archives(self):
+        def runs(seconds):
+            return [self.build(42, "in_progress") if seconds < 395 else self.build(42, "completed", "success")]
+
+        self.assertEqual(self.archive(runs), {42})
+
     def test_main_build_budget_and_terminal_fallback(self):
         for conclusion in ("failure", "cancelled"):
             with self.subTest(conclusion=conclusion):
@@ -111,9 +117,9 @@ class MainBuildReuseTests(unittest.TestCase):
                     return [self.build(42, "completed", conclusion) if seconds else self.build(42, "in_progress")]
 
                 self.assertEqual(self.archive(runs), {None})
-                self.assertTrue(0 < self.elapsed < 300)
+                self.assertTrue(0 < self.elapsed < 600)
         self.assertEqual(self.archive(lambda _: [self.build(42, "queued")]), {None})
-        self.assertEqual(self.elapsed, 300)
+        self.assertEqual(self.elapsed, 600)
 
     def test_completed_build_must_still_belong_to_the_repository(self):
         def runs(seconds):
