@@ -1260,6 +1260,52 @@ async fn keyed_followers_settle_or_return_to_the_queue_after_restart() {
                 .await
                 .unwrap();
             store.retire_effect(&attempt).await.unwrap();
+            if case == "received" {
+                let source = store
+                    .settlement()
+                    .user_receipt(&attempt)
+                    .unwrap()
+                    .1
+                    .source
+                    .clone();
+                drop(store);
+                let mut store = compacting(&root, channel);
+                fixtures::commit(&mut store, close(1)).unwrap();
+                drop(store);
+                let store = open_native(&root, channel);
+                assert_eq!(
+                    store.settlement().provenance(&source, ReceiptKind::User, 0),
+                    Provenance::BelowFloor
+                );
+                use crate::services::tui_o::writer::{
+                    actor::native_input::NoticeOwner, input_notices::NoticeOrigin,
+                };
+                let origin = NoticeOrigin {
+                    record: shadow::SourceRange {
+                        source: shadow::SourceId {
+                            session_id: "session".into(),
+                            path: source.path.into(),
+                            dev: metadata.dev(),
+                            ino: source.ino,
+                        },
+                        start: 0,
+                        end: 9,
+                    },
+                    logical_session: ticket.key.owner().unwrap().into(),
+                    execution_nonce: ticket.key.execution_nonce().unwrap().into(),
+                    binding_seq: 1,
+                };
+                assert!(matches!(
+                    store.settlement().closed_notice(&origin, "own", None),
+                    Some(NoticeOwner::Injected)
+                ));
+                assert!(
+                    store
+                        .settlement()
+                        .closed_notice(&origin, "new", None)
+                        .is_none()
+                );
+            }
         }
     }
 }

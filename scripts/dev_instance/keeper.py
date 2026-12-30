@@ -202,10 +202,10 @@ def restart(root):
 
 def serve(lifeline, manifest, spec, nonce, purpose="gateway"):
     from .files import _open_parent, publish_runtime
-    from .manifest import child_environment, resource_spec, validate
+    from .manifest import resource_spec, validate
     from .resources import ResourceOwner, existing_resources
     root = Path(manifest["root"])
-    spec, _ = resource_spec(spec, child_environment(manifest, {}))
+    spec = resource_spec(spec)
     if validate(root.parent, root.name, {}, check_ports=True) != manifest or existing_resources(manifest):
         raise InstanceError("existing resources or changed declaration cannot be adopted")
     if purpose not in MAX_WALL_SECONDS:

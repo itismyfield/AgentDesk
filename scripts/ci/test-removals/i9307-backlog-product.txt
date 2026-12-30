@@ -1,0 +1,1 @@
+test_down_removes_instance_with_live_claude_socket_under_the_keeper_tmux_server, test_keeper_close_removes_unclean_and_stale_pane_sockets_without_a_prior_witness — 미사용 tmux 서버 기동 제거. hc 하위 프로세스와 남은 소켓은 test_hc_pane_socket_survives_validation_and_is_removed_at_shutdown에서 확인한다.

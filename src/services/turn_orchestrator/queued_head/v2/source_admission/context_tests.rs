@@ -37,7 +37,7 @@ fn person_selection_moves_items_and_ticket_binds_atomically_across_restart() {
             json!({"origin":"headless", "source":"http"}),
         )
         .unwrap();
-    let first = by(2, 7, "첫 사람");
+    let first = by(2, 7, &"첫 사람".repeat(1800));
     owner
         .admit_with_context(
             &first,
@@ -86,6 +86,17 @@ fn person_selection_moves_items_and_ticket_binds_atomically_across_restart() {
     drop(owner.arm(&key, 100).unwrap());
     owner.settle(&key, true, 101).unwrap();
     assert!(matches!(turn(&owner, 2, &first), TurnBind::Settled(_)));
+    drop(owner);
+    assert!(std::fs::metadata(&path).unwrap().len() < first.text.len() as u64);
+    let mut owner = Owner::adopt(path, "people".into()).unwrap();
+    assert!(matches!(
+        owner.admit_with_context(
+            &first,
+            ticket(2),
+            json!({"origin":"headless", "source":"http"})
+        ),
+        Err(AdmitError::Conflict(_))
+    ));
     let mut retry = first.clone();
     retry.queued_generation = 99;
     let resumed = owner.retry_original("person-2", &retry).unwrap();

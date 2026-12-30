@@ -819,7 +819,7 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
         let paced = boot.is_some() && should_pace_before_scan(scanned);
         let gap = async {
             if paced {
-                catch_up_scan_pace_gap().await;
+                clock.scan_gap().await;
             }
         };
         tokio::pin!(gap);
@@ -895,7 +895,7 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
             continue;
         }
         if boot.is_none() && should_pace_before_scan(scanned) {
-            catch_up_scan_pace_gap().await;
+            clock.scan_gap().await;
         }
         scanned = true;
         scans.push(async move {

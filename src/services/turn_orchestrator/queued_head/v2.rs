@@ -182,18 +182,29 @@ impl Owner {
     ) -> Result<PendingQueueItem, String> {
         let ticket = Ticket::new(raw)?;
         let prefix = ticket.prefix();
-        let saved = self.snapshots().flat_map(SnapshotV2::binds).find_map(|b| {
-            b.receipt
-                .starts_with(&prefix)
-                .then_some(b.context.as_ref()?.original.as_ref()?)
-        });
+        let saved = self
+            .snapshots()
+            .flat_map(SnapshotV2::binds)
+            .find(|b| b.receipt.starts_with(&prefix));
+        if let Some(bind) = saved
+            && let Some(generation) = bind.context.as_ref().and_then(|c| c.settled_generation)
+        {
+            let mut compared = candidate.clone();
+            compared.queued_generation = generation;
+            return (ticket.receipt(&compared) == bind.receipt)
+                .then_some(compared)
+                .ok_or_else(|| "ticket input differs".into());
+        }
         let stored = self
             .ticket_original(&ticket)
             .map(Ok)
             .or_else(|| {
-                saved.map(|v| {
-                    serde_json::from_value::<PendingQueueItem>(v.clone()).map_err(|e| e.to_string())
-                })
+                saved
+                    .and_then(|b| b.context.as_ref()?.original.as_ref())
+                    .map(|v| {
+                        serde_json::from_value::<PendingQueueItem>(v.clone())
+                            .map_err(|e| e.to_string())
+                    })
             })
             .transpose()?;
         let Some(stored) = stored else {

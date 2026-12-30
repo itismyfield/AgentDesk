@@ -85,15 +85,15 @@ def witness_holders(root, daemon, sockets):
 
 
 def existing_resources(manifest):
-    root, pg, hosts = Path(manifest["root"]), manifest["postgres"], manifest["hosts"]
+    root, pg = Path(manifest["root"]), manifest["postgres"]
     return (any(Path(pg["data_dir"]).iterdir()) or any(os.path.lexists(path) for path in
-            (root / (".s.PGSQL." + str(pg["port"])), hc_socket(root), hosts["tmux"]["socket"], root / host.OWNER_FILE)))
+            (root / (".s.PGSQL." + str(pg["port"])), hc_socket(root), root / host.OWNER_FILE)))
 
 
 class ResourceOwner:
     def __init__(self, manifest, spec, deadline, ambient=None, *, live_sockets=None, disposable_pg=False):
         self.environment = child_environment(manifest, ambient or {})
-        self.spec, self.tmux_bin = resource_spec(spec, self.environment)
+        self.spec = resource_spec(spec)
         self.pg_listen = "" if disposable_pg else "127.0.0.1"
         self.pg_shutdown = signal.SIGQUIT if disposable_pg else signal.SIGINT
         self.root = Path(manifest["root"])
@@ -104,10 +104,10 @@ class ResourceOwner:
             raise InstanceError("resource declaration changed")
         self.deadline, self.items, self._kinds = deadline, [], []
         self._hc, self._helper = None, None
-        self._pending_panes = {"hc": set(), "tmux": set()}
+        self._pending_panes = set()
         self._commands, self._close_order, self._cleanup_pending = [], [], []
         self._blocked = False
-        self._closed, self._started, self.pg, self.hc, self.tmux = False, False, {}, {}, {}
+        self._closed, self._started, self.pg, self.hc = False, False, {}, {}
 
     def _remaining(self):
         remaining = self._startup - time.monotonic()
@@ -270,7 +270,6 @@ class ResourceOwner:
             if database != pg["database"]:
                 raise InstanceError("actual PostgreSQL database differs from declaration")
             self.pg = dict(observed, database=database, peer_pid=peer)
-            self._start_tmux()
             self._start_hc()
             return self
         except BaseException:
@@ -288,18 +287,10 @@ class ResourceOwner:
         self.items[-1] = self._hc
         self.hc = dict(peer_pid=self._hc.pid, start_identity=self._hc.record["daemon"]["start_identity"])
 
-    def _start_tmux(self):
-        if self.tmux_bin is None:
-            return
-        path = self.manifest["hosts"]["tmux"]["socket"]
-        child = self._spawn("tmux", [self.tmux_bin, "-D", "-f", "/dev/null", "-S", path])
-        self.tmux["peer_pid"] = self._listener(Path(path), child)
-
     def _check_sockets(self, remove=False):
         pg = self.manifest["postgres"]
         owned = {str(self.root / (".s.PGSQL." + str(pg["port"]))),
-                 str(Path(pg["socket_dir"]) / (".s.PGSQL." + str(pg["port"]))), str(hc_socket(self.root)),
-                 self.manifest["hosts"]["tmux"]["socket"]}
+                 str(Path(pg["socket_dir"]) / (".s.PGSQL." + str(pg["port"]))), str(hc_socket(self.root))}
         for path, identity in self.sockets.items():
             parent, leaf = _open_parent(self.root, Path(path).relative_to(self.root))
             try:
@@ -316,7 +307,7 @@ class ResourceOwner:
                 os.close(parent)
 
     def _close_child(self, kind, child, deadline):
-        panes = self._pending_panes.get(kind)
+        panes = self._pending_panes if kind == "hc" else None
         if panes is not None and child.poll() is None:
             current = _descendants(child.pid)
             panes.update(current)
@@ -384,9 +375,9 @@ class ResourceOwner:
 
     def witness(self):
         for kind, child in zip(self._kinds, self.items):
-            if kind in ("tmux", "hc") and child.poll() is None:
+            if kind == "hc" and child.poll() is None:
                 self._adopt_pane_sockets(_descendants(child.pid))
-                if kind == "hc" and self._hc:
+                if self._hc:
                     witness_holders(self.root, self._hc.record["daemon"], self.sockets)
         sockets = {}
         for path, identity in self.sockets.items():
@@ -404,4 +395,4 @@ class ResourceOwner:
         return {"sockets": sockets, "resources": entries, "close_order": list(self._close_order),
                 "cleanup_pending": list(self._cleanup_pending),
                 "known_resources_closed": self._closed and not self._blocked,
-                "postgres": self.pg, "hc": self.hc, "tmux": self.tmux, "commands": list(self._commands)}
+                "postgres": self.pg, "hc": self.hc, "commands": list(self._commands)}

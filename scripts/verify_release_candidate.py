@@ -208,7 +208,7 @@ def instance(tmp, tree, stage, candidate, previous, hc, python=sys.executable):
     resources = case / "resources.json"
     write(resources, dict(postgres_bin=str(pg / "postgres"), initdb_bin=str(pg / "initdb"),
                           psql_bin=str(pg / "psql"), hc_bin=str(hc), pg_pool=4, pg_reserve=1,
-                          max_aux=2 + bool(shutil.which("tmux", path="/usr/bin:/bin")),
+                          max_aux=2,
                           startup_timeout=30, stop_grace=15))
     manifest = json.loads(run(*dev, "prepare", tree, *who, "--profile", profile, env=env, cwd=case))
     job = case / "job.json"

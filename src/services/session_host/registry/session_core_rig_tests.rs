@@ -30,17 +30,19 @@ use crate::test_support::wait::{WAIT_CAP, join_within};
 
 const TICK: Duration = Duration::from_millis(5);
 const REX: &str = r#"#!/bin/sh
-box=$(mktemp -d "$(dirname "$0")/calls/XXXXXX")
+box=$(mktemp -d "$(dirname "$0")/calls/XXXXXX") || exit 1
 printf '%s\n' "$@" > "$box/args"
 cat > "$box/stdin"
 : > "$box/ready"
 n=0
 ended=
+left=3000
 while :; do
+  [ -d "$box" ] && [ "$left" -gt 0 ] || exit 1
   [ -e "$box/code" ] && ended=1
   if [ -e "$box/line.$n" ]; then cat "$box/line.$n"; n=$((n + 1))
   elif [ "$ended" ]; then break
-  else sleep 0.01; fi
+  else left=$((left - 1)); sleep 0.01; fi
 done
 cat "$box/err" >&2
 exit "$(cat "$box/code")"

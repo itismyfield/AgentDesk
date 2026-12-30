@@ -32,6 +32,20 @@ impl Owner {
         if self.pending.is_some() {
             return Err("commit unknown: recovery required".into());
         }
+        for bind in &mut next.admission_binds {
+            if matches!(bind.at, BindAt::Settled { .. })
+                && let Some(context) = &mut bind.context
+                && let Some(original) = &context.original
+                && let Some(generation) = original["queued_generation"].as_u64()
+                && bind
+                    .receipt
+                    .rsplit_once(':')
+                    .is_some_and(|(_, hash)| hash == source_admission::digest(original))
+            {
+                context.settled_generation = Some(generation);
+                context.original = None;
+            }
+        }
         next.cap_admission_receipts();
         let candidate = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
         let actual = Self::read_bytes(&self.path)?;

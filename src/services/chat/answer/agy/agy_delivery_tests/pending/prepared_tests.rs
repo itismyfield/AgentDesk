@@ -3255,3 +3255,19 @@ fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
         });
     }
 }
+
+#[tokio::test]
+async fn screen_watch_wakes_when_missing_log_directories_appear() {
+    use crate::services::chat::queue_dispatch::canary_workspace::watch_directory;
+    let root = tempfile::tempdir().unwrap();
+    let logs = root
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join(".system_generated/logs");
+    let (tx, mut changed) = tokio::sync::watch::channel(true);
+    let _watch = watch_directory(&logs, tx).unwrap();
+    std::fs::create_dir_all(&logs).unwrap();
+    await_within(changed.changed(), WAIT_CAP).await.unwrap();
+    assert!(*changed.borrow());
+}

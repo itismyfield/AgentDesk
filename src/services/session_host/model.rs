@@ -83,6 +83,7 @@ pub enum HostRefusal {
     Unsupported { kind: HostKind, op: &'static str },
     TargetMissing,
     NotReady(String),
+    WaitingForChoice,
     Precondition(String),
 }
 

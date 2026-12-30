@@ -66,9 +66,7 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
             signal_screen(channel, true);
         }
         let (seat, _, _) = seat(channel, execution, signal)?;
-        let directory = watch_directory(window.path.parent()?, tx.clone())
-            .inspect_err(|error| tracing::warn!(channel,%error,"agy screen watch unavailable"))
-            .ok()?;
+        let parent = window.path.parent()?.to_owned();
         let (pool, port) = (scope.pool.clone(), connect.clone().await?);
         let (delivery, projection) = ports();
         let watcher = Watcher {
@@ -81,7 +79,14 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
             projection,
         };
         tokio::spawn(async move {
-            let _directory = directory;
+            let observe = || {
+                watch_directory(&parent, tx.clone())
+                    .inspect_err(
+                        |error| tracing::warn!(channel,%error,"agy screen watch unavailable"),
+                    )
+                    .ok()
+            };
+            let mut directory = observe()?;
             let shared = &watcher.projection.0;
             let mut owner = watcher.gate.subscribe();
             let (mut shown, mut listening) = (None, None);
@@ -94,6 +99,16 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                     _ = changed.changed() => false,
                     _ = tokio::time::sleep(Duration::from_secs(30)), if pending => true,
                 };
+                if directory.1 != parent {
+                    if !*changed.borrow_and_update() {
+                        return None;
+                    }
+                    if parent.ancestors().find(|at| at.is_dir()) != Some(directory.1.as_path()) {
+                        directory = observe()?;
+                        changed.mark_changed();
+                    }
+                    continue;
+                }
                 let transition = shared.session_transition_locks.lock(dest.into());
                 let _lock = transition.lock_owned().await;
                 let expired = expired && !changed.has_changed().unwrap_or(true);

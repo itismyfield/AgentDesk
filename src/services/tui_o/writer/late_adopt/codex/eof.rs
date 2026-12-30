@@ -25,6 +25,9 @@ pub(super) async fn take<I: HostIo>(takeover: &Takeover<'_, I>, after: u64) -> R
         if let Some(detail) = facts.final_blocker(candidate) {
             return Err(Taken::Final(detail));
         }
+        if let Some(detail) = facts.transient_blocker() {
+            return Err(Taken::Wait(detail, adoption::Hold::Intake));
+        }
         let mut failure = None;
         let sources = || {
             let events = takeover.events().map_err(|taken| {

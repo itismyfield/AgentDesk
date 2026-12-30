@@ -417,12 +417,7 @@ def _initialize_files(root, manifest, profile, instance_id, claude_login, codex_
     write_private_json(root, RECEIPT_NAME, receipt_for(manifest))
 
 
-def resource_plan(environment):
-    tmux = shutil.which("tmux", path=environment["PATH"])
-    return 2 + (tmux is not None), tmux
-
-
-def resource_spec(value, environment):
+def resource_spec(value):
     keys = {"postgres_bin", "initdb_bin", "psql_bin", "hc_bin", "startup_timeout",
             "stop_grace", "max_aux", "pg_pool", "pg_reserve"}
     if type(value) is not dict or set(value) != keys:
@@ -431,8 +426,7 @@ def resource_spec(value, environment):
         item = value[key]
         if type(item) not in (int, float) or not 0 < item <= maximum or not math.isfinite(item):
             raise InstanceError("resource deadline is outside its bound")
-    max_aux, tmux = resource_plan(environment)
-    for key, expected in (("max_aux", max_aux), ("pg_pool", 4), ("pg_reserve", 1)):
+    for key, expected in (("max_aux", 2), ("pg_pool", 4), ("pg_reserve", 1)):
         if type(value[key]) is not int or value[key] != expected:
             raise InstanceError("resource capacity differs from its declared bound")
     for key in ("postgres_bin", "initdb_bin", "psql_bin", "hc_bin"):
@@ -445,7 +439,7 @@ def resource_spec(value, environment):
                 raise OSError()
         except (OSError, ValueError):
             raise InstanceError("resource executable is not a safe executable file") from None
-    return dict(value), tmux
+    return dict(value)
 
 
 def validate(base, instance_id, ambient, require_credentials=False, check_ports=True, live_sockets=None, check_head=True,

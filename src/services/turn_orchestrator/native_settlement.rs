@@ -619,6 +619,11 @@ impl ChannelSettlement {
             } => {
                 if uuid.trim().is_empty()
                     || next
+                        .floor
+                        .notices
+                        .iter()
+                        .any(|(_, rows)| rows.contains_key(&uuid))
+                    || next
                         .attempts
                         .values()
                         .filter_map(|a| a.attribution.as_ref())
@@ -788,6 +793,36 @@ impl ChannelSettlement {
             self.pending = None;
         }
         matches
+    }
+
+    #[cfg(unix)]
+    pub fn closed_notice(
+        &self,
+        origin: &crate::services::tui_o::writer::input_notices::NoticeOrigin,
+        input: &str,
+        command: Option<&str>,
+    ) -> Option<crate::services::tui_o::writer::actor::native_input::NoticeOwner> {
+        use crate::services::tui_o::writer::actor::native_input::NoticeOwner;
+        let current = &origin.record.source;
+        for (source, rows) in &self.committed.floor.notices {
+            if source.target["owner"] != origin.logical_session
+                || source.target["execution_nonce"] != origin.execution_nonce
+                || source.session_id != current.session_id
+                || source.transcript != current.path
+            {
+                continue;
+            }
+            if source.file != [current.dev, current.ino] {
+                return Some(NoticeOwner::Pending);
+            }
+            if std::iter::once(input).chain(command).any(|uuid| {
+                rows.get(uuid)
+                    .is_some_and(|offset| *offset <= origin.record.start)
+            }) {
+                return Some(NoticeOwner::Injected);
+            }
+        }
+        None
     }
 
     pub fn provenance(&self, source: &SourceId, kind: ReceiptKind, row: u64) -> Provenance {

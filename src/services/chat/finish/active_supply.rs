@@ -108,6 +108,8 @@ impl Port {
     fn current_notice_registrations(
         &self,
         origin: &NoticeOrigin,
+        input: &str,
+        command: Option<&str>,
     ) -> Result<Vec<Registration>, NoticeOwner> {
         let owners = self
             .shared
@@ -123,6 +125,9 @@ impl Port {
             };
         };
         let store = channel.try_lock().map_err(|_| NoticeOwner::Busy)?;
+        if let Some(owner) = store.settlement().closed_notice(origin, input, command) {
+            return Err(owner);
+        }
         let mut matches = Vec::new();
         for registration in store.native_evidence_registrations().iter() {
             let ticket = &registration.ticket;
@@ -1353,10 +1358,11 @@ impl EvidencePort for Port {
         let prompt = history::transcript_frame(self.shared.provider.as_str(), prompt);
         let hashes = history::v2::native::frame_hashes(&prompt);
         let exact = history::receipt_hashes(&prompt, |s| s);
-        let registrations = match self.current_notice_registrations(origin) {
-            Ok(registrations) => registrations,
-            Err(state) => return Ok(state),
-        };
+        let registrations =
+            match self.current_notice_registrations(origin, input_uuid, command_uuid) {
+                Ok(registrations) => registrations,
+                Err(state) => return Ok(state),
+            };
         let mut pending = false;
         for registration in registrations {
             let same_frame = exact.contains(&registration.exact_frame_hash);

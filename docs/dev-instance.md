@@ -137,7 +137,7 @@ reader의 migration은 사용하지 않는다. 정리도 링크를 따라가지 
 
 `child_environment()`는 고정 PATH/locale 및 검증된 시험 선언으로 새 env를 만든다.
 Discord token·agent-op 자격·Memento key 및 임의 ADK env를 상속하지 않는다.
-HOME/provider 인증, tmux/hc socket, launchd label, 공유 Memento 접근 차단의
+HOME/provider 인증, hc socket, launchd label, 공유 Memento 접근 차단의
 실행 증거는 I2 범위다. 같은 UID의 임의 파일읽기를 막는 OS sandbox가 아니다.
 
 ## Linux 시험 Claude 로그인 슬롯
@@ -226,7 +226,7 @@ python3 -m scripts.dev_instance.driver --instance <uuid> --provider claude --inp
 시간이 소진되면 두 번째 입력은 전송하지 않고 `UNEVALUABLE(timeout)`으로 표시한다.
 둘 다 성공해야 전체가 `OBSERVED`다. 스레드 생성과 후속 입력, 멈춤, 초기화, 초기화 뒤 입력을 포함해 `transmissions`는 7이다.
 시험 인스턴스는 토큰을 `credential/`에서 읽고 레거시 링크를 만들지 않는다.
-관측 뒤 `dev-instance.sh down`으로 종료와 폴더 삭제를 확인한다. keeper는 hc와 tmux
+관측 뒤 `dev-instance.sh down`으로 종료와 폴더 삭제를 확인한다. keeper는 hc
 서버의 하위 프로세스에 속한 Claude 소켓을 기기·inode로 확인하고 종료 뒤 정리한다.
 소유권을 확인하지 못한 소켓은 계속 거부한다.
 
@@ -250,7 +250,8 @@ macOS에서 holder 이름까지 포함한 소켓 경로가 103바이트 이내�
 실행 노드와 선호 노드 모두 인스턴스 UUID를 쓴다. 바이너리는
 `AGENTDESK_TEST_MANIFEST`로 지정한 선언을 루트, 설정, receipt와 대조한다.
 
-tmux는 `runtime/tmux/socket`과 `AdkTest-<uuid>` 이름 공간을 쓴다.
+시험용 이름 공간 `AdkTest-<uuid>`와 격리 경로 `runtime/tmux`는 유지한다.
+keeper는 tmux 서버를 띄우지 않으며 그 소켓을 소유한 것으로 인정하지 않는다.
 keeper는 `HC_SOCKET`을 지정하고 `herdr-core serve`를 직접 실행한다.
 이미 소켓이나 소유 기록이 있으면 기동을 거부한다. macOS에서 launchd가 서버를
 맡으면 실행기의 정상 종료와 서버 실행 파일을 확인한다. keeper는 소켓 상대 PID와 시작 시각을
@@ -264,8 +265,7 @@ hc 프로세스에만 종료 신호를 보내면 holder가 서버를 다시 띄�
 resources JSON은 `postgres_bin`, `initdb_bin`, `psql_bin`, `hc_bin`의 안전한 절대경로와
 `startup_timeout`, `stop_grace`, `max_aux`, `pg_pool=4`, `pg_reserve=1`을 선언한다.
 `hc_bin`에는 심볼릭 링크를 모두 해석한 `herdr-core` 실행 파일의 절대경로를 적는다.
-`max_aux`는 인스턴스 PATH에서 tmux를 찾으면 3(PG·hc·tmux), 없으면 2(PG·hc)다.
-`manifest.resource_plan(child_environment(manifest, {}))`이 반환한 첫 값과 다르면 기동을 거절한다.
+`max_aux`는 설치된 도구와 관계없이 2(PG·hc)로 고정한다.
 `--wall-timeout`은 필수이며 상한은 `up` 5400초, `measure` 600초다.
 600초를 넘기는 `up`은 두 자리 중 한 곳에서만 허용한다. 합치기 전 검증을 위해
 다른 자리가 이미 장시간 시험 중이면 사유를 표준 오류에 알리고 이번 기동을 처음부터
@@ -307,10 +307,7 @@ lease를 잡은 뒤 `runtime/agentdesk`에 소유 `0755` 사본을 만들고 SHA
 Linux에서는 채널 묶음이 다른 인스턴스를 함께 띄울 수 있다. 다른 자리가 떠 있으면 `MemAvailable`이
 8 GiB를 넘을 때만 띄우고, 아니면 `DEFERRED_BUSY`(exit 5)로 끝난다. macOS에서는 묶음이 달라도 하나만 뜬다.
 
-`up`은 foreground에서 Gateway 하나와 keeper가 소유한 PG·hc·tmux server만 실행한다.
-인스턴스 PATH에 tmux가 있으면(Gateway가 쓰는 것과 같은 tmux) keeper는 `runtime/tmux/socket`의
-foreground tmux server(`tmux -D`)를 띄워 소유를 확인하고,
-닫을 때 server를 멈춘 뒤 그 아래 pane 프로세스가 모두 끝나기를 기다린다.
+`up`은 foreground에서 Gateway 하나와 keeper가 소유한 PG·hc 서버만 실행한다.
 Claude 또는 Codex 로그인이 선언된 인스턴스는 `--resources` 없이 기동하지 않는다.
 완료 시 `STOPPED`, 기한 초과 시 `TIMEOUT`, 회수 불확실 시 `HOLD`를 반환한다.
 `runtime/instance-run.json`의 verified/live_ready는 현재 실행의 검증 결과다.
@@ -320,13 +317,13 @@ Discord identity와 Driver는 공통 `DiscordBot (https://github.com/itismyfield
 User-Agent를 사용한다.
 
 `restart`는 위와 같이 인증을 마친 `up --resources`에서 Gateway만 다시 띄운다.
-PG·hc·tmux와 중계는 유지되며 전체 기한은 늘어나지 않는다. 최대 180초 동안 새 Gateway의
+PG·hc와 중계는 유지되며 전체 기한은 늘어나지 않는다. 최대 180초 동안 새 Gateway의
 `live_ready`를 기다려 이전 PID와 새 PID를 출력한다. 재시작 후에는 Claude와 Codex 양쪽 로그에서
 `Reconcile complete — intake open`을 다시 확인한 뒤 글을 보낸다.
 
 `down`은 살아 있는 keeper에 먼저 `witness`를 요청해 최신 socket 기록을 받는다.
 keeper는 hc의 `server.status`에 나온 holder PID와 소켓 상대 PID를 대조하고 기기와 inode를 기록한다.
-holder 소켓은 hc가 종료하면서 지운다. keeper는 자기 hc·tmux 서버의 하위 프로세스가 만들었거나
+holder 소켓은 hc가 종료하면서 지운다. keeper는 자기 hc 서버의 하위 프로세스가 만들었거나
 주인 PID가 이미 끝난 `tmp/cc-socks/<pid>.sock`을 기록하고, 하위 프로세스 종료 뒤 같은 기기와 inode의 소켓만 지운다.
 공식 방식의 중계도 hc가 띄운 프로세스의 PID별 소켓을 쓴다. 시험 서버의
 `ar/<실행 번호>/relay/control.sock`은 PID와 소켓의 기기 번호·inode를 담은 비공개 일반 파일이다.
@@ -362,7 +359,7 @@ Rust warmup 계산식과 Python 식의 일치는 소스 계약 시험으로 확�
 
 기동은 clean HEAD와 현재 생성 규칙에 맞는 config·org를 요구한다. `down`은 config·org를 읽지 않으므로
 worktree의 HEAD나 설정 형식이 나중에 바뀌어도 같은 인스턴스를 정리할 수 있다. 오래된 RUNNING/HOLD receipt는 canonical nonce,
-자원 종류(PG·hc와 선택적 tmux), keeper와 기록 자식 PID의 부재를 확인하고 pool lease를 획득한
+자원 종류(PG·hc), keeper와 기록 자식 PID의 부재를 확인하고 pool lease를 획득한
 경우에만 회수한다. 살아 있거나 소유 증거가 부족한 기록은 계속 HOLD다.
 
 ## 운영 크기 사본에서 조회 비용 측정

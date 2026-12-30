@@ -484,7 +484,7 @@ sys.exit({exit_code})
         with (
             mock.patch.object(lifecycle, "initial_frame", return_value=({}, None)),
             mock.patch.object(identity, "probe", return_value=[]),
-            mock.patch("scripts.dev_instance.lifecycle.resource_spec", return_value=({"startup_timeout": 1, "stop_grace": .1}, None)),
+            mock.patch("scripts.dev_instance.lifecycle.resource_spec", return_value={"startup_timeout": 1, "stop_grace": .1}),
             mock.patch.object(keeper, "launch", return_value=(process, mock.Mock())),
             mock.patch.object(keeper, "receive", side_effect=[ready, closed]),
             mock.patch.object(keeper, "send"),
@@ -513,7 +513,7 @@ sys.exit({exit_code})
         with (
             mock.patch.object(lifecycle, "initial_frame", return_value=({}, None)),
             mock.patch.object(identity, "probe", return_value=[]),
-            mock.patch.object(lifecycle, "resource_spec", return_value=({"startup_timeout": 1, "stop_grace": .1}, None)),
+            mock.patch.object(lifecycle, "resource_spec", return_value={"startup_timeout": 1, "stop_grace": .1}),
             mock.patch.object(keeper, "launch", return_value=(process, mock.Mock())),
             mock.patch.object(keeper, "receive", side_effect=[ready, closed]),
             mock.patch.object(keeper, "send"),
@@ -830,7 +830,7 @@ class KeeperAdmissionTests(unittest.TestCase):
 
 
 from scripts.dev_instance import resources
-from scripts.dev_instance.manifest import child_environment, prepare, resource_plan
+from scripts.dev_instance.manifest import child_environment, prepare
 from tests.test_dev_instance import FEATURES, install_features, profile
 
 
@@ -863,7 +863,7 @@ class ResourceFixture(unittest.TestCase):
         fake.chmod(0o700)
         self.spec = dict(postgres_bin=str(fake), initdb_bin=str(fake), psql_bin=str(fake),
                          hc_bin=str(fake), startup_timeout=20, stop_grace=5,
-                         max_aux=resource_plan(child_environment(self.manifest, {}))[0], pg_pool=4, pg_reserve=1)
+                         max_aux=2, pg_pool=4, pg_reserve=1)
 
     def owner(self, **kwargs):
         return resources.ResourceOwner(self.manifest, self.spec, time.monotonic() + 40, **kwargs)
@@ -973,15 +973,14 @@ class ResourceAuthorityTests(ResourceFixture):
                 owner.start()
         spawn.assert_not_called()
 
-    def test_instance_without_tmux_on_its_path_owns_no_tmux_server(self):
+    def test_instance_owns_only_postgres_and_hc_even_with_tmux_available(self):
+        (self.scratch / "tmux").touch(mode=0o700)
         with mock.patch("scripts.dev_instance.manifest.provider_runtime_path", return_value=str(self.scratch)):
-            self.spec["max_aux"] = 2
-            owner = self.owner()
-            owner._start_tmux()
-            self.assertEqual(owner.witness()["resources"], [])
             self.spec["max_aux"] = 3
             with self.assertRaisesRegex(InstanceError, "resource capacity"):
                 self.owner()
+            self.spec["max_aux"] = 2
+            self.assertEqual(self.owner().witness()["resources"], [])
 
     def test_unreaped_handle_is_retained_as_pending(self):
         owner = self.owner()
@@ -1152,7 +1151,7 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         stop = {'action':'stop', 'nonce':nonce, 'deadline':10.5}
         closed = {'state':'STOPPED', 'known_resources_closed':True, 'live_ready':False}
         with mock.patch('scripts.dev_instance.lifecycle.resource_spec',
-                        return_value=({'startup_timeout':1, 'stop_grace':1}, None)), \
+                        return_value={'startup_timeout':1, 'stop_grace':1}), \
                 mock.patch.object(keeper, 'launch', return_value=(process, control)), \
                 mock.patch.object(keeper, 'receive', side_effect=[ready, closed] if bots else [ready, stop, closed]), \
                 mock.patch.object(keeper, 'send', side_effect=acknowledge) as send, \
