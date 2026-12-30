@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Outcome, SessionOutput, StopReason, TurnOutput};
+use super::{Outcome, Phase, SessionOutput, StopReason, TurnOutput};
 type Question = (Value, String, Value);
 pub(in super::super) type PermissionFrames = BTreeMap<u64, Question>;
 use crate::services::agy_acp::relay::{
@@ -708,7 +708,7 @@ impl Fold {
         let open = self.written.is_none() || self.listening();
         if !active || !open {
             if !active {
-                self.session.observe_entry(entry, true);
+                self.session.observe_entry(entry, Phase::History);
             }
             if let Record::Accepted { action, .. } = &entry.record
                 && action
@@ -936,7 +936,12 @@ impl Fold {
             Record::Seal => self.ended = Some(entry.span.end),
             _ => {}
         }
-        self.session.observe(entry);
+        let phase = if prompt.explicit_stop == Some(true) {
+            Phase::AfterStop
+        } else {
+            Phase::Live
+        };
+        self.session.observe_entry(entry, phase);
         if !self.listening()
             && let Some((seq, _)) = self.foreground.as_mut()
         {
@@ -1185,7 +1190,12 @@ impl Segments {
             Record::Seal => self.finish(entry.span.end),
             _ => {}
         }
-        self.session.observe_entry(entry, self.current.is_none());
+        let phase = if self.current.is_none() {
+            Phase::History
+        } else {
+            Phase::Live
+        };
+        self.session.observe_entry(entry, phase);
         if over {
             self.close(entry.span.end, OVER);
         }
@@ -1200,7 +1210,7 @@ impl Segments {
         }
         let mut output = SessionOutput::new(session.to_owned());
         self.prefix.replay_before(start, |earlier| {
-            output.observe_entry(&earlier, true);
+            output.observe_entry(&earlier, Phase::History);
             Ok(())
         })?;
         self.session = output;
