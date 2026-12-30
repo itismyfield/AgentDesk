@@ -330,9 +330,14 @@ pub enum RestartWork {
 }
 
 impl SharedData {
+    pub(in crate::services::chat) fn restart_held(&self, channel: ChannelId) -> bool {
+        self.restart.restoring_inputs.load(Ordering::Acquire)
+            || self.channel_restart_recovery_pending(channel)
+            || self.restart.restart_pending.load(Ordering::Acquire)
+    }
+
     pub(in crate::services::chat) fn delivery_ready(&self, channel: ChannelId) -> bool {
-        !self.restart.shutting_down.load(Ordering::Acquire)
-            && !super::queue::input_owner::ingress::restart_held(self, channel)
+        !self.restart.shutting_down.load(Ordering::Acquire) && !self.restart_held(channel)
     }
 
     pub(in crate::services::chat) fn live_input_ready(&self, channel: ChannelId) -> bool {

@@ -7,31 +7,33 @@ use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 use super::super::ThreadTurnRuntime;
 use super::super::thread_turn::ThreadHost;
 
-impl HealthRegistry {
+impl super::SharedData {
     pub(in crate::services::chat::status) fn live_delivery_runtime(
-        shared: &super::SharedData,
+        &self,
         channel: super::ChannelId,
     ) -> Result<(super::TurnIo, String), &'static str> {
-        if !shared.live_input_ready(channel) {
+        if !self.live_input_ready(channel) {
             return Err("provider runtime is not ready");
         }
-        Self::delivery_io(shared)
+        self.delivery_io()
     }
 
     pub(in crate::services::chat::status) fn delivery_io(
-        shared: &super::SharedData,
+        &self,
     ) -> Result<(super::TurnIo, String), &'static str> {
-        let ctx = shared.turn_io().ok_or("provider runtime is not ready")?;
-        let token = shared
+        let ctx = self.turn_io().ok_or("provider runtime is not ready")?;
+        let token = self
             .http
             .cached_bot_token
             .get()
             .cloned()
-            .or_else(|| crate::services::chat::resolve_discord_token_by_hash(&shared.token_hash))
+            .or_else(|| crate::services::chat::resolve_discord_token_by_hash(&self.token_hash))
             .ok_or("provider token unavailable")?;
         Ok((ctx, token))
     }
+}
 
+impl HealthRegistry {
     pub async fn admit_imessage(
         &self,
         request: HumanInputRequest,

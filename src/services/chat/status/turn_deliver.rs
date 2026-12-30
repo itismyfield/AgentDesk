@@ -301,7 +301,7 @@ impl LivePorts {
             ));
         }
         Ok(Self {
-            runtime: HealthRegistry::delivery_io(&shared).map_err(str::to_owned),
+            runtime: shared.delivery_io().map_err(str::to_owned),
             shared,
             request,
             reply,

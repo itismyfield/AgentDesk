@@ -10,15 +10,15 @@ stateDiagram-v2
     Pending --> Pending: 소유권 이전 시 미사용 승인만 교체 · agents_turn_deliver/channel.rs:248-262
     Pending --> Pending: 접수 전 삭제, 금지, 연결 해제, 제공자 변경은 본인 기본 채널 · agents_turn_deliver/channel.rs:279-282,342-354
     Pending --> Read: 보내기 취소와 서버 접수 여부 확인 후 위치 갱신 · agents_turn_deliver/channel.rs:195-217 · imessage_channel.py:175-181
-    Pending --> Check: 담당 서버에서 대상과 사용자, 스레드, 쓰기 권한 검증 · agents_turn_deliver/channel.rs:305-392 · turn_deliver/prepared.rs:139-219
-    Check --> Pending: 복구 대상 등록 전, 입력 복원 중, 종료 또는 재시작 중 · state/parts.rs:333-351 · input_owner/ingress.rs:234-239
-    Check --> History: 해당 채널 이력이 남으면 한 번만 우선 요청 · state/parts.rs:338-363
-    History --> Pending: 우선 순회 후 채널 복구 상태 재검사 · discord/catch_up.rs:842-864,908-928 · state/parts.rs:386-409
-    Check --> Pending: 담당 복구나 큐 확인이 남으면 승인 보류 · state/parts.rs:346-351 · turn_deliver.rs:292-310
-    Check --> Saved: 내 채널 준비 후 다른 채널 순회 중에도 같은 티켓으로 단독 저장 · turn_deliver/prepared.rs:42-98 · input_owner/start.rs:17-70
-    Check --> Pending: 최초 저장 거절과 티켓 부재 확인 시 해당 시도 승인 복구 · turn_deliver/prepared.rs:90-97 · agents_turn_deliver/channel.rs:415-418
+    Pending --> Check: 담당 서버에서 대상과 사용자, 스레드, 쓰기 권한 검증 · agents_turn_deliver/channel.rs:305-392 · turn_deliver/prepared.rs:141-222
+    Check --> Pending: 복구 대상 등록 전, 입력 복원 중, 종료 또는 재시작 중 · state/parts.rs:333-356 · input_owner/ingress.rs:234-236
+    Check --> History: 해당 채널 이력이 남으면 한 번만 우선 요청 · state/parts.rs:343-368
+    History --> Pending: 우선 순회 후 채널 복구 상태 재검사 · discord/catch_up.rs:842-864,908-928 · state/parts.rs:391-414
+    Check --> Pending: 담당 복구나 큐 확인이 남으면 승인 보류 · state/parts.rs:351-356 · turn_deliver.rs:292-310
+    Check --> Saved: 내 채널 준비 후 다른 채널 순회 중에도 같은 티켓으로 단독 저장 · turn_deliver/prepared.rs:44-100 · input_owner/start.rs:17-70
+    Check --> Pending: 최초 저장 거절과 티켓 부재 확인 시 해당 시도 승인 복구 · turn_deliver/prepared.rs:92-99 · agents_turn_deliver/channel.rs:415-418
     Saved --> Pending: 응답 유실은 같은 대상과 GUID로 확인 · agents_turn_deliver/channel.rs:192-201,283-287 · input_owner/origin.rs:73-105
-    Saved --> Saved: 장부 확정 전 중단 시 큐 선두 또는 재접수로 복구 · provider_dispatch/owner_input.rs:215-236 · turn_deliver/prepared.rs:99-106
+    Saved --> Saved: 장부 확정 전 중단 시 큐 선두 또는 재접수로 복구 · provider_dispatch/owner_input.rs:215-236 · turn_deliver/prepared.rs:101-108
     Saved --> Queued: 장부 확정과 지문 확인 뒤 ACK 및 수신 위치 갱신 · imsg_reply/channel.rs:4-45 · agents_turn_deliver/channel.rs:164-169,283-292 · imessage_channel.py:175-181
     Queued --> Queued: 기존 답 실행 중, 첫 안내 한 번 · imsg_reply/channel.rs:34-45
     Queued --> Alone: 재시작을 넘긴 작업과 릴레이 종료 확인 뒤 첫 아이메시지 우선 · provider_dispatch/owner_input.rs:274-306 · input_owner/drive.rs:831-851
