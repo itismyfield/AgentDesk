@@ -172,12 +172,17 @@ pub(crate) async fn observe_steering_at_barrier(
     key: TurnKey,
     message: u64,
     epoch: u64,
-    end: u64,
+    end: impl Into<Option<u64>>,
 ) -> io::Result<bool> {
     use super::invalid;
+    let end = end.into();
     let (dir, header) = (dir.to_owned(), header.clone());
     tokio::task::spawn_blocking(move || {
         let mut cursor = Prefix::open(&dir, &header)?;
+        let end = match end {
+            Some(end) => end,
+            None => cursor.durable_end()?,
+        };
         let expected = intent(key, message);
         let action = action_key(key, message);
         let member = discord_turn_id(key.destination.get(), message);

@@ -1,15 +1,13 @@
 use super::codex::prefix::Verdict;
 use super::codex::{Taken, Takeover, bound_after};
-use crate::services::tui_o::channel_policy::Candidate;
-use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
-use crate::services::tui_o::store::{InitOrigin, OStore};
-use crate::services::tui_o::writer::adoption::Snapshot;
+use crate::services::tui_o::store::InitOrigin;
+use crate::services::tui_o::writer::adoption::{Hold, Snapshot};
 use crate::services::tui_o::writer::binding::{
     BindingCause, BindingEvent, BindingRecord, BindingTarget,
 };
 use crate::services::tui_o::writer::deferred;
-use crate::services::tui_o::writer::host::HostIo;
+use crate::services::tui_o::writer::host::{HostIo, Waiting};
 use crate::services::tui_o::writer::rotation::bound_source;
 
 pub(super) mod first_successor;
@@ -211,7 +209,7 @@ pub mod thread {
 pub(super) enum Look {
     Committed,
     Final(String),
-    Wait(String),
+    Wait(String, Hold),
     Pass(String),
 }
 
@@ -220,7 +218,7 @@ impl Look {
         let (detail, fallback) = match self {
             Self::Committed => return None,
             Self::Final(detail) => (detail, "Claude takeover blocked"),
-            Self::Wait(detail) => (detail, "Claude takeover waits"),
+            Self::Wait(detail, _) => (detail, "Claude takeover waits"),
             Self::Pass(detail) => (detail, "Claude takeover skips this source"),
         };
         Some(safe_reason(detail, fallback))
@@ -274,15 +272,6 @@ pub(super) fn safe_reason(detail: &str, fallback: &'static str) -> &'static str 
         .unwrap_or(fallback)
 }
 
-pub(super) struct Channel<'a, I: HostIo> {
-    pub(super) io: &'a I,
-    pub(super) channel: u64,
-    pub(super) store: &'a OStore,
-    pub(super) log: &'a I::Bindings,
-    pub(super) candidate: &'a Candidate,
-    pub(super) gate: &'a OwnershipGate,
-}
-
 pub(super) enum Predecessor<'a> {
     Closed(&'a Snapshot),
     First(&'a first_successor::Proof),
@@ -293,7 +282,7 @@ pub(super) fn predecessor_log(events: &[BindingEvent], seq: u64) -> &[BindingEve
 }
 
 pub(super) async fn look<I: HostIo>(
-    at: &Channel<'_, I>,
+    at: &Waiting<'_, I>,
     events: &[BindingEvent],
     floor: u64,
     refusal: &str,
@@ -324,7 +313,7 @@ pub(super) async fn look<I: HostIo>(
 }
 
 pub(super) async fn look_first_successor<I: HostIo>(
-    at: &Channel<'_, I>,
+    at: &Waiting<'_, I>,
     events: &[BindingEvent],
 ) -> Option<Look> {
     let proof = first_successor::Proof::read(at.store, at.candidate, at.channel, events)?;
@@ -334,7 +323,7 @@ pub(super) async fn look_first_successor<I: HostIo>(
 }
 
 async fn commit<I: HostIo>(
-    at: &Channel<'_, I>,
+    at: &Waiting<'_, I>,
     floor: u64,
     bound: (SourceId, u64),
     protected_parent: Option<u64>,
@@ -359,14 +348,15 @@ async fn commit<I: HostIo>(
     };
     let prefix = match (takeover.judge)(&bound.0) {
         Verdict::Eligible(prefix) => prefix,
-        Verdict::Wait(detail) => return Look::Wait(detail),
+        Verdict::Wait(detail) => return Look::Wait(detail, Hold::OpenTurn),
         Verdict::Refuse(detail) => return Look::Pass(detail),
     };
     match takeover.commit(floor, &bound, &prefix).await {
         Ok(()) => Look::Committed,
         Err(Taken::Final(detail)) => Look::Final(detail),
         Err(Taken::Skip(detail)) => Look::Pass(detail),
-        Err(Taken::Retry(detail) | Taken::Again(detail)) => Look::Wait(detail),
+        Err(Taken::Wait(detail, hold)) => Look::Wait(detail, hold),
+        Err(Taken::Retry(detail) | Taken::Again(detail)) => Look::Wait(detail, Hold::Retry),
     }
 }
 

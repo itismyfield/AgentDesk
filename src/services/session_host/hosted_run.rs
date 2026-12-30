@@ -54,6 +54,10 @@ impl HostedPane for CoreExecution {
         !self.gone()
     }
 
+    fn waiting_for_choice(&self, followup: bool) -> bool {
+        self.choice_pending(followup)
+    }
+
     fn paste(&self, provider: &ProviderKind, frame: &str) -> InputRun {
         typed(match provider {
             ProviderKind::Codex => self.submit(&past_completion(frame)),
@@ -169,6 +173,9 @@ pub(super) fn taken(sent: Result<HostMutation, HostError>) -> InputRun {
     match sent {
         Ok(HostMutation::Confirmed) => InputRun::Applied,
         Ok(HostMutation::Indeterminate(why)) => unclear(why),
+        Ok(HostMutation::Refused(super::model::HostRefusal::WaitingForChoice)) => {
+            InputRun::Refused(InputRefusal::Waits(readiness::WaitCause::Dialog))
+        }
         refused => {
             tracing::warn!(?refused, "session input refused");
             InputRun::Refused(InputRefusal::Unknown)
