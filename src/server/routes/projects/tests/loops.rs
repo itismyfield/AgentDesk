@@ -518,6 +518,24 @@ async fn assigned_project_thread_starts_once_and_replies_on_its_worker_pg() {
             Err(output::AcquireError::Withheld("output owner scope changed"))
         ));
         if !reassign {
+            if provider == "claude" {
+                let report = json!({"status":"pending","reason":"검토 중","check_after_s":1});
+                world.report(&turn, report).await;
+                let run = world.site.get(&turn.run()).await;
+                let age =
+                    "UPDATE stage_runs SET check_after=NOW()-INTERVAL '6 minutes' WHERE id=$1";
+                world.sql(age, &run["run"]).await;
+                tick_engine(&world, Some(world.bots()))
+                    .tick(&config)
+                    .await
+                    .unwrap();
+                wake_worker(&world).await;
+                let next = world.try_turn().unwrap();
+                assert_eq!(next.origin, format!("{}:1", turn.origin));
+                assert_eq!(next.channel, child);
+                world.leave(&turn).await;
+                turn = next;
+            }
             if provider == "codex" {
                 world
                     .project("next", json!({"agent":"lab-agent","provider":provider}))

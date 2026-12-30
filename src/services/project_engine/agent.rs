@@ -155,7 +155,7 @@ async fn claim_thread(
     node: &str,
     (agent, provider): (&str, &str),
     (thread, parent): (u64, u64),
-) -> Result<i64> {
+) -> Result<Option<i64>> {
     use crate::services::cluster::intake_router_hook::owner_record::{
         AcquireOutcome, OwnerIdentity, acquire_owner_in_tx, custody,
     };
@@ -189,6 +189,39 @@ async fn claim_thread(
         .await
         .context(WRONG_THREAD)?;
     anyhow::ensure!(session.is_some_and(|s| s.node_id == node), WRONG_THREAD);
+    crate::db::dispatched_sessions::hosted_execution::external::lock_thread_claim(
+        &mut tx,
+        id.raw_channel_id(),
+    )
+    .await
+    .context(CHECK_OWNER)?;
+    let previous = sqlx::query_as::<_, (i64, Option<uuid::Uuid>, bool)>(
+        "SELECT o.generation, o.project_run_id, project_thread_has_input(o)
+         FROM intake_session_owners o JOIN stage_runs r ON r.id=COALESCE(o.project_run_id,o.project_handoff_id)
+         WHERE o.provider=$1 AND o.raw_channel_id=$2 AND o.owner_instance_id=$3
+           AND o.status='active' AND o.routing_cleanup IS NULL
+           AND r.item_uid=$4 AND r.node_id=$3 AND r.evidence->>'thread_id'=$2
+           AND r.evidence->>'parent'=$5 AND r.executor->>'provider'=$1 AND r.executor->>'agent'=$6
+         FOR UPDATE OF o",
+    )
+    .bind(provider).bind(id.raw_channel_id()).bind(node).bind(run.item_uid).bind(parent.to_string()).bind(agent)
+    .fetch_optional(&mut *tx).await.context(CHECK_OWNER)?;
+    if let Some((generation, owner, waiting)) = previous
+        && owner != Some(run.id)
+    {
+        if owner.is_some()
+            || waiting
+            || !thread_unoccupied(&mut *tx, thread, provider, Some(agent))
+                .await
+                .context(CHECK_OWNER)?
+        {
+            return Ok(None);
+        }
+        sqlx::query("UPDATE intake_session_owners SET status='released',updated_at=now()
+            WHERE provider=$1 AND raw_channel_id=$2 AND generation=$3 AND project_handoff_id IS NOT NULL")
+            .bind(provider).bind(id.raw_channel_id()).bind(generation)
+            .execute(&mut *tx).await.context(CHECK_OWNER)?;
+    }
     let acquired = match acquire_owner_in_tx(&mut tx, &id, node)
         .await
         .context(CHECK_OWNER)?
@@ -202,7 +235,7 @@ async fn claim_thread(
     let generation = sqlx::query_scalar::<_, i64>(
         "UPDATE intake_session_owners SET project_run_id=$1, project_origin_id=$6
          WHERE provider=$2 AND raw_channel_id=$3 AND owner_instance_id=$4 AND status='active'
-           AND routing_cleanup IS NULL AND (generation=$5 OR (project_run_id=$1 AND project_origin_id=$6))
+           AND routing_cleanup IS NULL AND (generation=$5 OR project_run_id=$1)
            AND NOT EXISTS (SELECT FROM intake_session_owners WHERE raw_channel_id=$3
                            AND provider<>$2 AND status='active')
          RETURNING generation",
@@ -214,7 +247,8 @@ async fn claim_thread(
     .bind(acquired)
     .bind(origin(run))
     .fetch_optional(&mut *tx)
-    .await.context(CHECK_OWNER)?
+    .await
+    .context(CHECK_OWNER)?
     .context(THREAD_BUSY)?;
     tx.commit().await.context(CHECK_OWNER)?;
     let _refresh = boot.lock_execution_refresh(thread).await;
@@ -225,7 +259,7 @@ async fn claim_thread(
         .filter(|p| p.project_run == Some(run.id) && p.generation == generation)
         .context(CHECK_OWNER)?;
     boot.install_execution(thread, Some(Ok(permit)));
-    Ok(generation)
+    Ok(Some(generation))
 }
 
 async fn account_reset(
@@ -280,6 +314,7 @@ fn allowed(
     let work = def.stage(&run.stage_id).filter(|_| run.kind == Kind::Work);
     let makes = run.started_at.is_none() && work.is_some_and(|s| s.judges().is_none());
     let turn = run.evidence["turn"].as_u64();
+    let input = origin(run);
     let routed = work.is_some_and(|s| def.code_stage(s));
     let project = account.is_some();
     let by = run
@@ -298,9 +333,11 @@ fn allowed(
                AND (r.started_at IS NOT NULL OR r.evidence->'released' IS DISTINCT FROM 'true')
                AND ($3::bigint IS NULL OR EXISTS (SELECT FROM intake_session_owners o
                     WHERE o.project_run_id=r.id AND o.status='active' AND o.generation=$3
-                    AND o.owner_instance_id=r.node_id AND o.raw_channel_id=$4 AND o.routing_cleanup IS NULL)))",
+                    AND o.owner_instance_id=r.node_id AND o.raw_channel_id=$4 AND o.routing_cleanup IS NULL
+                    AND o.project_origin_id=$5)))",
         );
         let (pool, by, mut account) = (pool.clone(), by.clone(), account.clone());
+        let input = input.clone();
         Box::pin(async move {
             let reset = account_reset(
                 &pool,
@@ -317,6 +354,7 @@ fn allowed(
                 .bind(epoch)
                 .bind(ownership.map(|(_, generation)| generation))
                 .bind(ownership.map(|(thread, _)| thread.to_string()))
+                .bind(input)
                 .fetch_one(&pool)
                 .await?
             {
@@ -644,16 +682,25 @@ impl Engine {
                 thread != parent && target.read_parent(thread).await == Ok(Some(parent)),
                 "이 스레드가 배정된 부모 채널에 속하는지 확인하지 못했습니다."
             );
-            Some(
-                claim_thread(
-                    &self.pool,
-                    &run,
-                    &self.node,
-                    (agent, &provider),
-                    (thread, parent),
-                )
-                .await?,
+            let Some(generation) = claim_thread(
+                &self.pool,
+                &run,
+                &self.node,
+                (agent, &provider),
+                (thread, parent),
             )
+            .await?
+            else {
+                if !run.evidence["error_at"].is_null() {
+                    mark(&self.pool, config, &run, |r, _| {
+                        r.evidence["error"] = Value::Null;
+                        r.evidence["error_at"] = Value::Null;
+                    })
+                    .await?;
+                }
+                return Ok(());
+            };
+            Some(generation)
         } else {
             None
         };

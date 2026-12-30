@@ -319,9 +319,10 @@ pub async fn read_observation_on(
         AND (routing_state='admitted' OR EXISTS(SELECT 1 FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2)) ORDER BY id DESC LIMIT 1")
         .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
     let owner: Option<(String, i64, Option<uuid::Uuid>)> = sqlx::query_as(
-        "SELECT o.owner_instance_id,o.generation,p.project_run_id FROM adk_latest_owner($1,$2) o
+        "SELECT o.owner_instance_id,o.generation,COALESCE(p.project_run_id,p.project_handoff_id)
+         FROM adk_latest_owner($1,$2) o
          LEFT JOIN intake_session_owners p ON p.provider=$1 AND p.raw_channel_id=$2
-            AND p.generation=o.generation AND p.project_run_id IS NOT NULL
+            AND p.generation=o.generation AND COALESCE(p.project_run_id,p.project_handoff_id) IS NOT NULL
          WHERE o.status='active' AND p.routing_cleanup IS NULL",
     )
     .bind(identity.provider())

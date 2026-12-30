@@ -179,6 +179,80 @@ impl Drop for RuntimeRoot {
 }
 
 #[tokio::test]
+async fn queued_human_input_survives_the_end_of_a_project_turn_pg() {
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+    use crate::domain::intake_identity::InputWriter;
+    use crate::services::chat::input::dispatch::replay_admission::discord_input;
+    use crate::services::cluster::intake_router_hook::owner_record::input_start::admit_source;
+    let _root = RuntimeRoot::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    seed(&pool).await;
+    let node = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let channel = "940000007438001";
+    let p = payload(channel, "940000007438101", "gateway");
+    let id = stage(&pool, &p, None, 0).await;
+    assert!(promote_fixture(&pool, id, &node, None, Wait).await.unwrap());
+    let r = request(&claim(&pool, &node).await);
+    assert!(
+        outbox::mark_accepted(&pool, id, "worker-token")
+            .await
+            .unwrap()
+    );
+    assert!(
+        outbox::mark_spawned(&pool, id, "worker-token")
+            .await
+            .unwrap()
+    );
+    let run = uuid::Uuid::new_v4();
+    let origin = format!("project-run:{run}");
+    sqlx::query("UPDATE intake_session_owners SET project_run_id=$1, project_origin_id=$2 WHERE raw_channel_id=$3")
+        .bind(run).bind(&origin).bind(channel).execute(&pool).await.unwrap();
+    let first = output::Scope {
+        pool: pool.clone(),
+        provider: "claude".into(),
+        execution: Some((node, 0)),
+    }
+    .execution_origin(r.channel_id.get())
+    .unwrap();
+    first.start_prompt(&pool).await.unwrap();
+    let receipt = TurnReceipt {
+        turn_id: "project-turn",
+        channel_id: channel,
+        agent_id: None,
+        provider: "claude",
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &[origin],
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: chrono::Utc::now(),
+    };
+    record_turn_receipt(&pool, &receipt).await.unwrap();
+    let input = discord_input(
+        "claude",
+        r.channel_id.get(),
+        r.user_msg_id.get(),
+        [],
+        &r.user_text,
+    );
+    let front = Some((json!(["front"]), false));
+    let stored = admit_source(&pool, &input, None, front, |_, _, _| {
+        InputWriter::Managed(Some(0))
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(stored.local, "접수한 컴퓨터에서 대기 글을 시작해야 한다");
+    assert_eq!(stored.id, id);
+    assert!(matches!(
+        first.start_prompt(&pool).await,
+        Err(output::AcquireError::Withheld("output owner revoked"))
+    ));
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn custody_pg_preexisting_unreceipted_open_delivery_is_preserved_not_replayed_pg() {
     use crate::services::cluster::intake_router_hook::owner_record::{
         OwnerIdentity, acquire_owner_in_tx,

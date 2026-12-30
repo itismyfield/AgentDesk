@@ -292,10 +292,19 @@ where
                 && !actor.writer.is_stopped()
                 && let Some(port) = &native
             {
-                let retry = tick.retry_input(_offer, source_revision, actor.writer.store());
-                actor.sources.offer_native_since(port, retry).await;
-                tick.native_observed(source_revision);
-                true
+                if (!actor.notice_only_owed()
+                    || actor.writer.has_local_retry()
+                    || actor.writer.store().ledger().unresolved().is_some())
+                    && crate::services::tui_o::cutover::project_execution(actor.writer.channel())
+                {
+                    tick.native_changed();
+                    false
+                } else {
+                    let retry = tick.retry_input(_offer, source_revision, actor.writer.store());
+                    actor.sources.offer_native_since(port, retry).await;
+                    tick.native_observed(source_revision);
+                    true
+                }
             } else {
                 _offer == idle::Offer::Unchanged
             }

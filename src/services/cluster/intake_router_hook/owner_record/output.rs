@@ -18,6 +18,9 @@ pub struct Origin {
     pub(super) nonce: String,
     pub(super) incarnation: String,
     pub(super) binding: serde_json::Value,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[sqlx(skip)]
+    project: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,11 +122,13 @@ impl Scope {
     }
 
     pub fn execution_origin(&self, channel: u64) -> Option<Origin> {
-        self.owner_origin(channel.to_string())
+        let mut origin = self.owner_origin(channel.to_string())?;
+        origin.project = true;
+        Some(origin)
     }
 
     pub fn stamp_for(&self, channel: u64) -> Option<Artifact> {
-        Some(self.execution_origin(channel)?.seal(""))
+        Some(self.owner_origin(channel.to_string())?.seal(""))
     }
 
     pub(crate) async fn reply_origin(
@@ -208,16 +213,17 @@ impl Scope {
                 }
                 let owns: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_session_owners
                     WHERE provider=$1 AND raw_channel_id=$2 AND owner_instance_id=$3 AND generation=$4 AND status='active'
-                      AND (project_run_id IS NULL OR raw_channel_id=$5 AND routing_cleanup IS NULL) FOR SHARE)")
+                      AND (NOT $6 OR project_run_id IS NOT NULL)
+                      AND (COALESCE(project_run_id,project_handoff_id) IS NULL OR raw_channel_id=$5 AND routing_cleanup IS NULL) FOR SHARE)")
                     .bind(id.provider()).bind(id.raw_channel_id()).bind(&origin.executor).bind(origin.generation)
-                    .bind(&origin.channel).fetch_one(&mut *tx).await?;
+                    .bind(&origin.channel).bind(origin.project).fetch_one(&mut *tx).await?;
                 if !owns {
                     return Err(AcquireError::Withheld("output owner revoked"));
                 }
             }
             (None, None) => {
                 let managed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL)
-                    OR EXISTS(SELECT 1 FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND project_run_id IS NOT NULL AND status='active')")
+                    OR EXISTS(SELECT 1 FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND COALESCE(project_run_id,project_handoff_id) IS NOT NULL AND status='active')")
                     .bind(id.provider()).bind(id.raw_channel_id()).fetch_one(&mut *tx).await?;
                 if managed || self.execution.is_some() {
                     return Err(AcquireError::Withheld(MISSING_STAMP));
