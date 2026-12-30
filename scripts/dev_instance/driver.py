@@ -206,24 +206,36 @@ def active_request(witness, marker):
 
 
 def queue_followup(client, provider, target, marker):
-    prompt = reply_prompt(marker, client.admission.manifest['instance_id'])
-    return client.send_prompt(target, prompt)
+    if target not in client.prompt_targets or provider not in ('claude', 'codex'):
+        raise InstanceError('unselected input target refused')
+    manifest = client.admission.manifest
+    return _start_turn(manifest, provider, target, client.deadline, source='dev-instance',
+                       origin_id=marker, prompt=reply_prompt(marker, manifest['instance_id']),
+                       metadata={'interrupt_policy': 'next_turn'})
 
 
 def inject_wake(manifest, provider, thread, marker, deadline):
-    body = json.dumps(dict(channel_id=thread, provider=provider, source='wake-watch',
-                           origin_id=marker, prompt='Reply with exactly '+marker))
+    return _start_turn(manifest, provider, thread, deadline, source='wake-watch',
+                       origin_id=marker, prompt='Reply with exactly '+marker)
+
+
+def _start_turn(manifest, provider, target, deadline, *, source, origin_id, prompt, metadata=None):
+    payload = dict(channel_id=target, provider=provider, source=source, origin_id=origin_id, prompt=prompt)
+    if metadata is not None:
+        payload['metadata'] = metadata
+    body = json.dumps(payload)
     conn = http.client.HTTPConnection('127.0.0.1', manifest['api']['port'], timeout=max(0, deadline-time.monotonic()))
     try:
         agent = channel_agent(manifest['profile'], provider)
         conn.request('POST', f'/api/agents/{agent}/turn/start', body, {'Content-Type':'application/json'})
         reply = conn.getresponse()
         if reply.status != 200:
-            raise InstanceError('wake-watch refused')
+            raise InstanceError(f'{source} refused')
         result = json.loads(reply.read(8192))
-        match = re.fullmatch(r'discord:(\d+):(\d+)', result.get('turn_id', ''))
-        if not result.get('ok') or not match or match[1] != str(thread):
-            raise InstanceError('unverified wake-watch target')
+        match = re.fullmatch(r'discord:([0-9]+):([1-9][0-9]*)', result.get('turn_id', ''))
+        if (result.get('ok') is not True or not match or match[1] != str(target)
+                or result.get('channel_id') != str(target)):
+            raise InstanceError(f'unverified {source} target')
         return match[2]
     finally:
         conn.close()

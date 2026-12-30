@@ -750,7 +750,7 @@ class DriverTests(unittest.TestCase):
                 http.return_value.request.side_effect = request
                 response = http.return_value.getresponse.return_value
                 response.status = 200
-                response.read.return_value = b'{"ok":true,"turn_id":"discord:900008:900011"}'
+                response.read.return_value = b'{"ok":true,"channel_id":"900008","turn_id":"discord:900008:900011"}'
                 result = self.execute(rest_factory=factory, busy_wake=True)
             self.assertEqual([item['source'] for item in posted], ['wake-watch'])
             self.assertEqual(result['status']=='OBSERVED', held=='false', result)
