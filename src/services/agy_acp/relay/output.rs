@@ -641,30 +641,25 @@ impl TurnOutput {
             })
         });
         let effort = model.and_then(|model| model.effort.as_deref());
-        let context_pct = self
-            .usage
-            .as_ref()
-            .and_then(|usage| Footer::context_pct(usage.used.into(), usage.size));
-        turn_summary_line::render(
-            outcome,
-            Footer {
-                elapsed_ms,
-                started,
-                ended,
-                model: Model {
-                    name,
-                    effort: if claude {
-                        effort.and_then(turn_summary_line::quota::claude_effort)
-                    } else {
-                        effort
-                    },
-                    fast: self.claude_fast,
-                    ultracode_requested: self.claude_ultracode,
+        let usage = self.usage.as_ref().map(|u| (u.used.into(), u.size));
+        Footer {
+            elapsed_ms,
+            started,
+            ended,
+            model: Model {
+                name,
+                effort: if claude {
+                    effort.and_then(turn_summary_line::quota::claude_effort)
+                } else {
+                    effort
                 },
-                context_pct,
-                quota,
+                fast: self.claude_fast,
+                ultracode_requested: self.claude_ultracode,
             },
-        )
+            quota,
+            ..Default::default()
+        }
+        .render_with_usage(outcome, usage)
     }
 
     fn update(

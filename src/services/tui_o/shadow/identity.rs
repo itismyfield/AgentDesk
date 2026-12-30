@@ -235,7 +235,9 @@ fn claude_tool_result(item: &Value) -> Option<RecordFact> {
     };
     const MISSING: &str =
         "[Tool call interrupted: the session ended before this call's result was recorded]";
-    if matches!(&content, UnitContent::Payload(text) if text.trim() == MISSING) {
+    if let UnitContent::Payload(text) = &content
+        && text.trim() == MISSING
+    {
         return None;
     }
     Some(RecordFact::Unit(

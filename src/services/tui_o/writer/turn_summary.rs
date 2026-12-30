@@ -19,7 +19,7 @@ use crate::services::tui_prompt_dedupe::{
 };
 use crate::services::turn_summary_line::{
     Footer, Model, Outcome, claude_model_name, codex_terminal_notice, model_name, quota, recovery,
-    render, reset_notice,
+    reset_notice,
 };
 
 use super::translate::Thoughts;
@@ -574,10 +574,6 @@ impl TurnInfo {
         let elapsed_ms = started
             .zip(ended)
             .and_then(|(start, end)| (end - start).num_milliseconds().try_into().ok());
-        let context_pct = self
-            .used
-            .zip(self.context_window)
-            .and_then(|(used, window)| Footer::context_pct(used, window));
         let mut model = Model {
             name: self.model.as_deref(),
             effort: self.effort.as_deref(),
@@ -589,17 +585,15 @@ impl TurnInfo {
             claude_name = model.name.map(claude_model_name);
             model.name = claude_name.as_deref();
         }
-        let mut payload = render(
-            outcome,
-            Footer {
-                elapsed_ms,
-                started,
-                ended,
-                model,
-                context_pct,
-                quota,
-            },
-        );
+        let mut payload = Footer {
+            elapsed_ms,
+            started,
+            ended,
+            model,
+            quota,
+            ..Default::default()
+        }
+        .render_with_usage(outcome, self.used.zip(self.context_window));
         if outcome == Outcome::AccountLimited
             && let Some(reset) = quota.and_then(quota::Quota::limit_reset)
         {

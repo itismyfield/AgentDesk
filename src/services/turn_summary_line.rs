@@ -66,11 +66,18 @@ pub struct Footer<'a> {
 }
 
 impl Footer<'_> {
-    pub(crate) fn context_pct(used: u128, window: u64) -> Option<u8> {
-        let window: u128 = window.into();
-        (used.min(window) * 100)
-            .checked_div(window)
-            .map(|pct| pct as u8)
+    pub(crate) fn render_with_usage(
+        mut self,
+        outcome: Outcome,
+        usage: Option<(u128, u64)>,
+    ) -> String {
+        self.context_pct = usage.and_then(|(used, window)| {
+            let window: u128 = window.into();
+            (used.min(window) * 100)
+                .checked_div(window)
+                .map(|pct| pct as u8)
+        });
+        render(outcome, self)
     }
 }
 
