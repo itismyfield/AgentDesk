@@ -134,7 +134,7 @@ async fn decide(
     provider: Option<&ProviderKind>,
     channel: u64,
 ) -> ThreadLaunch {
-    let facts = ThreadLaunchFacts::new(channel);
+    let facts = ThreadLaunchFacts::new(channel, provider);
     if let Some(decided) = facts.preflight(provider) {
         return decided;
     }

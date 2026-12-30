@@ -82,7 +82,11 @@ fn provider(ctx: Context<'_>) -> Option<ProviderKind> {
                 return None;
             }
             let target = boot.relay_target(channel)?;
-            crate::services::turn_host::recorded_seat(channel, target.logical_channel())?;
+            crate::services::turn_host::recorded_seat(
+                channel,
+                target.logical_channel(),
+                provider.as_str(),
+            )?;
         }
         Some(provider.clone())
     })

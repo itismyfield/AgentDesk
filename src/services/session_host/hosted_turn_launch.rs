@@ -338,8 +338,8 @@ impl<'a> Place<'a> {
         prepare: Prepare<'_>,
         resume: Option<ResumePreparation>,
     ) -> Result<HostedLaunchOutcome, HostedLaunchError> {
-        let parent =
-            hosted_parent(self.channel).map_err(|why| HostedLaunchError::NotSent(why.into()))?;
+        let parent = hosted_parent(self.channel, &self.owner.provider)
+            .map_err(|why| HostedLaunchError::NotSent(why.into()))?;
         let labels = [
             ("adk_provider", Some(self.owner.provider.clone())),
             ("adk_channel", Some(self.owner.channel_id.clone())),

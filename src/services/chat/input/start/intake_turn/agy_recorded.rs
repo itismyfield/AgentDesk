@@ -47,7 +47,8 @@ pub fn expects_recorded_writer(
     channel: ChannelId,
     logical: ChannelId,
 ) -> bool {
-    selected(provider, channel) && recorded_seat(channel.get(), logical.get()).is_some()
+    selected(provider, channel)
+        && recorded_seat(channel.get(), logical.get(), provider.as_str()).is_some()
 }
 
 pub fn admission(

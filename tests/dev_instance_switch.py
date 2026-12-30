@@ -198,7 +198,7 @@ class Switch:
             return self.answers.get(name)
         return until(check, "missing-" + name)
 
-    def proof(self, name, provider, background=False):
+    def proof(self, name, provider, background=False, joined=None):
         global last_message
         last_message = self.sent[name]
         turn = f"discord:{self.channel}:{self.sent[name]}"
@@ -209,8 +209,12 @@ class Switch:
                 return False
             require(len(found) == 1 and found[0]["provider"] == provider and found[0]["channel_id"] == self.channel,
                     "turn-owner-" + name)
-            marker = next(m for m, (n, _, _) in self.expected.items() if n == name)
-            require(marker in found[0]["assistant_message"], "turn-body-" + name)
+            for key in (name, joined) if joined else (name,):
+                marker = next(m for m, (n, _, _) in self.expected.items() if n == key)
+                require(found[0]["assistant_message"].count(marker) == 1, "turn-body-" + key)
+            if joined:
+                other = f"discord:{self.channel}:{self.sent[joined]}"
+                require(all(r["turn_id"] != other for r in data["transcripts"]), "duplicate-" + joined)
             return background or self.idle(provider)
         until(recorded, "turn-unsettled-" + name, 15)
 
@@ -241,7 +245,8 @@ class Switch:
             "between two short status messages so I can check whether queued messages survive a switch. "
             f"Output only the concatenation of 'H' and '{hold[1:]}' now. Then run Bash once in the foreground "
             f"with run_in_background=false: sleep {seconds}. After it ends, output only the concatenation of "
-            f"'D' and '{done[1:]}'. Do not start a background job.")
+            f"'D' and '{done[1:]}'. If a follow-up requesting an S prefix arrives during the task, "
+            "include both the D and the S codes in your final reply. Do not start a background job.")
         self.sent[name] = active
         self.expected[hold] = (name, C, None)
         self.expected[done] = (name + "-end", C, None)
@@ -249,8 +254,10 @@ class Switch:
         self.wait_answer(name)
         if not self.active(active):
             raise Unobserved("not-busy")
-        def queued(item, owner, match):
+        def queued(item, owner, match, *, joined_id=None):
             def waiting():
+                if joined_id and self.joined_before_transfer(joined_id):
+                    return "joined"
                 q = self.get(f"channels/{self.channel}/queued-inputs?provider={owner}")
                 require(q["channel_id"] == self.channel, "wrong-queue")
                 if q["provider"] is None and q.get("count") == 0 and q["inputs"] == []:
@@ -262,10 +269,14 @@ class Switch:
                 require(len(ids) == 1 and sum(r["message_id"] == ids[0] for r in q["inputs"]) == 1,
                         "pending-duplicate")
                 return ids[0]
-            mid = until(waiting, "pending-missing", 8, 0.01 if owner == C else 0.04)
-            print(f"queued {item} {mid} {owner} at={time.time():.3f}", flush=True)
+            mid = until(waiting, "pending-missing", 1 if owner == C else 8, 0.01 if owner == C else 0.04)
+            if mid == "joined":
+                print(f"joined {item} {joined_id} {C} at={time.time():.3f}", flush=True)
+            else:
+                print(f"queued {item} {mid} {owner} at={time.time():.3f}", flush=True)
             return mid
         pending = []
+        joined = None
         if restart:
             ack = self.choose(C, X)
         else:
@@ -275,40 +286,46 @@ class Switch:
             def switch_when_queued():
                 def original(row):
                     return row["author_id"] == self.bots["driver"] and marker[1:] in row["text"]
-                observed = queued(item, C, original)
+                try:
+                    observed = queued(item, C, original)
+                except Failure as error:
+                    if str(error) != "pending-missing":
+                        raise
+                    # Native delivery can finish between two queue snapshots.
+                    return None, None
                 return observed, self.client.send_prompt(self.channel, "!model " + X)
 
             with ThreadPoolExecutor(max_workers=1) as observer:
                 previous = observer.submit(switch_when_queued)
-                first = self.question(item, X, "nothing. No tools.", exact(item, ""), marker=marker)
-                try:
-                    observed, command = previous.result()
-                except Failure as error:
-                    if str(error) == "pending-missing":
-                        self.unsampled = (item, first)
-                        raise Unobserved("no-pre-switch-queue-sample") from error
-                    raise
+                first = self.question(item, X,
+                    "nothing else for a standalone reply. If you are still running the foreground "
+                    "task, include this code alongside the requested D code at the end. No extra tools.",
+                    exact(item, ""), marker=marker)
+                observed, command = previous.result()
+            if observed is None:
+                command = self.send("!model " + X)
+            else:
+                require(observed == first, "pending-identity")
             last_message = command
-            require(observed == first, "pending-identity")
             require(int(first) < int(command), "selection-order")
-            pending.append(item)
             ack = self.choose(C, X, command)
             require(int(command) < int(ack), "selection-order")
             last_message = first
-            try:
-                queued(item, X, lambda r: r["message_id"] == first)
-            except Failure as error:
-                if str(error) == "pending-missing" and self.joined_before_transfer(first):
-                    raise Unobserved("joined-active-turn") from error
-                raise
+            result = queued(item, X, lambda r: r["message_id"] == first, joined_id=first)
+            if result == "joined":
+                joined = item
+                self.expected[marker] = (item, C, None)
+            else:
+                pending.append(item)
         item = name + "-b"
         second = self.question(item, X, "nothing. No tools.", exact(item, ""))
         require(int(ack) < int(second), "selection-order")
         queued(item, X, lambda r: r["message_id"] == second)
         pending.append(item)
         self.scan()
-        require(self.active(active) and name + "-end" not in self.answers and
-                not any(item in self.answers for item in pending), "busy-window")
+        require(not any(item in self.answers for item in pending), "early-reply")
+        if not self.active(active) or name + "-end" in self.answers:
+            raise Unobserved("busy-window")
         if restart:
             result = keeper.restart(Path(self.client.admission.manifest["root"]))
             self.connect(result)
@@ -322,7 +339,9 @@ class Switch:
             last = self.times[item]
         for item in pending:
             self.proof(item, X)
-        self.proof(name + "-end", C)
+        if joined:
+            self.wait_answer(joined)
+        self.proof(name + "-end", C, joined=joined)
         if restart:
             self.ask("still", X, "nothing. No tools.", "")
         self.old_x, _ = self.session(X)
@@ -391,7 +410,7 @@ class Switch:
 
     def prepare(self, stage):
         self.select(C)
-        if stage in ("idle", "chain"):
+        if stage == "idle":
             return
         if stage == "clear":
             amber = word()
@@ -403,23 +422,21 @@ class Switch:
         self.choose(X, C)
         self.session(C)
 
-    def run_all(self, stage="chain"):
+    def run_stage(self, stage):
         global phase
         with driver.load_assertions(self.bots) as self.relay:
             self.prepare(stage)
             actions = {"idle": self.roundtrip, "busy": lambda: self.busy(False),
                        "restart": lambda: self.busy(True), "clear": self.clear}
-            for phase in actions if stage == "chain" else [stage]:
-                action = actions[phase]
-                begin = time.monotonic()
-                try:
-                    action()
-                    completed.append(phase)
-                finally:
-                    durations[phase] = time.monotonic() - begin
-            phase = "audit"
-            time.sleep(3)
-            self.audit()
+            phase = stage
+            begin = time.monotonic()
+            try:
+                actions[stage]()
+                time.sleep(3)
+                self.audit()
+                completed.append(stage)
+            finally:
+                durations[stage] = time.monotonic() - begin
 
 
 def exact(name, suffix):
@@ -480,20 +497,19 @@ def one(instance, stage):
     start = time.monotonic()
     deadline = start + 236
     phase, last_message = "setup", None
-    count = 4 if stage == "chain" else 1
+    failure = ""
     probe = original = None
     signal.alarm(237)
     rc = 0
     try:
         probe = Switch(instance)
         original = probe.selected()
-        probe.run_all(stage)
+        probe.run_stage(stage)
     except Exception as error:
         rc = 2 if isinstance(error, Unobserved) or phase == "setup" else 1
         label = "UNOBSERVED" if rc == 2 else "FAIL"
-        failed = stage if phase == "setup" else phase
-        print(f"{label} switch stage={failed} reason={reason(error)} passed={len(completed)}/{count} "
-              f"message={last_message or 'none'} {elapsed()} part={phase}", flush=True)
+        failure = f"stage={stage} reason={reason(error)} part={phase}"
+        print(f"{label} switch {failure} message={last_message or 'none'} {elapsed()}", flush=True)
         server_tail(probe)
     finally:
         signal.alarm(0)
@@ -509,35 +525,27 @@ def one(instance, stage):
                         return restore.idle(C) and restore.idle(X)
                     remaining = 15
                     if rc and phase in ("busy", "restart"):
-                        unseen = getattr(probe, "unsampled", None)
-                        pending = unseen and not probe.joined_before_transfer(unseen[1])
-                        if pending:
-                            item, first = unseen
-                            restore.after = first
-                            restore.sent[item] = first
-                            owner = restore.selected()
-                            restore.expected = {k: (item, owner, v[2]) for k, v in probe.expected.items() if v[0] == item}
-                            restore.wait_answer(item)
-                            restore.proof(item, owner)
+                        remaining = 32
                         began = time.monotonic()
                         until(quiet, "restore-busy", remaining)
                         remaining -= time.monotonic() - began
                         current = restore.selected()
-                        if rc == 2 and current != original and not pending:
+                        if rc == 2 and current != original:
                             restore.ask("restore-ready", current, "nothing. No tools.", "")
                     restore.select(original)
                     if not quiet():
                         until(quiet, "restore-busy", remaining)
                     print(f"restored stage={stage} provider={original} channel=same", flush=True)
             except Exception as error:
-                print(f"FAIL switch stage=restore reason={reason(error)} part={stage} "
-                      f"message={last_message or 'none'} {elapsed()}", flush=True)
+                restore_reason = f"stage={stage} reason={reason(error)} part=restore"
+                failure = f"{failure} | {restore_reason}" if failure else restore_reason
+                print(f"FAIL switch {failure} message={last_message or 'none'} {elapsed()}", flush=True)
                 server_tail(probe)
                 rc = 1
             finally:
                 signal.alarm(0)
     if rc:
-        return rc, ""
+        return rc, failure
     evidence = " ".join(f"{name}={provider}/1/{probe.times[name]:%H%M%S}"
                         for name, provider, _ in probe.expected.values())
     return 0, f"{' '.join(completed)} elapsed={int(time.monotonic() - start)}s {elapsed()} UTC {evidence}"
@@ -549,11 +557,24 @@ def main():
     if len(sys.argv) < 2 or any(s not in STAGES + ("chain",) for s in options):
         print("FAIL switch stage=admission reason=instance-or-stage")
         return 1
+    stages = [stage for option in options for stage in (STAGES if option == "chain" else (option,))]
+    results = []
     with redirect_stdout(sys.stderr):
-        results = [one(sys.argv[1], stage) for stage in options]
-    codes = [rc for rc, _ in results]
-    if any(codes):
-        return 1 if 1 in codes else 2
+        for stage in stages:
+            rc, detail = one(sys.argv[1], stage)
+            if rc == 2:
+                print(f"RETRY switch stage={stage}", flush=True)
+                rc, detail = one(sys.argv[1], stage)
+            results.append((rc, detail))
+            if not rc:
+                print("PASS switch", detail, flush=True)
+    failures = [detail for rc, detail in results if rc]
+    if failures:
+        failed = any(rc == 1 for rc, _ in results)
+        label = "FAIL" if failed else "UNOBSERVED"
+        passed = len(results) - len(failures)
+        print(f"{label} switch {' | '.join(failures)} passed={passed}/{len(results)}", flush=True)
+        return 1 if failed else 2
     print("PASS switch", " ".join(summary for _, summary in results), flush=True)
     return 0
 

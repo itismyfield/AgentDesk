@@ -23,11 +23,12 @@ pub(super) async fn clear(
     report: &mut ClearReport,
     audit: Option<&mut ClearAudit<'_>>,
 ) -> bool {
-    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+    use crate::services::session_host::thread_host::{PolicyHost, parent_policy_for};
     if !retired_recovery::supports_recovery(provider) {
         return false;
     }
-    let PolicyHost::Hosted { via_parent, .. } = parent_policy(channel.get()) else {
+    let PolicyHost::Hosted { via_parent, .. } = parent_policy_for(channel.get(), provider.as_str())
+    else {
         return false;
     };
     let Some(pool) = shared.pg_pool.as_ref() else {

@@ -143,7 +143,7 @@ pub(super) fn host_read(record: &HostedExecution) -> HostRead {
 
 fn moved(snapshot: &BootChannels, channel: u64, record: &HostedExecution) -> bool {
     snapshot.relay_target(channel).is_some_and(|target| {
-        let seat = recorded_seat(channel, target.logical_channel());
+        let seat = recorded_seat(channel, target.logical_channel(), &record.owner.provider);
         placed_elsewhere(record, seat.as_ref().and_then(RecordedSeat::core))
     })
 }

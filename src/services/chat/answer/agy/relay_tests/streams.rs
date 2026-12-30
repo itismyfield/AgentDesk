@@ -253,6 +253,7 @@ impl Stream {
             self.root.path().to_owned(),
             self.source(),
             self.gate.clone(),
+            self.agent.dialect.id(),
             (share(wire), Delivery, Settled),
         );
     }
@@ -1208,7 +1209,7 @@ async fn stop_during_an_autonomous_turn_ends_the_execution_and_resumes() {
         assert_eq!(autonomous::stop(CHANNEL).await, None);
         stream.agent.say("partial answer").await;
         let stopped = loop {
-            if let Some(stopped) = autonomous::stop(CHANNEL).await {
+            if let Some(stopped) = autonomous::stop_for(CHANNEL, "claude").await {
                 break stopped;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1496,6 +1497,10 @@ fn restarted_turns(restart: Restart) {
                 .is_some()
         })
         .await;
+        if dialect != Dialect::Agy {
+            until(|| autonomous::progressing(channel, dialect.id())).await;
+            assert!(!autonomous::progressing(channel, Dialect::Agy.id()));
+        }
         if adopt && both.wait().await.is_leader() {
             skip(Duration::from_secs(11)).await;
         }
@@ -1573,7 +1578,12 @@ fn restarted_turns(restart: Restart) {
         let ns = format!("{}/{}", d.id(), test_support::TOKEN);
         ChannelOwners::new(ActivationRoot::activate(&authority, &base, &ns).unwrap()).unwrap()
     };
-    let channels = [(88341, ClaudeTui), (88342, CodexTui)];
+    let channels = if matches!(restart, Restart::Adopt) {
+        // Both defaults changed while the previous providers were still answering.
+        [(88341, CodexTui), (88342, ClaudeTui)]
+    } else {
+        [(88341, ClaudeTui), (88342, CodexTui)]
+    };
     let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
     let agy = matches!(restart, Restart::AgyQuestion);
     let adopt = !matches!(restart, Restart::Sweep);
@@ -1660,6 +1670,7 @@ async fn consecutive_autonomous_turns_are_each_published_once_pg() {
             stream.root.path().to_owned(),
             stream.source(),
             stream.gate.clone(),
+            dialect.id(),
             (share(&wire), Delivery, AgyProjection(shared)),
         );
         let ended = poll_within(

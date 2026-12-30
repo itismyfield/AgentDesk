@@ -52,7 +52,33 @@ def lifecycle_fixture(channel, mid, provider, ids, prompt):
 
 
 class SwitchTests(unittest.TestCase):
+    def test_switch_retries_only_unobserved_stages_and_reports_failures(self):
+        from tests import dev_instance_switch as switch
+        cases = [(0, 'idle'), (2, 'setup'), (2, 'stage=busy reason=not-busy'),
+                 (1, 'stage=restart reason=duplicate-reboot-b'), (0, 'clear')]
+        with mock.patch.object(switch, 'one', side_effect=cases) as one, \
+                mock.patch.object(switch.sys, 'argv', ['switch', 'fixture']), \
+                mock.patch.object(switch.signal, 'signal'), contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(switch.main(), 1)
+        self.assertEqual([call.args[1] for call in one.call_args_list],
+                         ['idle', 'busy', 'busy', 'restart', 'clear'])
+        self.assertEqual(out.getvalue().splitlines(), [
+            'FAIL switch stage=busy reason=not-busy | stage=restart reason=duplicate-reboot-b passed=2/4'])
+
     def test_busy_switch_transfers_a_post_visible_before_its_receipt(self):
+        self.busy_switch(False)
+
+    def test_busy_switch_keeps_native_consumption_in_previous_answer(self):
+        self.busy_switch(True)
+
+    def test_busy_switch_rejects_missing_and_repeated_joined_content(self):
+        from tests import dev_instance_switch as switch
+        for copies, reason in [(0, 'missing-batch-a'), (2, 'duplicate-batch-a')]:
+            with self.subTest(copies=copies), self.assertRaisesRegex(switch.Failure, reason):
+                self.busy_switch(True, copies)
+
+    def busy_switch(self, joined, copies=1):
         from tests import dev_instance_switch as switch
 
         with mock.patch.object(switch.Switch, 'connect'), mock.patch.object(switch.driver, 'safe_absolute'):
@@ -80,7 +106,11 @@ class SwitchTests(unittest.TestCase):
                 reply('claude', '21', '20', 'H' + hold)
                 return '20'
             if text == '!model codex':
-                waiting['codex'].extend(waiting['claude'])
+                if joined:
+                    token = re.search(r"'([a-f0-9]{16})'", waiting['claude'][0]['text'])[1]
+                    done += (' S' + token) * copies
+                else:
+                    waiting['codex'].extend(waiting['claude'])
                 waiting['claude'].clear()
                 reply('claude', '31', '30', '다음 답변 AI로 codex를 선택했어요.')
                 transferred.set()
@@ -98,7 +128,7 @@ class SwitchTests(unittest.TestCase):
             nonlocal done
             if route == 'health/detail':
                 active = done is not None
-                if len(waiting['codex']) == 2:
+                if len(waiting['codex']) == (1 if joined else 2):
                     reply('claude', '40', '20', 'D' + done)
                     done = None
                     for i, row in enumerate(waiting['codex'], 41):
@@ -119,10 +149,21 @@ class SwitchTests(unittest.TestCase):
 
         probe.client = mock.Mock(send_prompt=post, messages=lambda *_: messages.copy())
         probe.get = get
+        probe.joined_before_transfer = lambda mid: joined and mid == "25"
         with mock.patch.object(switch, 'last_message', None), switch.driver.load_assertions(probe.bots) as probe.relay:
+            if not copies:
+                wait = probe.wait_answer
+
+                def immediate(name):
+                    if name != 'batch-a':
+                        return wait(name)
+                    probe.scan()
+                    switch.require(name in probe.answers, 'missing-' + name)
+                probe.wait_answer = immediate
             probe.busy(False)
             probe.audit()
-        self.assertEqual([r['turn_id'] for r in turns if r['provider'] == 'codex'], ['discord:10:25', 'discord:10:35'])
+        self.assertEqual([r['turn_id'] for r in turns if r['provider'] == 'codex'],
+                         ['discord:10:35'] if joined else ['discord:10:25', 'discord:10:35'])
 
 
 class DriverTests(unittest.TestCase):

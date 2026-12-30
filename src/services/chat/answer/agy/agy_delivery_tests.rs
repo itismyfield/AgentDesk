@@ -5653,7 +5653,8 @@ IFS= read -r stop
         runtime.block_on(async {
             let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
-            let Some(RecordedSeat::Core(target)) = recorded_seat(channel, channel) else {
+            let Some(RecordedSeat::Core(target)) = recorded_seat(channel, channel, "antigravity")
+            else {
                 panic!("missing core seat");
             };
             let endpoint = crate::services::turn_host::launch_endpoint(target.clone());

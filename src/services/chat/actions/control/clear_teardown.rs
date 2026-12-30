@@ -115,9 +115,12 @@ pub(super) async fn end_session(
     let endpoint = decision.endpoint();
     let direct = !configured
         && relayed
-        && matches!(recorded_seat(channel, channel), Some(RecordedSeat::Direct));
+        && matches!(
+            recorded_seat(channel, channel, provider.as_str()),
+            Some(RecordedSeat::Direct)
+        );
     if configured || direct {
-        if endpoint.is_none() && matches!(hosted_parent(channel), Ok(Some(_))) {
+        if endpoint.is_none() && matches!(hosted_parent(channel, provider.as_str()), Ok(Some(_))) {
             report.end_unconfirmed = true;
             return;
         }
@@ -287,7 +290,7 @@ pub(super) async fn end_hosted(
         report.end_unconfirmed = true;
         return HostedEnd::Unconfirmed;
     };
-    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+    use crate::services::session_host::thread_host::{PolicyHost, parent_policy_for};
     let unconfirmed = |report: &mut ClearReport| {
         report.end_unconfirmed = true;
         HostedEnd::Unconfirmed
@@ -300,7 +303,7 @@ pub(super) async fn end_hosted(
         };
         *transition = Some(guard);
     }
-    let parent = match parent_policy(channel) {
+    let parent = match parent_policy_for(channel, provider.as_str()) {
         PolicyHost::Hosted { via_parent, .. } => via_parent,
         PolicyHost::Unknown(_) => return unconfirmed(report),
         PolicyHost::Unconfigured => None,

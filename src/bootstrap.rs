@@ -70,7 +70,7 @@ fn install_boot_snapshots(config: &crate::config::Config) -> Result<()> {
                 channel
                     .parse()
                     .ok()
-                    .and_then(|id| recorded_seat(id, id))
+                    .and_then(|id| recorded_seat(id, id, "antigravity"))
                     .is_none()
             })
             .collect();

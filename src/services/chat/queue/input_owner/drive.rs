@@ -859,6 +859,17 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
     let running = drive.mailbox.has_active_turn().await.unwrap_or(true);
     let shutdown = drive.shutdown.clone();
     let channel = drive.channel;
+    let steering = if let Some(super::delay_notice::DelayNotice::Discord(shared)) = &drive.notice
+        && shared.provider == Antigravity
+        && let Some(pool) = &shared.pg_pool
+        && let Some(seat) =
+            crate::services::agy_acp::recorded_steering::active_for(channel, Antigravity.as_str())
+        && crate::db::agents::can_join_turn(pool, channel, Antigravity.as_str()).await
+    {
+        Some(seat)
+    } else {
+        None
+    };
     let granted = drive
         .mailbox
         .v2_request(move |slot| {
@@ -867,11 +878,13 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
             }
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
             let steering = owner.is_for(&Antigravity)
-                && crate::services::agy_acp::recorded_steering::active_for(
-                    channel,
-                    Antigravity.as_str(),
-                )
-                .is_some();
+                && steering.is_some_and(|seat| {
+                    crate::services::agy_acp::recorded_steering::active_for(
+                        channel,
+                        Antigravity.as_str(),
+                    )
+                    .is_some_and(|active| Arc::ptr_eq(&seat, &active))
+                });
             if (stalled || recheck || steering) && owner.front_outstanding() {
                 return Ok(Err(owner.front_state()));
             }

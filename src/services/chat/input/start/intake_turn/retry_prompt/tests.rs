@@ -170,6 +170,12 @@ async fn a_borrowed_reminder_survives_six_requeues_and_a_disk_restart_pg() {
 #[cfg(unix)]
 #[tokio::test]
 async fn antigravity_switch_prepares_unread_channel_history_pg() {
+    for config_change in [false, true] {
+        unread_after_switch(config_change).await;
+    }
+}
+
+async fn unread_after_switch(config_change: bool) {
     use crate::db::agents::{channel_ai, finish_switch, visible};
     use crate::domain::provider::ProviderKind::{Antigravity, Claude};
     use crate::services::chat::{
@@ -192,9 +198,32 @@ async fn antigravity_switch_prepares_unread_channel_history_pg() {
     visible(&pool, id, Claude.as_str(), &[id + 1], Some(mock::BOT_ID))
         .await
         .unwrap();
-    channel_ai(&pool, id, id, &Claude, Some(&Antigravity))
-        .await
-        .unwrap();
+    if config_change {
+        use crate::db::agents::{AgentDefinition, insert_agent_channels_for_tests};
+        insert_agent_channels_for_tests(&pool, "switch", Some(&id.to_string()), "claude").await;
+        let agent = AgentDefinition {
+            id: "switch",
+            name: "Switch",
+            name_ko: None,
+            provider: Antigravity.as_str(),
+            avatar_emoji: None,
+            channel: Some(id.to_string()),
+            preferred_intake_node_labels: None,
+        };
+        crate::db::postgres::sync_agents_from_config_pg(&pool, &[agent])
+            .await
+            .unwrap();
+    } else {
+        channel_ai(&pool, id, id, &Claude, Some(&Antigravity))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        crate::db::agents::channel_selection(&pool, id)
+            .await
+            .unwrap(),
+        Some((Antigravity, Some(Claude)))
+    );
     finish_switch(&pool, id, &Claude, &Antigravity)
         .await
         .unwrap();

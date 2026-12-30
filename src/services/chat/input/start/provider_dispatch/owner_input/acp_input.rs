@@ -74,6 +74,7 @@ pub(super) async fn wait_for_turn(
         && !ingress::restart_held(shared, id)
         && crate::services::chat::queue::input_owner::origin::steerable(item)
         && acp_steer::steerable(&shared.provider, channel)
+        && crate::db::agents::can_join_turn(pool, channel, shared.provider.as_str()).await
         && let Some(input) = queued_input(shared, id, item, context).await?
     {
         let claim = claim_turn(mailbox, item.message_id, front)

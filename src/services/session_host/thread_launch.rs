@@ -1,7 +1,7 @@
 use super::host_decision::HoldReason;
 use super::surface_policy::note_provider_live;
 use super::terminal_choice::Mode;
-use super::thread_host::{PolicyHost, parent_policy};
+use super::thread_host::{PolicyHost, parent_policy, parent_policy_for};
 use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLaunch, HostedObservation, HostedRecord, HostedState,
@@ -49,9 +49,12 @@ pub struct ThreadLaunchFacts<'a> {
 }
 
 impl<'a> ThreadLaunchFacts<'a> {
-    pub(crate) fn new(channel: u64) -> Self {
+    pub(crate) fn new(channel: u64, provider: Option<&ProviderKind>) -> Self {
         Self {
-            policy: parent_policy(channel),
+            policy: provider.map_or_else(
+                || parent_policy(channel),
+                |p| parent_policy_for(channel, p.as_str()),
+            ),
             channel,
             session_key: None,
             row: None,
@@ -86,7 +89,7 @@ impl<'a> ThreadLaunchFacts<'a> {
             Some(HostedRecord::Unknown(_)) => return,
         };
         note_provider_live(self.channel, provider.as_str(), live);
-        self.policy = parent_policy(self.channel);
+        self.policy = parent_policy_for(self.channel, provider.as_str());
     }
 
     pub(crate) fn preflight(&self, provider: Option<&ProviderKind>) -> Option<ThreadLaunch> {
@@ -238,10 +241,10 @@ fn fresh_predecessor(row: Option<&HostedObservation>) -> bool {
 
 #[cfg(unix)]
 impl HostedTurnPlan {
-    pub fn child_fresh(&self, channel: u64) -> bool {
+    pub fn child_fresh(&self, channel: u64, provider: &ProviderKind) -> bool {
         fresh_predecessor(self.row.as_ref())
             && matches!(
-                parent_policy(channel),
+                parent_policy_for(channel, provider.as_str()),
                 PolicyHost::Hosted {
                     via_parent: Some(_),
                     ..
@@ -276,7 +279,8 @@ impl HostedLaunchEndpoint {
         ) -> Result<ChildLaunchPlan, String>,
     ) -> Result<Option<ChildLaunchPlan>, String> {
         let read = Ok(row.cloned());
-        let facts = ThreadLaunchFacts::new(channel).with_observation(provider, key, &read);
+        let facts =
+            ThreadLaunchFacts::new(channel, Some(provider)).with_observation(provider, key, &read);
         let parent = match &facts.policy {
             PolicyHost::Hosted {
                 endpoint,

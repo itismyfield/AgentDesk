@@ -223,7 +223,7 @@ pub(in crate::services::chat) mod native {
         let fresh = adopted && !old && conversation.is_none();
         if let Some(pool) = shared.pg_pool.as_ref().filter(|_| fresh) {
             let lookup = canonical_lookup(pool, &shared.token_hash, provider, channel);
-            if Switch::save_first_mode(pool, channel.get(), wanted, lookup).await? {
+            if Switch::save_first_mode(pool, channel.get(), provider, wanted, lookup).await? {
                 return Ok(None);
             }
         }

@@ -405,7 +405,6 @@ fn agy_aliases_stay_out_of_pane_kinds_when_seeded() {
     for id in [50, 51] {
         assert!(boot.agy_selected(id));
         assert_eq!(boot.agy_target(id).unwrap().logical_channel, id);
-        assert!(!boot.provider_conflict(id));
         assert_eq!(boot.kind(id), None);
     }
     let seeded = boot
@@ -415,14 +414,11 @@ fn agy_aliases_stay_out_of_pane_kinds_when_seeded() {
         .unwrap();
     assert!(seeded.agy_selected(50));
     assert_eq!(seeded.agy_target(50).unwrap().destination, 50);
-    assert!(!seeded.provider_conflict(50));
-    assert!(seeded.provider_conflict(51));
-    assert!(!seeded.provider_conflict(52));
-    for id in [51, 52] {
-        assert!(!seeded.agy_selected(id));
-        assert!(seeded.agy_target(id).is_none());
-        assert_eq!(seeded.kind(id), None);
-    }
+    assert_eq!(seeded.agy_target(51).unwrap().destination, 51);
+    assert!(seeded.output_candidate(51).is_none());
+    assert!(!seeded.agy_selected(52));
+    assert!(seeded.agy_target(52).is_none());
+    assert_eq!(seeded.kind(52), None);
     assert_eq!(seeded.kind(53), Some(RuntimeHandoffKind::CodexTui));
     let kinds = registered_kinds(&config, "o_store", &BTreeSet::from([50, 51, 52])).unwrap();
     for id in [50, 51, 52] {

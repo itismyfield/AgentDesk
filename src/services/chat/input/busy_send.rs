@@ -174,15 +174,9 @@ mod live {
     }
 }
 pub async fn offered((receiver, data): (&Data, &Data), live: &LiveText<'_>) -> bool {
-    let p = data.provider.as_str();
     if let Some(pool) = &data.shared.pg_pool
-        && !crate::db::agents::channel_snapshot(pool, live.channel_id.get())
+        && !crate::db::agents::can_join_turn(pool, live.channel_id.get(), data.provider.as_str())
             .await
-            .is_ok_and(|s| {
-                crate::db::agents::allows_channel_input(&s, p)
-                    && s["reset"][p] != true
-                    && s["read"][p]["from"].is_null()
-            })
     {
         return false;
     }

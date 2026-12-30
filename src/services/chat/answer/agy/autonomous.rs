@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::live::{CardChanges, LatePort, LiveReplay};
 use super::recovery::{finish_live_recorded, resumed_cards, unfinished};
 use super::replay::{Error, Progress, Projection, TurnLease};
-use crate::services::agy_acp::relay::launch::{TurnProgress, recorded_state};
+use crate::services::agy_acp::relay::launch::{TurnProgress, recorded_state_for};
 use crate::services::agy_acp::relay::output::{RecordedPrompt, Segments};
 use crate::services::agy_acp::relay::{Controller, Header};
 use crate::services::tui_o::ownership::OwnershipGate;
@@ -71,13 +71,7 @@ pub fn has_running(channel: u64, p: &str) -> bool {
 }
 
 pub(crate) fn progressing(channel: u64, provider: &str) -> bool {
-    if recorded_state(channel).is_some_and(|turn| {
-        turn.owner
-            .as_ref()
-            .map_or("antigravity", |owner| owner.provider.as_str())
-            == provider
-            && turn.progressing()
-    }) {
+    if recorded_state_for(channel, provider).is_some_and(|turn| turn.progressing()) {
         return true;
     }
     let observed = watches()
@@ -148,6 +142,7 @@ pub fn watch<P, D, J>(
     root: PathBuf,
     relay: Relay,
     gate: Arc<OwnershipGate>,
+    provider: &str,
     (port, delivery, projection): (P, D, J),
 ) where
     P: LatePort,
@@ -158,7 +153,6 @@ pub fn watch<P, D, J>(
         return;
     };
     let (channel, execution) = (relay.1.destination, relay.1.execution_nonce);
-    let provider = port.channel_store().map_or("antigravity", |(_, p)| p);
     let Some((seat, requests, activity)) =
         seat(channel, provider, execution, None, Some(relay.0.clone()))
     else {

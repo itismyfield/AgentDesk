@@ -1,7 +1,7 @@
 use crate::domain::intake_identity::InputWriter;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_router_hook::{TransientIntake, owner_record::OwnerIdentity};
-use crate::services::session_host::thread_host::reattach_route;
+use crate::services::session_host::thread_host::reattach_route_for;
 use crate::services::tui_o::ownership::{self, GatewayOwnership};
 use crate::services::tui_o::writer::host::{self, WriterState};
 
@@ -42,16 +42,9 @@ pub fn remote_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
     super::with_boot_channels(|snapshot| remote_in(snapshot?, provider, channel))
 }
 
-pub(super) fn current_executor(channel: u64, provider: Option<&str>) -> Option<String> {
-    let permit = super::with_boot_channels(|boot| {
-        let boot = boot?;
-        match provider {
-            Some(p) => boot.execution_for(channel, p),
-            None => boot.execution(channel),
-        }?
-        .permit
-        .ok()
-    })?;
+pub(super) fn current_executor(channel: u64, provider: &str) -> Option<String> {
+    let permit =
+        super::with_boot_channels(|boot| boot?.execution_for(channel, provider)?.permit.ok())?;
     permit.gate().current().epoch()?;
     Some(permit.executor.clone())
 }
@@ -111,8 +104,7 @@ pub async fn routed_home_ready(
     }
     if !configured_home(provider, channel).is_some_and(|(policy, home, _)| {
         parent == policy
-            && (home == target
-                || current_executor(channel, Some(provider)).as_deref() == Some(target))
+            && (home == target || current_executor(channel, provider).as_deref() == Some(target))
     }) {
         return false;
     }
@@ -394,7 +386,7 @@ fn initial_child_host_is_local(provider: &str, channel: u64) -> bool {
     use crate::services::session_host::thread_host::local_child_executor;
     use crate::services::tui_o::{ownership, writer::host};
 
-    let Some(executor) = local_child_executor(channel) else {
+    let Some(executor) = local_child_executor(channel, provider) else {
         return false;
     };
     if host::channel_startup_failure(channel).is_some() {
@@ -454,7 +446,7 @@ fn prelaunch_in(snapshot: &super::BootChannels, channel: u64) -> bool {
         && snapshot.hosts_output(channel)
         && matches!(snapshot.site(channel), super::Site::Home)
         && snapshot.kind(channel) == Some(RuntimeHandoffKind::ClaudeTui)
-        && reattach_route(channel).is_some()
+        && reattach_route_for(channel, "claude").is_some()
 }
 
 fn judge_with(

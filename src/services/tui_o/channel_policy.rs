@@ -198,7 +198,7 @@ impl BootChannels {
             false
         });
         if local {
-            self.agy.isolate_pane_stores(&mut states);
+            states.retain(|id, _| !self.agy_selected(*id));
             let kept: BTreeSet<u64> = states
                 .keys()
                 .filter(|channel| !self.selected.contains(channel))
@@ -346,7 +346,7 @@ impl BootChannels {
     }
 
     pub fn configured_home(&self, channel: u64) -> Option<(u64, String, bool)> {
-        self.home_for(channel, self.pane_provider(channel))
+        self.site_home(channel)
     }
 
     pub fn home_for(&self, channel: u64, provider: &str) -> Option<(u64, String, bool)> {
@@ -416,13 +416,14 @@ impl BootChannels {
     }
 
     pub fn execution(&self, channel: u64) -> Option<View> {
-        self.execution_for(channel, self.pane_provider(channel))
+        self.execution_for(channel, self.pane_provider(channel)?)
     }
-    fn pane_provider(&self, channel: u64) -> &'static str {
+    fn pane_provider(&self, channel: u64) -> Option<&'static str> {
         match self.kind(channel) {
-            Some(RuntimeHandoffKind::ClaudeTui) => "claude",
-            Some(RuntimeHandoffKind::CodexTui) => "codex",
-            _ => "antigravity",
+            Some(RuntimeHandoffKind::ClaudeTui) => Some("claude"),
+            Some(RuntimeHandoffKind::CodexTui) => Some("codex"),
+            _ if self.agy_target(channel).is_some() => Some("antigravity"),
+            _ => None,
         }
     }
     pub fn pane(&self, channel: u64, provider: &str) -> Option<bool> {
@@ -453,8 +454,7 @@ impl BootChannels {
         channel: u64,
         permit: Option<Result<Arc<OwnerPermit>, String>>,
     ) {
-        self.observe_for(
-            self.pane_provider(channel),
+        self.install_execution_observation(
             channel,
             permit.transpose().map_err(ReadError::identity),
         );
@@ -466,7 +466,12 @@ impl BootChannels {
         channel: u64,
         result: Result<Option<Arc<OwnerPermit>>, ReadError>,
     ) {
-        self.observe_for(self.pane_provider(channel), channel, result)
+        if let Ok(Some(permit)) = &result {
+            let provider = permit.identity.provider().to_owned();
+            self.observe_for(&provider, channel, result);
+        } else if let Some(provider) = self.pane_provider(channel) {
+            self.observe_for(provider, channel, result);
+        }
     }
     pub fn observe_for(
         &self,

@@ -209,6 +209,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn changed_default_drains_the_previous_answer_and_keeps_chat_selection_pg() {
+        use crate::domain::provider::ProviderKind::{Antigravity, Claude, Codex};
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let sync = async |provider: &ProviderKind| {
+            let agent = AgentDefinition {
+                id: "switch",
+                name: "Switch",
+                name_ko: None,
+                provider: provider.as_str(),
+                avatar_emoji: None,
+                channel: Some("101".into()),
+                preferred_intake_node_labels: None,
+            };
+            crate::db::postgres::sync_agents_from_config_pg(&pool, &[agent])
+                .await
+                .unwrap();
+        };
+        sync(&Claude).await;
+        for pair in [Claude, Antigravity, Claude, Codex, Claude].windows(2) {
+            let (old, next) = (&pair[0], &pair[1]);
+            sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id)
+                        VALUES ('before-restart', $1, 'turn_active', 'discord_channel', 'fixture', '101')")
+                .bind(old.as_str()).execute(&pool).await.unwrap();
+            sync(next).await;
+            let state = channel_snapshot(&pool, 101).await.unwrap();
+            assert_eq!(
+                selection_from(&state).unwrap(),
+                Some((next.clone(), Some(old.clone())))
+            );
+            assert!(answering(&pool, 101, old.as_str()).await.unwrap());
+            assert!(!allows_channel_input(&state, next.as_str()));
+            sqlx::query("DELETE FROM sessions WHERE session_key='before-restart'")
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert!(!answering(&pool, 101, old.as_str()).await.unwrap());
+            finish_switch(&pool, 101, old, next).await.unwrap();
+            assert_eq!(
+                &channel_ai(&pool, 101, 101, next, None).await.unwrap(),
+                next
+            );
+        }
+        channel_ai(&pool, 101, 101, &Claude, Some(&Codex))
+            .await
+            .unwrap();
+        finish_switch(&pool, 101, &Claude, &Codex).await.unwrap();
+        sync(&Claude).await;
+        assert_eq!(
+            channel_selection(&pool, 101).await.unwrap(),
+            Some((Codex, None))
+        );
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
     async fn provider_channels_antigravity_binding_pg() {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -300,6 +357,38 @@ pub async fn channel_ai(
         .map(|(provider, _)| provider)
 }
 
+fn choose_channel_ai(state: &mut Value, current: &ProviderKind, target: &ProviderKind) {
+    if target != current {
+        let previous = channel_provider(state, "previous").unwrap_or_else(|| current.clone());
+        state["previous"] = if &previous == target {
+            Value::Null
+        } else {
+            previous.as_str().into()
+        };
+    }
+    state["provider"] = target.as_str().into();
+    state["after"] = state["consumed"].as_u64().unwrap_or_default().into();
+}
+
+pub(super) async fn change_channel_default(
+    db: &mut PgConnection,
+    id: u64,
+    old: ProviderKind,
+    target: ProviderKind,
+) -> Result<()> {
+    let key = id.to_string();
+    let address = Setting("channel_ai", &key);
+    let saved = address.lock_preference(db).await?;
+    let mut state: Value = serde_json::from_str(saved.as_deref().unwrap_or("{}"))?;
+    let current = selection_from(&state)?.map_or(old, |s| s.0);
+    if current != target {
+        choose_channel_ai(&mut state, &current, &target);
+        address.put(&mut *db, &state.to_string(), true).await?;
+        wake_switch_receiver(db, id).await?;
+    }
+    Ok(())
+}
+
 pub async fn resolve_channel_ai(
     pool: &PgPool,
     id: u64,
@@ -330,11 +419,7 @@ pub async fn resolve_channel_ai(
         .ok_or_else(|| anyhow::anyhow!("invalid channel AI"))?;
     if let Some(target) = change {
         check_channel_choice(&mut *tx, &key, &state, initial, target).await?;
-        if target != &current {
-            state["previous"] = current.as_str().into();
-        }
-        state["provider"] = target.as_str().into();
-        state["after"] = state["consumed"].as_u64().unwrap_or_default().into();
+        choose_channel_ai(&mut state, &current, target);
     }
     let remember_parent = parent != id && state["parent"].as_u64() != Some(parent);
     if remember_parent {
@@ -479,6 +564,14 @@ pub fn allows_channel_input(state: &Value, provider: &str) -> bool {
     state.is_object()
         && state["previous"].is_null()
         && (state["provider"].is_null() || state["provider"] == provider)
+}
+
+pub async fn can_join_turn(pool: &PgPool, channel: u64, provider: &str) -> bool {
+    channel_snapshot(pool, channel).await.is_ok_and(|state| {
+        allows_channel_input(&state, provider)
+            && state["reset"][provider] != true
+            && state["read"][provider]["from"].is_null()
+    })
 }
 
 pub fn selection_from(state: &Value) -> Result<Option<(ProviderKind, Option<ProviderKind>)>> {

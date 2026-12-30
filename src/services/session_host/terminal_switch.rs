@@ -15,7 +15,7 @@ use super::terminal_choice::{
     Mode, Moving as Pending, Restored, SwitchInProgress, changing, choices, switch_mode,
 };
 use super::thread_host::{
-    PolicyHost, begin_move, install_choices, local_child_executor, order, parent_policy,
+    PolicyHost, begin_move, install_choices, local_child_executor, order, parent_policy_for,
     registration, switch_resume, switching,
 };
 use super::thread_launch::{host_of, running_mode};
@@ -228,12 +228,13 @@ impl Switch {
     pub async fn save_first_mode(
         pool: &PgPool,
         channel: u64,
+        provider: &ProviderKind,
         wanted: Mode,
         lookup: impl Future<Output = HostedLookup>,
     ) -> Result<bool, String> {
         let _order = order(channel).await;
         SwitchInProgress::check(channel).map_err(|e| e.to_string())?;
-        if local_child_executor(channel).is_none() {
+        if local_child_executor(channel, provider.as_str()).is_none() {
             return Ok(false);
         }
         match lookup.await {
@@ -299,7 +300,7 @@ impl Switch {
         } else if switch_mode(channel).is_some() {
             return Err(SwitchInProgress.to_string());
         }
-        let now = match parent_policy(channel) {
+        let now = match parent_policy_for(channel, provider.as_str()) {
             PolicyHost::Hosted { endpoint, .. } => endpoint,
             PolicyHost::Unconfigured if wanted.is_some() => {
                 return Err("이 채널에서 대화할 컴퓨터를 `/node`로 선택해 주세요".into());
@@ -460,16 +461,18 @@ impl Outcome {
                 "{engine} 세션이 아직 열리지 않았어요. 다음 글이 전환을 이어 가요."
             ));
         }
-        Some(match parent_policy(self.channel) {
-            PolicyHost::Hosted { endpoint, .. } if endpoint.host == self.host => {
-                format!("터미널 엔진을 {engine}로 바꿨어요.")
-            }
-            PolicyHost::Hosted { endpoint, .. } => format!(
-                "⚠ {engine} 세션을 열지 못했어요. 다음 글은 {}에서 이어 가요.",
-                endpoint.host.label()
-            ),
-            _ => format!("⚠ {engine} 세션을 열지 못했어요."),
-        })
+        Some(
+            match parent_policy_for(self.channel, self.provider.as_str()) {
+                PolicyHost::Hosted { endpoint, .. } if endpoint.host == self.host => {
+                    format!("터미널 엔진을 {engine}로 바꿨어요.")
+                }
+                PolicyHost::Hosted { endpoint, .. } => format!(
+                    "⚠ {engine} 세션을 열지 못했어요. 다음 글은 {}에서 이어 가요.",
+                    endpoint.host.label()
+                ),
+                _ => format!("⚠ {engine} 세션을 열지 못했어요."),
+            },
+        )
     }
 }
 
