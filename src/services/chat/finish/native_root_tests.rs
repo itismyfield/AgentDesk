@@ -1857,7 +1857,7 @@ impl RunningTurn {
         writeln!(self.transcript, "{CLOSE}").unwrap();
     }
 
-    pub(in crate::services::chat) async fn assert_retired(&self, answered: bool) {
+    pub(in crate::services::chat) async fn assert_retired(self, answered: bool) {
         let result = if answered {
             ResultKind::Executed
         } else {

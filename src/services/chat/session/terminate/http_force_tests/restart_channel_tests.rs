@@ -3128,7 +3128,6 @@ fn move_first_post(name: &str, case: FirstPost, expected: usize) {
         assert_notices(&discord, expected);
         turn.assert_retired(matches!(case, FirstPost::Answered))
             .await;
-        drop(turn);
         server.abort();
         node.finish().await;
     });
