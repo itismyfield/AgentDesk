@@ -122,6 +122,11 @@ export default function AgentSetupWizard({
     />
   );
 
+  const warnings = new Set([
+    ...(preview?.errors ?? []).map((error) => error.message),
+    ...(liveValidation?.errors ?? []).map((error) => error.message),
+    ...(liveValidationError ? [liveValidationError] : []),
+  ]);
   const title = mode === "duplicate" ? tr("에이전트 복제", "Duplicate agent") : tr("에이전트 생성", "Create agent");
   const providerHint = providerCatalog.loading
     ? tr("AI 서비스 목록을 불러오는 중이에요.", "Loading providers…")
@@ -427,14 +432,12 @@ export default function AgentSetupWizard({
                       </pre>
                     </div>
                   </div>
-                  {(preview?.errors?.length || liveValidation?.errors?.length) ? (
+                  {warnings.size > 0 ? (
                     <WizardNotice tone="warn" className="mt-3">
                       <div className="text-xs">
                         <div className="font-semibold">{tr("미리 보기 경고", "Preview warnings")}</div>
                         <ul className="mt-1 list-disc pl-5">
-                          {(preview?.errors?.length ? preview.errors : liveValidation?.errors ?? []).map((e, i) => (
-                            <li key={i}>{e.message}</li>
-                          ))}
+                          {[...warnings].map((message) => <li key={message}>{message}</li>)}
                         </ul>
                       </div>
                     </WizardNotice>

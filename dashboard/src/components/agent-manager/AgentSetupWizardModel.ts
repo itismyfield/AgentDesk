@@ -82,6 +82,7 @@ export function useAgentSetupWizardState({
 }: Pick<AgentSetupWizardProps, "open" | "mode" | "sourceAgent" | "onDone">) {
   const [stepIndex, setStepIndex] = useState(0);
   const [draft, setDraft] = useState<WizardDraft>(() => buildDefaultDraft(sourceAgent));
+  const activeDraft = useRef(draft);
   const [preview, setPreview] = useState<api.AgentSetupResponse | null>(null);
   const [liveValidation, setLiveValidation] = useState<api.AgentSetupResponse | null>(null);
   const [liveValidationError, setLiveValidationError] = useState<string | null>(null);
@@ -97,17 +98,17 @@ export function useAgentSetupWizardState({
     if (!open) return;
     setStepIndex(0);
     setDraft(buildDefaultDraft(sourceAgent));
-    setPreview(null);
-    setLiveValidation(null);
-    setLiveValidationError(null);
-    setError(null);
-    setRollback([]);
     setProviderAuto(null);
     setChannelName(null);
     providerTouchedRef.current = false;
   }, [open, sourceAgent]);
 
-  useEffect(() => setPreview(null), [draft]);
+  useEffect(() => {
+    activeDraft.current = draft;
+    setPreview(null);
+    setError(null);
+    setRollback([]);
+  }, [draft]);
 
   useEffect(() => {
     if (!open) return;
@@ -158,12 +159,10 @@ export function useAgentSetupWizardState({
   const readDraft = useEffectEvent(() => draft);
 
   useEffect(() => {
-    if (!open) return;
-    if (!roleValid || !discordValid || !promptValid) {
-      setLiveValidation(null);
-      setLiveValidationError(null);
-      return;
-    }
+    setLiveValidation(null);
+    setLiveValidationError(null);
+    setValidating(false);
+    if (!open || !roleValid || !discordValid || !promptValid) return;
     const snapshot = readDraft();
     let cancelled = false;
     const timer = setTimeout(() => {
@@ -216,8 +215,9 @@ export function useAgentSetupWizardState({
         mode === "duplicate" && sourceAgent
           ? await api.duplicateAgent(sourceAgent.id, buildDuplicateBody(draft, true))
           : await api.setupAgent(buildSetupBody(draft, true));
-      setPreview(setupReport(result));
+      if (activeDraft.current === draft) setPreview(setupReport(result));
     } catch (caught) {
+      if (activeDraft.current !== draft) return;
       setPreview(null);
       setError({ message: caught instanceof Error ? caught.message : String(caught), retry: "preview" });
     } finally {

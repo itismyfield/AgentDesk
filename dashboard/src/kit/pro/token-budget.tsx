@@ -312,6 +312,7 @@ const STYLES = `
   left: 6px;
   right: 6px;
   border-top: 1.5px dashed var(--aui-token-budget-pink);
+  transform: translateY(100%);
   pointer-events: none;
   z-index: 2;
   transition: bottom 240ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -331,6 +332,7 @@ const STYLES = `
 }
 
 .aui-token-budget-bars {
+  position: relative;
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(4px, 1fr);
@@ -619,7 +621,7 @@ export function TokenBudget({
     return text.runDetail(label, modelName, formatTokens(selectedRun.tokens), overBy);
   }, [formatTokens, modelMap, selectedIdx, selectedRun, text, validLimit]);
 
-  const limitPct = validLimit ? Math.min(96, Math.max(6, (validLimit / stats.scaleMax) * 100)) : undefined;
+  const heightPercent = (tokens: number) => Math.max(4, Math.min(100, (tokens / stats.scaleMax) * 100));
 
   return (
     <article className={`aui-token-budget ${className}`.trim()} style={style} aria-label={title}>
@@ -681,19 +683,18 @@ export function TokenBudget({
               }
             }}
           >
-            {limitPct !== undefined && validLimit !== undefined && (
-              <div className="aui-token-budget-limit-line" style={{ bottom: `calc(8px + (100% - 24px) * ${limitPct / 100})` }} aria-hidden="true">
-                <span className="aui-token-budget-limit-tag">{formatTokens(validLimit)}</span>
-              </div>
-            )}
-
             <div className="aui-token-budget-bars">
+              {validLimit !== undefined && (
+                <div className="aui-token-budget-limit-line" style={{ bottom: `${heightPercent(validLimit)}%` }} aria-hidden="true">
+                  <span className="aui-token-budget-limit-tag">{formatTokens(validLimit)}</span>
+                </div>
+              )}
               {validRuns.map((run, idx) => {
                 const modelInfo = run.model ? modelMap.get(run.model) : undefined;
                 const barColor = modelInfo?.color ?? "var(--aui-token-budget-unknown)";
                 const isClipped = run.tokens > stats.scaleMax;
                 const drawnTokens = Math.min(run.tokens, stats.scaleMax);
-                const heightPct = Math.max(4, (drawnTokens / stats.scaleMax) * 100);
+                const heightPct = heightPercent(run.tokens);
                 const overRatio =
                   validLimit && drawnTokens > validLimit
                     ? ((drawnTokens - validLimit) / drawnTokens) * 100

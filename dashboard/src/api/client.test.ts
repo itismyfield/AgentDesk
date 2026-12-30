@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { getAgentConversation, getAgentTurnRecord } from "./agentActivity";
 import {
+  ApiRequestError,
   getAgentDispatchedSessions,
   getAgentTimeline,
   getAgentTranscripts,
@@ -486,8 +487,9 @@ describe("global API error reporting", () => {
       .mockResolvedValueOnce(mockErrorResponse(500, { error: "boom" }))
       .mockResolvedValueOnce(mockErrorResponse(404, { error: "gone" })));
 
-    await expect(request("/api/retried", { maxRetries: 1, suppressErrorToast: true }, z.object({ ok: z.boolean() })))
-      .rejects.toMatchObject({ status: 404, message: "gone" });
+    const result = request("/api/retried", { maxRetries: 1, suppressErrorToast: true }, z.object({ ok: z.boolean() }));
+    await expect(result).rejects.toBeInstanceOf(ApiRequestError);
+    await expect(result).rejects.toMatchObject({ status: 404, message: "gone" });
   });
 
   it("reports unsuppressed API errors to the toast listener", async () => {

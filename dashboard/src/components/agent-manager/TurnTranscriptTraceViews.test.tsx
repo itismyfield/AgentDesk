@@ -71,6 +71,17 @@ const byTestId = (id: string) =>
   container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 
 describe("TurnTranscriptPanel trace views & token budget integration", () => {
+  it("aligns the reference line with the top of a turn at the token limit", async () => {
+    getAgentTranscripts.mockResolvedValue([
+      makeTranscript("at-limit", "2026-11-28T13:10:00Z", 100, { user_message: "a".repeat(128_000) }),
+    ]);
+    await act(async () => root.render(<TurnTranscriptPanel source={{ type: "agent", id: "agent-1" }} tr={trEn} isKo={false} />));
+    const bars = byTestId("turn-transcript-token-budget")!.querySelector(".aui-token-budget-bars")!;
+    const line = bars.querySelector<HTMLElement>(".aui-token-budget-limit-line");
+    expect(line).not.toBeNull();
+    expect(line!.style.bottom).toBe(bars.querySelector<HTMLElement>(".aui-token-budget-bar")!.style.height);
+  });
+
   it("offers timing and calls only, keeps payloads and errors in the step list, and supports ko/en + 44px tabs", async () => {
     const sampleTranscripts: SessionTranscript[] = [
       makeTranscript("turn-rich", "2026-11-28T13:10:00Z", 80_000, {
