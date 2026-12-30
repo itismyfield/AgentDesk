@@ -45,7 +45,7 @@ pub(super) async fn discord_stop(
         &forward,
         &axum::http::HeaderMap::new(),
         &id,
-        &serde_json::json!({"force": false, "discord_stop_ms": chrono::Utc::now().timestamp_millis()}),
+        &serde_json::json!({"force": false, "discord_stop": true}),
     )
     .await;
     match answer {

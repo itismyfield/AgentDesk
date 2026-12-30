@@ -332,6 +332,29 @@ fn codex_user_record(texts: &[&str], kinds: Option<&[&str]>) -> serde_json::Valu
 }
 
 #[test]
+fn codex_abort_marker_is_context_but_a_user_quoting_it_is_a_prompt() {
+    let marker =
+        "<turn_aborted>\nThe user interrupted the previous turn on purpose.\n</turn_aborted>";
+    let extract = |text: &[&str], kinds: Option<&[&str]>| {
+        extract_codex_rollout_user_prompt(&codex_user_record(text, kinds))
+    };
+    assert_eq!(extract(&[marker], Some(&["generic.turn_aborted"])), None);
+    assert_eq!(extract(&[marker], None), None);
+    assert_eq!(
+        extract(&[marker], Some(&["user.text"])).as_deref(),
+        Some(marker)
+    );
+    assert!(
+        extract(
+            &[marker, "why?"],
+            Some(&["generic.turn_aborted", "user.text"])
+        )
+        .is_some()
+    );
+    assert!(extract(&[marker, "why?"], None).is_some());
+}
+
+#[test]
 fn codex_agents_md_context_record_is_not_a_user_prompt() {
     let agents =
         "# AGENTS.md instructions\n\n<INSTRUCTIONS>\n# Global\n\n- dummy rule\n</INSTRUCTIONS>";

@@ -129,48 +129,49 @@ impl HostedRun for CoreExecution {
         aborted: &dyn Fn() -> Option<bool>,
     ) -> Result<(HostMutation, usize), HostError> {
         use crate::services::tui_input::writer_lease;
-        let Some(end) = until.filter(|_| self.session().kind == super::HostKind::HerdrCore) else {
-            let mutation = match CoreExecution::interrupt(self)? {
-                InterruptOutcome::Refused(why) => HostMutation::Refused(why),
-                InterruptOutcome::Indeterminate(why) => HostMutation::Indeterminate(why),
-                _ => HostMutation::Confirmed,
-            };
-            return Ok((mutation, 0));
-        };
-        let _pin = self.cancel_pin.lock().take().ok_or(HostError::Timeout)?;
-        let left = || end.saturating_duration_since(Instant::now());
-        let host = self.host();
-        let send = |command| host.codex_stop_input(self.session(), command, left());
-        let before = self.command_count();
-        if aborted() != Some(false) || left().is_zero() {
-            return Err(HostError::Timeout);
-        }
-        let esc = send(false)?;
-        let ready = || match aborted() {
-            None => Ok(false),
-            Some(true) if self.rests() => Ok(true),
-            _ => Err(()),
-        };
-        if esc != HostMutation::Confirmed || wait(left(), ready) != Ok(true) {
-            return Ok((esc, 0));
-        }
-        let sent = writer_lease::content(self.session().kind.as_str(), &self.writer(), || {
-            Ok(self.rests()
-                && aborted() == Some(true)
-                && !left().is_zero()
-                && send(true) == Ok(HostMutation::Confirmed))
-        });
-        let Some(n) = before.filter(|n| *n > 0 && sent == Ok(true)) else {
-            return Ok((esc, 0));
-        };
-        let stopped = wait(left().min(Duration::from_millis(500)), || {
-            match self.command_count() {
-                Some(0) => Ok(n),
-                Some(remaining) => Err(n.saturating_sub(remaining)),
-                None => Ok(0),
+        use InterruptOutcome::{Exited, Indeterminate, Refused};
+        let watch = until.filter(|_| self.session().kind == super::HostKind::HerdrCore);
+        let before = watch.and_then(|_| self.command_count());
+        let mut stopped = 0;
+        let outcome = self.interrupt_then(|outcome| {
+            let Some(end) = watch else { return };
+            let left = || end.saturating_duration_since(Instant::now());
+            if matches!(outcome, Refused(_) | Indeterminate(_) | Exited) || left().is_zero() {
+                return;
             }
-        });
-        Ok((esc, stopped.unwrap_or_else(|partial| partial)))
+            let ready = || match aborted() {
+                None => Ok(false),
+                Some(true) if self.rests() => Ok(true),
+                _ => Err(()),
+            };
+            if wait(left(), ready) != Ok(true) {
+                return;
+            }
+            let sent = writer_lease::content(self.session().kind.as_str(), &self.writer(), || {
+                Ok(self.rests()
+                    && aborted() == Some(true)
+                    && !left().is_zero()
+                    && self.host().codex_stop_input(self.session(), left())
+                        == Ok(HostMutation::Confirmed))
+            });
+            let Some(n) = before.filter(|n| *n > 0 && sent == Ok(true)) else {
+                return;
+            };
+            stopped = wait(left().min(Duration::from_millis(500)), || {
+                match self.command_count() {
+                    Some(0) => Ok(n),
+                    Some(remaining) => Err(n.saturating_sub(remaining)),
+                    None => Ok(0),
+                }
+            })
+            .unwrap_or_else(|partial| partial);
+        })?;
+        let esc = match outcome {
+            Refused(why) => HostMutation::Refused(why),
+            Indeterminate(why) => HostMutation::Indeterminate(why),
+            _ => HostMutation::Confirmed,
+        };
+        Ok((esc, stopped))
     }
 
     fn enter(&self, command: &str) -> InputRun {

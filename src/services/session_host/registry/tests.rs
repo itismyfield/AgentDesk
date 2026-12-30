@@ -141,7 +141,10 @@ fn a_program_that_took_the_place_of_the_recorded_one_gets_no_input() {
         core.world().pid = Some(std::os::unix::process::parent_id());
         let sent = running.submit("남의 화면").map(|ack| ack.mutation);
         let pressed = running.press(&[HostKey::Enter]);
-        let stopped = HostedRun::interrupt(running);
+        let stopped = HostedRun::interrupt(running, None, &|| None).map(|(mutation, n)| {
+            assert_eq!(n, 0);
+            mutation
+        });
         for taken in [sent, pressed, stopped] {
             let refused = matches!(taken, Ok(HostMutation::Refused(_)));
             assert!(refused, "{:?}: {taken:?}", core.kind());
@@ -212,7 +215,10 @@ fn cancel_pin_excludes_other_writes_until_it_is_consumed_or_dropped() {
         assert!(core.world().sessions[0].keys.is_empty());
 
         assert!(HostedRun::pin_cancel(running, Duration::ZERO));
-        assert_eq!(HostedRun::interrupt(running), Ok(HostMutation::Confirmed));
+        assert_eq!(
+            HostedRun::interrupt(running, None, &|| None),
+            Ok((HostMutation::Confirmed, 0))
+        );
         assert_eq!(
             running.press(&[HostKey::CtrlU]),
             Ok(HostMutation::Confirmed)

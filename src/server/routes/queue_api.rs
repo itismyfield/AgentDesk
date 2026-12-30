@@ -7,6 +7,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::time::Instant;
 
 use super::AppState;
 use super::respond::{POOL_UNAVAILABLE, Reply, ok};
@@ -39,6 +40,14 @@ fn names_home_stop_envelope(body: &Value) -> bool {
     FIELDS.iter().any(|key| body.get(*key).is_some())
 }
 
+fn forwarded_discord_stop(headers: &HeaderMap, body: &Value, targeted: bool) -> Option<Instant> {
+    (body["discord_stop"] == true
+        && crate::services::session_forwarding::is_forwarded_request(headers)
+        && !targeted
+        && body.get("expected_message_id").is_none())
+    .then(crate::services::queue::codex_stop_deadline)
+}
+
 pub async fn cancel_turn(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -57,16 +66,7 @@ pub async fn cancel_turn(
     CANCEL_SERVICE_ENTRIES.with(|count| count.set(count.get() + 1));
     let force = resolve_cancel_force(query.force, &body);
     let fence = StopFence::from_body(&body).map_err(AppError::bad_request)?;
-    let until = parsed["discord_stop_ms"]
-        .as_i64()
-        .filter(|_| {
-            crate::services::session_forwarding::is_forwarded_request(&headers)
-                && fence.is_none()
-                && parsed.get("expected_message_id").is_none()
-        })
-        .and_then(|at| chrono::Utc::now().timestamp_millis().checked_sub(at))
-        .filter(|age| (0..4000).contains(age))
-        .map(|age| std::time::Instant::now() + std::time::Duration::from_millis(4000 - age as u64));
+    let until = forwarded_discord_stop(&headers, &parsed, force || fence.is_some());
     let expected = expected_message(parsed)?;
     if force && (fence.is_some() || expected.is_some()) {
         return Err(AppError::bad_request("delegation_stop_cannot_force"));
@@ -194,7 +194,6 @@ pub async fn get_watcher_state(
 
 #[cfg(test)]
 mod cancel_queue_preserve_pg_tests {
-
     use std::sync::Arc;
 
     use crate::domain::ids::ChannelId;
@@ -214,6 +213,28 @@ mod cancel_queue_preserve_pg_tests {
 
     const AUTH_TOKEN: &str = "cancel-queue-preserve-test-token";
     const QUEUED_TEXT: &str = "the instruction #5176 threw away";
+
+    #[test]
+    fn only_forwarded_discord_stops_start_a_local_command_deadline() {
+        use super::{HeaderMap, forwarded_discord_stop};
+        use serde_json::json;
+        let mut headers = HeaderMap::new();
+        let stop = json!({"discord_stop": true});
+        assert!(forwarded_discord_stop(&headers, &stop, false).is_none());
+        headers.insert("x-agentdesk-forwarded-by", "sender".parse().unwrap());
+        let now = std::time::Instant::now();
+        let end = forwarded_discord_stop(&headers, &stop, false).unwrap();
+        assert!(end >= now + std::time::Duration::from_secs(4));
+        assert!(forwarded_discord_stop(&headers, &stop, true).is_none());
+        for other in [
+            json!({}),
+            json!({"discord_stop": false}),
+            json!({"discord_stop_ms": i64::MAX}),
+            json!({"discord_stop": true, "expected_message_id": "7"}),
+        ] {
+            assert!(forwarded_discord_stop(&headers, &other, false).is_none());
+        }
+    }
 
     async fn registered_app(
         pool: &sqlx::PgPool,

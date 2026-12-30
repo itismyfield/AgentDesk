@@ -4,7 +4,7 @@ use std::io::{BufRead, Seek};
 use std::os::unix::fs::MetadataExt;
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::domain::provider::ProviderKind;
 
@@ -73,7 +73,7 @@ pub(super) fn user_command(reason: &str) -> bool {
 }
 
 pub(super) fn command_deadline(provider: &ProviderKind) -> Option<Instant> {
-    (*provider == ProviderKind::Codex).then(|| Instant::now() + Duration::from_secs(4))
+    (*provider == ProviderKind::Codex).then(crate::services::queue::codex_stop_deadline)
 }
 
 #[cfg(unix)]
@@ -267,11 +267,13 @@ impl CodexStopTurnIdentity {
         Some(aborted)
     }
 
-    pub(super) fn recheck(&self, nonce: &str, pane: &dyn CodexPane) -> Result<(), HostedNotSent> {
-        if self.current()?.stopped(nonce) {
+    pub(super) fn recheck(&self, nonce: &str, pane: &dyn CodexPane) -> Result<Self, HostedNotSent> {
+        let now = self.current()?;
+        if now.stopped(nonce) {
             return Err(HostedNotSent::Unobserved);
         }
-        status_readable(pane)
+        status_readable(pane)?;
+        Ok(now)
     }
 
     pub(super) fn is_own(

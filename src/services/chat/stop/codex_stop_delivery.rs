@@ -18,6 +18,7 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecor
 use crate::domain::provider::ProviderKind;
 use crate::services::agents::turn::AgentHostedStop;
 use crate::services::chat::native_owners::control::{self, Authority, ControlTurn};
+use crate::services::codex_tui::input::wait_with_composer_mutation_lock;
 use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_claude_interrupt::{
     ClaudeInterruptDeliveryGuard, HostedSubmission, LateStop, hosted_stop_settlement_available,
@@ -57,14 +58,11 @@ impl TurnIdentity {
 
 fn interrupt(
     target: &dyn HostedRun,
-    identity: Option<&TurnIdentity>,
+    turn: Option<&CodexStopTurnIdentity>,
     until: Option<Instant>,
     current: impl Fn() -> bool,
 ) -> HostedDelivery {
-    let watch = until.and_then(|end| {
-        let TurnIdentity::Codex(turn) = identity? else {
-            return None;
-        };
+    let watch = until.zip(turn).and_then(|(end, turn)| {
         use crate::services::codex_tui::rollout_index::read_rollout_session_meta;
         let meta = read_rollout_session_meta(&turn.path)?;
         if !meta.is_tui_compatible() || meta.cli_version.as_deref() != Some("0.180.0") {
@@ -236,7 +234,7 @@ pub(super) async fn stop_restarted(
                     if !now.starts_at(receipt.row) {
                         return Err(Refused("foreign_prompt"));
                     }
-                    return Ok(Some(now));
+                    return Ok((Some(now), None));
                 }
                 TurnIdentity::Codex(turn) => turn,
             };
@@ -273,19 +271,17 @@ pub(super) async fn stop_restarted(
                     return Err(Refused("foreign_prompt"));
                 }
             }
-            Ok(None)
+            Ok((None, Some(now)))
         };
         let write = || {
-            let first = match check() {
+            let (first, _) = match check() {
                 Ok(snapshot) => snapshot,
                 Err(verdict) => return verdict,
             };
             if !session_cancel_enabled() || !hosted_stop_settlement_available() {
                 return Refused("disabled");
             }
-            if !target.pin_cancel(until.map_or(target.cancel_wait(), |end| {
-                end.saturating_duration_since(Instant::now())
-            })) {
+            if !target.pin_cancel(target.cancel_wait()) {
                 return Refused("pin");
             }
             #[cfg(any(test, feature = "test-support"))]
@@ -294,26 +290,28 @@ pub(super) async fn stop_restarted(
             {
                 action();
             }
-            let recheck = check().and_then(|now| {
+            let recheck = check().and_then(|(now, turn)| {
                 if first.zip(now).is_some_and(|(a, b)| !a.same_turn(&b)) || !current() {
                     return Err(Refused("recheck"));
                 }
                 session_cancel_enabled()
-                    .then_some(())
+                    .then_some(turn)
                     .ok_or(Refused("disabled"))
             });
-            if let Err(verdict) = recheck {
-                target.drop_pin();
-                return verdict;
-            }
             let bound = || holder(id) && current();
-            Stop(match interrupt(&*target, Some(&identity), until, bound) {
-                HostedDelivery::NotSent(why) => HostedStop::Refused(why),
-                delivery => HostedStop::Requested(delivery),
-            })
+            match recheck {
+                Ok(turn) => Stop(match interrupt(&*target, turn.as_ref(), until, bound) {
+                    HostedDelivery::NotSent(why) => HostedStop::Refused(why),
+                    delivery => HostedStop::Requested(delivery),
+                }),
+                Err(verdict) => {
+                    target.drop_pin();
+                    verdict
+                }
+            }
         };
         if until.is_some() {
-            crate::services::codex_tui::input::try_with_composer_mutation_lock(&logical, write)
+            wait_with_composer_mutation_lock(&logical, target.cancel_wait(), write)
                 .unwrap_or(Refused("composer"))
         } else {
             write()
@@ -849,10 +847,8 @@ fn deliver(
         if let Some(action) = test_hooks::AFTER_IDENTITY.lock().unwrap().take() {
             action();
         }
-        let started = std::time::Instant::now();
-        let wait = until.map_or(target.cancel_wait(), |end| {
-            end.saturating_duration_since(started)
-        });
+        let wait = target.cancel_wait();
+        let started = Instant::now();
         let remaining = || wait.saturating_sub(started.elapsed());
         let write = || {
             let submission = state.submission.lock().unwrap_or_else(|e| e.into_inner());
@@ -914,20 +910,22 @@ fn deliver(
                 target.drop_pin();
                 return Err(Identity);
             }
-            if let Some(TurnIdentity::Codex(turn)) = &identity {
+            let turn = if let Some(TurnIdentity::Codex(turn)) = &identity {
                 #[cfg(all(any(test, feature = "test-support"), unix))]
                 if let Some(action) = test_hooks::AFTER_CODEX_PIN.lock().unwrap().take() {
                     action();
                 }
-                if let Err(reason) = turn.recheck(nonce, &*target) {
-                    target.drop_pin();
-                    return Err(reason);
-                }
+                let now = turn
+                    .recheck(nonce, &*target)
+                    .inspect_err(|_| target.drop_pin())?;
                 if !source_current() {
                     target.drop_pin();
                     return Err(Identity);
                 }
-            }
+                Some(now)
+            } else {
+                None
+            };
             if !held() {
                 target.drop_pin();
                 return Err(Holder);
@@ -938,7 +936,7 @@ fn deliver(
             }
             attempted.store(true, Ordering::Release);
             let current = || held() && source_current();
-            let result = match interrupt(&*target, identity.as_ref(), until, current) {
+            let result = match interrupt(&*target, turn.as_ref(), until, current) {
                 HostedDelivery::NotSent(why) => Err(why),
                 delivery => Ok(delivery),
             };
@@ -964,12 +962,7 @@ fn deliver(
                 )
             }
             ProviderKind::Codex => {
-                crate::services::codex_tui::input::wait_with_composer_mutation_lock(
-                    logical,
-                    remaining(),
-                    write,
-                )
-                .ok_or(Gate)?
+                wait_with_composer_mutation_lock(logical, remaining(), write).ok_or(Gate)?
             }
             _ => Err(NotAdmitted),
         }
