@@ -19,14 +19,14 @@ import type { FormData } from "./types";
 
 const agentFormSchema = z.object({
   name: z.string().trim().min(1, "required"),
-  name_ko: z.string(), name_ja: z.string(), name_zh: z.string(),
+  name_ko: z.string(),
   cli_provider: z.string().trim().min(1, "required"),
   avatar_emoji: z.string().trim().min(1, "required"),
   personality: z.string(), prompt_content: z.string(), auto_commit: z.boolean(),
 });
 
 type AgentFormValues = z.infer<typeof agentFormSchema>;
-type TextKey = "name" | "name_ko" | "name_ja" | "name_zh" | "personality";
+type TextKey = "name" | "name_ko" | "personality";
 
 export default function AgentFormModal({
   locale, tr, form, isEdit, agentId, saving, pending, onRetry, onSave, onClose,
@@ -102,8 +102,6 @@ export default function AgentFormModal({
             <h3 id="agent-form-basic" className="m-0 text-xs font-medium text-(--fg-muted)">{tr("기본 정보", "Basics")}</h3>
             <TextField id="agent-name" label={<>{tr("영문 이름", "Name")} <span className="text-(--err)">*</span></>} placeholder="DORO" data-autofocus error={errors.name ? tr("영문 이름을 적어 주세요.", "Enter a name.") : undefined} {...text("name")} />
             {locale.startsWith("ko") && <TextField id="agent-name-ko" label={tr("한글 이름", "Korean name")} placeholder="도로롱" {...text("name_ko")} />}
-            {locale.startsWith("ja") && <TextField id="agent-name-ja" label={tr("일본어 이름", "Japanese name")} placeholder="ドロロン" {...text("name_ja")} />}
-            {locale.startsWith("zh") && <TextField id="agent-name-zh" label={tr("중국어 이름", "Chinese name")} placeholder="多罗隆" {...text("name_zh")} />}
             <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-3">
               <div>
                 <label htmlFor="agent-emoji" className="mb-1.5 block text-[13px] font-medium text-(--fg)">{tr("아이콘", "Icon")}</label>
