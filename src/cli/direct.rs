@@ -156,7 +156,7 @@ pub(super) fn prepare_runner(
         let settings =
             verify_runner_database(&request, options, config.cluster.lease_ttl_secs).await?;
         install_runner_config(&path, &mut config, &settings)?;
-        settings.report_missing().await;
+        settings.report_missing(&request.runner_id).await;
         Ok(())
     })?;
     println!(
