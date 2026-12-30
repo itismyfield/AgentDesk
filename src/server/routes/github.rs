@@ -474,10 +474,10 @@ pub async fn sync_repo(
             "repo '{repo_id}' not registered"
         )));
     }
-    if !github::gh_available() {
+    if !github::gh_available().await {
         return Err(gh_unavailable());
     }
-    let issues = github::sync::fetch_issues(&repo_id).map_err(|e| {
+    let issues = github::sync::fetch_issues(&repo_id).await.map_err(|e| {
         AppError::new(
             StatusCode::BAD_GATEWAY,
             ErrorCode::Internal,

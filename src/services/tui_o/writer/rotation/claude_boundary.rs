@@ -32,7 +32,7 @@ impl<B: BindingEvents> Sources<B> {
             .map_err(halted("explicit boundary refinement"))
     }
 
-    pub(super) fn reevaluate_boundaries<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+    pub(super) async fn reevaluate_boundaries<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
         deriver: &mut UnitDeriver,
@@ -62,8 +62,9 @@ impl<B: BindingEvents> Sources<B> {
         #[cfg(all(any(test, feature = "test-support"), unix))]
         boundary_pause("snapshot");
         for link in pending {
-            let Some((from, evidence)) =
-                self.boundary_proof(writer, &link, &events, deriver, replay)?
+            let Some((from, evidence)) = self
+                .boundary_proof(writer, &link, &events, deriver, replay)
+                .await?
             else {
                 continue;
             };
@@ -96,13 +97,14 @@ impl<B: BindingEvents> Sources<B> {
             }
             self.rotation = writer.store().rotation().map_err(halted("rotation"))?;
             if replay {
-                self.replay_boundary(writer, deriver, owed, &link.source)?;
+                self.replay_boundary(writer, deriver, owed, &link.source)
+                    .await?;
             }
         }
         Ok(())
     }
 
-    fn boundary_proof<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+    async fn boundary_proof<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
         link: &SourceLink,
@@ -163,46 +165,65 @@ impl<B: BindingEvents> Sources<B> {
         if !drained || child.captured_through > LINEAGE_SCAN_CAP_BYTES {
             return Ok(None);
         }
-        if if child.retired {
-            !cfg!(unix)
-                || Fingerprint::path(&child.source).is_err()
-                || self
-                    .verified_spooled_prefix(
+        let cuts = projection.cuts(&candidate.parent, parent_through);
+        let restart = crate::services::tui_o::store::restart_end::subscribe(self.channel);
+        let child_file = Fingerprint::path(&child.source).ok();
+        if child.retired {
+            if !cfg!(unix)
+                || child_file.is_none()
+                || !matches!(
+                    self.read_lineage(
                         writer.store(),
                         &child.source,
-                        child.captured_through,
-                        &child.prefix_hash,
-                        &[],
+                        (
+                            child.captured_through,
+                            child.prefix_hash.clone(),
+                            Vec::new()
+                        ),
+                        true,
+                        true,
+                        None
                     )
-                    .is_none()
+                    .await?,
+                    std::task::Poll::Ready(Some(_))
+                )
+            {
+                return Ok(None);
+            }
         } else {
-            !verified_first(&child.source) || reopen(&child).is_err()
-        } {
-            return Ok(None);
+            let cursor = child.clone();
+            if !tokio::task::spawn_blocking(move || {
+                verified_first(&cursor.source) && reopen(&cursor).is_ok()
+            })
+            .await
+            .map_err(|error| halt(format!("child scan: {error}")))?
+            {
+                return Ok(None);
+            }
         }
-        let cuts = projection.cuts(&candidate.parent, parent_through);
         let live_parent = parent.retired
             && replay
             && !child.retired
             && self.native.is_some()
             && writer.store().has_partial_spool(&candidate.parent);
-        let lineage = if parent.retired && !live_parent {
-            self.verified_spooled_prefix(
+        let std::task::Poll::Ready(lineage) = self
+            .read_lineage(
                 writer.store(),
                 &candidate.parent,
-                parent_through,
-                &parent_hash,
-                &cuts,
+                (parent_through, parent_hash.clone(), cuts),
+                parent.retired && !live_parent,
+                true,
+                None,
             )
-        } else {
-            fork_lineage::verified(
-                self.provider,
-                &candidate.parent,
-                parent_through,
-                &parent_hash,
-                &cuts,
-            )
+            .await?
+        else {
+            return Ok(None);
         };
+        if restart.has_changed().unwrap_or(true)
+            || child_file != Fingerprint::path(&child.source).ok()
+        {
+            return Ok(None);
+        }
         let Some(lineage) = lineage else {
             if live_parent && renumbered::source_missing(&candidate.parent) {
                 return Err(renumbered::halt_if_missing(
@@ -300,7 +321,11 @@ impl<B: BindingEvents> Sources<B> {
         }))
     }
 
-    pub fn capture<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+    pub(in crate::services::tui_o::writer) async fn capture_async<
+        P: DiscordPort,
+        L: DeliveryLease,
+        A: AlarmSink,
+    >(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
         deriver: &mut UnitDeriver,
@@ -313,14 +338,14 @@ impl<B: BindingEvents> Sources<B> {
         #[cfg(all(any(test, feature = "test-support"), unix))]
         boundary_pause("capture");
         for source in std::mem::take(&mut self.refined) {
-            self.replay_boundary(writer, deriver, owed, &source)?;
+            self.replay_boundary(writer, deriver, owed, &source).await?;
         }
         self.flush(writer)?;
         let mut evaluated = HashSet::new();
         let mut left: Vec<usize> = (0..self.readers.len()).collect();
         while let Some(at) = left.iter().position(|&index| !self.held(index)) {
             let index = left.remove(at);
-            self.capture_one(writer, deriver, owed, index)?;
+            self.capture_one(writer, deriver, owed, index).await?;
             let reader = &self.readers[index];
             if self.rotation.successors.contains_key(&reader.key)
                 && self
@@ -330,15 +355,18 @@ impl<B: BindingEvents> Sources<B> {
                     .is_some_and(|link| link.hot_candidate.is_some())
             {
                 let source = reader.source.clone();
-                self.reevaluate_boundaries(writer, deriver, owed, true, |s| *s == source)?;
+                self.reevaluate_boundaries(writer, deriver, owed, true, |s| *s == source)
+                    .await?;
                 evaluated.insert(source);
             }
         }
         self.reevaluate_boundaries(writer, deriver, owed, true, |source| {
             !evaluated.contains(source)
-        })?;
+        })
+        .await?;
         self.flush(writer)?;
         self.reconcile_boundary_pending(writer, deriver, owed, false)
+            .await
     }
 
     fn held(&self, index: usize) -> bool {
@@ -398,7 +426,7 @@ thread_local! {
     static BOUNDARY_PAUSE: std::cell::RefCell<Option<BoundaryPause>> = const { std::cell::RefCell::new(None) };
 }
 #[cfg(all(any(test, feature = "test-support"), unix))]
-fn boundary_pause(point: &str) {
+pub(super) fn boundary_pause(point: &str) {
     let pause = BOUNDARY_PAUSE.with(|slot| {
         let mut slot = slot.borrow_mut();
         if slot.as_ref().is_some_and(|(at, _)| *at == point) {
