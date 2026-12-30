@@ -32,6 +32,12 @@ use crate::services::tui_o::store::tool_card_switch::Level;
 use crate::services::tui_o::writer::{ActivityTools, render_activity_thought};
 use crate::services::turn_summary_line::{self, Footer, Model, Outcome, quota::Quota};
 
+fn notice_text(raw: &str) -> String {
+    crate::domain::tool_summary::permission_text(raw, &mut Default::default())
+        .replace('@', "@\u{200b}")
+        .replace("://", ":/\u{200b}/")
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Cost {
     pub amount: f64,
@@ -774,8 +780,8 @@ impl TurnOutput {
                             .and_then(Value::as_str)
                             .or(tool.command.as_deref())
                             .filter(|s| s.chars().count() <= 900 && !s.contains('`'))
-                            .and_then(crate::domain::tool_summary::permission_text)
-                            .map(|(s, _)| format!("`{}`", s.replace(['\n', '\r'], " ")))
+                            .map(notice_text)
+                            .map(|s| format!("`{}`", s.replace(['\n', '\r'], " ")))
                             .unwrap_or_else(|| "(명령 내용을 확인할 수 없어요)".into());
                         self.body.push_str(&format!(
                             "\nClaude가 안전 검사에서 다음 명령을 거절했어요. {command}\n"
