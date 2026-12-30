@@ -389,6 +389,7 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
                 "claude",
                 CHANNEL,
                 "interrupted",
+                crate::services::turn_summary_line::INTERRUPTED_MARK,
             )
             .await
             .unwrap();

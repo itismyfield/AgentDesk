@@ -1610,20 +1610,24 @@ async fn autonomous_end_uses_the_provider_signal_not_silence() {
 
 #[tokio::test]
 async fn official_permissions_wait_for_one_decision_on_the_current_call() {
-    for dialect in Dialect::ALL {
+    for (dialect, reject) in Dialect::ALL
+        .into_iter()
+        .map(|d| (d, "reject"))
+        .chain([(Dialect::Codex, "cancel")])
+    {
         within(async {
             let mut stream = Stream::start(dialect).await;
             let request = stream.relay.request(None);
             let (done, seen) = stream.turn(request, async |agent: &mut Agent| {
                 let id = agent.open().await;
                 for (index, kind, pick, expected) in [
-                    (1, "execute", "deny", "reject"),
+                    (1, "execute", "deny", reject),
                     (2, "switch_mode", "allow", "allow-once"),
                     (3, "edit", "allow", "allow-once"),
                 ] {
                     let sid = agent.session();
                     let mut options = vec![json!({"optionId":"allow-once","kind":"allow_once"}),
-                                           json!({"optionId":"reject","kind":"reject_once"})];
+                        json!({"optionId":reject,"kind":"reject_once"})];
                     if index == 1 {
                         options.push(json!({"optionId":"exit-plan-bypass","kind":"allow_always"}));
                     }
@@ -1644,6 +1648,10 @@ async fn official_permissions_wait_for_one_decision_on_the_current_call() {
                     let frame = agent.frame().await;
                     assert_eq!(frame["id"], index);
                     assert_eq!(frame["result"]["outcome"]["optionId"], expected);
+                    if expected == "cancel" {
+                        agent.reply(id, json!({"stopReason":"cancelled"})).await;
+                        return;
+                    }
                 }
                 let sid = agent.session();
                 agent.peer.send(json!({"jsonrpc":"2.0","method":"session/request_permission","id":"empty",
@@ -1655,6 +1663,11 @@ async fn official_permissions_wait_for_one_decision_on_the_current_call() {
                 agent.end(id).await;
             }).await;
             done.unwrap();
+            if reject == "cancel" {
+                let prompt = snapshot(&stream.relay, stream.relay.key);
+                assert_eq!(seal(stream.root.path(), &prompt, None).0, TerminalOutcome::Cancelled);
+                return;
+            }
             assert_eq!(stream.replies(), 4);
             let body = seen.terminal.unwrap();
             assert!(body.contains("finished") && body.matches("요청을 거절했어요").count() == 1, "{body}");
@@ -1855,7 +1868,7 @@ async fn agy_compact_posts_confirmation_after_empty_end_turn() {
     .await;
 }
 
-const STOPPED: &str = "답변을 멈췄어요. 따로 하실 일은 없어요.";
+const STOPPED: &str = "답변을 멈췄어요. 실행 중이던 명령은 남아 있을 수 있어요.";
 const UNKNOWN: &str = "-# 답변 실행 실패\n답을 끝까지 받지 못했어요. 잠시 뒤 다시 보내 주세요.";
 const LIMIT: &str = "-# 답변 실행 실패\n계정 사용량 한도에 도달했어요.\n\
     한도가 재설정될 때까지 기다리거나, 사용 가능한 다른 계정으로 전환해 주세요.";
@@ -1928,6 +1941,36 @@ async fn a_user_stop_survives_disconnect_and_finishes_once() {
 const INTERRUPTED: &str = "작업이 끝나 답변이 멈췄어요. 이어서 진행하려면 새 글을 보내 주세요.";
 
 #[tokio::test]
+async fn a_cancel_accepted_by_a_legacy_relay_still_marks_a_user_stop() {
+    use crate::services::agy_acp::relay::{Action, Controller, Direction};
+    within(async {
+        let mut stream = Stream::start(Dialect::Claude).await;
+        let key = stream.relay.key;
+        let (dir, header) = stream.source();
+        let request = stream.relay.request(None);
+        let mut seen = Observation::default();
+        let id = tokio::select! {
+            _ = prompt_recorded(&stream.relay.launch, request, (stream.gate.as_ref(), stream.epoch), &mut seen) => panic!("ended before cancel"),
+            id = stream.agent.open() => id,
+        };
+        let mut old = Controller::attach(&dir, &header).await.unwrap();
+        let cause = old.intent(json!({"kind":"recorded_cancel","prompt":id})).await.unwrap();
+        let session = stream.agent.session();
+        let cancel = json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}});
+        old.accept(Action {
+            key: format!("cancel:{}", output::prompt_action(key)), cause: cause.start,
+            direction: Direction::Notification, raw: format!("{cancel}\n").into_bytes(),
+            rpc_id: None, members: vec![],
+        }).await.unwrap();
+        assert_eq!(stream.agent.frame().await, cancel);
+        stream.agent.reply(id, json!({"stopReason":"cancelled"})).await;
+        until(|| snapshot(&stream.relay, key).interruption().is_some()).await;
+        let prompt = snapshot(&stream.relay, key);
+        assert_eq!(seal(stream.root.path(), &prompt, None).0, TerminalOutcome::Cancelled);
+    }).await;
+}
+
+#[tokio::test]
 async fn stopped_turn_keeps_its_partial_body() {
     let stopped = json!({"stopReason": "cancelled"});
     for dialect in [Dialect::Claude, Dialect::Codex] {
@@ -1943,11 +1986,14 @@ async fn stopped_turn_keeps_its_partial_body() {
         ] {
             let (outcome, journal, to_post) =
                 sealed(dialect, updates, stopped.clone(), Some(11)).await;
-            assert_eq!(outcome, TerminalOutcome::Cancelled);
+            assert_eq!(outcome, TerminalOutcome::Failed);
             let cards = journal["live"]["cards"].to_string();
             assert_eq!(cards.contains("before"), updates.len() > 1, "{cards}");
             let (text, footer) = shown(&journal);
-            assert_eq!((text, footer.lines().next()), (Some(body), Some(STOPPED)));
+            assert_eq!(
+                (text, footer.lines().next()),
+                (Some(body), Some(INTERRUPTED))
+            );
             assert!(footer.contains("\n-# 작업 정보 · 11초"), "{footer}");
             assert_eq!(to_post, unposted);
             let (outcome, journal, to_post) = sealed(dialect, updates, Value::Null, None).await;
