@@ -403,6 +403,17 @@ fn reason_aggregation_and_human_checks_preserve_safety_restrictions() {
 }
 
 async fn health_detail(registry: std::sync::Arc<HealthRegistry>, pool: &sqlx::PgPool) -> Value {
+    let request = axum::http::Request::get("/health/detail")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    doctor_api(registry, pool, request).await.1
+}
+
+async fn doctor_api(
+    registry: std::sync::Arc<HealthRegistry>,
+    pool: &sqlx::PgPool,
+    mut request: axum::http::Request<axum::body::Body>,
+) -> (axum::http::StatusCode, Value) {
     use tower::ServiceExt;
     let tx = crate::eventbus::new_broadcast();
     let app = crate::server::routes::api_router_with_pg(
@@ -412,18 +423,15 @@ async fn health_detail(registry: std::sync::Arc<HealthRegistry>, pool: &sqlx::Pg
         Some(registry),
         Some(pool.clone()),
     );
-    let mut request = axum::http::Request::builder()
-        .uri("/health/detail")
-        .body(axum::body::Body::empty())
-        .unwrap();
     request.extensions_mut().insert(axum::extract::ConnectInfo(
         "127.0.0.1:8791".parse::<std::net::SocketAddr>().unwrap(),
     ));
     let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();
-    serde_json::from_slice(&bytes).unwrap()
+    (status, serde_json::from_slice(&bytes).unwrap())
 }
 
 fn outcomes(checks: &[Check]) -> Vec<(CheckStatus, &'static str)> {
@@ -444,6 +452,109 @@ fn manual_repairs(body: Value) -> (usize, Vec<FixAction>) {
         },
     );
     (posts, actions)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn doctor_reports_and_targets_only_ended_mailboxes_pg() {
+    use crate::services::chat::{self, host_teardown_gate::test_support::busy_turn};
+    use crate::services::session_host::{
+        HostKind,
+        hosted_turn_launch::tests::{NODE, Rig},
+        registry::execution_ended,
+    };
+    use std::sync::Arc;
+
+    let token_channel = 1_479_671_301_503_000_001u64;
+    let thread = token_channel + 2;
+    let mut reports = Vec::new();
+    let mut posts = Vec::new();
+    for (kind, channel, parent) in [
+        (HostKind::HerdrCore, token_channel, None),
+        (HostKind::Rex, thread, Some(token_channel)),
+    ] {
+        let rig = Rig::open(kind, ProviderKind::Claude, channel, parent).await;
+        let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_INSTANCE_ID",
+            NODE.as_ref(),
+        );
+        rig.answers();
+        rig.turn().unwrap();
+        let record = rig.record();
+        let mut shared = chat::make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .set_token_hash_for_test(&record.owner.discord_token_hash);
+        let registry = Arc::new(chat::outbound::registry::new_registry());
+        registry.register("claude".into(), shared.clone()).await;
+        let mailbox = shared.mailbox(channel.into());
+        if let Some(parent) = parent {
+            chat::session_runtime::remember_thread_parent_for_tests(channel.into(), parent.into());
+            let hook = json!({
+                "session_key": rig.session_key(), "status": "working",
+                "channel_id": channel.to_string(), "thread_channel_id": channel.to_string(),
+                "parent_channel_id": parent.to_string(), "provider": "claude"
+            });
+            let request = axum::http::Request::post("/dispatched-sessions/webhook")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(hook.to_string()))
+                .unwrap();
+            let (status, body) = doctor_api(registry.clone(), &rig.pool, request).await;
+            assert!(status.is_success(), "{status} {body}");
+        } else {
+            busy_turn(&shared, channel.into(), &record.owner.logical_key).await;
+        }
+
+        let live = health_detail(registry.clone(), &rig.pool).await;
+        assert!(
+            mailbox::classify_mailbox_findings(&live).is_empty(),
+            "{live}"
+        );
+        assert_eq!(manual_repairs(live).0, 0);
+        rig.core(kind).world().sessions[0].end(Some(0));
+        assert_eq!(execution_ended(&record).await.unwrap(), Some(true));
+        let body = health_detail(registry, &rig.pool).await;
+        let row = &body["mailboxes"][0];
+        assert_eq!(row["channel_id"], channel, "{body}");
+        assert_eq!(row["has_cancel_token"], parent.is_none(), "{row}");
+        assert_eq!(row["queue_depth"], 0);
+        if parent.is_some() {
+            assert_eq!(row["session_status"], "turn_active", "{row}");
+        }
+        for finding in mailbox::classify_mailbox_findings(&body) {
+            reports.push((
+                finding.id,
+                finding.evidence["mailbox"]["channel_id"].clone(),
+            ));
+        }
+        apply_stale_mailbox_fixes_with_post(
+            &snapshot(body),
+            &repair_response_options(RunContext::ManualCli),
+            |path, request| {
+                assert_eq!(path, "/api/doctor/stale-mailbox/repair");
+                posts.push((
+                    request["channel_id"].clone(),
+                    request["expected_has_cancel_token"].clone(),
+                ));
+                Ok(json!({"status":"applied"}))
+            },
+        );
+        drop(mailbox);
+    }
+    assert_eq!(
+        reports,
+        [
+            ("mailbox_busy_without_active_turn", json!(token_channel)),
+            ("tmux_missing_with_session_record", json!(thread)),
+        ]
+    );
+    assert_eq!(
+        posts,
+        [
+            (json!(token_channel), json!(true)),
+            (json!(thread), json!(false))
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
