@@ -146,7 +146,7 @@ impl CaptureBackend for ScreenCaptureKit {
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                include_str!("display_thumbnail.ps1"),
+                include_str!("../../../../native/windows/display_thumbnail.ps1"),
             ]);
         let output = timeout(Duration::from_secs(3), cmd.output())
             .await
