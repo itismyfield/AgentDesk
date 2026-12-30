@@ -23,7 +23,10 @@ use crate::domain::pipeline::{
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx;
 use crate::services::org_schema::project_accounts_enabled;
-use crate::services::provider_usage::{policy, snapshots::project_reset};
+use crate::services::provider_usage::policy;
+use crate::services::provider_usage::snapshots::{
+    project_reset, refresh_provider_pressure_from_db,
+};
 
 const TEND_LIMIT: Duration = Duration::from_secs(60);
 pub(super) const FINISHED: &str = "SELECT e.seq, i.title FROM project_events e
@@ -50,6 +53,7 @@ struct Room {
 }
 
 pub async fn planner_loop(engine: Engine, wakeups: impl Stream<Item = ()> + Send, most: Duration) {
+    refresh_provider_pressure_from_db(&engine.pool).await;
     let engine = &engine;
     let tick = |config: Arc<Config>| async move { engine.tick(&config).await };
     each_wakeup(wakeups, most, tick).await;
@@ -254,8 +258,7 @@ impl Engine {
         {
             return Ok(());
         }
-        crate::services::provider_usage::snapshots::refresh_provider_pressure_from_db(&self.pool)
-            .await;
+        refresh_provider_pressure_from_db(&self.pool).await;
         let danger = policy::effective_danger_pct_pg(&self.pool).await;
         for id in ids {
             let deliver = async {
