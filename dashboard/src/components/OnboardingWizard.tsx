@@ -11,7 +11,7 @@ import {
   type OnboardingResumeState,
   type ProviderStatus,
 } from "./onboardingDraft";
-import { providerSuffix } from "./onboarding/providerConfig";
+import { providerLabel, providerSuffix } from "./onboarding/providerConfig";
 import type { CompletionChecklistItem } from "./onboarding/OnboardingWizardSections";
 import { useEngineSetup } from "./onboarding/EngineSetup";
 import { useOnboardingWizardActions } from "./onboarding/OnboardingWizardActions";
@@ -364,15 +364,15 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
         />
       )}
 
-      {step >= 2 && !completionChecklist && !checkingProviders && !providersReady && (
+      {step > 2 && !completionChecklist && !checkingProviders && !providersReady && (
         <div role="status" className="text-sm text-[var(--warn-fg)]">
           {uniqueProviders.filter((provider) => !providerStatuses[provider]?.logged_in).map((provider) => {
             const status = providerStatuses[provider];
-            return <div key={provider}>{provider} · {status?.failure_kind === "unavailable" || !status
-              ? status?.login || tr("확인 불가. CLI 실행 경로와 권한을 확인한 뒤 다시 검사하세요.", "Cannot verify. Check CLI path and permissions, then re-check.")
-              : status.installed ? status.login : tr("CLI 설치 후 로그인하세요.", "Install the CLI and sign in.")}</div>;
+            return <div key={provider}>{providerLabel(provider)} · {status?.failure_kind === "unavailable" || !status
+              ? status?.login || tr("CLI 상태를 확인하지 못했어요. 실행 경로와 권한을 확인한 뒤 다시 검사해 주세요.", "Cannot verify. Check CLI path and permissions, then re-check.")
+              : status.installed ? status.login : tr("CLI를 설치하고 로그인해 주세요.", "Install the CLI and sign in.")}</div>;
           })}
-          {step !== 2 && <button type="button" className="underline" onClick={() => goToStep(2)}>{tr("AI 서비스 준비 단계로 돌아가기", "Return to AI provider setup")}</button>}
+          <button type="button" className="underline" onClick={() => goToStep(2)}>{tr("AI 서비스 확인으로 돌아가기", "Return to AI provider verification")}</button>
         </div>
       )}
 

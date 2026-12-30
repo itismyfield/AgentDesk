@@ -61,7 +61,7 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
     defer.await?;
     #[cfg(unix)]
     {
-        use native::{Mode, STOPS_ANSWER, admit, status};
+        use native::{Mode, admit, status};
         let http = provider_http(&data.shared.http, at.0);
         if let Err(why) = ingress::command_thread(
             &crate::services::chat::outbound::channel::turn_io(&http),
@@ -115,7 +115,7 @@ pub(super) async fn answer<F: Future<Output = Result<(), Error>>>(
         };
         let id = id.to_string();
         let by = (id.as_str(), "/tuimode", at.2.name.as_str());
-        super::restart::run_switch(data, at.1, (switch, Ok(gate)), by, STOPS_ANSWER, say).await
+        super::restart::run_switch(data, at.1, (switch, Ok(gate)), by, say).await
     }
     #[cfg(not(unix))]
     {
@@ -139,9 +139,6 @@ pub(in crate::services::chat) mod native {
     pub(super) use crate::services::session_host::terminal_choice::Mode;
     use crate::services::session_host::terminal_choice::{saved_mode, switch_mode};
     use crate::services::session_host::terminal_switch::Switch;
-
-    pub(in crate::services::chat::actions) const STOPS_ANSWER: &str =
-        "진행 중인 답변은 여기서 멈춰요. 이미 나온 글은 남아요.";
 
     pub(super) fn status(provider: &ProviderKind, channel: u64, old: bool) -> String {
         if let Some(target) = switch_mode(channel) {

@@ -8,10 +8,7 @@ pub(super) fn checks(cfg: &crate::config::Config) -> Vec<Check> {
             &root.join("workspaces").join("agentdesk"),
             &crate::runtime_layout::managed_agents_root(&root),
         ),
-        None => prompt_result(
-            None,
-            "inspection_unavailable: runtime root unresolved".into(),
-        ),
+        None => prompt_result(None, "실행 폴더를 찾지 못했어요.".into()),
     };
     vec![prompt, skill_manifest_check(&doctor_manifest_report(cfg))]
 }
@@ -39,7 +36,7 @@ fn prompt_api_routes_check_with_timeout(
             let Some(mut stdout) = child.stdout.take() else {
                 let _ = child.kill();
                 let _ = child.wait();
-                return prompt_result(None, "inspection_unavailable: stdout".into());
+                return prompt_result(None, "검사 출력이 없어요.".into());
             };
             let reader = std::thread::spawn(move || {
                 use std::io::Read;
@@ -57,8 +54,8 @@ fn prompt_api_routes_check_with_timeout(
                         let _ = child.kill();
                         let _ = child.wait();
                         break Err(match result {
-                            Err(error) => format!("inspection_unavailable: {error}"),
-                            _ => "inspection_unavailable: timeout".into(),
+                            Err(error) => error.to_string(),
+                            _ => "검사 시간이 초과됐어요.".into(),
                         });
                     }
                 }
@@ -70,10 +67,10 @@ fn prompt_api_routes_check_with_timeout(
                     String::from_utf8_lossy(&bytes).trim().to_string(),
                 ),
                 (Err(error), _) => (None, error),
-                _ => (None, "inspection_unavailable: stdout read".into()),
+                _ => (None, "검사 결과를 읽지 못했어요.".into()),
             }
         }
-        Err(error) => (None, format!("inspection_unavailable: {error}")),
+        Err(error) => (None, error.to_string()),
     };
     prompt_result(code, detail).with_path(prompts.display().to_string())
 }
@@ -82,7 +79,11 @@ fn prompt_result(code: Option<i32>, output: String) -> Check {
     let detail = if matches!(code, Some(0 | 1)) {
         output
     } else {
-        format!("확인 불가 / inspection_unavailable: {output}")
+        match output.trim() {
+            "inspection_unavailable" => "검사 결과를 확인하지 못했어요.".into(),
+            "inspection_unavailable: no_prompt_files" => "검사할 프롬프트 파일이 없어요.".into(),
+            reason => format!("검사 결과를 확인하지 못했어요. {reason}"),
+        }
     };
     let tmpl = CheckTemplate::new("prompt_api_routes", CheckGroup::Core, "Prompt API Routes")
         .with_subsystem("config_audit");
@@ -91,7 +92,7 @@ fn prompt_result(code: Option<i32>, output: String) -> Check {
     } else {
         tmpl.warn(
             detail,
-            "Inspect the runtime config/agents mirror and the workspaces/agentdesk API endpoint JSON catalog.",
+            "실행 폴더의 config/agents 사본과 workspaces/agentdesk의 API 목록 JSON 파일을 확인해 주세요.",
         )
     }
 }
