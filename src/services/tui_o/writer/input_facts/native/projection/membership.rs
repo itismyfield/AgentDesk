@@ -64,6 +64,57 @@ fn split_executions(runs: &mut Vec<RunAnchor>, members: &[(String, Ticket, Optio
 }
 
 impl Projection {
+    pub(super) fn confirm_receipts(
+        &self,
+        registrations: &[Registration],
+        receipts: &mut Vec<MembershipReceipt>,
+    ) {
+        if receipts.is_empty() {
+            return;
+        }
+        let mut baseline = registrations.to_vec();
+        for r in &mut baseline {
+            if r.candidate || r.barrier.is_some() {
+                let r = std::sync::Arc::make_mut(r);
+                r.candidate = false;
+                r.barrier = None;
+            }
+        }
+        receipts.retain(|receipt| {
+            let (namespace, ticket) = receipt.identity();
+            let (kind, row, range, _) = receipt.record();
+            let mut scoped = baseline.clone();
+            for r in scoped
+                .iter_mut()
+                .filter(|r| r.namespace == namespace && r.ticket == *ticket)
+            {
+                let r = std::sync::Arc::make_mut(r);
+                r.candidate = true;
+                r.receipts.clear();
+            }
+            let mut matched = false;
+            let confirmed = reduce(
+                &self.binding,
+                (&self.facts, None),
+                &scoped,
+                None,
+                Some(&mut |registration, admitted_range, admitted_row| {
+                    matched |= registration.namespace == namespace
+                        && registration.ticket == *ticket
+                        && admitted_range == range
+                        && admitted_row == Some(row);
+                }),
+            )
+            .is_ok()
+                && matched;
+            if !confirmed {
+                let note = format!("{kind} row {row} at {}", range.0);
+                receipt_note::held(ticket.channel_id, (Some(ticket), 0), "unconfirmed", &note);
+            }
+            confirmed
+        });
+    }
+
     pub(crate) fn memberships(
         &self,
         registrations: &[Registration],
@@ -94,7 +145,7 @@ impl Projection {
             &self.binding,
             (&self.facts, None),
             &scoped,
-            self.through,
+            Some(self.through),
             Some(&mut |registration, range, row| {
                 ticketed.insert(range.0);
                 let known = members.iter().any(|(namespace, ticket, _)| {

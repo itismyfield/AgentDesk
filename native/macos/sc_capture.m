@@ -10,6 +10,32 @@ extern void adk_capture_frame(void *, const void *, size_t, uint32_t, uint32_t);
 extern void adk_capture_failed(void *, bool);
 extern void adk_capture_release(void *);
 
+bool adk_display_mirrored(void) {
+    uint32_t count = 0;
+    if (CGGetOnlineDisplayList(0, NULL, &count) != kCGErrorSuccess || !count) return false;
+    CGDirectDisplayID *screens = calloc(count, sizeof(*screens));
+    if (!screens) return false;
+    bool mirrored = false;
+    if (CGGetOnlineDisplayList(count, screens, &count) == kCGErrorSuccess) {
+        for (uint32_t i = 0; i < count; i++) {
+            if (CGDisplayIsInMirrorSet(screens[i])) {
+                mirrored = true;
+                break;
+            }
+        }
+    }
+    free(screens);
+    return mirrored;
+}
+
+static CGDirectDisplayID display_id(const char *display) {
+    CFUUIDRef uuid = CFUUIDCreateFromString(NULL, (__bridge CFStringRef)[NSString stringWithUTF8String:display]);
+    if (!uuid) return kCGNullDirectDisplay;
+    CGDirectDisplayID screen = CGDisplayGetDisplayIDFromUUID(uuid);
+    CFRelease(uuid);
+    return screen;
+}
+
 API_AVAILABLE(macos(12.3))
 @interface ADKCapture : NSObject <SCStreamOutput, SCStreamDelegate>
 @property(nonatomic) void *sender;
@@ -58,7 +84,7 @@ API_AVAILABLE(macos(12.3))
     return config;
 }
 
-- (void)start:(pid_t)pid windowID:(CGWindowID)windowID {
+- (void)start:(pid_t)pid windowID:(CGWindowID)windowID displayID:(CGDirectDisplayID)displayID {
     if (!CGPreflightScreenCaptureAccess()) {
         [self failed:NO];
         return;
@@ -66,26 +92,38 @@ API_AVAILABLE(macos(12.3))
     CGMainDisplayID();
     [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:NO
         completionHandler:^(SCShareableContent *content, NSError *error) {
-        for (SCWindow *window in content.windows) {
-            if (window.windowID != windowID || window.owningApplication.processID != pid) continue;
-            @synchronized (self) {
-                if (self.stopped) return;
-                SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
-                self.context = [CIContext contextWithOptions:nil];
-                self.stream = [[SCStream alloc] initWithFilter:filter configuration:[self configuration:30] delegate:self];
-                dispatch_queue_t queue = dispatch_queue_create("adk.handoff.capture", DISPATCH_QUEUE_SERIAL);
-                if (![self.stream addStreamOutput:self type:SCStreamOutputTypeScreen
-                               sampleHandlerQueue:queue error:NULL]) {
-                    [self failed:NO];
-                    return;
-                }
-                [self.stream startCaptureWithCompletionHandler:^(NSError *failure) {
-                    if (failure) [self failed:NO];
-                }];
-                return;
+        SCContentFilter *filter = nil;
+        if (displayID) {
+            for (SCDisplay *display in content.displays) {
+                if (display.displayID != displayID) continue;
+                filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+                break;
+            }
+        } else {
+            for (SCWindow *window in content.windows) {
+                if (window.windowID != windowID || window.owningApplication.processID != pid) continue;
+                filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
+                break;
             }
         }
-        [self failed:content != nil];
+        if (!filter) {
+            [self failed:content != nil];
+            return;
+        }
+        @synchronized (self) {
+            if (self.stopped) return;
+            self.context = [CIContext contextWithOptions:nil];
+            self.stream = [[SCStream alloc] initWithFilter:filter configuration:[self configuration:30] delegate:self];
+            dispatch_queue_t queue = dispatch_queue_create("adk.handoff.capture", DISPATCH_QUEUE_SERIAL);
+            if (![self.stream addStreamOutput:self type:SCStreamOutputTypeScreen
+                           sampleHandlerQueue:queue error:NULL]) {
+                [self failed:NO];
+                return;
+            }
+            [self.stream startCaptureWithCompletionHandler:^(NSError *failure) {
+                if (failure) [self failed:NO];
+            }];
+        }
     }];
 }
 
@@ -125,12 +163,14 @@ API_AVAILABLE(macos(12.3))
 }
 @end
 
-void *adk_capture_start(pid_t pid, CGWindowID windowID, void *sender) {
+void *adk_capture_start(pid_t pid, CGWindowID windowID, const char *display, void *sender) {
     @autoreleasepool {
         if (@available(macOS 12.3, *)) {
             ADKCapture *capture = [ADKCapture new];
             capture.sender = sender;
-            [capture start:pid windowID:windowID];
+            CGDirectDisplayID screen = display ? display_id(display) : kCGNullDirectDisplay;
+            if (display && !screen) return NULL;
+            [capture start:pid windowID:windowID displayID:screen];
             return (__bridge_retained void *)capture;
         }
         adk_capture_release(sender);
@@ -177,10 +217,7 @@ char *adk_window_list(bool terminal, bool titles, const char *display, uint64_t 
         CGRect area = CGRectZero;
         NSMutableDictionary *frames = [NSMutableDictionary dictionary];
         if (display) {
-            CFUUIDRef uuid = CFUUIDCreateFromString(NULL, (__bridge CFStringRef)[NSString stringWithUTF8String:display]);
-            if (!uuid) return NULL;
-            CGDirectDisplayID screen = CGDisplayGetDisplayIDFromUUID(uuid);
-            CFRelease(uuid);
+            CGDirectDisplayID screen = display_id(display);
             if (!screen || CGDisplayIsMain(screen) || !CGDisplayIsActive(screen)) return NULL;
             area = CGDisplayBounds(screen);
             frames[@"display"] = @{@"x":@(area.origin.x), @"y":@(area.origin.y),

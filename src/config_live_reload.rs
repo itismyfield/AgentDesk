@@ -244,13 +244,17 @@ pub fn start(path: PathBuf, enabled: bool, boot: BootWriterReader) -> Option<Con
                         if stop_worker.load(Ordering::Acquire) {
                             break;
                         }
+                        let hub_org = event.paths.iter().any(|p| p.ends_with("org.yaml"))
+                            && current().is_some_and(|c| {
+                                c.cluster.enabled && c.cluster.role == crate::config::ClusterRole::Hub
+                            });
                         let touches_target = target_name.as_ref().is_none_or(|name| {
                             event
                                 .paths
                                 .iter()
                                 .any(|p| p.file_name() == Some(name.as_os_str()))
                         });
-                        if !touches_target {
+                        if !touches_target && !hub_org {
                             continue;
                         }
                         if last_reload.is_some_and(|at| at.elapsed() < DEBOUNCE) {

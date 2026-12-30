@@ -4,6 +4,12 @@ use std::io::ErrorKind;
 use super::*;
 use crate::services::tui_o::store::fault::{self, Step};
 
+impl ChannelStore {
+    fn codex_ends(&self) -> Result<Vec<CodexEnd>, String> {
+        read(self.runtime_root()?, self.init.channel)
+    }
+}
+
 #[test]
 fn an_end_written_before_the_rename_still_reads() {
     let raw = r#""herdr_clear""#;

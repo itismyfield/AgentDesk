@@ -68,6 +68,7 @@ impl Tool {
         });
         let result = match self.status.as_deref() {
             Some("completed") if !script => Some('✓'),
+            Some("failed") if self.ended.as_ref().is_some_and(|end| end.after_stop) => Some('?'),
             Some("failed") => Some('✗'),
             Some("completed" | "cancelled" | "canceled") => Some('?'),
             _ => None,
