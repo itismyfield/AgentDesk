@@ -7,7 +7,6 @@ import {
 } from "react";
 import {
   agentToServerDraft,
-  clearOnboardingDraft,
   isMeaningfulOnboardingDraft,
   pickPreferredOnboardingDraft,
   restoreServerDraftLocation,
@@ -175,7 +174,7 @@ export function useOnboardingDraftLifecycle({
   );
 
   function resetDraft() {
-    clearOnboardingDraft();
+    writeOnboardingDraft(null);
     applyDraft(null);
     setGuilds([]);
     setResumeState("none");
@@ -289,8 +288,7 @@ export function useOnboardingDraftLifecycle({
     suppressNextServerDraftSyncRef.current = false;
     const meaningful = isMeaningfulOnboardingDraft(nextDraft);
     initialDraftRef.current = meaningful ? nextDraft : null;
-    if (meaningful) writeOnboardingDraft(nextDraft);
-    else clearOnboardingDraft();
+    writeOnboardingDraft(initialDraftRef.current);
 
     if (skipServerSync) return;
 

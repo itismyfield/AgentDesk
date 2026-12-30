@@ -208,9 +208,10 @@ export function HomeTodoCard({
   );
 }
 
-export function HomeSystemCard({ healthState: health, mementoState: memento, tr, className }: {
+export function HomeSystemCard({ healthState: health, mementoState: memento, setupLabel, tr, className }: {
   healthState: Loaded<HomeHealth>;
   mementoState: Loaded<HomeMementoStatus | null>;
+  setupLabel?: string;
   tr: Tr;
   className?: string;
 }) {
@@ -223,6 +224,7 @@ export function HomeSystemCard({ healthState: health, mementoState: memento, tr,
   const rows = buildSystemRows({
     health: current,
     healthFailed: health.failed,
+    setupLabel,
     memento: memento.failed ? null : memento.data,
     tr,
   });
@@ -279,7 +281,7 @@ export function HomeSystemCard({ healthState: health, mementoState: memento, tr,
       ) : null}
     </>
   );
-  if (!trouble) {
+  if (!trouble && !setupLabel) {
     return (
       <KitCard as="section" aria-label={tr("시스템", "System")} data-testid="home-system" className={className}>
         <RowButton aria-expanded={open} onClick={() => setOpen(!open)} className="min-h-11 gap-2 text-sm">

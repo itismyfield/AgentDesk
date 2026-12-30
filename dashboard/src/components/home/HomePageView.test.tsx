@@ -6,11 +6,14 @@ import CommandPalette from "../CommandPalette";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter, useLocation, useNavigate } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getOnboardingConnectionStatus } from "../../api/settingsRuntime";
 import { DEFAULT_SETTINGS, type Agent, type DispatchedSession } from "../../types";
 import AppShellRoutes from "../../app/AppShellRoutes";
 import { SettingsProvider } from "../../contexts/SettingsContext";
 import { ToastProvider } from "../common/overlay/ToastProvider";
+import { clearOnboardingDraft } from "../onboardingDraft";
 import HomePageView from "./HomePageView";
+import type { HomeHealth } from "./homeModel";
 import { loadHomeHealth, loadHomeRoutines, loadHomeUsage, stopAgentTurn } from "./useHomeData";
 
 let mockSessions: DispatchedSession[] = [];
@@ -51,6 +54,10 @@ vi.mock("./useHomeData", async (importOriginal) => {
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 const TEN_DAYS_AGO = new Date(Date.now() - 10 * 86_400_000).toISOString();
+const noBots = { status: "unhealthy", db: true, providers: [], degraded_reasons: ["no_providers_registered"], queue_depth: 0 };
+const freshSetup = { completed: false, setup_mode: "fresh", resume_state: "none" };
+const mockWizard = () => vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
+  Response.json(String(url).endsWith("/status") ? freshSetup : { draft: null }));
 
 describe("HomePageView", () => {
   afterEach(() => {
@@ -61,6 +68,80 @@ describe("HomePageView", () => {
     mockWorkspaceAgents = [];
     mockAgentsRetry = null;
     document.body.innerHTML = "";
+  });
+
+  it("opens unfinished setup, remembers closing an empty draft and resumes from home", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const dialog = () => document.querySelector('[role="dialog"][aria-label="초기 설정"]');
+    const resume = () => [...container.querySelectorAll("button")].find((button) => button.textContent === "이어서 하기");
+    const render = (key: string) => act(async () => {
+      root.render(<MemoryRouter key={key}><HomePageView isKo agents={[]} onOpenAgent={vi.fn()} /></MemoryRouter>);
+    });
+    const fetchSpy = mockWizard();
+    let reading = true;
+    useLiveReadMock.mockImplementation((load) => ({
+      data: load === loadHomeHealth ? noBots : load === getOnboardingConnectionStatus && !reading ? freshSetup : null,
+      failed: false, at: 1,
+    }));
+    try {
+      await render("first");
+      expect(dialog()).toBeNull();
+      expect(container.textContent).not.toContain("서버가 장애 상태예요");
+      reading = false;
+      await render("first");
+      await act(vi.dynamicImportSettled);
+      expect(dialog()?.textContent).toContain("config/agentdesk.yaml");
+      const close = [...dialog()!.querySelectorAll("button")].find((button) => button.textContent === "닫기");
+      await act(async () => close!.click());
+      expect(dialog()).toBeNull();
+      await render("reloaded");
+      expect(dialog()).toBeNull();
+      expect(container.textContent).toContain("처음 설정이 남았어요");
+      expect(container.textContent).not.toMatch(/장애|모두 정상|오류 · 연결된 봇 없음/);
+      await act(async () => resume()!.click());
+      expect(dialog()?.textContent).toContain("Discord 봇 연결");
+      await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+      expect(dialog()).toBeNull();
+      expect(resume()).toBeTruthy();
+    } finally {
+      await act(async () => root.unmount());
+      fetchSpy.mockRestore();
+      clearOnboardingDraft();
+    }
+  });
+
+  it("keeps outage warnings on failed status reads, after setup and during unrelated failures", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const fetchSpy = mockWizard();
+    const show = async (completed: boolean, failed: boolean, health: HomeHealth) => {
+      useLiveReadMock.mockImplementation((load) => ({
+        data: load === loadHomeHealth ? health : load === getOnboardingConnectionStatus ? { completed } : null,
+        failed: load === getOnboardingConnectionStatus && failed, at: 1,
+      }));
+      await act(async () => root.render(<MemoryRouter><HomePageView isKo agents={[]} onOpenAgent={vi.fn()} /></MemoryRouter>));
+      expect(container.textContent).toContain("서버가 장애 상태예요");
+      expect(container.querySelector('[data-testid="home-system-server"]')?.textContent).toContain("장애");
+    };
+    try {
+      await show(false, true, noBots);
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(container.textContent).not.toContain("이어서 하기");
+      await show(true, false, noBots);
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(container.textContent).not.toContain("이어서 하기");
+      await show(true, false, {
+        ...noBots, degraded_reasons: [],
+        providers: [{ name: "claude", connected: false, active_turns: 0, queue_depth: 0, sessions: 0, restart_pending: false, last_turn_at: null }],
+      });
+      expect(container.textContent).toContain("Discord 봇 연결 끊김");
+      await show(false, false, { ...noBots, db: false, degraded_reasons: [...noBots.degraded_reasons, "db_unavailable"] });
+    } finally {
+      await act(async () => root.unmount());
+      fetchSpy.mockRestore();
+    }
   });
 
   it.each([
