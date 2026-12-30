@@ -114,14 +114,6 @@ _stage_release_assets() {
 
     . "$SCRIPT_DIR/lib/deploy_routines.sh"
     ROUTINES_STAGED="$(_stage_release_routines "$REPO" "$ADK_REL")"
-
-    if [ -f "$REPO/scripts/_defaults.sh" ]; then
-        echo "▸ Staging release root script entrypoints..."
-        RELEASE_ROOT_SCRIPTS_STAGED="$ADK_REL/scripts.root.new"
-        rm -rf "$RELEASE_ROOT_SCRIPTS_STAGED"
-        mkdir -p "$RELEASE_ROOT_SCRIPTS_STAGED"
-        cp "$REPO/scripts/_defaults.sh" "$RELEASE_ROOT_SCRIPTS_STAGED/_defaults.sh"
-    fi
 }
 
 _swap_release_dashboard() {
@@ -158,13 +150,6 @@ _install_release_assets() {
         mv "$ROUTINES_STAGED" "$ADK_REL/routines"
         ROUTINES_STAGED=""
         rm -rf "$ADK_REL/routines.old"
-    fi
-
-    if [ -n "${RELEASE_ROOT_SCRIPTS_STAGED:-}" ] && [ -d "$RELEASE_ROOT_SCRIPTS_STAGED" ]; then
-        mkdir -p "$ADK_REL/scripts"
-        mv -f "$RELEASE_ROOT_SCRIPTS_STAGED/_defaults.sh" "$ADK_REL/scripts/_defaults.sh"
-        rm -rf "$RELEASE_ROOT_SCRIPTS_STAGED"
-        RELEASE_ROOT_SCRIPTS_STAGED=""
     fi
 
     if [ -n "${PROMPTS_STAGED:-}" ] && [ -d "$PROMPTS_STAGED" ]; then

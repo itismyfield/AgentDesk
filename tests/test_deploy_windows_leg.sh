@@ -14,9 +14,25 @@ _migration_floor_may_advance() { [ "$advance" = 1 ]; }
     export HOME="$ADK_REL" DEPLOY_BUILT_SOURCE_SHA
     export PATH="$ADK_REL/bin:/usr/bin:/bin"
     mkdir bin
+    REPO="$ADK_REL/checkout"
+    git init -q "$REPO"
+    mkdir -p "$REPO/scripts" "$HOME/.adk/release/scripts"
+    cp "$SCRIPT_DIR/wsl-follow-release.sh" "$REPO/scripts/"
+    git -C "$REPO" add scripts
+    git -C "$REPO" -c user.name=Fixture -c user.email=test@example.invalid commit -qm updater
+    DEPLOY_BUILT_SOURCE_SHA=$(git -C "$REPO" rev-parse HEAD)
     cat >bin/ssh <<'EOF'
 #!/bin/bash
-echo "$*" >>"$HOME/wsl.calls"
+[[ "$5" = wsl-fixture ]] || exit 1
+systemctl() { echo "$*" >>"$HOME/wsl.calls"; }
+systemd-run() {
+    for arg in "$@"; do
+        if [[ "$arg" = StandardInputData=* ]]; then
+            printf '%s' "${arg#*=}" | base64 -d >"$HOME/sent.sh"
+        fi
+    done
+}
+eval "${*: -1}"
 read -r -t 5 _ <&5 || { echo blocked >"$HOME/blocked"; exit 90; }
 exit 255
 EOF
@@ -48,7 +64,14 @@ EOF
             [ "$rc" = 0 ] && [ ! -s wsl.calls ] || exit 1
         else
             [ "$rc" = 0 ] || exit 1
-            grep -q 'wsl-fixture systemctl --user --no-block start agentdesk-wsl-follow.service' wsl.calls ||
+            cmp sent.sh "$SCRIPT_DIR/wsl-follow-release.sh"
+            cp sent.sh "$HOME/.adk/release/scripts/wsl-follow-release.sh"
+            (
+                DEPLOY_OK=1 _start_wsl_leg
+                echo offline >&5
+                wait
+            ) 5<>offline
+            grep -q -- '--user --no-block start agentdesk-wsl-follow.service' wsl.calls ||
                 { echo 'FAIL: two Macs succeeded but no WSL service request'; exit 1; }
             [ ! -e blocked ] && [ "$(wc -l <wsl.calls)" -eq 1 ] || exit 1
             grep -q 'unreachable' logs/deploy-wsl.log

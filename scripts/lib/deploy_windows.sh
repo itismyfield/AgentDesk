@@ -4,10 +4,22 @@ _start_wsl_leg() {
     local node
     [ "$DEPLOY_ALL_NODES:$DEPLOY_PEER_INVOCATION:$DEPLOY_OK" = 1:0:1 ] || return 0
     node="$(awk 'NR==1 {sub(/#.*/, ""); print $1}' "$ADK_REL/config/deploy-wsl-node.txt")" || return 0
-    [[ "$node" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || return 0
+    [[ "$node" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ && "$DEPLOY_BUILT_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || return 0
     (
-        ssh -n -o BatchMode=yes -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" "$node" \
-            systemctl --user --no-block start agentdesk-wsl-follow.service ||
+        git --no-replace-objects -C "$REPO" cat-file blob "$DEPLOY_BUILT_SOURCE_SHA:scripts/wsl-follow-release.sh" |
+        ssh -o BatchMode=yes -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" "$node" '
+            set -e
+            cd "$HOME/.adk/release"
+            script=$(base64 -w0)
+            test -n "$script"
+            if [ -f scripts/wsl-follow-release.sh ] && [ ! -L scripts/wsl-follow-release.sh ] &&
+                    [ "$script" = "$(base64 -w0 scripts/wsl-follow-release.sh)" ]; then
+                systemctl --user --no-block start agentdesk-wsl-follow.service
+            else
+                systemd-run --user --collect --no-block --same-dir -p UMask=0077 \
+                    -E AGENTDESK_ROOT_DIR="$PWD" -p "EnvironmentFile=$PWD/config/wsl-follow.env" \
+                    -p "StandardInputData=$script" /usr/bin/bash -s -- --refresh-assets
+            fi' ||
             echo "⚠ [wsl] unreachable or service start failed"
     ) </dev/null >>"$ADK_REL/logs/deploy-wsl.log" 2>&1 &
 }
