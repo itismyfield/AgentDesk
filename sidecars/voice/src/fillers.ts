@@ -10,7 +10,7 @@ const rounds = {
   neutral: [...phrases.neutral, ...phrases.wait],
 }
 export type FillerGroup = keyof typeof rounds
-export const entrusting = '응, 맡길게.'
+export const entrusting = '응, 알겠어.'
 export const goodbye = '음성 사용 한도에 닿아서 통화를 마칠게. 하던 일은 글방에서 봐 줘.'
 export const written = '지금은 소리로 읽을 수 없어서 글로 남겼어.'
 export const unanswered = '지금은 답을 못 했어.'
