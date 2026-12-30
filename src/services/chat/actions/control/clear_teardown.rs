@@ -28,12 +28,13 @@ pub(super) async fn finish(
     channel: crate::domain::ids::ChannelId,
     mut report: ClearReport,
 ) -> anyhow::Result<ClearReport> {
+    #[cfg(not(unix))]
+    let _ = provider;
     #[cfg(unix)]
     let undone = report.native_completion.is_some() || report.execution.is_some();
     #[cfg(unix)]
     if *provider == ProviderKind::Claude
-        && (report.conversation_reset
-            || !(undone || report.end_unconfirmed || report.selector_only))
+        && (report.conversation_reset || !(undone || report.end_unconfirmed))
     {
         (shared.runtime_ports.archive_threads)(&shared.http, channel);
     }
@@ -49,17 +50,6 @@ pub(super) async fn finish(
             Ok(Err(error)) => report.fail("blocked_writer", &error),
             Err(_) => report.fail("blocked_writer", "writer readiness timed out"),
         }
-    }
-    if report.selector_cleared()
-        && let Some(pool) = &shared.pg_pool
-        && crate::db::agents::channel_snapshot(pool, channel.get()).await?["reset"]
-            [provider.as_str()]
-            == true
-    {
-        crate::db::agents::update_channel(pool, channel.get(), |s| {
-            s["reset"][provider.as_str()] = false.into()
-        })
-        .await?;
     }
     if !report.confirmed() {
         if let Some(mailbox) = shared.mailbox_peek(channel) {
@@ -115,12 +105,9 @@ pub(super) async fn end_session(
     let endpoint = decision.endpoint();
     let direct = !configured
         && relayed
-        && matches!(
-            recorded_seat(channel, channel, provider.as_str()),
-            Some(RecordedSeat::Direct)
-        );
+        && matches!(recorded_seat(channel, channel), Some(RecordedSeat::Direct));
     if configured || direct {
-        if endpoint.is_none() && matches!(hosted_parent(channel, provider.as_str()), Ok(Some(_))) {
+        if endpoint.is_none() && matches!(hosted_parent(channel), Ok(Some(_))) {
             report.end_unconfirmed = true;
             return;
         }
@@ -144,10 +131,10 @@ pub(super) async fn end_session(
             HostedEnd::Ended | HostedEnd::Unconfirmed => return,
         }
     }
-    let row_end_confirmed = relayed
+    let row_end_confirmed = direct
         || endpoint.is_some()
         || ExecutionMode::for_channel(provider, channel) == ExecutionMode::NonTerminal;
-    report.selector_only = !row_end_confirmed;
+    report.end_unconfirmed |= !row_end_confirmed;
     if let Some(key) = session_key {
         let close_row =
             stopped_turn && row_end_confirmed && transition.is_some() && endpoint.is_none();
@@ -202,7 +189,7 @@ pub(super) async fn settle_relay_before_clear(
         stop.cancel_user().await;
     }
     let root = crate::config::runtime_root().ok_or("agy clear runtime unavailable")?;
-    wait_for_channel_writers(root, provider.as_str(), channel.get(), deadline)
+    wait_for_channel_writers(root, channel.get(), deadline)
         .await
         .map_err(|error| format!("{error:?}"))
 }
@@ -219,9 +206,7 @@ pub(super) async fn close_agy_journal(
         return Ok(());
     }
     let root = crate::config::runtime_root().ok_or("agy clear runtime unavailable")?;
-    if !agy_delivery::has_clear_work(&root, channel, provider.as_str())
-        .map_err(|error| format!("{error:?}"))?
-    {
+    if !agy_delivery::has_clear_work(&root, channel).map_err(|error| format!("{error:?}"))? {
         return Ok(());
     }
     let (gate, epoch) = cutover::with_boot_channels(|boot| {
@@ -290,7 +275,7 @@ pub(super) async fn end_hosted(
         report.end_unconfirmed = true;
         return HostedEnd::Unconfirmed;
     };
-    use crate::services::session_host::thread_host::{PolicyHost, parent_policy_for};
+    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
     let unconfirmed = |report: &mut ClearReport| {
         report.end_unconfirmed = true;
         HostedEnd::Unconfirmed
@@ -303,7 +288,7 @@ pub(super) async fn end_hosted(
         };
         *transition = Some(guard);
     }
-    let parent = match parent_policy_for(channel, provider.as_str()) {
+    let parent = match parent_policy(channel) {
         PolicyHost::Hosted { via_parent, .. } => via_parent,
         PolicyHost::Unknown(_) => return unconfirmed(report),
         PolicyHost::Unconfigured => None,
@@ -371,9 +356,7 @@ pub(super) async fn end_hosted(
             return unconfirmed(report);
         }
         if record.state != HostedState::Retired {
-            if agy_delivery::autonomous::has_running(channel, provider.as_str()) {
-                return unconfirmed(report);
-            }
+            agy_delivery::autonomous::stop(channel).await;
             if let Err(error) =
                 agy_delivery::retire_recorded(pool, &row, record, Scope::Ended).await
             {

@@ -1133,7 +1133,7 @@ class ScenarioFilterFailClosed(unittest.TestCase):
             agents = (("adk-claude-tui-e2e", "claude", "222"),
                       ("adk-codex-tui-e2e", "codex", "555"))
             config.write_text("agents:\n" + "".join(
-                f"  - {{id: {agent}, provider: {provider}, channel: {{id: '{channel}'}}}}\n"
+                f"  - {{id: {agent}, channels: {{{provider}: {{id: '{channel}'}}}}}}\n"
                 for agent, provider, channel in agents
             ), encoding="utf-8")
             output = root / "matrix"

@@ -20,6 +20,7 @@ pub struct OrgSchema {
     pub _skills_root: Option<String>,
     pub agents: HashMap<String, AgentDef>,
     pub channels: Option<ChannelsConfig>,
+    pub suffix_map: Option<HashMap<String, String>>,
     #[serde(default)]
     pub provider_auth_profiles: Option<HashMap<String, ProviderAuthProfileDef>>,
     #[serde(default)]
@@ -136,17 +137,12 @@ impl RegistrationDocument {
         &self,
     ) -> Result<impl Iterator<Item = (u64, ProviderKind)> + '_, String> {
         self.validate()?;
-        Ok(self.0.registered())
-    }
-}
-
-impl OrgSchema {
-    pub(crate) fn registered(&self) -> impl Iterator<Item = (u64, ProviderKind)> + '_ {
         let bindings = self
+            .0
             .channels
             .as_ref()
             .and_then(|channels| channels.by_id.as_ref());
-        bindings
+        Ok(bindings
             .into_iter()
             .flatten()
             .filter_map(move |(id, binding)| {
@@ -154,11 +150,11 @@ impl OrgSchema {
                 let provider = binding
                     .provider
                     .as_deref()
-                    .or_else(|| self.agents.get(&binding.agent)?.provider.as_deref())
+                    .or_else(|| self.0.agents.get(&binding.agent)?.provider.as_deref())
                     .and_then(ProviderKind::from_str)
                     .filter(ProviderKind::is_supported)?;
                 Some((id, provider))
-            })
+            }))
     }
 }
 

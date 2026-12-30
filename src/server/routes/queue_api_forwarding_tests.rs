@@ -585,8 +585,7 @@ async fn recorded_cancel_case(provider: crate::domain::provider::ProviderKind) {
         .unwrap()
         .join("o_store")
         .join(channel.get().to_string())
-        .join("agy-delivery")
-        .join(provider.as_str());
+        .join("agy-delivery");
     std::fs::create_dir_all(&delivery).unwrap();
     let journal_path = delivery.join(format!("{}.json", third.id));
     let journal = json!({

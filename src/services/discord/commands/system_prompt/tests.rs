@@ -222,8 +222,8 @@ fn system_prompt_rebuilt_for_a_thread_keeps_its_parents_role_and_profile() {
     let mut config = crate::config::Config::default();
     config.agents = serde_json::from_value(serde_json::json!([{
         "id": "parent-agent", "name": "Parent", "provider": "claude",
-        "channel":{"id": parent.0.to_string(), "workspace": "/fixture/parent",
-            "prompt_file": "/fixture/parent.md", "dispatch_profile": "lite"}
+        "channels": {"claude": {"id": parent.0.to_string(), "workspace": "/fixture/parent",
+            "prompt_file": "/fixture/parent.md", "dispatch_profile": "lite"}}
     }]))
     .unwrap();
     crate::config_live_reload::install(config);

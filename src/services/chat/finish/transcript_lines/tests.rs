@@ -1053,14 +1053,18 @@ mod delegation_runs {
         use crate::db::agents::insert_agent_channels_for_tests as seed;
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        let provider = if case == "codex" { "codex" } else { "claude" };
-        seed(&pool, "requester", Some("7000001"), "claude").await;
-        seed(&pool, "worker-a", Some("7340901"), provider).await;
-        seed(&pool, "worker-b", Some("7340902"), "claude").await;
+        seed(&pool, "requester", Some("7000001"), None).await;
+        seed(&pool, "worker-a", Some("7340901"), Some("7340903")).await;
+        seed(&pool, "worker-b", Some("7340902"), None).await;
         let replies = Replies::default();
         let check = || wake_overdue_delegations(&pool, Some(&replies));
-        let origin = assign(&pool, false, None, 7340901).await;
-        let root = "discord:7340901:10";
+        let codex = case == "codex";
+        let origin = assign(&pool, false, None, if codex { 7340903 } else { 7340901 }).await;
+        let root = if codex {
+            "discord:7340903:10"
+        } else {
+            "discord:7340901:10"
+        };
         let mut first = match case {
             "codex" => vec![Event {
                 span_id: Some("A".into()),
@@ -1115,7 +1119,7 @@ mod delegation_runs {
         save(
             &pool,
             root,
-            provider,
+            if codex { "codex" } else { "claude" },
             Some(&origin),
             first,
             if matches!(case, "refused" | "same") {

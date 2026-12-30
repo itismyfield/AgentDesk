@@ -9,11 +9,7 @@ use poise::serenity_prelude as serenity;
 
 use super::super::*;
 use super::control::clear_audit::{ClearCommand, failure_reply};
-use super::text_command_match::{
-    TextCommand,
-    TextCommandMatch::{Kept, Retired},
-    match_text_command,
-};
+use super::text_command_match::{TextCommand, TextCommandMatch, match_text_command};
 
 #[doc = "현재 작업을 중지하고 대화 세션은 유지합니다"]
 #[poise::command(slash_command, rename = "stop")]
@@ -57,7 +53,13 @@ pub(in crate::services::chat) async fn cmd_clear(ctx: Context<'_>) -> Result<(),
     log_command_received!(channel.get(), user_name, "/clear");
     let http = provider_http(&data.shared.http, ctx.serenity_context());
     let report = match ClearCommand::Slash(ctx.id())
-        .clear_all(&turn_io(&http), data, channel, ctx.author())
+        .run(
+            &turn_io(&http),
+            &data.shared,
+            &data.provider,
+            channel,
+            user_id,
+        )
         .await
     {
         Ok(report) => report,
@@ -84,11 +86,12 @@ pub(in crate::services::chat) async fn clear_from_component(
     data: &Data,
 ) -> String {
     match ClearCommand::Slash(component.id.get())
-        .clear_all(
+        .run(
             &turn_io(&ctx.http),
-            data,
+            &data.shared,
+            &data.provider,
             ids::channel_id(component.channel_id),
-            &component.user,
+            ids::user_id(component.user.id),
         )
         .await
     {
@@ -105,14 +108,9 @@ pub async fn handle_text_command(
     channel_id: ChannelId,
     text: &str,
 ) -> Result<bool, Error> {
-    use crate::services::chat::http::send_channel_message_reply;
-    let say = |text: String| async move {
-        send_channel_message_reply(&ctx.http, msg, text).await?;
-        Ok::<_, Error>(())
-    };
-    let reply = match match_text_command(text) {
-        None => return Ok(false),
-        Some(Retired(name, replacement)) => {
+    let command = match match_text_command(text) {
+        Some(TextCommandMatch::Kept(command)) => command,
+        Some(TextCommandMatch::Retired(name, replacement)) => {
             tracing::info!(
                 event = "discord_text_command_retired",
                 channel_id = channel_id.get(),
@@ -120,50 +118,55 @@ pub async fn handle_text_command(
                 command = name,
                 "discord_text_command_retired"
             );
-            match replacement {
+            let reply = match replacement {
                 Some(slash) => {
                     format!("`{name}` 텍스트 명령은 없어졌어요. `{slash}` 명령을 써 주세요.")
                 }
                 None => format!("`{name}` 텍스트 명령은 없어졌어요."),
-            }
+            };
+            let _ = crate::services::chat::http::send_channel_message_reply(&ctx.http, msg, reply)
+                .await;
+            return Ok(true);
         }
-        Some(Kept(TextCommand::Stop)) => {
-            return native_stop::handle(ctx, msg, data, channel_id).await;
-        }
-        Some(Kept(TextCommand::Model(provider))) => {
-            let target = data.shared.channel_runtime(channel_id, &provider).await;
-            if let Ok(target) = target
-                && data.shared.accepts_command(&msg.author).await
-                && target.shared.accepts_command(&msg.author).await
-                && data
-                    .choose(channel_id, &provider, std::future::ready(Ok(())))
+        None => return Ok(false),
+    };
+
+    match command {
+        TextCommand::Stop => native_stop::handle(ctx, msg, data, channel_id).await,
+        TextCommand::TuiMode(mode) => {
+            let say = |text: String| async move {
+                crate::services::chat::http::send_channel_message_reply(&ctx.http, msg, text)
                     .await
-                    .is_ok()
-            {
-                format!("다음 답변 AI로 {}를 선택했어요.", provider.as_str())
-            } else {
-                "AI를 바꾸지 못했어요.".into()
-            }
-        }
-        Some(Kept(TextCommand::TuiMode(mode))) => {
+                    .map(|_| ())
+                    .map_err(Error::from)
+            };
             super::tuimode::answer(
                 data,
                 (ctx, channel_id, &msg.author),
                 msg.id.get(),
-                mode,
+                mode.map(|value| match value {
+                    super::text_command_match::TuiMode::On => super::tuimode::TuiMode::On,
+                    super::text_command_match::TuiMode::Off => super::tuimode::TuiMode::Off,
+                }),
                 std::future::ready(Ok(())),
                 say,
             )
             .await?;
-            return Ok(true);
+            Ok(true)
         }
-        Some(Kept(TextCommand::Terminal(engine))) => {
+        TextCommand::Terminal(engine) => {
             super::restart::run_text_terminal(ctx, msg, data, channel_id, engine).await?;
-            return Ok(true);
+            Ok(true)
         }
-        Some(Kept(TextCommand::Clear)) => {
-            match ClearCommand::Text(msg.id.get())
-                .clear_all(&turn_io(&ctx.http), data, channel_id, &msg.author)
+        TextCommand::Clear => {
+            let reply = match ClearCommand::Text(msg.id.get())
+                .run(
+                    &turn_io(&ctx.http),
+                    &data.shared,
+                    &data.provider,
+                    channel_id,
+                    ids::user_id(msg.author.id),
+                )
                 .await
             {
                 Ok(report) => report.excluding(ids::message_id(msg.id)).reply(),
@@ -179,13 +182,14 @@ pub async fn handle_text_command(
                     );
                     failure_reply(&error)
                 }
-            }
+            };
+            let _ = crate::services::chat::http::send_channel_message_reply(&ctx.http, msg, reply)
+                .await;
+            Ok(true)
         }
-        Some(Kept(TextCommand::Restart)) => {
+        TextCommand::Restart => {
             super::restart::run_text_restart(ctx, msg, data, channel_id).await?;
-            return Ok(true);
+            Ok(true)
         }
-    };
-    let _ = say(reply).await;
-    Ok(true)
+    }
 }

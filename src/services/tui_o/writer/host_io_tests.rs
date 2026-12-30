@@ -20,13 +20,8 @@ pub async fn ready_delivery_writer(
         .expect("promoted delivery has an execution owner");
     assert_eq!(Some(permit.generation), row.owner_generation);
     let boot = cutover::boot_snapshot().unwrap();
-    boot.observe_for(&row.provider, channel, Ok(Some(permit)));
-    let gate = boot
-        .execution_for(channel, &row.provider)
-        .unwrap()
-        .permit
-        .unwrap()
-        .gate();
+    boot.install_execution(channel, Some(Ok(permit)));
+    let gate = boot.execution(channel).unwrap().permit.unwrap().gate();
     let readiness = process_readiness();
     let claim = readiness.claim_for_test(channel);
     let stopping = locked(&readiness.hosted)[&channel].stop.1.clone();

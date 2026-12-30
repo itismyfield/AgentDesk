@@ -259,7 +259,10 @@ pub(super) fn postgres_test_config(test_db: &TestDatabase) -> crate::config::Con
         name_ko: Some("피지 에이전트".to_string()),
         provider: "codex".to_string(),
         claude: Default::default(),
-        channel: Some(crate::config::AgentChannelConfig::from("pg-agent-cdx")),
+        channels: crate::config::AgentChannels::new().with(
+            "codex",
+            crate::config::AgentChannelConfig::from("pg-agent-cdx"),
+        ),
         peer_keywords: Vec::new(),
         peer_directory: true,
         link_previews: false,
@@ -430,7 +433,7 @@ async fn postgres_migrations_and_startup_reseed_prepare_empty_database() {
     assert_eq!(repo_count, 1);
 
     let agent_row = sqlx::query(
-        "SELECT id, provider, discord_channel_id
+        "SELECT id, provider, discord_channel_cdx
              FROM agents
              WHERE id = $1",
     )
@@ -440,7 +443,7 @@ async fn postgres_migrations_and_startup_reseed_prepare_empty_database() {
     .expect("load seeded postgres agent");
     assert_eq!(agent_row.get::<String, _>("provider"), "codex");
     assert_eq!(
-        agent_row.get::<Option<String>, _>("discord_channel_id"),
+        agent_row.get::<Option<String>, _>("discord_channel_cdx"),
         Some("pg-agent-cdx".to_string())
     );
 

@@ -35,7 +35,6 @@ mod recorded {
 
     #[derive(Clone)]
     pub struct RecordedPort {
-        store: Option<(sqlx::PgPool, String)>,
         bot: Option<NonZeroU64>,
         alarms: Arc<dyn Fn() -> Option<AlarmRouter> + Send + Sync>,
         publish: Arc<Publish>,
@@ -54,9 +53,6 @@ mod recorded {
             let history = port.clone();
             let activity = port.clone();
             Self {
-                store: port
-                    .channel_store()
-                    .map(|(pool, p)| (pool.clone(), p.into())),
                 bot: port.bot(),
                 alarms: Arc::new(move || alarms.alarm_router()),
                 publish: Arc::new(move |channel, piece| {
@@ -84,9 +80,6 @@ mod recorded {
     }
 
     impl Transport for RecordedPort {
-        fn channel_store(&self) -> Option<(&sqlx::PgPool, &str)> {
-            self.store.as_ref().map(|(pool, p)| (pool, p.as_str()))
-        }
         fn bot(&self) -> Option<NonZeroU64> {
             self.bot
         }
@@ -177,30 +170,24 @@ impl SharedData {
             Projection, recovery,
         };
         use crate::services::chat::shared_state::channel::ReadMode;
-        use crate::services::tui_o::cutover::{
-            intake_route::deleted_relay_fence, with_boot_channels,
-        };
+        use crate::services::tui_o::cutover::with_boot_channels;
         let root = crate::config::runtime_root().ok_or("runtime root is missing")?;
         let id = channel.get();
         let problem = |error| format!("{error:?}");
-        if super::has_clear_work(&root, id, self.provider.as_str()).map_err(problem)?
+        if super::has_clear_work(&root, id).map_err(problem)?
             && let Some(io) = self.turn_io()
             && let Ok(Err(error)) =
                 tokio::time::timeout(limit, (io.read)(channel, ReadMode::Direct)).await
             && error.missing
         {
             let (gate, epoch) =
-                with_boot_channels(|boot| deleted_relay_fence(boot?, self.provider.as_str(), id))
+                with_boot_channels(|boot| boot_recovery::fence(boot?, &self.provider, id))
                     .ok_or("agy release authority unavailable")?;
-            for turn in
-                super::pending_for(&root, id, self.provider.as_str(), true).map_err(problem)?
-            {
+            for turn in super::unfinished_all(&root, id).map_err(problem)? {
                 recovery::close_turn(&root, &gate, epoch, turn, false).map_err(problem)?;
             }
             let projection = AgyProjection(self.clone());
-            for (lease, execution) in
-                recovery::cleared_turns(&root, id, self.provider.as_str()).map_err(problem)?
-            {
+            for (lease, execution) in recovery::cleared_turns(&root, id).map_err(problem)? {
                 for effect in [SettleSession(Some(execution), None), ReleaseLease] {
                     let apply = projection.apply(lease, effect);
                     super::replay::guarded(&gate, epoch, apply, || Ok(()))
@@ -399,7 +386,7 @@ pub async fn observe_turn(
     shared: &SharedData,
     channel: u64,
 ) -> Result<Option<RecoveryTurn>, String> {
-    use crate::services::chat::agy_delivery::pending_for;
+    use crate::services::chat::agy_delivery::unfinished;
     use crate::services::turn_orchestrator::{
         queued_head::v2_types::InputLocation, read_channel_queue,
     };
@@ -408,8 +395,7 @@ pub async fn observe_turn(
     let root = crate::config::runtime_root().ok_or("agy runtime root is unavailable")?;
     let read = || async {
         let root = root.clone();
-        let provider = shared.provider.clone();
-        tokio::task::spawn_blocking(move || pending_for(&root, channel, provider.as_str(), false))
+        tokio::task::spawn_blocking(move || unfinished(&root, channel))
             .await
             .map_err(|error| error.to_string())?
             .map_err(|error| format!("agy recorded custody unreadable: {error:?}"))

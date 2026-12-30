@@ -35,7 +35,7 @@ use crate::services::{
     chat::agy_delivery::{
         ApprovedTurn, Effect, Placement, ProduceFailure, Projection, PromptHandedOff, SettledInput,
         TranscriptSource, TurnLease, finish_live_recorded, number_conversation, open_recorded,
-        pending_for, prepare_recorded, produce_recorded, settled_input,
+        prepare_recorded, produce_recorded, settled_input, unfinished,
     },
     tui_o::store::agy_delivery::TurnKey,
 };
@@ -47,17 +47,16 @@ pub fn expects_recorded_writer(
     channel: ChannelId,
     logical: ChannelId,
 ) -> bool {
-    selected(provider, channel)
-        && recorded_seat(channel.get(), logical.get(), provider.as_str()).is_some()
+    selected(provider, channel) && recorded_seat(channel.get(), logical.get()).is_some()
 }
 
 pub fn admission(
     shared: &SharedData,
-    provider: &ProviderKind,
+    (resolved, provider): (&ProviderKind, &ProviderKind),
     logical: ChannelId,
     turn: (ChannelId, MessageId),
 ) -> Option<bool> {
-    expects_recorded_writer(provider, turn.0, logical)
+    (resolved == provider && expects_recorded_writer(provider, turn.0, logical))
         .then(|| ready_candidate(shared, provider, turn.0).is_some())
 }
 
@@ -259,15 +258,12 @@ impl Candidate {
         let root = self.channel.root.clone();
         let target = self.channel.target;
         let message = NonZeroU64::from(self.message);
-        let owner = provider.clone();
         let (admitted, input_settled) = tokio::task::spawn_blocking(move || {
             let unreadable = |error| {
                 tracing::warn!(channel, ?error, "agy delivery journal read failed");
                 std::io::Error::other("agy delivery journal unavailable")
             };
-            let settled = pending_for(&root, channel, owner.as_str(), false)
-                .map_err(unreadable)?
-                .is_empty();
+            let settled = unfinished(&root, channel).map_err(unreadable)?.is_empty();
             let input_settled = settled_input(&root, channel, message).map_err(unreadable)?;
             Ok::<_, std::io::Error>((settled, input_settled))
         })
@@ -350,7 +346,7 @@ impl Candidate {
         let scope = Scope {
             pool: pool.clone(),
             provider: provider.as_str().to_owned(),
-            execution: execution_of(channel, provider.as_str()),
+            execution: execution_of(channel),
         };
         let origin = output::source_origin(
             Some(pool),
@@ -362,10 +358,7 @@ impl Candidate {
         .await?
         .or_else(|| {
             crate::services::tui_o::cutover::with_boot_channels(|boot| {
-                let permit = boot?
-                    .execution_for(channel, provider.as_str())?
-                    .permit
-                    .ok()?;
+                let permit = boot?.execution(channel)?.permit.ok()?;
                 let run = permit.project_run?.to_string();
                 let mut origins = state.input_origin_ids.iter();
                 origins.find(|id| id.split(':').take(2).eq(["project-run", &run]))?;

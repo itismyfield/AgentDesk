@@ -42,9 +42,10 @@ pub(super) fn recover(
     runtime_root: &Path,
     channel: u64,
     unsent: Option<&Unsent>,
+    accepts: fn(u64) -> bool,
 ) -> Result<Recovered, Unrecovered> {
     let config = StoreConfig { enabled: true };
-    let store = OStore::open_if_enabled(&config, runtime_root)
+    let store = OStore::open_for_writer(&config, runtime_root, accepts)
         .map_err(|error| Unrecovered::new(format!("store: {error}"), Some(error.kind())))?
         .ok_or_else(|| Unrecovered::from("store disabled"))?;
     let era = store
@@ -75,11 +76,12 @@ pub(super) async fn recover_boot(
     runtime_root: &Path,
     channel: u64,
     stopping: &watch::Receiver<bool>,
+    accepts: fn(u64) -> bool,
     report: impl Fn(&str, Alarm),
 ) -> Option<Result<Recovered, Unrecovered>> {
     let mut backoff = Backoff::default();
     loop {
-        match recover(runtime_root, channel, None) {
+        match recover(runtime_root, channel, None, accepts) {
             Err(error) if error.transient => {
                 let detail = "boot store retry cap reached";
                 let Some(wait) = backoff.next_wait(|alarm| report(detail, alarm)) else {

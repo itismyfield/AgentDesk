@@ -243,7 +243,7 @@ mod tests {
         config.agents.push(
             serde_json::from_value(serde_json::json!({
                 "id": "registered", "name": "Registered", "provider": "claude",
-                "channel":{"id": "34", "prompt_file": "prompt.md"}
+                "channels": {"claude": {"id": "34", "prompt_file": "prompt.md"}}
             }))
             .unwrap(),
         );

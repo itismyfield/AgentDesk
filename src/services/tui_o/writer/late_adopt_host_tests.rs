@@ -16,7 +16,9 @@ pub(super) fn config(foreign: bool) -> Config {
             "gateway_preferred_instance_id": GATEWAY
         },
         "tui_o": {"writer": {"channels": [CHANNEL], "late_adopt": true}},
-        "agents": [{"id": "late", "name": "Late", "channel":{"id": CHANNEL.to_string(), "runtime": "tui"}}]
+        "agents": [{"id": "late", "name": "Late", "channels": {
+            "claude": {"id": CHANNEL.to_string(), "runtime": "tui"}
+        }}]
     }))
     .unwrap()
 }

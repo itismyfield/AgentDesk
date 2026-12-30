@@ -174,9 +174,12 @@ fn config_uses_antigravity(config: &crate::config::Config) -> bool {
     config.agents.iter().any(|agent| {
         is_agy(&agent.provider)
             || agent
-                .channel
-                .as_ref()
-                .is_some_and(|c| c.providers.keys().any(|name| is_agy(name)))
+                .channels
+                .iter()
+                .any(|(key, channel)| match channel.provider() {
+                    Some(provider) => is_agy(&provider),
+                    None => is_agy(key) && channel.target().is_some(),
+                })
     })
 }
 
@@ -727,7 +730,7 @@ mod tests {
 
     fn claude_only_host() -> crate::config::snapshot_reader_support::Fixture {
         let fixture = crate::config::snapshot_reader_support::Fixture::new();
-        fixture.write("agents: [{id: a, name: A, provider: claude, channel: '1'}]");
+        fixture.write("agents: [{id: a, name: A, provider: claude, channels: {claude: '1'}}]");
         fixture
     }
 
@@ -972,7 +975,7 @@ mod tests {
         );
         let install = |inherit: bool| {
             let yaml = format!(
-                "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: codex\n    channel: {{id: '10926011', thread_inherit: {inherit}}}\n"
+                "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: codex\n    channels:\n      codex: {{id: '10926011', thread_inherit: {inherit}}}\n"
             );
             crate::config_live_reload::install(serde_yaml::from_str(&yaml).unwrap());
         };

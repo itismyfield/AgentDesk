@@ -101,7 +101,6 @@ async fn canary_without_core_session_and_unresolved_workspace_parks_original_pg(
     crate::services::chat::queue_dispatch::kickoff::kickoff_idle_queues(
         &fixture.shared,
         &ProviderKind::Codex,
-        false,
     )
     .await;
     let mailbox = fixture.shared.mailbox(channel);

@@ -832,14 +832,9 @@ impl World {
         assert_eq!(changed.rows_affected(), 1);
     }
 
-    pub async fn channel(&self, channel: &str) {
-        sqlx::query("UPDATE agents SET discord_channel_id = NULL WHERE id = 'loose' AND discord_channel_id = $1")
-            .bind(channel)
-            .execute(&self.site.pool)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE agents SET discord_channel_id = $1 WHERE id = 'lab-agent'")
-            .bind(channel)
+    pub async fn channels(&self, channels: Value) {
+        sqlx::query("UPDATE agents SET provider_channels = $1 WHERE id = 'lab-agent'")
+            .bind(channels)
             .execute(&self.site.pool)
             .await
             .unwrap();

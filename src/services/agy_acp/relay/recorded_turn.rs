@@ -24,7 +24,7 @@ use crate::services::agy_acp::{
     dialect::Dialect,
     model::ModelOptions,
     protocol,
-    recorded_steering::{SteeringSeat, active_key},
+    recorded_steering::{SteeringSeat, active},
     relay::{
         idle::{self, Activity, OPENED},
         journal::{LOG, exited},
@@ -179,7 +179,7 @@ pub async fn prompt_on(
             if !request.prompt.is_empty() {
                 let dir = screen.map_or(launch.dir(), |_| Path::new(""));
                 let source = (dir, launch.header(), request.key);
-                if !begin_display(source, authority, dialect, Some(&launch.plan().owner)) {
+                if !begin_display(source, authority, Some(&launch.plan().owner)) {
                     return Err(PromptFailure::Refused(
                         "이미 버튼으로 답한 질문이에요.".into(),
                     ));
@@ -264,7 +264,6 @@ impl TurnProgress {
 
 #[derive(Clone)]
 pub struct TurnDisplay {
-    dialect: Dialect,
     key: TurnKey,
     pub execution: uuid::Uuid,
     gateway: watch::Receiver<GatewayObservation>,
@@ -285,24 +284,21 @@ pub struct TurnDisplay {
     typing: crate::services::tui_o::turn_mode::TurnTyping,
 }
 
-type ChannelDisplays = BTreeMap<&'static str, TurnDisplay>;
-static DISPLAYS: LazyLock<Mutex<BTreeMap<u64, ChannelDisplays>>> = LazyLock::new(Default::default);
+static DISPLAYS: LazyLock<Mutex<BTreeMap<u64, TurnDisplay>>> = LazyLock::new(Default::default);
 
 pub static TYPING_CHANGED: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::channel(()).0);
 
 pub fn recorded_typing(channel: u64, gate: &OwnershipGate, bot: &str) -> Option<(uuid::Uuid, u64)> {
     let entries = DISPLAYS.lock().ok()?;
-    let gateway = gate.subscribe();
-    let turns = entries.get(&channel)?.clone();
+    let shown = entries.get(&channel)?;
+    let token = shown.controller?;
+    let start = shown.typing.active()?;
+    if shown.typing_bot.as_deref() != Some(bot) || !shown.gateway.same_channel(&gate.subscribe()) {
+        return None;
+    }
+    let current = shown.clone();
     drop(entries);
-    turns.values().find_map(|shown| {
-        let token = shown.controller?;
-        let start = shown.typing.active()?;
-        (shown.typing_bot.as_deref() == Some(bot)
-            && shown.gateway.same_channel(&gateway)
-            && shown.valid())
-        .then_some((token, start))
-    })
+    current.valid().then_some((token, start))
 }
 
 struct TypingOwner(Owner, u64, uuid::Uuid);
@@ -336,24 +332,7 @@ pub fn recorded_channels() -> Vec<u64> {
 }
 
 pub fn recorded_state(channel: u64) -> Option<TurnDisplay> {
-    let turns = DISPLAYS.lock().ok()?.get(&channel)?.clone();
-    let mut visible: Vec<_> = turns.into_values().filter_map(visible_display).collect();
-    if visible.len() > 1 {
-        visible.retain(|turn| turn.terminal.is_none());
-    }
-    if visible.len() == 1 {
-        visible.pop()
-    } else {
-        None
-    }
-}
-
-pub fn recorded_state_for(channel: u64, provider: &str) -> Option<TurnDisplay> {
-    let turn = DISPLAYS.lock().ok()?.get(&channel)?.get(provider)?.clone();
-    visible_display(turn)
-}
-
-fn visible_display(mut current: TurnDisplay) -> Option<TurnDisplay> {
+    let mut current = DISPLAYS.lock().ok()?.get(&channel)?.clone();
     current.permission_pending |= matches!(
         current.question,
         Some((_, _, ChoiceRequest::Approval { .. }))
@@ -364,15 +343,13 @@ fn visible_display(mut current: TurnDisplay) -> Option<TurnDisplay> {
 fn begin_display(
     (dir, header, key): Source<'_>,
     (gate, epoch): Authority<'_>,
-    dialect: Dialect,
     source: Option<&HostedOwner>,
 ) -> bool {
     let fresh = source.is_some();
     let owner = (key, header.execution_nonce);
     let gateway = gate.subscribe();
     let mut entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
-    let entries = entries.entry(header.destination).or_default();
-    let prior = entries.get(dialect.id());
+    let prior = entries.get(&header.destination);
     if gateway.borrow().epoch() != Some(epoch)
         || !fresh
             && prior.is_some_and(|old| {
@@ -391,7 +368,6 @@ fn begin_display(
         return false;
     }
     let display = TurnDisplay {
-        dialect,
         key,
         execution: header.execution_nonce,
         gateway,
@@ -419,7 +395,7 @@ fn begin_display(
         typing_bot: None,
         typing: Default::default(),
     };
-    let prior = entries.insert(dialect.id(), display);
+    let prior = entries.insert(header.destination, display);
     TYPING_CHANGED.send_replace(());
     if prior.is_some_and(|old| old.question.is_some()) {
         CHOICE_REQUESTS.send_modify(|_| {});
@@ -453,9 +429,7 @@ impl TurnDisplay {
 
     pub fn permission_shown(&self) {
         if let Ok(mut entries) = DISPLAYS.lock()
-            && let Some(turn) = entries
-                .get_mut(&self.key.destination.get())
-                .and_then(|ts| ts.get_mut(self.dialect.id()))
+            && let Some(turn) = entries.get_mut(&self.key.destination.get())
             && (turn.key, turn.execution, turn.epoch) == (self.key, self.execution, self.epoch)
             && turn.question == self.question
             && turn.card_deadline.is_some_and(|end| Instant::now() < end)
@@ -466,9 +440,7 @@ impl TurnDisplay {
 
     pub fn pick(&self, label: Value, wake: impl FnOnce()) -> Option<mpsc::Receiver<bool>> {
         let mut entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
-        let turn = entries
-            .get_mut(&self.key.destination.get())?
-            .get_mut(self.dialect.id())?;
+        let turn = entries.get_mut(&self.key.destination.get())?;
         if (turn.key, turn.execution, turn.epoch) != (self.key, self.execution, self.epoch)
             || turn.question.is_none()
             || turn.question != self.question
@@ -513,9 +485,11 @@ impl TurnDisplay {
     ) -> Option<Option<Selection>> {
         let (header, epoch) = source;
         let mut entries = DISPLAYS.lock().ok()?;
-        let turn = entries
-            .get_mut(&header.destination)?
-            .get_mut(dialect.id())?;
+        let turn = entries.get_mut(&header.destination)?;
+        let owner = turn.owner.as_ref().map(|o| o.provider.as_str());
+        if !permission && owner.is_some_and(|p| p != dialect.id()) {
+            return None;
+        }
         let current = (turn.execution, turn.epoch) == (header.execution_nonce, epoch);
         if !current {
             return None;
@@ -597,12 +571,7 @@ impl TurnDisplay {
 
 impl output::RecordedPrompt {
     pub fn recover_display(&self, dir: &Path, header: &Header, authority: Authority<'_>) {
-        begin_display(
-            (dir, header, self.ownership().0),
-            authority,
-            self.output.dialect,
-            None,
-        );
+        begin_display((dir, header, self.ownership().0), authority, None);
         self.display(authority.1);
     }
 
@@ -636,10 +605,10 @@ impl output::RecordedPrompt {
 
 fn update_display((key, execution): Owner, epoch: u64, update: impl FnOnce(&mut TurnDisplay)) {
     let mut entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(current) = entries.get_mut(&key.destination.get()).and_then(|ts| {
-        ts.values_mut()
-            .find(|t| (t.key, t.execution, t.epoch) == (key, execution, epoch))
-    }) && current.terminal.is_none()
+    if let Some(current) = entries.get_mut(&key.destination.get())
+        && (current.key, current.execution) == (key, execution)
+        && current.epoch == epoch
+        && current.terminal.is_none()
     {
         let before = (current.controller, current.typing);
         update(current);
@@ -1254,7 +1223,7 @@ impl Screen {
         };
         let owner = (key, header.execution_nonce);
         let prompt = output::RecordedPrompt::begun(owner, (conversation, id.to_owned()), (1, 0));
-        begin_display((Path::new(""), header, key), authority, Dialect::Agy, None);
+        begin_display((Path::new(""), header, key), authority, None);
         let _typing = TypingOwner::new(owner, authority.1, observer.typing_bot());
         let stop = recovery_cancel(cancel, key);
         let seat = SteeringSeat::on_screen(self, header, key, authority, Some(stop.clone()));
@@ -1945,7 +1914,7 @@ async fn reattach_prompt(
         .await
         .map_err(error)?
     else {
-        return match active_key(key).and_then(|seat| seat.recovered(header, key)) {
+        return match active(key.destination.get()).and_then(|seat| seat.recovered(header, key)) {
             Some(progress) => {
                 observe_recovered(relay, progress, authority.1, observer, ready).await
             }
@@ -1956,12 +1925,7 @@ async fn reattach_prompt(
     let Some(current) = reader.prompt() else {
         return Ok(None);
     };
-    begin_display(
-        (dir, header, current.ownership().0),
-        authority,
-        current.output.dialect,
-        None,
-    );
+    begin_display((dir, header, current.ownership().0), authority, None);
     let typing = TypingOwner::new(current.ownership(), authority.1, observer.typing_bot());
     current.display(authority.1);
     if current.terminal.is_some() {
@@ -2387,11 +2351,11 @@ impl Controller {
         segments: &output::Segments,
         authority: Authority<'_>,
     ) -> Result<Self, String> {
-        if recorded_state_for(header.destination, segments.dialect().id()).is_none()
+        if recorded_state(header.destination).is_none()
             && let Ok(destination) = header.destination.try_into()
         {
             let key = TurnKey::autonomous(destination, header.execution_nonce, segments.last_input);
-            begin_display((dir, header, key), authority, segments.dialect(), None);
+            begin_display((dir, header, key), authority, None);
         }
         let mut driver = Driver {
             header: header.clone(),
@@ -2709,9 +2673,7 @@ impl Driver<'_> {
     ) -> Result<(), String> {
         let h = &self.header;
         if let Ok(mut entries) = DISPLAYS.lock()
-            && let Some(t) = entries
-                .get_mut(&h.destination)
-                .and_then(|ts| ts.get_mut(self.dialect.id()))
+            && let Some(t) = entries.get_mut(&h.destination)
             && (t.execution, t.epoch) == (h.execution_nonce, self.authority.1)
             && t.question
                 .as_ref()
@@ -2932,12 +2894,7 @@ mod tests {
                 header.execution_nonce,
                 1,
             );
-            assert!(begin_display(
-                (&dir, &header, key),
-                authority,
-                Dialect::Agy,
-                None
-            ));
+            assert!(begin_display((&dir, &header, key), authority, None));
             let mut driver = Driver {
                 controller,
                 header: header.clone(),
@@ -3300,23 +3257,17 @@ done"#,
         let gate = OwnershipGate::default();
         let epoch = gate.acquired();
         let source = (Path::new(""), &header, key);
+        assert!(begin_display(source, (&gate, epoch), None));
         for ai in Dialect::ALL {
-            assert!(begin_display(source, (&gate, epoch), ai, None));
             let answer = || TurnDisplay::form((&header, epoch), 1, &ask, true, true, ai);
             assert!(matches!(answer(), Some(None)), "{ai:?}");
-            let shown = recorded_state_for(808_121, ai.id()).unwrap();
-            assert!(shown.owner.is_none());
-            assert_eq!(shown.dialect, ai);
+            let shown = recorded_state(808_121).unwrap();
             shown.permission_shown();
             tokio::time::advance(Duration::from_secs(89)).await;
             assert!(matches!(answer(), Some(None)), "{ai:?}");
             tokio::time::advance(Duration::from_secs(2)).await;
             assert!(shown.pick("allow".into(), || {}).is_none(), "{ai:?}");
             assert!(answer().is_none(), "{ai:?}");
-        }
-        assert!(recorded_state(808_121).is_none());
-        for ai in Dialect::ALL {
-            assert_eq!(recorded_state_for(808_121, ai.id()).unwrap().dialect, ai);
         }
         let refused = json!({"outcome":{"outcome":"cancelled"}});
         assert_eq!(wire::permission_outcome(wire::plan_exit(&ask)), refused);

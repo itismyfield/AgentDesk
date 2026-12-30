@@ -3,12 +3,14 @@ use crate::domain::ids::{ChannelId, MessageId};
 use crate::services::provider_hosting::{self, ProviderSessionDriver};
 
 fn config(channel: u64, bound: bool) -> crate::config::Config {
-    let mut agents = vec![
-        json!({"id": "selected", "name": "Selected", "provider":"codex","channel":{"id": (channel + 1).to_string(), "runtime": "tui"}}),
-    ];
+    let mut agents = vec![json!({"id": "selected", "name": "Selected", "channels": {
+        "codex": {"id": (channel + 1).to_string(), "runtime": "tui"}
+    }})];
     if bound {
         agents.push(
-            json!({"id": "custody-agent", "name": "Fixture", "channel":{"id": channel.to_string(), "runtime": "tui"}}),
+            json!({"id": "custody-agent", "name": "Fixture", "channels": {
+                "claude": {"id": channel.to_string(), "runtime": "tui"}
+            }}),
         );
     }
     serde_json::from_value(json!({

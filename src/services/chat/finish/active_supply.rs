@@ -25,7 +25,7 @@ use crate::services::tui_o::writer::{
     host::no_debt,
     input_facts::native::terminal::Tail,
     input_facts::native::{
-        Barrier as ObservedBarrier, Evidence, Idle, Observation, Registration, receipt_note,
+        Barrier as ObservedBarrier, Evidence, Idle, Observation, Registration,
         registrations_fingerprint, with_devices,
     },
     input_notices::NoticeOrigin,
@@ -953,25 +953,14 @@ impl Port {
             .settlement()
             .attempt(&id)
             .and_then(|entry| entry.attribution.as_ref())
+            .filter(|_| evidence.joined)
             .into_iter()
-            .flat_map(|attr| attr.originals())
-            .filter(|&m| crate::domain::human_input::is_real_discord_message_id_value(m))
+            .flat_map(|attr| attr.original_group().1)
+            .flat_map(|item| item.sources)
+            .map(|source| source.message_id)
             .collect();
         drop(owner);
-        if evidence.record().0 == "user"
-            && let Some(pool) = &self.shared.pg_pool
-        {
-            crate::db::agents::visible(
-                pool,
-                self.channel,
-                self.shared.provider.as_str(),
-                &messages,
-                None,
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        }
-        for message in messages.into_iter().filter(|_| evidence.joined) {
+        for message in messages {
             self.shared
                 .turn_view_reconciler
                 .confirm_joined(&self.shared, self.channel, message)
@@ -1453,11 +1442,7 @@ impl Port {
         if let Err(detail) =
             bind_channel_pending(&self.shared, self.bindings.as_ref(), id, ticket, false).await
         {
-            if ticket.key.primary().is_some_and(is_discord_message) {
-                receipt_note::held(self.channel, (Some(ticket), 0), "source_binding", &detail);
-            } else {
-                tracing::debug!(channel_id = self.channel, %detail, "native source binding pending");
-            }
+            tracing::debug!(channel_id = self.channel, %detail, "native source binding pending");
         }
     }
 }

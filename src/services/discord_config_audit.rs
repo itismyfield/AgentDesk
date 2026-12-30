@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{AgentDef, Config};
+use crate::db::agents::AgentChannelColumns;
 use crate::domain::provider::ProviderKind;
 use crate::runtime_layout;
 
@@ -62,6 +63,9 @@ struct ComparableAgent {
     id: String,
     provider: String,
     discord_channel_id: Option<String>,
+    discord_channel_alt: Option<String>,
+    discord_channel_cc: Option<String>,
+    discord_channel_cdx: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -214,16 +218,29 @@ fn compare_comparable_agents(left: &ComparableAgent, right: &ComparableAgent) ->
     if left.discord_channel_id != right.discord_channel_id {
         differing_fields.push("discord_channel_id");
     }
+    if left.discord_channel_alt != right.discord_channel_alt {
+        differing_fields.push("discord_channel_alt");
+    }
+    if left.discord_channel_cc != right.discord_channel_cc {
+        differing_fields.push("discord_channel_cc");
+    }
+    if left.discord_channel_cdx != right.discord_channel_cdx {
+        differing_fields.push("discord_channel_cdx");
+    }
     differing_fields
 }
 
 impl ComparableAgent {
     fn from_yaml(agent: &AgentDef) -> Self {
+        let channels = AgentChannelColumns::from(agent);
         Self {
             id: agent.id.clone(),
             provider: normalize_provider(Some(agent.provider.as_str()))
                 .unwrap_or_else(|| "claude".to_string()),
-            discord_channel_id: crate::services::settings::startup::configured_address(agent),
+            discord_channel_id: channels.id,
+            discord_channel_alt: channels.alt,
+            discord_channel_cc: channels.cc,
+            discord_channel_cdx: channels.cdx,
         }
     }
 }
@@ -243,16 +260,35 @@ fn normalize_optional_string(raw: Option<String>) -> Option<String> {
 #[cfg(test)]
 mod db_agent_drift_tests {
     use super::*;
-    use crate::config::AgentChannelConfig;
+    use crate::config::{AgentChannelConfig, AgentChannels};
 
-    fn agent(id: &str, provider: &str, channel: Option<&str>) -> ComparableAgent {
+    fn agent(id: &str, provider: &str, cc: Option<&str>, cdx: Option<&str>) -> ComparableAgent {
         ComparableAgent {
             id: id.to_string(),
             provider: provider.to_string(),
-            discord_channel_id: channel.map(str::to_string),
+            discord_channel_id: cc.map(str::to_string),
+            discord_channel_alt: cdx.map(str::to_string),
+            discord_channel_cc: cc.map(str::to_string),
+            discord_channel_cdx: cdx.map(str::to_string),
         }
     }
 
+    fn agent_with_primary(
+        id: &str,
+        provider: &str,
+        primary: Option<&str>,
+        cc: Option<&str>,
+        cdx: Option<&str>,
+    ) -> ComparableAgent {
+        ComparableAgent {
+            id: id.to_string(),
+            provider: provider.to_string(),
+            discord_channel_id: primary.map(str::to_string),
+            discord_channel_alt: cdx.map(str::to_string),
+            discord_channel_cc: cc.map(str::to_string),
+            discord_channel_cdx: cdx.map(str::to_string),
+        }
+    }
     fn yaml_agent_with_provider_channel(provider: &str, provider_channel: &str) -> AgentDef {
         AgentDef {
             id: provider.to_string(),
@@ -260,11 +296,15 @@ mod db_agent_drift_tests {
             name: provider.to_string(),
             name_ko: None,
             provider: provider.to_string(),
-            channel: Some(AgentChannelConfig::from(if provider_channel.is_empty() {
-                format!("{provider}-channel")
-            } else {
-                provider_channel.to_owned()
-            })),
+            channels: {
+                let mut channels = AgentChannels::new()
+                    .with("claude", AgentChannelConfig::from("claude-channel"))
+                    .with("codex", AgentChannelConfig::from("codex-channel"));
+                if !matches!(provider, "claude" | "codex") {
+                    channels.insert(provider, AgentChannelConfig::from(provider_channel));
+                }
+                channels
+            },
             peer_keywords: Vec::new(),
             peer_directory: true,
             link_previews: false,
@@ -381,7 +421,7 @@ mod db_agent_drift_tests {
         };
         let before = read_roster().await.unwrap();
         let mut changed = yaml_agent_with_provider_channel("claude", "");
-        changed.channel = Some(AgentChannelConfig::from("changed"));
+        changed.channels = AgentChannels::new().with("claude", AgentChannelConfig::from("changed"));
         let mut config = Config::default();
         config.database.enabled = true;
         config.agents = vec![changed, yaml_agent_with_provider_channel("codex", "")];
@@ -413,11 +453,11 @@ mod db_agent_drift_tests {
     fn db_agent_drift_reports_mismatch_before_sync() {
         let yaml_agents = BTreeMap::from([(
             "chef-goat".to_string(),
-            agent("chef-goat", "claude", Some("1503907862069000000")),
+            agent("chef-goat", "claude", Some("1503907862069000000"), None),
         )]);
         let db_agents = BTreeMap::from([(
             "chef-goat".to_string(),
-            agent("chef-goat", "claude", Some("old-channel")),
+            agent("chef-goat", "claude", Some("old-channel"), None),
         )]);
 
         let drift = compute_db_agent_drift(&yaml_agents, &db_agents, true);
@@ -428,7 +468,7 @@ mod db_agent_drift_tests {
         );
         assert_eq!(drift.warnings.len(), 1);
         assert!(
-            drift.warnings[0].contains("discord_channel_id"),
+            drift.warnings[0].contains("discord_channel_id, discord_channel_cc"),
             "warning should name the differing channel fields: {:?}",
             drift.warnings
         );
@@ -438,11 +478,11 @@ mod db_agent_drift_tests {
     fn post_sync_clean_drift_does_not_persist_pre_sync_warning() {
         let yaml_agents = BTreeMap::from([(
             "chef-goat".to_string(),
-            agent("chef-goat", "claude", Some("1503907862069000000")),
+            agent("chef-goat", "claude", Some("1503907862069000000"), None),
         )]);
         let pre_sync_agents = BTreeMap::from([(
             "chef-goat".to_string(),
-            agent("chef-goat", "claude", Some("old-channel")),
+            agent("chef-goat", "claude", Some("old-channel"), None),
         )]);
         let post_sync_agents = yaml_agents.clone();
         let pre_sync_drift = compute_db_agent_drift(&yaml_agents, &pre_sync_agents, true);
@@ -464,7 +504,7 @@ mod db_agent_drift_tests {
     }
 
     #[test]
-    fn shared_channel_matches_post_sync_db_shape() {
+    fn provider_specific_primary_channel_matches_post_sync_db_shape() {
         let yaml_agent = yaml_agent_with_provider_channel("antigravity", "antigravity-channel");
         let yaml_agents = BTreeMap::from([(
             "antigravity".to_string(),
@@ -472,14 +512,20 @@ mod db_agent_drift_tests {
         )]);
         let post_sync_agents = BTreeMap::from([(
             "antigravity".to_string(),
-            agent("antigravity", "antigravity", Some("antigravity-channel")),
+            agent_with_primary(
+                "antigravity",
+                "antigravity",
+                Some("antigravity-channel"),
+                Some("claude-channel"),
+                Some("codex-channel"),
+            ),
         )]);
 
         let drift = compute_db_agent_drift(&yaml_agents, &post_sync_agents, true);
 
         assert!(
             drift.storage.mismatched_agents.is_empty(),
-            "channel should not remain drift after DB sync: {:?}",
+            "provider-specific channel should not remain drift after DB sync: {:?}",
             drift
         );
         assert!(drift.warnings.is_empty());
@@ -493,7 +539,7 @@ mod db_agent_drift_tests {
                 ..ConfigAuditDbSummary::default()
             },
             warnings: vec![
-                "DB agent 'chef-goat' differs from agentdesk.yaml on discord_channel_id; agentdesk.yaml wins"
+                "DB agent 'chef-goat' differs from agentdesk.yaml on discord_channel_id, discord_channel_cc; agentdesk.yaml wins"
                     .to_string(),
             ],
         };
@@ -539,7 +585,12 @@ mod config_secret_write_tests {
         let config = serde_json::json!({
             "server": {}, "data": {"dir": root.join("data")},
             "cluster": {"instance_id": "audit-node"},
-            "agents": [{"id": "hosts-fixture", "name": "Hosts fixture", "channel":{"id": "41", "runtime": "tui"}}, {"id":"hosts-fixture-1","name":"hosts-fixture-1","provider":"codex","channel":{"id": "42", "runtime": "tui"}}, {"id":"hosts-fixture-2","name":"hosts-fixture-2","provider":"gemini","channel":{"id": "43"}}, {"id":"hosts-fixture-3","name":"hosts-fixture-3","provider":"claude","channel":{"id": "44", "tui_hosting": false}}],
+            "agents": [{"id": "hosts-fixture", "name": "Hosts fixture", "channels": {
+                "claude": {"id": "41", "runtime": "tui"},
+                "codex": {"id": "42", "runtime": "tui"},
+                "gemini": {"id": "43"},
+                "claude_pipe": {"id": "44", "provider": "claude", "tui_hosting": false}
+            }}],
             "session_hosts": {"herdr_core": {"endpoints": {
                 "local": endpoint("mac-mini"), "pinned": endpoint("mac-book")
             }}}

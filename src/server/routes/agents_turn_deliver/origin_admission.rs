@@ -4,7 +4,7 @@ use super::{
     preflight_human_input,
 };
 use crate::services::imsg_reply::{AdmissionInput, ReplyObligation, admission};
-use crate::services::session_host::thread_host::reattach_route_for;
+use crate::services::session_host::thread_host::reattach_route;
 
 pub(super) async fn prepare_resend(
     pool: &sqlx::PgPool,
@@ -44,7 +44,7 @@ pub(super) async fn deliver(
     let ran = &mut executed;
     let response = if reply.is_some()
         && thread.is_none()
-        && (reattach_route_for(channel.get(), request.provider.as_str()).is_none()
+        && (reattach_route(channel.get()).is_none()
             || !crate::services::chat::owner_takes_start(&request.provider, channel.get()))
     {
         let provider = request.provider.clone();

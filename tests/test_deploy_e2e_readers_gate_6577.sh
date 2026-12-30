@@ -40,11 +40,14 @@ CONFIG="$TMP_ROOT/agentdesk.yaml"
 cat > "$CONFIG" <<'YAML'
 agents:
   - id: adk-claude-tui-e2e
-    channel: {id: "111"}
+    channels:
+      claude: {id: "111"}
   - id: adk-codex-tui-e2e
-    channel: {id: "222"}
+    channels:
+      codex: {id: "222"}
   - id: some-production-agent
-    channel: {id: "333"}
+    channels:
+      claude: {id: "333"}
 YAML
 
 echo "§1 the smoke cells resolve to their channels through the smoke's own resolver"
@@ -90,7 +93,7 @@ fi
 echo "§5 a config that does not resolve accepts nothing"
 
 printf 'agents: [unterminated\n' > "$TMP_ROOT/broken.yaml"
-printf 'agents:\n  - id: adk-claude-tui-e2e\n    channel: {id: "111"}\n' \
+printf 'agents:\n  - id: adk-claude-tui-e2e\n    channels:\n      claude: {id: "111"}\n' \
     > "$TMP_ROOT/claude-only.yaml"
 for case in "missing:$TMP_ROOT/absent.yaml" "malformed:$TMP_ROOT/broken.yaml"; do
     DEPLOY_E2E_SMOKE_CHANNEL_IDS=$(_deploy_e2e_smoke_channel_ids "$REPO_ROOT" "${case#*:}" claude-hc codex-hc)

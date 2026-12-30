@@ -6,8 +6,8 @@ fn unbound_registrations_use_snapshot_agents() {
     isolated(|| {
         let fixture = Fixture::new();
         fixture.install(
-            "agents: [{id: snapshot-a, name: Snapshot A, provider: claude, channel: {id: '41'}}]",
-            "agents: [{id: disk-b, name: Disk B, provider: claude, channel: {id: '73'}}]",
+            "agents: [{id: snapshot-a, name: Snapshot A, provider: claude, channels: {claude: {id: '41'}}}]",
+            "agents: [{id: disk-b, name: Disk B, provider: claude, channels: {claude: {id: '73'}}}]",
         );
         assert_eq!(
             registrations()
