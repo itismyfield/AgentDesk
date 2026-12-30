@@ -3,8 +3,8 @@ use crate::domain::ids::ChannelId;
 use crate::domain::provider::ProviderKind;
 use crate::services::chat::DiscordSession;
 
-const SESSION_ID: &str = "session_id";
-const CWD: &str = "cwd";
+const SESSION_ID: &str = "세션 번호(session_id)";
+const CWD: &str = "작업 폴더(cwd)";
 
 fn detail<'a>(report: &'a str, field: &str) -> &'a str {
     let label = format!("- {field}: ");

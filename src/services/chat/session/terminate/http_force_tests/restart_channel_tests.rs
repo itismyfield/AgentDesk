@@ -3231,7 +3231,15 @@ fn a_refused_terminal_says_the_engine_stays_and_moves_when_asked_again_pg() {
             "{told:?}"
         );
         assert!(!last.contains("습니다"), "{told:?}");
-        assert_eq!(last.matches("지금 세션이 이어져요.").count(), 1, "{told:?}");
+        assert_eq!(
+            last.matches("지금 대화는 그대로 이어져요.").count(),
+            1,
+            "{told:?}"
+        );
+        assert!(
+            last.contains("기존 세션 종료를 확인하지 못했어요."),
+            "{told:?}"
+        );
         assert!(told.iter().all(|text| !text.contains("인사말")), "{told:?}");
         assert_eq!(switching(CHANNEL), None);
         cores[1].reachable(true);

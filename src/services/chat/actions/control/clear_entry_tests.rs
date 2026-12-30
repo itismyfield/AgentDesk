@@ -2028,12 +2028,9 @@ async fn text_stop_without_local_turn_reaches_remote_owner_lookup_pg() {
         .map(|(_, body)| serde_json::from_str::<serde_json::Value>(body).unwrap())
         .collect();
     assert_eq!(replies.len(), 1, "{calls:?}");
-    assert!(
-        replies[0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("중지 요청을 담당 컴퓨터에 전달하지 못했어요"),
-        "{calls:?}"
+    assert_eq!(
+        replies[0]["content"],
+        "담당 컴퓨터가 꺼져 있거나 연결되지 않아 중지 요청을 전달하지 못했어요."
     );
     rig.finish().await;
 }

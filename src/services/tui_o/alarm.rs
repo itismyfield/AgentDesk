@@ -830,10 +830,13 @@ pub(super) mod tests {
         let notices = sent(&recorder);
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].0, ALERT);
+        let unconfirmed =
+            "게시 여부를 확인하지 못했어요. 확인될 때까지 자동으로 다시 올리지 않아요.";
+        let retained = "게시하려던 원문은 서버에 남아 있어요.";
         assert_eq!(
             notices[0].1,
             format!(
-                "<#{FAILING}> Claude (사용자 글 번호 {}) 답변 본문·마무리의 게시 여부를 확인하지 못했습니다. 확인되지 않은 동안 자동으로 다시 올리지 않습니다. 게시하려던 원문은 서버에 남아 있습니다.",
+                "<#{FAILING}> Claude (사용자 글 번호 {}) 답변 본문·마무리 {unconfirmed} {retained}",
                 key.id
             )
         );
@@ -887,17 +890,17 @@ pub(super) mod tests {
             assert_eq!(notices.len(), before + 1);
             let notice = &notices[before].1;
             let (name, preserved) = if recovered {
-                ("Codex", "게시하려던 원문은 서버에 남아 있습니다.")
+                ("Codex", retained)
             } else {
                 (
-                    "공급자 미확인",
-                    "서버 원문 보존 여부는 확인하지 못했습니다.",
+                    "AI 확인 불가",
+                    "서버에 원문이 남아 있는지 확인하지 못했어요.",
                 )
             };
             assert_eq!(
                 notice,
                 &format!(
-                    "<#{FAILING}> {name} 도구 카드·생각 표시의 게시 여부를 확인하지 못했습니다. 확인되지 않은 동안 자동으로 다시 올리지 않습니다. {preserved}"
+                    "<#{FAILING}> {name} 도구 카드 표시·생각 줄 표시 {unconfirmed} {preserved}"
                 )
             );
             assert!(!notice.contains(&key.id.to_string()));

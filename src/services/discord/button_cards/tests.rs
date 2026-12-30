@@ -2265,7 +2265,11 @@ fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
         )
         .await;
         let bare = desk.card(Method::POST, 1, "Claude 질문").await;
-        assert!(bare.to_string().contains("터미널에서 답해"), "{bare}");
+        assert!(
+            bare.to_string()
+                .contains("터미널에서 질문을 확인하고 답해 주세요."),
+            "{bare}"
+        );
         assert!(buttons(&bare).is_empty());
         desk.answerable(1).await;
         desk.hook("PermissionRequest", tool, None, asked.clone())
@@ -2343,7 +2347,7 @@ fn background_subagent_choices_keep_names_and_exact_calls_after_root_stop_pg() {
         let card = desk.shown(2).await;
         assert!(
             card.to_string()
-                .contains("Claude의 서브에이전트 Review · 질문"),
+                .contains("Claude의 하위 에이전트 Review · 질문"),
             "{card}"
         );
         assert_eq!(

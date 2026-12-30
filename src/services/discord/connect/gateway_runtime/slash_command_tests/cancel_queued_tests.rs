@@ -95,7 +95,10 @@ async fn ambiguous_cancel() {
         crate::services::chat::status::queue_texts(&data.shared, channel().get()).await,
         ["alpha".to_owned(), "beta".to_owned(), item(C).text]
     );
-    assert!(reply.contains("모호") && reply.contains("원본"), "{reply}");
+    assert!(
+        reply.contains("같은 ID로 취소할 수 있는 원본이 여러 개라 하나만 취소할 수 없어요."),
+        "{reply}"
+    );
 }
 #[test]
 fn cancel_queued_p2_1_queued_direct_cancel_preserves_both_originals() {

@@ -2906,9 +2906,10 @@ async fn stopping_background_commands_releases_the_next_screen_input_without_the
                 |_, _, fits| fits,
                 |_, _, _| vec![],
             );
-            let notices = cards
-                .iter()
-                .flat_map(|c| c.payload.matches("계속 돌 수 있어요"));
+            let notices = cards.iter().flat_map(|c| {
+                c.payload
+                    .matches("답변을 멈췄어요. 이 명령은 남아 있을 수 있어요.")
+            });
             assert_eq!(notices.count(), 1, "{case}");
         });
         let first = initial.concat();

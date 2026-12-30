@@ -915,8 +915,8 @@ async fn boot_input_recovery_keeps_writer_after_lease_socket_eof_pg() {
     ).await;
 }
 
-const HELD: &str =
-    "연결이 불안정해 글을 보관했어요. 연결되면 이어서 처리해요. 따로 하실 일은 없어요.";
+const CONNECTION_HOLD: &str =
+    "연결이 불안정해요. 연결되면 보관한 글을 전달해요. 따로 하실 일은 없어요.";
 
 #[tokio::test(flavor = "current_thread")]
 async fn writer_boot_native_gateway_redelivery_starts_one_original_after_ready_pg() {
@@ -958,7 +958,7 @@ async fn writer_boot_native_gateway_redelivery_starts_one_original_after_ready_p
                 if notices > 0 {
                     crate::test_support::wait::poll_within(
                         async || {
-                            (f.gateway_posts.post_count(f.channel, HELD) == 1)
+                            (f.gateway_posts.post_count(f.channel, CONNECTION_HOLD) == 1)
                                 .then_some(())
                                 .ok_or_else(|| "custody notice has not arrived".into())
                         },
@@ -987,7 +987,10 @@ async fn writer_boot_native_gateway_redelivery_starts_one_original_after_ready_p
                 f.global.reacquired().unwrap();
                 release_and_assert_one_effect(f).await;
                 deliver_gateway(f, &event).await;
-                assert_eq!(f.gateway_posts.post_count(f.channel, HELD), notices);
+                assert_eq!(
+                    f.gateway_posts.post_count(f.channel, CONNECTION_HOLD),
+                    notices
+                );
                 assert!(
                     f.gateway_posts
                         .written_texts()
@@ -1616,10 +1619,14 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
     )) {
         return;
     }
-    for (channel_id, marked, existing) in [
-        (73_369_552, true, false),
-        (73_369_553, true, true),
-        (73_369_554, false, true),
+    let legacy = "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
+    let previous =
+        "연결이 불안정해 글을 보관했어요. 연결되면 이어서 처리해요. 따로 하실 일은 없어요.";
+    for (channel_id, marked, history) in [
+        (73_369_552, true, None),
+        (73_369_553, true, Some(legacy)),
+        (73_369_554, false, Some(legacy)),
+        (73_369_551, true, Some(previous)),
     ] {
         scenario_with(CASE, channel_id, "mac-a", Some("100ms"), true, move |f| {
             Box::pin(async move {
@@ -1722,10 +1729,9 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
                     record["delivery"].clone()
                 };
-                let notice =
-                    "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
+                let existing = history.is_some();
                 let visible_id = f.message + 1;
-                if existing {
+                if let Some(notice) = history {
                     let mut visible = discord_mock::history_message_json(visible_id, notice, true);
                     visible["channel_id"] = json!(channel.to_string());
                     if marked {
@@ -1768,7 +1774,7 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                     .await
                     .unwrap();
                     assert_eq!(read_delivery(), json!("ReservedMarked"));
-                    assert_eq!(f.gateway_posts.post_count(f.channel, HELD), 0);
+                    assert_eq!(f.gateway_posts.post_count(f.channel, CONNECTION_HOLD), 0);
                 }
                 if marked {
                     poll_within(
@@ -1813,7 +1819,7 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                     assert_eq!(f.gateway_posts.history_reads(), 0);
                 }
                 assert_eq!(
-                    f.gateway_posts.post_count(f.channel, HELD),
+                    f.gateway_posts.post_count(f.channel, CONNECTION_HOLD),
                     usize::from(!existing)
                 );
                 lock.rollback().await.unwrap();
@@ -1833,8 +1839,9 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                 .await
                 .unwrap();
                 assert_eq!(
-                    f.gateway_posts.post_count(f.channel, notice)
-                        + f.gateway_posts.post_count(f.channel, HELD)
+                    f.gateway_posts.post_count(f.channel, legacy)
+                        + f.gateway_posts.post_count(f.channel, previous)
+                        + f.gateway_posts.post_count(f.channel, CONNECTION_HOLD)
                         + usize::from(existing),
                     1
                 );
