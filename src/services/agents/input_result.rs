@@ -215,6 +215,7 @@ pub struct FinalAnswer {
 pub struct TerminalDetails {
     pub answer: Option<FinalAnswer>,
     pub answer_absence: Option<AnswerAbsenceReason>,
+    pub(super) declared: bool,
     pub status: &'static str,
     pub summary: Option<String>,
     pub artifacts: Vec<Value>,
@@ -292,9 +293,55 @@ pub(super) async fn transcript_events(
     })
 }
 
-fn declaration(text: &str) -> Option<Value> {
-    const FIELDS: [&str; 7] = [
-        "status",
+fn take_line<'a>(input: &mut &'a str) -> &'a str {
+    let (line, rest) = input.split_once('\n').unwrap_or((*input, ""));
+    *input = rest;
+    line
+}
+
+fn take_result_block(input: &mut &str) -> Option<Value> {
+    let start = *input;
+    let line = take_line(input);
+    if line.starts_with(['{', '[']) {
+        let mut stream = serde_json::Deserializer::from_str(start).into_iter::<Value>();
+        let value = match stream.next()? {
+            Ok(value) => value,
+            Err(error) => {
+                for _ in 1..error.line() {
+                    take_line(input);
+                }
+                return None;
+            }
+        };
+        *input = &start[stream.byte_offset()..];
+        return take_line(input).trim().is_empty().then_some(value);
+    }
+    let header = line.trim();
+    let marker = header.chars().next()?;
+    if !matches!(marker, '`' | '~') {
+        return None;
+    }
+    let language = header.trim_start_matches(marker);
+    let width = header.len() - language.len();
+    if width < 3 {
+        return None;
+    }
+    let body = *input;
+    while !input.is_empty() {
+        let end = body.len() - input.len();
+        let closing = take_line(input).trim();
+        if closing.len() >= width && closing.trim_start_matches(marker).is_empty() {
+            if line.starts_with(marker) && matches!(language.trim(), "" | "json") {
+                return serde_json::from_str(&body[..end]).ok();
+            }
+            break;
+        }
+    }
+    None
+}
+
+pub(super) fn declaration(text: &str) -> Option<Value> {
+    const FIELDS: [&str; 6] = [
         "summary",
         "artifacts",
         "unresolved_items",
@@ -302,9 +349,42 @@ fn declaration(text: &str) -> Option<Value> {
         "next_human_action",
         "attempted_methods",
     ];
-    serde_json::from_str::<Value>(text)
-        .ok()
-        .filter(|value| FIELDS.iter().any(|key| value.get(*key).is_some()))
+    if !text.contains('{') {
+        return None;
+    }
+    let has_fields = |value: &Value| FIELDS.iter().any(|key| value.get(*key).is_some());
+    if let Ok(value) = serde_json::from_str::<Value>(text) {
+        return (value.get("status").is_some() || has_fields(&value)).then_some(value);
+    }
+
+    let mut input = text;
+    let mut found = None;
+    while !input.is_empty() {
+        let offset = text.len() - input.len();
+        let Some(mut value) = take_result_block(&mut input) else {
+            continue;
+        };
+        if !matches!(
+            value.get("status").and_then(Value::as_str),
+            Some("success" | "failed" | "cancelled" | "blocked")
+        ) || !has_fields(&value)
+        {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        let explanation = match (text[..offset].trim(), input.trim()) {
+            ("", after) => after,
+            (before, "") => before,
+            _ => return None,
+        };
+        if !explanation.is_empty() {
+            value["summary"] = Value::String(explanation.to_owned());
+        }
+        found = Some(value);
+    }
+    found
 }
 
 fn last_declaration(events: &Value) -> Option<Value> {
@@ -447,6 +527,7 @@ pub(super) fn details_from_events(
     Ok(TerminalDetails {
         answer,
         answer_absence,
+        declared: declaration.is_some(),
         status,
         summary,
         artifacts,
