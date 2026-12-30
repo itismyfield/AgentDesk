@@ -11,8 +11,8 @@ use crate::services::chat::status::hold_busy_channel;
 use crate::services::chat::status::{queue_texts, register_inject_runtime_for_provider};
 use crate::services::imsg_reply::agy_input::{self, SELECTED_WRITER, WriterGate, WriterSelection};
 
-use super::tests::{deliver, imsg_reply_obligation_count, post};
-use super::{ADMISSION_ENABLED_FOR_TEST, DELIVERY_PROBE_FOR_TEST, DeliveryProbe};
+use super::tests::{deliver, imsg_reply_obligation_count};
+use super::{DELIVERY_PROBE_FOR_TEST, DeliveryProbe};
 
 const AGENT: &str = "agent";
 const GUID: &str = "p:0/Assistant-GUID";
@@ -100,25 +100,8 @@ impl Fixture {
             return (status, answer);
         }
         SELECTED_WRITER
-            .scope(
-                gate,
-                ADMISSION_ENABLED_FOR_TEST
-                    .scope(false, deliver(&self.app, AGENT, &body.to_string())),
-            )
+            .scope(gate, deliver(&self.app, AGENT, &body.to_string()))
             .await
-    }
-
-    async fn watcher_start(&self, input: &Value) -> (StatusCode, Value) {
-        let start = json!({
-            "prompt": input["text"], "channel_id": input["channel_id"],
-            "provider": input["provider"], "source": input["source"],
-        });
-        post(
-            &self.app,
-            &format!("/agents/{AGENT}/turn/start"),
-            &start.to_string(),
-        )
-        .await
     }
 
     #[cfg(unix)]
@@ -215,22 +198,9 @@ fn accepted_message(answer: &Value) -> u64 {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
-async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_pg() {
+async fn agy_external_origin_delivers_and_restores_once_pg() {
     let fixture = Fixture::new(7_896_450).await;
     let input = assistant_input(fixture.destination);
-    let answer = SELECTED_WRITER
-        .scope(fixture.selection(), fixture.watcher_start(&input))
-        .await;
-    assert_eq!(answer.0, StatusCode::CONFLICT, "{}", answer.1);
-    assert_eq!(answer.1["error"], "imessage_deliver_required");
-    assert_eq!(imsg_reply_obligation_count(&fixture.pool).await, 0);
-    assert!(
-        queue_texts(&fixture.shared, fixture.destination)
-            .await
-            .is_empty()
-    );
-    assert_eq!(std::fs::read_dir(fixture.spool.path()).unwrap().count(), 0);
-
     let _busy = hold_busy_channel(&fixture.shared, fixture.destination).await;
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());

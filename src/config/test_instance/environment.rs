@@ -128,7 +128,6 @@ impl Environment {
                 key.as_str(),
                 "ADK_TURN_PRESENCE_TAIL"
                     | "ADK_INTAKE_ROUTING_MODE"
-                    | "ADK_IMSG_OBLIGATIONS"
                     | "ADK_BUSY_INJECT_DISCORD_CHANNELS"
             )
         }) {

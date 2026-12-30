@@ -574,32 +574,9 @@ async fn paste_busy(
     owner: Registration,
     (settled, holder): (Settled, Option<std::sync::Arc<CancelToken>>),
 ) -> Option<tokio::task::JoinHandle<Attempt>> {
-    let mut head = claim.front().1.clone();
-    if owner.origin == InputOrigin::Imessage
-        && head.reply_context.is_none()
-        && let Some(ticket) = claim.front().0.clone()
-    {
-        let context = owner
-            .mailbox
-            .v2_admission_context(head.clone(), ticket)
-            .await;
-        match context {
-            Ok(Some(context)) => {
-                head.reply_context = crate::services::imsg_reply::with_started_contract(
-                    None,
-                    context["source"].as_str(),
-                    context.get("metadata"),
-                );
-            }
-            Ok(None) => {}
-            Err(error) => {
-                let _ = settled.send(Err(Failure::before_key(error)));
-                return None;
-            }
-        }
-    }
+    let head = &claim.front().1;
     let mut bodies = Vec::new();
-    for item in std::iter::once(&head).chain(claim.followers()) {
+    for item in std::iter::once(head).chain(claim.followers()) {
         match super::super::input_payload::busy_body(channel, item, pool.as_ref()).await {
             Ok(body) => bodies.push(body),
             Err(_) => {
@@ -613,7 +590,7 @@ async fn paste_busy(
     if let Some(shared) = &runtime
         && shared.outbound().is_ok()
     {
-        for item in std::iter::once(&head).chain(claim.followers()) {
+        for item in std::iter::once(head).chain(claim.followers()) {
             crate::services::chat::input::dispatch::watch_notice_sources(
                 shared,
                 &provider,

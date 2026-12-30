@@ -16,7 +16,7 @@
 
 수신 위치와 미확정 글은 사람별로 보관한다. 인용한 대상의 부재, 금지, 연결 해제, 제공자 불일치가 확정되면 그 사람의 기본 채널을 사용한다. 조회 실패나 응답 지연에는 같은 글을 재시도한다. 소유 서버가 바뀌면 같은 글의 미사용 승인만 교체할 수 있다. 큐 저장 직전에는 그 승인을 원자적으로 사용 처리한다. 첫 시도에서 큐가 거절하고 티켓이 없음을 확인한 경우에만 해당 시도의 승인을 되돌린다. 응답이 불명확하거나 다른 시도가 진행되면 원래 승인을 유지한다. 미확정 글의 보내기 취소는 본문 없이 접수 여부부터 대조한다. 이미 접수한 글은 그대로 두고 미사용 승인은 회수한다.
 
-[접수와 발송 상태](statecharts/i12528/Imessage.chart.mmd)에서 접수 완료는 소유자 큐 저장과 접수 기록이 모두 끝난 시점이다. 기존 실행 중에는 자기 차례를 기다린다. [전환과 수신 범위](design/i12528-imessage-channel.design.md)에 따라 켜기 전에는 아래 기존 경로를 유지한다.
+[접수와 발송 상태](statecharts/i12528/Imessage.chart.mmd)에서 접수 완료는 소유자 큐 저장과 접수 기록이 모두 끝난 시점이다. 기존 실행 중에는 자기 차례를 기다린다. [전환과 수신 범위](design/i12528-imessage-channel.design.md)에 따라 채널을 켠 경우에만 수신한다.
 
 <!-- doc-path-refs: removed src/services/cluster/execution_capacity.rs -->
 <!-- doc-path-refs: removed src/services/chat/recovery/herdr_admitted_restart.rs src/services/chat/recovery/herdr_row_end.rs -->
@@ -49,7 +49,7 @@
 | 공개 API thread target | `src/server/routes/agents_turn_target.rs:65`에서 직접 bound 밖 403 | T2에서 남은 기능 구현 |
 | external Herdr idle 시작 | `src/services/chat/input/start/headless_turn.rs:159` → `src/services/turn_host.rs:191` | T1에서 기존 executor까지 연결 |
 
-<!-- doc-path-refs: external 99_Skills/ imsg_send.py imsg_inbound.py imsg_fork.py -->
+<!-- doc-path-refs: external 99_Skills/ imsg_send.py -->
 
 ## 2. 진입점 전수표와 모델 값의 정본
 
@@ -161,7 +161,7 @@ runtime owner의 parent 이름을 actual child의 `channel_name_hint`로 무조�
 
 ### 거절 효과0와 수락 뒤 상태 변화
 
-`agents_turn_deliver.rs:256-278`는 `deliver_once(authorize=preflight_human_input)`를 쓴다. `health/turn_deliver.rs:70-87` 현재 preflight는 runtime resolve와 author 허용만 본다. `imsg_reply/admission.rs:140-159` authorize 성공 후 origin INSERT; `:172` backend; backend AuthorNotAllowed 외 Err는 `:195-197 unknown`을 저장한다. 따라서 host/live/runtime deterministic refusal을 **origin reserve 전 effect-free preflight**에서 확인해야 거절 effects0·lease0를 주장할 수 있다. Legacy는 `agents_turn_deliver/origin_admission.rs` preflight→replay→effect-free prepared→admit 순서를 유지하며 `prepared.rs:10-17` returned future를 실행할 때만 delivery한다. T2a 관계 확인/owner runtime 선택/live gate를 preflight에 넣되 bootstrap은 하지 않는다. admission 후 late host/incarnation 변화는 기존 unknown/owed custody·visible terminal로 처리하며 raw rejection/effects0로 쓰지 않는다. replay를 다시 실행하는 대신 기존 결과를 돌려준다.
+외부 접수는 `agents_turn_deliver/origin_admission.rs`에서 권한 확인, 기존 결과 조회, 실행 준비, 원본 선점 순으로 진행한다. 준비 중에는 입력을 전달하거나 스레드를 기동하지 않는다. `imsg_reply/admission.rs`에서 원본을 선점한 요청만 준비한 작업을 실행한다. 인수 뒤 실행 결과가 불분명하면 미확인 상태를 보존하고, 같은 원본의 재요청에는 저장한 결과를 돌려준다.
 
 
 정적 target/관계/host/provider/runtime/live 거절은 origin row·mailbox lease·queue·source 등록·worktree/native IO 모두 0이어야 한다. admission 뒤 경합으로 Held/Unconfirmed가 된 입력은 이미 채택된 입력이다. 기존 durable custody·owed/visible terminal로 책임을 유지하며 이를 효과0 거절이라고 재명명하거나 새 삭제·rollback을 추가하지 않는다.
@@ -220,9 +220,9 @@ runtime owner의 parent 이름을 actual child의 `channel_name_hint`로 무조�
 
 **G의 구현 계약:** 신규 trait/Core/origin DB 없이 existing `HeadlessExactGateway`의 작은 delivery delegate 확장(또는 그 child)을 사용한다. 기존 constructor/호출자의 기본 presentation은 Headless 그대로다. T1에서만 실제 `DiscordGateway(..., None)`를 선택하고 send/edit/delete/long/replace와 `can_deliver_directly`를 그 수단에 위임한다. synthetic headless placeholder를 실제 Discord anchor로 오인하지 않고 `turn_bridge/current_message_anchor.rs:8-29,96-122`의 기존 anchorless/current-identity 경로를 소비한다. protected retry는 N08의 기존 OwnedRequest closure를 그대로 사용한다. receipt 없는 요청은 exact permit을 만들지 않고 기존 Refused를 유지한다. 일반 retry는 기존 headless suppression, `can_chain_locally=false`, `bot_owner_provider=None`, requester mention 없음, local queue dispatch 금지를 유지한다. DiscordGateway의 `schedule_exact_retry_with_history`를 외부 adapter에서 호출하지 않는다. 이를 통해 output transport 선택이 API 입력을 Discord 사람 입력으로 바꾸지 않는다. giant gateway/headless 파일은 선언·factory 호출만, 본체는 작은 모듈에 둔다.
 
-선택 조건은 **기존 bound channel + 실제 Herdr host + switched admission/O-ready 승인 + 기존 own-turn 실행**이다. target/source 문자열만으로 direct 권한을 만들지 않는다. machine은 Busy 사람 합류 경로로 보내지 않고 자기 차례의 동일 gateway 선택을 사용한다. 기존 silent_turn·delivery_bot·reply obligation 의미를 그대로 보존하며, 답이 필요한 일반 입력의 수용에 게시1을 적용한다. 사람 Busy 합류는 이미 있는 owner의 gateway·actor를 그대로 사용한다. late host/switch/O 변화는 기존 admitted custody/visible hold이며, 다른 host로 fallback하거나 delegate를 뒤늦게 no-op으로 바꾸지 않는다. current actor·incarnation/source가 바뀌면 N10 exact refusal을 유지한다. 선택한 실제 delivery delegate는 HTTP 재시작 시 persisted origin/receipt와 현 host를 다시 확인해 만들며, 예전 actor proof는 재사용하지 않는다.
+선택 조건은 **기존 bound channel + 실제 Herdr host + switched admission/O-ready 승인 + 기존 own-turn 실행**이다. target/source 문자열만으로 direct 권한을 만들지 않는다. machine은 Busy 사람 합류 경로로 보내지 않고 자기 차례의 동일 gateway 선택을 사용한다. 기존 silent_turn·delivery_bot·접수 기록의 의미를 그대로 보존하며, 답이 필요한 일반 입력의 수용에 게시1을 적용한다. 사람 Busy 합류는 이미 있는 owner의 gateway·actor를 그대로 사용한다. late host/switch/O 변화는 기존 admitted custody/visible hold이며, 다른 host로 fallback하거나 delegate를 뒤늦게 no-op으로 바꾸지 않는다. current actor·incarnation/source가 바뀌면 N10 exact refusal을 유지한다. 선택한 실제 delivery delegate는 HTTP 재시작 시 persisted origin/receipt와 현 host를 다시 확인해 만들며, 예전 actor proof는 재사용하지 않는다.
 
-`source=imessage` 또는 기존 generic API source/absent 등 입력 값, author/person 판정, source message IDs, origin GUID, ReplyObligation, reply context, metadata, prepared side inputs, receipt/turn ID는 owner admission과 `OwnedRequest`·inflight에 원래 값으로 남긴다(N08, 기존 출처표). gateway 생성은 이 필드를 쓰거나 새 owner를 claim하지 않는다. source가 없는 과거 호출에 새 GUID나 Discord source를 합성하지 않는다. 자동·routine/scheduled는 본 조각의 switched admission 대상이 아니며 기존 refusal 유지. generic API machine과 iMessage 사람 입력의 terminal 능력은 같지만 Busy 정책은 서로 다르다.
+`source=imessage` 또는 기존 generic API source/absent 등 입력 값, author/person 판정, source message IDs, origin GUID, reply context, metadata, prepared side inputs, receipt/turn ID는 owner admission과 `OwnedRequest`·inflight에 원래 값으로 남긴다(N08, 기존 출처표). gateway 생성은 이 필드를 쓰거나 새 owner를 claim하지 않는다. source가 없는 과거 호출에 새 GUID나 Discord source를 합성하지 않는다. 자동·routine/scheduled는 본 조각의 switched admission 대상이 아니며 기존 refusal 유지. generic API machine과 iMessage 사람 입력의 terminal 능력은 같지만 Busy 정책은 서로 다르다.
 
 O가 소유한 본문은 직접 전달 가능한 gateway에서도 O가 게시한다(N11). bridge의 terminal receipt는 실행 종료 기록이며 Discord 게시 ACK가 아니다. O의 canonical native source·writer checkpoint가 본문 custody를 유지하므로 O 게시와 bridge cleanup 순서는 독립이다. `outbound/completed_turn_ledger/o_pending.rs:135-146`의 capture는 best-effort 반환이며 새 durable ACK로 간주하지 않는다. 기존 native source를 지우거나 pending ledger를 새로운 실행 권위로 만들지 않는다. 실제 HTTP 시험은 O 게시1과 terminal 수락·token/inflight0을 각각 관측해야 한다. 구현에서 이를 충족하지 못하면 G가 완료됐다고 보고하지 않고 반례를 다시 올린다.
 
@@ -312,7 +312,7 @@ N15의 current-process execution-gone도 아래 복원 경로와 별개로 소�
 |---|---|---|---|
 | T1 단일 활성 조각 | `services/turn_host.rs`; `discord/router/message_handler/headless_turn.rs` 및 작은 admission child; `discord/health/turn_deliver.rs`, `turn_deliver/prepared.rs`; `server/routes/agents_turn_deliver.rs`/`origin_admission.rs`의 shared preflight 배선; `headless_turn/replay_start.rs`, `gateway/headless_exact.rs` 및 작은 delivery child; 필요시 기존 owner dispatch 작은 child; 실제 HTTP/owner fixture 시험 파일 | 11~14 prod / 순+250~550; 현재 초안은 main 대비 prod10/순+104 code, delivery adapter·종료 HTTP 시험을 포함해 재추정; 기존 executor 재구현0 | bound H start/idle deliver 실제 HTTP RED→H executor1/no tmux, typed terminal 수락·해당 token/inflight0·다음 distinct original 진행·O body 게시1; busy person joins once vs machine waits own turn; early/late idle→busy barrier; same GUID retry/restart1; disabled/O-unready/unknown host rejects0; admission 후 late change retained+visible. mutants generic refusal restore, switch/O-ready 제거, launch hook 제거, person/synthetic 오분류, stale locator 허용, headless presentation 복원, terminal guard 우회, cleanup/wake 제거. **O-b 불필요**, main #8184 소비; 운영 T1 switch·O-ready 별도 확인. |
 | T2a 단일 활성 조각 | `server/routes/agents_turn_target.rs`, `agents.rs`, `agents_turn_deliver.rs`; `discord/health/headless_turn.rs`, `turn_deliver.rs`, `turn_deliver/prepared.rs`, 필요시 `runtime_resolve.rs`; target/live gate 작은 child·API 문서·route tests | 8~12 prod / 순+400~750 | 두 endpoint×T/H×public/private/news live local; wrong kind/parent403, REST/timeout/conflict503·mutation0; actual child queue/native/reply1, parent/sibling0; current incarnation 확인; old tmux actual 유지; GUID retry stable. mutants exact-bound restore, payload parent trust, child direct provider lookup, parent source/queue alias, boot current check 제거. **T1+H1+O-b 배포/수용**, 새 bootstrap/outbox dormant0. |
-| 외부 스킬 수용 | imsg_send.py + imsg_inbound.py (+imsg_fork.py helper 또는 inbound API-first 분기), 등록·fork·GUID fixture | repo prod0 | child registration/host-aware routing/GUID 전송 모든 필요 수정 후 실제 iMessage1건. T1/T2a 배포 전 H 제외만 먼저 제거 금지. 스킬·환경 동기화는 담당 코디네이터가 별도 실행. |
+| 외부 스킬 수용 | imsg_send.py의 발신 등록과 서버의 대상 선택 | repo prod0 | 배포 뒤 실제 답장 한 건의 스레드 귀속과 소비를 확인한다. 스킬·환경 동기화는 담당 코디네이터가 별도 실행한다. |
 
 
 T2b는 기존 intake admission·DTO·routed outbox·worker의 typed context 왕복과 실제 child bootstrap 활성 조각이다. 예상 prod 15~25파일/순 +800~1,200이며 이번 델타에서 구현 경계를 변경하지 않는다. T2a가 cold/remote bootstrap·transport의 미호출 scaffold를 포함하지 않도록 이 경계를 유지한다.
@@ -329,22 +329,14 @@ T2a만 착지한 동안 #8125 전체는 부분 완료다. 다만 살아 있는 �
 2. 현재 `AgentTurnTarget :8-12`에 owner/runtime parent와 actual destination 역할을 분리. start의 `health/headless_turn.rs:100-140 start_reserved_headless_agent_turn_with_owner_channel` 재사용; deliver의 `HumanInputRequest`/preflight/prepared/resolve에 같은 owner parent를 명시적으로 전달. `runtime_resolve.rs:167-205` worker parent 후보·`:208-230` gateway live probe는 기존 계약을 소비하되 실패를 fallback 성공으로 축소하지 않는다.
 3. current-process verified live local child와 actual native/hosted locator·child ready만 허용. cold/remote/boot unresolved는 명시503+mutation0. parent/sibling queue/source/native IO0. target validation은 실행 권위를 만들지 않는다.
 4. GUID admission→existing owner queue/front→#8184 actual Busy/Idle adapters→native transcript input1→O-b child writer에 reply1. parent/sibling reply0. cancel/clear/restart/stale nonce는 existing transition/token/physical grant로 revalidate.
-5. 스킬은 발신 GUID→actual child registration을 만들고 답장 원본 GUID를 두 endpoint 모두 전달한다. start409일 때 deliver로 갈 때 같은 GUID를 유지한다. 실제 수용은 발신 GUID/inbound GUID→actual API child→owner original→native transcript→child reply message ID join, 한 실제 답장 소비1, parent/sibling0이다. HTTP200/echo/receipt만으로 PASS 금지.
+5. 발신 GUID에 실제 스레드를 등록한다. 답장 수용 확인에는 등록, 원본 GUID, 소유자 큐, 실행 기록, 스레드 게시를 연결한다. 실제 답장은 해당 스레드에서 한 번만 소비하고 부모와 형제 스레드에서는 소비하지 않아야 한다. 접수 응답과 입력 표시만으로 판정하지 않는다.
 
 
 ### 저장소 밖 스킬의 후속 수정
 
-정본 경로 `/Users/example/example-vault/99_Skills/imessage-send/scripts/`.
+외부 송신기 `imsg_send.py`는 발신 GUID와 실제 스레드를 등록한다. `scripts/imessage_channel.py`는 같은 사람의 인용 대상이나 앞선 발신을 찾아 세션을 선택한다. 일치하는 세션이 없으면 등록된 기본 대상을 쓴다. 기존 등록을 일괄 변경하지 않는다.
 
-- `imsg_send.py:227-272 caller_target`: 현재 `:239-240` thread suffix를 부모 이름으로 제거하고 `:265` bound를 그대로 target으로 쓰며 `:266-268` Herdr binding은 target을 비운다. T1 배포·수용 뒤 Herdr 제외를 해제하고, agent/provider 권한 발견용 parent와 실제 `context.channel_id` child를 분리해 `register_thread :288-294`에 **child channel_id**를 저장한다. 설정의 parent H 여부는 actual native host 증거가 아니며 스레드 이름 파싱은 권한 증거가 아니다.
-- `imsg_inbound.py:220-226 start_turn`: 현재 `origin`/`person` 인자를 받지만 body에 GUID가 없다. `origin_id=origin`을 추가해 main `agents.rs:673 start_metadata`가 stable imessage identity를 만들도록 한다. `deliver_turn :229-238`는 GUID·author를 이미 보낸다. 두 endpoint에서 child/provider/source/GUID를 유지한다.
-- **빠뜨리기 쉬운 fork 경로**: `imsg_inbound.py:404-407`는 Claude(provider_session_id 있음) 또는 Codex에서 `imsg_fork.tmux_alive`가 false면 headless fork로 API를 우회한다. `imsg_fork.py:62-77`는 실제 tmux만 검사한다. Herdr target 등록 제외만 지우면 live H를 dead tmux로 오판해 여전히 thread API로 안 간다. 최소안은 등록된 AgentDesk Herdr target을 API로 우선 전달하고 tmux absent만으로 fork하지 않게 한다; host-aware 검증을 쓰더라도 unknown→fork 금지. `SESSION_KEYS imsg_inbound.py:308-313`에 필요한 routing/host discriminator를 보존한다. BindingContext.host(main `binding_context.rs:29`, `herdr_launch.rs:750`)는 **node ID**이므로 H/T discriminator로 오용하지 않는다.
-- watcher `imsg_inbound.py:320-361`는 start409만 deliver로 넘기며, timeout/restart-midPOST `:384-388`는 unknown·no resend를 지킨다. 이를 blind retry/fork로 바꾸지 않는다. `:432-434` fallback도 child/GUID 그대로다.
-- `imsg_send.py:463-469`의 자동 send registration과 inbound `:151-165 resolve_target`를 함께 fixture 시험한다. bubble 답장은 발신 GUID registered target, 없으면 default인 현재 의미를 명확히 한다. 운영 기존 `threads.jsonl`을 무단 rewrite하지 않는다.
-- main `agents_input_result`는 bound channel만 찾으므로 child404를 실패나 성공으로 쓰지 않는다. watcher는 현재 이 endpoint를 사용하지 않아 T2a 필수 수정 아님; 실제 custody/native/reply join으로 검증하고 read API 확장은 별도 계약으로 남긴다.
-
-
-등록 대상은 발신 스레드로 명시된 iOS inline reply이며, 일반 새 문자에 기존 default를 쓰는 계약까지 이 설계로 바꾸지 않는다. 전환 후 새 발신부터 정확한 child를 등록하고 옛 등록을 운영에서 일괄 rewrite하지 않는다. 스킬은 이번 레그 수정0이며 담당 코디네이터의 별도 수용·동기화 단계다.
+서버의 `agents_turn_deliver/channel.rs`가 부모와 스레드를 검증하고 소유자 큐로 넘긴다. 가족 질문을 시작하는 `probe_thread.py`는 검증한 스레드에 `turn/start`를 보낸다. 응답이 불확실하면 다른 실행을 시도하지 않는다.
 
 ### 구현 시험과 운영 증거
 

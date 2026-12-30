@@ -82,13 +82,6 @@ pub async fn read_agy_binding(
     Ok(rows.pop())
 }
 
-pub async fn reserve_admission(
-    pool: &PgPool,
-    identity: &AdmissionIdentity<'_>,
-) -> Result<bool, sqlx::Error> {
-    reserve_admission_for_source(pool, identity, "imessage").await
-}
-
 pub async fn reserve_admission_for_source(
     pool: &PgPool,
     identity: &AdmissionIdentity<'_>,
@@ -245,17 +238,14 @@ pub async fn bind_episode(
     pool: &PgPool,
     origin_id: &str,
     episode: &str,
-    nonce: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
     let changed = sqlx::query(
-        "UPDATE imsg_reply_obligations SET episode_key = $2,
-             inject_nonce = COALESCE($3, inject_nonce)
+        "UPDATE imsg_reply_obligations SET episode_key = $2
          WHERE origin_id = $1 AND admission = 'admitting'
            AND episode_key IS NULL AND queued_message_id IS NULL",
     )
     .bind(origin_id)
     .bind(episode)
-    .bind(nonce)
     .execute(pool)
     .await?;
     Ok(changed.rows_affected() == 1)
@@ -334,11 +324,7 @@ mod external_admission_tests {
             person_id: 200,
             request_hash: "v2:source-test",
         };
-        if source == "imessage" {
-            reserve_admission(pool, &identity).await
-        } else {
-            reserve_admission_for_source(pool, &identity, source).await
-        }
+        reserve_admission_for_source(pool, &identity, source).await
     }
 
     #[tokio::test(flavor = "current_thread")]

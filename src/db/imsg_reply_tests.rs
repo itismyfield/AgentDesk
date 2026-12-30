@@ -31,65 +31,6 @@ impl Fixture {
     }
 }
 
-async fn admitting(pool: &PgPool, origin: &str) {
-    let identity = AdmissionIdentity {
-        origin_id: origin,
-        agent_id: "agent",
-        channel_id: "7",
-        person_id: 1,
-        request_hash: "hash",
-    };
-    assert!(reserve_admission(pool, &identity).await.unwrap());
-}
-
-async fn admitted(pool: &PgPool, origin: &str, kind: &str) {
-    let settlement = AdmissionSettlement {
-        admission: "admitted",
-        kind: Some(kind),
-        result: &json!({}),
-        delivery_confirmed: Some(true),
-        turn_id: None,
-    };
-    assert!(settle_admission(pool, origin, &settlement).await.unwrap());
-}
-
-async fn ended(pool: &PgPool, episode: &str) {
-    sqlx::query(
-        "UPDATE imsg_reply_obligations SET terminal_seen_at = NOW() WHERE episode_key = $1",
-    )
-    .bind(episode)
-    .execute(pool)
-    .await
-    .unwrap();
-}
-
-#[tokio::test]
-async fn s1b_multiple_origins_share_one_episode() {
-    let f = Fixture::create().await;
-    for origin in ["share-a", "share-b"] {
-        admitting(&f.pool, origin).await;
-        assert!(
-            bind_episode(&f.pool, origin, "E", Some(origin))
-                .await
-                .unwrap()
-        );
-    }
-    assert!(
-        !bind_episode(&f.pool, "share-a", "E-other", None)
-            .await
-            .unwrap()
-    );
-    ended(&f.pool, "E").await;
-    for origin in ["share-a", "share-b"] {
-        let row = read_obligation(&f.peer, origin).await.unwrap().unwrap();
-        assert_eq!(row.episode_key.as_deref(), Some("E"));
-        assert_eq!(row.inject_nonce.as_deref(), Some(origin));
-        assert!(row.terminal_seen_at.is_some());
-        admitted(&f.pool, origin, "injected").await;
-    }
-    f.close().await;
-}
-
 #[tokio::test]
 async fn imessage_channel_busy_retry_and_restart_pg() {
     let f = Fixture::create().await;

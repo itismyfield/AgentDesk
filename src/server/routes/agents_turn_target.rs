@@ -140,26 +140,6 @@ mod binding {
         })
     }
 }
-fn start_redirect(
-    target: &AgentTurnTarget,
-    source: Option<&str>,
-) -> Option<(StatusCode, Json<serde_json::Value>)> {
-    if source.map(str::trim) != Some("imessage")
-        || crate::services::imsg_reply::agy_input::selected(
-            &target.provider,
-            target.channel_id,
-            target.logical_channel(),
-        )
-        .is_none()
-    {
-        return None;
-    }
-    Some(target_error(
-        StatusCode::CONFLICT,
-        "imessage_deliver_required",
-    ))
-}
-
 use crate::services::chat::status::{HealthRegistry, HttpStart, ThreadTurnRuntime};
 
 pub async fn delegation_requester(
@@ -377,8 +357,9 @@ async fn prepare_resolved(
     channel: Option<&str>,
     (source, metadata): (Option<String>, Option<serde_json::Value>),
 ) -> Result<HttpStart, (StatusCode, String)> {
-    let input = (source.as_deref(), metadata.as_ref());
-    if let Some((status, body)) = check_http_start(&mut target, input, agent, channel).await {
+    if let Some((status, body)) =
+        check_http_start(&mut target, metadata.as_ref(), agent, channel).await
+    {
         return Err((status, body.0.to_string()));
     }
     target
@@ -506,13 +487,10 @@ pub fn start_metadata(
 
 pub async fn check_http_start(
     target: &mut AgentTurnTarget,
-    (source, metadata): (Option<&str>, Option<&serde_json::Value>),
+    metadata: Option<&serde_json::Value>,
     agent: &str,
     raw: Option<&str>,
 ) -> Option<(StatusCode, Json<serde_json::Value>)> {
-    if let Some(response) = start_redirect(target, source) {
-        return Some(response);
-    }
     let thread = target.thread.as_mut()?;
     let raw = raw.unwrap_or_default();
     if thread.archived_or_locked {

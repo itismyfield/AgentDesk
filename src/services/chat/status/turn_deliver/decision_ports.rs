@@ -96,12 +96,7 @@ pub(super) async fn deliver_once(
     thread: Option<&ThreadTurnRuntime>,
 ) -> Result<FirstAttempt, sqlx::Error> {
     let resolve = |event: &DecisionProvenance| {
-        registry.live_ports(
-            request_of(event, provider.clone(), text),
-            None,
-            thread,
-            None,
-        )
+        registry.live_ports(request_of(event, provider.clone(), text), thread, None)
     };
     first_attempt(pool, (event_id, text), resolve).await
 }
