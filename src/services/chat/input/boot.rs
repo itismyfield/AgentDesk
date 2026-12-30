@@ -103,6 +103,11 @@ pub fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provider: &Pr
                         std::time::Duration::from_secs(30),
                     )
                     .await;
+                super::owner_cleanup::publish_routing_owner(
+                    &intake_worker_shared,
+                    &intake_worker_shared.provider,
+                )
+                .await;
                 if let Err(error) =
                     crate::services::cluster::node_registry::refresh_worker_node_runtime_capabilities(
                         &pool_for_intake_worker,

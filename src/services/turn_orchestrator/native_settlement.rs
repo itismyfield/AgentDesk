@@ -38,7 +38,14 @@ pub use phase::{
 pub use phase::{Budget, Provenance};
 pub use store::{ChannelStore, StoreError};
 
-pub type IdleResult = Result<Vec<Option<ClearHostTarget>>, IdleFailure>;
+pub type IdleResult = Result<Vec<IdleOutcome>, IdleFailure>;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum IdleOutcome {
+    Stayed { stayed: u64 },
+    Cleared(Option<Box<ClearHostTarget>>),
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(untagged)]
