@@ -536,12 +536,10 @@ pub fn safe_section(raw: &str) -> Option<String> {
 
 const SHOWN_CHARS: usize = 900;
 
-pub fn choice_text(text: &str) -> (String, bool) {
-    let mut changes = CardChanges::default();
-    let shown = permission_text(text, &mut changes);
-    let shown: String = shown.chars().take(SHOWN_CHARS).collect();
-    let whole = shown == text;
-    (shown, whole)
+#[derive(Clone, Copy)]
+pub enum CardText {
+    Permission,
+    Question,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -585,11 +583,7 @@ fn argument_masks(raw: &str, probe: &str, at: &[usize], masks: &mut Masks) {
         Regex::new(r#"^(?:(?:'[^'\r\n]*'|"[^"\r\n]*"|`[^`\r\n]*`)(?:\\[^\s'"`;&|)<>]+)?|['"`]?[^\s'"`;&|)<>]+)"#).unwrap()
     });
     static AUTH: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(
-            r"(?i)\bauthorization[ \t]*:[ \t]*(?:{}|basic[ \t]+)?",
-            BEARER_PREFIX.as_str()
-        ))
-        .unwrap()
+        Regex::new(r"(?i)\bauthorization[ \t]*:[ \t]*(?:(?:bearer|basic)[ \t]+)?").unwrap()
     });
     static COOKIE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)\b(?:set-)?cookie[ \t]*:[ \t]*").unwrap());
@@ -655,11 +649,6 @@ fn argument_masks(raw: &str, probe: &str, at: &[usize], masks: &mut Masks) {
     for key in QUERY.captures_iter(probe) {
         argument(key.get(1).unwrap(), false);
     }
-    for key in BEARER_PREFIX.find_iter(raw) {
-        if let Some(value) = VALUE.find(&raw[key.end()..]) {
-            masks.push((key.end()..key.end() + value.len(), Mask::Secret));
-        }
-    }
     for cap in USERINFO.captures_iter(raw) {
         if let Some(value) = cap.get(2).filter(|m| !m.is_empty()) {
             masks.push((value.range(), Mask::Secret));
@@ -680,7 +669,7 @@ fn argument_masks(raw: &str, probe: &str, at: &[usize], masks: &mut Masks) {
     }
 }
 
-fn permission_masks(raw: &str) -> Masks {
+fn permission_masks(raw: &str, kind: CardText) -> Masks {
     static HOME: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)(?:[a-z]:[/\\]users[/\\]|/(?:users|home)/)[\p{L}\p{N}_.-]+"#).unwrap()
     });
@@ -689,6 +678,8 @@ fn permission_masks(raw: &str) -> Masks {
     });
     static WORDS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[a-zA-Z0-9_.+-]+(?:@[a-zA-Z0-9.-]+)?").unwrap());
+    static BEARER_VALUE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[^\s`;&|()<>]+").unwrap());
     let mut masks = Vec::new();
     for home in HOME.find_iter(raw) {
         let mut range = home.range();
@@ -730,6 +721,21 @@ fn permission_masks(raw: &str) -> Masks {
     for block in BLOCK.find_iter(&probe) {
         masks.push((original(block), Mask::Secret));
     }
+    if matches!(kind, CardText::Permission) {
+        for key in BEARER_PREFIX.find_iter(raw) {
+            if key.as_str().contains(['\r', '\n']) {
+                continue;
+            }
+            let mut tail = &raw[key.end()..];
+            while let Some(line) = tail.strip_prefix("\\\n") {
+                tail = line.trim_start_matches([' ', '\t']);
+            }
+            let start = at.partition_point(|&i| i < raw.len() - tail.len());
+            if let Some(value) = BEARER_VALUE.find(&probe[start..]) {
+                masks.push((at[start]..at[start + value.len() - 1] + 1, Mask::Secret));
+            }
+        }
+    }
     argument_masks(raw, &probe, &at, &mut masks);
     for word in WORDS.find_iter(&probe) {
         let s = word.as_str();
@@ -747,38 +753,47 @@ fn permission_masks(raw: &str) -> Masks {
     masks
 }
 
-pub fn permission_text(raw: &str, changes: &mut CardChanges) -> String {
-    let mut masks = permission_masks(raw);
-    masks.sort_unstable_by_key(|(range, _)| range.start);
-    let mut merged: Masks = Vec::new();
-    for (range, kind) in masks {
-        if let Some((last, prior)) = merged.last_mut()
-            && last.end > range.start
-        {
-            last.end = last.end.max(range.end);
-            *prior = (*prior).max(kind);
-        } else {
-            merged.push((range, kind));
-        }
+impl CardText {
+    pub fn short(self, text: &str) -> (String, bool) {
+        let shown = self.render(text, &mut CardChanges::default());
+        let shown: String = shown.chars().take(SHOWN_CHARS).collect();
+        let whole = shown == text;
+        (shown, whole)
     }
-    let mut output = String::new();
-    let mut cursor = 0;
-    for (range, kind) in merged {
-        output.push_str(&raw[cursor..range.start]);
-        match kind {
-            Mask::Home => {
-                changes.homes += 1;
-                output.push('~');
-            }
-            Mask::Secret => {
-                changes.secrets += 1;
-                output.push_str("***");
+
+    pub fn render(self, raw: &str, changes: &mut CardChanges) -> String {
+        let mut masks = permission_masks(raw, self);
+        masks.sort_unstable_by_key(|(range, _)| range.start);
+        let mut merged: Masks = Vec::new();
+        for (range, kind) in masks {
+            if let Some((last, prior)) = merged.last_mut()
+                && last.end > range.start
+            {
+                last.end = last.end.max(range.end);
+                *prior = (*prior).max(kind);
+            } else {
+                merged.push((range, kind));
             }
         }
-        cursor = range.end;
+        let mut output = String::new();
+        let mut cursor = 0;
+        for (range, kind) in merged {
+            output.push_str(&raw[cursor..range.start]);
+            match kind {
+                Mask::Home => {
+                    changes.homes += 1;
+                    output.push('~');
+                }
+                Mask::Secret => {
+                    changes.secrets += 1;
+                    output.push_str("***");
+                }
+            }
+            cursor = range.end;
+        }
+        output.push_str(&raw[cursor..]);
+        changes.visible(&output)
     }
-    output.push_str(&raw[cursor..]);
-    changes.visible(&output)
 }
 
 pub fn text(raw: &str, limit: usize) -> Option<String> {

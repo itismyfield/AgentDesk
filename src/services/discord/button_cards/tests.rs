@@ -2620,8 +2620,8 @@ E
                 hidden,
             ),
             (
-                "curl -H \"Bearer \\\n{value}\" /path",
-                "curl -H \"Bearer \\\n***\" /path",
+                "curl -H \"Bearer \\\n  {value}\" /path",
+                "curl -H \"Bearer \\\n  ***\" /path",
                 hidden,
             ),
             (

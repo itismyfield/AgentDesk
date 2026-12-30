@@ -29,7 +29,9 @@ use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::db::postgres::shared_config;
 use crate::domain::message_split::{byte_index_at_discord_message_units, discord_message_units};
 use crate::domain::provider::ProviderKind;
-use crate::domain::tool_summary::{choice_text, permission_text};
+use crate::domain::tool_summary::CardText::{
+    Permission as PermissionText, Question as QuestionText,
+};
 use crate::domain::tool_text::CardChanges;
 use crate::services::channel_roles::config_projection::{binding_provider, find_channel_binding};
 use crate::services::claude_tui::composer_lock::try_with_composer_mutation_lock;
@@ -162,7 +164,7 @@ fn reason_text(reason: &str, private: bool, changes: &mut CardChanges) -> String
     } else if private {
         "실행 컴퓨터의 창에서 이유를 확인해 주세요.".into()
     } else {
-        preview(&collapsed(&permission_text(reason, changes)), 400)
+        preview(&collapsed(&PermissionText.render(reason, changes)), 400)
     }
 }
 
@@ -285,15 +287,15 @@ fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool)
     let node = &window.owner.owner_node;
     if !dir.is_absolute()
         || node.is_empty()
-        || !choice_text(node).1
+        || !PermissionText.short(node).1
         || path.chars().chain(node.chars()).any(char::is_control)
     {
         return None;
     }
     let mut changes = CardChanges::default();
-    let path = permission_text(path, &mut changes);
+    let path = PermissionText.render(path, &mut changes);
     let scope = if claude && let Some(repo) = repository_scope(&dir) {
-        let repo = permission_text(&repo, &mut changes);
+        let repo = PermissionText.render(&repo, &mut changes);
         format!("신뢰 범위는 이 저장소 전체예요.\n```\n{repo}\n```\n")
     } else if claude {
         "저장소와 홈 폴더가 함께 포함될 수 있어요. ".into()
@@ -407,7 +409,12 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 Some(("Bash" | "execute", _)) | None => message,
                 Some((tool, _)) => tool,
             };
-            let shown = permission_text(status, &mut changes);
+            let display = if kind == Some(Question) {
+                QuestionText
+            } else {
+                PermissionText
+            };
+            let shown = display.render(status, &mut changes);
             format!("\n```\n{}\n```", preview(&shown, 2400))
         };
         prompt.text = format!(
@@ -418,7 +425,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
         return Some(prompt);
     };
     if let Some(agent) = agent {
-        let agent = collapsed(&choice_text(&agent).0);
+        let agent = collapsed(&PermissionText.short(&agent).0);
         let who = format!("Claude의 서브에이전트 {agent}");
         prompt.title = format!("{} · {kind_name}", who.trim_end());
     }
@@ -435,14 +442,14 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             ..
         } => {
             let mut changes = CardChanges::default();
-            let detail = permission_text(&detail, &mut changes);
+            let detail = PermissionText.render(&detail, &mut changes);
             let mut intro = String::new();
             if let Some(what) = description.filter(|s| !s.trim().is_empty()) {
-                let what = preview(&collapsed(&permission_text(&what, &mut changes)), 300);
+                let what = preview(&collapsed(&PermissionText.render(&what, &mut changes)), 300);
                 intro.push_str(&format!("하려던 일 · {what}\n"));
             }
             if let Some(dir) = directory.filter(|s| !s.trim().is_empty()) {
-                let dir = preview(&permission_text(&dir, &mut changes), 300);
+                let dir = preview(&PermissionText.render(&dir, &mut changes), 300);
                 intro.push_str(&format!("작업 폴더 · {dir}\n"));
             }
             if let Some(reason) = reason.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -474,7 +481,9 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 let (name, detail) = if window.owner.provider == ProviderKind::Antigravity.as_str()
                     && !about.trim().is_empty()
                 {
-                    prompt.names.insert(label.clone(), choice_text(&about).0);
+                    prompt
+                        .names
+                        .insert(label.clone(), QuestionText.short(&about).0);
                     (about.as_str(), "")
                 } else {
                     (label.as_str(), about.as_str())
@@ -492,7 +501,7 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
                 prompt.choices.push(Answer::Select(labels));
             }
             let mut changes = CardChanges::default();
-            let shown = permission_text(&text, &mut changes);
+            let shown = QuestionText.render(&text, &mut changes);
             let incomplete = text.chars().count() > 900 || discord_message_units(&shown) > 2400;
             let instruction = if multiple && record.is_some() {
                 "이 창의 여러 선택지를 여기서 보낼 수 없어요. 터미널에서 답해 주세요."
@@ -662,8 +671,11 @@ impl Card {
                     Answer::Select(labels) => {
                         let mut options = Vec::new();
                         for (i, label) in labels.iter().enumerate() {
-                            let title =
-                                format!("{}. {}", i + 1, choice_text(self.prompt.name(label)).0);
+                            let title = format!(
+                                "{}. {}",
+                                i + 1,
+                                QuestionText.short(self.prompt.name(label)).0
+                            );
                             let label: String = title.chars().take(45).collect();
                             options.push(json!({"value":i.to_string(),"label":label}));
                         }
@@ -675,7 +687,10 @@ impl Card {
                         continue;
                     }
                     Answer::Option(number, label) => {
-                        let label = format!("{number}. {}", choice_text(self.prompt.name(label)).0);
+                        let label = format!(
+                            "{number}. {}",
+                            QuestionText.short(self.prompt.name(label)).0
+                        );
                         (label.chars().take(40).collect(), "primary")
                     }
                 };
@@ -1024,7 +1039,10 @@ enum Sent {
 
 impl Sent {
     fn accepted(label: &str) -> Self {
-        Self::Confirmed(format!("‘{}’ 답을 접수했어요.", choice_text(label).0))
+        Self::Confirmed(format!(
+            "‘{}’ 답을 접수했어요.",
+            QuestionText.short(label).0
+        ))
     }
 
     async fn confirm(self) -> Self {
@@ -1171,7 +1189,7 @@ fn send<W: FnOnce()>(
                 Answer::Trust | Answer::AllowOnce => return Sent::DeliveryUnknown,
                 Answer::Deny => return Sent::Elsewhere,
                 Answer::Option(number, label) if answer.as_str() == Some(label.as_str()) => {
-                    return Sent::Confirmed(format!("{number}. {}", choice_text(label).0));
+                    return Sent::Confirmed(format!("{number}. {}", QuestionText.short(label).0));
                 }
                 Answer::Option(..) if answer.is_string() => return Sent::Elsewhere,
                 _ => {}

@@ -33,7 +33,8 @@ use crate::services::tui_o::writer::{ActivityTools, render_activity_thought};
 use crate::services::turn_summary_line::{self, Footer, Model, Outcome, quota::Quota};
 
 fn notice_text(raw: &str) -> String {
-    crate::domain::tool_summary::permission_text(raw, &mut Default::default())
+    crate::domain::tool_summary::CardText::Permission
+        .render(raw, &mut Default::default())
         .replace('@', "@\u{200b}")
         .replace("://", ":/\u{200b}/")
 }
