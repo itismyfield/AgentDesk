@@ -350,7 +350,9 @@ pub mod recorder {
 }
 
 #[cfg(unix)]
-use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::{
+    agent_protocol::RuntimeHandoffKind, session_host::session_fixture_tests::NODE,
+};
 #[cfg(unix)]
 pub struct HostedReadyChannel {
     _hosts: crate::config::session_hosts::ForcedSessionHosts,
@@ -363,20 +365,23 @@ pub struct HostedReadyChannel {
 #[cfg(unix)]
 impl HostedReadyChannel {
     pub fn claude(channel: u64) -> Self {
-        Self::new(&[channel], RuntimeHandoffKind::ClaudeTui)
+        Self::claude_many(&[channel])
     }
 
     pub fn codex(channel: u64) -> Self {
-        Self::new(&[channel], RuntimeHandoffKind::CodexTui)
+        Self::codex_on(channel, NODE)
+    }
+
+    pub fn codex_on(channel: u64, node: &str) -> Self {
+        Self::new(&[channel], RuntimeHandoffKind::CodexTui, node)
     }
 
     pub fn claude_many(channels: &[u64]) -> Self {
-        Self::new(channels, RuntimeHandoffKind::ClaudeTui)
+        Self::new(channels, RuntimeHandoffKind::ClaudeTui, NODE)
     }
 
-    fn new(channels: &[u64], kind: RuntimeHandoffKind) -> Self {
+    fn new(channels: &[u64], kind: RuntimeHandoffKind, node: &str) -> Self {
         use crate::services::hosted_admission::{Admission, force_for_test};
-        use crate::services::session_host::session_fixture_tests::NODE;
         let root = crate::config::runtime_root().expect("isolated fixture root");
         let (store, era) = crate::services::hosted_launch::o_store_for_test(&root, channels);
         for &channel in channels {
@@ -399,12 +404,12 @@ impl HostedReadyChannel {
             };
             seeded.set_binding_checkpoint(1).unwrap();
         }
-        let hosts: Vec<_> = channels.iter().map(|&channel| (channel, NODE)).collect();
+        let hosts: Vec<_> = channels.iter().map(|&channel| (channel, node)).collect();
         let owned: Vec<_> = channels.iter().map(|&channel| (channel, kind)).collect();
         let channels = channels.to_vec();
         let stop = root.join("fixture-admission-off");
         Self {
-            _hosts: crate::config::session_hosts::force_for_test(Some(NODE), &hosts),
+            _hosts: crate::config::session_hosts::force_for_test(Some(node), &hosts),
             _admission: force_for_test(Admission::new(true, Some(stop))),
             _owned: crate::services::tui_o::cutover::test_override::force_channels(&owned),
             _writer: crate::services::hosted_launch::force_writer_accepts(Some(true)),

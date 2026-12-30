@@ -281,10 +281,14 @@ async fn scenario(
 }
 
 fn enforce_intake_routing_on(instance: &str) -> [crate::config::TestEnvVarGuard; 2] {
+    intake_routing_on(instance, "enforce")
+}
+
+fn intake_routing_on(instance: &str, mode: &str) -> [crate::config::TestEnvVarGuard; 2] {
     [
         crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
             "ADK_INTAKE_ROUTING_MODE",
-            std::ffi::OsStr::new("enforce"),
+            std::ffi::OsStr::new(mode),
         ),
         crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
             "AGENTDESK_INSTANCE_ID",
@@ -326,10 +330,7 @@ async fn provider_scenario(
         return;
     }
     let root = crate::config::TestRuntimeRootGuard::with_env_lock();
-    let routing_mode = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "ADK_INTAKE_ROUTING_MODE",
-        std::ffi::OsStr::new("disabled"),
-    );
+    let routing_mode = intake_routing_on("mac-a", "disabled");
     let config_path = root.path().join("isolated-boot.json");
     let policy = parent.unwrap_or(channel);
     let config = json!({
