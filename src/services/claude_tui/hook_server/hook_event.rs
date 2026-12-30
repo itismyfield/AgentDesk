@@ -299,7 +299,12 @@ pub fn permission(
     Some((p.nonce.clone(), (seq, p.id.clone(), p.question.clone())))
 }
 
-pub fn decide(nonce: &str, seq: u64, id: &str, answer: Value) -> bool {
+pub fn decide(
+    nonce: &str,
+    seq: u64,
+    id: &str,
+    answer: Value,
+) -> Option<tokio::sync::mpsc::Receiver<bool>> {
     let mut pending = None;
     CHOICE_REQUESTS.send_if_modified(|requests| {
         let same = |p: &Pending| p.nonce == nonce && p.id == id;
@@ -308,7 +313,9 @@ pub fn decide(nonce: &str, seq: u64, id: &str, answer: Value) -> bool {
         }
         pending.is_some()
     });
-    pending.is_some_and(|p| p.sender.send(answer).is_ok())
+    let (receipt, written) = tokio::sync::mpsc::channel(1);
+    pending?.sender.send((answer, receipt)).ok()?;
+    Some(written)
 }
 
 pub(super) struct Permission {
@@ -441,8 +448,10 @@ pub(super) async fn ask(
     loop {
         tokio::select! {
             answer = &mut rx => {
-                if let Ok(answer) = answer && current() {
-                    return live.reply(input, answer);
+                if let Ok((answer, receipt)) = answer && current() {
+                    let reply = live.reply(input, answer);
+                    let _ = receipt.try_send(reply.is_some());
+                    return reply;
                 }
                 break;
             }
