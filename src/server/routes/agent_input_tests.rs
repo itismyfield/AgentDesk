@@ -1564,7 +1564,9 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             json!({"tried":"저장", "blocked":" "}),
             json!({"tried":"저장", "blocked":"앞\n뒤"}),
             json!({"tried":"저장", "blocked":"가".repeat(101)}),
-            json!({"tried":"저장", "blocked":"취소됨", "human_only":"terms"}),
+            json!({"tried":"저장", "blocked":"취소됨", "human_only":"trust"}),
+            json!({"human_only":"password"}),
+            json!({"human_only":"terms"}),
             json!({"human_only":"other"}),
         ] {
             let mut request = create.clone();
@@ -1574,7 +1576,11 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 .extend(fields.as_object().unwrap().clone());
             let refused = send(&app, "POST", "/api/handoffs", LOCAL, &auth, request).await;
             assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
-            assert_eq!(json_body(refused).await["error"], "handoff_reason_required");
+            let refused = json_body(refused).await;
+            assert_eq!(refused["error"], "handoff_reason_required");
+            assert!(refused["message"].as_str().unwrap().contains(
+                "autofill-login 스킬로 먼저 해 본다. 맥북과 맥미니 중 1Password 가 풀려 있는 쪽을 쓴다"
+            ));
         }
         assert!(bot.every_write().is_empty());
         let mut create = create;
