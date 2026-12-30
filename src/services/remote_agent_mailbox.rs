@@ -112,6 +112,8 @@ struct Reply {
 enum Kind {
     Progress,
     Final,
+    PickleProgress,
+    PickleFinal,
     #[serde(skip)]
     GrokFinal,
 }
