@@ -32,7 +32,7 @@ pub fn check_saved_model(
         capability.supports(level).map_err(|reason| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("저장된 effort(`{level}`) 때문에 모델을 바꾸지 않았습니다: {reason}"),
+                format!("저장한 추론 강도(`{level}`) 때문에 모델을 바꾸지 않았어요. {reason}"),
             )
         })?;
     }
@@ -62,7 +62,7 @@ async fn check_entry(
         return Ok(());
     }
     Err(io::Error::other(format!(
-        "/effort는 세션 호스트가 있는 {} TUI 채널에서만 저장할 수 있습니다.",
+        "`/effort`는 세션 호스트가 있는 {} TUI 채널에서만 저장할 수 있어요.",
         provider.display_name()
     )))
 }
@@ -117,7 +117,7 @@ pub async fn validate_effort_entry(
     let level = EFFORT_LEVELS
         .into_iter()
         .find(|level| *level == given.trim())
-        .ok_or("알 수 없는 effort 값입니다. 자동완성 선택지에서 골라 주세요.")?;
+        .ok_or("알 수 없는 추론 강도예요. 자동완성 선택지에서 골라 주세요.")?;
     read_entry_capability(shared, provider, channel, move |capability| {
         capability.supports(level)
     })
@@ -144,7 +144,7 @@ pub async fn update_channel_effort(
     } else {
         if !EFFORT_LEVELS.contains(&level) {
             return Err(io::Error::other(format!(
-                "지원하지 않는 effort 값입니다: {level}"
+                "지원하지 않는 추론 강도예요(`{level}`)."
             )));
         }
         let explicit = shared

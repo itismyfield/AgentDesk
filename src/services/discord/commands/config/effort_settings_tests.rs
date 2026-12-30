@@ -111,7 +111,7 @@ fn fixture(check: impl FnOnce(&Arc<SharedData>, ChannelId, &Path)) {
     let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
     std::fs::write(home.join("models_cache.json"), serde_json::to_vec(&serde_json::json!({
         "models": [
-            {"slug": ASTRA, "display_name": "Astra", "visibility": "list",
+            {"slug": ASTRA, "display_name": "Astra", "visibility": "list", "service_tiers": [{"id": "priority"}],
              "supported_reasoning_levels": [{"effort":"low"},{"effort":"high"},{"effort":"max"},{"effort":"ultra"}]},
             {"slug": SOL, "display_name": "Sol", "visibility": "list",
              "supported_reasoning_levels": [{"effort":"low"},{"effort":"high"},{"effort":"max"},{"effort":"ultra"}]},
@@ -224,10 +224,10 @@ fn codex_fast_requires_advertised_priority_and_launch_requests_the_selected_tier
                 .overrides
                 .model_overrides
                 .insert(channel, LUNA.into());
-            assert!(toggle().await.unwrap().contains("저장했습니다"));
+            assert!(toggle().await.unwrap().contains("저장했어요."));
             assert_eq!(shared.channel_fast_mode_setting(channel).await, Some(true));
             std::fs::remove_file(home.join("models_cache.json")).unwrap();
-            assert!(toggle().await.unwrap().contains("저장했습니다"));
+            assert!(toggle().await.unwrap().contains("저장했어요."));
             assert_eq!(shared.channel_fast_mode_setting(channel).await, Some(false));
         });
 
@@ -477,7 +477,7 @@ fn hosted_claude_offers_and_saves_ultra_for_a_supported_model() {
             let notice = super::super::tui_passthrough::effort_save_notice;
             let saved = notice(shared, TOKEN, channel, &provider, "ultra").await;
             assert!(
-                saved.contains("다음 Claude TUI 기동부터 적용합니다"),
+                saved.contains("다음에 Claude TUI를 시작할 때 적용돼요."),
                 "{saved}"
             );
             assert_eq!(
@@ -868,6 +868,77 @@ fn a_thread_launches_with_its_own_then_its_parents_then_the_yaml_model_and_effor
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn setting_notices_across_providers_pg() {
+    use crate::services::chat::actions::{
+        fast_mode::fast_save_notice, tui_passthrough::effort_save_notice,
+    };
+    use crate::services::chat::models::settings::save_model;
+
+    fixture(|_, first, home| {
+        std::fs::write(home.join("config.toml"), format!("model = '{ASTRA}'")).unwrap();
+        runtime().block_on(async {
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            let shared =
+                &crate::services::chat::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            let mut mismatches = Vec::new();
+            for (offset, provider, model, timing) in [
+                (
+                    0,
+                    ProviderKind::Claude,
+                    "claude-opus-4-8",
+                    "다음 글부터 적용돼요.",
+                ),
+                (
+                    1,
+                    ProviderKind::Codex,
+                    ASTRA,
+                    "실행 중인 TUI가 없어 다음에 TUI를 시작할 때 적용돼요.",
+                ),
+                (
+                    2,
+                    ProviderKind::Antigravity,
+                    "gemini-pro",
+                    "지금 답이 끝난 뒤 보내는 글부터 적용돼요.",
+                ),
+            ] {
+                let channel = ChannelId::new(first.get() + offset);
+                let _hosted = on_hosted(channel);
+                let effort = effort_save_notice(shared, TOKEN, channel, &provider, "high").await;
+                let selected =
+                    save_model(shared, TOKEN, channel, &provider, Some(Some(model.into())))
+                        .await
+                        .unwrap_or_else(|(_, e)| panic!("{e}"))
+                        .1;
+                if effort != format!("추론 강도를 `high`로 저장했어요. {timing}")
+                    || !selected.starts_with(&format!(
+                        "모델을 `{model}`로 저장했어요. 다음 글부터 적용돼요."
+                    ))
+                {
+                    mismatches.push((provider.clone(), effort, selected));
+                }
+                if provider != ProviderKind::Antigravity {
+                    let fast =
+                        fast_save_notice(shared, TOKEN, channel, &provider, async { channel })
+                            .await
+                            .unwrap();
+                    if !fast.starts_with("빠른 모드를 켜짐으로 저장했어요.")
+                        || provider == ProviderKind::Claude
+                            && !fast.contains("다음 글부터 적용돼요.")
+                    {
+                        mismatches.push((provider, fast, String::new()));
+                    }
+                }
+            }
+            pool.close().await;
+            db.drop().await;
+            assert!(mismatches.is_empty(), "{mismatches:?}");
+        });
+    });
+}
+
 #[test]
 fn default_settings_round_trip_without_a_session() {
     use crate::services::chat::connect::{restore_model_overrides, restored_model_overrides};
@@ -933,7 +1004,7 @@ fn default_settings_round_trip_without_a_session() {
                         "기본값",
                     )
                     .await;
-                    assert!(notice.contains("다음 세션부터"), "{notice}");
+                    assert!(notice.contains("다음 세션부터 적용돼요."), "{notice}");
                 } else {
                     effort("기본값").await;
                 }
@@ -982,7 +1053,7 @@ fn default_settings_codex_uses_launch_home_on_reset() {
                 )
                 .await
                 .unwrap();
-            assert!(notice.contains("effort도 기본값"), "{notice}");
+            assert!(notice.contains("추론 강도도 기본값"), "{notice}");
             let saved = crate::services::chat::settings::load_bot_settings(TOKEN);
             assert!(
                 !saved
