@@ -19,14 +19,12 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "scripts" / "build_token_win32.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "ci-pr.yml"
-SPEC = importlib.util.spec_from_file_location("build_token_win32_test", HELPER)
-assert SPEC and SPEC.loader
-module = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(module)
+with mock.patch.object(sys, "path", [str(HELPER.parent), *sys.path]):
+    import build_token_win32 as module
 DRIVER = r"""
-import importlib.util, os, sys
-spec = importlib.util.spec_from_file_location("build_token_win32_driver", sys.argv[1])
-module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+import os, sys
+sys.path.insert(0, os.path.dirname(sys.argv[1]))
+import build_token_win32 as module
 nonce, mode, args = sys.argv[2], sys.argv[3], sys.argv[4:]
 try:
     if mode == "run":
@@ -364,6 +362,27 @@ class Win32BuildTokenWorkflowContractTests(unittest.TestCase):
 class NativeWin32BuildTokenContractTests(unittest.TestCase):
     def nonce(self) -> str:
         return f"{os.getpid()}.{uuid.uuid4().hex}"
+    def test_native_wait_reports_contention_and_times_out_before_launch(self):
+        api, nonce = module._Win32(), self.nonce()
+        mutex = api.open_mutex(nonce)
+        self.addCleanup(mutex.close)
+        self.assertEqual(api.wait(mutex), module.WAIT_OBJECT_0)
+        self.addCleanup(api.release_mutex, mutex)
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "ran"
+            command = [sys.executable, "-c", "import sys; open(sys.argv[1], 'w').close()", str(marker)]
+            env = {**os.environ, "ADK_BUILD_TOKEN_WAIT_TIMEOUT_SECS": "0.1"}
+            try:
+                result = subprocess.run(driver(nonce, "run", *command), capture_output=True, text=True,
+                                        env=env, timeout=5)
+            except subprocess.TimeoutExpired:
+                self.fail("contended build exceeded the configured 0.1s wait without exiting")
+            self.assertEqual(result.returncode, 75, result.stderr)
+            self.assertIn("waiting for", result.stderr)
+            self.assertIn("still held after 0.1s", result.stderr)
+            self.assertIn("ADK_BUILD_TOKEN_WAIT_TIMEOUT_SECS", result.stderr)
+            self.assertFalse(marker.exists())
+
     def test_native_commands_contend_on_one_temporary_sid_mutex(self):
         with tempfile.TemporaryDirectory() as tmp:
             first_mark, second_mark, nonce = Path(tmp) / "first", Path(tmp) / "second", self.nonce()
