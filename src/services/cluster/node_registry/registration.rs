@@ -10,6 +10,22 @@ fn process_started_at() -> chrono::DateTime<chrono::Utc> {
     chrono::DateTime::from_timestamp_millis(started_at_ms).unwrap_or_else(chrono::Utc::now)
 }
 
+pub async fn report_schema_ahead(pool: &PgPool, instance_id: &str) {
+    let report = sqlx::query(
+        r#"UPDATE worker_nodes
+           SET capabilities = jsonb_set(capabilities, '{startup_failure}', '"schema_ahead"')
+           WHERE instance_id = $1 AND started_at <= $2"#,
+    )
+    .bind(instance_id)
+    .bind(process_started_at())
+    .execute(pool);
+    match tokio::time::timeout(std::time::Duration::from_secs(2), report).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "could not report schema mismatch"),
+        Err(_) => tracing::warn!("timed out reporting schema mismatch"),
+    }
+}
+
 pub(super) struct BootRegistration {
     pub(super) hostname: String,
     pub(super) pid: i32,
