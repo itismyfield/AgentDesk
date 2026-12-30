@@ -800,21 +800,21 @@ mod tests {
                 .contains("a1b2c3dx")
         );
 
-        report.summary = "adk-progress:start ghp_secretfixture /Users/PrivateAccount 경로".into();
+        report.summary = "adk-progress:start ghp_secretfixture /Users/example 경로".into();
         report.suggested_fix = Some("adk-progress:end ghp_secretfixture".into());
         report.endpoint = "GET /api/sessions?filter=%20".into();
         report.workaround = Some("ghp_secretfixture".into());
         let issue = prepare_issue(&report, vec![], &[]).unwrap();
         assert_eq!(issue.title(), "GET /api/sessions API 안내 신고");
-        for hidden in ["PrivateAccount", "ghp_secretfixture", PROGRESS] {
+        for hidden in ["example", "ghp_secretfixture", PROGRESS] {
             assert!(!issue.title().contains(hidden) && !issue.body().contains(hidden));
         }
-        report.summary = "timeout ghp_secretfixture /Users/PrivateAccount 경로".into();
+        report.summary = "timeout ghp_secretfixture /Users/example 경로".into();
         report.suggested_fix = Some("ghp_secretfixture 대신 응답 번호를 포함한다.".into());
         let issue = prepare_issue(&report, vec![], &[]).unwrap();
         assert!(issue.title().starts_with("timeout "));
         assert!(issue.body().contains("대신 응답 번호를 포함한다."));
-        for hidden in ["PrivateAccount", "ghp_secretfixture"] {
+        for hidden in ["example", "ghp_secretfixture"] {
             assert!(!issue.title().contains(hidden) && !issue.body().contains(hidden));
         }
     }
