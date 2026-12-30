@@ -278,9 +278,7 @@ impl ChannelStop {
             Err(answer) => Some(answer),
             Ok(None) => restarted_stop(shared, provider, channel, None, until).await,
             #[cfg(unix)]
-            Ok(Some(stop)) if stop.hosted() => {
-                Some(deferred_stop(shared, provider, channel, &stop.token, "/stop", until).await)
-            }
+            Ok(Some(stop)) if stop.hosted() => Some(stop.deferred_stop("/stop", until).await),
             Ok(Some(_)) => None,
         }
     }
@@ -289,6 +287,28 @@ impl ChannelStop {
     fn hosted(&self) -> bool {
         use crate::services::provider::cancel_token_claude_interrupt::hosted_stop_settlement_available;
         hosted_stop_settlement_available() && self.token.hosted_interrupt_state().is_some()
+    }
+
+    async fn deferred_stop(&self, reason: &str, until: Option<Instant>) -> CommandStop {
+        #[cfg(unix)]
+        {
+            let stop = super::codex_stop_delivery::hosted_command_stop_on_row;
+            let request = stop(
+                &self.shared,
+                &self.provider,
+                self.channel,
+                &self.token,
+                reason,
+                None,
+                until,
+            );
+            hosted_answer(request.await)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (reason, until);
+            CommandStop::HostRefused
+        }
     }
 }
 
@@ -439,7 +459,7 @@ async fn begin_local_stop(
             .cancelled
             .load(Ordering::Acquire)
             .then(|| stop.token.clone());
-        let answer = deferred_stop(shared, provider, channel, &stop.token, reason, until).await;
+        let answer = stop.deferred_stop(reason, until).await;
         return (answer, cancelled);
     }
     let answer = if stop.refused() {
@@ -453,32 +473,10 @@ async fn begin_local_stop(
             StopCancel::NotCurrent => CommandStop::NoActiveTurn,
             StopCancel::AlreadyStopping(_) => CommandStop::AlreadyStopping,
             StopCancel::Published(_) => CommandStop::Stop(stop),
-            StopCancel::Hosted(token) => {
-                deferred_stop(shared, provider, channel, &token, reason, until).await
-            }
+            StopCancel::Hosted(_) => stop.deferred_stop(reason, until).await,
         }
     };
     (answer, None)
-}
-
-async fn deferred_stop(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    token: &Arc<CancelToken>,
-    reason: &str,
-    until: Option<Instant>,
-) -> CommandStop {
-    #[cfg(unix)]
-    {
-        let stop = super::codex_stop_delivery::hosted_command_stop_on_row;
-        hosted_answer(stop(shared, provider, channel, token, reason, None, until).await)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (shared, provider, channel, token, reason, until);
-        CommandStop::HostRefused
-    }
 }
 
 #[cfg(unix)]
