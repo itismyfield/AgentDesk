@@ -1273,6 +1273,7 @@ mod movement_tests {
                         &provider,
                         channel.into(),
                         pick.owner,
+                        Vec::new(),
                     )
                     .await
                     .unwrap()
@@ -1921,7 +1922,7 @@ mod movement_tests {
             .unwrap_err();
         let at = refused.downcast_ref::<IdleBlock>().unwrap();
         let error = ClearCommand::Slash(2)
-            .run(runtime.0, &shared, &Claude, parent.into(), 42)
+            .run(runtime.0, &shared, &Claude, parent.into(), 42, Vec::new())
             .await
             .err()
             .unwrap();
@@ -2103,7 +2104,7 @@ mod movement_tests {
         assert_eq!(worker.mailbox(channel).snapshot().await.queue_depth(), 1);
         placement(&pool, &pick, parent, B).await;
         let clear = async |cmd: ClearCommand| {
-            cmd.run(&io, &sender, &Claude, channel, pick.owner)
+            cmd.run(&io, &sender, &Claude, channel, pick.owner, Vec::new())
                 .await
                 .unwrap()
         };

@@ -219,7 +219,7 @@ pub(in crate::services::chat) async fn reconcile_all_ready_idle_queues(
         reason,
         "reconciling queued channel owners"
     );
-    queue_dispatch::kickoff::kickoff_idle_queues(shared, provider).await;
+    queue_dispatch::kickoff::kickoff_idle_queues(shared, provider, false).await;
 }
 
 pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provider: ProviderKind) {
@@ -250,7 +250,7 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
                 id = async { switches.as_mut().unwrap().changed().await }, if switches.is_some() => {
                     shared.resume_switches(id).await;
                     if id.is_none() {
-                        queue_dispatch::kickoff::kickoff_waiting_queues(&shared, &provider).await;
+                        queue_dispatch::kickoff::kickoff_idle_queues(&shared, &provider, true).await;
                     }
                     continue;
                 }

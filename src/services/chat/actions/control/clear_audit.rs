@@ -260,7 +260,7 @@ mod command {
             let (shared, provider) = (&data.shared, &data.provider);
             let actor = user.id.get();
             let Some(pool) = &shared.pg_pool else {
-                return Box::pin(self.run(io, shared, provider, channel, actor)).await;
+                return Box::pin(self.run(io, shared, provider, channel, actor, Vec::new())).await;
             };
             use crate::db::agents::update_channel;
             let mut targets = Vec::new();
@@ -284,7 +284,7 @@ mod command {
             }
             let report = Box::pin(
                 self.clone()
-                    .run_checked(io, shared, provider, channel, &actor, offline),
+                    .run(io, shared, provider, channel, &actor, offline),
             )
             .await?;
             if !report.selector_cleared() {
@@ -297,6 +297,7 @@ mod command {
                     &target.provider,
                     channel,
                     &actor,
+                    Vec::new(),
                 ))
                 .await?;
                 if !result.selector_cleared() {
@@ -321,18 +322,6 @@ mod command {
         }
 
         pub async fn run(
-            self,
-            io: &TurnIo,
-            shared: &Arc<SharedData>,
-            provider: &ProviderKind,
-            channel: ChannelId,
-            actor: impl std::fmt::Display,
-        ) -> anyhow::Result<ClearReport> {
-            self.run_checked(io, shared, provider, channel, actor, Vec::new())
-                .await
-        }
-
-        async fn run_checked(
             self,
             io: &TurnIo,
             shared: &Arc<SharedData>,
