@@ -195,7 +195,8 @@ fn credential_executable_line(line: &str) -> bool {
         Regex::new(&format!(r"^\s*(?:{LIST_MARKER}(?:\s+|$))*")).expect("leading list markers")
     });
     let stripped = MARKERS.replace(line, "");
-    credential_command_mode(&stripped, false) && shell_masked(&stripped, 0).is_none()
+    credential_command_mode(&stripped, false)
+        && (stripped.contains('\\') || shell_masked(&stripped, 0).is_none())
 }
 
 fn short_reference(reference: &str) -> bool {
@@ -933,23 +934,26 @@ fn sensitive_shell(input: &str) -> bool {
 }
 
 fn shell_masked(raw: &str, depth: usize) -> Option<String> {
-    if depth > 8 || raw.contains('\\') || raw.contains("<<") || !balanced_quotes(raw) {
+    if depth > 8 || raw.contains("<<") {
         return None;
     }
     static UNWRAP: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        Regex::new(r#"(?s)^\s*(?:(?:env\s+(?:(?:-i|--ignore-environment)\s+)*)|(?:command\s+)|(?:timeout\s+[0-9.]+[smhd]?\s+))*(?:\S*/)?(?:sh|bash|zsh|dash)\s+(?:-l\s+)?(?:-c|-lc)\s+(?:'([^']*)'|"([^"]*)")\s*((?:(?:&&|\|\||[;|])\s*.+)?)$"#).ok()
+        Regex::new(r#"(?s)^\s*(?:(?:env\s+(?:(?:-i|--ignore-environment)\s+)*)|(?:command\s+)|(?:timeout\s+[0-9.]+[smhd]?\s+))*(?:[^\s\\'"]*/)?(?:sh|bash|zsh|dash)\s+(?:-l\s+)?(?:-c|-lc)\s+(?:'([^'\\]*)'|"((?:[^"\\]|\\")*)")\s*((?:(?:&&|\|\||[;|])\s*.+)?)$"#).ok()
     });
     if let Some(captures) = UNWRAP.as_ref()?.captures(raw) {
-        let inner = shell_masked(
-            captures.get(1).or_else(|| captures.get(2))?.as_str(),
-            depth + 1,
-        )?;
+        let inner = match captures.get(1) {
+            Some(single) => shell_masked(single.as_str(), depth + 1),
+            None => shell_masked(&captures.get(2)?.as_str().replace("\\\"", "\""), depth + 1),
+        }?;
         let rest = captures.get(3)?.as_str();
         return if rest.is_empty() {
             Some(inner)
         } else {
             Some(format!("{inner} {}", shell_masked(rest, depth + 1)?))
         };
+    }
+    if raw.contains('\\') || !balanced_quotes(raw) {
+        return None;
     }
     let mut masked = String::new();
     let mut substitutions = Vec::new();
