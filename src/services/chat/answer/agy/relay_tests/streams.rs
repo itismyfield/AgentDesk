@@ -1650,6 +1650,14 @@ async fn a_queued_followup_waits_for_live_autonomous_output_only() {
     stream.agent.say(" again").await;
     waiting.wait_until_active().await;
     waiting.check(true).await;
+    skip(Duration::from_secs(300)).await;
+    waiting.check(false).await;
+    let mut call = tool();
+    call["status"] = json!("in_progress");
+    stream.agent.update(call).await;
+    waiting.wait_until_active().await;
+    skip(Duration::from_secs(360)).await;
+    waiting.check(true).await;
     drop(stream.agent);
     await_within(&mut stream.relay.running, WAIT_CAP)
         .await

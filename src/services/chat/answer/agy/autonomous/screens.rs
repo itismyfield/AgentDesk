@@ -167,7 +167,9 @@ pub(crate) async fn restore<P: LatePort, D: DeliveryLease + 'static>(
                 let (end, prompts) = read.await.ok()?;
                 pending = prompts.last().is_some_and(|p| p.terminal.is_none());
                 activity.send_modify(|state| {
-                    state.progress.observe((pending && working).then_some(end))
+                    state
+                        .progress
+                        .observe(prompts.last().filter(|_| working && !gone), Some(end))
                 });
                 for prompt in &prompts {
                     if !watcher.post(prompt, &mut shown).await.ok()? && prompt.terminal.is_some() {

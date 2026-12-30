@@ -98,7 +98,7 @@ pub(super) async fn activate<I: HostIo>(
                     let after = baseline.unwrap_or(observed.seq);
                     baseline = Some(after);
                     match eof::take(&takeover, after).await {
-                        Ok(false) => takeover.attempt(after, &refusal).await,
+                        Ok(false) => takeover.attempt(after, refusal).await,
                         Ok(true) => {
                             tracing::info!(channel, "[tui_o] Codex takeover committed at EOF");
                             return true;
@@ -176,18 +176,17 @@ impl<I: HostIo> Takeover<'_, I> {
         Ok(())
     }
 
-    async fn attempt(&self, after: u64, refusal: &str) -> Result<(), Taken> {
+    async fn attempt(&self, after: u64, refusal: adoption::Refused) -> Result<(), Taken> {
         if !self.candidate.first_ready() {
             return Err(Taken::Retry("a clear is in progress".into()));
         }
         let events = self.events()?;
         let Some(bound) = bound_after(&events, after) else {
-            let reason = super::claude::safe_reason(refusal, "no rollout bound since the baseline");
-            return Err(if events.is_empty() {
-                Taken::Retry(reason.into())
-            } else {
-                Taken::Wait(reason.into(), Hold::Binding)
-            });
+            let reason = super::claude::safe_reason(
+                &refusal.to_string(),
+                "no rollout bound since the baseline",
+            );
+            return Err(Taken::Wait(reason.into(), refusal.hold));
         };
         match (self.judge)(&bound.0) {
             Verdict::Eligible(prefix) if prefix.prompt_end.is_none() => Err(Taken::Wait(

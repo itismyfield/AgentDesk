@@ -337,7 +337,7 @@ pub(in crate::services::tui_o::writer) async fn prelaunch<I: HostIo>(
             let at = (channel, provider);
             let detail = match prelaunch_once(io, at, store, log, candidate, (gate, true)).await {
                 Ok(done) => return done,
-                Err(detail) => detail,
+                Err(detail) => detail.to_string(),
             };
             if logged.replace(detail.clone()) != Some(detail.clone()) {
                 tracing::info!(channel, detail, "[tui_o] Claude prelaunch init waits");
@@ -356,7 +356,8 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     log: &I::Bindings,
     candidate: &Candidate,
     (gate, prelaunch): (&OwnershipGate, bool),
-) -> Result<bool, String> {
+) -> Result<bool, adoption::Refused> {
+    use adoption::{Hold, Refused};
     #[cfg(unix)]
     if let Some(intent) = crate::services::session_host::thread_host::registration(channel) {
         use crate::services::session_host::adopted;
@@ -365,9 +366,12 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
             .await
             .is_some_and(|r| r.presence == ProducerPresence::Absent)
         {
-            return Err("waiting for external session".into());
+            return Err(Refused::retry("waiting for external session"));
         }
-        let path = intent.original.ok_or("missing registration")?.path;
+        let path = intent
+            .original
+            .ok_or_else(|| Refused::retry("missing registration"))?
+            .path;
         let settled = || {
             let floor = settled_prefix(&log.binding_history(channel)?, channel)?;
             let pin = adopted::pin_transcript(&intent.native_session, &path)
@@ -385,35 +389,38 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
             || activation::activate_prelaunch(store, channel, facts, || Ok(()), candidate, settled);
         return admitted(channel, gate, None, activate)
             .unwrap_or_else(|| Err("execution gate closed before init".into()))
-            .map(|()| true);
+            .map(|()| true)
+            .map_err(Refused::retry);
     }
     let fresh_thread = !prelaunch && candidate.child_surface().is_some();
-    let history = || {
+    let history = || -> Result<_, Refused> {
         if prelaunch {
-            return log.binding_events_since(channel, 0);
+            return log.binding_events_since(channel, 0).map_err(Refused::retry);
         }
-        let events = log.binding_history(channel)?;
-        if fresh_thread {
-            return if io.execution_permit(channel).is_none()
-                && events.is_empty()
-                && (provider == ShadowProvider::Codex
-                    || claude_fold::read_thread_resumes(channel)
-                        .is_ok_and(|resumes| resumes.is_empty()))
-            {
-                Ok(events)
-            } else {
-                Err("a fresh thread requires no execution, binding or resume history".into())
-            };
-        }
+        let events = log.binding_history(channel).map_err(Refused::retry)?;
         if events.iter().any(names_source)
             || logged(&events).is_err_and(|r| r.hold == adoption::Hold::Binding)
         {
-            return Err("the binding log names a source or pending launch".into());
+            return Err(Refused::new(
+                Hold::Binding,
+                "the binding log names a source or pending launch",
+            ));
+        }
+        if fresh_thread
+            && (!events.is_empty()
+                || io.execution_permit(channel).is_some()
+                || (provider != ShadowProvider::Codex
+                    && !claude_fold::read_thread_resumes(channel)
+                        .is_ok_and(|resumes| resumes.is_empty())))
+        {
+            return Err(Refused::retry(
+                "a fresh thread requires no execution, binding or resume history",
+            ));
         }
         Ok(events)
     };
     let events = history()?;
-    let judged = settled_prefix(&events, channel)?;
+    let judged = settled_prefix(&events, channel).map_err(Refused::retry)?;
     let expected = gate.current();
     let absent = if prelaunch
         && provider == ShadowProvider::Claude
@@ -432,21 +439,29 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     };
     let (pinned, dead_pending) = match logged(&events) {
         Ok(_) => (
-            Some(pin_prelaunch(events, channel, absent.clone()).await?),
+            Some(
+                pin_prelaunch(events, channel, absent.clone())
+                    .await
+                    .map_err(Refused::retry)?,
+            ),
             false,
         ),
         Err(refused) if refused.hold == adoption::Hold::Binding => {
             if !only_dead_pending(&events, channel, absent.as_deref()) {
-                return Err(refused.to_string());
+                return Err(refused);
             }
             (None, true)
         }
         Err(_) => (None, false),
     };
     let mut fenced = if prelaunch || fresh_thread {
-        io.prelaunch_fence(channel, provider).await?
+        io.prelaunch_fence(channel, provider)
+            .await
+            .map_err(Refused::retry)?
     } else {
-        io.intake_fence(channel, provider).await?
+        io.intake_fence(channel, provider)
+            .await
+            .map_err(Refused::retry)?
     };
     let saved_session = if fresh_thread && fenced.facts.node_override.is_none() {
         fenced
@@ -495,9 +510,12 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
         release(candidate, &io.alarms(), channel, &detail);
         return Ok(false);
     }
-    if let Err(detail) = created.flatten().ok_or("gateway ownership changed")? {
+    if let Err(detail) = created
+        .flatten()
+        .ok_or_else(|| Refused::retry("gateway ownership changed"))?
+    {
         if candidate.peek() == Adoption::Deferred {
-            return Err(detail);
+            return Err(Refused::retry(detail));
         }
         stop(candidate, &io.alarms(), channel, &detail);
         return Ok(false);

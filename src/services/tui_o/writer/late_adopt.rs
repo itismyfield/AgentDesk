@@ -156,7 +156,7 @@ async fn unbound<I: HostIo>(
     io: &I,
     at: (u64, ShadowProvider),
     ((store, log), candidate, gate): ((&OStore, &I::Bindings), &Candidate, &OwnershipGate),
-) -> Result<bool, String> {
+) -> Result<bool, adoption::Refused> {
     super::host::first_init::prelaunch_once(io, at, store, log, candidate, (gate, false)).await
 }
 
@@ -188,7 +188,7 @@ pub async fn activate<I: HostIo>(
         candidate,
         gate,
     };
-    let mut logged = None;
+    let (mut logged, mut skipped) = (None, None);
     loop {
         if candidate.peek() != Adoption::Deferred {
             return false;
@@ -231,7 +231,8 @@ pub async fn activate<I: HostIo>(
                 Err(reason) => reason,
             };
             let floor = candidate.fix_late_boundary(|| events.last().map_or(0, |event| event.seq));
-            let mut looked = claude::look(&at, &events, floor, &refusal).await;
+            let prelaunch = refusal.to_string();
+            let mut looked = claude::look(&at, &events, floor, &prelaunch).await;
             if let claude::Look::Pass(_) = &looked
                 && let Some(first) = claude::look_first_successor(&at, &events).await
             {
@@ -258,10 +259,16 @@ pub async fn activate<I: HostIo>(
                     observed.wait(&mut wake, &at, hold).await;
                     continue;
                 }
-                claude::Look::Pass(_) => {}
+                claude::Look::Pass(detail) => {
+                    let reasons = (detail, prelaunch);
+                    if skipped.as_ref() != Some(&reasons) {
+                        tracing::info!(channel, floor, detail = %reasons.0, prelaunch = %reasons.1, "[tui_o] Claude takeover skips this source");
+                        skipped = Some(reasons);
+                    }
+                }
             }
             if candidate.child_surface().is_some() {
-                observed.wait(&mut wake, &at, Hold::Binding).await;
+                observed.wait(&mut wake, &at, refusal.hold).await;
                 continue;
             }
             wake.quick = None;
