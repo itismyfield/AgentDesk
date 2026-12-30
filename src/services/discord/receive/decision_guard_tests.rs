@@ -273,14 +273,19 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             token: "test-token".into(),
             provider: ProviderKind::Claude,
         };
+        let assert_no_local_input = async |channel| {
+            let local = mailbox_snapshot(&data.shared, ids::channel_id(channel)).await;
+            assert!(!local.holds_input() && local.active_user_message_id.is_none());
+        };
         for (i, disabled) in config.remote_agents.bindings.iter().skip(2).enumerate() {
             let mut sample = message.clone();
-            sample.channel_id = serenity::ChannelId::new(disabled.channel_id);
+            let disabled_channel = serenity::ChannelId::new(disabled.channel_id);
+            sample.channel_id = disabled_channel;
             sample.id = serenity::MessageId::new(id + 20 + i as u64);
             let message_id = sample.id.get();
             input::handle_event(&ctx, &serenity::FullEvent::Message { new_message: sample }, &data).await.unwrap();
             assert!(!mailbox::historical_message(Some(&pool), message_id).await.unwrap());
-            assert!(!shared.dispatch.intake_dedup.contains_key(&format!("mid:{message_id}")));
+            assert_no_local_input(disabled_channel).await;
         }
         for (offset, author, flagged) in [(8, command, true), (9, allowed, false)] {
             let mut sample = message.clone();
@@ -385,9 +390,8 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         assert!(mailbox::historical_message(Some(&pool), id).await.unwrap());
         assert!(!mailbox::historical_message(Some(&pool), other_id).await.unwrap());
         assert!(mailbox::historical_message(None, id).await.is_err());
-        assert!(mailbox_snapshot(&shared, ids::channel_id(channel)).await.v2_queue.is_none_or(|(count, _)| count == 0));
+        assert_no_local_input(channel).await;
         assert!(posts.lock().unwrap().is_empty());
-        assert!(!shared.dispatch.intake_dedup.contains_key(&format!("mid:{id}")));
         assert_eq!(mailbox::local_input_excluded(Some(&pool),channel.get()+1,id).await, Ok(true));
         assert_eq!(mailbox::local_input_excluded(Some(&pool),channel.get()+1,other_id).await, Ok(false));
         assert_eq!(mailbox::local_input_excluded(None,channel.get()+1,other_id).await, Err(mailbox::Error::Storage));
@@ -562,7 +566,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         own.author.id=serenity::UserId::new(reply_a);
         own.author.bot=true;
         input::handle_event(&ctx,&serenity::FullEvent::Message {new_message:own},&data).await.unwrap();
-        assert!(!data.shared.dispatch.intake_dedup.contains_key(&format!("mid:{}",id+50)));
+        assert_no_local_input(channel).await;
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM remote_agent_requests").fetch_one(&pool).await.unwrap(),5);
         let large = "😀".repeat(4000);
         let held=uuid::Uuid::new_v4();
@@ -621,11 +625,18 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             input::handle_event(&ctx,&serenity::FullEvent::Message{new_message:denied},&data).await.unwrap();
             assert!(!mailbox::historical_message(Some(&pool),id+offset).await.unwrap());
         }
-        input::handle_event(&ctx, &serenity::FullEvent::Message { new_message: next }, &data).await.unwrap();
-        let services: Vec<(String, String)> = sqlx::query_as(
-            "SELECT service,reply_bot_identity FROM remote_agent_requests WHERE discord_message_id IN ($1, $2) ORDER BY origin_channel_id",
+        let owner = serenity::FullEvent::Message { new_message: next };
+        input::handle_event(&ctx, &owner, &data).await.unwrap();
+        input::handle_event(&ctx, &owner, &data).await.unwrap();
+        assert_no_local_input(second).await;
+        let destinations: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT origin_channel_id, service, reply_bot_identity, grok_agent FROM remote_agent_requests
+             WHERE discord_message_id IN ($1, $2) ORDER BY discord_message_id",
         ).bind(id.to_string()).bind((id + 12).to_string()).fetch_all(&pool).await.unwrap();
-        assert_eq!(services, [("dot".to_owned(), reply_a.to_string()), ("grokbot".to_owned(), reply_b.to_string())]);
+        assert_eq!(destinations, [
+            (channel.to_string(), "dot".to_owned(), reply_a.to_string(), None),
+            (second.to_string(), "grokbot".to_owned(), reply_b.to_string(), Some("sample".to_owned())),
+        ]);
         drop(api);
         driver.abort();
         http.abort();
