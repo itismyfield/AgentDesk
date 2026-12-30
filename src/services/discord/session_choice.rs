@@ -296,7 +296,7 @@ fn permission_prompt(window: &ChoiceWindow, core: &CoreExecution, project: bool)
         String::new()
     };
     prompt.text = format!(
-        "{TRUST} 폴더 설정과 훅이 명령을 실행할 수 있어요.\n컴퓨터 {node}\n```\n{path}\n```\n{scope}{}",
+        "{TRUST} 폴더 설정과 훅이 명령을 실행할 수 있어요.\n컴퓨터 {node}\n```\n{path}\n```\n{scope}{}\n터미널 목록에서 직접 확인할 수도 있어요.",
         changes.summary()
     );
     if !changes.unchanged_except_home() || discord_message_units(&prompt.text) > 3800 {
@@ -320,31 +320,27 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     let claude = window.owner.provider == "claude";
     let (kind_name, why, action) = match kind {
         _ if !claude && !project && choice.is_none() && kind != Some(Permission) => return None,
-        Some(Question) => (
-            "질문",
-            "선택지를 확인하지 못했어요.",
-            "터미널에서 답해 주세요.",
-        ),
+        Some(Question) => ("질문", "선택지를 확인하지 못했어요.", "답해 주세요."),
         Some(Permission) if window.folder_trust() => (
             "권한 요청",
             "폴더 설정과 훅이 명령을 실행할 수 있어요.",
-            "터미널에서 폴더를 확인하고 신뢰할지 선택해 주세요.",
+            TRUST,
         ),
         Some(Permission) => (
             "권한 요청",
             "요청 이유와 선택지를 확인하지 못했어요.",
-            "터미널에서 허용하거나 거절해 주세요. 진행 중인 작업은 `!stop`으로 멈출 수 있어요.",
+            "허용하거나 거절해 주세요. 진행 중인 작업은 `!stop`으로 멈출 수 있어요.",
         ),
         _ if !project && !window.first_screen => return None,
-        Some(Auth) => (
-            "로그인 요청",
-            "계정 확인이 필요해요.",
-            "터미널에서 로그인해 주세요.",
-        ),
+        Some(Auth) => ("로그인 요청", "계정 확인이 필요해요.", "로그인해 주세요."),
         None => (
-            "확인 요청",
+            if window.first_screen {
+                "초기 설정"
+            } else {
+                "확인 요청"
+            },
             "어떤 확인이 필요한지 전달받지 못했어요.",
-            "터미널에서 안내를 확인해 주세요.",
+            "안내를 확인해 주세요.",
         ),
     };
     let provider = match window.owner.provider.as_str() {
@@ -365,7 +361,11 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
     let Some((seq, id, asked, agent)) = request.or_else(hook).filter(|_| !window.first_screen)
     else {
         let mut changes = CardChanges::default();
-        prompt.waiting = (project && !window.folder_trust()).then(String::new);
+        let terminal = if window.first_screen {
+            format!("터미널 목록에서 이 대화의 {provider} 창을 열고")
+        } else {
+            "터미널에서".into()
+        };
         let detail = if kind == Some(Auth) || window.folder_trust() || message.trim().is_empty() {
             String::new()
         } else {
@@ -380,9 +380,10 @@ fn describe(window: &ChoiceWindow, project: bool) -> Option<Prompt> {
             format!("\n```\n{}\n```", preview(&shown, 2400))
         };
         prompt.text = format!(
-            "{kind_name} 단계에서 멈췄어요. {why}{detail}\n{}\n{action}",
+            "{kind_name} 단계에서 멈췄어요. {why}{detail}\n{}\n{terminal} {action}",
             changes.summary()
         );
+        prompt.waiting = project.then(|| prompt.text.clone());
         return Some(prompt);
     };
     if let Some(agent) = agent {
