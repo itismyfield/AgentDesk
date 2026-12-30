@@ -34,7 +34,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
   const posts: { bot: string; content: string; channel_id: string }[] = [], spoken: string[] = []
   const cancels: unknown[] = [], closed: string[] = [], classified: string[] = [], played: string[] = []
   const state = {
-    taskName: '', nameWait: Promise.resolve(), naming: [] as unknown[], receiptDown: false,
+    taskName: '', nameWait: Promise.resolve(), naming: [] as unknown[], receiptDown: false, receiptWait: Promise.resolve(),
     allowed: true, effect: undefined as string | undefined, effectWait: Promise.resolve(), effectFailures: 0, effectAsked: [] as string[], effectConfidence: 1, stops: [] as string[], unstoppable: false, answer: 'research', confidence: 1, text: '', asr: 1 as number | null, ended: true, active: '', background: false,
     decision: {} as Record<string, unknown>, probabilities: {}, failedSend: '', pending: false, listing: Promise.resolve(), deciding: Promise.resolve(), approvals: 0, watcherWait: Promise.resolve(),
     reply: '테스트 대답.', compose: undefined as ((tasks: Task[]) => string) | undefined, replyWait: Promise.resolve(), agents: [{ id: 'agent', name: '비서방' }, { id: 'helper', name: '오비서' }, { id: 'archive', name: '서고지기' }] as Agent[], route: 'agent', routed: [] as string[], agentsDown: false, handoffs: [] as { to: string; origin_id: string; prompt: string; from_agent_id: string; requester_channel_id: string; requester_key?: string; routing_prompt?: string; turn_id: string; refused: boolean }[], handoffStatus: 200, workerRuns: false, foreground: false, lost: false, known: new Set<string>(), chatTtsFailure: false, answerStatus: 0, ttsStatus: 0, rejectTtsFor: '', rejection: Promise.resolve(), posting: Promise.resolve(), asked: [] as string[], contexts: [] as { request: string; tasks: Task[]; conversation: { role: string; text: string }[]; uncertain_intent?: string }[], decisionFailure: false, changeDuringClassification: '', classificationWait: Promise.resolve(), asrMs: 0, classifyMs: 0, scenes: [] as { recent: { role: string; text: string }[]; assistant_asked: boolean; agents: string[] }[], classificationSignals: [] as (AbortSignal | null | undefined)[], askedAt: [] as number[], results: new Map<string, object>(), transcripts: [] as object[], failures: 0,
@@ -126,6 +126,7 @@ async function room(t: TestContext, prepare?: (file: string) => void) {
       return Response.json({ ok: true, to_agent_id: to, origin_id: body.origin_id, turn_id })
     }
     if (url.pathname.endsWith('/input-result')) {
+      await state.receiptWait
       if (state.receiptDown) return new Response(null, { status: 503 })
       const result = state.results.get(url.searchParams.get('origin_id')!)
       return result ? Response.json(result) : new Response(null, { status: 404 })
@@ -1082,6 +1083,7 @@ test('the answer model knows which investigation was handed off and which is run
   assert.equal(f.state.contexts.at(-1)?.request, '어디까지 했어?')
   assert.deepEqual(task(), [{ to, name, state: 'running' }])
   f.state.active = snow(9)
+  f.state.answer = 'status'
   await f.say('다른 일도 있어?')
   assert.deepEqual(task(), [{ to, name, state: 'running' }, { state: 'running' }])
   await f.drain()
@@ -1530,10 +1532,12 @@ test('voice_named_agent_gets_the_request_and_its_progress_and_result_come_back_t
 })
 
 test('voice_named_creative_request_reaches_only_the_called_agent_despite_split_intent', async t => {
-  const f = await room(t), request = '산책길 이름을 지어 달라고 해 줘'
+  const f = await room(t), request = '지금 이름 말고 새 이름을 지어 달라고 해 줘'
   Object.assign(f.state, { confidence: 0.45, probabilities: { research: 0.45, work: 0.1, think: 0.45 }, reply: '누구한테 맡길까?' })
   await f.say(request)
   assert.deepEqual([f.played, f.state.handoffs], [[f.state.reply], []])
+  await f.say('오비서한테 맡기지 마.')
+  assert.equal(f.state.handoffs.length, 0)
   await f.nameFirst('오비서한테 ' + request, '산책길 이름 생성 부탁')
   assert.deepEqual(f.state.handoffs.map(job => job.to), ['helper'])
   assert.deepEqual(f.played.slice(-2), ['응, 알겠어.', '오비서한테 산책길 이름 생성 맡겼어.'])
@@ -1547,8 +1551,41 @@ test('voice_named_story_is_delegated_only_when_the_speaker_asks_for_it', async t
   f.state.answer = 'think'
   await f.say('오비서한테 들려줄 이야기가 뭐가 좋을까?')
   await f.say('오비서한테 들려줄 짧은 이야기를 지어 줘')
+  await f.say('동생이 자꾸 오비서한테 놀아 달라고 해.')
   await f.say('서고지기한테 꿈에 관한 짧은 이야기를 지어달라고 해 줘')
-  assert.deepEqual(f.state.handoffs.map(job => job.to), ['archive'])
+  await f.say('오비서한테 주인공 이름을 지어 달라고 전해 줘')
+  f.state.answer = 'chat'
+  await f.say('서고지기한테 제목을 지어 달라고 해 줄래?')
+  assert.deepEqual(f.state.handoffs.map(job => job.to), ['archive', 'helper', 'archive'])
+})
+
+test('voice_status_of_a_finished_job_is_answered_while_another_runs', async t => {
+  const f = await room(t)
+  await f.nameFirst('오비서한테 지난주 회의록 찾아달라고 해 줘', '회의록 검색')
+  f.settle(f.state.handoffs[0], '회의록은 두 개야.')
+  await f.poll()
+  await f.drain()
+  await f.nameFirst('오비서한테 산책길 이름을 지어 달라고 해 줘', '산책길 이름 생성')
+  f.settle(f.state.handoffs[1])
+  f.state.answer = 'status'
+  f.state.compose = tasks => tasks.find(task => task.name === '회의록 검색')?.result ?? '몰라.'
+  await f.say('회의록 검색은 어떻게 됐어?')
+  assert.equal(f.played.at(-1), '회의록은 두 개야.')
+  assert.deepEqual(f.state.contexts.at(-1)?.tasks.map(task => task.state), ['done', 'running'])
+})
+
+test('voice_status_that_discovers_completion_reads_the_result_once_across_polls', async t => {
+  const f = await room(t)
+  await f.nameFirst('오비서한테 회의록 찾아달라고 해 줘', '회의록 검색')
+  f.settle(f.state.handoffs[0], '회의록은 두 개야.')
+  f.state.answer = 'status'
+  f.state.compose = tasks => tasks[0]?.result ?? '몰라.'
+  await f.say('어디까지 됐어?')
+  assert.match(f.played.at(-1)!, /회의록은 두 개야/)
+  await f.drain()
+  await f.poll()
+  await f.drain()
+  assert.equal(f.played.filter(text => text.includes('회의록은 두 개야.')).length, 1)
 })
 
 test('voice_status_uses_the_delegated_receipt_before_the_next_poll_even_without_an_answer_model', async t => {
@@ -1561,6 +1598,12 @@ test('voice_status_uses_the_delegated_receipt_before_the_next_poll_even_without_
   f.state.receiptDown = true
   await f.say('지금은 어때?')
   assert.match(f.played.at(-1)!, /진행 여부는 아직 몰라/)
+  const slow = Promise.withResolvers<void>()
+  Object.assign(f.state, { receiptDown: false, receiptWait: slow.promise })
+  const before = f.played.length
+  await f.say('이젠 됐어?')
+  slow.resolve()
+  assert.match(f.played[before] ?? '', /진행 여부는 아직 몰라/)
 })
 
 test('voice_named_requests_skip_auto_selection_with_joined_verbs', async t => {

@@ -41,7 +41,7 @@ type Choice = Intent | 'side_talk' | 'backchannel'
 export type Classified = { intent: Intent; route: 'direct' | 'conversation' | 'none'; uncertain?: Intent | 'unknown'; mixed?: true }
 export type Said = { role: 'user' | 'assistant'; text: string }
 export type Scene = { opening?: boolean; recent: Said[]; speaking: boolean; assistant_asked: boolean; waiting_decision: boolean; agents?: string[] }
-const options = [['status', '이 방에서 도는 작업의 진행을 묻는 말'], ['research', '저장소·이슈·파일·서버를 새로 읽거나 조사하거나 초안을 쓰라는 요청. 에이전트 이름을 부르며 조사나 확인을 맡기거나 물어보라는 말도 포함한다'], ['stop', '방금 맡긴 일이나 도는 작업을 멈추거나 취소하라는 요청'],
+const options = [['status', '이 방에서 도는 작업의 진행을 묻는 말'], ['research', '저장소·이슈·파일·서버를 새로 읽거나 조사하거나 초안을 쓰라는 요청. 에이전트 이름을 부르며 조사나 확인, 창작을 맡기거나 물어보라는 말도 포함한다. 다른 사람이 부탁했다는 이야기는 대화다'], ['stop', '방금 맡긴 일이나 도는 작업을 멈추거나 취소하라는 요청'],
   ['stop_speaking', '비서가 지금 하는 말만 그만하라는 요청. 작업은 그대로 둔다'],
   ['work', '저장소·이슈·파일·서버의 변경·착지·삭제·강제 정리, 외부 전송·결제 등 실행 요청. 무엇을 나중을 위해 남겨 달라, 적어 달라, 기억해 달라는 부탁도 포함한다'], ['approval', '기다리는 결정을 승인하거나 거절하는 말'],
   ['chat', '사실이나 짧은 질문, 일상 대화. 들리는지 묻기, 자기소개, 앞말이나 이미 맡긴 조사의 결과 묻기, 짧게 되묻기, 비서가 물은 말에 답하기, 방금 말한 내용을 정정하거나 알아들었는지 확인하기, 따라 말해 보기. "장소는 북문이야. 확인해 줘"도 여기에 속한다'], ['repeat', '비서가 방금 한 말을 되묻기'],
@@ -61,7 +61,7 @@ async function decide(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 
     return response.body as { answer?: string; confidence?: number; probabilities?: Record<string, number> } | null
 }
 
-export async function classify(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>, scene?: Scene, discarded?: AbortSignal, named?: () => boolean): Promise<Classified | undefined> {
+export async function classify(scope: VoiceScope, u: Utterance, io: Pick<VoiceTransport, 'decision'>, scene?: Scene, discarded?: AbortSignal, named?: (action: boolean) => boolean): Promise<Classified | undefined> {
   if (!scope.accepts(u) || discarded?.aborted) return
   const fallback = (uncertain: Classified['uncertain'] = 'unknown'): Classified | undefined =>
     scope.accepts(u) && !discarded?.aborted ? { intent: 'chat', route: 'conversation', uncertain } : undefined
@@ -76,8 +76,7 @@ export async function classify(scope: VoiceScope, u: Utterance, io: Pick<VoiceTr
     if (scene?.opening && intent === 'not_for_me' && !(choice === 'side_talk' && confidence >= minimum.side_talk)) return fallback(intent)
     const quiet = intent === 'not_for_me' && !scene?.assistant_asked && p && p.backchannel + p.side_talk + p.not_for_me >= minimum[choice]
     const action = intent === 'work' || intent === 'research'
-    const indirect = (intent === 'think' || intent === 'chat') && /달라고\s*해(?:\s*줘)?[\s.!]*$/.test(u.text)
-    if ((indirect || action && confidence < minimum[choice]) && named?.())
+    if ((intent === 'think' || intent === 'chat' || action && confidence < minimum[choice]) && named?.(action))
       return { intent: action ? intent : 'research', route: 'direct', mixed: true }
     const entrusted = action && p && p.work + p.research >= minimum[choice]
     if (confidence < minimum[choice] && !quiet && !entrusted) return fallback(intent)

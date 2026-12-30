@@ -10,6 +10,7 @@ export type State = 'judging' | 'asking' | 'waiting' | 'held' | 'sending' | 'sen
 export interface Agent { id: string; name?: string; name_ko?: string | null }
 interface Input { agent: string; origin: string; channels?: string[] }
 interface Outcome { state: State; turn?: string; result?: string }
+export type Receipts = Map<Job, Outcome>
 export interface Job extends Partial<Input>, Outcome {
   ref: string; origin: string; agent: string; to: string; request?: string; name?: string; content: string; direct?: boolean; choices?: Agent[]
   message?: string; decision?: string; announced?: boolean; halted?: boolean; quiet?: boolean; told: 'no' | 'queued' | 'part' | 'full'
@@ -132,7 +133,15 @@ export function called(text: string, agents: Agent[], answering = false) {
   return [...new Set(longest.map(hit => hit.agent))]
 }
 
-export const namedRequest = (text: string, agents: Agent[]) => !declined.test(text) && called(text, agents).length === 1
+export function namedRequest(text: string, agents: Agent[], action: boolean) {
+  if (!action && !text.includes('달라고')) return false
+  const found = called(text, agents)
+  if (found.length !== 1) return false
+  if (action) return !/지\s*(?:마(?:세요)?|말아(?:\s*줘)?)[\s.!?？]*$/.test(text)
+  if (/달라고\s*[가-힣]+\s*(?:줘|줄래)[\s.!?？]*$/.test(text)) return true
+  const [agent] = found
+  return /달라고\s*해[\s.!]*$/.test(text) && [agent.name_ko, agent.name, agent.id].some(name => name && letters(text).startsWith(letters(name)))
+}
 
 export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, read: Read, db: DatabaseSync,
   say: (text: string, kind: Speech, refs?: string[], title?: string) => void, idle: () => boolean, assign: (job: Job, id: string) => void) {
@@ -188,12 +197,22 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     return job
   }
 
-  async function tasks(foreground: Promise<string | undefined>, failed?: () => void) {
-    const recent = jobs.filter(job => job.request).slice(-20)
-    const missing = failed && await Promise.all(recent.map(async job => live(job) && !await check(job).catch(failed)))
-    const active = await foreground
-    const list: Task[] = recent.map(({ to, name = '', state, result, told }, i) =>
-      ({ to, name, state: missing?.[i] && state === 'running' ? 'sent' : state, ...(result ? { result, heard: told === 'full' } : {}) }))
+  const recent = () => jobs.filter(job => job.request).slice(-20)
+  function receipts(failed: () => void) {
+    const ready: Receipts = new Map()
+    for (const job of recent()) if (job.state === 'sent' || job.state === 'running')
+      void outcome(read, job).then(value => { if (value) ready.set(job, value) }, failed)
+    return ready
+  }
+
+  function tasks(active?: string, ready?: Receipts) {
+    const list: Task[] = recent().map(job => {
+      const receipt = ready?.get(job)
+      update(job, receipt)
+      const { to, name = '', state, result, told } = job
+      return { to, name, state: ready && !receipt && state === 'running' ? 'sent' : state,
+        ...(result && told !== 'no' ? { result, heard: told === 'full' } : {}) }
+    })
     const current = jobs.find(job => job.message === active)
     if (active && (!current || !current.request && live(current))) list.push({ state: 'running' })
     return list
@@ -245,12 +264,10 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     }
   }
 
-  async function check(job: Job) {
-    const end = await outcome(read, { agent: job.agent, origin: job.origin, channels: job.channels }, id => assign(job, id))
+  function update(job: Job, end?: Outcome) {
     if (!end || !live(job)) return
     if (job.state === 'sending') sent(job)
     if (!job.message || end.state === 'done' || end.state === 'failed') Object.assign(job, end)
-    return end
   }
 
   function headline(job: Job) {
@@ -258,9 +275,10 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     return `${from} ${job.state === 'done' ? '결과' : '실패'}${job.name ? ' · ' + job.name : ''}`
   }
 
-  function tell() {
+  function tell(reply?: Answering) {
     for (const job of jobs) {
-      if (busy()) return
+      if (busy() && answering !== reply) return
+      if (reply && !job.request) continue
       if (job.told !== 'no' || job.state !== 'done' && job.state !== 'failed') continue
       const repeated = jobs.some(other => other !== job && job.turn &&
         (other.turn === job.turn ? other.told !== 'no' : other.quiet && prefix + other.message === job.turn))
@@ -268,7 +286,8 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
       if (text) {
         const title = headline(job)
         job.told = 'queued'
-        say(text, 'result', [job.ref], title)
+        say(text, 'result', [job.ref, ...reply?.asked ?? []], title)
+        if (reply) return true
       } else told([job.ref], 'full')
     }
   }
@@ -277,7 +296,7 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     const id = await snapshot().then(current => current()).catch(failed)
     if (id) track(id)
     await discover().catch(failed)
-    for (const job of jobs.filter(live)) await check(job).catch(failed)
+    for (const job of jobs.filter(live)) await outcome(read, job, id => assign(job, id)).then(end => update(job, end)).catch(failed)
     for (const job of jobs) if (job.message && live(job)) job.state = job.message === id ? 'running' : 'sent'
     tell()
     if (progressPaused || Date.now() < nextStatus || busy() || !idle() || !jobs.some(job => live(job) && job.state === 'running')) return
@@ -305,5 +324,5 @@ export function ledger(jobs: Job[], { agentId, channelId, parentId }: Target, re
     answering = undefined
     for (const job of jobs) if (job.told === 'queued') job.told = 'no'
   }
-  return { add(job: Job) { jobs.push(job); return job }, find, waiting, store, sent, fail, hold, told, tasks, snapshot, cancel, stop, poll, speechDecision, busy, begin, end, take, sounded, leave }
+  return { add(job: Job) { jobs.push(job); return job }, find, waiting, store, sent, fail, hold, told, tell, tasks, receipts, snapshot, cancel, stop, poll, speechDecision, busy, begin, end, take, sounded, leave }
 }
