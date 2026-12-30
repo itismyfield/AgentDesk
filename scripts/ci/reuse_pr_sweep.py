@@ -62,7 +62,7 @@ def api(repo, endpoint):
     return json.loads(api_bytes(repo, endpoint))
 
 
-def eligible_run(run, repo):
+def same_repo_run(run, repo):
     workflow, event = run.get("path"), run.get("event")
     eligible_event = (workflow == PR_WORKFLOW and event == "pull_request") or (
         workflow == MAIN_WORKFLOW and event in ("push", "workflow_dispatch")
@@ -70,8 +70,11 @@ def eligible_run(run, repo):
     return (eligible_event and valid_id(run.get("id")) and valid_sha(run.get("head_sha"))
             and (run.get("repository") or {}).get("full_name") == repo
             and (run.get("head_repository") or {}).get("full_name") == repo
-            and valid_id(run.get("run_attempt")) and run.get("status") == "completed"
-            and run.get("conclusion") == "success")
+            and valid_id(run.get("run_attempt")))
+
+
+def eligible_run(run, repo):
+    return same_repo_run(run, repo) and run.get("status") == "completed" and run.get("conclusion") == "success"
 
 
 def source_artifacts(repo, tree):
@@ -93,15 +96,20 @@ def is_original_execution(job, executions):
     return created <= start
 
 
+def run_jobs(repo, run, attempt):
+    listing = api(repo, f"actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100")
+    require(isinstance(listing["jobs"], list) and listing["total_count"] == len(listing["jobs"]),
+            "incomplete Actions job listing")
+    return listing["jobs"]
+
+
 def verify_jobs(repo, run, plan):
     workers = {f"Rust tests (worker {w['index']})": w["index"] for w in plan["workers"]}
     pending = (PR_JOBS if run["path"] == PR_WORKFLOW else MAIN_JOBS) | workers.keys()
     attempts, executions = {}, {}
     for attempt in range(run["run_attempt"], 0, -1):
-        listing = api(repo, f"actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100")
-        require(listing["total_count"] == len(listing["jobs"]), "incomplete Actions job listing")
         seen = set()
-        for job in listing["jobs"]:
+        for job in run_jobs(repo, run, attempt):
             name = job["name"]
             if name not in pending:
                 continue
@@ -166,9 +174,10 @@ def verify_source(repo, run_id, proof, tree, base_tree, work):
             and bool(parents) and valid_sha(parents[0])
             and (parents[1:] == [run["head_sha"]] if is_pr else tested_sha == run["head_sha"]),
             "tested commit does not match the requested tree and source head")
-    base = api(repo, f"git/commits/{parents[0]}")
-    require(base["sha"] == parents[0] and base["tree"]["sha"] == base_tree,
-            "comparison base tree differs")
+    if base_tree is not None:
+        base = api(repo, f"git/commits/{parents[0]}")
+        require(base["sha"] == parents[0] and base["tree"]["sha"] == base_tree,
+                "comparison base tree differs")
     attempts = verify_jobs(repo, run, plan)
     recorded = {}
     require(nextest.audit(plan, results, run_attempts=recorded)["verdict"] == "pass",
@@ -256,12 +265,15 @@ def publish_baseline(destination, sha, tree, plan, results):
     publish.rename(destination)
 
 
+def landed_pr(repo, sha, pr):
+    return (pr["merged_at"] and pr["merge_commit_sha"] == sha and pr["base"]["ref"] == "main"
+            and pr["base"]["repo"]["full_name"] == repo and (pr["head"]["repo"] or {}).get("full_name") == repo)
+
+
 def lookup_main(repo, sha, destination):
     require(git("rev-parse", "HEAD") == sha, "dispatched commit does not match the checkout")
     pulls = api(repo, f"commits/{sha}/pulls?per_page=100")
-    landed = [pr for pr in pulls if pr["merged_at"] and pr["merge_commit_sha"] == sha
-              and pr["base"]["ref"] == "main" and pr["base"]["repo"]["full_name"] == repo
-              and (pr["head"]["repo"] or {}).get("full_name") == repo]
+    landed = [pr for pr in pulls if landed_pr(repo, sha, pr)]
     require(len(landed) == 1, "no unique same-repository PR merged into this main commit")
     tree, base_tree = git("rev-parse", "HEAD^{tree}", "HEAD^1^{tree}").splitlines()
     for run_id, proof in source_artifacts(repo, tree):
@@ -274,6 +286,48 @@ def lookup_main(repo, sha, destination):
         except MISS as exc:
             print(f"Main reuse candidate {run_id}: {exc}")
     return None
+
+
+def check_main_runs(repo, sha):
+    listing = api(repo, f"actions/workflows/ci-main.yml/runs?head_sha={sha}&per_page=100")
+    runs = listing["workflow_runs"]
+    require(runs and len(runs) == listing["total_count"], "missing or incomplete CI Main listing")
+    active = {"requested", "queued", "pending", "waiting", "in_progress"}
+    for run in runs:
+        require(same_repo_run(run, repo) and run["head_sha"] == sha and run["path"] == MAIN_WORKFLOW,
+                "unknown CI Main run")
+        if run["status"] == "completed":
+            require(run["conclusion"] == "success", "CI Main did not succeed")
+            continue
+        require(run["status"] in active and run["conclusion"] is None, "unknown CI Main state")
+        for job in run_jobs(repo, run, run["run_attempt"]):
+            require(job["run_id"] == run["id"] and job["run_attempt"] == run["run_attempt"]
+                    and job["head_sha"] == sha and (
+                        (job["status"] in active and job["conclusion"] is None)
+                        or (job["status"] == "completed" and job["conclusion"] in ("success", "skipped"))),
+                    "CI Main job failed or unknown")
+
+
+def deploy(sha, number):
+    repo = "itismyfield/AgentDesk"
+    require(valid_sha(sha) and re.fullmatch(r"[1-9][0-9]*", number), "invalid urgent target")
+    pr = api(repo, f"pulls/{number}")
+    require(valid_id(pr["number"]) and pr["number"] == int(number) and landed_pr(repo, sha, pr), "wrong merged PR")
+    merge = api(repo, f"git/commits/{sha}")
+    tree, head = merge["tree"]["sha"], pr["head"]["sha"]
+    require(merge["sha"] == sha and valid_sha(tree) and valid_sha(head) and len(merge["parents"]) == 2
+            and valid_sha(merge["parents"][0]["sha"]) and merge["parents"][1]["sha"] == head, "wrong merge commit")
+    for run_id, proof in source_artifacts(repo, tree):
+        if proof["workflow_run"].get("head_sha") != head:
+            continue
+        with tempfile.TemporaryDirectory() as directory:
+            run, _, _, context, _ = verify_source(repo, run_id, proof, tree, None, Path(directory))
+        if (run["path"] == PR_WORKFLOW and run["head_sha"] == head and context["pr"] == pr["number"]
+                and run["head_branch"] == pr["head"]["ref"]):
+            check_main_runs(repo, sha)
+            print(f"DEPLOY_PR_CI pr={number} run={run_id} target={sha} tree={tree}")
+            return
+    raise ValueError("no matching PR sweep")
 
 
 def main(command):
@@ -301,4 +355,10 @@ def main(command):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) == 2 else "")
+    if len(sys.argv) == 4 and sys.argv[1] == "deploy":
+        try:
+            deploy(*sys.argv[2:])
+        except MISS:
+            sys.exit(1)
+    else:
+        main(sys.argv[1] if len(sys.argv) == 2 else "")

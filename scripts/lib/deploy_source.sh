@@ -221,6 +221,13 @@ _verify_deploy_target_sha() {
 
 _verify_deploy_target_ci_green() {
     local conclusions
+    if [ -n "${AGENTDESK_DEPLOY_URGENT_PR:-}" ]; then
+        if (cd "$REPO" && python3 scripts/ci/reuse_pr_sweep.py deploy "$DEPLOY_TARGET_SHA" "$AGENTDESK_DEPLOY_URGENT_PR"); then
+            return 0
+        fi
+        echo "CI_MAIN_NOT_GREEN $DEPLOY_TARGET_SHA urgent PR verification failed"
+        exit 1
+    fi
     if ! conclusions="$(cd "$REPO" && gh run list --workflow ci-main.yml --commit "$DEPLOY_TARGET_SHA" \
         --limit 20 --json conclusion --jq '.[].conclusion' 2>&1)"; then
         echo "✗ Refusing release deploy: could not query CI Main for ${DEPLOY_TARGET_SHA}: ${conclusions}"
