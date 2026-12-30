@@ -24,6 +24,7 @@ use crate::test_support::wait::poll_within;
 impl super::super::live::LatePort for Wire {
     fn late_port(&self) -> Self {
         Wire {
+            store: self.store.clone(),
             messages: self.messages.clone(),
             fail_next_history: self.fail_next_history.clone(),
             ..Wire::default()

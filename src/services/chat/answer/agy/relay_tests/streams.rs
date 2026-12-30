@@ -2308,7 +2308,7 @@ async fn recovery_leaves_a_watched_autonomous_journal_alone_pg() {
         .await
         .unwrap();
         record_custody_scan(&root, [CHANNEL]);
-        let wire = Wire::default();
+        let wire = Wire::for_channel(&pool, stream.agent.dialect.id());
         let recover = async || {
             let scope = RecoveryScope {
                 root: &root,

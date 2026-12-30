@@ -125,6 +125,7 @@ impl Fixture {
 
 #[derive(Default)]
 pub(crate) struct Wire {
+    store: Option<(sqlx::PgPool, &'static str)>,
     titles: Mutex<Vec<Option<&'static str>>>,
     attachments: Mutex<Vec<Vec<u8>>>,
     replies: Mutex<Vec<(String, u64)>>,
@@ -147,6 +148,13 @@ pub(crate) struct Wire {
 }
 
 impl Wire {
+    pub(super) fn for_channel(pool: &sqlx::PgPool, provider: &'static str) -> Self {
+        Self {
+            store: Some((pool.clone(), provider)),
+            ..Self::default()
+        }
+    }
+
     fn append_unrelated(&self, channel: u64, count: usize) {
         let mut messages = self.messages.lock().unwrap();
         let start = 1000 + messages.len() as u64;
@@ -189,6 +197,12 @@ pub(crate) fn contents(wire: &Wire) -> Vec<String> {
 }
 
 impl Transport for Wire {
+    fn channel_store(&self) -> Option<(&sqlx::PgPool, &str)> {
+        self.store
+            .as_ref()
+            .map(|(pool, provider)| (pool, *provider))
+    }
+
     fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {
         self.alarms.clone()
     }
