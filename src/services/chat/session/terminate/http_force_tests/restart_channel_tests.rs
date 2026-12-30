@@ -2492,6 +2492,7 @@ fn recover_receipted_join(name: &str, clear: bool) {
         assert_eq!(kept["input"]["phase"], "may_have_sent");
         assert_eq!(kept["disposition"], "native_held");
         assert_eq!(kept["reason"]["kind"], "unconfirmed");
+        let (discord, server) = refusing_gateway(&node).await;
         if clear {
             let report = clear_channel_session_state(
                 turn_io(&http),
@@ -2526,6 +2527,22 @@ fn recover_receipted_join(name: &str, clear: bool) {
         );
         let original = serde_json::from_value(kept["input"]["original"].clone()).unwrap();
         assert_join_not_replayed(&node, original).await;
+        assert_notices(&discord, usize::from(!clear));
+        if !clear {
+            assert!(
+                discord
+                    .channel_posts
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(channel, text)| {
+                        *channel == CHANNEL
+                            && text.contains("이 글에 대한 답을 마치지 못했어요")
+                            && text.contains("second")
+                    })
+            );
+        }
+        server.abort();
         assert_eq!(
             rig.writes(),
             [(hosted::SINGLE_PANE_TERMINATION.to_owned(), at.pane_id)]
