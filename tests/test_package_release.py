@@ -73,10 +73,10 @@ class ReleasePackagingTests(unittest.TestCase):
         self.target = self.head
         self.build = dict(source_sha=self.old, boot_id="first", target=linux)
         self.events, self.refs, self.restarts = [], {}, []
-        self.fault = None
 
     def wsl_call(self, args, **kwargs):
         cmd = Path(args[0]).name
+        stopped = self.fault.startswith("boot") and not self.restarts
         if cmd == "systemd-notify":
             self.events.append(args[1])
             return ""
@@ -87,7 +87,7 @@ class ReleasePackagingTests(unittest.TestCase):
                 self.assertNotIn("AGENTDESK_API_URL", kwargs["env"])
                 if self.build["source_sha"] == self.head:
                     return dict(boot_incarnation=self.build["boot_id"], running_binary=dict(binary_digest=self.build["sha256"]))
-                busy = self.fault == "busy" and "turn" not in self.events
+                busy = self.fault == "boot-build" and "turn" not in self.events
                 self.events.append("turn" if busy else "idle")
                 return dict(global_active=0, global_finalizing=0, providers=[dict(runtime_state_complete=True, active_turns=int(busy))])
             self.assertEqual(kwargs["env"]["AGENTDESK_API_URL"], "https://hub.invalid")
@@ -96,15 +96,15 @@ class ReleasePackagingTests(unittest.TestCase):
             self.assertEqual(path, "/api/cluster/nodes")
             nodes = [dict(instance_id=name, status="online", running_build=dict(source_sha=self.target))
                      for name in ("mac1", "mac2")]
-            online = self.fault != "boot" or self.restarts
+            online = not stopped and self.fault != "boot-unregistered"
             nodes.append(dict(instance_id="wsl", status="online" if online else "offline",
                               active_session_count=0, running_build=self.build))
             return dict(nodes=nodes)
         if cmd == "systemctl":
             self.assertEqual(args[-1], "agentdesk-dcserver.service")
             if args[2] == "show":
-                return 0 if self.fault == "boot" else 123
-            self.assertEqual(args[2], "start" if self.fault == "boot" else "restart")
+                return 0 if stopped else 123
+            self.assertEqual(args[2], "start" if stopped else "restart")
             self.events.append(args[2])
             record = release_source.verified(release_source.sidecar(self.installed), self.installed)
             self.restarts.append(record["source_sha"])
@@ -139,7 +139,7 @@ class ReleasePackagingTests(unittest.TestCase):
         if path.startswith("compare/"):
             return dict(status="behind" if self.fault == "older" and path.endswith(self.head) else "ahead")
         if path.startswith("actions/workflows/release.yml/runs?"):
-            return dict(workflow_runs=[row] if self.fault == "reuse" else [])
+            return dict(workflow_runs=[row] if self.fault in ("reuse", "boot") else [])
         if path.startswith("actions/runs/712/artifacts?"):
             return dict(artifacts=[dict(name="agentdesk-" + verification.LINUX, expired=False)])
         if path == "actions/runs/712":
@@ -167,13 +167,13 @@ class ReleasePackagingTests(unittest.TestCase):
             raise subprocess.CalledProcessError(1, args)
         return dict(workflow_run_id=712)
 
-    def run_wsl(self, fault=None, failure=None):
+    def run_wsl(self, fault="", failure=None):
         self.fault = fault
         script = ROOT / "scripts/wsl-follow-release.sh"
         program = script.read_text().split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
         env = dict(AGENTDESK_ROOT_DIR=str(self.site), AGENTDESK_WSL_HUB_URL="https://hub.invalid",
                    AGENTDESK_WSL_MACS="mac1 mac2", AGENTDESK_WSL_NODE_ID="wsl")
-        if fault == "boot":
+        if fault.startswith("boot"):
             env["NOTIFY_SOCKET"] = "/fixture"
 
         def command(args, **kwargs):
@@ -192,12 +192,14 @@ class ReleasePackagingTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_busy_then_idempotent(self):
         self.wsl_fixture()
-        self.run_wsl("busy")
+        self.run_wsl("boot-build")
+        self.assertLess(self.events.index("--ready"), self.events.index("start"))
+        self.assertLess(self.events.index("start"), self.events.index("create"))
         self.assertLess(self.events.index("watch"), self.events.index("download"))
         self.assertLess(self.events.index("turn"), self.events.index("idle"))
         self.assertLess(self.events.index("idle"), self.events.index("restart"))
         self.assertFalse(self.refs)
-        self.assertEqual(self.restarts, [self.head])
+        self.assertEqual(self.restarts, [self.old, self.head])
         self.assertEqual(self.installed.read_bytes(), self.binary("linux").read_bytes())
         self.assertEqual(json.loads((self.site / "runtime/release-source.json").read_text())["repo_head"], self.head)
         self.events.clear()
@@ -222,8 +224,13 @@ class ReleasePackagingTests(unittest.TestCase):
         self.run_wsl("boot")
         self.assertEqual(self.restarts, [self.head])
         self.assertLess(self.events.index("--ready"), self.events.index("start"))
-        self.run_wsl()
-        self.assertEqual(self.restarts, [self.head])
+
+    @unittest.skipUnless(sys.platform == "linux", "WSL")
+    def test_wsl_follow_unregistered_old_server(self):
+        self.wsl_fixture()
+        self.run_wsl("boot-unregistered", "not registered with hub")
+        self.assertEqual(self.restarts, [self.old])
+        self.assertIn("not registered with hub", json.loads(self.status.read_text())["reason"])
 
     @unittest.skipUnless(sys.platform == "linux", "WSL")
     def test_wsl_follow_rejects_corruption_and_downgrade(self):
