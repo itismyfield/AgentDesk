@@ -85,21 +85,22 @@ test('voice_keeps_the_last_200ms_before_speech_without_repeating_the_previous_tu
   const hear = async (...values: number[]) => {
     for (const value of values) await f.receive({ type: 'frame', generation: 1, userId: 'owner', pcm16: Buffer.alloc(1024, value) })
   }
-  const finish = async () => { t.mock.timers.tick(1000); await setImmediate() }
+  const advance = async (ms: number) => { t.mock.timers.tick(ms); await setImmediate() }
   const start = Date.now()
   await hear(1, 2, 3, 4, 5, 6, 7, 8, 9, 100)
-  await finish()
-  await hear(10, 11, 101)
-  await finish()
-  await hear(12, 13)
+  await advance(1000)
+  await hear(10, 11, 101, 12)
+  await advance(1000)
+  await hear(13, 14)
   await f.receive({ type: 'speechEnd', generation: 1, userId: 'owner' })
-  await hear(14, 102)
-  await finish()
+  await hear(15, 102, 16, 17, 18, 19, 20, 21, 22, 23)
+  await advance(300)
   assert.deepEqual(heard, [
     [30_256, 41_024, 51_024, 61_024, 71_024, 81_024, 91_024, 1_001_024],
-    [101_024, 111_024, 1_011_024],
-    [141_024, 1_021_024],
+    [101_024, 111_024, 1_011_024, 121_024],
+    [151_024, 1_021_024, 161_024, 171_024, 181_024, 191_024, 201_024, 211_024, 220_256],
   ])
+  await advance(700)
   assert.deepEqual(judged, [[100], [101], [102]])
   assert.deepEqual(f.acceptedAt.map(at => at - start), [1000, 2000, 3000])
 })
