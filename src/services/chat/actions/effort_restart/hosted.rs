@@ -96,19 +96,14 @@ pub(in crate::services::chat) async fn notice(
                 ),
             );
         }
-        (
-            Restart::Restarted {
-                continues: true,
-                told,
-            },
-            _,
-        ) => {
-            let work = if told { "" } else { resume };
-            format!("맥락을 유지한 채 같은 세션에서 지금 TUI를 다시 시작해요.{work}")
-        }
-        (Restart::Restarted { .. }, _) => {
-            "TUI를 종료했어요. 맥락을 유지하고 다음 글부터 같은 세션에서 이 값으로 이어 가요."
-                .into()
+        (Restart::Restarted { continues, told }, _) => {
+            if continues {
+                let work = if told { "" } else { resume };
+                format!("맥락을 유지한 채 같은 세션에서 지금 TUI를 다시 시작해요.{work}")
+            } else {
+                "TUI를 종료했어요. 맥락을 유지하고 다음 글부터 같은 세션에서 이 값으로 이어 가요."
+                    .into()
+            }
         }
         (Restart::Admitting, _) => {
             "TUI를 종료했어요. 자동 이어하기 접수를 확인한 뒤 같은 세션에서 다시 시작해요.".into()

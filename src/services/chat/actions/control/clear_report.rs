@@ -156,31 +156,27 @@ impl ClearReport {
         };
         let retry = "잠시 후 /clear를 다시 실행해 주세요.";
         let pending = "세션 정리를 아직 확인하지 못했어요.";
-        let detail = match &self.execution {
-            _ if self.turn_continues => TURN_CONTINUES.into(),
-            _ if self.native_completion == Some(false) => format!("{pending} {retry}"),
-            Some(Superseded) => format!("{SESSION_CHANGED} 초기화하지 않았어요."),
+        match &self.execution {
+            _ if self.turn_continues => lines.push(TURN_CONTINUES.into()),
+            _ if self.native_completion == Some(false) => lines.push(format!("{pending} {retry}")),
+            Some(Superseded) => lines.push(format!("{SESSION_CHANGED} 초기화하지 않았어요.")),
             Some(Held(_) | Pending(_)) => {
                 if self.conversation_reset && count.is_some() {
                     lines.insert(0, "대화는 초기화했어요.".into());
                 }
-                let reason = match self.execution {
+                let reason = match &self.execution {
                     Some(Held(_)) => "이전 실행 정리를 마치지 못했어요.",
                     _ => "이전 실행은 끝났지만 정리가 남아 있어요.",
                 };
-                format!("{reason} {retry}")
+                lines.push(format!("{reason} {retry}"));
             }
             Some(Retired) if !self.failed.is_empty() || count.is_none() => {
-                "이전 실행을 정리했어요.".into()
+                lines.push("이전 실행을 정리했어요.".into());
             }
-            None if count.is_none_or(|n| n == 0 && self.end_unconfirmed) => pending.into(),
-            _ => {
-                lines.insert(0, SESSION_CLEARED_RESPONSE.into());
-                String::new()
+            None if count.is_none_or(|n| n == 0 && self.end_unconfirmed) => {
+                lines.push(pending.into())
             }
-        };
-        if !detail.is_empty() {
-            lines.push(detail);
+            _ => lines.insert(0, SESSION_CLEARED_RESPONSE.into()),
         }
         if self.turn_continues || self.native_completion == Some(false) {
             return lines.join("\n");

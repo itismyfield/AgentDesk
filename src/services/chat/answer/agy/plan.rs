@@ -32,7 +32,7 @@ pub(super) const STEERING_NOTICE: &str =
     "작업 중에 보낸 글을 모두 처리하지 못했어요. 빠진 글만 다시 보내 주세요.";
 pub(super) const UNREAD_NOTICE: &str =
     "답변 중에 넣은 글이 읽혔는지 확인되지 않았어요. 필요하면 다시 보내 주세요.";
-pub(super) use crate::services::chat::queue::retained_notice::UNCONFIRMED_NOTICE;
+pub(super) const UNCONFIRMED_NOTICE: &str = "보낸 글이 전달됐는지 확인하지 못했어요.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Piece {

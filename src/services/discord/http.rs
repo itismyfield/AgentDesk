@@ -603,7 +603,7 @@ pub(super) fn notice_bytes(
     {
         payload["embeds"][0]["fields"] = serde_json::json!([{
             "name":"다시 보내기 전 확인",
-            "value":super::queue::retained_notice::NO_AUTO_RESEND
+            "value":"이미 시작한 일이 두 번 실행될 수 있어 자동으로 다시 보내지 않아요."
         }]);
         payload["components"] =
             serde_json::json!([serenity::CreateActionRow::Buttons(vec![resend_button(id)])]);
