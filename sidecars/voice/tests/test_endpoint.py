@@ -1,5 +1,6 @@
 import base64
 import contextlib
+import ctypes
 import json
 import os
 import runpy
@@ -42,7 +43,11 @@ def fake_worker():
 
         def __truediv__(self, value):
             assert value == 32768
-            return [x / value for x in self]
+            return Array(x / value for x in self)
+
+        @property
+        def ctypes(self):
+            return SimpleNamespace(data=self)
 
     def frombuffer(data, dtype):
         assert dtype == "<i2"
@@ -104,6 +109,50 @@ def fake_worker():
                 threading.Event().wait()
             return "generated"
 
+    class TinyLibrary:
+        def __init__(self, path):
+            assert path == os.path.join(os.environ["VOICE_TINYASR"], "libtinyasr.dylib")
+
+        def tinyasr_version():
+            return 10
+
+        def tinyasr_load_file(weights, vad, reason, size):
+            assert [weights.decode(), vad.decode()] == [
+                os.path.join(os.environ["VOICE_TINYASR"], "ko.tzf"), os.environ["VOICE_SILERO"]]
+            if mode == "corrupt":
+                reason.value = b"bad header"
+                return None
+            attempts.append("tiny")
+            return 1
+
+        def tinyasr_set_threads(models, count):
+            pass
+
+        def tinyasr_file_new(models, language, beam, reason, size):
+            assert language == b"ko"
+            return 2
+
+        def tinyasr_file_push(file, audio, count):
+            assert len(audio) == count
+            TinyLibrary.parts = [b'[{"text":"\xec\x9a\x94"},{"text":"\xec\xb2\xad","join":true}]', b'[{"text":"42"}]'] if any(audio) else []
+
+        def tinyasr_file_finish(file):
+            pass
+
+        def tinyasr_file_next(file):
+            return TinyLibrary.parts.pop(0) if TinyLibrary.parts else None
+
+        def tinyasr_file_free(file):
+            pass
+
+        def __getattribute__(self, name):
+            return getattr(TinyLibrary, name)
+
+    def refused(*args):
+        raise AssertionError("model that was not selected")
+
+    tiny = os.environ.get("VOICE_TRANSCRIBE_MODEL") == "TinyASR"
+    ctypes.CDLL = TinyLibrary if tiny else refused
     model = Model()
     model.dtype = dtype
     sys.modules["numpy"] = SimpleNamespace(float32="float32", frombuffer=frombuffer)
@@ -127,10 +176,10 @@ def fake_worker():
     sys.argv = ["models.worker", "transcribe"]
     try:
         runpy.run_module("models.worker", run_name="__main__")
-        assert attempts == ["processor", "model"]
+        assert attempts == (["tiny"] if tiny else ["processor", "model"])
     finally:
         assert not denied
-        if mode in {"unsupported", "missing", "bad_name"}:
+        if mode in {"unsupported", "missing", "bad_name", "corrupt"}:
             assert attempts == []
 
 
@@ -144,6 +193,8 @@ class VoiceTranscription(unittest.TestCase):
         }
         if model is not None:
             env["VOICE_TRANSCRIBE_MODEL"] = model
+        if model == "TinyASR":
+            env.update(VOICE_TINYASR=str(root), VOICE_SILERO=os.path.join(root, "silero.onnx"))
         return env
 
     def run_worker(self, root, data, **kwargs):
@@ -172,6 +223,24 @@ class VoiceTranscription(unittest.TestCase):
                     self.assertNotIn(PRIVATE.encode(), result.stderr)
                     self.assertEqual(result.stdout, b"")
                     self.assertEqual(os.listdir(root), [])
+
+    def test_voice_selected_tinyasr_loads_alone_or_says_why(self):
+        names = ["ko.tzf", "libtinyasr.dylib", "silero.onnx"]
+        for absent, mode in ((None, "normal"), (None, "corrupt"), *((name, "missing") for name in names)):
+            with self.subTest(absent=absent, mode=mode), tempfile.TemporaryDirectory() as root:
+                for name in names:
+                    if name != absent:
+                        Path(root, name).touch()
+                result = self.run_worker(root, request(PCM) * 2, model="TinyASR", mode=mode)
+                if mode == "normal":
+                    self.assertEqual((result.returncode, result.stderr), (0, b""))
+                    self.assertEqual(list(map(json.loads, result.stdout.splitlines())),
+                                     [{"text": "요청 42", "confidence": None}] * 2)
+                    continue
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, b"")
+                reason = result.stderr.decode().splitlines()[-1]
+                self.assertIn(os.path.join(root, absent) if absent else "bad header", reason)
 
     def test_voice_audio_never_persisted(self):
         with tempfile.TemporaryDirectory() as root:

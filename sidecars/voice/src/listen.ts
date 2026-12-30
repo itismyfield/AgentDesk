@@ -10,19 +10,23 @@ type Models = ReturnType<typeof localModels>
 
 const startupMs = 60_000, responseMs = 20_000
 
+export class ModelUnavailable extends Error {
+  constructor(reason: string) { super(['voice model unavailable', reason].filter(Boolean).join(': ')) }
+}
+
 function worker<T>(name: string, limit = 12) {
-  const { PATH, VOICE_TRANSCRIBE_MODEL, VOICE_SMART_TURN, VOICE_SILERO } = process.env
+  const { PATH, VOICE_TRANSCRIBE_MODEL, VOICE_TINYASR, VOICE_SMART_TURN, VOICE_SILERO } = process.env
   const child = childProcess.spawn('python3', ['-u', '-m', 'models.worker', name], {
-    cwd: new URL('../', import.meta.url), stdio: ['pipe', 'pipe', 'ignore'],
-    env: { PATH, VOICE_TRANSCRIBE_MODEL, VOICE_SMART_TURN, VOICE_SILERO, HF_HUB_OFFLINE: '1' },
+    cwd: new URL('../', import.meta.url), stdio: ['pipe', 'pipe', 'pipe'],
+    env: { PATH, VOICE_TRANSCRIBE_MODEL, VOICE_TINYASR, VOICE_SMART_TURN, VOICE_SILERO, HF_HUB_OFFLINE: '1' },
   })
   type Work = PromiseWithResolvers<T> & { pcm: Buffer; timeoutMs: number }
   const pending: Work[] = []
-  let running: Work | undefined, deadline: NodeJS.Timeout
+  let running: Work | undefined, deadline: NodeJS.Timeout, reason = ''
   function close() {
     clearTimeout(deadline)
     child.kill()
-    for (const work of [running, ...pending.splice(0)]) work?.reject(new Error('voice model unavailable'))
+    for (const work of [running, ...pending.splice(0)]) work?.reject(new ModelUnavailable(reason))
     running = undefined
   }
   function next() {
@@ -33,7 +37,8 @@ function worker<T>(name: string, limit = 12) {
     child.stdin.write(running.pcm.toString('base64') + '\n')
   }
   child.on('error', close).on('close', close)
-  child.stdin.on('error', close)
+  child.stdin.on('error', () => child.kill())
+  createInterface({ input: child.stderr }).on('line', line => { reason = line.replace(/^RuntimeError: /, '') || reason })
   createInterface({ input: child.stdout }).on('error', close).on('line', line => {
     try {
       const value = JSON.parse(line)
@@ -45,7 +50,7 @@ function worker<T>(name: string, limit = 12) {
   return {
     close,
     async run(pcm: Buffer, timeoutMs = responseMs, superseded?: AbortSignal) {
-      if (child.killed || child.exitCode !== null || pending.length >= limit) throw new Error('voice model unavailable')
+      if (child.killed || child.exitCode !== null || pending.length >= limit) throw new ModelUnavailable(reason)
       const work = { ...Promise.withResolvers<T>(), pcm, timeoutMs }
       pending.push(work)
       superseded?.addEventListener('abort', () => {
@@ -102,7 +107,7 @@ function echo(text: string, history: string[], playing: string) {
   return row.some(distance => distance <= a.length * 0.2)
 }
 
-const pauseMs = 1000, earlyMs = 300, maxSpeechBytes = 960_000, silenceBytes = 32 * 1024
+const pauseMs = 1000, earlyMs = 300, maxSpeechBytes = 960_000, silenceBytes = 32 * 1024, leadBytes = 6400
 
 type Speech = {
   chunks: Buffer[]; bytes: number; voiced: number; playing: string[]; utterance: number
@@ -118,7 +123,7 @@ export function listen<T>(owner: string, hooks: {
   accept(turn: Turn, intent: T, settle: Settle, signal: AbortSignal): void | Promise<void>
   failed(): void
 }, prepared: ReturnType<typeof prepareModels>) {
-  const active = new Map<string, Speech>()
+  const active = new Map<string, Speech>(), leads = new Map<string, Buffer>()
   const lastFrame = new Map<string, number>(), detecting = new Map<string, Promise<unknown>>()
   let generation = 0, serial = 0
   let models: Models | undefined
@@ -128,6 +133,7 @@ export function listen<T>(owner: string, hooks: {
     for (const s of active.values()) { clearTimeout(s.timer); s.speculative?.abort() }
     confirmed = Promise.resolve()
     active.clear()
+    leads.clear()
     lastFrame.clear()
     detecting.clear()
     models = undefined
@@ -150,7 +156,7 @@ export function listen<T>(owner: string, hooks: {
       if (s.bytes > maxSpeechBytes - silenceBytes) await until(pauseMs)
       if (!current()) return
       const pcm = Buffer.concat(s.chunks.slice(0, s.voiced))
-      const ending = s.bytes <= maxSpeechBytes ? local.end(pcm, undefined, controller.signal).catch(() => null) : Promise.resolve(null)
+      const ending = s.bytes <= maxSpeechBytes ? local.end(pcm.subarray(s.chunks[0].length), undefined, controller.signal).catch(() => null) : Promise.resolve(null)
       const transcription = s.bytes <= maxSpeechBytes ? local.transcribe(pcm, undefined, controller.signal).then(transcript => {
         if (!current() || !transcript.text.trim()) return
         const turn = { ...transcript, userId, generation: source, utterance, endMs: at, asrMs: Date.now() - at }
@@ -225,6 +231,7 @@ export function listen<T>(owner: string, hooks: {
       const frames = await local.detect(event.type === 'frame' ? event.pcm16 : Buffer.alloc(0), userId)
       if (models !== local || event.generation !== generation) return
       for (const [score, pcm] of frames) append(local, userId, pcm, score >= 0.5, playing, at)
+      if (event.type === 'speechEnd') leads.delete(userId)
     } catch (error) {
       if (models !== local) return
       reset()
@@ -233,9 +240,12 @@ export function listen<T>(owner: string, hooks: {
   }
 
   function append(local: Models, userId: string, pcm16: Buffer, voiced: boolean, playing: string, at: number) {
+    const lead = leads.get(userId) ?? Buffer.alloc(0)
+    if (voiced) leads.delete(userId)
+    else leads.set(userId, Buffer.concat([lead, pcm16]).subarray(-leadBytes))
     let s = active.get(userId)
     if (!s && !voiced) return
-    s ??= { chunks: [], bytes: 0, voiced: 0, playing: [], utterance: 0 }
+    s ??= { chunks: [lead], bytes: lead.length, voiced: 0, playing: [], utterance: 0 }
     active.set(userId, s)
     if (playing && playing !== s.playing.at(-1)) s.playing.push(playing)
     if (voiced) s.settle ??= hooks.speech(userId) || undefined
