@@ -163,7 +163,7 @@ export async function cleanupStaleIdleSession(
     reason: res.preserved_reason };
 }
 
-export { stopAgentTurn, type StopAgentTurnResponse } from "../../api/agentActivity";
+export { stopAgentTurn, stoppedCommands, type StopAgentTurnResponse } from "../../api/agentActivity";
 
 export async function loadAgentTurns(ids: string[]): Promise<Map<string, HomeTurn>> {
   const reads = await Promise.allSettled(ids.map((id) => getAgentTurn(id, { suppressErrorToast: true })));

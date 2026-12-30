@@ -259,10 +259,10 @@ export function AgentInfoCardContent({
   const confirmStopTurn = async () => {
     setStoppingTurn(true);
     setStopFeedback(null);
-    const res = await stopAgentTurn(agent.id);
+    const res = await stopAgentTurn(agent.id, tr);
     setStoppingTurn(false);
     if (res.ok) {
-      setStopFeedback({ ok: true, text: tr("응답 중단을 요청했어요.", "Turn stop requested.") });
+      setStopFeedback({ ok: true, text: tr("응답 중단을 요청했어요.", "Turn stop requested.") + res.message });
       retrySessions();
       onAgentUpdated?.();
     } else {

@@ -17,33 +17,51 @@ checks cancellation before forwarding each frame.
 
 ## What `/stop` actually means for Codex TUI
 
-For a named hosted turn on hc or rex, the stop is judged against its channel, binding and
-turn identity. Only the host-owned interrupt path may send Escape. A refused
-target stays intact. For an unnamed turn, `PreserveSession` publishes the
-token cancellation; it neither signals the child nor starts a grace timer.
-An explicit destructive cleanup is separate: `kill_pid_tree_guarded` in
-`src/services/provider/cancel_token_cleanup/executor.rs` still handles the
-captured PID. The old process-table SIGINT fallback was removed, not
-replaced with a different signal.
+**Stop can end every background command in the same Codex TUI.** This
+includes a development server or other job you deliberately left running
+in an earlier turn. Keep work that must survive in a separate terminal.
 
-Pressing **Stop** in AgentDesk ends reply delivery, but a command may keep
-running. In two direct tests of Codex TUI 0.180.0, pressing Escape alone
-left a 90-second command running for over 88 more seconds both times.
+When you press **Stop** or use AgentDesk’s `/stop` during a turn, AgentDesk
+asks the host to interrupt that turn. On Herdr Core with Codex TUI 0.180.0,
+it also submits Codex’s own `/stop` once after confirming that Escape
+interrupted the same turn. Codex closes the background terminals it manages,
+including those left by earlier turns. AgentDesk does not send a process
+signal to those commands.
 
-**Codex TUI's own `/stop` can close all background terminals it manages.**
-This can stop a development server you deliberately left running in an
-earlier turn. **Do not use this command if you need to keep any job running.**
+The extra command is skipped if the turn ended normally, a new input or
+turn appeared, permission is pending, or the target or interruption cannot
+be confirmed. Rex keeps the existing interrupt because it cannot condition
+the submission on an idle prompt. Unverified versions keep the existing
+interrupt too. Steering with a new message, switching modes and server
+cancellation never request this extra command.
 
-These commands are separate from AgentDesk chat commands. Enter them at
-the empty prompt in the same Codex TUI.
+A notice such as “이 대화에서 돌던 명령 2개도 함께 멈췄어요.” reports the
+decrease in live command sessions observed between Escape and the check
+after submission. If the number is unknown or unchanged, the usual notice
+stays in place. Use `/ps` at the empty Codex prompt to check what is still
+running. If there is no active turn, you can enter `/stop` there yourself
+to close all remaining background terminals.
 
-1. Type `/ps` and press Enter to list the background terminals.
-2. Only if you want to stop them all, type `/stop` and press Enter.
+In two direct Codex TUI 0.180.0 tests, Escape alone left a 90-second command
+running for over 88 more seconds. In both trials with Escape followed by
+`/stop`, the current command and the earlier job ended within 0.60 seconds.
+A control job in a separate TUI kept running. These measurements cover
+direct terminal input. The host’s acknowledgement alone cannot confirm exit.
 
-In both tests with Escape followed by `/stop`, the current command and the
-earlier turn's job ended. A control job in a separate TUI kept running.
-`Stopping all background terminals.` acknowledges the request but does
-not confirm that each command has exited.
+For a named hosted turn on hc or rex, the stop is judged against its channel,
+binding and turn identity. Only the host-owned interrupt path may send
+Escape. A refused target stays intact. For an unnamed turn, `PreserveSession`
+publishes the token cancellation without signaling the child or starting a
+grace timer. Explicit destructive cleanup remains separate.
+`kill_pid_tree_guarded` in `src/services/provider/cancel_token_cleanup/executor.rs`
+handles the captured PID. The old process-table SIGINT fallback was removed
+without a replacement signal.
+
+### Other providers
+
+- **Claude TUI** sends the host interrupt only. Whether a background job survives is unknown (`src/services/session_host/hosted_run.rs`, `HostedRun::interrupt`).
+- **Claude official protocol** sends `session/cancel` for the active prompt. Background job cleanup is unknown (`src/services/agy_acp/relay/cancel.rs` and `src/services/agy_acp/wire.rs`).
+- **Codex official protocol** sends `session/cancel` for the active prompt. Background job cleanup is unknown (`src/services/agy_acp/relay/cancel.rs` and `src/services/agy_acp/wire.rs`).
 
 ## Cancel/completion priority
 

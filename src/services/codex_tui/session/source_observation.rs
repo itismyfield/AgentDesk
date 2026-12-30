@@ -217,6 +217,7 @@ fn first_record_session_meta(
         (Some("session_meta"), Some(cwd)) => Ok((
             crate::services::codex_tui::rollout_index::RolloutSessionMeta {
                 id: text("id"),
+                cli_version: text("cli_version"),
                 cwd: PathBuf::from(cwd),
                 source: payload.get("source").cloned(),
                 parent_thread_id: text("parent_thread_id"),

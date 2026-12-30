@@ -61,6 +61,18 @@ fn the_agents_md_record_codex_writes_before_the_prompt_is_not_a_prompt() {
 }
 
 #[test]
+fn a_user_role_abort_marker_does_not_replace_the_first_prompt() {
+    let c = captured();
+    let marker = json!({"type":"response_item","payload":{"type":"message","role":"user",
+        "content":[{"type":"input_text","text":"<turn_aborted>interrupted</turn_aborted>"}],
+        "internal_chat_message_metadata_passthrough":{"content_item_kinds":["generic.turn_aborted"]}}})
+    .to_string();
+    let lines = after_meta(&[&c[1], &marker, &c[2], &c[3], &c[4]]);
+    let prompt_end = lines[..5].iter().map(|line| line.len() as u64 + 1).sum();
+    assert_eq!(eligible_prompt_end(&lines), Some(prompt_end));
+}
+
+#[test]
 fn a_reasoning_summary_leaves_the_rollout_eligible() {
     let c = captured();
     let thought = json!({"type":"response_item","payload":{"type":"reasoning","id":"rs_1",

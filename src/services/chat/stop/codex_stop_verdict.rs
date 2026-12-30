@@ -4,6 +4,9 @@ use std::io::{BufRead, Seek};
 use std::os::unix::fs::MetadataExt;
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use crate::domain::provider::ProviderKind;
 
 #[cfg(unix)]
 use crate::services::codex_tui::signal::CodexPane;
@@ -62,12 +65,55 @@ impl HostedNotSent {
     }
 }
 
+pub(super) fn user_command(reason: &str) -> bool {
+    matches!(
+        reason,
+        "/stop" | "!stop" | "!cc stop" | "!skill stop" | "/skill stop" | "/cc stop"
+    )
+}
+
+pub(super) fn command_deadline(provider: &ProviderKind) -> Option<Instant> {
+    (*provider == ProviderKind::Codex).then(crate::services::queue::codex_stop_deadline)
+}
+
+#[cfg(unix)]
+pub(super) fn source_matches(
+    channel: u64,
+    logical: &str,
+    nonce: &str,
+    provider: &ProviderKind,
+    path: &str,
+) -> bool {
+    use crate::services::tui_prompt_dedupe::binding_events::{self, BindingTarget};
+    let Ok(events) = binding_events::binding_events_since(channel, 0) else {
+        return false;
+    };
+    let Some(event) = events.iter().rev().find(|event| {
+        event.tmux_session == logical && !matches!(event.new, BindingTarget::Rejected { .. })
+    }) else {
+        return false;
+    };
+    if event.execution_nonce.as_deref() != Some(nonce) || event.provider != provider.as_str() {
+        return false;
+    }
+    let source = match &event.new {
+        BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => source,
+        _ => return false,
+    };
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    source.path == Path::new(path)
+        && crate::services::tui_o::shadow::capture::file_identity(&meta) == (source.dev, source.ino)
+}
+
 #[cfg(unix)]
 #[derive(Clone, Debug)]
 pub(super) struct CodexStopTurnIdentity {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     file: (u64, u64),
     started_at: u64,
+    observed_end: u64,
     turn_id: String,
     pub(super) started_time: Option<chrono::DateTime<chrono::Utc>>,
     pub(super) opener: Option<String>,
@@ -102,6 +148,9 @@ impl CodexStopTurnIdentity {
             let position = offset;
             let read = reader.read_line(&mut line).ok()?;
             if read == 0 {
+                if let Some(turn) = &mut active {
+                    turn.observed_end = offset;
+                }
                 return Some(active);
             }
             offset += read as u64;
@@ -135,6 +184,7 @@ impl CodexStopTurnIdentity {
                         path: path.to_owned(),
                         file: identity,
                         started_at: position,
+                        observed_end: offset,
                         turn_id: id.to_owned(),
                         started_time: at,
                         opener: None,
@@ -179,11 +229,51 @@ impl CodexStopTurnIdentity {
         )
     }
 
-    pub(super) fn recheck(&self, nonce: &str, pane: &dyn CodexPane) -> Result<(), HostedNotSent> {
-        if self.current()?.stopped(nonce) {
+    pub(super) fn aborted_since_observation(&self) -> Option<bool> {
+        let offset = self.observed_end;
+        let mut file = std::fs::File::open(&self.path).ok()?;
+        let meta = file.metadata().ok()?;
+        if (meta.dev(), meta.ino()) != self.file || meta.len() < offset {
+            return None;
+        }
+        file.seek(std::io::SeekFrom::Start(offset)).ok()?;
+        let mut aborted = false;
+        let mut reader = std::io::BufReader::new(file);
+        let mut line = String::new();
+        while reader.read_line(&mut line).ok()? != 0 {
+            let row: serde_json::Value = serde_json::from_str(line.strip_suffix('\n')?).ok()?;
+            let p = &row["payload"];
+            if MembershipReceipt::codex_user(&row)
+                || row["type"] == "turn_context"
+                || p["item"]["type"] == "UserMessage"
+            {
+                return None;
+            }
+            if row["type"] == "event_msg" {
+                match p["type"].as_str()? {
+                    "turn_aborted"
+                        if p["turn_id"] == self.turn_id
+                            && p["reason"].as_str().is_none_or(|r| r == "interrupted") =>
+                    {
+                        aborted = true
+                    }
+                    "turn_aborted" | "task_complete" | "error" | "task_started"
+                    | "user_message" => return None,
+                    _ => {}
+                }
+            }
+            line.clear();
+        }
+        Some(aborted)
+    }
+
+    pub(super) fn recheck(&self, nonce: &str, pane: &dyn CodexPane) -> Result<Self, HostedNotSent> {
+        let now = self.current()?;
+        if now.stopped(nonce) {
             return Err(HostedNotSent::Unobserved);
         }
-        status_readable(pane)
+        status_readable(pane)?;
+        Ok(now)
     }
 
     pub(super) fn is_own(
@@ -219,6 +309,7 @@ pub(super) fn status_readable(pane: &dyn CodexPane) -> Result<(), HostedNotSent>
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostedDelivery {
     Sent,
+    CommandsStopped(usize),
     NotSent(HostedNotSent),
     Indeterminate,
 }
@@ -242,7 +333,9 @@ pub struct StopObservation {
 impl HostedStop {
     pub fn observation(self) -> StopObservation {
         let (intent, delivery, reason, settlement) = match self {
-            Self::Requested(HostedDelivery::Sent) => ("recorded", "sent", None, Some("host_owned")),
+            Self::Requested(HostedDelivery::Sent | HostedDelivery::CommandsStopped(_)) => {
+                ("recorded", "sent", None, Some("host_owned"))
+            }
             Self::Requested(HostedDelivery::Indeterminate) => {
                 ("recorded", "indeterminate", None, Some("host_owned"))
             }
@@ -268,7 +361,9 @@ impl HostedStop {
         use super::notice::{ALREADY_STOPPING_RESPONSE, STOPPING_RESPONSE, UNCONFIRMED_RESPONSE};
         use HostedNotSent::*;
         let reason = match self {
-            Self::Requested(HostedDelivery::Sent) => return STOPPING_RESPONSE,
+            Self::Requested(HostedDelivery::Sent | HostedDelivery::CommandsStopped(_)) => {
+                return STOPPING_RESPONSE;
+            }
             Self::Requested(HostedDelivery::Indeterminate) => return UNCONFIRMED_RESPONSE,
             Self::Settled => {
                 return "이미 끝난 작업을 확인하고 대기열을 열었어요. 중지 키는 보내지 않았어요.";

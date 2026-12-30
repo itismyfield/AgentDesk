@@ -360,8 +360,9 @@ impl NodeInputs<'_> {
                 }
                 let (headers, service) = (HeaderMap::new(), self.0.queue_service());
                 let registry = self.0.health_registry.as_ref();
+                let command = (false, None);
                 let cancel =
-                    service.cancel_turn(registry, &channel, false, &headers, &context, None);
+                    service.cancel_turn(registry, &channel, command, &headers, &context, None);
                 let message = MessageId::new(input.message_id);
                 return match FENCED_EXECUTION.scope(message, cancel).await {
                     Ok(answer) => respond::ok(answer),
