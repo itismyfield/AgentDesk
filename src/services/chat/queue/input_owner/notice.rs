@@ -98,16 +98,14 @@ async fn finish(
                     .map_err(|e| e.to_string())?;
                 if entry["disposition"] != "opaque_unsent" {
                     let members = entry["members"].as_array().into_iter().flatten();
-                    let ids = std::iter::once(&entry["input"])
-                        .chain(members)
-                        .flat_map(|m| {
-                            let key = &m["identity"];
-                            let sources = key["sources"].as_array().into_iter().flatten();
-                            std::iter::once(&key["primary"])
-                                .chain(sources.map(|s| &s["message_id"]))
-                                .filter_map(Value::as_u64)
-                        });
-                    close_unstarted(Some(pool), channel, ids).await?;
+                    let mut ids = Vec::new();
+                    for item in std::iter::once(&entry["input"]).chain(members) {
+                        let key = &item["identity"];
+                        let sources = key["sources"].as_array().into_iter().flatten();
+                        ids.extend(key["primary"].as_u64());
+                        ids.extend(sources.filter_map(|s| s["message_id"].as_u64()));
+                    }
+                    close_unstarted(Some(pool), channel, ids.into_iter()).await?;
                 }
                 handle
                     .v2_request(move |slot| {
