@@ -153,6 +153,17 @@ pub async fn seed_session_row_hashed(
     hash: &str,
     raw: Option<Value>,
 ) {
+    seed_session_row_for_provider(pool, key, channel_id, hash, "claude", raw).await;
+}
+
+pub async fn seed_session_row_for_provider(
+    pool: &sqlx::PgPool,
+    key: &str,
+    channel_id: u64,
+    hash: &str,
+    provider: &str,
+    raw: Option<Value>,
+) {
     use crate::db::dispatched_session_canonical_identity::{
         CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
     };
@@ -161,7 +172,7 @@ pub async fn seed_session_row_hashed(
         session_key: key,
         instance_id: Some("test-node"),
         agent_id: None,
-        provider: "claude",
+        provider,
         status: "idle",
         session_info: None,
         model: None,

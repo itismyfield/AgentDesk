@@ -115,6 +115,8 @@ mod desk {
         pub hold: Option<(Arc<Notify>, Arc<Notify>)>,
         pub upload: Option<(u64, String, Value)>,
         pub refuse_upload: bool,
+        pub cut_upload: bool,
+        pub cut_body: bool,
     }
 
     fn attachment(card: &Value, size: usize) -> Value {
@@ -186,7 +188,8 @@ mod desk {
     ) {
         use crate::config::session_hosts::force_config_for_test;
         use crate::db::dispatched_sessions::hosted_execution::{
-            HostedOwner, HostedState, test_support::record,
+            HostedOwner, HostedState,
+            test_support::{record, seed_session_row_for_provider},
         };
         use crate::services::session_host::registry::session_core_rig_tests::{
             FakeCore, boot_config,
@@ -250,10 +253,9 @@ mod desk {
             let name = provider.build_tmux_session_name(&format!("s1e-{id}"));
             let _turn = if pending { None } else { Some(rig.bind_transcript(&provider, &path).await) };
             let nonce = if pending {
-                use crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed;
                 let hash = &rig.shared.token_hash;
                 let key = adk_session::build_namespaced_session_key(hash, &provider, &name);
-                seed_session_row_hashed(rig.pool(), &key, id, hash, None).await;
+                seed_session_row_for_provider(rig.pool(), &key, id, hash, provider.as_str(), None).await;
                 crate::services::tmux_common::spawn_markers::write_spawn_nonce(&name).unwrap()
             } else {
                 hosted_listing(&name).unwrap().0
@@ -398,7 +400,10 @@ mod desk {
                         reply["id"] = json!(id.to_string());
                         reply["channel_id"] = json!(channel.to_string());
                         let mut state = discord.lock().unwrap();
-                        if let Some(content) = upload {
+                        if let Some(mut content) = upload {
+                            if state.cut_upload {
+                                content.pop();
+                            }
                             state.upload = Some((id, content, Value::Null));
                         }
                         if let Some((at, content, parts)) = &mut state.upload && *at == id {
@@ -407,6 +412,19 @@ mod desk {
                             }
                             reply["flags"] = json!(32772);
                             reply["components"] = parts.clone();
+                        } else if method == Method::GET {
+                            if let Some((_, _, saved)) = log.iter().rev().find(|(_, at, _)| *at == id) {
+                                reply["components"] = saved["components"].clone();
+                            }
+                        } else {
+                            reply["components"] = body["components"].clone();
+                        }
+                        if state.cut_body && let Some(parts) = reply["components"][0]["components"].as_array_mut() {
+                            for part in parts {
+                                if let Some((prefix, _)) = part["content"].as_str().and_then(|s| s.split_once("printf ")) {
+                                    part["content"] = json!(prefix);
+                                }
+                            }
                         }
                         if method != Method::GET {
                             log.push((method, id, body));
