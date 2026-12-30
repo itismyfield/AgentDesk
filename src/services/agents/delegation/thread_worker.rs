@@ -69,19 +69,22 @@ pub fn key_hash(key: &str) -> String {
 pub async fn worker_channels(
     pool: &PgPool,
     agent: &str,
+    channel: u64,
     requester_key: Option<&str>,
 ) -> Result<Vec<u64>, Refusal> {
     let targets: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT action FROM audit_logs
           WHERE entity_type = $1 AND detail ? 'thread_parent'
             AND detail->>'requester_agent' = $2
-            AND NOT EXISTS (SELECT 1 FROM audit_logs issued
+            AND COALESCE($3 <> (SELECT issued.detail->>'requester_key' FROM audit_logs issued
               WHERE issued.entity_type = $1 AND issued.detail->>'requester_agent' = $2
-                AND issued.detail->>'requester_key' = $3)",
+                AND issued.detail->>'requester_channel' = $4 AND issued.detail ? 'requester_key'
+              ORDER BY issued.id DESC LIMIT 1), TRUE)",
     )
     .bind(TARGET_AUDIT_TYPE)
     .bind(agent.trim())
     .bind(requester_key.map(key_hash))
+    .bind(channel.to_string())
     .fetch_all(pool)
     .await
     .map_err(|_| (503, "delegation_state_unavailable"))?;

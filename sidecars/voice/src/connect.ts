@@ -8,7 +8,7 @@ import { listen, type Settle, type Turn } from './listen.ts'
 import { modelConfig, type ModelConfig, type VoiceTransport } from './model_config.ts'
 import { recording, recent, said, handoff } from './record.ts'
 import { cutMark, voicePlayer } from './player.ts'
-import { brief, called, label, ledger, self, snowflake, statusText, type Agent, type Answering, type Api, type Job, type Speech, type Target } from './results.ts'
+import { brief, called, label, later, ledger, self, snowflake, statusText, type Agent, type Answering, type Api, type Job, type Speech, type Target } from './results.ts'
 import { voiceTransport } from './transport.ts'
 import { synthesize, type SpokenClip } from './tts.ts'
 
@@ -91,7 +91,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     const response = await request(path, body)
     if (!response.ok) {
       if (!body && response.status === 404) return null as T
-      throw new Error('voice API unavailable', { cause: response.status })
+      throw new Error(await response.text().catch(() => ''), { cause: response.status })
     }
     return JSON.parse(await response.text(), (key, value, context?: { source?: string }) =>
       typeof value === 'number' && key.endsWith('_id') ? context?.source : value)
@@ -150,14 +150,14 @@ export function connectVoice(input: Binding, ports: Ports) {
   async function deliver(job: Job) {
     if (!valid()) return
     const claim = db.prepare(`UPDATE voice_requests SET state='sending' WHERE ref=? AND content=? AND
-      decision IS ? AND state='waiting' AND owner=? AND channel=? AND agent=?`)
+      decision IS ? AND state IN ('waiting','held') AND owner=? AND channel=? AND agent=?`)
     if (!claim.run(job.ref, job.content, job.decision ?? null, ownerId, channelId, job.agent).changes) return plays.get(job)?.close()
     job.state = 'sending'
     try {
       job.origin = job.ref
       const issued = db.prepare('SELECT key FROM voice_requester WHERE agent=?').get(agentId)?.key
       const r = await read<{ ok: boolean; origin_id: string; turn_id: string; requester_key?: string }>(`/api/agents/${encodeURIComponent(job.agent)}/handoff`, {
-        from_agent_id: agentId, requester_channel_id: channelId, prompt: job.content, origin_id: job.ref, delegation: true, expect_reply: false, requester_key: issued })
+        from_agent_id: agentId, requester_channel_id: channelId, prompt: job.content, origin_id: job.ref, delegation: true, expect_reply: false, requester_key: issued ?? '' })
       if (r.requester_key) db.prepare('INSERT OR REPLACE INTO voice_requester VALUES(?,?)').run(agentId, r.requester_key)
       if (!r.ok || r.origin_id !== job.ref) throw new Error('no receipt')
       job.turn = r.turn_id
@@ -166,6 +166,10 @@ export function connectVoice(input: Binding, ports: Ports) {
       void respond(job, job.to === self ? `${asked}, 하는 건 내가 직접 ${job.direct ? '찾아볼게' : '할게'}.` : `${job.to}한테 ${asked}, 하고 맡겼어.`)
     } catch (error) {
       const status = error instanceof Error ? Number(error.cause) : 0
+      if (status === 403 && String(error).includes('delegation_worker_cannot_delegate')) {
+        if (!('after' in job)) void respond(job, later)
+        return work.hold(job)
+      }
       const refused = status >= 400 && status < 500
       if (refused) work.fail(job, '받는 쪽에서 거절해서 시작하지 않았어.', 'refused')
       void respond(job, refused ? `${job.to === self ? '일을 시작하지' : job.to + '한테 보내지'} 못했어. 아직 아무한테도 맡기지 않았어.` : unknown)
@@ -391,6 +395,8 @@ export function connectVoice(input: Binding, ports: Ports) {
     try {
       const waiting = work.busy() ? undefined : work.find('waiting')
       await Promise.all([work.poll(failed).catch(failed), waiting && approval(waiting).catch(failed)])
+      const kept = work.busy() ? undefined : work.kept()
+      if (kept) await deliver(kept)
     }
     finally { polling = false }
   }

@@ -1531,7 +1531,7 @@
         "type": "string"
       },
       "requester_key": {
-        "description": "requester_key from an earlier response to the same from_agent_id. The server issues one only while no thread worker of that agent is running, or to a caller that already holds one, so it shows that the caller is not a thread worker. Do not pass it to a worker.",
+        "description": "Send an empty string to ask for a key, or the latest requester_key received for the same from_agent_id and requester channel. Only a request with this field gets a key in the response, and a new key replaces the earlier one. The server issues one only while no thread worker of that agent is running, or to a caller that sends the latest key. It prevents accidental re-delegation by a thread worker and is not a security boundary.",
         "location": "body",
         "required": false,
         "type": "string"

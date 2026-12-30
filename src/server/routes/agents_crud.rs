@@ -155,12 +155,13 @@ fn agent_row(row: &PgRow, request_id: Option<&str>, config: Option<&Config>) -> 
         row.try_get("current_active_children").unwrap_or(0),
     );
     let discord_channel_cdx = text("discord_channel_cdx");
-    let channel = text("discord_channel_id").and_then(|id| id.parse::<u64>().ok());
     let peer_keywords = config
         .filter(|config| {
-            config
-                .secretary_scope(channel.unwrap_or_default(), Some(id))
-                .is_none()
+            ["id", "alt", "cc", "cdx"].iter().all(|kind| {
+                let channel = text(&format!("discord_channel_{kind}"));
+                let channel = channel.and_then(|id| id.parse().ok()).unwrap_or_default();
+                config.secretary_scope(channel, Some(id)).is_none()
+            })
         })
         .and_then(|config| config.agents.iter().find(|agent| agent.id == id))
         .filter(|agent| agent.peer_directory)

@@ -1473,6 +1473,8 @@ test('voice_work_still_kept_when_the_call_ends_is_reported', async t => {
   const f = await room(t)
   f.state.workerRuns = true
   await f.say('날씨 찾아줘')
+  for (let i = 0; i < 3; i++) { await f.drain(); await f.poll() }
+  assert.equal(f.played.filter(text => text.includes('앞 일이 끝나면')).length, 1)
   await f.leave()
   const cards: string[] = []
   const card = async (_: string, title: string, text: string) => { cards.push(title + ' ' + text) }

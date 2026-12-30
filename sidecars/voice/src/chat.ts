@@ -24,7 +24,7 @@ function pages(db: DatabaseSync, call: string) {
   return parts
 }
 
-export function roomChat(db: DatabaseSync, http: Api, token: string, failed: () => void) {
+export function roomChat(db: DatabaseSync, http: Api, token: string, failed: () => void, stopping?: AbortSignal) {
   const next = { POST: 0, PATCH: 0, DELETE: 0 }
   let globalReset = 0
   const controller = new AbortController()
@@ -35,7 +35,7 @@ export function roomChat(db: DatabaseSync, http: Api, token: string, failed: () 
     let retryCreate = !!nonce
     for (;;) {
       const delayMs = Math.max(globalReset, next[method]) - Date.now()
-      if (delayMs > 0) { await timers.setTimeout(delayMs, undefined, { signal }); continue }
+      if (delayMs > 0) { await timers.setTimeout(delayMs, undefined, { signal: stopping ?? signal }); continue }
       const r = await http(url, { method, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
         headers: { authorization: 'Bot ' + token, 'content-type': 'application/json' },
         body: content === undefined ? undefined : JSON.stringify({ ...typeof content === 'string' ? { content, flags: 4 } : { components: [content], flags: 1 << 15 }, allowed_mentions: { parse: [] },

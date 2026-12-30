@@ -226,12 +226,13 @@ pub async fn delegation_worker(
     if turn_running(requester).await? {
         return Ok((None, None));
     }
-    for channel in worker_channels(pool, agent, requester_key).await? {
+    for channel in worker_channels(pool, agent, requester, requester_key).await? {
         if turn_running(channel).await? {
             return Err(denied);
         }
     }
-    Ok((None, Some(uuid::Uuid::new_v4().simple().to_string())))
+    let key = requester_key.map(|_| uuid::Uuid::new_v4().simple().to_string());
+    Ok((None, key))
 }
 
 pub async fn handoff_parent_turn_id(
