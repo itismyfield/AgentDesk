@@ -306,6 +306,7 @@ Usage: `agentdesk screen-handoff [OPTIONS]`
 | `--dir <DIR>` | `PathBuf` |  | Start Terminal in this directory |
 | `--command <COMMAND>` | `String` |  | Shell command for the new Terminal window |
 | `--no-thumbnail` | flag |  | Hide the preview only while one-time codes or card numbers are visible |
+| `--close <LINK>` | `String` |  | Close the handoff this agent opened when it is no longer needed. Does not resume the agent |
 | `--resume-prompt <RESUME_PROMPT>` | `String` | `요청한 작업을 이어서 진행해 주세요.` |  |
 
 ## `agentdesk guide`

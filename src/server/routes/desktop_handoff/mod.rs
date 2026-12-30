@@ -60,7 +60,9 @@ fn router_with_capture(
 ) -> ApiRouter {
     card::recover(state.health_registry.as_deref(), creation_root.as_deref());
     protected_api_domain(
-        Router::new().route("/handoffs", post(create).get(active)),
+        Router::new()
+            .route("/handoffs", post(create).get(active))
+            .route("/handoffs/close", post(close)),
         state,
     )
     .merge(
@@ -684,6 +686,46 @@ async fn done(
         let (status, error) = result.ok_or(Closed)?;
         let body = json!({"ok": true, "resume_status": status, "resume_error": error});
         Ok(Json(body).into_response())
+    })
+    .await
+    .map_err(|_| Unavailable)?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Close {
+    agent_id: String,
+    id: String,
+}
+
+async fn close(
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Extension(sessions): Extension<Sessions>,
+    body: Result<Json<Close>, JsonRejection>,
+) -> Result<Response, HandoffError> {
+    check_creator(&headers, peer)?;
+    let Json(Close { agent_id, id }) = body.map_err(|_| HandoffError::BadRequest)?;
+    let hash = secret_hash(&id).ok_or(HandoffError::BadRequest)?;
+    tokio::spawn(async move {
+        let live = sessions.lock(&hash).await;
+        if let Some(session) = &live {
+            match &session.resume {
+                Some(ResumeTarget::Human(agent, _)) if *agent == agent_id => {}
+                _ => return Err(HandoffError::Forbidden),
+            }
+        }
+        let pool = state.pg_pool_ref().ok_or(Unavailable)?;
+        shared_config::forget_handoff_device(pool, &hash, &agent_id).await?;
+        if let Some(mut session) = live {
+            session.resume.take();
+            session
+                .finish(&sessions.driver_bin, "이제 필요 없어요.")
+                .await;
+            sessions.remove(&hash);
+        }
+        Ok(Json(json!({"ok": true})).into_response())
     })
     .await
     .map_err(|_| Unavailable)?

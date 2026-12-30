@@ -33,7 +33,10 @@ exec "${AGENTDESK_REPO_DIR:-$HOME/.adk/release/workspaces/agentdesk}/skills/agen
 ```bash
 agentdesk screen-handoff --agent writer --channel 42 --title "보고서" --task "저장할 폴더를 골라 주세요" --tried "기본 폴더 저장을 시도함" --blocked "폴더를 고르는 창을 조작할 수 없어요"
 agentdesk screen-handoff --agent writer --channel 42 --title "주문" --task "결제를 승인해 주세요" --human-only payment
+agentdesk screen-handoff --agent writer --close "만들 때 받은 링크"
 ```
+
+넘긴 뒤 스스로 풀렸으면 `--close`로 바로 닫는다. 열려 있는 화면은 배포를 기다리게 한다. 카드는 "이제 필요 없어요"로 바뀌고 에이전트를 다시 깨우지 않는다. 자기가 연 것만 닫을 수 있고, 이미 닫힌 링크를 닫아도 성공이다.
 
 `POST /api/handoffs`에는 `tried`와 `blocked`를 함께 보내거나 `human_only`만 보낸다. 이유는 한 줄 100자 이내다. 서버가 재시작되면 공유는 끝난다. 이미 열어 둔 화면에서 완료 접수를 확인하지 못하면 원래 기한 안에 완료를 다시 누를 수 있다. 정기 작업의 대기는 재시작 뒤 이어지지 않는다.
 

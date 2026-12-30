@@ -5224,6 +5224,27 @@
   },
   {
     "category": "dispatches",
+    "description": "Close a prompt handoff that is no longer needed, from a direct, non-browser loopback client on the node that opened it. Ends the capture, removes the card link and preview, and never resumes the agent. Returns 403 when another agent opened it. Closing an already closed handoff succeeds.",
+    "method": "POST",
+    "params": {
+      "agent_id": {
+        "description": "Agent that opened the handoff.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "id": {
+        "description": "Private handoff ID from the link returned by POST /api/handoffs.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/handoffs/close",
+    "subcategory": "sessions"
+  },
+  {
+    "category": "dispatches",
     "description": "Fetch the latest JPEG and native dimensions (x-px-w, x-px-h) over a direct tailnet connection from another device. The first successful fetch ties the link to that device's tailnet address. Any browser on the device can continue. Other devices get 410. Proxied requests and requests from this node get 403.",
     "method": "GET",
     "params": {

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[derive(clap::Args)]
-#[command(group(clap::ArgGroup::new("window").required(true).args(["title", "window_id", "dir"])))]
+#[command(group(clap::ArgGroup::new("window").required(true).args(["title", "window_id", "dir", "close"])))]
 pub(crate) struct Args {
     #[arg(long, visible_alias = "agent-id", help = "Agent to resume")]
     agent: String,
@@ -42,6 +42,12 @@ pub(crate) struct Args {
         help = "Hide the preview only while one-time codes or card numbers are visible"
     )]
     no_thumbnail: bool,
+    #[arg(
+        long,
+        value_name = "LINK",
+        help = "Close the handoff this agent opened when it is no longer needed. Does not resume the agent"
+    )]
+    close: Option<String>,
     #[arg(long, default_value = "요청한 작업을 이어서 진행해 주세요.")]
     resume_prompt: String,
 }
@@ -201,7 +207,27 @@ fn select(args: &Args) -> Result<(i32, u64), String> {
     }
 }
 
+fn post(path: &str, body: &Value) -> Result<(), String> {
+    let (status, reply) = super::client::post_json_local_at(&super::client::api_base(), path, body)
+        .map_err(|_| "로컬 서버의 응답을 받지 못했어요. 채널을 확인해 주세요.")?;
+    if !(200..300).contains(&status) {
+        return Err(reply["message"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| super::utils::reply_error(&reply, "screen-handoff", status)));
+    }
+    super::client::print_json(&reply);
+    Ok(())
+}
+
 pub(super) fn run(args: Args) -> Result<(), String> {
+    if let Some(link) = &args.close {
+        let id = link.rsplit('/').next();
+        return post(
+            "/api/handoffs/close",
+            &json!({"agent_id":args.agent,"id":id}),
+        );
+    }
     if args.channel.is_some() && args.task.as_ref().is_none_or(|s| s.trim().is_empty()) {
         return Err("--channel requires --task".into());
     }
@@ -215,15 +241,5 @@ pub(super) fn run(args: Args) -> Result<(), String> {
     let body = json!({"agent_id":args.agent,"channel_id":args.channel,"task":args.task,
         "tried":args.tried,"blocked":args.blocked,"human_only":args.human_only,
         "pid":pid,"window_id":window,"no_thumbnail":args.no_thumbnail,"resume_prompt":args.resume_prompt});
-    let (status, reply) =
-        super::client::post_json_local_at(&super::client::api_base(), "/api/handoffs", &body)
-            .map_err(|_| "로컬 서버의 응답을 받지 못했어요. 채널을 확인해 주세요.")?;
-    if status != 201 {
-        return Err(reply["message"]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| super::utils::reply_error(&reply, "screen-handoff", status)));
-    }
-    super::client::print_json(&reply);
-    Ok(())
+    post("/api/handoffs", &body)
 }

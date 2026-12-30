@@ -303,6 +303,16 @@ pub async fn claim_handoff_device(pool: &PgPool, key: &str) -> sqlx::Result<Opti
     claim.bind(key).fetch_optional(pool).await
 }
 
+pub async fn forget_handoff_device(pool: &PgPool, hash: &str, agent: &str) -> sqlx::Result<()> {
+    let forget = sqlx::query(
+        "DELETE FROM kv_meta
+         WHERE CASE WHEN setting_name='handoff_device' AND starts_with(scope_key, $1)
+                    THEN value::jsonb->>0 = $2 ELSE FALSE END",
+    );
+    let forget = forget.bind(format!("{hash}:")).bind(agent);
+    forget.execute(pool).await.map(drop)
+}
+
 pub async fn claim_handoff(pool: &PgPool, id: &str, raw: &str, local: &str) -> sqlx::Result<bool> {
     let query = sqlx::query("UPDATE kv_meta SET value='unconfirmed' WHERE setting_name='approved' AND scope_key=$1 AND value=$2
           AND NOT EXISTS (SELECT FROM intake_session_owners WHERE status='active' AND provider=$2::jsonb->1->>'provider'
