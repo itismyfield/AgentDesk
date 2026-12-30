@@ -98,8 +98,7 @@ pub async fn target_at(
     let snapshot = {
         let core = shared.core.lock().await;
         match core.sessions.get(&channel) {
-            Some(s) if s.cleared && wait_for_id => return Err("초기화된 세션이에요".into()),
-            Some(s) if s.cleared => return Err(notices::NO_NUMBER.into()),
+            Some(s) if s.cleared => return Err(notices::SESSION_CLEARED.into()),
             Some(s) if s.session_id.is_some() || s.current_path.is_some() => Some(CachedSession {
                 cwd: s
                     .current_path
@@ -120,23 +119,27 @@ pub async fn target_at(
     let Some(cached) = cached.filter(|s| !wait_for_id && s.id.is_none()) else {
         return target;
     };
-    let Ok((_, _, Some(id))) = &target else {
-        return Err(notices::NO_NUMBER.into());
-    };
+    let target = target?;
+    let id = target.2.as_ref().ok_or(notices::NO_NUMBER)?;
     let mut core = shared.core.lock().await;
-    let session = core.sessions.get_mut(&channel).ok_or(notices::NO_NUMBER)?;
-    if session.cleared
-        || session.selector_generation != cached.generation
+    let session = core
+        .sessions
+        .get_mut(&channel)
+        .ok_or(notices::SESSION_CHANGED)?;
+    if session.cleared {
+        return Err(notices::SESSION_CLEARED.into());
+    }
+    if session.selector_generation != cached.generation
         || session.current_path.as_ref() != Some(&cached.cwd)
         || session.channel_name.as_ref() != Some(&cached.name)
         || session.session_id.as_ref().is_some_and(|now| now != id)
     {
-        return Err(notices::NO_NUMBER.into());
+        return Err(notices::SESSION_CHANGED.into());
     }
     if session.session_id.is_none() {
         session.restore_provider_session(Some(id.clone()));
     }
-    target
+    Ok(target)
 }
 
 async fn verified_target(
