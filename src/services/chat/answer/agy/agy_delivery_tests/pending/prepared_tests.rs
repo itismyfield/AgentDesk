@@ -1814,6 +1814,11 @@ fn agy_typed_screen_resumes_an_input_with_a_split_reply_once_pg() {
 }
 
 #[test]
+fn agy_idle_exit_closes_the_menu_and_keeps_later_input_private_pg() {
+    typed_screen(TypedCase::IdleExit);
+}
+
+#[test]
 fn agy_typed_screen_excludes_the_discord_exchange_pg() {
     typed_screen(TypedCase::Discord);
 }
@@ -1981,6 +1986,7 @@ enum TypedCase {
     Remote,
     Unbind,
     Restart,
+    IdleExit,
     Discord,
     Exit,
 }
@@ -2396,6 +2402,18 @@ fn typed_screen(case: TypedCase) {
             end_switch(channel, false);
             return;
         }
+        let exit_screen = || {
+            let mut world = rig.world.lock().unwrap();
+            world.sessions.last_mut().unwrap().end(None);
+        };
+        let check_private = async |file: &mut std::fs::File, index| {
+            let transition = shared
+                .session_transition_locks
+                .lock(ChannelId::new(channel));
+            let _closed = transition.lock_owned().await;
+            writeln!(file, "{}", typed(index, "private after exit")).unwrap();
+            assert!(!binding::agy_notice(&rig.pool, channel).await.unwrap());
+        };
         if matches!(
             case,
             TypedCase::Exit | TypedCase::Canceled | TypedCase::Followup
@@ -2433,13 +2451,7 @@ fn typed_screen(case: TypedCase) {
                 writeln!(file, "{reply}").unwrap();
                 expect("server stopped").await;
             } else {
-                rig.world
-                    .lock()
-                    .unwrap()
-                    .sessions
-                    .last_mut()
-                    .unwrap()
-                    .end(None);
+                exit_screen();
                 gate.lost();
                 resume().await;
             }
@@ -2452,13 +2464,7 @@ fn typed_screen(case: TypedCase) {
             .unwrap();
             assert!(!missing);
             if matches!(case, TypedCase::Exit) {
-                let transition = shared
-                    .session_transition_locks
-                    .lock(ChannelId::new(channel));
-                let _closed = transition.lock_owned().await;
-                let private = serde_json::json!({"type":"USER_INPUT","step_index":3,"status":"DONE","content":"<USER_REQUEST>\nprivate after exit\n</USER_REQUEST>"});
-                writeln!(file, "{private}").unwrap();
-                assert!(!agy_notice(&rig.pool, CHANNEL).await.unwrap());
+                check_private(&mut file, 3).await;
             }
             assert_eq!(posts_of(rig, "from terminal"), 1);
             rig.prepare(&rig.request("next")).await.unwrap();
@@ -2497,7 +2503,7 @@ fn typed_screen(case: TypedCase) {
             .map(|s| posts_of(rig, s)),
             [0, 1, 1, 1]
         );
-        if matches!(case, TypedCase::Restart) {
+        if matches!(case, TypedCase::Restart | TypedCase::IdleExit) {
             use crate::services::chat::button_cards::fixtures::AGY_MODELS;
             use crate::services::chat::watch::activity::choice_window::CHOICE_WINDOWS;
             {
@@ -2511,8 +2517,24 @@ fn typed_screen(case: TypedCase) {
                 let window = all.get(&channel).and_then(Option::as_ref);
                 window.is_some_and(|window| window.question.is_some())
             });
-            let asked = tokio::time::timeout(Duration::from_secs(10), asked).await;
-            assert!(asked.is_ok(), "an idle screen never offered its menu");
+            tokio::time::timeout(Duration::from_secs(10), asked)
+                .await
+                .expect("an idle screen never offered its menu")
+                .unwrap();
+            if matches!(case, TypedCase::Restart) {
+                gate.lost();
+            } else {
+                exit_screen();
+            }
+            let closed = windows.wait_for(|all| all.get(&channel).is_none_or(Option::is_none));
+            tokio::time::timeout(Duration::from_secs(5), closed)
+                .await
+                .expect("the model menu outlived the screen")
+                .unwrap();
+            if matches!(case, TypedCase::Restart) {
+                return;
+            }
+            check_private(&mut file, 4).await;
         }
         gate.lost();
     };
