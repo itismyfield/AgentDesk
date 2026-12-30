@@ -342,7 +342,7 @@ export function connectVoice(input: Binding, ports: Ports) {
     if (intent === 'stop') return finish(work.cancel(result.foreground, job => close(job).catch(failed)))
     if (!resolved && intent === 'status') return converse(u, result, open, 'check')
     if (!resolved && intent === 'think') return converse(u, result, open, 'think')
-    if (!resolved && result.route === 'conversation') return converse(u, result, open, uncertain && halted ? undefined : 'neutral')
+    if (!resolved && result.route === 'conversation') return converse(u, result, open, uncertain && (halted || uncertain === 'stop' || uncertain === 'stop_speaking') ? undefined : 'neutral')
     const owed = open && !open.uncertain ? work.begin({ asked: open.asked }) : undefined
     try {
       if (!resolved && intent === 'approval') await say(work.find('waiting') ? '승인이나 거절은 결정 글에서 골라 줘.' : '지금 기다리는 결정은 없어. 맡길 일이 있으면 무슨 일인지 말해 줘.', 'reply')
