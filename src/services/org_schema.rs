@@ -282,7 +282,7 @@ pub async fn project_setup_failure(
     held: Option<&str>,
     makes: bool,
     danger: Option<u64>,
-    message: &str,
+    login_required: bool,
 ) -> (i64, WaitReason) {
     let now = chrono::Utc::now().timestamp();
     if provider == "claude" && held.is_some() {
@@ -295,10 +295,7 @@ pub async fn project_setup_failure(
             _ => {}
         }
     }
-    let reason = if crate::services::agy_acp::login_required(message)
-        || message.contains("invalid_grant")
-        || message.contains(WaitReason::ProviderLogin.label())
-    {
+    let reason = if login_required {
         WaitReason::ProviderLogin
     } else {
         WaitReason::RetryAfter

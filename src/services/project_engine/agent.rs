@@ -12,7 +12,7 @@ use crate::db::turns;
 use crate::domain::pipeline::{
     Candidate, Executor, Kind, Outcome, Run, Stage, State, WaitReason as W,
 };
-use crate::services::agy_acp::{MISSING_ADAPTER, NODE_REQUIRED};
+use crate::services::agy_acp::{MISSING_ADAPTER, NODE_REQUIRED, login_required};
 use crate::services::git::{ProjectRepo, project_repo};
 use crate::services::org_schema::{project_account, project_setup_failure};
 use crate::services::provider_usage::snapshots::project_reset;
@@ -391,7 +391,10 @@ pub async fn setup_failed(
                 .is_some_and(|s| s.judges().is_none());
         let held = run.evidence["project_profile"].as_str();
         let danger = crate::services::provider_usage::policy::effective_danger_pct_pg(pool).await;
-        let (at, reason) = project_setup_failure(provider, held, makes, danger, why).await;
+        let login = login_required(why)
+            || why.contains("invalid_grant")
+            || why.contains(W::ProviderLogin.label());
+        let (at, reason) = project_setup_failure(provider, held, makes, danger, login).await;
         let until = DateTime::from_timestamp(at, 0).context("project retry")?;
         withdraw_input(pool, run, until, reason, true).await?;
     }
