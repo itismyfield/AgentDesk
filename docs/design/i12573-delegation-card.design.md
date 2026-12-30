@@ -100,9 +100,9 @@ Claude 위임은 첫 요청 행 다음부터 읽기도 한다. 각 행의 시작
 |P04|기한 경과|카드|A:1460,1465|진행 중인 위임의 상태에 표시한다|
 |P05|서브에이전트 상태와 연결 복구|카드|G/subagent_card.rs:401,411,792 · G/status_panel_orphan_store.rs:287,549|작업 스레드로 연결한다|
 |P06|백그라운드 작업 완료|카드·글|D/cards/card_render.rs:18,49 · D/cards/inline_delivery.rs:8|모니터·건수·한 줄 요약은 대화 흐름을 유지하고 완료 본문을 반복하지 않는다|
-|N07|미처리 입력 만료|카드|G/catch_up/recovery.rs:164 · G/catch_up/api.rs:145 · G/catch_up/restart_notice.rs:18 · G/http.rs:226|원문에 답글로 붙인다|
-|N08|AI 답변 오류|카드·글|W/turn_summary.rs:448,599 · W/deliver.rs:623 · D/answer/agy/plan.rs:284 · G/answer_port/agy.rs:130 · G/http.rs:547|Codex가 오류를 먼저 알렸으면 뒤의 시간 한 줄은 오류 안내를 되풀이하지 않는다|
-|N09|Claude 모델 확인|카드|G/answer_port.rs:274,289 · G/button_cards.rs:527|이어서 하기를 유지한다|
+|N07|미처리 입력 만료|카드|G/catch_up/recovery.rs:164 · G/catch_up/api.rs:145 · G/catch_up/restart_notice.rs:18 · G/http.rs:232|원문에 답글로 붙인다|
+|N08|AI 답변 오류|카드·글|W/turn_summary.rs:448,599 · W/deliver.rs:623 · D/answer/agy/plan.rs:284 · G/answer_port/agy.rs:130 · G/http.rs:553|Codex가 오류를 먼저 알렸으면 뒤의 시간 한 줄은 오류 안내를 되풀이하지 않는다|
+|N09|Claude 모델 확인|카드|G/answer_port.rs:274,289 · G/button_cards.rs:523|이어서 하기를 유지한다|
 |N10|agy 화면 조작·권한·대기|카드|D/answer/agy/autonomous/screens.rs:114|필요한 조작을 안내한다|
 |N11|agy 대화 초기화와 자동 재실행 보류|카드|D/input/start/intake_turn/replay_start.rs:164,189 · G/answer_port/agy/recovery.rs:25|복구 후의 상태를 알린다|
 |N12|진행 정체·대기열 멈춤|카드|D/watch/supervisor.rs:975 · D/watch/unknown_notice.rs:17|미확인 상태를 알린다|
@@ -114,7 +114,7 @@ Claude 위임은 첫 요청 행 다음부터 읽기도 한다. 각 행의 시작
 |N18|대기열 저장 실패·용량 초과·복구 실패|카드|G/receive.rs:52 · D/queue/overflow.rs:14,57 · O:15 · D/input/start/provider_dispatch/start_failure.rs:212|처리하지 못한 상황을 알린다|
 |N19|입력 보관·전달 지연·전달 완료|카드|D/queue/input_owner/ingress.rs:139,140 · D/queue/input_owner/delay_notice.rs:134,136|전달 상태를 알린다|
 |N20|입력 유지 사유·프로세스 종료·시작 미확인|카드|D/queue/retained_notice.rs:166,184,216 · O:16–18|보관 중인 이유를 설명한다|
-|N21|세션 이동·복구·전달 실패|카드|D/finish/active_supply.rs:251 · G/button_cards.rs:172 · G/outbound/serenity_reference/recovery_notice.rs:48 · S/message_outbox/forward_exhausted.rs:9 · O:23|미응답 글의 기존 다시 보내기를 유지한다|
+|N21|세션 이동·복구·전달 실패|카드|D/finish/active_supply.rs:251 · G/button_cards.rs:167 · G/outbound/serenity_reference/recovery_notice.rs:48 · S/message_outbox/forward_exhausted.rs:9 · O:23|미응답 글의 기존 다시 보내기를 유지한다|
 |N22|담당 결정 대기·해제|카드|S/cluster/intake_router_hook/owner_record/plan.rs:137,143,281 · O:19–21|처리를 맡을 컴퓨터를 알린다|
 |N23|외부 에이전트 회신·실패·만료|글·카드|S/remote_agent_mailbox/store.rs:239,270,275,280 · O:22,24,25|상대가 보낸 답은 원문을 보존한다. 실패와 만료는 카드로 보낸다|
 |N24|재개 실패 후 새 대화·보관한 인계|카드·글|S/claude/fresh_notice.rs:27 · O:26 · R/routes/agents_turn_target/rotation.rs:79|보관한 인계의 값을 복사할 수 있도록 글로 둔다|
@@ -143,7 +143,7 @@ Claude 위임은 첫 요청 행 다음부터 읽기도 한다. 각 행의 시작
 |담당 컴퓨터 전환과 복귀|카드|S/cluster/intake_router_hook/owner_record/fallback/notice.rs:61,66 · O:21|변경과 복귀를 모두 알린다|
 |일반·프로젝트 결정 질문·선택·마감|카드·글|D/decisions/project.rs:407 · G/decisions/publication.rs:141,568|조작은 카드에 두고 첨부와 토론 맥락은 원문으로 남긴다|
 |루틴 실행 입력과 감지 안내|글·카드|S/routines/channel_input.rs:174,231 · G/routine_delivery.rs:132,136|실행할 지시는 원문을 유지하고 감지 결과는 카드로 알린다|
-|질문·선택·차트·권한·안전 검토|카드|G/button_cards.rs:289 · G/session_choice.rs:1283,1295 · G/safety_refusal_card.rs:62|각 조작의 기존 단추를 유지한다|
+|질문·선택·차트·권한·안전 검토|카드|G/button_cards.rs:284 · G/session_choice.rs:1283,1295 · G/safety_refusal_card.rs:62|각 조작의 기존 단추를 유지한다|
 |사용자 연결 승인|카드|G/user_pairing.rs:45,53|승인 코드와 조작을 함께 보여 준다|
 |중단·지우기·재시작 명령|글|C/text_commands.rs:33 · C/text_commands/native_stop.rs:27 · C/restart.rs:74,101|요청한 명령에 짧게 답한다|
 |모드·세션·터미널 명령|글|C/fast_mode.rs:47 · C/tuimode.rs:46 · C/tui_passthrough.rs:39,71 · C/session.rs:51|현재 설정이나 터미널 출력을 그대로 읽는다|

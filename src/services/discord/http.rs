@@ -212,6 +212,12 @@ pub async fn send_channel_message(
     dispatch_channel_message(http, channel_id, message).await
 }
 
+pub(super) const RESEND_ID: &str = "a2c:resend:";
+
+fn resend_button(message: u64) -> serenity::CreateButton {
+    serenity::CreateButton::new(format!("{RESEND_ID}{message}")).label("다시 보내기")
+}
+
 pub async fn send_notice(
     http: &serenity::Http,
     channel: ChannelId,
@@ -224,7 +230,7 @@ pub async fn send_notice(
     if let Some(original) = reply {
         message = message.reference_message(original);
         if title == "입력 만료" && super::ids::prompt_origin(original).verified_human() {
-            message = message.button(super::button_cards::resend_button(original.id.get()));
+            message = message.button(resend_button(original.id.get()));
         }
     }
     let embed = crate::domain::outbound::intent::notice_embed(title);
@@ -555,9 +561,8 @@ pub(super) fn notice_bytes(
                 .and_then(|id| id.parse().ok())
                 .filter(|id| crate::domain::human_input::is_real_discord_message_id_value(*id))
         {
-            payload["components"] = serde_json::json!([serenity::CreateActionRow::Buttons(vec![
-                super::button_cards::resend_button(id)
-            ])]);
+            payload["components"] =
+                serde_json::json!([serenity::CreateActionRow::Buttons(vec![resend_button(id)])]);
         }
     }
     serde_json::to_vec(&payload)

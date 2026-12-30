@@ -16,7 +16,7 @@ use std::sync::{Arc, atomic::Ordering};
 use super::{
     Data, Error, SharedData,
     formatting::text_reply,
-    http::{dispatch_channel_card, dispatch_channel_edit, dispatch_channel_files},
+    http::{RESEND_ID, dispatch_channel_card, dispatch_channel_edit, dispatch_channel_files},
     session_runtime,
     status::HealthRegistry,
 };
@@ -115,12 +115,7 @@ async fn publish(
 
 const RESEND: u64 = 1;
 const NOTICE: &str = "resend-notice";
-const RESEND_ID: &str = "a2c:resend:";
 const MISSING_FILES: &str = "첨부 파일을 찾을 수 없어요. 원래 글에서 다시 보내 주세요.";
-
-pub(super) fn resend_button(message: u64) -> poise::serenity_prelude::CreateButton {
-    poise::serenity_prelude::CreateButton::new(format!("{RESEND_ID}{message}")).label("다시 보내기")
-}
 
 fn resend_token(message: u64) -> String {
     uuid::Uuid::from_u64_pair(RESEND, message)
@@ -452,7 +447,7 @@ struct Refusal(&'static str);
 
 async fn original_input(
     http: &Http,
-    shared: &SharedData,
+    data: &Data,
     channel: ChannelId,
     message: u64,
 ) -> Result<Value, Refusal> {
@@ -467,7 +462,8 @@ async fn original_input(
     if original.id.get() != message
         || original.channel_id.get() != channel.get()
         || !ids::prompt_origin(&original).verified_human()
-        || !shared
+        || !data
+            .shared
             .settings
             .read()
             .await
@@ -481,7 +477,7 @@ async fn original_input(
         }
         return Ok(json!({"input":original.content}));
     }
-    let uploads = prepare_catch_up_uploads(shared, &shared.provider, &original)
+    let uploads = prepare_catch_up_uploads(&data.shared, &data.provider, &original)
         .await
         .map_err(|_| Refusal(MISSING_FILES))?;
     let records: Vec<_> = uploads.iter().map(|file| file.history_record()).collect();
@@ -510,7 +506,7 @@ async fn accept(
     pool: &PgPool,
     i: &ComponentInteraction,
     provider: &str,
-    source: Option<(&Arc<Http>, &SharedData)>,
+    source: Option<(&Arc<Http>, &Data)>,
     enabled: impl FnOnce(u64, &str) -> bool,
 ) -> Result<Option<String>, Error> {
     let values = match &i.data.kind {
@@ -574,8 +570,8 @@ async fn accept(
             return Ok(None);
         }
         if card.surface.id() == NOTICE {
-            let (http, shared) = source.ok_or("missing Discord client")?;
-            let model = original_input(http, shared, t.channel, message).await?;
+            let (http, data) = source.ok_or("missing Discord client")?;
+            let model = original_input(http, data, t.channel, message).await?;
             card.surface
                 .apply(&json!({"version":"1.0","updateDataModel":{
                 "surfaceId":NOTICE,"value":model}}))?;
@@ -979,14 +975,7 @@ async fn select(http: &Arc<Http>, i: &ComponentInteraction, data: &Data) -> Resu
     drop(s);
     let pool = data.shared.pg_pool.as_ref().ok_or("postgres unavailable")?;
     let enabled = |id, agent: &str| bound(data, id, agent);
-    let Some(token) = accept(
-        pool,
-        i,
-        data.provider.as_str(),
-        Some((http, &data.shared)),
-        enabled,
-    )
-    .await?
+    let Some(token) = accept(pool, i, data.provider.as_str(), Some((http, data)), enabled).await?
     else {
         return Ok(false);
     };
