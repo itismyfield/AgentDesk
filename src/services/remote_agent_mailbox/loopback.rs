@@ -123,6 +123,9 @@ async fn register(client: &reqwest::Client, mailbox: &Mailbox, wake: &Wake) -> W
     if remaining.is_zero() {
         return WakeResult::Rejected;
     }
+    if wake.grokbot {
+        return grokbot::send(wake, remaining).await;
+    }
     let result = client
         .post(format!("http://{}/requests", mailbox.register))
         .timeout(remaining.min(Duration::from_secs(8)))
@@ -176,10 +179,14 @@ async fn poll(
     mailbox: &Mailbox,
     wakeups: &mut (impl Stream<Item = ()> + Unpin),
     fallback: Duration,
+    reads: &tokio::sync::Notify,
 ) {
     loop {
         let delay = match pump(pool, mailbox).await {
-            Ok(true) => continue,
+            Ok(true) => {
+                reads.notify_one();
+                continue;
+            }
             Ok(false) => fallback,
             Err(error) => {
                 tracing::warn!(%error, "remote mailbox handoff unavailable");
@@ -229,9 +236,11 @@ pub async fn run(pool: Arc<PgPool>, wakeups: impl Stream<Item = ()>, fallback: D
     loop {
         match TcpListener::bind(mailbox.replies).await {
             Ok(listener) => {
+                let reads = tokio::sync::Notify::new();
                 tokio::select! {
                     _ = serve(pool.as_ref().clone(), mailbox.clone(), listener) => (),
-                    _ = poll(&pool, mailbox, &mut wakeups, fallback) => (),
+                    _ = poll(&pool, mailbox, &mut wakeups, fallback, &reads) => (),
+                    _ = grokbot::poll(&pool, mailbox, &reads, fallback) => (),
                 }
             }
             Err(_) => tracing::warn!("remote mailbox reply listener unavailable"),

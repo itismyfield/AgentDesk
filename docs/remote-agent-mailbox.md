@@ -68,14 +68,19 @@ External transport, subscriptions and service authorization belong to the separa
 
 ## Agent calls: `ask-external`
 
-A local agent can put a question to Dot and read the answer in the same turn. This direction was built after the mailbox itself had worked against the real service (#9227): a first round trip on 2026-12-24 from 16:15:44 to 16:18:42 KST, then, after the Dot-only sidecar was installed, one reply to a real post 33 seconds later (reported 22:58 KST the same day). Those two exchanges started from Discord. A live call started by an agent has not been made yet (#9573).
+A local agent can put a question to Dot or Grok Bot and read the answer in the same turn. This direction was built after the mailbox itself had worked against the real service (#9227): a first round trip on 2026-12-24 from 16:15:44 to 16:18:42 KST, then, after the Dot-only sidecar was installed, one reply to a real post 33 seconds later (reported 22:58 KST the same day). Those two exchanges started from Discord. A live call started by an agent has not been made yet (#9573).
 
 ```console
 $ agentdesk ask-external --from project-agentdesk --message - < question.txt
+$ agentdesk ask-external --from project-agentdesk --service grokbot --message - < search.txt
 $ agentdesk ask-external --from project-agentdesk --request-id <uuid> --wait 90
 ```
 
-**Call.** The CLI makes the request ID, prints it to stderr before sending, and posts to `POST /api/agents/{id}/remote-requests` on loopback only. With `service` and `text` the route asks; with `request_id` alone it reads. Both are idempotent. The question is stored in the same table and sent by the same home-node worker as a Discord question, so the sidecar contract, the single registration attempt and the 600-second deadline are unchanged.
+**Call.** The CLI makes the request ID, prints it to stderr before sending, and posts to `POST /api/agents/{id}/remote-requests` on loopback only. With `service` and `text` the route asks; with `request_id` alone it reads. Both are idempotent. The home node stores each question in the existing mailbox, attempts delivery once and keeps the 600-second deadline. Dot uses the local sidecar.
+
+**Grok Bot.** Put the version of `grok` with JSON send and read on the home server’s PATH. Use the desktop app signed in to the account with one individual bot named `AgentDesk`. Check the bot’s connections and grant only read access. The server prefixes the question with a search and read restriction, forbids orders, sending mail or messages, posting and settings changes, and asks for a final line containing the request ID. The prompt cannot enforce the bot’s permissions. Never send progress updates to Grok Bot.
+
+The home node pipes the question to `grok send --agent AgentDesk --json`. After an interrupted send or restart it only runs `grok read --agent AgentDesk --after <uuid> --json`. Only an idle bot’s last answer with the matching final line before the next user turn is returned. An ambiguous answer closes the request as `delivery_unknown`. If the tool or app is unavailable before transmission, check `registration_failed`. An unconfirmed send stays readable to the deadline, then closes as `delivery_unknown`. A confirmed request without an answer closes as `timed_out`. The Dot reply socket cannot answer a Grok Bot call.
 
 **Waiting.** The CLI polls every 3 seconds for 90 seconds by default (`--wait 0` to `600`). A connection error or 503, such as a server restart, is retried under the same request ID within that time. When the wait ends the question stays open. No later turn is started and nothing is posted to Discord, so an agent that still needs the answer must run the command again with `--request-id`.
 
@@ -91,12 +96,13 @@ $ agentdesk ask-external --from project-agentdesk --request-id <uuid> --wait 90
 
 **Origin.** `caller_agent_id` marks an agent question. Such a row has none of the four Discord columns and never has an outbox entry; a Discord row has all four and gets its outbox entry when it settles. Table constraints refuse a mixture.
 
-**Permission.** All calls are refused by default. `callers` lists the agents that may ask, and only the `dot` service is accepted. Each listed agent must exist in `agents`.
+**Permission.** All calls are refused by default. `callers` lists the agents that may ask, separately for `dot` and `grokbot`. Keep family agents and agents that also handle family channels off both lists. The command supplies no channel identifier. Each listed agent must exist in `agents`.
 
 ```yaml
 remote_agents:
   callers:
     dot: [project-agentdesk]
+    grokbot: [project-agentdesk]
 ```
 
 The list applies to new questions. An agent removed from it can still read answers to its earlier ones; another agent's request ID gets 404. The route accepts only a local non-browser process or a holder of the server token. `--from` is self-reported, as in `send-to-agent`: the list prevents misuse, not a hostile process on the same host.
@@ -123,11 +129,12 @@ Start queues the approved text for a separate turn on the agent’s primary chan
 
 The optional sidecar needs `ADK_MAILBOX_ENABLED=1` and the [base mailbox settings](../sidecars/remote-agent-mailbox/README.md#run-locally).
 
-Only Dot has completed a live exchange. Local protocol tests use fake receivers and do not certify other services.
+Only Dot has completed a live mailbox exchange. Local protocol tests use fake receivers and do not certify other services.
 
 | Service label | Wake | Read and answer | Driver code | Evidence for the external side | Live exchange |
 | --- | --- | --- | --- | --- | --- |
 | `dot` (default) | Signed MCP Events webhook, at most two retries | MCP tools | Present, off by default | Test-channel event, read and final | First live round trip 2026-12-24, 16:15:44 to 16:18:42 KST (2 min 58 s) |
+| `grokbot` | Home node runs `grok send` for agent calls only | `grok read` with request and final markers | Desktop gateway, no sidecar registration | Offline mock only | Not verified |
 | `muse` | None | None | Absent, registration gets 403 | No approved path. Remote connector support is unconfirmed | Not verified |
 
 Raise a level only after a real read and final in a test channel, and record the date and measured latency.

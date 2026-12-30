@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+mod grokbot;
 mod loopback;
 mod store;
 pub mod work;
@@ -83,6 +84,8 @@ struct Wake {
     service: String,
     text: String,
     #[serde(skip)]
+    grokbot: bool,
+    #[serde(skip)]
     deadline_at: DateTime<Utc>,
 }
 
@@ -91,6 +94,7 @@ enum WakeResult {
     Accepted,
     Rejected,
     Unknown,
+    AmbiguousReply,
 }
 
 #[derive(serde::Deserialize)]
@@ -106,6 +110,8 @@ struct Reply {
 enum Kind {
     Progress,
     Final,
+    #[serde(skip)]
+    GrokFinal,
 }
 
 pub fn install(config: &crate::config::Config, has_work: bool, postgres: bool) {

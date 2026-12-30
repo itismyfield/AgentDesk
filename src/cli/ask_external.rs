@@ -15,7 +15,11 @@ const UNFINISHED_EXIT: i32 = 75;
 pub(crate) struct AskExternalArgs {
     #[arg(long, help = "Calling agent id, listed in remote_agents.callers")]
     from: String,
-    #[arg(long, default_value = "dot", help = "External service to ask")]
+    #[arg(
+        long,
+        default_value = "dot",
+        help = "dot or grokbot (search and reading only)"
+    )]
     service: String,
     #[arg(
         long,
@@ -119,6 +123,12 @@ fn settled(call: &Value) -> Option<Result<Outcome, String>> {
         Some("registered" | "progress") => None,
         Some("final") if call["reply"].is_string() => Some(Ok(Outcome::Final)),
         Some("final") => Some(Err("the answer is no longer stored".into())),
+        Some("registration_failed") if call["service"] == "grokbot" => Some(Err(
+            "Grok Bot registration_failed. Check grok send/read, the signed-in desktop app and the idle AgentDesk bot.".into()
+        )),
+        Some("delivery_unknown") if call["service"] == "grokbot" => Some(Err(
+            "Grok Bot delivery_unknown: could not confirm delivery or match the answer. Check the conversation before sending again.".into()
+        )),
         state => Some(Err(format!(
             "the external agent did not answer: {}",
             state.unwrap_or("unknown state")

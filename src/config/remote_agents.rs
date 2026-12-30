@@ -87,8 +87,8 @@ impl RemoteAgentsConfig {
         ensure!(
             self.callers
                 .keys()
-                .all(|service| service == CALLABLE_SERVICE),
-            "remote_agents callers may only name the {CALLABLE_SERVICE} service"
+                .all(|service| matches!(service.as_str(), CALLABLE_SERVICE | "grokbot")),
+            "remote_agents callers may only name dot or grokbot"
         );
         for (principal, agents) in &self.inbound {
             ensure!(
@@ -201,8 +201,14 @@ mod tests {
         assert!(listed.may_call("asker", "dot"));
         assert!(!listed.may_call("stranger", "dot"));
         assert!(!listed.may_call("asker", "grokbot"));
+        let grok =
+            parse(serde_json::json!({"mailbox": mailbox, "callers": {"grokbot": ["asker"]}}));
+        grok.validate(true).unwrap();
+        assert!(grok.may_call("asker", "grokbot"));
+        assert!(!grok.may_call("asker", "dot"));
+        assert!(!grok.may_call("family", "grokbot"));
         for refused in [
-            serde_json::json!({"mailbox": mailbox, "callers": {"grokbot": ["asker"]}}),
+            serde_json::json!({"mailbox": mailbox, "callers": {"unknown": ["asker"]}}),
             serde_json::json!({"callers": {"dot": ["asker"]}}),
         ] {
             assert!(parse(refused).validate(true).is_err());
