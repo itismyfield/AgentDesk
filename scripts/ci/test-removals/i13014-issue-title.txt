@@ -1,0 +1,2 @@
+adk-engine services::api_friction::issues::tests::issue_body_evidence_formatting_stays_stable | removed | i13014-issue-title (landing train): test removed by the item, justification row restored at assembly
+adk-engine services::api_friction::issues::tests::issue_body_fallback_copy_stays_stable_without_evidence | removed | i13014-issue-title (landing train): test removed by the item, justification row restored at assembly
