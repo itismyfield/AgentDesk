@@ -14,6 +14,6 @@
   "src/services/skills_manifest_audit.rs": 1,
   "src/services/tui_prompt_dedupe/binding_context.rs": 1,
   "src/services/turn_cancel_finalizer.rs": 1,
-  "src/services/turn_orchestrator.rs": 2,
+  "src/services/turn_orchestrator.rs": 1,
   "src/services/turn_orchestrator/registry_purge.rs": 1
 }

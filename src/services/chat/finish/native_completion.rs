@@ -1,11 +1,14 @@
 use crate::db::session_transcripts::{
     PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind as Kind,
-    persist_ticketless_run_pg,
+    begin_ticketless_run_pg,
 };
 use crate::db::turns::{TerminalOutcome, TurnTokenUsage, completed_duration_ms};
 use crate::domain::ids::MessageId;
 use crate::domain::provider::ProviderKind;
-use crate::services::api_friction::extract_api_friction_reports;
+use crate::services::api_friction::{
+    ApiFrictionRecordContext, capture_api_friction_reports, extract_api_friction_reports,
+    extract_turn_reports, store_api_friction_reports,
+};
 use crate::services::chat::adk_session::build_namespaced_session_key;
 use crate::services::chat::finish::execution_context::ExecutionContext;
 use crate::services::chat::finish::transcript_lines::{WatcherToolState, process_watcher_lines};
@@ -373,7 +376,7 @@ pub(in crate::services::chat::finish) async fn persist_ticketless(
     let Some(closed_at) = payload.closed_at else {
         return Ok(());
     };
-    let body = extract_api_friction_reports(&payload.body).cleaned_response;
+    let friction = extract_turn_reports(&payload.body, &payload.events);
     let (turn_id, uuid, input) = if let Some((message, row, nonce)) = save.discord {
         let input = native::receipt_input(&opener).ok_or("native transcript input unavailable")?;
         let input = match input
@@ -423,15 +426,34 @@ pub(in crate::services::chat::finish) async fn persist_ticketless(
         agent_id: role.agent_id.as_deref(),
         provider: Some(provider.as_str()),
         user_message: &input,
-        assistant_message: &body,
+        assistant_message: if friction.cleaned_response.is_empty() && !friction.reports.is_empty() {
+            "NO_REPLY"
+        } else {
+            &friction.cleaned_response
+        },
         events: &payload.events,
         duration_ms: claude_transcript_line_timestamp(&opener)
             .map(|opened| (closed_at - opened).num_milliseconds()),
         turn_started_at_millis: None,
     };
-    persist_ticketless_run_pg(pool, entry, &uuid, closed_at, payload.usage)
+    let Some(mut tx) = begin_ticketless_run_pg(pool, entry, &uuid, closed_at, payload.usage)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(());
+    };
+    store_api_friction_reports(
+        &mut tx,
+        &ApiFrictionRecordContext {
+            channel_id: channel,
+            session_key: Some(&session_key),
+            provider: provider.as_str(),
+            turn_id: &turn_id,
+        },
+        &friction,
+    )
+    .await?;
+    tx.commit().await.map_err(|error| error.to_string())
 }
 
 async fn record_selector(
@@ -604,7 +626,7 @@ impl CompletionPayload {
         let started = self
             .codex_started
             .unwrap_or_else(|| MessageId::new(turn.user_msg_id).created_at());
-        let friction = extract_api_friction_reports(&self.body);
+        let friction = extract_turn_reports(&self.body, &self.events);
         let body = if friction.reports.is_empty() {
             &self.body
         } else {
@@ -660,6 +682,19 @@ impl CompletionPayload {
                 return Err("native completion transcript revision changed".into());
             }
         }
+        if (routine || !foreign) && self.source_digest.is_some() {
+            capture_api_friction_reports(
+                shared.pg_pool.as_ref(),
+                &ApiFrictionRecordContext {
+                    channel_id: turn.channel_id,
+                    session_key: turn.session_key.as_deref(),
+                    provider: turn.provider.as_str(),
+                    turn_id: &turn_id,
+                },
+                &friction,
+            )
+            .await?;
+        }
         if foreign {
             return Ok(());
         }
@@ -695,7 +730,7 @@ impl CompletionPayload {
                 end.session,
                 (end.outcome, self.closed_at),
                 self.usage,
-                current_actor.then_some(friction),
+                current_actor.then_some(friction.cleaned_response),
                 &self.events,
             )
             .await?;

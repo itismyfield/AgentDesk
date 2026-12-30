@@ -209,7 +209,7 @@ impl BotHandles {
     }
 }
 
-fn bot_names_match(registered: &str, requested: &str) -> bool {
+pub(in crate::services::chat) fn bot_names_match(registered: &str, requested: &str) -> bool {
     let registered = registered.trim();
     let requested = requested.trim();
     if registered == requested || registered.eq_ignore_ascii_case(requested) {

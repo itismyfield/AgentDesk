@@ -1,4 +1,4 @@
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 use crate::github::{
     CreatedIssue,
@@ -9,7 +9,6 @@ use crate::services::github_issue_creation::{
 };
 
 pub(super) const DEFAULT_API_FRICTION_REPO: &str = "itismyfield/AgentDesk";
-const API_FRICTION_MIN_REPEAT_COUNT: i64 = 2;
 const DEFAULT_PATTERN_LIMIT: i64 = 20;
 const MAX_ISSUE_EVIDENCE_ITEMS: i64 = 5;
 
@@ -36,7 +35,7 @@ where
     let mut errors = Vec::new();
     for pattern in load_pattern_candidates_pg(pool).await? {
         if let Err(error) = process_pattern_issue_pg(pool, &pattern, &create).await {
-            errors.push(format!("{}: {error}", pattern.fingerprint));
+            errors.push(error);
         }
     }
     if errors.is_empty() {
@@ -54,66 +53,70 @@ async fn process_pattern_issue_pg<F>(
 where
     F: std::future::Future<Output = Result<CreatedIssue, String>>,
 {
-    let evidence = load_pattern_evidence_pg(pool, &pattern.fingerprint).await?;
-    let issue = prepare_issue(pattern, evidence)?;
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let evidence = load_pattern_evidence_pg(&mut tx, &pattern.fingerprint).await?;
+    let mut hosts: Vec<String> = sqlx::query_scalar(
+        "SELECT hostname FROM worker_nodes WHERE hostname IS NOT NULL UNION SELECT instance_id FROM worker_nodes",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    hosts.push(adk_runtime::services::platform::hostname_short());
+    let issue = prepare_issue(pattern, evidence, &hosts)?;
+    if !claim_issue(&mut tx, pattern, &issue).await? {
+        return Ok(());
+    }
     let request = GitHubIssueCreateRequest::github_only(
         "api_friction_issue_processing",
         pattern.repo_id.clone(),
-        issue.clone(),
+        issue,
         "API-friction issue processing persists issue_url in api_friction_issues and intentionally skips announcement sync",
     );
     let created = create(request).await;
-    upsert_issue_row_pg(pool, pattern, issue.title(), issue.body(), created.as_ref()).await?;
+    sqlx::query(
+        "UPDATE api_friction_issues SET issue_number=$2, issue_url=$3, last_error=$4, updated_at=NOW()
+         WHERE fingerprint=$1",
+    )
+    .bind(&pattern.fingerprint)
+    .bind(created.as_ref().ok().map(|issue| issue.number))
+    .bind(created.as_ref().ok().map(|issue| &issue.url))
+    .bind(created.as_ref().err())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())?;
     created.map(|_| ())
 }
 
-async fn upsert_issue_row_pg(
-    pool: &PgPool,
+async fn claim_issue(
+    conn: &mut PgConnection,
     pattern: &ApiFrictionPattern,
-    title: &str,
-    body: &str,
-    outcome: Result<&CreatedIssue, &String>,
-) -> Result<(), String> {
+    issue: &PreparedIssue,
+) -> Result<bool, String> {
     sqlx::query(
         "INSERT INTO api_friction_issues (
-                fingerprint, repo_id, endpoint, friction_type, title, body, issue_number,
-                issue_url, event_count, first_event_at, last_event_at, last_error,
-                created_at, updated_at
-             ) VALUES (
-                $1, $2, $3, $4, $5, $6, $7,
-                $8, $9, $10::timestamptz, $11::timestamptz, $12,
-                NOW(), NOW()
-             )
-             ON CONFLICT(fingerprint) DO UPDATE SET
-                repo_id = excluded.repo_id,
-                endpoint = excluded.endpoint,
-                friction_type = excluded.friction_type,
-                title = excluded.title,
-                body = excluded.body,
-                issue_number = COALESCE(excluded.issue_number, api_friction_issues.issue_number),
-                issue_url = COALESCE(excluded.issue_url, api_friction_issues.issue_url),
-                event_count = excluded.event_count,
-                first_event_at = excluded.first_event_at,
-                last_event_at = excluded.last_event_at,
-                last_error = excluded.last_error,
-                updated_at = NOW()",
+            fingerprint, repo_id, endpoint, friction_type, title, body,
+            event_count, first_event_at, last_event_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9::timestamptz)
+         ON CONFLICT(fingerprint) DO UPDATE SET
+            title = EXCLUDED.title, body = EXCLUDED.body,
+            event_count = EXCLUDED.event_count, first_event_at = EXCLUDED.first_event_at,
+            last_event_at = EXCLUDED.last_event_at
+         WHERE NULLIF(btrim(api_friction_issues.issue_url), '') IS NULL",
     )
     .bind(&pattern.fingerprint)
     .bind(&pattern.repo_id)
     .bind(&pattern.endpoint)
     .bind(&pattern.friction_type)
-    .bind(title)
-    .bind(body)
-    .bind(outcome.ok().map(|issue| issue.number))
-    .bind(outcome.ok().map(|issue| issue.url.as_str()))
+    .bind(issue.title())
+    .bind(issue.body())
     .bind(pattern.event_count)
     .bind(&pattern.first_seen_at)
     .bind(&pattern.last_seen_at)
-    .bind(outcome.err())
-    .execute(pool)
+    .execute(conn)
     .await
-    .map(|_| ())
-    .map_err(|err| format!("upsert api_friction_issues: {err}"))
+    .map(|result| result.rows_affected() == 1)
+    .map_err(|err| format!("claim api_friction_issues: {err}"))
 }
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -129,13 +132,12 @@ struct ApiFrictionPattern {
     event_count: i64,
     first_seen_at: String,
     last_seen_at: String,
-    task_summary: Option<String>,
 }
 
 async fn load_pattern_candidates_pg(pool: &PgPool) -> Result<Vec<ApiFrictionPattern>, String> {
     sqlx::query_as(
         "SELECT p.*, l.endpoint, l.friction_type, l.docs_category, l.summary, l.workaround,
-                l.suggested_fix, COALESCE(l.repo_id, $3) AS repo_id, l.task_summary
+                l.suggested_fix, $2::text AS repo_id
          FROM (
              SELECT e.fingerprint,
                     COUNT(*)::BIGINT AS event_count,
@@ -145,9 +147,8 @@ async fn load_pattern_candidates_pg(pool: &PgPool) -> Result<Vec<ApiFrictionPatt
              LEFT JOIN api_friction_issues i ON i.fingerprint = e.fingerprint
              WHERE NULLIF(btrim(i.issue_url), '') IS NULL
              GROUP BY e.fingerprint
-             HAVING COUNT(*) >= $1
              ORDER BY event_count DESC, last_seen_at DESC
-             LIMIT $2
+             LIMIT $1
          ) p
          CROSS JOIN LATERAL (
              SELECT * FROM api_friction_events e
@@ -157,7 +158,6 @@ async fn load_pattern_candidates_pg(pool: &PgPool) -> Result<Vec<ApiFrictionPatt
          ) l
          ORDER BY p.event_count DESC, p.last_seen_at DESC",
     )
-    .bind(API_FRICTION_MIN_REPEAT_COUNT)
     .bind(DEFAULT_PATTERN_LIMIT)
     .bind(DEFAULT_API_FRICTION_REPO)
     .fetch_all(pool)
@@ -168,19 +168,16 @@ async fn load_pattern_candidates_pg(pool: &PgPool) -> Result<Vec<ApiFrictionPatt
 fn prepare_issue(
     pattern: &ApiFrictionPattern,
     evidence: Vec<PatternEvidence>,
+    hosts: &[String],
 ) -> Result<PreparedIssue, String> {
     let mut lines = vec![
         format!("- Endpoint/Surface: `{}`", pattern.endpoint),
         format!("- Friction type: `{}`", pattern.friction_type),
-        format!("- Repeated count: {}", pattern.event_count),
+        format!("- Reports: {}", pattern.event_count),
     ];
     if let Some(docs_category) = pattern.docs_category.as_deref() {
         lines.push(format!("- Docs category: `{docs_category}`"));
     }
-    if let Some(task_summary) = pattern.task_summary.as_deref() {
-        lines.push(format!("- Latest task: {}", task_summary));
-    }
-
     lines.extend([
         String::new(),
         "## Friction Pattern".to_string(),
@@ -218,11 +215,24 @@ fn prepare_issue(
         }
     }
 
+    let names = hosts
+        .iter()
+        .filter(|name| !name.trim().is_empty())
+        .map(|name| regex::escape(name))
+        .collect::<Vec<_>>();
+    let hosts = (!names.is_empty())
+        .then(|| regex::Regex::new(&format!("(?i){}", names.join("|"))))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let lines = lines
+        .into_iter()
+        .map(|line| public_text(&line, hosts.as_ref()))
+        .collect();
     IssueDraft {
         title: "API 사용 방법을 한 번에 찾을 수 있게 한다".into(),
-        summary: Some("반복해서 막힌 작업의 요청 방법과 예시를 안내한다.".into()),
+        summary: Some("신고한 작업의 요청 방법과 예시를 안내한다.".into()),
         background: format!(
-            "같은 API 사용 문제가 {}회 발생해 우회 방법을 찾아야 했다.",
+            "API 사용 중 우회 방법이 필요했다는 신고가 {}건 들어왔다.",
             pattern.event_count
         ),
         content: vec!["공식 안내에서 필요한 요청과 응답 예시를 함께 보여 준다.".into()],
@@ -244,8 +254,24 @@ struct PatternEvidence {
     summary: String,
 }
 
+fn public_text(line: &str, hosts: Option<&regex::Regex>) -> String {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)[0-9]{15,}|(?:host(?:name)?|machine|node|컴퓨터|호스트)[ =:]+[a-z0-9._-]+|(?:desktop|laptop)-[a-z0-9-]+|[a-z0-9.-]+[.](?:local|internal|lan)\b").unwrap()
+    });
+    let line = crate::utils::redact::redact_known_secrets(line);
+    let line = crate::domain::tool_summary::redact_token_prefixes(&line);
+    let line = crate::domain::tool_text::redact_sensitive_for_placeholder(&line);
+    let safe = PRIVATE.replace_all(&line, "***");
+    match hosts {
+        Some(hosts) => hosts.replace_all(&safe, "***").into_owned(),
+        None => safe.into_owned(),
+    }
+}
+
 async fn load_pattern_evidence_pg(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     fingerprint: &str,
 ) -> Result<Vec<PatternEvidence>, String> {
     sqlx::query_as(
@@ -257,7 +283,7 @@ async fn load_pattern_evidence_pg(
     )
     .bind(fingerprint)
     .bind(MAX_ISSUE_EVIDENCE_ITEMS)
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await
     .map_err(|err| format!("query api_friction evidence: {err}"))
 }
@@ -280,6 +306,146 @@ mod retention_pg_tests {
             .await
             .unwrap()
             .flatten()
+    }
+
+    #[tokio::test]
+    async fn first_report_publishes_once_across_replay_and_concurrent_workers_pg() {
+        use super::super::{
+            ApiFrictionRecordContext, capture_api_friction_reports, extract_turn_reports,
+        };
+        use crate::db::session_transcripts::{SessionTranscriptEvent, SessionTranscriptEventKind};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+            "friction_first",
+            "one issue",
+        )
+        .await;
+        let pool = db.connect_and_migrate().await;
+        let marker = format!(
+            "API_FRICTION: {}",
+            serde_json::json!({
+                "endpoint": "GET /api/sessions", "friction_type":"missing_endpoint",
+                "summary": "채널 123456789012345678 host=privatepc sample@example.invalid ghp_examplefixture",
+                "suggested_fix": "목록(채널, 프로바이더)".repeat(36),
+            })
+        );
+        let mut event = SessionTranscriptEvent::new(SessionTranscriptEventKind::Assistant);
+        event.content = marker.clone();
+        let mut tool = SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolResult);
+        tool.content = marker.replace("sessions", "tools");
+        let first = extract_turn_reports("완료\nAPI_FRICTION: {", &[tool, event]);
+        assert!(first.cleaned_response.contains("API_FRICTION: {"));
+        assert_eq!(first.parse_errors.len(), 1);
+        let calls = AtomicUsize::new(0);
+        let create = |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async {
+                Ok(CreatedIssue {
+                    number: 42,
+                    url: "url-42".into(),
+                })
+            }
+        };
+        for provider in ["claude", "codex", "antigravity"] {
+            let context = ApiFrictionRecordContext {
+                channel_id: 42,
+                session_key: None,
+                provider,
+                turn_id: provider,
+            };
+            let answer = extract_turn_reports(&marker, &[]);
+            let response = if provider == "claude" {
+                &first
+            } else {
+                &answer
+            };
+            capture_api_friction_reports(Some(&pool), &context, response)
+                .await
+                .unwrap();
+            capture_api_friction_reports(Some(&pool), &context, &answer)
+                .await
+                .unwrap();
+            if provider == "claude" {
+                assert!(
+                    process_candidates_pg(&pool, |_| async { Err("offline".into()) })
+                        .await
+                        .is_err()
+                );
+            }
+            let (a, b) = tokio::join!(
+                process_candidates_pg(&pool, create),
+                process_candidates_pg(&pool, create)
+            );
+            a.unwrap();
+            b.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+        let providers: Vec<String> =
+            sqlx::query_scalar("SELECT provider FROM api_friction_events ORDER BY provider")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(providers, ["antigravity", "claude", "codex"]);
+        let store =
+            crate::services::routines::store::RoutineStore::new_with_timezone_and_checkpoint_limit(
+                std::sync::Arc::new(pool.clone()),
+                "UTC",
+                4096,
+            );
+        let observations = store
+            .fetch_recent_run_observations(None, 50, 65536)
+            .await
+            .unwrap();
+        let repeated = observations
+            .iter()
+            .find(|item| item["source"] == "api_friction")
+            .unwrap();
+        assert_eq!(repeated["occurrences"], 3);
+        let body: String =
+            sqlx::query_scalar("SELECT body FROM api_friction_issues WHERE issue_url='url-42'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(body.contains("목록(채널, 프로바이더)"));
+        for private in [
+            "123456789012345678",
+            "privatepc",
+            "example.invalid",
+            "ghp_examplefixture",
+        ] {
+            assert!(!body.contains(private));
+        }
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn migration_links_only_historical_reports_to_the_tracking_issue_pg() {
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+            "friction_existing",
+            "historical reports",
+        )
+        .await;
+        let pool = db.connect_and_migrate().await;
+        exec(&pool, "INSERT INTO api_friction_events(id,fingerprint,endpoint,friction_type,summary,payload_json,created_at)
+            SELECT name,name,'/api','docs','example','{}',stamp::timestamptz FROM
+            (VALUES ('old','2026-12-19'),('new','2026-12-31')) AS data(name,stamp)").await;
+        exec(
+            &pool,
+            include_str!("../../../migrations/postgres/20261230203000_reported_api_friction.sql"),
+        )
+        .await;
+        assert!(
+            issue_url_of(&pool, "old")
+                .await
+                .unwrap()
+                .ends_with("/12963")
+        );
+        let pending = load_pattern_candidates_pg(&pool).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].fingerprint, "new");
+        pool.close().await;
+        db.drop().await;
     }
 
     #[tokio::test]
@@ -418,7 +584,6 @@ mod tests {
             event_count: 3,
             first_seen_at: "2026-05-07 00:00:00+00".to_string(),
             last_seen_at: "2026-05-07 00:03:00+00".to_string(),
-            task_summary: Some("latest task".to_string()),
         }
     }
 
@@ -454,11 +619,10 @@ mod tests {
     fn issue_body_fallback_copy_stays_stable_without_evidence() {
         let mut pattern = pattern();
         pattern.docs_category = None;
-        pattern.task_summary = None;
         pattern.workaround = None;
         pattern.suggested_fix = None;
 
-        let issue = prepare_issue(&pattern, Vec::new()).unwrap();
+        let issue = prepare_issue(&pattern, Vec::new(), &[]).unwrap();
         let (visible, body) = issue.body().split_once("<details>").unwrap();
         assert!(visible.contains("## 완료 기준"));
         assert!(!visible.contains(&pattern.endpoint));
@@ -499,12 +663,12 @@ mod tests {
                     summary: "runtime evidence".to_string(),
                 },
             ],
+            &[],
         )
         .unwrap();
         let (_, body) = issue.body().split_once("<details>").unwrap();
 
         assert!(body.contains("- Docs category: `kanban`"));
-        assert!(body.contains("- Latest task: latest task"));
         assert!(body.contains("- itismyfield/AgentDesk#1835: repo issue evidence"));
         assert!(body.contains("- card card-1: card evidence"));
         assert!(body.contains("- runtime observation: runtime evidence"));

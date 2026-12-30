@@ -36,24 +36,19 @@ fn parse_provider(raw: &str) -> AppResult<ProviderKind> {
         .ok_or_else(|| AppError::bad_request("invalid provider"))
 }
 
-fn parse_snowflake<T>(raw: &str, label: &str, constructor: impl FnOnce(u64) -> T) -> AppResult<T> {
-    let id = raw
-        .parse::<u64>()
-        .ok()
-        .filter(|id| *id > 0)
-        .ok_or_else(|| AppError::bad_request(format!("invalid {label}")))?;
-    Ok(constructor(id))
-}
-
 pub(crate) async fn delete_discord_message(
     State(state): State<AppState>,
     Path((channel_id_raw, message_id_raw)): Path<(String, String)>,
     Json(request): Json<DiscordE2eControlRequest>,
 ) -> AppResult<Reply> {
     let provider = parse_provider(&request.provider)?;
-    let channel_id = parse_snowflake(&channel_id_raw, "channel id", ChannelId::new)?;
+    let channel_id = channel_id_raw
+        .parse::<ChannelId>()
+        .map_err(|_| AppError::bad_request("invalid channel id"))?;
     require_allowed_channel(channel_id.get())?;
-    let message_id = parse_snowflake(&message_id_raw, "message id", MessageId::new)?;
+    let message_id = message_id_raw
+        .parse::<MessageId>()
+        .map_err(|_| AppError::bad_request("invalid message id"))?;
     let registry = state.health_registry.as_ref().ok_or_else(|| {
         AppError::new(
             StatusCode::SERVICE_UNAVAILABLE,
