@@ -49,7 +49,7 @@ fn switch_timeout() -> i32 {
     .unwrap_or(i32::MAX)
 }
 
-pub(super) fn worker_heartbeat_lease_secs() -> u64 {
+pub fn worker_heartbeat_lease_secs() -> u64 {
     crate::config::snapshot()
         .map(|config| config.cluster.lease_ttl_secs)
         .unwrap_or_else(|| crate::config::ClusterConfig::default().lease_ttl_secs)

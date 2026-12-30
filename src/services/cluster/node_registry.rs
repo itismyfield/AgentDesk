@@ -484,6 +484,7 @@ pub async fn channel_presence(
     pool: &PgPool,
     owner: &str,
     channel: u64,
+    lease_ttl_secs: u64,
 ) -> Result<Option<String>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT capabilities -> 'channel_presence' -> $2::text ->> 0
@@ -492,7 +493,7 @@ pub async fn channel_presence(
     )
     .bind(owner)
     .bind(channel.to_string())
-    .bind(super::intake_router_hook::worker_heartbeat_lease_secs() as i64)
+    .bind(i64::try_from(lease_ttl_secs).unwrap_or(i64::MAX))
     .fetch_optional(pool)
     .await
     .map(Option::flatten)
