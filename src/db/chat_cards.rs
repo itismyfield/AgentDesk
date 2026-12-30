@@ -28,10 +28,12 @@ pub async fn press(
 ) -> Result<bool, Error> {
     let won = sqlx::query(
         "UPDATE discord_chat_cards SET revision=revision+1,snapshot=$6,
-        pending_origin=$7::jsonb->>'origin_id',pending_user_id=$8,pending_payload=$7,
-        delivery_state=CASE WHEN $7 IS NULL THEN 'idle' ELSE 'pending' END
+        pending_origin=$7::jsonb->>'origin_id',pending_user_id=$8,pending_payload=$7::jsonb,
+        delivery_state=CASE WHEN $7::jsonb IS NULL THEN 'idle' ELSE 'pending' END
         WHERE card_token=$1 AND channel_id=$2 AND card_message_id=$3 AND provider=$4 AND revision=$5
         AND displayed_revision=revision AND status='active' AND expires_at>clock_timestamp()
+        AND ($7::jsonb->>'auto_continue' IS NULL OR NOT EXISTS (SELECT FROM discord_chat_cards
+            WHERE channel_id=$2 AND pending_payload->>'auto_continue'=$7::jsonb->>'auto_continue'))
         AND delivery_state IN ('idle','confirmed')",
     )
     .bind(token)

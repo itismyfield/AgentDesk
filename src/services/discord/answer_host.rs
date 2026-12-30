@@ -56,18 +56,6 @@ async fn rest_port(http: Arc<serenity::Http>) -> u64 {
     }
 }
 
-fn scoped_port(
-    http: Arc<serenity::Http>,
-    bot_id: u64,
-    scope: Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
-) -> Arc<GatewayPort> {
-    let port = GatewayPort::new(http, bot_id);
-    Arc::new(match scope {
-        Some(scope) => port.with_owner_scope(scope),
-        None => port,
-    })
-}
-
 impl GatewayHost {
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_alarms_for_test(&mut self, alarms: Arc<AlarmRouter>) {
@@ -144,16 +132,22 @@ impl HostIo for GatewayHost {
         #[cfg(any(test, feature = "test-support"))]
         let rest = self.rest.clone();
         async move {
+            let scoped_port = |http, bot_id| {
+                let mut port = GatewayPort::new(http, bot_id);
+                port.runtime = Arc::downgrade(&shared);
+                port.owner = scope;
+                Arc::new(port)
+            };
             #[cfg(any(test, feature = "test-support"))]
             if let Some(http) = rest {
                 let port = rest_port(Arc::clone(&http)).await;
-                return scoped_port(http, port, scope);
+                return scoped_port(http, port);
             }
             loop {
                 if let Some(ctx) = crate::services::chat::outbound::bot_http::context(&shared.http)
                 {
                     let bot_id = ctx.cache.current_user().id.get();
-                    return scoped_port(Arc::clone(&ctx.http), bot_id, scope);
+                    return scoped_port(Arc::clone(&ctx.http), bot_id);
                 }
                 tokio::time::sleep(POLL_INTERVAL).await;
             }
