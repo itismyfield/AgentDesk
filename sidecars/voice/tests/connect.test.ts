@@ -269,6 +269,23 @@ test('voice_waiting_phrase_plays_once_only_after_four_silent_seconds_and_goes_ro
   assert.deepEqual(f.played, [])
 })
 
+test('voice_unsure_stop_gets_no_waiting_phrase_even_after_a_restart', async t => {
+  const f = await room(t, seedPhrases)
+  for (const answer of ['stop', 'stop_speaking']) {
+    const ready = Promise.withResolvers<void>()
+    Object.assign(f.state, { answer, confidence: 0.4, reply: '무엇을 멈출까?', replyWait: ready.promise })
+    f.played.length = 0
+    await f.say('이제 그만해')
+    t.mock.timers.tick(20_000)
+    await setImmediate()
+    ready.resolve()
+    await setImmediate()
+    assert.deepEqual(f.played, ['무엇을 멈출까?'], answer)
+    await f.leave()
+    await f.restart()
+  }
+})
+
 test('voice_ready_answer_is_not_held_back_by_a_waiting_phrase', async t => {
   const f = await room(t, seedPhrases), ready = Promise.withResolvers<void>()
   await f.drain()
