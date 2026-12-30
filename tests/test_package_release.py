@@ -30,6 +30,19 @@ import install_runtime_assets as runtime_assets
 
 
 class CandidateGatewayTests(unittest.IsolatedAsyncioTestCase):
+    def test_agent_channel_follows_the_binary_during_upgrade_and_rollback(self):
+        channel = dict(id=candidate.CHANNEL, name="candidate")
+        agent = dict(provider="codex", channel=channel)
+        trial = mock.Mock(kind="codex", settings=dict(agents=[agent]))
+        with mock.patch.object(candidate, "write") as write:
+            for binary in (trial.previous, trial.candidate, trial.previous):
+                candidate.Trial.write_config(trial, binary)
+                saved, = write.call_args.args[1]["agents"]
+                if binary == trial.previous:
+                    self.assertEqual(saved, dict(provider="codex", channels={"codex": channel}))
+                else:
+                    self.assertEqual(saved, dict(provider="codex", channel=channel))
+
     async def test_upgrade_waits_for_recovery_before_first_turn(self):
         writer = dict(provider="codex", channel_id=candidate.CHANNEL, accepts=True)
         health = dict(version="1.2.3", db=True, providers=[dict(name="codex", connected=True)],

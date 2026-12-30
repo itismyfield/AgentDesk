@@ -393,7 +393,7 @@ mod command {
                 Some(command),
                 Some(&mut audit),
             );
-            let report = at_clear_request(floor, Box::pin(result)).await?;
+            let report = at_clear_request(floor, result).await?;
             audit.finish(&report).await;
             Ok(report)
         }

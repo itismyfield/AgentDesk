@@ -325,7 +325,7 @@ fn only_own_bot_posts_in_a_verified_thread_can_be_deleted_pg() {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             use crate::services::chat::{make_shared_data_for_tests_with_storage, outbound::test_rest};
             let mut config = crate::config::Config::default();
-            config.agents = serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channels: {claude: '41'}}]").unwrap();
+            config.agents = serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channel: {id: '41'}}]").unwrap();
             crate::config_live_reload::install(config);
             let f = fixture().await;
             let _rest = test_rest::install(f.http.clone());

@@ -112,7 +112,7 @@ pub async fn clear_channel_session_state(
     clear_source: &str,
 ) -> anyhow::Result<ClearReport> {
     let clear = clear_with_audit(&io, shared, provider, channel_id, Some(clear_source), None);
-    at_clear_request(clear_request_floor(), Box::pin(clear)).await
+    at_clear_request(clear_request_floor(), clear).await
 }
 
 async fn clear_with_audit(
@@ -513,7 +513,7 @@ pub(super) async fn clear_idle(
             partial = true;
         }
         let clear = settle(ready, Some(&mut audit));
-        let progress = at_clear_request(floor, Box::pin(clear))
+        let progress = at_clear_request(floor, clear)
             .await
             .map_err(|error| refused(id, error.0, partial))?;
         let mut report = ClearReport::from_native(&progress);

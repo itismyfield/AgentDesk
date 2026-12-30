@@ -20,8 +20,11 @@ pub fn clear_request_floor() -> u64 {
         .unwrap_or_else(|_| discord_floor_at(chrono::Utc::now()))
 }
 
-pub async fn at_clear_request<T>(floor: u64, clear: impl std::future::Future<Output = T>) -> T {
-    CLEAR_REQUEST.scope(floor, clear).await
+pub fn at_clear_request<T>(
+    floor: u64,
+    clear: impl std::future::Future<Output = T>,
+) -> impl std::future::Future<Output = T> {
+    CLEAR_REQUEST.scope(floor, Box::pin(clear))
 }
 
 pub async fn without_context_restore<T>(
