@@ -258,23 +258,23 @@ export function formatLoopSummary(finding: LoopFinding, tr: ObsTranslator): stri
   switch (finding.pattern) {
     case "same":
       return tr(
-        `${finding.tool} 동일 호출이 ${finding.count}회 연속 반복되고 있어요`,
+        `${finding.tool}: 같은 호출을 ${finding.count}번 연달아 했어요`,
         `${finding.tool} repeated identically ${finding.count} times in a row`,
       );
     case "contract":
       return tr(
-        `${finding.tool} 동일 인자 오류가 ${finding.count}회 연속 발생했어요`,
+        `${finding.tool}: 같은 인자 오류가 ${finding.count}번 연달아 났어요`,
         `${finding.tool} hit the same argument error ${finding.count} times`,
       );
     case "pingpong":
       return tr(
-        `최근 ${finding.count}회 도구 호출이 2가지 패턴만 왕복하고 있어요`,
+        `최근 도구 호출 ${finding.count}번이 같은 두 가지만 오가고 있어요`,
         `Last ${finding.count} tool calls are alternating between 2 patterns`,
       );
     case "rotation":
       return tr(
-        `최근 ${finding.count}회 도구 호출이 소수 패턴만 순환하고 있어요`,
-        `Last ${finding.count} tool calls are cycling through <=4 patterns`,
+        `최근 도구 호출 ${finding.count}번이 같은 몇 가지만 되풀이하고 있어요`,
+        `Last ${finding.count} tool calls are cycling through the same few patterns`,
       );
   }
 }

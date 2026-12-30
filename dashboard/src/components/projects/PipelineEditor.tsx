@@ -124,17 +124,17 @@ export default function PipelineEditor({ project, locked, isKo, tr }: { project:
       {failure}
       <div className="sticky top-0 z-10 flex min-w-0 flex-wrap items-center gap-2 bg-[var(--bg)] py-2">
         <Button disabled={blocked || !draft || unnamed || incomplete} loading={busy} onClick={() => { if (draft) save.mutate(draft); }}>{tr("저장", "Save")}</Button>
-        <Button variant="secondary" disabled={!draft || busy} onClick={() => { setDraft(null); setNotice(null); }}>{tr("되돌리기", "Discard")}</Button>
+        <Button variant="secondary" disabled={!draft || busy} onClick={() => { setDraft(null); setNotice(null); }}>{tr("초안 버리기", "Discard draft")}</Button>
         <Cap>{tr(`${shown.revision}번째 정의`, `Revision ${shown.revision}`)} · {savedBy(shown, formatRelativeTime(Date.parse(shown.created_at), isKo))}</Cap>
         <Cap>{tr("아래 점을 다른 상자로 끌어 이어요. 점선은 실패할 때 돌아갈 길이에요.", "Drag the bottom dot to another step. Dashed lines show where failures go.")}</Cap>
         {draft && blocked && !changed && <Cap>{tr("서버에서 편집 가능 여부를 확인할 때까지 초안만 유지해요.", "Your draft stays here until the server confirms you can edit.")}</Cap>}
-        {unnamed || incomplete ? <p role="alert" className="m-0 text-[13px] text-[var(--err-fg)]">{unnamed ? "단계 이름을 적어 주세요." : "합격 기준을 적어 주세요."}</p> : null}
+        {unnamed || incomplete ? <p role="alert" className="m-0 text-[13px] text-[var(--err-fg)]">{unnamed ? tr("단계 이름을 적어 주세요.", "Name every stage.") : tr("합격 기준을 적어 주세요.", "Fill in the pass criteria.")}</p> : null}
         {notice && <div role={notice.bad ? "alert" : "status"} className="text-[13px] leading-5" style={{ color: notice.bad ? "var(--err-fg)" : "var(--fg-dim)" }}>
           {notice.text} {errors.get("")}
         </div>}
       </div>
       {latest ? <div className="grid min-w-0 gap-2">
-        <Cap>{tr(`서버는 ${query.data.revision}번째 정의예요. 초안을 되돌리면 새 정의가 열려요.`, `The server is on revision ${query.data.revision}. Discard your draft to open it.`)}</Cap>
+        <Cap>{tr(`서버는 ${query.data.revision}번째 정의예요. 초안을 버리면 새 정의가 열려요.`, `The server is on revision ${query.data.revision}. Discard your draft to open it.`)}</Cap>
         <StageChanges earlier={base.stages} stages={latest} tr={tr} />
       </div> : null}
       <PipelineDraftCanvas def={def} options={options} counts={counts} errors={errors} selected={selected}

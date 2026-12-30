@@ -107,7 +107,7 @@ export default function AgentPromptEditor({
       {masked ? (
         <div role="alert" data-testid="prompt-mask-warning" className="flex min-w-0 items-start gap-2 rounded-(--r-md) border border-[color-mix(in_oklch,var(--err)_50%,var(--line))] bg-[color-mix(in_oklch,var(--err)_10%,var(--bg-2))] px-3 py-2 text-xs leading-5 text-(--fg)">
           <ShieldAlert size={15} aria-hidden className="mt-0.5 shrink-0 text-(--err)" />
-          <span>{tr("본문에 마스킹 문자열(***)이 포함되어 있어요. 프롬프트 화면에서 복사했다면 실제 값을 ***로 덮어쓰지 않는지 확인해 주세요.", "Prompt contains masked placeholders (***). Verify you are not overwriting real values with *** from a copied prompt.")}</span>
+          <span>{tr("본문에 가려진 값(***)이 있어요. 이대로 저장하면 실제 값이 ***로 바뀔 수 있어요.", "The prompt contains masked values (***). Saving may replace the real values with ***.")}</span>
         </div>
       ) : null}
 

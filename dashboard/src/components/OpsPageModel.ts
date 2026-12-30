@@ -160,7 +160,7 @@ export function buildBottlenecks(data: HealthResponse, isKo: boolean): Bottlenec
       label: tr("AI 서비스 연결 끊김", "Provider disconnects"),
       count: disconnectedProviders,
       severity: disconnectedProviders >= 2 ? "danger" : "warning",
-      detail: tr("연결이 끊긴 AI 서비스 수예요.", "Providers that are disconnected."),
+      detail: "",
     });
   }
 
@@ -170,7 +170,7 @@ export function buildBottlenecks(data: HealthResponse, isKo: boolean): Bottlenec
       label: tr("재시작 대기", "Restart pending"),
       count: restartPendingProviders,
       severity: restartPendingProviders >= 2 ? "danger" : "warning",
-      detail: tr("재시작을 기다리는 AI 서비스 수예요.", "Providers waiting for a restart."),
+      detail: "",
     });
   }
 
