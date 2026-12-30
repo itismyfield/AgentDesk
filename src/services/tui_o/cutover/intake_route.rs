@@ -42,10 +42,10 @@ pub fn remote_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
     super::with_boot_channels(|snapshot| remote_in(snapshot?, provider, channel))
 }
 
-pub(crate) fn relay_executor(channel: u64) -> Option<String> {
+pub(crate) fn current_executor(channel: u64) -> Option<String> {
     let permit = super::with_boot_channels(|boot| boot?.execution(channel)?.permit.ok())?;
     permit.gate().current().epoch()?;
-    super::relayed(channel).then(|| permit.executor.clone())
+    Some(permit.executor.clone())
 }
 
 pub fn configured_home(provider: &str, channel: u64) -> Option<(u64, String, bool)> {
@@ -102,7 +102,7 @@ pub async fn routed_home_ready(
         return false;
     }
     if !configured_home(provider, channel).is_some_and(|(policy, home, _)| {
-        parent == policy && (home == target || relay_executor(channel).as_deref() == Some(target))
+        parent == policy && (home == target || current_executor(channel).as_deref() == Some(target))
     }) {
         return false;
     }
