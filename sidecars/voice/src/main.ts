@@ -237,7 +237,7 @@ export async function startAssistant(env: NodeJS.ProcessEnv, gateway = discord, 
       try {
         const timing = db.prepare(`SELECT end_ms,asr_ms,classified_ms,text_ms,sound_ms,reason FROM voice_answers
           JOIN voice_log USING(ref) WHERE call=? ORDER BY voice_log.rowid`).all(budget.callId)
-        owed = departed && !denied && !!db.prepare("SELECT 1 FROM recent_voice_requests WHERE state IN ('accepted','held') AND created>voice_now()-86400").get()
+        owed = departed && !denied && !!db.prepare("SELECT 1 FROM recent_voice_requests WHERE state IN ('accepted','held','judging') AND created>voice_now()-86400").get()
         return { failures, limitReached, totals: budget.totals(), usage: budget.usage(), timing }
       } finally { db.close() }
     })
