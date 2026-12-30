@@ -40,7 +40,9 @@ const held = (to: string, name = '일') => (to === self ? '내가 맡은 ' : to 
 
 function aloud(text: string, to: string) {
   const own = !to || to === self
-  return text.replace(/\[([^\]\n]+)\]\([^)\n]*\)/g, '$1').replace(/^\s*(?:[-*+•]|#{1,6}|>)\s+/gm, '').replace(/[*`#~|]|\p{Extended_Pictographic}|\uFE0F/gu, '')
+  return text.replace(/\[([^\]\n]+)\]\([^)\n]*\)/g, '$1').replace(/^\s*(?:[-*+•]|#{1,6}|>)\s+/gm, '')
+    .replace(/[*`#|]|\p{Extended_Pictographic}|\uFE0F/gu, '')
+    .replace(/(?<=\d)[ \t]*~[ \t]*(?=\d)/g, '에서 ').replace(/~/g, '')
     .replace(/(?<![\p{L}\p{N}])(?:제|저의|내|나의)(?=\s+(?:추정|추측|생각|판단|의견|짐작|해석|결론|예상|계산))/gu, own ? '내' : to + '의')
     .replace(/(?<![\p{L}\p{N}])(?:제가|내가)(?=\s)/gu, own ? '내가' : to + (batchim(to) ? '이' : '가'))
     .replace(/(?<![\p{L}\p{N}])저는(?=\s)/gu, own ? '나는' : to + (batchim(to) ? '은' : '는'))

@@ -1,19 +1,24 @@
 use axum::{
     Json,
     extract::{Path, Query, State, rejection::JsonRejection},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::AppState;
 use super::agents_remote_requests::{RemoteRequest, exchange};
+use super::agents_turn_deliver::card::handoff_owner;
 use super::auth::HumanInputCaller;
 use super::respond::{Reply, fail, turn_pool};
+use crate::config::session_hosts::local_node;
+use crate::domain::provider::ProviderKind;
 use crate::services::agents::delegation::delegated_channel;
 use crate::services::agents::input_result::{
     InputResult, MAX_ORIGIN_ID_LEN, lookup, origin_channels, terminal_details,
 };
+use crate::services::session_forwarding as forward;
+use crate::services::session_host::thread_host::execution_for;
 
 const CONTRACT: &str = "input-result-v1";
 
@@ -28,6 +33,7 @@ pub async fn input_result(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<InputResultQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, Reply> {
     let origin = query.origin_id.as_deref().map(str::trim).unwrap_or("");
     if origin.is_empty() {
@@ -37,6 +43,10 @@ pub async fn input_result(
         return Err(fail(StatusCode::BAD_REQUEST, "origin_id_too_long"));
     }
     let pool = turn_pool(state.pg_pool_ref())?;
+    let mut ctx = forward::ForwardCallerContext::from(&state);
+    ctx.cluster_instance_id = ctx.cluster_instance_id.or_else(local_node);
+    let local = ctx.cluster_instance_id.as_deref();
+    forward::enforce_receiver_fence(&headers, local, local)?;
     let unavailable = || fail(StatusCode::SERVICE_UNAVAILABLE, "input_result_unavailable");
     let id = if id == "auto" {
         crate::services::agents::delegation::bound_worker(pool, origin)
@@ -59,18 +69,69 @@ pub async fn input_result(
     if !channels.is_empty()
         && let Some(result) = lookup(pool, &id, origin, &channels).await.map_err(failed)?
     {
-        return result_body(pool, &id, origin, result)
-            .await
-            .map(Json)
-            .map_err(|error| {
-                tracing::warn!(agent_id = %id, %error, "input result answer read failed");
-                unavailable()
-            });
+        let body = result_body(pool, &id, origin, result).await;
+        return body.map(Json).map_err(failed);
     }
-    Err((
+    let missing = (
         StatusCode::NOT_FOUND,
         Json(json!({"ok": false, "contract": CONTRACT, "error": "origin_not_found"})),
-    ))
+    );
+    if forward::is_forwarded_request(&headers) {
+        return Err(missing);
+    }
+    let unknown = |reason: &str| {
+        let (status, Json(mut body)) = unavailable();
+        body["reason"] = json!(reason);
+        (status, Json(body))
+    };
+    let mut owners = std::collections::BTreeSet::new();
+    let channel_ids: Vec<_> = channels.iter().map(|c| c.channel_id.to_string()).collect();
+    for (c, raw) in channels.iter().zip(&channel_ids) {
+        if delegated.is_some_and(|target| target.id != c.channel_id) {
+            continue;
+        }
+        let owner = handoff_owner(&ctx, pool, &id, &c.provider, raw)
+            .await
+            .map_err(|_| unknown("owner_unavailable"))?
+            .or_else(|| {
+                let provider = ProviderKind::from_str_or_unsupported(&c.provider);
+                execution_for(c.channel_id, &provider)
+                    .endpoint()
+                    .map(|e| e.execution_node)
+            });
+        owners.extend(owner.filter(|node| Some(node.as_str()) != local));
+    }
+    let Some(owner) = owners.first() else {
+        return Err(missing);
+    };
+    if owners.len() > 1 {
+        return Err(unknown("owner_ambiguous"));
+    }
+    let resolution = forward::resolve_forward_target(&ctx, Some(owner), pool).await;
+    let forward::ForwardResolution::Forward(peer) = resolution else {
+        return Err(unknown("owner_unavailable"));
+    };
+    let agent = forward::encode_path_segment(&id);
+    let path = format!("/api/agents/{agent}/input-result");
+    let request = forward::trusted_request(&ctx, &peer, reqwest::Method::GET, &path)
+        .map_err(|_| unknown("owner_unavailable"))?
+        .query(&[("origin_id", origin)]);
+    let (status, Json(body)) = forward::forward_json_response(request, "input-result", &peer).await;
+    if status == StatusCode::OK
+        && body["ok"] == true
+        && body["contract"] == CONTRACT
+        && body["agent_id"] == id
+        && body["origin_id"] == origin
+        && channel_ids
+            .iter()
+            .any(|raw| body["channel_id"] == raw.as_str())
+    {
+        Ok(Json(body))
+    } else if status == StatusCode::NOT_FOUND && body["error"] == "origin_not_found" {
+        Err(missing)
+    } else {
+        Err(unknown("owner_unavailable"))
+    }
 }
 
 pub async fn remote_request(
