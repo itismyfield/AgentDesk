@@ -667,6 +667,13 @@ export type HomeHealth = HealthResponse & {
   startup_degraded_reasons?: string[];
 };
 
+export function onlyMissingBots(health: HomeHealth | null): boolean {
+  return health?.status === "unhealthy" && health.db !== false &&
+    !health.providers?.length && !health.startup_degraded_reasons?.length &&
+    !health.mailbox_observation_failures?.length && (health.queue_depth ?? 0) < 3 &&
+    health.degraded_reasons?.length === 1 && health.degraded_reasons[0] === "no_providers_registered";
+}
+
 export interface HomeMementoStatus {
   connected: boolean;
   status?: "connected" | "disconnected" | "unknown" | "unconfigured";
@@ -688,10 +695,11 @@ function uptimeText(seconds: number, tr: Tr): string {
   return tr(`${minutes}분째`, `up ${minutes}m`);
 }
 
-export function buildSystemRows({ health, healthFailed, memento, tr }: {
+export function buildSystemRows({ health, healthFailed, memento, setupLabel, tr }: {
   health: HomeHealth | null;
   healthFailed: boolean;
   memento?: HomeMementoStatus | null;
+  setupLabel?: string;
   tr: Tr;
 }): SystemRow[] {
   const unknown = tr("확인 불가", "Unknown");
@@ -700,7 +708,7 @@ export function buildSystemRows({ health, healthFailed, memento, tr }: {
   const serverTone: HomeTone = status === "healthy" ? "ok" : status === "degraded" ? "warn" : status === "unhealthy" ? "err" : "neutral";
   const statusWord = status === "healthy" ? tr("정상", "Healthy") : status === "degraded" ? tr("주의", "Degraded") : status === "unhealthy" ? tr("장애", "Unhealthy") : status;
   const server = health
-    ? join(statusWord, detail?.uptime_secs != null && uptimeText(detail.uptime_secs, tr))
+    ? join(setupLabel ?? statusWord, detail?.uptime_secs != null && uptimeText(detail.uptime_secs, tr))
     : healthFailed ? unknown : tr("확인 중", "Checking");
 
   const providers = detail?.providers ?? [];
@@ -708,7 +716,7 @@ export function buildSystemRows({ health, healthFailed, memento, tr }: {
   const discord: Pick<SystemRow, "value" | "tone"> = !detail
     ? { value: unknown, tone: "neutral" }
     : providers.length === 0
-      ? { value: tr("연결된 봇 없음", "No bots"), tone: "err" }
+      ? { value: tr("연결된 봇 없음", "No bots"), tone: setupLabel ? "neutral" : "err" }
       : connected === providers.length
         ? { value: tr(`${connected}개 연결`, `${connected} connected`), tone: "ok" }
         : { value: tr(`${connected}/${providers.length}개 연결`, `${connected}/${providers.length} connected`), tone: connected === 0 ? "err" : "warn" };
@@ -723,7 +731,7 @@ export function buildSystemRows({ health, healthFailed, memento, tr }: {
 
   const queueDepth = detail?.mailbox_observation_failures?.length ? null : detail?.queue_depth;
   return [
-    { key: "server", label: tr("서버", "Server"), value: server, tone: serverTone },
+    { key: "server", label: tr("서버", "Server"), value: server, tone: setupLabel ? "info" : serverTone },
     { key: "discord", label: tr("Discord 봇", "Discord bots"), ...discord },
     { key: "memento", label: "Memento", ...mementoRow },
     {
