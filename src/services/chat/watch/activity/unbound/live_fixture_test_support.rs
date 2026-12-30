@@ -106,7 +106,8 @@ impl Rig {
         nonce: &str,
     ) {
         use crate::db::dispatched_sessions::hosted_execution::{
-            HostedLocation, test_support::record,
+            HostedLocation,
+            test_support::{record, seed_session_row_for_provider},
         };
         let endpoint = crate::config::session_hosts::core_endpoint(self.channel.get()).unwrap();
         let owner = HostedOwner {
@@ -131,20 +132,15 @@ impl Rig {
         });
         let key =
             adk_session::build_namespaced_session_key(&self.shared.token_hash, provider, name);
-        crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed(
-            self.shared.pg_pool.as_ref().unwrap(),
+        seed_session_row_for_provider(
+            self.pool(),
             &key,
             self.channel.get(),
             &self.shared.token_hash,
+            provider.as_str(),
             Some(serde_json::to_value(execution).unwrap()),
         )
         .await;
-        sqlx::query("UPDATE sessions SET provider = $1 WHERE session_key = $2")
-            .bind(provider.as_str())
-            .bind(&key)
-            .execute(self.pool())
-            .await
-            .unwrap();
         crate::services::tui_prompt_dedupe::admit_hosted_execution(name, nonce);
     }
     async fn seed_retired(&self) {

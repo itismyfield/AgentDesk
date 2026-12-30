@@ -188,7 +188,8 @@ mod desk {
     ) {
         use crate::config::session_hosts::force_config_for_test;
         use crate::db::dispatched_sessions::hosted_execution::{
-            HostedOwner, HostedState, test_support::record,
+            HostedOwner, HostedState,
+            test_support::{record, seed_session_row_for_provider},
         };
         use crate::services::session_host::registry::session_core_rig_tests::{
             FakeCore, boot_config,
@@ -252,10 +253,9 @@ mod desk {
             let name = provider.build_tmux_session_name(&format!("s1e-{id}"));
             let _turn = if pending { None } else { Some(rig.bind_transcript(&provider, &path).await) };
             let nonce = if pending {
-                use crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_hashed;
                 let hash = &rig.shared.token_hash;
                 let key = adk_session::build_namespaced_session_key(hash, &provider, &name);
-                seed_session_row_hashed(rig.pool(), &key, id, hash, None).await;
+                seed_session_row_for_provider(rig.pool(), &key, id, hash, provider.as_str(), None).await;
                 crate::services::tmux_common::spawn_markers::write_spawn_nonce(&name).unwrap()
             } else {
                 hosted_listing(&name).unwrap().0
