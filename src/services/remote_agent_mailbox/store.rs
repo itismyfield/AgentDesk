@@ -140,7 +140,7 @@ pub async fn ask(pool: &PgPool, question: Question<'_>) -> Result<Call, Error> {
          (request_id,caller_agent_id,service,home_node,mailbox,request_text,input_digest,
           accepted_at,deadline_at,state,settled_at,terminal_digest)
          SELECT $1,$2,$3,$4,$5,$6,$7,statement_timestamp(),
-                statement_timestamp()+CASE WHEN $3='pickle' THEN INTERVAL '2 hours' ELSE INTERVAL '600 seconds' END,
+                statement_timestamp()+CASE WHEN $3='pickle' THEN INTERVAL '40 minutes' ELSE INTERVAL '600 seconds' END,
                 CASE WHEN $9 THEN 'registration_failed' ELSE 'registered' END,
                 CASE WHEN $9 THEN statement_timestamp() END, CASE WHEN $9 THEN 'node_offline' END
          WHERE NOT $9 OR NOT EXISTS (SELECT 1 FROM remote_agent_requests
@@ -1241,6 +1241,7 @@ fi
             Error::Denied
         );
         let pickup = Uuid::new_v4();
+        let before_ask = Utc::now();
         let waiting = ask(
             &pool,
             Question {
@@ -1251,7 +1252,8 @@ fi
         .await
         .unwrap();
         assert_eq!(waiting.state, "waiting_for_pickup");
-        assert!(waiting.deadline_at > Utc::now() + chrono::Duration::hours(1));
+        let accepted_at = waiting.deadline_at - chrono::Duration::minutes(40);
+        assert!((before_ask..=Utc::now()).contains(&accepted_at));
         loopback::pump(&pool, &mailbox).await.unwrap();
         assert!(observed.lock().unwrap().contains(&json!({
             "request_id": pickup, "service": "pickle", "text": "read",
