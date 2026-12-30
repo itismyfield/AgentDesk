@@ -2280,7 +2280,7 @@ async fn recovery_leaves_a_watched_autonomous_journal_alone_pg() {
     use crate::domain::provider::ProviderKind;
     use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
     use crate::services::chat::agy_delivery::boot_recovery::{RecoveryScope, recover_pending};
-    use crate::services::chat::agy_delivery::record_custody_scan;
+    use crate::services::chat::agy_delivery::{has_clear_work, record_custody_scan};
     use crate::services::tui_o::cutover::test_override;
     use std::future::ready;
 
@@ -2328,6 +2328,8 @@ async fn recovery_leaves_a_watched_autonomous_journal_alone_pg() {
         until(|| stream.open_journals() == 1).await;
         recover().await;
         assert_eq!(stream.open_journals(), 1);
+        assert!(has_clear_work(&root, CHANNEL, "claude").unwrap());
+        assert!(!has_clear_work(&root, CHANNEL, "antigravity").unwrap());
         stream.agent.over().await;
         until(|| stream.sealed().is_some()).await;
         assert_eq!(stream.sealed().unwrap().0, "working");
