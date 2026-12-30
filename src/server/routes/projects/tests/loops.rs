@@ -408,10 +408,19 @@ async fn wake_worker(world: &World) {
 
 #[cfg(target_os = "linux")]
 async fn wake_engine(world: &World, engine: Engine) {
+    run_engine_until(world, engine, std::future::ready(())).await;
+}
+
+#[cfg(target_os = "linux")]
+async fn run_engine_until<T: Send>(
+    world: &World,
+    engine: Engine,
+    observed: impl Future<Output = T> + Send,
+) -> T {
     use futures::stream;
     let (done, received) = tokio::sync::oneshot::channel();
     let wake = stream::once(async move {
-        let _ = done.send(());
+        let _ = done.send(observed.await);
         std::future::pending::<()>().await
     });
     let work = crate::services::project_engine::planner::runner_loop(

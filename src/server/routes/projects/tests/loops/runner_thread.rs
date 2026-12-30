@@ -492,10 +492,8 @@ async fn resume_thread(fail_activation: bool) {
     }
     crate::services::cluster::node_registry::bootstrap(&config, Some(world.site.pool.clone()))
         .await;
-    let worker = Box::pin(wake_engine(
-        &world,
-        tick_engine(&world, Some(registry.clone())),
-    ));
+    let engine = tick_engine(&world, Some(registry.clone()));
+    let worker = Box::pin(wake_engine(&world, engine.clone()));
     let writer = poll_within(
         async || start_writer().ok_or_else(|| "no thread writer".to_string()),
         WAIT_CAP,
@@ -520,12 +518,6 @@ async fn resume_thread(fail_activation: bool) {
             .unwrap()
             .is_empty()
     );
-    install();
-    wake_engine(&world, tick_engine(&world, Some(registry.clone()))).await;
-    let resumed = world.runs(&item).await;
-    assert_eq!(resumed.len(), 2);
-    assert_eq!(resumed[1]["id"], runs[1]["id"]);
-    assert_eq!(resumed[1]["evidence"]["thread_id"], thread);
     poll_within(
         async || {
             host::channel_accepts(child)
@@ -542,17 +534,21 @@ async fn resume_thread(fail_activation: bool) {
         store.read_init(child).unwrap().unwrap().policy_parent,
         Some(PARENT)
     );
-    let received = poll_within(
+    install();
+    let initialization = poll_within(
         async || {
-            let line = std::fs::read_to_string(&started)
-                .map_err(|e| format!("{e}: {}", resumed[1]["evidence"]["error"]))?;
+            let line = std::fs::read_to_string(&started).map_err(|e| e.to_string())?;
             serde_json::from_str::<Value>(&line).map_err(|e| e.to_string())
         },
         WAIT_CAP,
         "Claude process start",
-    )
-    .await
-    .unwrap();
+    );
+    let received = Box::pin(run_engine_until(&world, engine, initialization)).await;
+    let resumed = world.runs(&item).await;
+    assert_eq!(resumed.len(), 2);
+    assert_eq!(resumed[1]["id"], runs[1]["id"]);
+    assert_eq!(resumed[1]["evidence"]["thread_id"], thread);
+    let received = received.unwrap_or_else(|e| panic!("{e}: {}", resumed[1]["evidence"]["error"]));
     assert_eq!(received["method"], "initialize");
     writer.stop_and_join().await.unwrap();
     world.site.close().await;
