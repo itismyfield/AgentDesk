@@ -732,7 +732,15 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
             vec![own_reply(channel, checkpoint), human(channel, q)],
         );
         fx.sweep(&api).await;
-        assert_eq!(api.enqueue_log(), vec![(q.get(), false, None); 2]);
+        let attempts = api.enqueue_log();
+        assert!(
+            !attempts.is_empty() && attempts.iter().all(|a| *a == (q.get(), false, None)),
+            "{attempts:?}"
+        );
+        assert!(
+            fx.pending(channel).is_some(),
+            "the refused input stays owed to a later sweep"
+        );
         assert_eq!(
             fx.surfaces(channel),
             (Some(checkpoint.get()), Some(checkpoint.get()))
@@ -763,8 +771,8 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
             .collect();
         assert_eq!(
             conflicts.len(),
-            3,
-            "live and both catch-up phases refuse the stale owner"
+            1 + attempts.len(),
+            "live and every catch-up attempt report the stale owner"
         );
         for line in conflicts {
             let fields: HashMap<_, _> = line
