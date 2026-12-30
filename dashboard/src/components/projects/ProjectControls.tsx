@@ -80,7 +80,7 @@ export default function ProjectControls({ project, tr, connected, online, locked
         return show(tr("응답을 받지 못해 적용 여부를 확인할 수 없어요. 최신 상태를 확인하세요.", "Response lost. Check the latest state before acting again."));
       }
       if ("fields" in attempt.change) select("");
-      show(error ? tr("응답 유실 후 적용을 확인했어요.", "Change confirmed after a lost response.") : tr("요청을 반영했어요.", "Request accepted."));
+      show(error ? tr("서버 응답은 놓쳤지만 변경은 적용됐어요.", "The response was lost, but the change was applied.") : tr("요청을 반영했어요.", "Request accepted."));
     },
   });
   const busy = write.isPending || !!connecting;

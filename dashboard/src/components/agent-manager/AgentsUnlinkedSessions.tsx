@@ -159,8 +159,8 @@ function AgentsUnlinkedSessionList({
     <div data-testid="agents-sessions" className="flex min-w-0 flex-col gap-3">
       <Cap className="block">
         {tr(
-          "에이전트에 붙지 않은 채 열려 있는 세션이에요. 줄을 누르면 실시간 출력이 보이고, 멈춘 응답은 바로 정리할 수 있어요.",
-          "Open sessions no agent owns. Open a row to preview live output; stale turns can be reconciled here.",
+          "에이전트와 연결되지 않은 채 열려 있는 세션이에요.",
+          "Open sessions that no agent owns.",
         )}
       </Cap>
       {primarySessions.length > 0 ? renderRows(primarySessions) : null}
