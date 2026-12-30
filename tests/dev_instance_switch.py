@@ -69,7 +69,7 @@ class Switch:
         self.times = {}
 
     def connect(self, restart=None):
-        admitted = driver.admit(self.base, self.instance, deadline)
+        admitted = driver.admit(self.base, self.instance, deadline, acp_agents=True)
         manifest = admitted.manifest
         require(all(p + "_login" in manifest for p in (C, X)), "login")
         url = manifest["api"]["self_url"]
