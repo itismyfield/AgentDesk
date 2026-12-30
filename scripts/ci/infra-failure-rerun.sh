@@ -630,9 +630,9 @@ run_classifier() {
         independent_failures=$((independent_failures + 1))
       fi
       worker_entries+=("$worker_index")
-    elif [[ "$job_class" == infra-timeout ]]; then
+    elif [[ "$job_class" == infra-timeout || "$job_class" == infra-unrelated || "$job_class" == infra-no-steps ]]; then
       worker_job_ids+=("$job_id")
-    elif [[ "$job_name" != "CI required" && "$job_name" != "Win32 build-token required context" ]]; then
+    elif [[ "$job_name" != "CI required" && "$job_name" != "Win32 build-token required context" && "$job_name" != "Rust tests evidence" ]]; then
       independent_failures=$((independent_failures + 1))
     fi
 
