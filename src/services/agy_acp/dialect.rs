@@ -279,6 +279,21 @@ impl Dialect {
         }
     }
 
+    pub(super) fn launched_input(self, input: &Value) -> Option<Value> {
+        if self != Self::Codex {
+            return None;
+        }
+        let words = shlex::split(input["command"].as_str()?)?;
+        let [shell, flag, command] = <[String; 3]>::try_from(words).ok()?;
+        let shell = shell.rsplit('/').next()?;
+        if !matches!(shell, "sh" | "bash" | "zsh" | "dash") || !matches!(&*flag, "-c" | "-lc") {
+            return None;
+        }
+        let mut input = input.clone();
+        input["command"] = command.into();
+        Some(input)
+    }
+
     pub(super) fn sent_by_subagent(self, update: &Value) -> bool {
         self == Self::Claude && update["_meta"]["claudeCode"]["parentToolUseId"].is_string()
     }
