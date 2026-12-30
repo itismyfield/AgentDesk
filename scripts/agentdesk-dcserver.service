@@ -14,3 +14,4 @@ StandardError=append:%h/.adk/release/logs/dcserver.launchd.stderr.log
 
 [Install]
 WantedBy=default.target
+Also=agentdesk-wsl-follow.service

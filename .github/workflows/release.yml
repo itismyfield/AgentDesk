@@ -18,6 +18,10 @@ on:
         description: Publish the existing version tag after all native builds pass
         type: boolean
         default: false
+      linux_only:
+        description: Build just the Linux x64 artifact without publishing
+        type: boolean
+        default: false
       tag:
         description: Existing tag pointing at the selected commit (required to publish)
         type: string
@@ -42,6 +46,7 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       tag: ${{ steps.release.outputs.tag }}
       publish: ${{ steps.release.outputs.publish }}
+      matrix: ${{ steps.release.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,13 +60,24 @@ jobs:
         shell: bash
         env:
           REQUEST_PUBLISH: ${{ inputs.publish }}
+          REQUEST_LINUX_ONLY: ${{ inputs.linux_only }}
           REQUEST_TAG: ${{ inputs.tag }}
         run: |
           python - <<'PY'
-          import os, pathlib, re, subprocess, tomllib
+          import json, os, pathlib, re, subprocess, tomllib
           version = tomllib.loads(pathlib.Path('Cargo.toml').read_text())['package']['version']
           is_tag = os.environ['GITHUB_EVENT_NAME'] == 'push' and os.environ['GITHUB_REF_TYPE'] == 'tag'
           publish = is_tag or os.environ.get('REQUEST_PUBLISH') == 'true'
+          linux_only = os.environ.get('REQUEST_LINUX_ONLY') == 'true'
+          if publish and linux_only:
+              raise SystemExit('linux_only cannot be combined with publish')
+          platforms = [
+              dict(runner='macos-15', target='aarch64-apple-darwin'),
+              dict(runner='windows-latest', target='x86_64-pc-windows-msvc'),
+              dict(runner='ubuntu-22.04', target='x86_64-unknown-linux-gnu'),
+          ]
+          if linux_only:
+              platforms = [job for job in platforms if job['target'] == 'x86_64-unknown-linux-gnu']
           tag = os.environ['GITHUB_REF_NAME'] if is_tag else os.environ.get('REQUEST_TAG', '')
           if publish:
               if not re.fullmatch(r'v' + re.escape(version) + r'(?:-[0-9A-Za-z.-]+)?', tag):
@@ -70,6 +86,7 @@ jobs:
               if actual != os.environ['GITHUB_SHA']:
                   raise SystemExit('Release tag must point at the selected workflow commit')
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print('matrix=' + json.dumps(dict(include=platforms)), file=out)
               out.write(f'version={version}\ntag={tag}\npublish={str(publish).lower()}\n')
           PY
           bash -n scripts/build-release.sh
@@ -107,14 +124,7 @@ jobs:
       rollback_commit: ${{ steps.comparison.outputs.rollback_commit }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            target: aarch64-apple-darwin
-          - runner: windows-latest
-            target: x86_64-pc-windows-msvc
-          - runner: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
+      matrix: ${{ fromJSON(needs.validate.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
