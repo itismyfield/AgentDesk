@@ -399,7 +399,10 @@ fn clear_in_a_thread_after_terminal_drops_the_moved_conversation_pg() {
         let data = data(&node);
         let asked = switch_terminal_for_tests(&data, channel(), "rex", "900812821");
         let told = tokio::time::timeout(WAIT, asked).await.unwrap().unwrap();
-        assert!(told[0].contains("진행 중 턴 1회 손실 가능"), "{told:?}");
+        assert!(
+            told[0].contains("진행 중인 답변은 여기서 멈춰요. 이미 나온 글은 남아요."),
+            "{told:?}"
+        );
         assert_eq!(switching(CHANNEL), Some(HostKind::Rex), "{told:?}");
         assert_eq!(hosted::row(&node.pool, &node.key).await, retired());
         clear_drops_the_moved_conversation(&node).await;
@@ -446,7 +449,7 @@ fn clear_while_terminal_ends_the_old_session_is_done_before_a_waiting_input_is_h
         assert!(handed.is_empty(), "{handed:?} {told:?}");
         let clear = clearing.await.unwrap();
         clear.await.unwrap().unwrap();
-        let next = "다음 입력부터 rex에서 이어 가요.";
+        let next = "다음 글부터 rex에서 이어 가요.";
         assert_eq!(told.last().map(String::as_str), Some(next), "{told:?}");
         assert_eq!(switching(CHANNEL), Some(HostKind::Rex));
         assert!(
@@ -515,12 +518,15 @@ fn terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting
         let told = tokio::time::timeout(WAIT, asked)
             .await
             .expect("with nothing waiting the command answers at once");
-        assert!(told[0].contains("진행 중 턴 1회 손실 가능"), "{told:?}");
+        assert!(
+            told[0].contains("진행 중인 답변은 여기서 멈춰요. 이미 나온 글은 남아요."),
+            "{told:?}"
+        );
         assert_eq!(
             told[1..],
             [
-                "기존 세션 종료를 확인했습니다.",
-                "다음 입력부터 rex에서 이어 가요."
+                "기존 세션 종료를 확인했어요.",
+                "다음 글부터 rex에서 이어 가요."
             ]
         );
         assert_eq!(hosted::row(&node.pool, &node.key).await, retired());
@@ -537,8 +543,8 @@ fn terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting
         assert_eq!(
             told,
             [
-                "기존 세션은 이미 종료되어 있습니다.",
-                "⚠ rex 세션을 열지 못했어요. 다음 입력은 hc에서 이어 가요."
+                "기존 세션은 이미 끝나 있어요.",
+                "⚠ rex 세션을 열지 못했어요. 다음 글은 hc에서 이어 가요."
             ]
         );
         let first = handed.lock().unwrap().first().cloned();
@@ -1186,7 +1192,7 @@ fn restart_common_commits_the_greeting_before_the_close_and_answers_a_replay_fro
             "{response:?}"
         );
         assert!(
-            !last.contains("시작됐습니다"),
+            !last.contains("인사말을 시작했어요."),
             "admission is never reported as a started greeting: {response:?}"
         );
         assert!(observed.load(Ordering::SeqCst));
@@ -1246,7 +1252,7 @@ fn restart_common_failed_close_answers_first_then_withdraws_its_greeting_pg() {
         let replies = tokio::time::timeout(WAIT, call).await.unwrap().unwrap();
         let last = replies.last().unwrap();
         assert!(
-            !last.contains("종료를 확인했습니다") && !last.contains("대기열에 등록"),
+            !last.contains("종료를 확인했어요") && !last.contains("대기열에 등록"),
             "a failed close is never reported as a restart: {replies:?}"
         );
         let said = said.lock().unwrap().clone();
@@ -1582,10 +1588,10 @@ async fn clear_before_seed(
     assert!(
         response
             .iter()
-            .all(|text| !text.contains("새 세션으로 시작합니다")
+            .all(|text| !text.contains("새 세션으로 시작해요")
                 && !text.contains("인사말을 대기열에 등록")
                 && !text.contains(restart::GREETING_STARTED)
-                && !text.contains(restart::hosted::greeting(SeedStatus::Settled))),
+                && !text.contains(&restart::hosted::greeting(SeedStatus::Settled))),
         "no successful restart is reported: {response:?}"
     );
     wakes.after_reopen().await;
@@ -2766,7 +2772,7 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fai
         assert!(
             response
                 .last()
-                .is_some_and(|text| text.contains("답변 중 받은 글을 정리하고 있습니다")),
+                .is_some_and(|text| text.contains("답변 중 받은 글을 정리하고 있어요")),
             "{response:?}"
         );
         drop(wakes);
@@ -2979,7 +2985,7 @@ fn recover_terminal(test: &str, recovery: Recovery) {
         told_once(&discord);
         assert!(
             told.iter()
-                .any(|text| text.contains("답변 중 받은 글을 정리하고 있습니다")),
+                .any(|text| text.contains("답변 중 받은 글을 정리하고 있어요")),
             "{told:?}"
         );
         end_switch(CHANNEL, false);
@@ -3015,8 +3021,8 @@ async fn ask_hc(node: &Node, id: &str) -> Vec<String> {
 
 async fn left_rex(node: &Node, [_, rex]: &Cores, told: &[String]) {
     let moved = [
-        "기존 세션 종료를 확인했습니다.",
-        "다음 입력부터 hc에서 이어 가요.",
+        "기존 세션 종료를 확인했어요.",
+        "다음 글부터 hc에서 이어 가요.",
     ];
     assert!(told.ends_with(&moved.map(String::from)), "{told:?}");
     assert_eq!(switching(CHANNEL), Some(HostKind::HerdrCore));
@@ -3064,7 +3070,7 @@ fn leaves_rex_as_its_turn_ends(name: &str, during_close: bool) {
         }
         let told = ask_hc(&node, "900812842").await;
         assert_eq!(
-            told[0].contains("진행 중 턴 1회 손실 가능"),
+            told[0].contains("진행 중인 답변은 여기서 멈춰요. 이미 나온 글은 남아요."),
             during_close,
             "{told:?}"
         );
@@ -3084,7 +3090,12 @@ fn a_refused_terminal_says_the_engine_stays_and_moves_when_asked_again_pg() {
         cores[1].reachable(false);
         let told = ask_hc(&node, "900812843").await;
         let last = told.last().unwrap();
-        assert!(last.contains("터미널 엔진을 바꾸지 않았습니다"), "{told:?}");
+        assert!(
+            last.starts_with("터미널 엔진을 바꾸지 않았어요."),
+            "{told:?}"
+        );
+        assert!(!last.contains("습니다"), "{told:?}");
+        assert_eq!(last.matches("지금 세션이 이어져요.").count(), 1, "{told:?}");
         assert!(told.iter().all(|text| !text.contains("인사말")), "{told:?}");
         assert_eq!(switching(CHANNEL), None);
         cores[1].reachable(true);

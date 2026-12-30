@@ -405,7 +405,7 @@ impl Outcome {
         if switching(self.channel).is_some() {
             return (
                 "mode_pending",
-                "아직 열리지 않았어요. 다음 입력이 전환을 이어 가요.".into(),
+                "아직 열리지 않았어요. 다음 글이 전환을 이어 가요.".into(),
             );
         }
         let (to, it, mismatch) = match wanted {
@@ -429,7 +429,7 @@ impl Outcome {
             Ok(now) => (
                 mismatch,
                 format!(
-                    "⚠ {it} 열지 못했어요. 다음 입력은 {}에서 이어 가요.",
+                    "⚠ {it} 열지 못했어요. 다음 글은 {}에서 이어 가요.",
                     now.label()
                 ),
             ),
@@ -449,7 +449,7 @@ impl Outcome {
         }
         let engine = self.host.label();
         if !self.waiting.load(Ordering::Acquire) && switching(self.channel) == Some(self.host) {
-            return Some(format!("다음 입력부터 {engine}에서 이어 가요."));
+            return Some(format!("다음 글부터 {engine}에서 이어 가요."));
         }
         let until = Instant::now() + SETTLE_WAIT;
         while switching(self.channel) == Some(self.host) && Instant::now() < until {
@@ -457,7 +457,7 @@ impl Outcome {
         }
         if switching(self.channel).is_some() {
             return Some(format!(
-                "{engine} 세션이 아직 열리지 않았어요. 다음 입력이 전환을 이어 가요."
+                "{engine} 세션이 아직 열리지 않았어요. 다음 글이 전환을 이어 가요."
             ));
         }
         Some(match parent_policy(self.channel) {
@@ -465,7 +465,7 @@ impl Outcome {
                 format!("터미널 엔진을 {engine}로 바꿨어요.")
             }
             PolicyHost::Hosted { endpoint, .. } => format!(
-                "⚠ {engine} 세션을 열지 못했어요. 다음 입력은 {}에서 이어 가요.",
+                "⚠ {engine} 세션을 열지 못했어요. 다음 글은 {}에서 이어 가요.",
                 endpoint.host.label()
             ),
             _ => format!("⚠ {engine} 세션을 열지 못했어요."),

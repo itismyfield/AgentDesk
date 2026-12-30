@@ -77,7 +77,7 @@ async fn red_terminal_switch_indeterminate_recovery_and_minimal_failure() {
             terminals(&rig.pool).await.unwrap().is_empty(),
             "{provider:?}"
         );
-        let waits = "rex 세션이 아직 열리지 않았어요. 다음 입력이 전환을 이어 가요.";
+        let waits = "rex 세션이 아직 열리지 않았어요. 다음 글이 전환을 이어 가요.";
         assert_eq!(told(switch).as_deref(), Some(waits), "{provider:?}");
 
         rig.core(HostKind::Rex).world().down = false;
@@ -95,7 +95,7 @@ async fn red_terminal_switch_indeterminate_recovery_and_minimal_failure() {
         rig.core(HostKind::HerdrCore).reachable(false);
         assert!(rig.greeting().is_err(), "{provider:?}");
         assert_eq!(saved().await.as_deref(), Some("rex"), "{provider:?}");
-        let failed = "⚠ hc 세션을 열지 못했어요. 다음 입력은 rex에서 이어 가요.";
+        let failed = "⚠ hc 세션을 열지 못했어요. 다음 글은 rex에서 이어 가요.";
         assert_eq!(told(switch).as_deref(), Some(failed), "{provider:?}");
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
         assert_eq!(rig.conversation(), conversation, "{provider:?}");
@@ -594,7 +594,7 @@ async fn same_host_mode_switch_carries_the_conversation() {
                 .response()
                 .await
                 .unwrap()
-                .contains("다음 입력이 전환을 이어 가요")
+                .contains("다음 글이 전환을 이어 가요")
         );
         let at = (Some(&rig.pool), &provider, channel);
         assert!(

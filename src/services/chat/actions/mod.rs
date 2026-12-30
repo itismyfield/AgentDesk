@@ -132,27 +132,67 @@ pub mod channel_settings {
         pub channel: crate::domain::ids::ChannelId,
     }
 
+    pub(in crate::services::chat) const NEXT: &str = "다음 글부터 적용돼요.";
+    pub(in crate::services::chat) const AFTER_REPLY: &str =
+        "지금 답이 끝난 뒤 보내는 글부터 적용돼요.";
+    pub(in crate::services::chat) const RESET: &str =
+        "다음 글을 처리하기 전에 세션을 초기화해요. 앞 대화 맥락은 사라지고 새 세션부터 적용돼요.";
+    pub(super) const EFFORT_REFUSED: &str = "추론 강도를 바꾸지 않았어요.";
+    pub(in crate::services::chat) const NO_CHANGE: &str = "바뀐 설정은 없어요.";
+
+    pub(in crate::services::chat) enum Change<'a> {
+        Model(Option<&'a str>),
+        Effort(&'a str),
+        Fast(bool),
+    }
+
+    impl Change<'_> {
+        fn notice(&self, action: &str) -> String {
+            let setting = match self {
+                Self::Model(None) => "모델을 기본값으로".into(),
+                Self::Model(Some(model)) => format!("모델을 `{model}`로"),
+                Self::Effort("기본값") => "추론 강도를 기본값으로".into(),
+                Self::Effort(level) => format!("추론 강도를 `{level}`로"),
+                Self::Fast(true) => "빠른 모드를 켜짐으로".into(),
+                Self::Fast(false) => "빠른 모드를 꺼짐으로".into(),
+            };
+            format!("{setting} {action}.")
+        }
+
+        pub(in crate::services::chat) fn saved(&self) -> String {
+            self.notice("저장했어요")
+        }
+
+        pub(super) fn applied(&self) -> String {
+            self.notice("적용했어요")
+        }
+    }
+
+    pub(in crate::services::chat) fn unchanged(value: &str) -> String {
+        match value {
+            "기본값" => format!("이미 기본값이에요. {NO_CHANGE}"),
+            _ => format!("이미 `{value}`예요. {NO_CHANGE}"),
+        }
+    }
+
+    pub(in crate::services::chat) fn save_failed(name: &str, error: std::io::Error) -> String {
+        let reason = crate::services::chat::formatting::tool_markdown::command_reason(error);
+        format!("{name} 저장하지 못했어요. {reason}")
+    }
+
     pub(super) fn effort_saved(
         result: std::io::Result<bool>,
         level: &str,
         applies: &str,
     ) -> SettingResult {
+        use SettingOutcome::*;
         match result {
             Ok(true) => (
-                SettingOutcome::Deferred,
-                format!("effort 설정을 저장했습니다: `{level}`. {applies}"),
+                Deferred,
+                format!("{} {applies}", Change::Effort(level).saved()),
             ),
-            Ok(false) => (
-                SettingOutcome::Unchanged,
-                format!("effort 설정이 이미 `{level}`입니다. 바꾼 설정이 없습니다."),
-            ),
-            Err(error) => (
-                SettingOutcome::Failed,
-                format!(
-                    "추론 강도를 저장하지 못했어요. {}",
-                    crate::services::chat::formatting::tool_markdown::command_reason(error)
-                ),
-            ),
+            Ok(false) => (Unchanged, unchanged(level)),
+            Err(error) => (Failed, save_failed("추론 강도를", error)),
         }
     }
 }

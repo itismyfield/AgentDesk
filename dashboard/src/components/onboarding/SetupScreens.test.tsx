@@ -185,7 +185,7 @@ const states = () => Object.fromEntries([...container.querySelectorAll("li[data-
 
 it("maps the doctor result to four states and does not call an unanswered store connected", async () => {
   await showFollowUp({ connected: false, error: null, first_message: null });
-  expect(states()).toEqual({ server: "정상", codex: "꺼짐", vault: "꺼짐", disk: "일부", bot: "고장", AnchorMind: "꺼짐" });
+  expect(states()).toEqual({ server: "정상", codex: "꺼짐", vault: "꺼짐", disk: "일부", bot: "오류", AnchorMind: "꺼짐" });
   expect(container.textContent).toContain("df -h");
   expect(container.textContent).toContain("agentdesk reconfigure");
   expect(container.querySelector('section[aria-label="직접 확인할 목록"]')).not.toBeNull();
@@ -201,7 +201,7 @@ it("connects without keeping the key on screen and asks nothing once connected",
   await click("이 서버에 연결");
   expect(calls.at(-1)).toEqual(["POST /api/onboarding/memory", { choice: "connect", url: "http://memory.test", key: secret }]);
   expect(container.textContent).toContain("401");
-  expect(states().AnchorMind).toBe("고장");
+  expect(states().AnchorMind).toBe("오류");
   replies["POST /api/onboarding/memory"] = { connected: true, error: null, first_message: null };
   await click("이 서버에 연결");
   expect(states().AnchorMind).toBe("정상");

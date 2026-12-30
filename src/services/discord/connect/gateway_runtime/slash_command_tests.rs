@@ -1125,7 +1125,7 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
         let said = rig.effort(&data, "ultra").await;
         assert_eq!(
             said,
-            "effort를 바꾸지 않았습니다: 현재 채널 모델이 지원하지 않는 effort입니다: `ultra`. 모델은 그대로 유지됩니다."
+            "추론 강도를 바꾸지 않았어요. 이 채널의 모델에서는 `ultra`로 설정할 수 없어요. 모델은 그대로 둬요."
         );
         assert_eq!(effort_state(&data).await, (None, None));
         let model = data
@@ -1140,11 +1140,8 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
 
         effort_model(&data, "gpt-6-astra");
         let said = rig.effort(&data, "ultra").await;
-        assert!(
-            said.contains("effort 설정을 저장했습니다: `ultra`"),
-            "{said}"
-        );
-        assert!(said.contains("다음 기동부터 적용"), "{said}");
+        assert!(said.contains("추론 강도를 `ultra`로 저장했어요."), "{said}");
+        assert!(said.contains("다음에 TUI를 시작할 때 적용돼요."), "{said}");
         let ultra = Some("ultra".to_string());
         assert_eq!(effort_state(&data).await, (ultra.clone(), ultra));
         let read = crate::services::chat::actions::channel_model_and_effort;
@@ -1175,15 +1172,12 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
                 let before = effort_state(&data).await;
                 let said = rig.effort(&data, level).await;
                 if offered.iter().any(|offer| offer == level) {
-                    assert!(
-                        !said.contains("바꾸지 않았습니다"),
-                        "{model}/{level}: {said}"
-                    );
+                    assert!(!said.contains("바꾸지 않았어요"), "{model}/{level}: {said}");
                     let saved = Some(level.to_string());
                     assert_eq!(effort_state(&data).await, (saved.clone(), saved));
                 } else {
                     assert!(
-                        said.starts_with("effort를 바꾸지 않았습니다"),
+                        said.starts_with("추론 강도를 바꾸지 않았어요."),
                         "{model}/{level}: {said}"
                     );
                     assert_eq!(effort_state(&data).await, before, "{model}/{level}");
@@ -1210,7 +1204,7 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
         let before = effort_state(&data).await;
         for typed in ["ultracode", "@everyone", "HIGH!", ""] {
             let said = rig.effort(&data, typed).await;
-            assert!(said.contains("알 수 없는 effort 값"), "{typed}: {said}");
+            assert!(said.contains("알 수 없는 추론 강도"), "{typed}: {said}");
             assert!(typed.is_empty() || !said.contains(typed), "{said}");
             assert_eq!(effort_state(&data).await, before, "{typed}");
         }
@@ -1238,7 +1232,7 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
         effort_model(&data, "claude-opus-4-8");
         assert_eq!(rig.effort_choices(&data, "").await, five);
         let said = rig.effort(&data, "ultra").await;
-        assert!(said.contains("확인하지 못했습니다"), "{said}");
+        assert!(said.contains("확인하지 못했어요"), "{said}");
         assert_eq!(effort_state(&data).await, (None, None));
         assert!(!dir.path().join("runs").exists(), "nothing was run");
 
@@ -1262,10 +1256,7 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
             with_default(&["ultra"])
         );
         let said = rig.effort(&data, "ultra").await;
-        assert!(
-            said.contains("effort 설정을 저장했습니다: `ultra`"),
-            "{said}"
-        );
+        assert!(said.contains("추론 강도를 `ultra`로 저장했어요."), "{said}");
         let ultra = Some("ultra".to_string());
         assert_eq!(effort_state(&data).await, (ultra.clone(), ultra.clone()));
         let runs = std::fs::read_to_string(dir.path().join("runs")).unwrap();
@@ -1413,7 +1404,10 @@ fn agy_model_and_effort_choices_come_from_the_recorded_opening() {
             assert_eq!(rig.effort_choices(&data, "").await, offered, "{model}");
         }
         let said = rig.effort(&data, "xhigh").await;
-        assert!(said.contains("다음 턴부터 적용"), "{said}");
+        assert!(
+            said.contains("지금 답이 끝난 뒤 보내는 글부터 적용돼요."),
+            "{said}"
+        );
         let read = crate::services::chat::actions::channel_model_and_effort;
         let channel = ChannelId::new(discord_mock::CHANNEL_ID);
         let provider = ProviderKind::Antigravity;
@@ -1422,7 +1416,7 @@ fn agy_model_and_effort_choices_come_from_the_recorded_opening() {
         effort_model(&data, "claude-opus-5-5");
         let before = effort_state(&data).await;
         let said = rig.effort(&data, "xhigh").await;
-        assert!(said.starts_with("effort를 바꾸지 않았습니다"), "{said}");
+        assert!(said.starts_with("추론 강도를 바꾸지 않았어요."), "{said}");
         assert_eq!(effort_state(&data).await, before);
         let (_, launched) = read(&data.shared, &provider, channel).await;
         assert_eq!(launched, None);
@@ -1468,7 +1462,10 @@ fn agy_graded_model_chosen_after_effort_wins_over_saved_and_parent_effort() {
         )
         .await
         .unwrap();
-        assert!(notice.contains("effort 대신 모델 이름의 등급"), "{notice}");
+        assert!(
+            notice.contains("추론 강도 대신 모델 이름의 등급"),
+            "{notice}"
+        );
         for _ in ["first pick", "same model again"] {
             assert_eq!(agy_launch_after_effort_low(&data, thread).await[1], low);
             let (shared, provider) = (&data.shared, &data.provider);
@@ -1476,7 +1473,10 @@ fn agy_graded_model_chosen_after_effort_wins_over_saved_and_parent_effort() {
             let notice = persist_model_picker_notice(shared, &data.token, thread, provider, model)
                 .await
                 .unwrap();
-            assert!(notice.contains("effort도 모델 이름의 등급"), "{notice}");
+            assert!(
+                notice.contains("추론 강도를 지우고 모델 이름의 등급"),
+                "{notice}"
+            );
             assert_eq!(
                 channel_model_and_effort(shared, provider, thread).await,
                 (Some(NEON_MEDIUM.into()), None)

@@ -375,7 +375,15 @@ struct ProjectEvalOverride {
 }
 
 pub async fn report(pool: &PgPool, project: &str) -> Result<ProjectEvalReportResponse> {
-    let evals = events::list(pool, project, Some(EVALUATED), 0).await?;
+    let mut evals: Vec<events::Event> = Vec::new();
+    loop {
+        let read = evals.last().map_or(0, |last| last.seq);
+        let page = events::list(pool, project, Some(EVALUATED), read).await?;
+        if page.is_empty() {
+            break;
+        }
+        evals.extend(page);
+    }
     let sql = format!("{JUDGED}
          SELECT j.stage_id AS stage,
              COUNT(*) FILTER (WHERE j.outcome = 'failed' AND j.accepted_by <> j.made) AS accepted,

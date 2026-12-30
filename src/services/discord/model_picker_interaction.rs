@@ -9,6 +9,7 @@ use poise::serenity_prelude as serenity;
 
 use crate::services::chat::models::is_default_picker_value;
 
+use super::actions::channel_settings::save_failed;
 use super::picker_components::{ephemeral_reply, private_followup, selected_string_value};
 use super::{Data, Error, check_auth};
 
@@ -24,7 +25,7 @@ fn model_picker_save_result_response(
         ),
         Err(error) => serenity::CreateInteractionResponse::Message(
             text_reply::response()
-                .content(format!("모델 설정을 저장하지 못했습니다: {error}"))
+                .content(save_failed("모델을", error))
                 .ephemeral(true),
         ),
     }
@@ -156,7 +157,7 @@ pub(super) async fn handle_model_picker_interaction(
                 state.pending_model = Some(pending_model);
                 state.updated_at = Instant::now();
             }
-            "선택을 임시 저장했습니다. `저장`을 눌러 적용하세요."
+            "선택을 임시로 저장했어요. 적용하려면 `저장`을 눌러 주세요."
         }
         ModelPickerAction::Submit | ModelPickerAction::Reset => {
             let reset = action == ModelPickerAction::Reset;
@@ -327,7 +328,7 @@ mod truthful_tests {
         assert_eq!(response["type"], 7, "{response}");
         let content = response["data"]["content"].as_str().unwrap();
         assert!(
-            content.contains("`sonnet`") && content.contains("다음 글부터 적용"),
+            content.contains("모델을 `sonnet`로 저장했어요. 다음 글부터 적용돼요."),
             "{content}"
         );
         assert!(!content.contains("/restart"), "{content}");
@@ -346,8 +347,13 @@ mod truthful_tests {
         let next = Some(Some("haiku".into()));
         let busy = persist_model_picker_notice(&shared, "test-token", channel, &provider, next);
         let busy = busy.await.unwrap();
-        assert!(busy.contains("지금 답은 쓰던 모델로 마치고"), "{busy}");
-        assert!(busy.contains("대화는 그대로 이어집니다"), "{busy}");
+        assert!(
+            busy.contains(
+                "지금 답은 쓰던 모델로 마쳐요. 지금 답이 끝난 뒤 보내는 글부터 적용돼요."
+            ),
+            "{busy}"
+        );
+        assert!(busy.contains("대화는 그대로 이어져요."), "{busy}");
         let _e2e = super::super::e2e_control::TestControlGuard::set(true, [channel.get()]);
         let change = persist_model_picker_notice(
             &shared,
@@ -394,8 +400,8 @@ mod truthful_tests {
         let flags = response["data"]["flags"].as_u64().unwrap();
         assert_eq!(flags, 68, "{response}");
         let content = response["data"]["content"].as_str().unwrap();
-        assert!(content.contains("저장하지 못했습니다"), "{response}");
-        assert!(!content.contains("저장했습니다"), "{response}");
+        assert!(content.contains("모델을 저장하지 못했어요."), "{response}");
+        assert!(!content.contains("저장했어요"), "{response}");
         assert!(!shared.overrides.model_overrides.contains_key(&channel));
         let saved = crate::services::chat::settings::load_bot_settings("test-token");
         assert!(
