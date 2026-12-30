@@ -30,12 +30,49 @@ pub(super) fn message() -> Value {
 #[cfg(unix)]
 pub async fn pressed(pool: &PgPool, provider: &str, channel: u64, parent: u64) -> Value {
     let token = uuid::Uuid::new_v4().simple().to_string();
+    let at = (channel, (parent != channel).then_some(parent), 8);
+    publish_sample(pool, &token, at, ("agent", provider)).await;
+    press(pool, provider, channel, &token, 0).await;
+    pending_payload(pool, &token).await
+}
+
+#[cfg(unix)]
+pub async fn pending_continuation(pool: &PgPool, agent: &str, channel: u64, message: u64) -> Value {
+    let token = continuation_token(message);
+    publish_sample(pool, &token, (channel, None, message), (agent, "claude")).await;
+    let trigger = Trigger {
+        id: &format!("a2c:{token}:0:0"),
+        channel: ChannelId::new(channel),
+        message: message.into(),
+        user: 200,
+        interaction: None,
+        automatic: Some((message - 1, token.clone())),
+    };
+    let accepted = accept(pool, trigger, "claude", None, |_, _| true)
+        .await
+        .unwrap();
+    assert_eq!(accepted.as_deref(), Some(token.as_str()));
+    pending_payload(pool, &token).await
+}
+
+#[cfg(unix)]
+async fn publish_sample(
+    pool: &PgPool,
+    token: &str,
+    at: (u64, Option<u64>, u64),
+    agent: (&str, &str),
+) {
     let mut snapshot = sample().snapshot();
     snapshot["createSurface"]["oneShot"] = json!(true);
-    let at = (channel, (parent != channel).then_some(parent), 8);
-    let published = cards::publish(pool, &token, at, ("agent", provider), snapshot);
-    assert!(published.await.unwrap());
-    press(pool, provider, channel, &token, 0).await;
+    assert!(
+        cards::publish(pool, token, at, agent, snapshot)
+            .await
+            .unwrap()
+    );
+}
+
+#[cfg(unix)]
+async fn pending_payload(pool: &PgPool, token: &str) -> Value {
     sqlx::query_scalar("SELECT pending_payload FROM discord_chat_cards WHERE card_token=$1")
         .bind(token)
         .fetch_one(pool)

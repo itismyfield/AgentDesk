@@ -552,10 +552,7 @@ async fn both_stop_commands_reply_once_and_clear_only_the_stopped_input_pg() {
     wake::set_owner_wake_for_tests(channel, previous);
     assert!(!visible(second, '📬'));
     assert!(list_waiting_inputs(&mailbox).await.unwrap().is_empty());
-    assert_eq!(
-        *mock.channel_posts.lock().unwrap(),
-        [(channel.get(), stopped.to_owned())]
-    );
+    assert_eq!(*mock.channel_posts.lock().unwrap(), [post.clone(), post]);
     assert!(transport.initial_contents().is_empty());
     assert_eq!(transport.followup_contents(), [stopped]);
     pool.close().await;
