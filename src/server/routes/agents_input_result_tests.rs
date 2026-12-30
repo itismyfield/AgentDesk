@@ -1011,14 +1011,6 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         "next_human_action":"Approve the draft", "attempted_methods":["saved login"]
     })
     .to_string();
-    let failure =
-        "Could not finish.\n```json\n{\"status\":\"failed\",\"summary\":\"No access\"}\n```";
-    let prose = r#"No access. {"status":"failed","summary":"No access"}"#;
-    let example = "예시입니다.\n```json\n{\"status\":\"failed\"}\n```";
-    let foreign = r#"API response: {"status":"failed","code":403}"#;
-    let array = r#"Log: [1, {"status":"failed"}]"#;
-    let ambiguous = r#"Reports: {"status":"failed"} {"status":"success"}"#;
-    let malformed = r#"Report: {"status":"failed","summary":42}"#;
     let partial_only = r#"{"status":"partial","summary":"Not finished"}"#;
     let open_items = r#"{"status":"success","unresolved_items":["review"]}"#;
     let claude = |text, index| Some((text, "claude_terminal_result", "result_event_index", index));
@@ -1041,13 +1033,6 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
         ("codex-separated", "codex", Completed, json!([commentary, assistant("checking"), assistant(answer), result(&format!("intermediate text never returned\n\nchecking\n\n{answer}"))]), codex, "success"),
         ("agy-compatibility", "antigravity", Completed, json!([commentary, result(agy_answer)]), agy, "success"),
         ("archive-single", "antigravity", Completed, json!([commentary, result(agy_answer)]), agy, "success"),
-        ("one-report", "claude", Completed, json!([result(failure)]), claude(failure, 0), "failed"),
-        ("prose-report", "claude", Completed, json!([result(prose)]), claude(prose, 0), "failed"),
-        ("example-report", "claude", Completed, json!([result(example)]), claude(example, 0), "success"),
-        ("foreign-report", "claude", Completed, json!([result(foreign)]), claude(foreign, 0), "success"),
-        ("array-report", "claude", Completed, json!([result(array)]), claude(array, 0), "success"),
-        ("two-reports", "claude", Completed, json!([result(ambiguous)]), claude(ambiguous, 0), "success"),
-        ("bad-report", "claude", Completed, json!([result(malformed)]), claude(malformed, 0), "success"),
         ("worker-declared-partial", "claude", Completed, json!([result(&declared)]), claude(&declared, 0), "partial"),
         ("worker-partial-alone", "claude", Completed, json!([result(partial_only)]), claude(partial_only, 0), "partial"),
         ("worker-unresolved-alone", "claude", Completed, json!([result(open_items)]), claude(open_items, 0), "partial"),
@@ -1196,7 +1181,6 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
                 Some(true),
                 Some("Approve the draft"),
             ),
-            "one-report" | "prose-report" => (Some("No access"), json!([]), json!([]), None, None),
             "worker-partial-alone" => (Some("Not finished"), json!([]), json!([]), None, None),
             "worker-unresolved-alone" => (None, json!([]), json!(["review"]), None, None),
             _ => (

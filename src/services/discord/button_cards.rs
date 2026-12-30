@@ -162,6 +162,12 @@ impl ResendAttachments {
     }
 }
 
+pub(crate) enum ResendInput {
+    #[cfg(unix)]
+    Queued(Box<crate::services::turn_orchestrator::PendingQueueItem>),
+    Text(String),
+}
+
 impl SharedData {
     #[cfg(unix)]
     pub(crate) async fn unanswered_input_notice(
@@ -174,8 +180,13 @@ impl SharedData {
         let (excerpt, item) = original
             .map(|item| retained_notice::original(item, channel, message))
             .unwrap_or_default();
-        self.unanswered_notice(channel, message, excerpt, item)
-            .await
+        self.unanswered_notice(
+            channel,
+            message,
+            excerpt,
+            item.map(Box::new).map(ResendInput::Queued),
+        )
+        .await
     }
 
     pub(crate) async fn unanswered_notice(
@@ -183,7 +194,7 @@ impl SharedData {
         channel: ChannelId,
         message: u64,
         excerpt: String,
-        item: Option<crate::services::turn_orchestrator::PendingQueueItem>,
+        item: Option<ResendInput>,
     ) -> Result<(), String> {
         use crate::services::chat::input::input_payload;
         use crate::services::tui_input::input_key::is_real_discord_message_id_value;
@@ -228,9 +239,19 @@ impl SharedData {
         notice.push_str("\n이미 시작한 일을 두 번 할 수 있어 자동으로 다시 보내지 않아요.");
         let target = binding(parent).filter(|(_, p)| *p == self.provider);
         let mut model = json!({});
-        if let Some(mut item) = item.filter(|_| target.is_some()) {
-            let uploads = std::mem::take(&mut item.pending_uploads);
-            let prompt = input_payload::busy_body(channel.get(), &item, Some(pool)).await?;
+        if let Some(item) = item.filter(|_| target.is_some()) {
+            let (prompt, uploads) = match item {
+                #[cfg(unix)]
+                ResendInput::Queued(mut item) => {
+                    let uploads = std::mem::take(&mut item.pending_uploads);
+                    let prompt = input_payload::busy_body(channel.get(), &item, Some(pool)).await?;
+                    (prompt, uploads)
+                }
+                ResendInput::Text(text) => {
+                    use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
+                    (text, PendingUploads::new())
+                }
+            };
             if uploads.is_empty() {
                 model["input"] = json!(prompt);
             } else {

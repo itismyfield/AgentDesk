@@ -585,7 +585,7 @@ impl<'a> LiveReplay<'a> {
         };
         let dialect = prompt.output.dialect;
         let unconfirmed = dialect.streams() && prompt.unconfirmed;
-        let with_notice = |mut footer: String, restored: bool, cancelled: bool| {
+        let with_notice = |mut footer: String, restored: bool, cancelled: bool, completed: bool| {
             let lost = prompt.context_lost.then(|| LOST_NOTICE.to_owned());
             let restored = restored.then(|| recovery::notice(prompt.recovery_pairs, cancelled));
             for (mark, notice) in ["\n-# ", " "]
@@ -598,7 +598,7 @@ impl<'a> LiveReplay<'a> {
             for notice in [
                 unconfirmed.then_some(UNCONFIRMED_NOTICE),
                 steering.refused.then_some(STEERING_NOTICE),
-                steering.unread.then_some(UNREAD_NOTICE),
+                (steering.unread && completed).then_some(UNREAD_NOTICE),
             ]
             .into_iter()
             .flatten()
@@ -749,7 +749,7 @@ impl<'a> LiveReplay<'a> {
             if silent {
                 String::new()
             } else {
-                with_notice(footer, restored, cancelled)
+                with_notice(footer, restored, cancelled, outcome == Outcome::Completed)
             },
             members.into_iter().collect(),
             Some(&prompt.output),

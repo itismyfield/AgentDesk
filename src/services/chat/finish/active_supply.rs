@@ -1,7 +1,5 @@
 use super::native_control::{active_hosted, ended_codex, idle_attempt};
-use super::native_effects::{
-    NativeEffectPorts, capture_evidence, drain_reactions, notify_unanswered,
-};
+use super::native_effects::{NativeEffectPorts, capture_evidence, drain_reactions};
 use super::terminal_handler::native_supply::{
     check_origin, check_target,
     native_completion::persist_ticketless,
@@ -30,7 +28,6 @@ use crate::services::tui_o::writer::{
     },
     input_notices::NoticeOrigin,
 };
-use crate::services::turn_orchestrator::PendingQueueItem;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, Barrier, ChannelSettlement, ChannelStore, Control, Disposition,
     EffectReason, NativeControlResult, Receipt, ReceiptKind, Refusal, StoreError,
@@ -244,17 +241,6 @@ pub async fn recover_head(
     Ok(())
 }
 
-pub async fn restart_ended(
-    shared: &Arc<SharedData>,
-    channel: ChannelId,
-    nonce: &str,
-) -> Result<(), String> {
-    settle_restart(shared, channel, nonce, |message, original| {
-        shared.unanswered_input_notice(channel, message, original)
-    })
-    .await
-}
-
 pub async fn settle_switched(shared: &Arc<SharedData>, channel: ChannelId) -> Result<(), String> {
     if crate::services::session_host::thread_host::switching(channel.get()).is_none() {
         return Ok(());
@@ -276,11 +262,10 @@ pub async fn settle_switched(shared: &Arc<SharedData>, channel: ChannelId) -> Re
     }
 }
 
-pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
+pub async fn restart_ended(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     nonce: &str,
-    reply: impl Fn(u64, Option<PendingQueueItem>) -> R,
 ) -> Result<(), String> {
     use crate::services::chat::marks::TurnViewState::Queued;
     let Some(owners) = shared.restart.native_channel_owners.get() else {
@@ -294,15 +279,28 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
     let view = &shared.turn_view_reconciler;
     let queued = |msg: u64| view.native_marker(shared, channel, msg.into(), Queued);
     let mut markers = Vec::new();
-    let result = async {
-        for (key, items) in inputs {
+    let mut failure = None;
+    for (key, _) in inputs {
+        let result: Result<(), String> = async {
             let mut store = owner.lock().await;
             let id = AttemptId {
                 namespace: store.namespace().into(),
                 key,
             };
             let Some((attr, pending)) = store.restart_group(&id, nonce) else {
-                continue;
+                let state = store.settlement();
+                let retry = state.attempt(&id).is_some_and(|input| {
+                    matches!(input.phase.control(), Some(Control::Cancelled { .. }))
+                        && input
+                            .attribution
+                            .as_ref()
+                            .is_some_and(|attr| attr.key.attempt.target.execution_nonce == nonce)
+                }) && state.pending_effects().any(|(attempt, _)| attempt == &id);
+                if retry {
+                    drop(store);
+                    settle_ended(shared, &owner, &id, false).await?;
+                }
+                return Ok(());
             };
             let originals: Vec<_> = attr.originals().collect();
             let ticket = store.native_ticket(&id).ok_or("missing restart input")?;
@@ -329,20 +327,22 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
                     .await;
                 let mut store = owner.lock().await;
                 if store.restart_group(&id, nonce).is_some() {
-                    notify_unanswered(originals.into_iter(), &items, &reply).await?;
                     super::native_control::cancel_attempt(&mut store, &id).await?;
                 }
                 drop(store);
                 settle_ended(shared, &owner, &id, false).await?;
             }
+            Ok(())
         }
-        Ok(())
+        .await;
+        if let Err(error) = result {
+            failure.get_or_insert(error);
+        }
     }
-    .await;
     if !futures::future::join_all(markers).await.is_empty() {
         shared.owner_wake(channel);
     }
-    result
+    failure.map_or(Ok(()), Err)
 }
 
 pub async fn interrupts_response(shared: &SharedData, channel: ChannelId, nonce: &str) -> bool {
@@ -655,8 +655,7 @@ impl Port {
         let Some(own) = position(&|it| {
             it.ticket == ticket
                 && (it.disposition == Executed
-                    || (live.is_some() || run == Run::Ended && ticket.owning_episode.is_some())
-                        && matches!(it.disposition, Cancelled | Failed))
+                    || live.is_some() && matches!(it.disposition, Cancelled | Failed))
         }) else {
             if let Some(id) = live
                 && let Some(idle @ Idle::Codex { .. }) = rows.idle_proof()

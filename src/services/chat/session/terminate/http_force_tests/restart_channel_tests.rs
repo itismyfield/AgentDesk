@@ -2841,7 +2841,7 @@ fn a_switched_card_input_is_offered_once_and_the_next_message_starts_pg() {
         let sent = discord.requests_for(CHANNEL);
         let notices: Vec<_> = sent
             .iter()
-            .filter(|r| r.starts_with("POST ") && r.contains("대화를 옮기느라"))
+            .filter(|r| r.starts_with("POST ") && r.contains("이 글에 대한 답을 마치지 못했어요"))
             .collect();
         assert_eq!(
             *launched.lock().unwrap(),
@@ -3024,6 +3024,38 @@ async fn left_rex(node: &Node, [_, rex]: &Cores, told: &[String]) {
     assert!(!rex.world().sessions[0].live);
     assert!(test_turn::active(&node.shared, channel()).await.is_none());
     end_switch(CHANNEL, false);
+}
+
+#[test]
+fn terminal_moves_running_hc_to_rex_and_tells_first_post_once_pg() {
+    use crate::services::chat::dl_turn_finalizer_unix_test_host::native_root_tests::RunningTurn;
+    let name =
+        "restart_channel_tests::terminal_moves_running_hc_to_rex_and_tells_first_post_once_pg";
+    let Some((rig, cores, runtime, root)) = terminal_child(name, None) else {
+        return;
+    };
+    runtime.block_on(async {
+        let (node, _hosts) = terminal_node(&rig, &cores, None).await;
+        let root = root.path().canonicalize().unwrap();
+        let stored = StoredRuntime::at(&root);
+        stored.attach(&node.shared);
+        let (discord, server) = refusing_gateway(&node).await;
+        discord.allow_channel(CHANNEL);
+        node.shared
+            .turn_view_reconciler
+            .record_test_reactions(test_outbound(Arc::new(serenity::Http::new(""))));
+        let target = json!({"host":"herdr_core", "root":crate::config::runtime_root().unwrap(),
+            "owner":node.key.rsplit_once(':').unwrap().1, "execution_nonce":hosted::EXECUTION});
+        let turn = RunningTurn::start(&node.shared, &root, CHANNEL, target).await;
+        let told = switch_terminal_for_tests(&data(&node), channel(), "rex", "900812845")
+            .await
+            .unwrap();
+        assert_eq!(switching(CHANNEL), Some(HostKind::Rex), "{told:?}");
+        told_once(&discord);
+        drop(turn);
+        server.abort();
+        node.finish().await;
+    });
 }
 
 #[test]
@@ -3298,6 +3330,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
             assert!(rig.pane_gone());
             assert_eq!(node.effects(&rig).await.closes(), 1);
             assert_eq!(selectors(&node).await, conversation);
+            told_once(&discord);
             assert!(node.shared.restart.input_grants.stopped());
             assert!(items(&node).await.is_empty());
             drop(_turn);

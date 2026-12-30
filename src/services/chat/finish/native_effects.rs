@@ -268,20 +268,6 @@ impl SharedData {
     }
 }
 
-pub(super) async fn notify_unanswered<R: Future<Output = Result<(), String>>>(
-    originals: impl Iterator<Item = u64>,
-    items: &[PendingQueueItem],
-    reply: impl Fn(u64, Option<PendingQueueItem>) -> R,
-) -> Result<(), String> {
-    for message in originals {
-        let original = items
-            .iter()
-            .find(|item| item.message_id == message || item.source_message_ids.contains(&message));
-        reply(message, original.cloned()).await?;
-    }
-    Ok(())
-}
-
 impl NativeEffectPorts<'_> {
     pub(super) async fn untold_inputs(
         &self,
@@ -296,6 +282,12 @@ impl NativeEffectPorts<'_> {
             .v2_request(move |slot| {
                 let queue = slot.as_mut().ok_or("native queue unavailable")?;
                 queue.recover()?;
+                use crate::services::turn_orchestrator::queued_head::HeadPhase;
+                let head = queue.snapshot.head_injection.iter().filter_map(|input| {
+                    let key = &input.attempt.as_ref()?.nonce;
+                    (only.as_ref() == Some(key) && input.phase != HeadPhase::Reserved)
+                        .then(|| (key.clone(), input.members().cloned().collect()))
+                });
                 let held = queue.snapshot.retained_inputs.iter().rev();
                 Ok(held
                     .filter_map(|entry| {
@@ -305,9 +297,38 @@ impl NativeEffectPorts<'_> {
                         }
                         Some((key, entry.input.members().cloned().collect::<Vec<_>>()))
                     })
+                    .chain(head)
                     .collect())
             })
             .await
+    }
+
+    async fn notify_unanswered(
+        &self,
+        claim: &EffectClaim,
+        original: &OriginalGroup,
+    ) -> Result<(), String> {
+        let channel = ChannelId::new(claim.channel());
+        let inputs = self
+            .untold_inputs(channel, Some(claim.attempt().key.clone()))
+            .await?;
+        let mut failure = None;
+        for (_, items) in inputs {
+            for source in original.1.iter().flat_map(|member| &member.sources) {
+                let message = source.message_id;
+                let item = items.iter().find(|item| {
+                    item.message_id == message || item.source_message_ids.contains(&message)
+                });
+                if let Err(error) = self
+                    .shared
+                    .unanswered_input_notice(channel, message, item.cloned())
+                    .await
+                {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        failure.map_or(Ok(()), Err)
     }
 
     pub async fn drive(&self, channel: &ChannelOwner, id: &AttemptId) -> Result<bool, String> {
@@ -322,7 +343,7 @@ impl NativeEffectPorts<'_> {
     ) -> Result<bool, String> {
         let _driver = channel.drive.lock().await;
         loop {
-            let (claim, original, channel_id) = {
+            let (claim, original, channel_id, cleared) = {
                 let mut owner = channel.lock().await;
                 let Some(input) = owner.settlement().attempt(id) else {
                     return Ok(false);
@@ -370,8 +391,28 @@ impl NativeEffectPorts<'_> {
                     .await
                     .map_err(|error| format!("{error:?}"))?
                     .ok_or("committed native effect claim missing")?;
-                (claim, original, channel_id)
+                let cleared = owner
+                    .settlement()
+                    .clear_fence()
+                    .is_some_and(|fence| fence.covers(id));
+                (claim, original, channel_id, cleared)
             };
+            let can_receive = matches!(
+                claim.step(),
+                EffectStep::TerminalReceipt | EffectStep::ObserveAck
+            );
+            if can_receive
+                && !cleared
+                && matches!(
+                    claim.outcome().disposition,
+                    Disposition::Cancelled | Disposition::Failed
+                )
+                && claim.capture().reason == EffectReason::Outcome
+                && (claim.episode().is_none() || claim.capture().proof.is_none())
+                && !ops_episode(claim.episode())
+            {
+                self.notify_unanswered(&claim, &original).await?;
+            }
             let result = if ended
                 && matches!(
                     claim.step(),
@@ -387,10 +428,6 @@ impl NativeEffectPorts<'_> {
             ) {
                 self.settle_original(channel_id, original, false).await?;
             }
-            let can_receive = matches!(
-                claim.step(),
-                EffectStep::TerminalReceipt | EffectStep::ObserveAck
-            );
             if !ended
                 && can_receive
                 && claim.outcome().disposition == Disposition::Executed
@@ -489,29 +526,6 @@ impl NativeEffectPorts<'_> {
                 use crate::db::turns::{
                     TurnReceipt, discord_delivery_origin, record_native_turn_receipt,
                 };
-                if matches!(
-                    claim.outcome().disposition,
-                    Disposition::Cancelled | Disposition::Failed
-                ) && claim.capture().reason == EffectReason::Outcome
-                    && claim.capture().proof.is_some()
-                {
-                    let channel = ChannelId::new(claim.channel());
-                    let key = claim.attempt().key.clone();
-                    for (_, items) in self.untold_inputs(channel, Some(key)).await? {
-                        let ids = original
-                            .1
-                            .iter()
-                            .flat_map(|m| &m.sources)
-                            .map(|s| s.message_id)
-                            .filter(|&id| {
-                                crate::domain::human_input::is_real_discord_message_id_value(id)
-                            });
-                        notify_unanswered(ids, &items, |message, item| {
-                            self.shared.unanswered_input_notice(channel, message, item)
-                        })
-                        .await?;
-                    }
-                }
                 if claim.outcome().disposition.ran()
                     && let Some(delivery) = claim.delivery()
                 {

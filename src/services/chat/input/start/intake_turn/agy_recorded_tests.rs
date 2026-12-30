@@ -3468,6 +3468,14 @@ async fn clear_active_prompt(
 
     let original = MessageId::new(833_900_000_000_101);
     let joined = MessageId::new(original.get() + 1);
+    let name = shared.provider.as_str();
+    let mut config = crate::config::Config::default();
+    config.agents = serde_yaml::from_str(&format!(
+        "[{{id: relay, name: Relay, provider: {name}, channels: {{{name}: '{channel}'}}}}]"
+    ))
+    .unwrap();
+    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    crate::config_live_reload::install(config);
     let (_, token) = start_queued(shared, channel, &[original]).await;
     let pool = shared.pg_pool.as_ref().unwrap();
     let turn = TurnKey {
@@ -3614,8 +3622,16 @@ async fn clear_active_prompt(
         .await
         .unwrap();
         let target = (channel.get(), seat.as_ref());
+        use crate::services::tui_input::human_frame::{joined_body, plain_inject};
+        let framed = plain_inject(
+            "discord",
+            "42",
+            "user",
+            "a1b2c3d4",
+            &joined_body("joined input"),
+        );
         assert_eq!(
-            offer_seat(shared, target, pool, joined.get(), "joined input".into()).await,
+            offer_seat(shared, target, pool, joined.get(), framed).await,
             SteeringOffer::Joined
         );
         shared
@@ -3713,7 +3729,23 @@ async fn clear_active_prompt(
                 "{sent:?}"
             );
         }
+        if complete_joined && !normal_first {
+            let post = sent
+                .iter()
+                .find(|r| r.starts_with("POST ") && r.contains("joined input"))
+                .unwrap();
+            assert!(
+                post.contains("다시 보내기") && !post.contains("a1b2c3d4"),
+                "{post}"
+            );
+        }
         let posted = wire.0.lock().unwrap();
+        assert!(
+            posted
+                .iter()
+                .all(|body| !body.contains("답변 중에 넣은 글이 읽혔는지")),
+            "{posted:?}"
+        );
         assert!(
             posted
                 .iter()

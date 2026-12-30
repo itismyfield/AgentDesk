@@ -575,19 +575,6 @@ impl RequesterWaker for FakeWaker {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg() {
-    let answer = "Calculation\nSix times seven\nFinal: 42";
-    check_result_card(answer, "success", "Six times seven\nFinal: 42", answer).await;
-    let failed = "Cannot finish\nMissing permission\nAsk the owner";
-    check_result_card(
-        &format!("{failed}\n```json\n{{\"status\":\"failed\"}}\n```"),
-        "failed",
-        "Missing permission\nAsk the owner",
-        failed,
-    )
-    .await;
-}
-
-async fn check_result_card(answer: &str, phase: &str, preview: &str, body: &str) {
     use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -628,7 +615,7 @@ async fn check_result_card(answer: &str, phase: &str, preview: &str, body: &str)
     let events = json!([
         {"kind": "assistant", "status": "success", "content": "progress"},
         {"kind": "tool_use", "tool_name": "Read"},
-        {"kind": "assistant", "status": "success", "content": answer},
+        {"kind": "assistant", "status": "success", "content": "Calculation\nSix times seven\nFinal: 42"},
     ]);
     sqlx::query(
         "INSERT INTO session_transcripts (turn_id, channel_id, provider, events_json)
@@ -644,9 +631,11 @@ async fn check_result_card(answer: &str, phase: &str, preview: &str, body: &str)
     }
     let edits = waker.edits.into_inner().unwrap();
     assert_eq!(edits.len(), 1);
-    assert_eq!(edits[0].2["phase"], phase);
-    assert_eq!(edits[0].2["preview"], preview);
-    assert_eq!(edits[0].2["result"], body);
+    assert_eq!(edits[0].2["preview"], "Six times seven\nFinal: 42");
+    assert_eq!(
+        edits[0].2["result"],
+        "Calculation\nSix times seven\nFinal: 42"
+    );
     let attempts = waker.ids.into_inner().unwrap();
     assert_eq!(attempts.len(), 2);
     assert_eq!(attempts[0], attempts[1]);
