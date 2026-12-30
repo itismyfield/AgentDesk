@@ -50,6 +50,16 @@ it("never offers healthy execution readiness on offline, expired, or stale nodes
   ]) expect(html).not.toContain("Ready for new work");
 });
 
+it("explains a rejected old server without diagnosing an ordinary disconnect", () => {
+  const offline = { ...node, status: "offline" };
+  const blocked = { ...offline, capabilities: { ...node.capabilities, startup_failure: "schema_ahead" } };
+  expect(render(blocked, false, false, false)).toContain("Outdated server version");
+  expect(render(blocked)).toContain("Update the server on this machine");
+  for (const html of [render(offline), render(blocked, true), render({ ...blocked, status: "online" })]) {
+    expect(html).not.toContain("Outdated server version");
+  }
+});
+
 it("keeps failed session summaries unknown", () => {
   expect(render(node, false, true)).toMatch(/Active sessions<\/dt><dd[^>]*>Unknown<\/dd>/);
   expect(render({ ...node, active_session_count: 2 })).toMatch(/Active sessions<\/dt><dd[^>]*>2<\/dd>/);

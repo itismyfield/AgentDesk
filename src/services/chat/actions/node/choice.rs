@@ -28,6 +28,7 @@ pub struct NodeChoice {
     pub instance_id: String,
     pub hostname: Option<String>,
     pub status: String,
+    pub offline_reason: Option<&'static str>,
     pub session_api_routable: bool,
     pub direct: bool,
 }
@@ -126,6 +127,9 @@ pub fn node_choice_from_json(node: &serde_json::Value) -> Option<NodeChoice> {
         instance_id: instance_id.to_owned(),
         hostname: node["hostname"].as_str().map(str::to_owned),
         status: node["status"].as_str().unwrap_or("unknown").to_owned(),
+        offline_reason: (node["status"] == "offline"
+            && node["capabilities"]["startup_failure"] == "schema_ahead")
+            .then_some("옛 판이라 붙지 못함"),
         session_api_routable: node["session_api_routable"].as_bool() == Some(true),
         direct: crate::services::cluster::intake_worker_capabilities::direct_relay(node),
     })
@@ -178,7 +182,10 @@ pub fn node_selection_rejection(
     use crate::services::session_host::thread_host::{PolicyHost, configured_policy};
     use crate::services::tui_o::cutover::intake_route::configured_home;
     if node.status != "online" || !node.session_api_routable {
-        return Some("선택한 컴퓨터가 꺼져 있거나 세션에 연결할 수 없어요.");
+        return Some(
+            node.offline_reason
+                .unwrap_or("선택한 컴퓨터가 꺼져 있거나 세션에 연결할 수 없어요."),
+        );
     }
     let home = configured_home(provider.as_str(), channel);
     if node.direct {

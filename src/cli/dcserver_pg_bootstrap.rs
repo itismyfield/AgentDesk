@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::db::postgres::{MigrationStatus, PgConnectFailure, PgConnectFailureKind};
+use crate::services::cluster::node_registry;
 
 pub(crate) const MAX_RETRIES: u32 = 5;
 pub(crate) const BACKOFF_BASE_SECS: u64 = 1;
@@ -208,6 +209,10 @@ pub(crate) async fn initialize_postgres_for_bootstrap(
     mut config: crate::config::Config,
     runtime_root: Option<&Path>,
 ) -> Result<crate::config::Config, PgConnectFailure> {
+    let node = config
+        .cluster
+        .enabled
+        .then(|| node_registry::resolve_instance_id(&config.cluster));
     let initialized = crate::db::postgres::with_startup_advisory_lock(pool, || async {
         crate::db::postgres::migrate(pool).await?;
         if let Some(root) = runtime_root {
@@ -224,8 +229,11 @@ pub(crate) async fn initialize_postgres_for_bootstrap(
     if let Err(error) = initialized {
         if let Ok(status) = crate::db::postgres::migration_status(pool).await {
             if let Some(detail) = schema_ahead_detail(&status) {
+                if let Some(instance_id) = node {
+                    node_registry::report_schema_ahead(pool, &instance_id).await;
+                }
                 return Err(PgConnectFailure::schema_ahead(format!(
-                    "postgres startup initialization: {detail} ({error})"
+                    "postgres startup initialization: 옛 판이라 붙지 못함 — {detail} ({error})"
                 )));
             }
         }
@@ -455,8 +463,26 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn startup_initialization_reports_a_database_ahead_of_the_binary_pg() {
+        use crate::config::{ClusterRole, Config};
+        use crate::services::cluster::node_registry::{list_worker_nodes, register_boot_for_tests};
+
         let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
+        let mut config = Config::default();
+        config.cluster.enabled = true;
+        config.cluster.instance_id = Some("returning".into());
+        register_boot_for_tests(&pool, &config, ClusterRole::Runner)
+            .await
+            .unwrap();
+        let listed = || async {
+            list_worker_nodes(&pool, 60)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|node| node["instance_id"] == "returning")
+                .unwrap()
+        };
+        let before = listed().await;
         let latest = crate::db::postgres::migration_status(&pool)
             .await
             .expect("migration status")
@@ -467,6 +493,7 @@ mod tests {
 
         let initialize_with_unknown = |pool: &sqlx::PgPool, version: i64| {
             let pool = pool.clone();
+            let config = config.clone();
             async move {
                 sqlx::query(
                     "DELETE FROM _sqlx_migrations WHERE description = 'unknown to this binary'",
@@ -482,7 +509,7 @@ mod tests {
                 .execute(&pool)
                 .await
                 .expect("insert unknown migration row");
-                initialize_postgres_for_bootstrap(&pool, crate::config::Config::default(), None)
+                initialize_postgres_for_bootstrap(&pool, config, None)
                     .await
                     .expect_err("an unknown applied migration must fail startup")
             }
@@ -490,17 +517,29 @@ mod tests {
 
         let ahead = initialize_with_unknown(&pool, latest + 1).await;
         assert_eq!(ahead.kind(), PgConnectFailureKind::SchemaAhead, "{ahead}");
+        let failed = listed().await;
+        assert_eq!(failed["capabilities"]["startup_failure"], "schema_ahead");
+        assert_eq!(failed["last_heartbeat_at"], before["last_heartbeat_at"]);
+        assert_eq!(
+            failed["capabilities"]["running_build"],
+            before["capabilities"]["running_build"]
+        );
         assert!(
             ahead.to_string().contains(&format!("[{}]", latest + 1)),
             "{ahead}"
         );
 
+        register_boot_for_tests(&pool, &config, ClusterRole::Runner)
+            .await
+            .unwrap();
+        assert!(listed().await["capabilities"]["startup_failure"].is_null());
         let retry_pool =
             crate::db::postgres::connect_test_pool(&pg_db.database_url, "bootstrap retry")
                 .await
                 .expect("connect independent bootstrap pool");
         let gap = initialize_with_unknown(&retry_pool, 0).await;
         assert_eq!(gap.kind(), PgConnectFailureKind::Other, "{gap}");
+        assert!(listed().await["capabilities"]["startup_failure"].is_null());
         assert!(
             gap.to_string().contains(
                 "migration 0 was previously applied but is missing in the resolved migrations"
