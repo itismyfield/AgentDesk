@@ -22,14 +22,14 @@ BEGIN
                 completed_at = NULL, owner_instance_id = NULL, owner_generation = NULL,
                 routing_wait_owner_generation = o.generation
             WHERE id IN (
-                SELECT d.id FROM intake_outbox d JOIN intake_outbox r ON r.id = d.routing_receipt_id
+                SELECT d.id FROM intake_outbox r JOIN intake_outbox d ON r.id = d.routing_receipt_id
                 WHERE d.provider = o.provider AND d.channel_id = o.raw_channel_id
                   AND r.provider = d.provider AND r.channel_id = d.channel_id
                   AND d.owner_instance_id = o.owner_instance_id AND d.target_instance_id = o.owner_instance_id
                   AND d.owner_generation = o.generation AND d.routing_state = 'admitted'
                   AND d.status IN ('pending', 'claimed', 'accepted', 'spawned', 'done')
                   AND d.turn_kind = 'foreground' AND r.replay_disposition = 'registered_not_started'
-                FOR UPDATE OF d, r
+                FOR UPDATE OF r, d
             );
             IF NOT detached OR project_thread_has_input(o) THEN
                 UPDATE intake_session_owners SET project_run_id = NULL, project_origin_id = NULL,

@@ -70,6 +70,7 @@ async fn stopping_a_project_thread_keeps_queued_input_for_one_reply_pg() {
         intake_router_hook::owner_record::{cleanup, input_start, output},
         intake_worker::test_executor::request,
     };
+    use crate::services::turn_cancel_queue_guard::record_cancelled_inputs;
     use adk_chat::services::chat::input::start::worker_replay_admission;
 
     for (provider, parent, receipt_first) in [
@@ -117,7 +118,10 @@ async fn stopping_a_project_thread_keeps_queued_input_for_one_reply_pg() {
             assert!(outbox::mark_done(pool, row.id, "consumer").await.unwrap());
             req
         };
-        let mut waiting = vec![];
+        let text = "보류 중에 취소할 질문";
+        let (id, input) = route_input(pool, provider, child, parent, "940000007438120", text).await;
+        let cancel = receive(id, text, true).await;
+        let mut waiting = vec![(id, input)];
         let messages = [
             ("940000007438121", "중단 뒤에도 답해 주세요"),
             ("940000007438122", "두 번째 질문"),
@@ -160,10 +164,16 @@ async fn stopping_a_project_thread_keeps_queued_input_for_one_reply_pg() {
             .unwrap()
             .unwrap()
         };
-        for index in 0..count {
+        for index in 0..waiting.len() {
             let queued = admit(index, 1).await;
+            assert_eq!(queued.routing_state, "held");
             assert!(queued.waiting && !queued.local);
         }
+        let item = chat::input::input_payload::owned_original(&cancel, false, vec![], false);
+        let missing =
+            record_cancelled_inputs(Some(pool), cancel.channel_id, &[&item], "cancel_queued").await;
+        assert!(missing.is_empty());
+        assert_eq!(admit(0, 1).await.routing_state, "superseded");
         cleanup::advance_pending(pool, provider).await.unwrap();
         assert!(claim().await.unwrap().is_none());
         if !receipt_first {
@@ -197,7 +207,7 @@ async fn stopping_a_project_thread_keeps_queued_input_for_one_reply_pg() {
                 .await
                 .is_err()
         );
-        for (index, (id, input)) in waiting.iter().enumerate() {
+        for (index, (id, input)) in waiting.iter().enumerate().skip(1) {
             cleanup::advance_pending(pool, provider).await.unwrap();
             let req = receive(*id, &input.original_text, true).await;
             assert!(admit(index, 1).await.local);
