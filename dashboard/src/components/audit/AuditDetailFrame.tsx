@@ -226,7 +226,7 @@ export function AuditSummaryCard({ detail, label, meta, fetching, onRefresh, act
         fullWidth
         value={provider}
         onChange={onProvider}
-        aria-label={tr("provider 고르기", "Choose a provider")}
+        aria-label={tr("AI 서비스 고르기", "Choose a provider")}
         options={providers.map((value) => ({ value, label: getProviderLabel(value) }))}
       />
     </div>

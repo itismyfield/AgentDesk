@@ -1,38 +1,52 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { closed, keys, reply, requestHandoff, sharingEnded, windowClosed, type End, type Frame, type Input } from "./handoffApi";
 import "./HandoffPage.css";
 
-type Display = Pick<Frame, "width" | "height"> & {
+type Display = Size & {
   url: string;
   loaded: (success: boolean) => void;
 };
 type Action = { input: Input; tappedAt?: number } | "done";
-type Marker = { left: string; top: string };
+type Size = Pick<Frame, "width" | "height">;
+type View = { scale: number; x: number; y: number };
+type Marker = { left: number; top: number };
+type Touch = { x: number; y: number; onImage: boolean };
+const whole: View = { scale: 1, x: 0, y: 0 };
+const maxScale = 5;
 const encoder = new TextEncoder();
 
 const clamp = (value: number, low: number, high: number) => Math.min(Math.max(value, low), high);
 
-function tapPoint(event: PointerEvent<HTMLImageElement>, frame: Display, release = false) {
-  const { naturalWidth, naturalHeight } = event.currentTarget;
-  const width = naturalWidth || frame.width;
-  const height = naturalHeight || frame.height;
-  const rect = event.currentTarget.getBoundingClientRect();
-  const scale = Math.min(rect.width / width, rect.height / height);
-  if (!scale) return;
-  const x = event.clientX - rect.left;
-  const y = event.clientY - rect.top;
-  const u = (x - rect.width / 2) / (width * scale) + 0.5;
-  const v = (y - rect.height / 2) / (height * scale) + 0.5;
+function pictureShare(image: HTMLImageElement, frame: Size, box: DOMRect): Size {
+  const width = image.naturalWidth || frame.width;
+  const height = image.naturalHeight || frame.height;
+  const fit = Math.min(box.width / width, box.height / height);
+  return { width: width * fit / box.width, height: height * fit / box.height };
+}
+
+function tapPoint(event: PointerEvent, image: HTMLImageElement, frame: Size, release = false) {
+  const rect = image.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const share = pictureShare(image, frame, rect);
+  const u = ((event.clientX - rect.left) / rect.width - 0.5) / share.width + 0.5;
+  const v = ((event.clientY - rect.top) / rect.height - 0.5) / share.height + 0.5;
   if (!release && (u < 0 || u > 1 || v < 0 || v > 1)) return;
   const input = { u: clamp(u, 0, 1), v: clamp(v, 0, 1) };
   return {
-    input,
-    id: event.pointerId, x, y, time: performance.now(),
-    marker: {
-      left: `${50 + (input.u - 0.5) * width * scale * 100 / rect.width}%`,
-      top: `${50 + (input.v - 0.5) * height * scale * 100 / rect.height}%`,
-    },
+    input, image,
+    id: event.pointerId, x: event.clientX, y: event.clientY, time: performance.now(),
+    marker: { left: (input.u - 0.5) * share.width, top: (input.v - 0.5) * share.height },
   };
+}
+
+function keepInside(image: HTMLImageElement, frame: Size, { scale, x, y }: View): View {
+  if (scale === 1) return whole;
+  const share = pictureShare(image, frame, image.parentElement!.getBoundingClientRect());
+  const limit = (offset: number, length: number) => {
+    const room = Math.max(0, (length * scale - 1) / 2);
+    return clamp(offset, -room, room);
+  };
+  return { scale, x: limit(x, share.width), y: limit(y, share.height) };
 }
 
 function Status({ title, message }: End) {
@@ -44,17 +58,98 @@ function Status({ title, message }: End) {
   );
 }
 
-export function HandoffPage({ id }: { id?: string }) {
-  const [end, setEnd] = useState<End | null>(id ? null : closed());
+function Bar({ children }: { children?: ReactNode }) {
+  const [top, setTop] = useState(() => window.visualViewport?.offsetTop ?? 0);
+  useEffect(() => {
+    const visible = window.visualViewport;
+    if (!visible) return;
+    const follow = () => setTop(visible.offsetTop);
+    visible.addEventListener("resize", follow);
+    visible.addEventListener("scroll", follow);
+    return () => {
+      visible.removeEventListener("resize", follow);
+      visible.removeEventListener("scroll", follow);
+    };
+  }, []);
   return (
-    <main className="handoff">
-      <header>
+    <header style={{ top }}>
+      <div>
         <h1>도움 요청</h1>
         <span>발급 후 10분 유효</span>
-      </header>
-      {end ? <Status {...end} /> : id && <Viewer key={id} id={id} finish={setEnd} />}
-    </main>
+      </div>
+      {children}
+    </header>
   );
+}
+
+export function HandoffPage({ id }: { id?: string }) {
+  const [end, setEnd] = useState<End | null>(id ? null : closed());
+  if (id && !end) return <Viewer key={id} id={id} finish={setEnd} />;
+  return <main className="handoff"><Bar />{end && <Status {...end} />}</main>;
+}
+
+function useZoom(frame: Size | undefined) {
+  const image = useRef<HTMLImageElement>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const touches = useRef(new Map<number, Touch>());
+  const pinch = useRef<{ view: View; x: number; y: number; distance: number }>(undefined);
+  const [view, setView] = useState(whole);
+
+  const settle = useCallback(() => setView((current) => (
+    image.current && frame ? keepInside(image.current, frame, current) : current
+  )), [frame]);
+  useEffect(() => {
+    const observer = new ResizeObserver(settle);
+    if (box.current) observer.observe(box.current);
+    return () => observer.disconnect();
+  }, [settle]);
+
+  function span() {
+    const [a, b] = touches.current.values();
+    if (!b || !box.current || !(a.onImage || b.onImage)) return;
+    const rect = box.current.getBoundingClientRect();
+    return {
+      x: ((a.x + b.x) / 2 - rect.left) / rect.width - 0.5,
+      y: ((a.y + b.y) / 2 - rect.top) / rect.height - 0.5,
+      distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+    };
+  }
+  function anchor() {
+    const from = span();
+    pinch.current = from && { ...from, view };
+  }
+
+  return {
+    image, box, view, settle,
+    reset: () => setView(whole),
+    press(event: PointerEvent) {
+      if (event.isPrimary) touches.current.clear();
+      touches.current.set(event.pointerId, {
+        x: event.clientX, y: event.clientY, onImage: event.target === image.current,
+      });
+      anchor();
+      return touches.current.size === 1;
+    },
+    move(event: PointerEvent) {
+      const touch = touches.current.get(event.pointerId);
+      if (!touch) return;
+      touch.x = event.clientX;
+      touch.y = event.clientY;
+      const from = pinch.current;
+      const to = span();
+      if (!from || !to || !frame || !image.current) return;
+      const scale = clamp(from.view.scale * to.distance / from.distance, 1, maxScale);
+      const ratio = scale / from.view.scale;
+      setView(keepInside(image.current, frame, {
+        scale,
+        x: to.x - (from.x - from.view.x) * ratio,
+        y: to.y - (from.y - from.view.y) * ratio,
+      }));
+    },
+    lift(event: PointerEvent) {
+      if (touches.current.delete(event.pointerId)) anchor();
+    },
+  };
 }
 
 function useHandoff(id: string, finish: (end: End) => void) {
@@ -245,6 +340,8 @@ function useHandoff(id: string, finish: (end: End) => void) {
 
 function Viewer({ id, finish }: { id: string; finish: (end: End) => void }) {
   const { frame, windowStop, notice, latency, text, setText, sending, submit } = useHandoff(id, finish);
+  const zoom = useZoom(frame);
+  const { image, box, view } = zoom;
   const [marker, setMarker] = useState<Marker>();
   const start = useRef<ReturnType<typeof tapPoint>>(undefined);
   const composing = useRef(false);
@@ -265,51 +362,70 @@ function Viewer({ id, finish }: { id: string; finish: (end: End) => void }) {
       {sending === "done" ? "완료 전달 중…" : "다 했어요"}
     </button>
   );
-  if (windowStop) return <><Status {...windowStop} />{done}</>;
+  if (windowStop) return <main className="handoff"><Bar>{done}</Bar><Status {...windowStop} /></main>;
+
+  const drop = (event: PointerEvent) => {
+    zoom.lift(event);
+    if (start.current?.id === event.pointerId) start.current = undefined;
+  };
 
   return (
-    <>
-      <div className="handoff-screen">
+    <main
+      className="handoff"
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        start.current = undefined;
+        if (!zoom.press(event) || !tappable || !image.current || event.target !== image.current) return;
+        start.current = tapPoint(event, image.current, frame);
+        if (start.current) image.current.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={zoom.move}
+      onLostPointerCapture={drop}
+      onPointerCancel={drop}
+      onPointerUp={(event) => {
+        const from = start.current;
+        drop(event);
+        if (!tappable || !from || from.id !== event.pointerId || from.image !== image.current) return;
+        const to = tapPoint(event, from.image, frame, true);
+        if (!to) return;
+        const input = Math.hypot(to.x - from.x, to.y - from.y) < 10 ? from.input : {
+          start_x: from.input.u, start_y: from.input.v, end_x: to.input.u, end_y: to.input.v,
+          duration_ms: Math.round(to.time - from.time),
+        };
+        if (submit.current({ input, tappedAt: to.time })) setMarker(to.marker);
+      }}
+    >
+      <Bar>{done}</Bar>
+      <div className="handoff-screen" ref={box}>
         {frame ? (
           <img
+            ref={image}
             src={frame.url}
             alt="도움이 필요한 맥 창"
             draggable={false}
             aria-disabled={!tappable}
-            onLoad={() => frame.loaded(true)}
+            style={{ transform: `translate(${view.x * 100}%, ${view.y * 100}%) scale(${view.scale})` }}
+            onLoad={() => {
+              frame.loaded(true);
+              zoom.settle();
+            }}
             onError={() => frame.loaded(false)}
-            onPointerDown={(event) => {
-              if (!tappable || start.current || event.button !== 0) return;
-              start.current = tapPoint(event, frame);
-              if (start.current) event.currentTarget.setPointerCapture(event.pointerId);
-            }}
-            onLostPointerCapture={(event) => {
-              if (start.current?.id === event.pointerId) start.current = undefined;
-            }}
-            onPointerCancel={(event) => {
-              if (start.current?.id === event.pointerId) start.current = undefined;
-            }}
-            onPointerUp={(event) => {
-              const from = start.current;
-              if (!from || from.id !== event.pointerId) return;
-              start.current = undefined;
-              const to = tapPoint(event, frame, true);
-              if (!tappable || !to) return;
-              const input = Math.hypot(to.x - from.x, to.y - from.y) < 10 ? from.input : {
-                start_x: from.input.u, start_y: from.input.v, end_x: to.input.u, end_y: to.input.v,
-                duration_ms: Math.round(to.time - from.time),
-              };
-              if (submit.current({ input, tappedAt: to.time })) setMarker(to.marker);
-            }}
           />
         ) : <span>창을 불러오는 중…</span>}
-        {marker && <i style={marker} onAnimationEnd={() => setMarker(undefined)} />}
+        {marker && <i
+          style={{
+            left: `${50 + (view.x + marker.left * view.scale) * 100}%`,
+            top: `${50 + (view.y + marker.top * view.scale) * 100}%`,
+          }}
+          onAnimationEnd={() => setMarker(undefined)}
+        />}
       </div>
       <div className="handoff-status">
         <span role="status">
           {notice || (!frame ? "연결을 확인하고 있어요." : sending ? "처리 중…" : "창 안을 탭하거나 드래그해 주세요.")}
         </span>
         {latency !== undefined && <small>최근 입력 {latency} ms</small>}
+        {view.scale > 1 && <button onClick={zoom.reset}>원래 크기</button>}
       </div>
       <div className="handoff-compose">
         <input
@@ -339,7 +455,6 @@ function Viewer({ id, finish }: { id: string; finish: (end: End) => void }) {
           </button>
         ))}
       </div>
-      {done}
-    </>
+    </main>
   );
 }

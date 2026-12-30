@@ -4,11 +4,11 @@ body:has(.handoff) {
 }
 
 .handoff {
-  max-width: 760px;
-  margin: auto;
-  padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  box-sizing: border-box;
+  min-height: 100dvh;
+  padding: 0 max(16px, calc(50% - 364px)) max(24px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
   gap: 14px;
   font: 16px/1.5 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   color: #17253a;
@@ -24,6 +24,15 @@ body:has(.handoff) {
   font-size: 14px;
   color: #48596e;
 }
+
+.handoff header {
+  position: sticky;
+  z-index: 1;
+  padding: max(10px, env(safe-area-inset-top)) 0 10px;
+  background: #f5f7fa;
+}
+
+.handoff-status { min-height: 46px; }
 
 .handoff h1, .handoff h2 {
   margin: 0;
@@ -118,9 +127,7 @@ body:has(.handoff) {
 .handoff [role=alert] { color: #af2929; }
 
 .handoff .handoff-done {
-  min-height: 56px;
   background: #125fc7;
   color: white;
-  font-size: 19px;
   border: none;
 }

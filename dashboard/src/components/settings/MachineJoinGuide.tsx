@@ -72,14 +72,14 @@ export function MachineJoinGuide({ tr, autoOpen = false, onAutoOpenConsumed }: {
             : (
               <>
                 <p className="m-0">{tr("허브", "Hub")} <strong className="font-medium">{ready.hub_instance_id}</strong> · <code className="font-mono text-xs [overflow-wrap:anywhere]">{ready.hub_tailnet_origin}</code></p>
-                <p className="m-0 text-[var(--fg-dim)]">{tr("새 컴퓨터를 같은 Tailnet에 연결하고 AgentDesk를 설치한 뒤, 새 ID와 그 컴퓨터의 Tailscale Serve HTTPS 주소를 넣어 주세요.", "Connect the new device to the same tailnet and install AgentDesk. Enter its unused node ID and its own Tailscale Serve HTTPS origin.")}</p>
+                <p className="m-0 text-[var(--fg-dim)]">{tr("새 컴퓨터를 같은 Tailnet에 연결하고 AgentDesk를 설치한 뒤 아래 칸을 채워 주세요.", "Connect the new device to the same tailnet and install AgentDesk, then fill in these fields.")}</p>
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <SettingsTextField label={tr("새 컴퓨터 ID", "New device ID")} maxLength={255} value={runnerId} onChange={(event) => setRunnerId(event.target.value)} autoComplete="off" />
-                  <SettingsTextField label={tr("새 컴퓨터 HTTPS 주소", "New device HTTPS origin")} type="url" maxLength={300} value={runnerOrigin} onChange={(event) => setRunnerOrigin(event.target.value)} autoComplete="off" />
+                  <SettingsTextField label={tr("새 컴퓨터 ID", "New device ID (unused)")} maxLength={255} value={runnerId} onChange={(event) => setRunnerId(event.target.value)} autoComplete="off" />
+                  <SettingsTextField label={tr("새 컴퓨터의 Tailscale Serve HTTPS 주소", "New device's Tailscale Serve HTTPS origin")} type="url" maxLength={300} value={runnerOrigin} onChange={(event) => setRunnerOrigin(event.target.value)} autoComplete="off" />
                 </div>
                 <p className="m-0 text-[var(--fg-dim)]">{tr("승인받은 봇 열쇠 파일 세 개를 새 컴퓨터의 런타임 폴더에 직접 두세요: ", "Place the three approved bot credential files in the new device's runtime root yourself: ")}<code>credential/claude_bot_token</code>, <code>credential/codex_bot_token</code>, <code>credential/antigravity_bot_token</code>. {ready.postgres_tunnel
                   ? tr("저장한 설정과 파일로만 시작하니 사용자 환경 변수 AGENTDESK_TOKEN과 DATABASE_URL을 지워 주세요.", "The runner starts only from saved settings and files, so remove AGENTDESK_TOKEN and DATABASE_URL from the user environment.")
-                  : tr("DB 로그인 정보는 새 컴퓨터의 DATABASE_URL 환경 변수로만 넘겨요. AGENTDESK_TOKEN을 주면 파일 없이 그 봇 하나로만 시작하니, 셋을 붙이려면 지워 주세요.", "Supply the database login only through DATABASE_URL on the new device. If AGENTDESK_TOKEN is set, the runner starts that one bot without the files; remove it to start all three.")}</p>
+                  : tr("DB 로그인 정보는 새 컴퓨터의 DATABASE_URL 환경 변수에만 넣어 주세요. AGENTDESK_TOKEN이 있으면 파일 대신 그 봇 하나로만 시작하니 지워 주세요.", "Supply the database login only through DATABASE_URL on the new device. If AGENTDESK_TOKEN is set, the runner starts that one bot without the files; remove it to start all three.")}</p>
                 {steps.map(([text, code]) => (
                   <Fragment key={text}>
                     <p className="m-0">{text}</p>

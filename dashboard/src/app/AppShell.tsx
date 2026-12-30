@@ -699,8 +699,8 @@ export default function AppShell({
         description={
           activeStopTaskPrompt?.kind === "agent"
             ? tr(
-                "지금 하던 응답을 바로 멈춰요. 기다리는 메시지는 그대로 남아요.",
-                "Immediately stops the current turn in progress. Queued items remain intact.",
+                "기다리는 메시지는 그대로 남아요.",
+                "Queued messages stay.",
               )
             : tr(
                 "정말 멈춘 세션이면 쉬는 중으로 되돌리고, 아직 일하고 있으면 에이전트 화면을 열어요.",

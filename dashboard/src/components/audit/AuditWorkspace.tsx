@@ -158,8 +158,8 @@ export function AuditRequestState({ state, retrying, onRetry, tr }: {
     );
   }
   const copy = {
-    unavailable: [<FileQuestion aria-hidden />, tr("세션도 저장본도 없어요", "No session or saved copy"), tr("이 provider로 세션이 시작되면 여기에 보여요.", "It shows up here once a session starts on this provider.")],
-    unbound: [<Unplug aria-hidden />, tr("이 provider에 연결된 채널이 없어요", "No channel for this provider"), tr("에이전트에 채널을 연결한 뒤 다시 시도해 주세요.", "Bind a channel to the agent, then try again.")],
+    unavailable: [<FileQuestion aria-hidden />, tr("세션도 저장본도 없어요", "No session or saved copy"), tr("이 AI 서비스로 세션이 시작되면 여기에 보여요.", "It shows up here once a session starts on this provider.")],
+    unbound: [<Unplug aria-hidden />, tr("이 AI 서비스에 연결된 채널이 없어요", "No channel for this provider"), tr("에이전트에 채널을 연결한 뒤 다시 시도해 주세요.", "Bind a channel to the agent, then try again.")],
     error: [<CloudOff aria-hidden />, tr("불러오지 못했어요", "Could not load"), tr("서버 연결을 확인하고 다시 시도해 주세요.", "Check the server connection and try again.")],
   }[state];
   return (
