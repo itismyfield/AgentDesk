@@ -55,7 +55,7 @@ impl Inspection {
             self.started.is_some(),
         );
         if historical {
-            messages[0].push_str(" · 현재 세션 없음 · 최근 저장본");
+            messages[0].push_str(" · 현재 세션이 없어요. · 최근 저장본");
         }
         messages
     }
@@ -108,7 +108,7 @@ pub(in crate::services::chat) async fn cmd_system_prompt(ctx: Context<'_>) -> Re
     )
     .await
     {
-        text_reply::say(ctx, "이 명령을 사용할 권한이 없어요.").await?;
+        text_reply::say(ctx, "이 명령을 실행할 권한이 없어요.").await?;
         return Ok(());
     }
     let channel = ids::channel_id(ctx.channel_id());
@@ -132,11 +132,11 @@ pub(in crate::services::chat) async fn cmd_system_prompt(ctx: Context<'_>) -> Re
     )
     .await?
     else {
-        text_reply::say(ctx, "현재 provider 세션이 없어요.").await?;
+        text_reply::say(ctx, "현재 세션이 없어요.").await?;
         return Ok(());
     };
     if !provider.is_supported() {
-        text_reply::say(ctx, "이 provider의 시스템 프롬프트는 지원하지 않아요.").await?;
+        text_reply::say(ctx, "이 AI의 기본 지침은 지원하지 않아요.").await?;
         return Ok(());
     }
     let inspection = load_or_reconstruct(

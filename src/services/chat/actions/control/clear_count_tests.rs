@@ -70,11 +70,11 @@ async fn clear_reply_counts_each_waiting_source_once() {
 
     let report = clear(&shared, channel).await;
 
-    assert_eq!(count_line(&report), "대기 메시지 5건을 비웠어요.");
+    assert_eq!(count_line(&report), "대기 중인 글 5개를 비웠어요.");
     let report = report.excluding(id(9));
     assert_eq!(
         count_line(&report),
-        "대기 메시지 4건을 비웠어요.",
+        "대기 중인 글 4개를 비웠어요.",
         "the clear command itself was never waiting"
     );
     let ids = report
@@ -303,9 +303,9 @@ async fn clear_reply_never_counts_the_running_turns_absorbed_source() {
         let report = clear(&shared, channel).await;
 
         let reply = report.reply();
-        let counted = reply.contains("대기 메시지 1건을 비웠어요.");
+        let counted = reply.contains("대기 중인 글 1개를 비웠어요.");
         assert_eq!(counted, waiting == 1, "waiting={waiting}: {reply}");
-        assert_eq!(reply.contains("대기 메시지"), waiting == 1, "{reply}");
+        assert_eq!(reply.contains("대기 중인 글"), waiting == 1, "{reply}");
     }
 }
 
@@ -388,10 +388,10 @@ async fn clear_reply_leaves_retained_inputs_out_of_the_waiting_count() {
         assert_eq!(after["retained_inputs"], serde_json::json!([]));
         for (route, report) in [("native", native), ("mailbox", mailbox_clear)] {
             let reply = report.reply();
-            let counted = reply.contains("대기 메시지 1건을 비웠어요.");
+            let counted = reply.contains("대기 중인 글 1개를 비웠어요.");
             assert_eq!(counted, waiting == 1, "{route}, waiting={waiting}: {reply}");
             assert_eq!(
-                reply.contains("대기 메시지"),
+                reply.contains("대기 중인 글"),
                 waiting == 1,
                 "{route}: {reply}"
             );

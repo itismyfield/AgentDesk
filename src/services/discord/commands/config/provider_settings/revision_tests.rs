@@ -45,7 +45,10 @@ async fn truthful_offline_idle_owner_is_stale_and_does_not_override_local_owner_
     let channel = ChannelId::new(648670);
     let error = refused_fast_save(&shared, channel).await;
     let notice = error.to_string();
-    assert!(notice.contains("정리되지 않은 소유 기록"), "{notice}");
+    assert!(
+        notice.contains("소유 기록이 남아 있어 설정을 바꾸지 않았어요."),
+        "{notice}"
+    );
     assert!(notice.contains("offline-owner"), "{notice}");
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     sqlx::query("INSERT INTO sessions (session_key, provider, channel_id, instance_id, status) VALUES ('local-setting-owner', 'codex', '648670', $1, 'idle')")
@@ -75,7 +78,9 @@ async fn truthful_active_intake_owner_without_session_is_refused_pg() {
     let channel = ChannelId::new(648671);
     let error = refused_fast_save(&shared, channel).await;
     assert!(
-        error.to_string().contains("노드 `intake-only-owner` 소유"),
+        error
+            .to_string()
+            .contains("컴퓨터 `intake-only-owner`가 맡은"),
         "{error}"
     );
     let sessions: i64 =

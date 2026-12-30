@@ -31,7 +31,10 @@ impl Capability {
             Err("현재 Claude 모델이나 작업 방식이 ultra를 지원하지 않아 모델은 그대로 둬요.".into())
         } else {
             Err(format!(
-                "이 채널의 모델에서는 `{level}`로 설정할 수 없어요. 모델은 그대로 둬요."
+                "{} 모델은 그대로 둬요.",
+                crate::services::chat::actions::channel_settings::notices::unsupported_effort(
+                    level
+                )
             ))
         }
     }

@@ -1255,7 +1255,7 @@ mod fake_discord {
                     let event=test.send(marker);
                     test.queued(&event).await;
                 }
-                test.visible("글을 보관했어요. 작업 창에서 질문에 답하면 자동으로 전달해요.").await;
+                test.visible("글을 보관했어요. 작업 창에서 질문에 답하면 글을 자동으로 전달해요.").await;
                 test.assert_inputs(&markers[..1]);
                 test.restart().await;
                 test.release();
@@ -1438,7 +1438,7 @@ mod fake_discord {
                 .await
                 .unwrap();
                 t.send("!clear");
-                t.visible("세션을 초기화했어요.").await;
+                t.visible("대화 세션을 초기화했어요.").await;
                 assert!(t.receipts("inputs").is_empty());
             },
             WAIT_CAP + FIRST_STATUS_WAIT,
@@ -1596,7 +1596,7 @@ mod fake_discord {
                 t.send("approved9379");
                 t.blocked().await;
                 let pending = t.send("pending9379");
-                t.visible("글을 보관했어요. 작업 창에서 질문에 답하면 자동으로 전달해요.").await;
+                t.visible("글을 보관했어요. 작업 창에서 질문에 답하면 글을 자동으로 전달해요.").await;
                 t.queued(&pending).await;
                 t.assert_inputs(&["approved9379"]);
                 t.release();
@@ -1977,7 +1977,7 @@ mod fake_discord {
             assert!(state["state"]["attempts"].as_array().unwrap().iter().any(|attempt| {
                 attempt[0]["key"] == nonce && attempt[1]["phase"].get("Keyed").is_some()
             }), "{state}");
-            let notice = "전달 여부를 확인하지 못해 원문을 보관했어요";
+            let notice = "보낸 글이 전달됐는지 확인하지 못했어요. 원문은 보관했어요";
             assert_eq!(t.count(notice), 0);
             t.assert_inputs(&[marker]);
             assert!(t.reactions(&event).contains("⏳"));
@@ -2285,7 +2285,7 @@ mod fake_discord {
                     t.slash("clear", "fixture-agy-clear").await,
                     t.slash("clear", "fixture-agy-clear-again").await,
                 ];
-                assert_eq!(replies, ["세션을 초기화했어요."; 2]);
+                assert_eq!(replies, ["대화 세션을 초기화했어요."; 2]);
                 t.assert_inputs(&["prompt9824"]);
             },
             WAIT_CAP,
@@ -2302,7 +2302,7 @@ mod fake_discord {
             async {
                 let t = completed_agy_turn().await;
                 let clear = t.slash("clear", "fixture-agy-clear").await;
-                assert!(clear.starts_with("세션을 초기화했어요."), "{clear}");
+                assert!(clear.starts_with("대화 세션을 초기화했어요."), "{clear}");
                 let idle = t.slash("stop", "fixture-agy-idle-stop").await;
                 assert_eq!(idle, "중지할 활성 턴이 없어요.");
 
@@ -2375,7 +2375,7 @@ mod fake_discord {
                 })
                 .await;
                 let clear = t.slash("clear", "fixture-agy-clear").await;
-                assert!(clear.starts_with("세션을 초기화했어요."), "{clear}");
+                assert!(clear.starts_with("대화 세션을 초기화했어요."), "{clear}");
                 t.until("cleared turn has no open custody", || {
                     t.agy_journal(&second).is_some_and(|state| {
                         matches!(state["ended"].as_str(), Some("Cleared" | "Complete"))
@@ -2554,7 +2554,7 @@ mod fake_discord {
                     .await;
                 let notice = saved["content"].as_str().unwrap();
                 assert!(
-                    notice.contains("모델을 `sonnet`로 저장했어요. 다음 글부터 적용돼요. 대화는 그대로 이어져요."),
+                    notice.contains("모델을 `sonnet`로 저장했어요. 다음 글부터 적용돼요. 지금 대화는 그대로 이어져요."),
                     "{notice}"
                 );
                 for marker in &markers[1..] {

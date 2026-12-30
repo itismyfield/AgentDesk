@@ -337,7 +337,7 @@ async fn settle(
         Terminal::Unknown => (
             "delivery_unknown",
             "remote_agent.delivery_unknown",
-            "접수 여부를 몰라 자동으로 다시 보내지 않아요. 원래 대화에서 요청을 확인해 주세요.",
+            "접수 여부를 확인하지 못했어요. 자동으로 다시 보내지 않아요. 원래 대화에서 요청을 확인해 주세요.",
         ),
     };
     let outbox_id = enqueue(tx, row, reason, content).await?;

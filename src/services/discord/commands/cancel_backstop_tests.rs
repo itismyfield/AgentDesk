@@ -682,11 +682,12 @@ mod tool_call_tests {
                 };
                 for (action, level) in [("off", Level::Off), ("detail", Level::Detail)] {
                     let change = call(action).await;
-                    assert!(change.contains(action) && change.contains("진행 중인 묶음"));
+                    let shown = if action == "off" { "꺼짐" } else { action };
+                    assert!(change.contains(shown) && change.contains("진행 중인 묶음"));
                     let stored = Display::Tool.status(&root, channel).unwrap().unwrap();
                     assert_eq!((stored.enabled, stored.by), (level, 42));
                     let status = call("status").await;
-                    assert!(status.contains(&format!("도구 카드: {action} · 근거: 채널 설정")));
+                    assert!(status.contains(&format!("도구 카드 표시: {shown} · 근거: 채널 설정")));
                     assert!(status.contains(data.provider.display_name()));
                     assert!(status.contains("<@42>"));
                 }

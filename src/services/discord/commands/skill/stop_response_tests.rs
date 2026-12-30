@@ -34,7 +34,10 @@ async fn stop_alias_matches_the_stop_owner_failure_reply() {
         replies.push(messages);
     }
     assert_eq!(replies[0], replies[1]);
-    assert!(replies[0][0].contains("owner"));
+    assert_eq!(
+        replies[0][0],
+        "중지 요청을 담당 컴퓨터에 전달하지 못했어요. 잠시 후 다시 시도해 주세요."
+    );
 }
 
 #[test]

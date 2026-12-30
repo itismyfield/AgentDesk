@@ -99,12 +99,11 @@ pub(in crate::services::routines) fn run_outcome_section(
         details.push_str(&format!("\n\n[요약]\nresult: {}", compact(summary, 220)));
     }
     if let Some(response) = nonempty(result["assistant_message_preview"].as_str()) {
-        details.push_str(&format!(
-            "\n\n[에이전트 응답]\npreview: {}",
-            compact_multiline(response, 900)
-        ));
+        let preview = compact_multiline(response, 900);
+        details.push_str(&format!("\n\n[에이전트 응답]\npreview: {preview}"));
     }
-    run_section("루틴 실행 결과", &routine.name, &outcome.run_id, &details)
+    let title = "예약 작업 실행 결과";
+    run_section(title, &routine.name, &outcome.run_id, &details)
 }
 
 pub(in crate::services::routines) fn routine_log_block_message(

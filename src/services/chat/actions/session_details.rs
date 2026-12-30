@@ -28,7 +28,7 @@ pub(super) async fn build_session_details(
         None => missing.to_owned(),
     };
     let mut text = format!(
-        "- cwd: `{}`\n- session_id: `{session_id}`\n- transcript: `{transcript_state}`",
+        "- 작업 폴더(cwd): `{}`\n- 세션 번호(session_id): `{session_id}`\n- transcript: `{transcript_state}`",
         cwd.unwrap_or(missing),
     );
     if let Some(path) = transcript {

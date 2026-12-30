@@ -43,11 +43,11 @@ fn usage_footer_slash_reaches_remote_o_writer_after_restart_pg() {
                 assert_eq!(reply["flags"], 68);
             }
         };
-        let off = "이 채널의 턴 푸터 쿼터 표시를 껐어요.";
+        let off = "이 채널의 턴 끝 한도 표시를 껐어요.";
         change(Some(("action", "off")), off).await;
         let first = worker_turn(&mut worker, "remote-off").await;
         assert_eq!(first.lines().count(), 1, "{first}");
-        change(None, "이 채널의 턴 푸터 쿼터 표시를 켰어요.").await;
+        change(None, "이 채널의 턴 끝 한도 표시를 켰어요.").await;
         let second = worker_turn(&mut worker, "remote-on").await;
         assert!(second.contains("\n-# 5h 24% ("), "{second}");
         change(Some(("action", "off")), off).await;
@@ -104,7 +104,7 @@ fn first_slash_commands_in_a_thread_start_from_its_parents_settings_pg() {
         let notice = toggled["messages"].as_array().unwrap().last().unwrap()["content"].clone();
         assert_eq!(
             (card.contains(model), notice.as_str().unwrap()),
-            (true, "이 채널의 턴 푸터 쿼터 표시를 켰어요."),
+            (true, "이 채널의 턴 끝 한도 표시를 켰어요."),
             "{card}"
         );
         pool.close().await;
