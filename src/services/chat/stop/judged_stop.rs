@@ -1,6 +1,7 @@
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
+use super::codex_stop_verdict::{command_deadline, user_command};
 use super::{Arc, CancelToken, ChannelId, ProviderKind, SharedData, TmuxCleanupPolicy};
 use super::{StopOutcome, StopTarget, stop_active_turn_on};
 #[cfg(unix)]
@@ -202,44 +203,6 @@ pub enum CommandStop {
     Stop(ChannelStop),
     #[cfg(unix)]
     Hosted(super::codex_stop_delivery::HostedStop),
-}
-
-#[cfg(unix)]
-pub(super) fn log_stop(
-    channel: ChannelId,
-    provider: &ProviderKind,
-    token: &CancelToken,
-    reason: &str,
-    stop: super::HostedStop,
-) {
-    let observed = stop.observation();
-    let owner = token.hosted_interrupt_state();
-    tracing::info!(
-        event = "hosted_stop_result",
-        channel_id = channel.get(),
-        provider = provider.as_str(),
-        logical = owner.as_ref().map(|state| state.owner.logical_key.as_str()),
-        turn_nonce = token.turn_nonce(),
-        runtime_generation = token.claude_interrupt_generation(),
-        intent = observed.intent,
-        delivery = observed.delivery,
-        reason = observed.reason,
-        settlement = observed.settlement,
-        terminal_confirmed = stop == super::HostedStop::Settled,
-        surface = reason,
-        "hosted user stop"
-    );
-}
-
-pub(super) fn user_command(reason: &str) -> bool {
-    matches!(
-        reason,
-        "/stop" | "!stop" | "!cc stop" | "!skill stop" | "/skill stop" | "/cc stop"
-    )
-}
-
-pub(super) fn command_deadline(provider: &ProviderKind) -> Option<Instant> {
-    (*provider == ProviderKind::Codex).then(|| Instant::now() + Duration::from_secs(4))
 }
 
 pub async fn begin_user_stop(

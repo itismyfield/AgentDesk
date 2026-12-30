@@ -4,6 +4,9 @@ use std::io::{BufRead, Seek};
 use std::os::unix::fs::MetadataExt;
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::domain::provider::ProviderKind;
 
 #[cfg(unix)]
 use crate::services::codex_tui::signal::CodexPane;
@@ -60,6 +63,48 @@ impl HostedNotSent {
             SettlementUnavailable => "settlement_unavailable",
         }
     }
+}
+
+pub(super) fn user_command(reason: &str) -> bool {
+    matches!(
+        reason,
+        "/stop" | "!stop" | "!cc stop" | "!skill stop" | "/skill stop" | "/cc stop"
+    )
+}
+
+pub(super) fn command_deadline(provider: &ProviderKind) -> Option<Instant> {
+    (*provider == ProviderKind::Codex).then(|| Instant::now() + Duration::from_secs(4))
+}
+
+#[cfg(unix)]
+pub(super) fn source_matches(
+    channel: u64,
+    logical: &str,
+    nonce: &str,
+    provider: &ProviderKind,
+    path: &str,
+) -> bool {
+    use crate::services::tui_prompt_dedupe::binding_events::{self, BindingTarget};
+    let Ok(events) = binding_events::binding_events_since(channel, 0) else {
+        return false;
+    };
+    let Some(event) = events.iter().rev().find(|event| {
+        event.tmux_session == logical && !matches!(event.new, BindingTarget::Rejected { .. })
+    }) else {
+        return false;
+    };
+    if event.execution_nonce.as_deref() != Some(nonce) || event.provider != provider.as_str() {
+        return false;
+    }
+    let source = match &event.new {
+        BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => source,
+        _ => return false,
+    };
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    source.path == Path::new(path)
+        && crate::services::tui_o::shadow::capture::file_identity(&meta) == (source.dev, source.ino)
 }
 
 #[cfg(unix)]

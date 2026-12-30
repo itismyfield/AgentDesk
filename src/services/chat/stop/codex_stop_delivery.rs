@@ -11,7 +11,7 @@ use super::claude_stop_delivery::{
 };
 
 use super::claude_stop_foreground::ForegroundEvidence;
-use super::codex_stop_verdict::{CodexStopTurnIdentity, status_readable};
+use super::codex_stop_verdict::{CodexStopTurnIdentity, source_matches, status_readable};
 pub use super::codex_stop_verdict::{HostedDelivery, HostedNotSent, HostedStop};
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
@@ -28,36 +28,6 @@ use crate::services::session_host::{self, HostMutation, Osc7501State};
 use crate::services::turn_orchestrator::native_settlement::{
     NativeControlKind, NativeControlResult,
 };
-
-fn source_matches(
-    channel: u64,
-    logical: &str,
-    nonce: &str,
-    provider: &ProviderKind,
-    path: &str,
-) -> bool {
-    use crate::services::tui_prompt_dedupe::binding_events::{self, BindingTarget};
-    let Ok(events) = binding_events::binding_events_since(channel, 0) else {
-        return false;
-    };
-    let Some(event) = events.iter().rev().find(|event| {
-        event.tmux_session == logical && !matches!(event.new, BindingTarget::Rejected { .. })
-    }) else {
-        return false;
-    };
-    if event.execution_nonce.as_deref() != Some(nonce) || event.provider != provider.as_str() {
-        return false;
-    }
-    let source = match &event.new {
-        BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => source,
-        _ => return false,
-    };
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    source.path == Path::new(path)
-        && crate::services::tui_o::shadow::capture::file_identity(&meta) == (source.dev, source.ino)
-}
 
 enum TurnIdentity {
     Claude(Box<ClaudeStopTurnIdentity>),
@@ -387,7 +357,7 @@ fn hosted_command_eligible(
     if !holder(channel) {
         return Err(HostedNotSent::Holder);
     }
-    if !super::judged_stop::user_command(reason) {
+    if !super::codex_stop_verdict::user_command(reason) {
         return Err(HostedNotSent::NotAdmitted);
     }
     let state = token
@@ -437,7 +407,7 @@ pub async fn hosted_command_stop(
     token: &Arc<CancelToken>,
     reason: &str,
 ) -> Option<HostedStop> {
-    let until = super::judged_stop::command_deadline(provider);
+    let until = super::codex_stop_verdict::command_deadline(provider);
     hosted_command_stop_on_row(shared, provider, channel, token, reason, None, until).await
 }
 
@@ -454,7 +424,7 @@ pub(super) async fn hosted_command_stop_on_row(
         hosted_command_eligible(token, provider, channel.get(), &shared.token_hash, reason)
     {
         let stop = HostedStop::Refused(refusal);
-        super::judged_stop::log_stop(channel, provider, token, reason, stop);
+        log_stop(channel, provider, token, reason, stop);
         return Some(stop);
     }
     let settle = async |pending| {
@@ -544,8 +514,34 @@ pub(super) async fn hosted_command_stop_on_row(
         | HostedStop::Requested(HostedDelivery::NotSent(HostedNotSent::Idle)) => settle(stop).await,
         other => other,
     };
-    super::judged_stop::log_stop(channel, provider, token, reason, stop);
+    log_stop(channel, provider, token, reason, stop);
     Some(stop)
+}
+
+fn log_stop(
+    channel: crate::domain::ids::ChannelId,
+    provider: &ProviderKind,
+    token: &CancelToken,
+    reason: &str,
+    stop: HostedStop,
+) {
+    let observed = stop.observation();
+    let owner = token.hosted_interrupt_state();
+    tracing::info!(
+        event = "hosted_stop_result",
+        channel_id = channel.get(),
+        provider = provider.as_str(),
+        logical = owner.as_ref().map(|state| state.owner.logical_key.as_str()),
+        turn_nonce = token.turn_nonce(),
+        runtime_generation = token.claude_interrupt_generation(),
+        intent = observed.intent,
+        delivery = observed.delivery,
+        reason = observed.reason,
+        settlement = observed.settlement,
+        terminal_confirmed = stop == HostedStop::Settled,
+        surface = reason,
+        "hosted user stop"
+    );
 }
 
 async fn late_stop(
