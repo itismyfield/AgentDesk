@@ -122,6 +122,7 @@ mod desk {
         pub rig: watch::activity::unbound::live::fixture_tests::Rig,
         pub core: &'a crate::services::session_host::registry::session_core_rig_tests::FakeCore,
         pub nonce: String,
+        pub owner: crate::db::dispatched_sessions::hosted_execution::HostedOwner,
         pub(in crate::services::chat::button_cards) sent: Sent,
         pub discord: Arc<Mutex<Reply>>,
         pub keyed: Arc<Notify>,
@@ -150,6 +151,26 @@ mod desk {
         kind: crate::services::session_host::HostKind,
         (id, parent): (u64, Option<u64>),
         pending: bool,
+        check: impl AsyncFnOnce(&mut Desk<'_>),
+    ) {
+        run_desk(registered, kind, (id, parent), pending, false, check)
+    }
+
+    #[cfg(unix)]
+    pub fn with_silent_desk(
+        kind: crate::services::session_host::HostKind,
+        id: u64,
+        check: impl AsyncFnOnce(&mut Desk<'_>),
+    ) {
+        run_desk(None, kind, (id, Some(id + 10)), true, true, check)
+    }
+
+    fn run_desk(
+        registered: Option<ProviderKind>,
+        kind: crate::services::session_host::HostKind,
+        (id, parent): (u64, Option<u64>),
+        pending: bool,
+        silent: bool,
         check: impl AsyncFnOnce(&mut Desk<'_>),
     ) {
         use crate::config::session_hosts::force_config_for_test;
@@ -244,6 +265,14 @@ mod desk {
             let mut execution = record(&owner, &nonce, HostedState::Bound);
             execution.expected.as_mut().unwrap().binding_provider=owner.provider.clone();
             if pending { execution.state = HostedState::Pending; }
+            let _process = silent.then(|| {
+                let child = tokio::process::Command::new("/bin/cat")
+                    .stdin(std::process::Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn().unwrap();
+                core.world().pid = child.id();
+                child
+            });
             drop(core.take_over_stored(rig.pool(), &mut execution, &[]).await);
             let _hosts = install();
             let keyed = Arc::new(Notify::new());
@@ -266,6 +295,7 @@ mod desk {
                 rig,
                 core: &core,
                 nonce,
+                owner,
                 sent,
                 discord,
                 keyed,
@@ -452,11 +482,13 @@ mod desk {
             let router = hook_receiver_router_with_state(HookServerState::new());
             tokio::spawn(async move {
                 let response = router.oneshot(request).await.unwrap();
-                assert_eq!(response.status(), Code::ACCEPTED);
+                let status = response.status();
                 let bytes = axum::body::to_bytes(response.into_body(), 65536)
                     .await
                     .unwrap();
-                serde_json::from_slice(&bytes).unwrap()
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(status, Code::ACCEPTED, "{}", body["reason"]);
+                body
             })
         }
 
