@@ -1141,7 +1141,7 @@ async fn restart_recovers_thread_input_while_another_channel_waits_for_discord()
 #[tokio::test(flavor = "current_thread")]
 async fn periodic_sweeps_read_only_new_gateway_messages_and_recover_each_once() {
     use chat::terminal::relay_e2e::discord_mock;
-    use chat::test_fixtures::gateway_context_for_test;
+    use chat::test_fixtures::{LogSink, gateway_context_for_test};
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
         let [channel, thread] = [8_620_501, 8_620_502].map(ChannelId::new);
         let (fx, _, last) = settled_channels(provider, &[channel, thread]).await;
@@ -1163,6 +1163,13 @@ async fn periodic_sweeps_read_only_new_gateway_messages_and_recover_each_once() 
             .gateway
             .set(chat::outbound::bot_http::connection(ctx))
             .unwrap();
+        let log = LogSink::default();
+        crate::logging::test_capture::pin_callsite_interest();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(log.clone())
+            .finish();
+        let _capture = tracing::subscriber::set_default(subscriber);
         boot(&fx, &api, &cache).await;
         let sweep =
             || chat::catch_up::catch_up_missed_messages_with_api(&api, &fx.shared, &fx.provider);
@@ -1173,18 +1180,19 @@ async fn periodic_sweeps_read_only_new_gateway_messages_and_recover_each_once() 
         );
         assert_eq!(accepted(&api), [offline.get()]);
 
-        let mut message = human(channel, dropped);
-        message.guild_id = Some(serenity::GuildId::new(42000));
-        let mut event: serenity::model::event::MessageCreateEvent =
-            serde_json::from_value(serde_json::to_value(message).unwrap()).unwrap();
-        cache.update(&mut event);
+        let announce = |mut message: serenity::Message| {
+            message.guild_id = Some(serenity::GuildId::new(42000));
+            let mut event: serenity::model::event::MessageCreateEvent =
+                serde_json::from_value(serde_json::to_value(message).unwrap()).unwrap();
+            cache.update(&mut event);
+        };
+        announce(human(channel, dropped));
         sweep().await;
         assert_eq!(api.fetch_log().len(), 2);
         assert_eq!(accepted(&api), [offline.get()]);
         sweep().await;
         assert_eq!(accepted(&api), [offline.get(), dropped.get()]);
         sweep().await;
-        server.abort();
         assert_eq!(
             api.fetch_log(),
             [
@@ -1194,6 +1202,34 @@ async fn periodic_sweeps_read_only_new_gateway_messages_and_recover_each_once() 
             ]
         );
         assert_eq!(accepted(&api), [offline.get(), dropped.get()]);
+
+        let replies: Vec<_> = (1..=51)
+            .map(|n| own_reply(channel, MessageId::new(dropped.get() + n)))
+            .collect();
+        announce(replies.last().unwrap().clone());
+        let mut busy = StrictApi::new(&fx.shared).with_history(channel, replies);
+        busy.fetch_failure = Some("503 Service Unavailable".into());
+        chat::catch_up::catch_up_missed_messages_with_api(&busy, &fx.shared, &fx.provider).await;
+        busy.fetch_failure = None;
+        chat::catch_up::catch_up_missed_messages_with_api(&busy, &fx.shared, &fx.provider).await;
+        server.abort();
+        assert_eq!(busy.fetch_log().len(), 2);
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        let summaries: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("periodic catch-up sweep"))
+            .map(|line| {
+                let count = |key: &str| {
+                    line.split_ascii_whitespace()
+                        .find_map(|field| field.strip_prefix(key))
+                        .unwrap_or_else(|| panic!("missing {key} in {line}"))
+                        .parse::<usize>()
+                        .unwrap()
+                };
+                (count("read_requests="), count("skipped="))
+            })
+            .collect();
+        assert_eq!(summaries, [(0, 2), (1, 1), (1, 1), (0, 2), (1, 1), (2, 1)]);
     }
 }
 
