@@ -47,7 +47,9 @@ pub async fn pressed(pool: &PgPool, provider: &str, channel: u64, parent: u64) -
 pub async fn press_again(pool: &PgPool, provider: &str, channel: u64, token: &str) {
     use crate::services::chat::test_fixtures::discord_http::MockDiscord;
     let discord = MockDiscord::start().await;
-    resume(pool, &discord.http, token).await.unwrap();
+    resume(pool, &discord.http, token, &RuntimeHttpCache::default())
+        .await
+        .unwrap();
     let revision =
         sqlx::query_scalar("SELECT displayed_revision FROM discord_chat_cards WHERE card_token=$1")
             .bind(token)
@@ -103,6 +105,9 @@ mod desk {
     #[derive(Default)]
     pub struct Reply {
         pub patch: Option<Code>,
+        pub patches: tokio::sync::watch::Sender<usize>,
+        pub archive_after_read: Option<Arc<Notify>>,
+        pub archived: bool,
         pub hold: Option<(Arc<Notify>, Arc<Notify>)>,
         pub upload: Option<(u64, String)>,
     }
@@ -287,22 +292,33 @@ mod desk {
                 async move {
                     if method == Method::GET && uri.path() == format!("/api/v10/channels/{channel}")
                     {
+                        let mut reply = discord.lock().unwrap();
+                        let archived = reply.archived;
+                        if let Some(checked) = &reply.archive_after_read {
+                            if archived {
+                                checked.notify_one();
+                            }
+                            reply.archived = true;
+                        }
                         return (
                             Code::OK,
                             Json(json!({"id":channel.to_string(),"guild_id":"12",
                             "type":if parent.is_some() {11} else {0},"name":"desk",
+                            "thread_metadata": parent.map(|_| json!({"archived":archived,"auto_archive_duration":60})),
                             "parent_id":parent.map(|p| p.to_string())})),
                         );
                     }
-                    if method == Method::PATCH
-                        && let Some(code) = discord.lock().unwrap().patch.take()
-                    {
-                        let error = if code == Code::NOT_FOUND {
-                            10003
-                        } else {
-                            50013
-                        };
-                        return (code, Json(json!({"message":"edit failed","code":error})));
+                    if method == Method::PATCH {
+                        let mut reply = discord.lock().unwrap();
+                        reply.patches.send_modify(|count| *count += 1);
+                        if let Some(code) = reply.patch.take() {
+                            let error = match code {
+                                Code::NOT_FOUND => 10003,
+                                Code::BAD_REQUEST => 50083,
+                                _ => 50013,
+                            };
+                            return (code, Json(json!({"message":"edit failed","code":error})));
+                        }
                     }
                     let hold = discord
                         .lock()

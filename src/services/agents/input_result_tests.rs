@@ -104,3 +104,81 @@ fn only_a_single_verified_result_record_is_a_final_answer() {
         );
     }
 }
+
+#[test]
+fn only_one_standalone_result_at_an_answer_edge_changes_the_report() {
+    let receipt = OriginReceipt {
+        consumed_origin_ids: vec!["job".into()],
+        provider: Some("claude".into()),
+        turn_id: "discord:1:2".into(),
+        channel_id: "1".into(),
+        terminal_outcome: "completed".into(),
+        retained_reason: None,
+        terminal_confirmed_at: chrono::Utc::now(),
+    };
+    let failed = r#"{"status":"failed","summary":"시간 초과"}"#;
+    let block = format!("```json\n{failed}\n```");
+    let read = |answer: &str| {
+        let events = Ok(json!([{"kind":"result","status":"success","content":answer}]));
+        details_from_events(&receipt, &events).unwrap()
+    };
+    for (answer, status, visible) in [
+        (
+            format!("접속 실패\n두 번 시도\n{block}"),
+            "failed",
+            Some("접속 실패\n두 번 시도"),
+        ),
+        (format!("```\n{failed}\n```\n설명"), "failed", Some("설명")),
+        (format!("{failed}\n설명"), "failed", Some("설명")),
+        (format!("설명\n{failed}"), "failed", Some("설명")),
+        (block.clone(), "failed", Some("시간 초과")),
+        (failed.into(), "failed", Some("시간 초과")),
+        (r#"{"status":"failed"}"#.into(), "failed", None),
+        (
+            "중단\n{\n\"status\":\"cancelled\",\n\"artifacts\":[{\"name\":\"}\"}]\n}".into(),
+            "cancelled",
+            Some("중단"),
+        ),
+        (
+            "대기\n{\"status\":\"blocked\",\"blocked\":true}".into(),
+            "partial",
+            Some("대기"),
+        ),
+        (
+            "완료\n{\"status\":\"success\",\"summary\":\"ok\"}".into(),
+            "success",
+            Some("완료"),
+        ),
+    ] {
+        let report = read(&answer);
+        assert_eq!(report.status, status, "{answer}");
+        assert_eq!(report.summary.as_deref(), visible, "{answer}");
+        assert_eq!(report.answer.unwrap().text, answer);
+    }
+    for answer in [
+        format!("예시\n{block}\n완료"),
+        format!("예시\n{failed}\n완료"),
+        format!("> {failed}"),
+        format!("- {failed}"),
+        format!("- 예시\n  ```json\n  {failed}\n  ```"),
+        format!("예시 `{failed}`"),
+        format!("```rust\n{failed}\n```"),
+        format!("{failed}\n설명\n{block}"),
+        format!("예시\n{block}\n설명\n{failed}"),
+        format!("```json\n{failed}"),
+        format!("설명\n[\n{failed}\n]"),
+        format!("설명\n{{\"nested\":\n{failed}"),
+        "설명\n{\"status\":\"failed\",\"error\":1}".into(),
+        "설명\n{\"status\":\"other\",\"summary\":\"ok\"}".into(),
+        "설명\n{\"status\":\"failed\",\"summary\":".into(),
+    ] {
+        let report = read(&answer);
+        assert_eq!(report.status, "success", "{answer}");
+        assert_eq!(report.summary, Some(answer));
+    }
+    let error = json!({"kind":"result","is_error":true,"content":format!("{block}\n접속 실패")});
+    let report = details_from_events(&receipt, &Ok(json!([error]))).unwrap();
+    assert_eq!(report.status, "failed");
+    assert_eq!(report.summary.as_deref(), Some("접속 실패"));
+    assert!(report.answer.is_none());
+}

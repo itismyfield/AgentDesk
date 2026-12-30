@@ -15,7 +15,11 @@ const UNFINISHED_EXIT: i32 = 75;
 pub(crate) struct AskExternalArgs {
     #[arg(long, help = "Calling agent id, listed in remote_agents.callers")]
     from: String,
-    #[arg(long, default_value = "dot", help = "External service to ask")]
+    #[arg(
+        long,
+        default_value = "dot",
+        help = "dot or grokbot (search and reading only)"
+    )]
     service: String,
     #[arg(
         long,
@@ -64,6 +68,7 @@ fn wait_for_answer(args: AskExternalArgs) -> Result<Outcome, String> {
     let base = api_base();
     let agent = super::utils::encode_url_component(&args.from);
     let path = format!("/api/agents/{agent}/remote-requests");
+    let recheck = args.message.is_none();
     let request_id = args.request_id.unwrap_or_else(Uuid::new_v4);
     let mut body = json!({"request_id": request_id});
     if let Some(message) = args.message {
@@ -96,13 +101,13 @@ fn wait_for_answer(args: AskExternalArgs) -> Result<Outcome, String> {
                 return Err("loopback API redirect rejected".into());
             }
         };
+        let left = until.saturating_duration_since(Instant::now());
         if let Ok(call) = &seen
-            && let Some(outcome) = settled(call)
+            && let Some(outcome) = settled(call, recheck && !left.is_zero())
         {
             super::client::print_json(call);
             return outcome;
         }
-        let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
             match seen {
                 Ok(call) => super::client::print_json(&call),
@@ -114,11 +119,31 @@ fn wait_for_answer(args: AskExternalArgs) -> Result<Outcome, String> {
     }
 }
 
-fn settled(call: &Value) -> Option<Result<Outcome, String>> {
+fn settled(call: &Value, wait_for_late: bool) -> Option<Result<Outcome, String>> {
     match call["state"].as_str() {
-        Some("registered" | "progress") => None,
+        Some("registered" | "not_started" | "progress") => None,
         Some("final") if call["reply"].is_string() => Some(Ok(Outcome::Final)),
         Some("final") => Some(Err("the answer is no longer stored".into())),
+        Some("timed_out" | "delivery_unknown") if wait_for_late && call["service"] == "grokbot" => None,
+        Some("timed_out") if call["service"] == "grokbot" => {
+            let message = match call["reason"].as_str() {
+                Some("not_started" | "start_unconfirmed") => "상대가 시작했는지 확인하지 못했어요.",
+                _ => "답변을 기다릴 시간이 지났어요.",
+            };
+            Some(Err(format!("{message} 늦게 온 답은 같은 요청 번호로 확인해 주세요.")))
+        }
+        Some("reply_too_long") => Some(Err(
+            "Grok Bot reply_too_long: the answer exceeded 8000 UTF-16 units.".into()
+        )),
+        Some("reply_rejected") => Some(Err(
+            "Grok Bot reply_rejected: the answer was empty, contained a NUL or included a registered secret.".into()
+        )),
+        Some("registration_failed") if call["service"] == "grokbot" => Some(Err(
+            "Grok Bot registration_failed. Check grok send/read, the signed-in desktop app and the dedicated bot's availability.".into()
+        )),
+        Some("delivery_unknown") if call["service"] == "grokbot" => Some(Err(
+            "Grok Bot delivery_unknown: could not confirm delivery or match the answer. Check the same request ID for a late answer before sending again.".into()
+        )),
         state => Some(Err(format!(
             "the external agent did not answer: {}",
             state.unwrap_or("unknown state")
