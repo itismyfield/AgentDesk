@@ -1883,6 +1883,11 @@ fn agy_typed_screen_resumes_an_input_with_a_split_reply_once_pg() {
 }
 
 #[test]
+fn agy_idle_exit_closes_the_menu_and_keeps_later_input_private_pg() {
+    typed_screen(TypedCase::IdleExit);
+}
+
+#[test]
 fn agy_typed_screen_excludes_the_discord_exchange_pg() {
     typed_screen(TypedCase::Discord);
 }
@@ -2050,6 +2055,7 @@ enum TypedCase {
     Remote,
     Unbind,
     Restart,
+    IdleExit,
     Discord,
     Exit,
 }
@@ -2465,6 +2471,18 @@ fn typed_screen(case: TypedCase) {
             end_switch(channel, false);
             return;
         }
+        let exit_screen = || {
+            let mut world = rig.world.lock().unwrap();
+            world.sessions.last_mut().unwrap().end(None);
+        };
+        let check_private = async |file: &mut std::fs::File, index| {
+            let transition = shared
+                .session_transition_locks
+                .lock(ChannelId::new(channel));
+            let _closed = transition.lock_owned().await;
+            writeln!(file, "{}", typed(index, "private after exit")).unwrap();
+            assert!(!binding::agy_notice(&rig.pool, channel).await.unwrap());
+        };
         if matches!(
             case,
             TypedCase::Exit | TypedCase::Canceled | TypedCase::Followup
@@ -2502,13 +2520,7 @@ fn typed_screen(case: TypedCase) {
                 writeln!(file, "{reply}").unwrap();
                 expect("server stopped").await;
             } else {
-                rig.world
-                    .lock()
-                    .unwrap()
-                    .sessions
-                    .last_mut()
-                    .unwrap()
-                    .end(None);
+                exit_screen();
                 gate.lost();
                 resume().await;
             }
@@ -2521,13 +2533,7 @@ fn typed_screen(case: TypedCase) {
             .unwrap();
             assert!(!missing);
             if matches!(case, TypedCase::Exit) {
-                let transition = shared
-                    .session_transition_locks
-                    .lock(ChannelId::new(channel));
-                let _closed = transition.lock_owned().await;
-                let private = serde_json::json!({"type":"USER_INPUT","step_index":3,"status":"DONE","content":"<USER_REQUEST>\nprivate after exit\n</USER_REQUEST>"});
-                writeln!(file, "{private}").unwrap();
-                assert!(!agy_notice(&rig.pool, CHANNEL).await.unwrap());
+                check_private(&mut file, 3).await;
             }
             assert_eq!(posts_of(rig, "from terminal"), 1);
             rig.prepare(&rig.request("next")).await.unwrap();
@@ -2566,6 +2572,39 @@ fn typed_screen(case: TypedCase) {
             .map(|s| posts_of(rig, s)),
             [0, 1, 1, 1]
         );
+        if matches!(case, TypedCase::Restart | TypedCase::IdleExit) {
+            use crate::services::chat::button_cards::fixtures::AGY_MODELS;
+            use crate::services::chat::watch::activity::choice_window::CHOICE_WINDOWS;
+            {
+                let mut world = rig.world.lock().unwrap();
+                let screen = world.sessions.last_mut().unwrap();
+                screen.report("idle");
+                screen.screen = AGY_MODELS.to_owned();
+            }
+            let mut windows = CHOICE_WINDOWS.subscribe();
+            let asked = windows.wait_for(|all| {
+                let window = all.get(&channel).and_then(Option::as_ref);
+                window.is_some_and(|window| window.question.is_some())
+            });
+            tokio::time::timeout(Duration::from_secs(10), asked)
+                .await
+                .expect("an idle screen never offered its menu")
+                .unwrap();
+            if matches!(case, TypedCase::Restart) {
+                gate.lost();
+            } else {
+                exit_screen();
+            }
+            let closed = windows.wait_for(|all| all.get(&channel).is_none_or(Option::is_none));
+            tokio::time::timeout(Duration::from_secs(5), closed)
+                .await
+                .expect("the model menu outlived the screen")
+                .unwrap();
+            if matches!(case, TypedCase::Restart) {
+                return;
+            }
+            check_private(&mut file, 4).await;
+        }
         gate.lost();
     };
     settled_on(Dialect::Agy, false, None, workers, "one", run);
@@ -2905,7 +2944,7 @@ fn screen_host(
     let mut record = test_support::record(&owner, &nonce.simple().to_string(), HostedState::Bound);
     let host = FakeCore::start(kind);
     let config = host.take_over(&mut record, &[]);
-    let screen = hosted_screen(&record, gate).unwrap();
+    let screen = hosted_screen(&record, gate, None).unwrap();
     (host, config, screen)
 }
 
@@ -3393,12 +3432,9 @@ async fn recover_stopping_screen(kind: HostKind, state: &'static str, command: b
 #[test]
 fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
     use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
+    use crate::test_support::wait::join_within;
     use std::io::Write;
 
-    let parent = CHANNEL - 1;
-    let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
-    begin_move(parent, HostKind::HerdrCore, None, Some(Mode::Tui));
-    end_switch(parent, true);
     for (lost_ack, landed, second, combined, expected_posts) in [
         (true, false, "bravo", None, [0, 1, 1]),
         (true, true, "bravo", None, [1, 1, 0]),
@@ -3413,7 +3449,7 @@ fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
             [0, 0, 1],
         ),
     ] {
-        settled_turn(Dialect::Agy, "one", async |rig: &mut Rig, log: Log| {
+        let check = async move |rig: &mut Rig, log: Log| {
             let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
                 "HOME", &rig.root,
             );
@@ -3519,7 +3555,15 @@ fn a_missing_screen_input_does_not_hide_the_next_confirmed_answer_pg() {
             let counts = ["answer A", "answer B", "빠진 글만 다시 보내 주세요"]
                 .map(|text| posts_of(rig, text));
             assert_eq!(counts, expected_posts, "{:?}", contents(&rig.wire));
+        };
+        let turn = std::thread::spawn(move || {
+            let parent = CHANNEL - 1;
+            let _thread = force_relation_for_test(CHANNEL, Relation::Child { parent });
+            begin_move(parent, HostKind::HerdrCore, None, Some(Mode::Tui));
+            end_switch(parent, true);
+            settled_turn(Dialect::Agy, "one", check);
         });
+        join_within(turn, WAIT_CAP);
     }
 }
 

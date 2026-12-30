@@ -50,14 +50,23 @@ export function config(env: NodeJS.ProcessEnv) {
     state = get('STATE')
   demand(key.length === 32 && key.toString('base64') === raw && isAbsolute(state))
   const service = env.ADK_MAILBOX_SERVICE ?? 'dot'
-  demand(/^[a-z][a-z0-9_-]{0,63}$/.test(service) && !/^(grok(bot)?|pickle|muse)$/.test(service.replace(/[-_]/g, '')))
+  demand(/^[a-z][a-z0-9_-]{0,63}$/.test(service) && !/^(grok(bot)?|pickleb?|muse)$/.test(service.replace(/[-_]/g, '')))
   const dotClient = env.ADK_MAILBOX_DOT_CLIENT === undefined ? undefined : get('DOT_CLIENT')
   const work = env.ADK_MAILBOX_WORK_SUBJECT
     ? { subject: get('WORK_SUBJECT'), client: get('WORK_CLIENT'), token: get('WORK_TOKEN') }
     : undefined
   if (work) demand(work.client !== dotClient && work.subject !== get('OWNER') && /^[!-~]{32,}$/.test(work.token) && work.token !== env.ADK_MAILBOX_PUBLISH_TOKEN)
+  const pulls = ['pickle', 'pickle-b', 'muse'].map(name => {
+    const variable = 'ADK_MAILBOX_' + name.toUpperCase().replace('-', '_')
+    const enabled = env[variable + '_PULL'] === '1'
+    const publishToken = env[variable + '_PUBLISH_TOKEN']
+    if (publishToken !== undefined) demand(/^[!-~]{32,}$/.test(publishToken))
+    return { service: name, enabled, path: join(state, name + '.sha256'), publishToken }
+  })
+  const tokens = [work?.token, env.ADK_MAILBOX_PUBLISH_TOKEN, ...pulls.map(p => p.publishToken)].filter(Boolean)
+  demand(new Set(tokens).size === tokens.length)
   return {
-    pickle: env.ADK_MAILBOX_PICKLE_PULL === '1' ? join(state, 'pickle.sha256') : undefined,
+    pulls,
     work,
     dotClient,
     register,
@@ -78,6 +87,7 @@ export function config(env: NodeJS.ProcessEnv) {
 }
 
 export type Config = ReturnType<typeof config>
+export type Pickup = Config['pulls'][number]
 export const scopes = ['mailbox:read', 'mailbox:write', 'mailbox:events']
 export const limit = 600_000
 export const timeout = 4_000

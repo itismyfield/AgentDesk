@@ -113,20 +113,33 @@ and no permission hook is open. The cost has not been measured. AgentDesk reads 
 the visible screen and keeps the recognized model or reasoning question and its options. This card does
 not hold ordinary chat messages.
 
-When you click, AgentDesk checks that the menu still matches before sending one digit.
+For agy on Herdr Core, AgentDesk reads the visible screen whenever it checks a resting
+internally managed session. An idle session is checked every three seconds. The agy menu has a
+search field and no numbers, so the card adds numbers in screen order. A click moves the
+cursor from its current row to the chosen row and presses Enter. AgentDesk reads the menu and
+cursor again just before sending those keys. The choice keeps the effort or Orchestrator roles
+that agy shows for that row. In agy, Enter also saves the model to its settings file.
+
+When you click a Claude or Codex menu, AgentDesk checks that it still matches before sending one digit.
 An incomplete read keeps the current card and any pending click for another attempt.
 The host checks the screen and sends keys in separate operations, so avoid using the
 keyboard at the same time. After delivery, AgentDesk checks for a change to the menu
 for up to five seconds. A closed menu alone cannot confirm which model is active.
 When Codex replaces the model list with the five numbered reasoning options, the old
 buttons expire and a separate card opens, even if the host timestamp stayed the same.
-The card sends the number alone. Provider defaults may change. Use the terminal for
+For Claude and Codex the card sends the number alone. Provider defaults may change. Use the terminal for
 session-only controls, fast mode, scrolling and any further menus.
 
 On Herdr Core, Codex 0.180.0 accepted the current model number and then the current
 Low reasoning number without Enter. Claude 2.1.358 showed Default as selected after
 a session-only choice with `s`. No further question appeared. These observations did
-not cover fast mode on, the agy model picker, or current safeguard and quota menus.
+not cover fast mode on or current safeguard and quota menus.
+
+On macOS, agy 1.6.6 showed seven models under `Switch Model` with the cursor on the current
+one. On Herdr Core the status stayed `idle` with the same timestamp while the menu was open, and no
+structured request arrived. Up and Down moved one row and wrapped at both ends. In a separate
+tmux window, Enter on the current model closed the menu with `Model set to Gemini Neon (Medium)`.
+Choosing a different model was not tried in the live CLI.
 
 Tool permissions cover commands (including dangerous deletions), file access, web and
 network access, and other tools. A batch or subagent can make its own request.
@@ -143,7 +156,7 @@ network access, and other tools. A batch or subagent can make its own request.
 | Free response, several questions together or unsupported field types | Terminal for an open prompt | Terminal in screen mode. Unsupported ACP forms return an error | Terminal in screen mode. The relay cancels unsupported ACP forms and posts a notice | When a status is available, the notice explains that the options could not be confirmed and directs you to the terminal. |
 | Initial setup, resume from summary, update or unidentified confirmation | Terminal | Terminal | Terminal | A reported setup or confirmation shows the available context and directs you to the terminal. Unreported screens have no card. |
 | Safeguard pause without a structured request | Terminal | Terminal if shown | Terminal if shown | Only reported context is available. With no structured options, check the safeguard in the terminal. |
-| Model switch without a structured request | First numbered `/model` menu on Herdr Core, including Default | Numbered model menu and recognized five-option reasoning menu on Herdr Core | Terminal if shown | Pick one visible number. Other hosts, unrecognized menus and further reasoning options require the terminal. |
+| Model switch without a structured request | First numbered `/model` menu on Herdr Core, including Default | Numbered model menu and recognized five-option reasoning menu on Herdr Core | `Switch Model` menu with two to nine models and an empty search field on Herdr Core | Pick one visible option. Other hosts, unrecognized menus and further reasoning options require the terminal. |
 | Usage limit with a choice of how to continue | Terminal to switch models or wait for the reset | Terminal if shown | Terminal if shown | Only reported context is available. Check the limit and choose in the terminal unless a structured question supplies buttons. |
 | Sign-in, password, account consent, payment or upgrade | Use the provider directly | Use the provider directly | Use the provider directly | Sign-in notices direct you to the provider for account verification. Cards never collect credentials or payment details. |
 

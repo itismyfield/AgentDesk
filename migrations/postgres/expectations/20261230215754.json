@@ -1,0 +1,6 @@
+[
+  "column:remote_agent_requests.grok_agent",
+  "index:remote_agent_active_grok",
+  "column:remote_agent_delivery_batches.publication_scope",
+  "index:remote_agent_publication_scope"
+]

@@ -20,9 +20,15 @@ const ERROR_RETRY: Duration = Duration::from_secs(5);
 #[serde(untagged, deny_unknown_fields)]
 enum Callback {
     Reply(Reply),
-    Publish { publication_id: Uuid, text: String },
+    Publish {
+        publication_id: Uuid,
+        text: String,
+        service: Option<String>,
+    },
     Work(work::Work),
-    Capabilities {},
+    Capabilities {
+        service: Option<String>,
+    },
 }
 
 async fn receive(
@@ -51,12 +57,33 @@ async fn receive(
         (token.len() >= 32 && crate::utils::auth::constant_time_token_eq(&token, supplied))
             .then_some(())
     };
-    let publication =
-        || remote_agents::publication().filter(|_| authorized("mailbox_publish_token").is_some());
+    let matches = || {
+        ["dot", "pickle", "pickle-b", "muse"]
+            .into_iter()
+            .filter(|service| {
+                let file = if *service == "dot" {
+                    "mailbox_publish_token".to_owned()
+                } else {
+                    format!("mailbox_publish_{service}_token")
+                };
+                authorized(&file).is_some()
+            })
+    };
+    let publication = |service: Option<String>| {
+        let scope = service.unwrap_or_else(|| "dot".into());
+        let mut found = matches();
+        if found.next()? != scope
+            || found.next().is_some()
+            || authorized("mailbox_work_token").is_some()
+        {
+            return None;
+        }
+        let target = remote_agents::publication(&scope)?;
+        Some((scope, target))
+    };
     let result = match (path.as_str(), body) {
         ("/work", Callback::Work(job))
-            if authorized("mailbox_work_token").is_some()
-                && authorized("mailbox_publish_token").is_none() =>
+            if authorized("mailbox_work_token").is_some() && matches().next().is_none() =>
         {
             match work::handle(&pool, job).await {
                 Ok(result) => return Json(result).into_response(),
@@ -64,21 +91,24 @@ async fn receive(
             }
         }
         ("/replies", Callback::Reply(reply)) => store::receive(&pool, &mailbox, reply).await,
-        ("/capabilities", Callback::Capabilities {}) => {
-            return Json(serde_json::json!({"max_utf16":8000,"publish":publication().is_some()}))
-                .into_response();
+        ("/capabilities", Callback::Capabilities { service }) => {
+            return Json(
+                serde_json::json!({"max_utf16":8000,"publish":publication(service).is_some()}),
+            )
+            .into_response();
         }
         (
             "/publish",
             Callback::Publish {
                 publication_id,
                 text,
+                service,
             },
         ) => {
-            let Some(target) = publication() else {
+            let Some((scope, target)) = publication(service) else {
                 return StatusCode::FORBIDDEN.into_response();
             };
-            store::publish(&pool, target, publication_id, &text).await
+            store::publish(&pool, &scope, &target, publication_id, &text).await
         }
         _ => return StatusCode::BAD_REQUEST.into_response(),
     };
@@ -124,7 +154,10 @@ async fn register(client: &reqwest::Client, mailbox: &Mailbox, wake: &Wake) -> W
         return WakeResult::Rejected;
     }
     let mut request = client.post(format!("http://{}/requests", mailbox.register));
-    if wake.service == "pickle" {
+    if remote_agents::is_pull(&wake.service) {
+        if wake.direct {
+            request = request.header("x-mailbox-direct", "1");
+        }
         request = request.header("x-mailbox-deadline-ms", wake.deadline_at.timestamp_millis());
     }
     let result = request
@@ -140,7 +173,9 @@ async fn register(client: &reqwest::Client, mailbox: &Mailbox, wake: &Wake) -> W
         {
             WakeResult::Rejected
         }
-        Err(error) if error.is_connect() && wake.service != "pickle" => WakeResult::Rejected,
+        Err(error) if error.is_connect() && !remote_agents::is_pull(&wake.service) => {
+            WakeResult::Rejected
+        }
         _ => WakeResult::Unknown,
     }
 }
@@ -155,7 +190,7 @@ pub(super) async fn pump(pool: &PgPool, mailbox: &Mailbox) -> Result<bool, Error
         .retry(reqwest::retry::never())
         .build()
         .map_err(|_| Error::Storage)?;
-    let attempts = store::begin_wake(pool, mailbox, false).await?;
+    let attempts = store::begin_wake(pool, mailbox, None).await?;
     let claimed = !attempts.is_empty();
     let client = &client;
     let results = futures::future::join_all(attempts.into_iter().map(|wake| async move {

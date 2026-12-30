@@ -573,9 +573,31 @@ if tool == "bring_to_front":
     print(json.dumps({"activated": activated}))
     sys.exit()
 if tool == "list_windows":
-    print(json.dumps({"windows":[{"pid":41,"window_id":93,"bounds":{"x":1300,"y":10,"width":500,"height":300}}]}))
+    if context.with_name("permission").exists() and not context.with_name("foreground").exists():
+        print(json.dumps({"windows":[
+            {"pid":41,"window_id":93,"title":"Workspace","is_on_screen":True,"layer":0,"z_index":1},
+            {"pid":41,"window_id":97,"title":"Camera permission","is_on_screen":True,"layer":8,"z_index":3},
+            {"pid":41,"window_id":98,"title":"Hidden","is_on_screen":False,"z_index":4},
+            {"pid":42,"window_id":99,"title":"Other app","is_on_screen":True,"z_index":5},
+            {"pid":41,"window_id":100,"title":"Menu icon","is_on_screen":True,"layer":25,"z_index":6}]}))
+        sys.exit()
+    print(json.dumps({"windows":[{"pid":41,"window_id":93,"title":"Workspace","bounds":{"x":1300,"y":10,"width":500,"height":300}}]}))
     sys.exit()
 if tool == "get_window_state":
+    if args.get("include_accessibility_tree") and args.get("tree_format") == "elements":
+        page = json.loads(context.with_name("page").read_text()) if context.with_name("foreground").exists() else {}
+        rows = [{"role":"TabItem","title":"결제 승인"},
+                {"role":"AXRadioButton","subrole":"AXTabButton","label":"결제 승인","selected":False}]
+        rows.extend(page.pop("elements", []))
+        if args.get("query"):
+            terms = args["query"].casefold().split("|")
+            rows = [r for r in rows if any(t in (r.get("label") or r.get("title", "")).casefold() for t in terms)]
+        if len(rows) > 2000:
+            page["truncated"] = True
+        print(json.dumps({"structuredContent": {
+            "pid":args["pid"],"window_id":args["window_id"],"window_title":"Workspace",
+            "elements":rows[:2000], **page}}))
+        sys.exit()
     assert args["max_image_dimension"] == 0 and args["include_accessibility_tree"] is False
     Path(sys.argv[sys.argv.index("--screenshot-out-file") + 1]).write_bytes(b"discard")
     context.touch()
@@ -872,6 +894,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
 
     async fn pg_app(
         root: &std::path::Path,
+        capture: Fake,
     ) -> (
         Router,
         sqlx::PgPool,
@@ -890,7 +913,6 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         .await;
         let registry = Arc::new(crate::services::chat::outbound::registry::new_registry());
         let runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
-        let capture = Fake::default();
         let bot = card_bot(&registry).await;
         let app = handoff_app(
             root,
@@ -900,6 +922,74 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             capture.clone(),
         );
         (app, pool, db, capture, (runtime, bot))
+    }
+
+    async fn handoff_from_tab(text: &str, page: Value) -> (StatusCode, Value, Vec<String>) {
+        let root = tempfile::tempdir().unwrap();
+        let (app, pool, db, _, (_runtime, bot)) = pg_app(root.path(), Fake::windows()).await;
+        let _rest = crate::services::chat::test_fixtures::rest_for_test(bot.http.clone());
+        std::fs::write(root.path().join("page"), page.to_string()).unwrap();
+        let mut body = card_request(true);
+        body["expect_text"] = json!(text);
+        let response = post_card(&app, body).await;
+        let result = (
+            response.status(),
+            json_body(response).await,
+            bot.every_write(),
+        );
+        drop(app);
+        pool.close().await;
+        db.drop().await;
+        result
+    }
+
+    #[tokio::test]
+    async fn other_tab_posts_no_card_pg() {
+        let page = json!({"observations":[{"role":"AXStaticText","value":"개인 메일"}]});
+        let (status, reply, writes) = handoff_from_tab("결제 승인", page).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(reply["message"].as_str().unwrap().contains("Workspace"));
+        assert!(reply["message"].as_str().unwrap().contains("찾지 못했어요"));
+        assert!(!reply.to_string().contains("개인 메일"));
+        assert!(writes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn incomplete_page_requests_retry_without_posting_pg() {
+        for page in [
+            json!({"code":"unavailable", "window_title":"Unverified"}),
+            json!({"web_content_pending":"Loading", "observations":[{"value":"결제 승인"}]}),
+            json!({"truncated":true}),
+        ] {
+            let (status, reply, writes) = handoff_from_tab("결제 승인", page).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            let message = reply["message"].as_str().unwrap();
+            assert!(message.contains("다시 요청") && message.contains("Workspace"));
+            assert!(writes.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn large_page_requires_literal_text_pg() {
+        let mut rows = vec![json!({"role":"AXButton","label":"다음"}); 2000];
+        rows.push(json!({"role":"AXRadioButton","label":"Pay|Later"}));
+        let page = json!({"elements":rows});
+        let (status, _, writes) = handoff_from_tab("PAY|Later", page.clone()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(writes.is_empty());
+        let (status, _, writes) = handoff_from_tab("Pay|Later", page).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(writes.iter().filter(|w| w.starts_with("POST ")).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn matching_tab_posts_one_card_pg() {
+        let page = json!({"observations":[{"role":"AXStaticText","value":"결제 승인 요청"}]});
+        let (status, _, writes) = handoff_from_tab("결제 승인", page).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(writes.iter().filter(|w| w.starts_with("POST ")).count(), 1);
+        assert_eq!(writes.iter().filter(|w| w.contains("화면 열기")).count(), 1);
+        assert!(!writes.iter().any(|w| w.contains("결제 승인")));
     }
 
     fn remote_tool(root: &std::path::Path) {
@@ -1052,6 +1142,7 @@ esac
                     ("off", "Ready"),
                     ("url", "HTTPS"),
                     ("activation", "맨 앞"),
+                    ("permission", "Camera permission"),
                 ] {
                     let mut capture = Fake::windows();
                     match case {
@@ -1059,7 +1150,12 @@ esac
                         "missing" => capture.status_code = None,
                         "off" => capture.status_code = Some(StatusCode::SERVICE_UNAVAILABLE),
                         "url" => capture.name = Some("node-a.example.org"),
-                        _ => std::fs::write(root.path().join("bring_to_front.fail"), []).unwrap(),
+                        _ => {
+                            if case == "permission" {
+                                std::fs::write(root.path().join("permission"), []).unwrap();
+                            }
+                            std::fs::write(root.path().join("bring_to_front.fail"), []).unwrap();
+                        }
                     }
                     let app = handoff_app(
                         root.path(),
@@ -1072,10 +1168,22 @@ esac
                     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{case}");
                     let error = json_body(response).await;
                     assert!(error["message"].as_str().unwrap().contains(why), "{case}");
+                    if case == "permission" {
+                        assert!(error["message"].as_str().unwrap().contains("97"));
+                    }
                     assert!(bot.every_write().is_empty(), "{case}");
                 }
             }
             let app = serve(root.path(), &creator);
+            if case == "local" {
+                let mut empty = card_request(false);
+                empty["expect_text"] = json!("   ");
+                assert_eq!(
+                    post_card(&app, empty).await.status(),
+                    StatusCode::BAD_REQUEST
+                );
+                assert!(bot.every_write().is_empty());
+            }
             let display = match case {
                 "mac" => "00000000-0000-4000-8000-000000000001",
                 "mirror" => "00000000-0000-4000-8000-000000000002",
@@ -1330,7 +1438,7 @@ esac
         let channel = 7_896_451;
         for persistent in [false, true] {
             let root = tempfile::tempdir().unwrap();
-            let (app, pool, db, _, (runtime, bot)) = pg_app(root.path()).await;
+            let (app, pool, db, _, (runtime, bot)) = pg_app(root.path(), Fake::default()).await;
             let path = issue(&app).await;
             let link = path.strip_prefix("/api").unwrap();
             assert!(
@@ -1784,19 +1892,26 @@ esac
         create_card(app, false).await
     }
 
-    async fn create_card(app: &Router, no_thumbnail: bool) -> axum::response::Response {
-        let create = json!({
+    fn card_request(no_thumbnail: bool) -> Value {
+        json!({
             "agent_id": "handoff-agent", "channel_id": "7896451", "provider": "claude",
             "pid": 41, "window_id": 93, "human_only": "verification", "resume_prompt": "Continue after checking the window.",
             "no_thumbnail": no_thumbnail
-        });
+        })
+    }
+
+    async fn create_card(app: &Router, no_thumbnail: bool) -> axum::response::Response {
+        post_card(app, card_request(no_thumbnail)).await
+    }
+
+    async fn post_card(app: &Router, body: Value) -> axum::response::Response {
         send(
             app,
             "POST",
             "/api/handoffs",
             LOCAL,
             &[("authorization", BEARER)],
-            create,
+            body,
         )
         .await
     }
@@ -1804,7 +1919,7 @@ esac
     #[tokio::test(flavor = "current_thread")]
     async fn desktop_handoff_restart_during_capture_never_publishes_link_pg() {
         let root = tempfile::tempdir().unwrap();
-        let (app, pool, db, _, runtime) = pg_app(root.path()).await;
+        let (app, pool, db, _, runtime) = pg_app(root.path(), Fake::default()).await;
         let address = root.path().join("get_window_state.sock");
         let listener = tokio::net::UnixListener::bind(&address).unwrap();
         let request = create_link(&app);
@@ -1994,7 +2109,7 @@ esac
     async fn handoff_done_after_restart_reaches_only_the_original_session_once_pg() {
         use crate::services::chat::status::{hold_busy_channel, queue_texts};
         let root = tempfile::tempdir().unwrap();
-        let (app, pool, db, _, guards) = pg_app(root.path()).await;
+        let (app, pool, db, _, guards) = pg_app(root.path(), Fake::default()).await;
         let channel = 7_896_451;
         let link = issue(&app).await;
         let screen = format!("{link}/screen");
@@ -2120,7 +2235,7 @@ esac
     #[tokio::main(flavor = "current_thread")]
     async fn check_window_link_and_expiry() {
         let root = tempfile::tempdir().unwrap();
-        let (app, pool, db, capture, guards) = pg_app(root.path()).await;
+        let (app, pool, db, capture, guards) = pg_app(root.path(), Fake::default()).await;
         let link = issue(&app).await;
         let auth = [("authorization", BEARER)];
         let active = async || {

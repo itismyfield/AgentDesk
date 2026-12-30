@@ -302,6 +302,7 @@ Usage: `agentdesk screen-handoff [OPTIONS]`
 | `--human-only <HUMAN_ONLY>` | `String` |  | Instead of --tried and --blocked: payment, verification (a code sent to the phone or an approval on the phone), captcha or trust. Try the autofill-login skill first for logins and terms |
 | `--title <TITLE>` | `String` |  | Unique part of the window title |
 | `--window-id <WINDOW_ID>` | `u64` |  | Exact window number |
+| `--expect-text <EXPECT_TEXT>` | `String` |  | Only post if this text appears in the active view. Use a unique phrase from the page. In ego lite, first bring the workspace forward with task.handOff() |
 | `--dir <DIR>` | `PathBuf` |  | Start macOS Terminal here |
 | `--command <COMMAND>` | `String` |  | Shell command for the new Terminal window |
 | `--no-thumbnail` | flag |  | Hide the preview only while one-time codes or card numbers are visible |

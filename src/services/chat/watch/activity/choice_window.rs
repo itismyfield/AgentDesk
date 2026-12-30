@@ -2,6 +2,7 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedState,
 };
+use crate::services::session_host::model::HostKey;
 use crate::services::session_host::registry;
 use adk_runtime::services::agent_protocol::choice::ChoiceRequest;
 use tokio::sync::watch;
@@ -21,25 +22,39 @@ pub enum QuestionInput {
     Text,
     NumberAndEnter,
     Number,
+    CursorAndEnter,
 }
 
-pub(super) fn screen_question(
+pub(in crate::services::chat) fn screen_question(
     provider: &str,
     core: &CoreExecution,
     status: &Osc7501Record,
 ) -> Result<Option<WindowQuestion>, HostError> {
+    Ok(visible_menu(provider, core, status)?.map(|(question, _)| question))
+}
+
+fn visible_menu(
+    provider: &str,
+    core: &CoreExecution,
+    status: &Osc7501Record,
+) -> Result<Option<(WindowQuestion, usize)>, HostError> {
     let Some(stamp) = status.window_stamp().filter(|_| status.rests()) else {
         return Ok(None);
     };
     let screen = core.host().visible_screen(core.session())?;
-    let question = screen.as_deref().and_then(|text| menu(provider, text));
-    Ok(question.map(|question| WindowQuestion {
-        request: (stamp as u64, String::new(), question),
-        input: QuestionInput::Number,
+    let input = if provider == ProviderKind::Antigravity.as_str() {
+        QuestionInput::CursorAndEnter
+    } else {
+        QuestionInput::Number
+    };
+    let menu = screen.as_deref().and_then(|text| menu(provider, text));
+    Ok(menu.map(|(question, cursor)| {
+        let request = (stamp as u64, String::new(), question);
+        (WindowQuestion { request, input }, cursor)
     }))
 }
 
-fn menu(provider: &str, screen: &str) -> Option<ChoiceRequest> {
+fn menu(provider: &str, screen: &str) -> Option<(ChoiceRequest, usize)> {
     use regex::Regex;
     static CLAUDE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
@@ -70,32 +85,47 @@ fn menu(provider: &str, screen: &str) -> Option<ChoiceRequest> {
         ))
         .unwrap()
     });
+    static AGY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?m)^(Switch Model) *\n *\n +Search: *\n +─+ *\n *\n",
+            r"((?:[> ] [[:alnum:]][^\n]*\n){2,9}) *\n",
+            r"(?:[^\n]*\S[^\n]*\n){2,3} *\n",
+            r"Keyboard: ↑/↓ Navigate  ←/→ (?:Effort|Planner  tab Next Field)",
+            r"  enter Select  esc Go Back *(?:\s*\n {20,}\S[^\n]*)?\s*\z"
+        ))
+        .unwrap()
+    });
+    let numbered = provider != ProviderKind::Antigravity.as_str();
     let menu = match provider {
         "claude" => CLAUDE.captures(screen),
         "codex" => CODEX.captures(screen).or_else(|| EFFORT.captures(screen)),
+        _ if !numbered => AGY.captures(screen),
         _ => None,
     }?;
-    let cursor = ['❯', '›'];
-    if menu[2]
-        .lines()
-        .filter(|s| s.trim_start().starts_with(cursor))
-        .count()
-        != 1
-    {
+    let cursor = ['❯', '›', '>'];
+    let rows = || menu[2].lines().enumerate();
+    let mut marked = rows().filter(|(_, row)| row.trim_start().starts_with(cursor));
+    let (Some((at, _)), None) = (marked.next(), marked.next()) else {
         return None;
-    }
+    };
     let mut options = Vec::new();
-    for (index, row) in menu[2].lines().enumerate() {
+    for (index, row) in rows() {
         let row = row.trim().trim_start_matches(cursor).trim_start();
+        if !numbered {
+            let label: Vec<_> = row.split_whitespace().collect();
+            options.push((label.join(" "), String::new()));
+            continue;
+        }
         let text = row.strip_prefix(&format!("{}. ", index + 1))?.trim_start();
         let (label, about) = text.split_once("  ").unwrap_or((text, ""));
         options.push((label.to_owned(), about.trim_start().to_owned()));
     }
-    Some(ChoiceRequest::Question {
+    let question = ChoiceRequest::Question {
         title: menu[1].to_owned(),
         options,
         multiple: false,
-    })
+    };
+    Some((question, at))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,8 +155,38 @@ impl ChoiceWindow {
         self.question.as_ref().is_some_and(|q| q.input == input)
     }
 
+    pub fn reads_screen(&self) -> bool {
+        self.answers_with(QuestionInput::Number) || self.answers_with(QuestionInput::CursorAndEnter)
+    }
+
+    pub fn menu_keys(
+        &self,
+        core: &CoreExecution,
+        number: usize,
+    ) -> Result<Option<Vec<HostKey>>, HostError> {
+        let Some(record) = &self.record else {
+            return Ok(None);
+        };
+        let seen = visible_menu(&self.owner.provider, core, record)?;
+        let same = seen.filter(|(question, _)| self.question.as_ref() == Some(question));
+        Ok(same.and_then(|(question, cursor)| {
+            if question.input == QuestionInput::Number {
+                return HostKey::digit(number).map(|key| vec![key]);
+            }
+            let target = number.checked_sub(1)?;
+            let step = if target < cursor {
+                HostKey::Up
+            } else {
+                HostKey::Down
+            };
+            let mut keys = vec![step; target.abs_diff(cursor)];
+            keys.push(HostKey::Enter);
+            Some(keys)
+        }))
+    }
+
     pub fn current_question(&self, channel: u64, core: &CoreExecution) -> Option<bool> {
-        if self.answers_with(QuestionInput::Number) {
+        if self.reads_screen() {
             let visible =
                 screen_question(&self.owner.provider, core, self.record.as_ref()?).ok()?;
             return Some(self.question == visible);
@@ -235,8 +295,19 @@ fn question(facts: &InputFacts, status: &Osc7501Record) -> Option<WindowQuestion
     })
 }
 
-pub(super) fn clear(channel: u64) {
-    CHOICE_WINDOWS.send_if_modified(|windows| windows.insert(channel, None) != Some(None));
+pub(super) fn clear(channel: u64, nonce: &str) {
+    CHOICE_WINDOWS.send_if_modified(|windows| {
+        let current = windows.get(&channel).and_then(Option::as_ref);
+        current.is_none_or(|window| window.nonce == nonce)
+            && windows.insert(channel, None) != Some(None)
+    });
+}
+
+pub(in crate::services::chat) fn forget_execution(channel: u64, nonce: &str) {
+    CHOICE_WINDOWS.send_if_modified(|windows| {
+        matches!(windows.get(&channel), Some(Some(w)) if w.nonce == nonce)
+            && windows.remove(&channel).is_some()
+    });
 }
 
 pub(super) fn starting(channel: u64, run: &HostReading) {
@@ -284,7 +355,7 @@ pub(in crate::services::chat) fn observe(
 ) {
     let active = |r: &&Osc7501Record| r.state == Osc7501State::Blocked || question.is_some();
     let Some(record) = status.filter(active) else {
-        clear(channel);
+        clear(channel, nonce);
         return;
     };
     show(
