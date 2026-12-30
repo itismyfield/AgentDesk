@@ -167,13 +167,9 @@ pub async fn remote_request(
 }
 
 fn message_turn_id(execution_id: &str) -> Option<&str> {
-    let mut parts = execution_id.split(':');
-    let numeric = |part: Option<&str>| part.is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit()));
-    (parts.next() == Some("discord")
-        && numeric(parts.next())
-        && numeric(parts.next())
-        && parts.next().is_none())
-    .then_some(execution_id)
+    let (channel, message) = execution_id.strip_prefix("discord:")?.split_once(':')?;
+    let numeric = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    (numeric(channel) && numeric(message)).then_some(execution_id)
 }
 
 async fn result_body(
@@ -182,61 +178,46 @@ async fn result_body(
     origin_id: &str,
     result: InputResult,
 ) -> Result<Value, String> {
-    let (channel_id, execution_id, terminal) = match result {
-        InputResult::Accepted { channel_id } => {
-            return Ok(json!({
-                "ok": true, "contract": CONTRACT, "origin_id": origin_id, "agent_id": agent_id,
-                "channel_id": channel_id.to_string(), "consumption": "accepted",
-                "execution_id": null, "turn_id": null, "terminal": null,
-            }));
-        }
+    let reply = |channel: String, state: &str, id: Option<&str>| {
+        json!({
+            "ok": true, "contract": CONTRACT, "origin_id": origin_id, "agent_id": agent_id,
+            "channel_id": channel, "consumption": state, "execution_id": id,
+            "turn_id": id.and_then(message_turn_id), "terminal": null,
+        })
+    };
+    Ok(match result {
+        InputResult::Accepted { channel_id } => reply(channel_id.to_string(), "accepted", None),
         InputResult::Running {
             channel_id,
             execution_id,
-        } => (channel_id.to_string(), execution_id, Value::Null),
+        } => reply(channel_id.to_string(), "consumed", Some(&execution_id)),
         InputResult::Retained(receipt) => {
-            return Ok(json!({
-                "ok": true, "contract": CONTRACT, "origin_id": origin_id, "agent_id": agent_id,
-                "channel_id": receipt.channel_id, "consumption": "retained",
-                "retained_reason": receipt.retained_reason,
-                "execution_id": null, "turn_id": null, "terminal": null,
-            }));
+            let mut body = reply(receipt.channel_id, "retained", None);
+            body["retained_reason"] = json!(receipt.retained_reason);
+            body
         }
         InputResult::Terminal(receipt) => {
             let details = terminal_details(pool, &receipt, agent_id).await?;
             let answer = details.answer.as_ref();
-            (
-                receipt.channel_id,
-                receipt.turn_id,
-                json!({
-                    "outcome": receipt.terminal_outcome,
-                    "confirmed_at": receipt.terminal_confirmed_at.to_rfc3339(),
-                    "final_answer_text": answer.map(|a| a.text.as_str()),
-                    "final_answer_boundary": answer.map(|a| &a.boundary),
-                    "final_answer_source": answer.map(|a| a.source),
-                    "answer_absence_reason": details.answer_absence,
-                    "status": details.status,
-                    "summary": details.summary,
-                    "artifacts": details.artifacts,
-                    "unresolved_items": details.unresolved_items,
-                    "blocked": details.blocked,
-                    "next_human_action": details.next_human_action,
-                    "attempted_methods": details.attempted_methods,
-                }),
-            )
+            let mut body = reply(receipt.channel_id, "consumed", Some(&receipt.turn_id));
+            body["terminal"] = json!({
+                "outcome": receipt.terminal_outcome,
+                "confirmed_at": receipt.terminal_confirmed_at.to_rfc3339(),
+                "final_answer_text": answer.map(|a| a.text.as_str()),
+                "final_answer_boundary": answer.map(|a| &a.boundary),
+                "final_answer_source": answer.map(|a| a.source),
+                "answer_absence_reason": details.answer_absence,
+                "status": details.status,
+                "summary": details.summary,
+                "artifacts": details.artifacts,
+                "unresolved_items": details.unresolved_items,
+                "blocked": details.blocked,
+                "next_human_action": details.next_human_action,
+                "attempted_methods": details.attempted_methods,
+            });
+            body
         }
-    };
-    Ok(json!({
-        "ok": true,
-        "contract": CONTRACT,
-        "origin_id": origin_id,
-        "agent_id": agent_id,
-        "channel_id": channel_id,
-        "consumption": "consumed",
-        "execution_id": execution_id,
-        "turn_id": message_turn_id(&execution_id),
-        "terminal": terminal,
-    }))
+    })
 }
 
 #[cfg(test)]

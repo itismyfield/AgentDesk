@@ -626,6 +626,10 @@ mod forum {
             .execute(&self.pool)
             .await
             .unwrap();
+            self.run_worker().await;
+        }
+
+        async fn run_worker(&self) {
             worker::sweep(
                 &self.pool,
                 &*self.registry,
@@ -2240,6 +2244,74 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         assert_eq!(finished.conclusion.as_deref(), Some("기록을 마쳤어요."));
         assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
         rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn voice_decision_only_delivers_the_approved_body_once_after_the_caller_leaves_pg() {
+        use crate::services::agents::delegation::delegated_channel;
+        for (choice, target) in [(0, CHANNEL), (1, CHANNEL), (0, CHILD)] {
+            let rig = Rig::new().await;
+            let deliveries = rig
+                .registry
+                .decision_deliveries
+                .get_or_init(Default::default);
+            let body = "연습용 초안 한 개만 지워 줘.";
+            let ask = json!({
+                "ref": "voice-example-1-1", "title": "이 음성 요청을 실행할까요?", "context": body,
+                "options": [{"key": "voice_approve", "label": "진행", "recommendation_percent": 50},
+                            {"key": "voice_decline", "label": "중단", "recommendation_percent": 50}]
+            });
+            let id = if target == CHILD {
+                let id = rig.ask_with(ask).await;
+                rig.run_worker().await;
+                id
+            } else {
+                let (status, posted) = rig.post_ask(ask).await;
+                assert_eq!(status, StatusCode::CREATED, "{posted}");
+                Uuid::parse_str(posted["request_id"].as_str().unwrap()).unwrap()
+            };
+            let open = rig.read(id).await;
+            let comment = "아직 생각 중이에요";
+            let source = store::Source::Discord(rig.says(OWNER, comment));
+            discussion::admit(&rig.pool, &open, ((OWNER, "owner"), source), None, comment)
+                .await
+                .unwrap();
+            rig.run_worker().await;
+            assert!(deliveries.lock().unwrap().is_empty());
+            for (user, pick) in [(STRANGER, 1 - choice), (OWNER, choice), (OWNER, choice)] {
+                let answer = click(&open, user, &open.button_handles[pick], 800);
+                discussion::select(&answer, &rig.shared).await.unwrap();
+            }
+            rig.run_worker().await;
+            rig.run_worker().await;
+            if choice == 0 {
+                assert_eq!(*deliveries.lock().unwrap(), [body]);
+                let event = decisions::load_event(&rig.pool, id).await.unwrap().unwrap();
+                assert_eq!((event.channel_id(), event.actor_id()), (target, OWNER));
+                assert_eq!(event.origin(), format!("decision:{id}"));
+                let found = delegated_channel(&rig.pool, "asker", event.origin())
+                    .await
+                    .unwrap();
+                let bound = crate::db::agents::load_agent_channel_bindings_pg(&rig.pool, "asker")
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let channels =
+                    crate::services::agents::input_result::origin_channels(&bound, found);
+                assert!(!channels.is_empty());
+                assert!(channels.iter().all(|c| c.channel_id == target));
+                assert!(
+                    delegated_channel(&rig.pool, "other", event.origin())
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            } else {
+                assert!(deliveries.lock().unwrap().is_empty());
+                assert_eq!(rig.read(id).await.selected_option, Some(2));
+            }
+            rig.close().await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
