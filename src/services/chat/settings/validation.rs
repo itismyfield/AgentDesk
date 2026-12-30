@@ -155,6 +155,37 @@ agents:
     }
 
     #[test]
+    fn invalid_channel_ids_are_reported_and_never_expand_access() {
+        let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
+            for (list, allowed, other) in [
+                (serde_json::json!(["bad-id"]), false, false),
+                (serde_json::json!(["bad-id", "42"]), true, false),
+                (serde_json::json!([-1, 0]), false, false),
+                (serde_json::json!("wrong-type"), false, false),
+                (serde_json::json!([]), true, true),
+            ] {
+                let auth: crate::config::DiscordBotAuthConfig =
+                    serde_json::from_value(serde_json::json!({"allowed_channel_ids":list}))
+                        .unwrap();
+                let settings =
+                    bot_settings(ProviderKind::Claude, auth.allowed_channel_ids.unwrap());
+                assert_eq!(
+                    bot_settings_allow_channel(&settings, ChannelId::new(42)),
+                    allowed
+                );
+                assert_eq!(
+                    bot_settings_allow_channel(&settings, ChannelId::new(43)),
+                    other
+                );
+            }
+        });
+        assert!(
+            logs.lines()
+                .any(|line| line.contains("allowed_channel_ids") && line.contains("bad-id"))
+        );
+    }
+
+    #[test]
     fn explicit_and_retired_bindings_override_the_default_regardless_of_name() {
         use crate::config::snapshot_reader_support::{Fixture, isolated};
 

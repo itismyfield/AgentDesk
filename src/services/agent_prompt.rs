@@ -30,24 +30,27 @@ pub(crate) fn resolve_agent_prompt_path(
     agent_id: &str,
     _provider: Option<&str>,
 ) -> Option<PathBuf> {
-    validate_agent_id(agent_id).ok()?;
-    let runtime_root = crate::config::runtime_root()?;
-    let config = crate::config::config_path::load_agent_setup_config(&runtime_root)
-        .ok()
-        .map(|(config, _, _)| config);
+    checked_agent_prompt_path(agent_id).ok()
+}
 
-    if let Some(config) = config
-        && let Some(agent) = config.agents.iter().find(|agent| agent.id == agent_id)
+fn checked_agent_prompt_path(agent_id: &str) -> Result<PathBuf, String> {
+    validate_agent_id(agent_id)?;
+    let runtime_root =
+        crate::config::runtime_root().ok_or("AGENTDESK runtime root could not be resolved")?;
+    let (config, _, _) = crate::config::config_path::load_agent_setup_config(&runtime_root)?;
+
+    if let Some(agent) = config.agents.iter().find(|agent| agent.id == agent_id)
         && let Some(path) = agent
             .channel
             .as_ref()
             .and_then(crate::config::AgentChannelConfig::prompt_file)
     {
-        return Some(resolve_configured_path(&runtime_root, &path));
+        return Ok(resolve_configured_path(&runtime_root, &path));
     }
 
     crate::services::channel_roles::config_projection::default_prompt_path(agent_id)
         .map(PathBuf::from)
+        .ok_or_else(|| "Agent prompt path could not be resolved".to_owned())
 }
 
 async fn run_prompt_auto_commit(
@@ -112,8 +115,7 @@ pub(crate) async fn write_prompt_if_changed(
     auto_commit: bool,
     commit_message: Option<&str>,
 ) -> Result<Value, String> {
-    let prompt_path = resolve_agent_prompt_path(agent_id, None)
-        .ok_or_else(|| "AGENTDESK runtime root could not be resolved".to_string())?;
+    let prompt_path = checked_agent_prompt_path(agent_id)?;
     write_prompt_at_path_if_changed(&prompt_path, content, auto_commit, commit_message).await
 }
 
@@ -155,6 +157,24 @@ async fn write_prompt_at_path_if_changed(
 #[cfg(test)]
 mod prompt_auto_commit_tests {
     use std::path::Path;
+
+    #[tokio::test]
+    async fn invalid_config_does_not_redirect_a_prompt_write() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let path = crate::runtime_layout::config_file_path(root.path());
+        crate::config::test_env::assert_test_config_write_within_root(root.path(), &path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let fallback = crate::runtime_layout::managed_agents_root(root.path())
+            .join("helper")
+            .join("IDENTITY.md");
+        let save = || super::write_prompt_if_changed("helper", "hello", false, None);
+        std::fs::write(&path, "[").unwrap();
+        assert!(save().await.is_err());
+        assert!(!fallback.exists());
+        std::fs::write(&path, "server: {}").unwrap();
+        save().await.unwrap();
+        assert_eq!(std::fs::read_to_string(fallback).unwrap(), "hello");
+    }
 
     fn git(repo: &Path, args: &[&str]) -> Vec<u8> {
         let output = super::GitCommand::new()

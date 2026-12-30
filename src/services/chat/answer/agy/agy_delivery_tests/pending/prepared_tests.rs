@@ -121,6 +121,12 @@ def answer(text):
     if text.startswith("recall"):
         say("previous: " + (order(session) or "empty"))
     elif text.startswith("pauses"):
+        if text == "pauses until hangup":
+            import signal
+            def close(*_):
+                send(id=frame["id"], result={"stopReason": "cancelled"})
+                sys.exit(0)
+            signal.signal(signal.SIGTERM, close)
         say("before the pause")
         update("tool_call", toolCallId="call", title="pwd", kind="execute", status="in_progress")
         while order("hold"):
@@ -223,13 +229,14 @@ impl Rig {
 
     async fn prepare(&self, request: &ProviderTurnRequest) -> Result<Placement, ProduceFailure> {
         let resume = self.selector().await.is_some();
-        self.prepare_with(request, Some(resume)).await
+        self.prepare_with(request, Some(resume), None).await
     }
 
     async fn prepare_with(
         &self,
         request: &ProviderTurnRequest,
         resume: Option<bool>,
+        resident: Option<&HostedExecution>,
     ) -> Result<Placement, ProduceFailure> {
         let transition =
             UnplacedLease::try_acquire(&self.transition, ChannelId::new(self.channel)).unwrap();
@@ -238,7 +245,7 @@ impl Rig {
             &self.pool,
             (self.channel, self.channel),
             (&self.session_key(), &self.owner.discord_token_hash),
-            (request, resume),
+            (request, resume, resident),
             ProviderExecutionContext::default(),
             (&transition, (&self.gate, self.epoch)),
         )
@@ -801,10 +808,10 @@ fn handback_refuses_a_live_answer_then_accepts_an_ended_execution_pg() {
     });
 }
 
-async fn interrupted(rig: &Rig, log: &Log) -> PathBuf {
+async fn paused(rig: &Rig, log: &Log, text: &str) -> PathBuf {
     let hold = rig.root.join("hold");
     std::fs::write(&hold, "silence").unwrap();
-    let request = rig.request("pauses");
+    let request = rig.request(text);
     let placement = rig.prepare(&request).await.unwrap();
     assert!(placement.reattach);
     tokio::select! {
@@ -812,6 +819,30 @@ async fn interrupted(rig: &Rig, log: &Log) -> PathBuf {
         () = log.holds("before the pause") => {}
     }
     hold
+}
+
+async fn interrupted(rig: &Rig, log: &Log) -> PathBuf {
+    paused(rig, log, "pauses").await
+}
+
+#[test]
+fn claude_relay_hangup_keeps_the_partial_answer_and_reports_an_external_stop_pg() {
+    let name = concat!(
+        module_path!(),
+        "::claude_relay_hangup_keeps_the_partial_answer_and_reports_an_external_stop_pg"
+    );
+    if !crate::services::chat::test_fixtures::recorder::api_child(name, env!("CARGO_CRATE_NAME")) {
+        return;
+    }
+    settled_turn(Dialect::Claude, "one", async |rig: &mut Rig, log: Log| {
+        paused(rig, &log, "pauses until hangup").await;
+        assert_eq!(unsafe { libc::raise(libc::SIGHUP) }, 0);
+        log.stopped().await;
+        restarted(rig).await;
+        assert_eq!(posts_of(rig, "before the pause"), 1);
+        assert_eq!(posts_of(rig, "이어서 진행하려면 새 글을 보내 주세요."), 1);
+        assert_eq!(posts_of(rig, "답변을 멈췄어요."), 0);
+    });
 }
 
 async fn restarted(rig: &mut Rig) {
@@ -889,9 +920,29 @@ fn resident_turn_and_next_input_survive_an_unresponsive_host_across_restart_pg()
             restart_while_answering(rig, hold).await;
             assert_eq!(posts_of(rig, "before the pause"), 1);
             assert_eq!(posts_of(rig, "after the pause"), 1);
-            let (fresh, answered) = rig.send("two", rig.channel + 12).await;
-            answered.unwrap();
-            assert!(fresh.is_none());
+            let mut shared = rig.shared();
+            Arc::get_mut(&mut shared)
+                .unwrap()
+                .restart
+                .current_generation = 2;
+            use crate::services::chat::recovery::session_reader::first_input;
+            let resident = first_input(&shared, ChannelId::new(rig.channel), None, true)
+                .await
+                .expect("the resident relay must accept the next input");
+            let resident = resident.as_deref();
+            assert_eq!(resident, Some(&bound));
+            let resume = Some(rig.selector().await.is_some());
+            let mut moved = rig.request("two");
+            moved.working_directory = rig.root.join("moved");
+            std::fs::create_dir(&moved.working_directory).unwrap();
+            assert!(matches!(
+                rig.prepare_with(&moved, resume, resident).await,
+                Err(ProduceFailure::Held(_))
+            ));
+            let request = rig.request("two");
+            let placement = rig.prepare_with(&request, resume, resident).await.unwrap();
+            assert!(placement.reattach);
+            rig.deliver(&request, placement, rig.channel + 12).await;
             assert_eq!(rig.received(), ["one", "pauses", "two"]);
             assert_eq!(posts_of(rig, "answer to two"), 1);
             assert_eq!(stored(&rig.pool, &rig.owner).await, bound);
@@ -1171,7 +1222,7 @@ fn claude_clear_unconfirmed_before_restart_starts_fresh_only_after_exit_pg() {
         let first = rig.request("recall");
         for down in [true, false] {
             rig.world.lock().unwrap().down = down;
-            let held = rig.prepare_with(&first, resume).await;
+            let held = rig.prepare_with(&first, resume, None).await;
             assert!(matches!(held, Err(ProduceFailure::Unsent(_))));
             assert_eq!(rig.received(), ["one"]);
         }
@@ -1182,7 +1233,7 @@ fn claude_clear_unconfirmed_before_restart_starts_fresh_only_after_exit_pg() {
         );
         assert!(registry::agy_process_ended(&bound));
         let placement = rig
-            .prepare_with(&first, resume)
+            .prepare_with(&first, resume, None)
             .await
             .expect("first input after clear must start once the old execution is gone");
         let fresh = rig.serve(&placement);

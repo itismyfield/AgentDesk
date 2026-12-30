@@ -13,7 +13,6 @@ pub(in crate::services::chat) use super::super::models::launch::{
     EffectiveModelSnapshot, effective_model_snapshot, model_grade_replaces_configured_effort,
     model_picker_pending_to_override, resolve_model_for_turn,
 };
-use super::super::settings::save_bot_settings;
 use super::super::{Error, SharedData, check_auth, check_owner, formatting::Context};
 use super::model_ui::{
     build_model_picker_options, build_model_picker_summary_lines, provider_card_color,
@@ -372,9 +371,18 @@ pub(in crate::services::chat) async fn cmd_allowall(
 
     let response = {
         let mut settings = ctx.data().shared.settings.write().await;
-        if action != AllowAllAction::Status {
-            settings.allow_all_users = action == AllowAllAction::On;
-            save_bot_settings(&ctx.data().token, &settings);
+        if action != AllowAllAction::Status
+            && settings
+                .set_allow_all_users(&ctx.data().token, action == AllowAllAction::On)
+                .is_err()
+        {
+            drop(settings);
+            text_reply::say(
+                ctx,
+                "공개 접근 설정을 저장하지 못했어요. 이전 설정을 유지합니다.",
+            )
+            .await?;
+            return Ok(());
         }
         if settings.allow_all_users {
             "공개 접근이 켜져 있어요. 허용된 채널에서는 누구나 이 봇과 대화할 수 있어요."

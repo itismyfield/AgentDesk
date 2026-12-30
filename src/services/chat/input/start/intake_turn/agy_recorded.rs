@@ -131,6 +131,7 @@ pub fn candidate(
 }
 
 pub struct Input<'a> {
+    pub resident: Option<&'a crate::db::dispatched_sessions::hosted_execution::HostedExecution>,
     pub prompt: &'a str,
     pub system: &'a str,
     pub model: Option<&'a str>,
@@ -367,12 +368,15 @@ impl Candidate {
                 pool,
                 (channel, self.channel.target.logical_channel()),
                 (session, &shared.token_hash),
-                (&request, self.planned_resume),
+                (&request, self.planned_resume, input.resident),
                 context.clone(),
                 (&transition, gateway),
             )
         };
-        let (mut placement, mut host) = prepared().await.map_err(recorded_failure)?;
+        let (mut placement, mut host) = prepared().await.map_err(|error| match error {
+            ProduceFailure::Held(_) if input.resident.is_some() => SetupError::Reconnect,
+            other => recorded_failure(other),
+        })?;
         if placement.numbers() {
             let at = (pool, &self.channel.gate, self.channel.epoch);
             let turn = (key, input.cancel.as_ref());

@@ -302,7 +302,7 @@ def is_stop_success(text):
     holder = 'holder 노드가 중지 키를 보냈어요.'
     return isinstance(text, str) and text.strip() in (
         '중지하고 있어요...', '이미 중지 중이에요.', '중지할 활성 턴이 없어요.',
-        '작업을 멈춰 달라고 요청했어요. 멈추면 알려 드릴게요. 따로 하실 일은 없어요.',
+        '작업을 멈춰 달라고 요청했어요. 멈추면 알려 드릴게요.',
         holder, holder + ' 작업 종료 기록을 기다려요.')
 
 

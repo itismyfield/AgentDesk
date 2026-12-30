@@ -198,35 +198,24 @@ pub(super) fn normalized_channel_value(value: Option<String>) -> Option<String> 
         .filter(|raw| !raw.is_empty())
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
-enum U64Like {
-    Int(u64),
-    String(String),
-}
-
-impl U64Like {
-    fn into_u64(self) -> Option<u64> {
-        match self {
-            Self::Int(value) => Some(value),
-            Self::String(raw) => raw.trim().parse::<u64>().ok(),
-        }
+pub(super) fn discord_id(field: &str, raw: &serde_json::Value) -> Option<u64> {
+    let id = raw.as_u64().or_else(|| raw.as_str()?.trim().parse().ok());
+    if let Some(id) = id.filter(|&id| id != 0) {
+        return Some(id);
     }
+    let value = match raw {
+        serde_json::Value::Object(_) => "<object>".to_owned(),
+        serde_json::Value::Array(_) => "<array>".to_owned(),
+        _ => raw.to_string(),
+    };
+    tracing::warn!(field, %value, "잘못된 Discord ID입니다. 0보다 큰 숫자를 입력하세요.");
+    None
 }
 
 pub(super) fn deserialize_optional_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    Ok(Option::<U64Like>::deserialize(deserializer)?.and_then(U64Like::into_u64))
-}
-
-pub(super) fn deserialize_optional_u64_vec<'de, D>(
-    deserializer: D,
-) -> Result<Option<Vec<u64>>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let values = Option::<Vec<U64Like>>::deserialize(deserializer)?;
-    Ok(values.map(|values| values.into_iter().filter_map(U64Like::into_u64).collect()))
+    let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(raw.and_then(|raw| discord_id("owner_id", &raw)))
 }

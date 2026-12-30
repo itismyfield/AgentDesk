@@ -81,6 +81,7 @@ mod report_tests {
             use crate::services::turn_orchestrator::QueuePersistenceContext;
             use serde_json::json;
 
+            let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
             let shared = crate::services::chat::make_shared_data_for_tests();
             let provider = ProviderKind::Claude;
             let channel = ChannelId::new(7_273_091);
@@ -134,6 +135,26 @@ mod report_tests {
             );
             assert_eq!(report.matches("waiting V2 prompt").count(), 1);
             assert!(!report.contains("Disk") && !report.contains(&shared.token_hash));
+            let unreadable = ChannelId::new(channel.get() + 1);
+            let file = crate::services::turn_orchestrator::pending_queue_file_path(
+                &provider,
+                &shared.token_hash,
+                unreadable,
+            )
+            .unwrap();
+            fs::write(file, "[").unwrap();
+            for ids in [vec![channel], vec![unreadable], vec![channel, unreadable]] {
+                let visible = ids.iter().map(ToString::to_string).collect();
+                let (all, _) =
+                    build_queue_report(&shared, &provider, channel, Some(&visible), "42").await;
+                assert_eq!(all.contains("읽지 못"), ids.contains(&unreadable), "{all}");
+                assert_eq!(
+                    all.contains("waiting V2 prompt"),
+                    ids.contains(&channel),
+                    "{all}"
+                );
+                assert!(!all.contains("대기 중인 글 없음"), "{all}");
+            }
         }
     }
 }

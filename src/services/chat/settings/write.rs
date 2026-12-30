@@ -1,8 +1,5 @@
 use super::*;
 use crate::config::disk_write::{check_round_trip, typed_document, yaml_child, yaml_set};
-use crate::utils::secret_file::ConfigLock;
-
-const SETTINGS_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 #[derive(Debug, Clone)]
 enum FileSnapshot {
@@ -156,12 +153,12 @@ fn patch_bot_settings_yaml(
 fn persist_bot_auth_to_yaml_checked(
     token: &str,
     settings: &DiscordBotSettings,
-) -> std::io::Result<()> {
+) -> std::io::Result<bool> {
     let Some(path) = super::config_path_for_write() else {
-        return Ok(());
+        return Ok(false);
     };
     if !path.is_file() {
-        return Ok(());
+        return Ok(false);
     }
 
     let original = fs::read_to_string(&path).map_err(|err| config_io_error(&path, err))?;
@@ -170,7 +167,7 @@ fn persist_bot_auth_to_yaml_checked(
     crate::config::validate_config(&config).map_err(|err| config_io_error(&path, err))?;
 
     let Some(bot_name) = super::resolved_config_bot_name(&config, token) else {
-        return Ok(());
+        return Ok(false);
     };
 
     let owner_id_to_set = match config.discord.owner_id {
@@ -180,7 +177,8 @@ fn persist_bot_auth_to_yaml_checked(
 
     let rendered = patch_bot_settings_yaml(&original, config, &bot_name, owner_id_to_set, settings)
         .map_err(|err| config_io_error(&path, err))?;
-    write_bytes_atomically(&path, rendered.as_bytes())
+    write_bytes_atomically(&path, rendered.as_bytes())?;
+    Ok(true)
 }
 
 fn save_runtime_bot_settings_checked(
@@ -205,93 +203,7 @@ fn save_runtime_bot_settings_checked(
         return Err(config_io_error(path, "settings JSON must be an object"));
     };
 
-    let yaml_manages_bot = super::config_path_for_write()
-        .map(|config_path| {
-            let config = if config_path.is_file() {
-                crate::config::load_from_path(&config_path).unwrap_or_default()
-            } else {
-                crate::config::Config::default()
-            };
-            super::resolved_config_bot_name(&config, token).is_some()
-        })
-        .unwrap_or(false);
-    let mut entry = if yaml_manages_bot {
-        serde_json::Map::new()
-    } else {
-        let mut entry = find_bot_settings_entry(&obj, token)
-            .and_then(|(_, entry)| entry.as_object().cloned())
-            .unwrap_or_default();
-        entry.insert("token".to_string(), json!(token));
-        entry.insert("provider".to_string(), json!(settings.provider.as_str()));
-        match settings
-            .agent
-            .as_ref()
-            .map(|value| value.trim())
-            .filter(|value| !value.is_empty())
-        {
-            Some(agent) => {
-                entry.insert("agent".to_string(), json!(agent));
-            }
-            None => {
-                entry.remove("agent");
-            }
-        }
-        if settings.allowed_channel_ids.is_empty() {
-            entry.remove("allowed_channel_ids");
-        } else {
-            entry.insert(
-                "allowed_channel_ids".to_string(),
-                json!(settings.allowed_channel_ids),
-            );
-        }
-        if settings.require_mention_channel_ids.is_empty() {
-            entry.remove("require_mention_channel_ids");
-        } else {
-            entry.insert(
-                "require_mention_channel_ids".to_string(),
-                json!(settings.require_mention_channel_ids),
-            );
-        }
-        if settings.allowed_user_ids.is_empty() {
-            entry.remove("allowed_user_ids");
-        } else {
-            entry.insert(
-                "allowed_user_ids".to_string(),
-                json!(settings.allowed_user_ids),
-            );
-        }
-        if settings.allowed_bot_ids.is_empty() {
-            entry.remove("allowed_bot_ids");
-        } else {
-            entry.insert(
-                "allowed_bot_ids".to_string(),
-                json!(settings.allowed_bot_ids),
-            );
-        }
-        if settings.allowed_tools.is_empty() {
-            entry.remove("allowed_tools");
-        } else {
-            entry.insert(
-                "allowed_tools".to_string(),
-                json!(normalize_allowed_tools(&settings.allowed_tools)),
-            );
-        }
-        if settings.allow_all_users {
-            entry.insert("allow_all_users".to_string(), json!(true));
-        } else {
-            entry.remove("allow_all_users");
-        }
-        match settings.owner_user_id {
-            Some(owner_user_id) => {
-                entry.insert("owner_user_id".to_string(), json!(owner_user_id));
-            }
-            None => {
-                entry.remove("owner_user_id");
-            }
-        }
-        entry
-    };
-
+    let mut entry = serde_json::Map::new();
     let reset: BTreeSet<_> = settings.channel_fast_mode_reset_pending.iter().collect();
     let relaunch: BTreeSet<_> = settings.channel_relaunch_pending.iter().collect();
     let levels: BTreeMap<_, _> = settings.channel_effort_levels.iter().collect();
@@ -305,11 +217,9 @@ fn save_runtime_bot_settings_checked(
         ("channel_relaunch_pending", json!(relaunch)),
         ("channel_effort_levels", json!(levels)),
     ] {
-        if value.as_object().is_some_and(serde_json::Map::is_empty)
-            || value.as_array().is_some_and(Vec::is_empty)
+        if !value.as_object().is_some_and(serde_json::Map::is_empty)
+            && !value.as_array().is_some_and(Vec::is_empty)
         {
-            entry.remove(field);
-        } else {
             entry.insert(field.to_owned(), value);
         }
     }
@@ -328,13 +238,12 @@ fn save_runtime_bot_settings_checked(
     write_bytes_atomically(path, &rendered)
 }
 
-fn try_save_bot_settings(token: &str, settings: &DiscordBotSettings) -> std::io::Result<()> {
-    let json_path = bot_settings_path()
-        .ok_or_else(|| std::io::Error::other("settings runtime 경로를 찾을 수 없습니다"))?;
-    if let Some(parent) = json_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let _saving = ConfigLock::acquire(&json_path, SETTINGS_LOCK_WAIT)?;
+fn try_save_bot_settings(
+    token: &str,
+    settings: &DiscordBotSettings,
+    require_auth: bool,
+) -> std::io::Result<()> {
+    let (json_path, _saving) = lock_bot_settings()?;
     let yaml_path = super::config_path_for_write();
     let yaml_snapshot = yaml_path
         .as_ref()
@@ -342,7 +251,9 @@ fn try_save_bot_settings(token: &str, settings: &DiscordBotSettings) -> std::io:
         .transpose()?;
     let json_snapshot = capture_file_snapshot(&json_path)?;
 
-    persist_bot_auth_to_yaml_checked(token, settings)?;
+    if !persist_bot_auth_to_yaml_checked(token, settings)? && require_auth {
+        return Err(std::io::Error::other("저장할 봇 설정을 찾을 수 없습니다"));
+    }
 
     if let Err(err) = save_runtime_bot_settings_checked(&json_path, &json_snapshot, token, settings)
     {
@@ -376,12 +287,20 @@ fn try_save_bot_settings(token: &str, settings: &DiscordBotSettings) -> std::io:
 
 impl DiscordBotSettings {
     pub fn try_save_bot_settings(&self, token: &str) -> std::io::Result<()> {
-        try_save_bot_settings(token, self)
+        try_save_bot_settings(token, self, false)
+    }
+
+    pub fn set_allow_all_users(&mut self, token: &str, enabled: bool) -> std::io::Result<()> {
+        let mut candidate = self.clone();
+        candidate.allow_all_users = enabled;
+        try_save_bot_settings(token, &candidate, true)?;
+        *self = candidate;
+        Ok(())
     }
 }
 
 pub fn save_bot_settings(token: &str, settings: &DiscordBotSettings) {
-    if let Err(error) = try_save_bot_settings(token, settings) {
+    if let Err(error) = settings.try_save_bot_settings(token) {
         tracing::warn!(%error, "failed to persist bot settings");
     }
 }
@@ -463,6 +382,16 @@ mod runtime_settings_tests {
             saved[crate::utils::discord::discord_token_hash(token)].clone()
         };
         let retired = [
+            "token",
+            "provider",
+            "agent",
+            "owner_user_id",
+            "allow_all_users",
+            "allowed_channel_ids",
+            "allowed_user_ids",
+            "allowed_bot_ids",
+            "require_mention_channel_ids",
+            "allowed_tools",
             "channel_codex_goals",
             "channel_codex_goals_reset_pending",
             "channel_node_overrides",
@@ -525,9 +454,9 @@ mod runtime_settings_tests {
                 );
                 assert!(settings.channel_relaunch_pending.contains("42"));
             }
-            let managed = token == "managed-bot";
+            let entry = entry_of(token);
             for key in retired {
-                assert_eq!(entry_of(token).get(key).is_none(), managed, "{key}");
+                assert!(entry.get(key).is_none(), "{key}");
             }
         }
     }
@@ -562,7 +491,8 @@ mod yaml_write_back_secret_tests {
     #[test]
     fn settings_save_keeps_channel_added_by_agent_setup() {
         use crate::services::chat::agentdesk_config::{
-            AgentSetupConfigInput, AgentSetupConfigMutation, ensure_agent_setup_config,
+            AgentDefinitionEdit, AgentSetupConfigInput, AgentSetupConfigMutation,
+            ensure_agent_setup_config,
         };
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let path = crate::runtime_layout::config_file_path(root.path());
@@ -588,9 +518,13 @@ mod yaml_write_back_secret_tests {
             AgentSetupConfigMutation::Created
         );
         crate::config::save_to_path(&path, &config).unwrap();
+        let mut edit = AgentDefinitionEdit::existing("developer").unwrap().unwrap();
+        edit.agent().name = "Developer".into();
         settings.require_mention_channel_ids.push(101);
         settings.try_save_bot_settings(BOT_TOKEN).unwrap();
+        edit.save().unwrap();
         let saved = crate::config::load_from_path(&path).unwrap();
+        assert_eq!(saved.agents[0].name, "Developer");
         let auth = &saved.discord.bots["main"].auth;
         assert_eq!(auth.require_mention_channel_ids, Some(vec![101]));
         assert_eq!(auth.allowed_channel_ids, Some(vec![101, 202]));
