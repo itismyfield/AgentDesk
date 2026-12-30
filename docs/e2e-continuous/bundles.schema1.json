@@ -272,7 +272,7 @@
     },
     "E-50": {
       "path": "tests/e2e/tui_relay/scenarios/E-50-claude-clear-and-turns.yaml",
-      "sha256": "83c26454417e544bf5e445c4ee7f5e6a84e6fadb1485cb780056c999713c82ae",
+      "sha256": "59578d60ce90861a26a2b6f4a875e20cc823e16448f9b01f6675ecba378d01ad",
       "coverage_class": "live",
       "cells": [
         "claude-hc"
@@ -280,7 +280,7 @@
     },
     "E-51": {
       "path": "tests/e2e/tui_relay/scenarios/E-51-codex-clear-and-turns.yaml",
-      "sha256": "cfa4b6857e6b422314d5988306a40d41deca778dae691b4c514251e47b9860d2",
+      "sha256": "0300d2224eef668f3fbc97fae22377537334c3a612e38162974f0dca9c9bed65",
       "coverage_class": "live",
       "cells": [
         "codex-hc"
@@ -305,7 +305,7 @@
     },
     "E-54": {
       "path": "tests/e2e/tui_relay/scenarios/E-54-discord-stop-active-and-idle.yaml",
-      "sha256": "7759ee716b88dd7bfd984ffa71a2a2811bc6df13a57106567adc1ed3d67c6e26",
+      "sha256": "76b4bdc090b970d1e86664e5d82a8cbae0abaa09a169cd721831f3dc4ca580e2",
       "coverage_class": "live",
       "cells": [
         "claude-hc"
@@ -321,7 +321,7 @@
     },
     "E-65": {
       "path": "tests/e2e/tui_relay/scenarios/E-65-agy-clear-and-turns.yaml",
-      "sha256": "d434f98e46cc6df2c0427aaa884feb3cd4c081ed068c52a57bd6f4ad0df6aa37",
+      "sha256": "7a3a79ed038d2baebf7d8385c6ab14b69e0a076cd81d9ceca76190e2c00da2e7",
       "coverage_class": "live",
       "cells": [
         "antigravity-acp"
@@ -329,7 +329,7 @@
     },
     "E-66": {
       "path": "tests/e2e/tui_relay/scenarios/E-66-agy-stop-and-steer.yaml",
-      "sha256": "32186993fd90d9eac3356698e27734e40aefcf23d3efbff23dab5ee822bfa403",
+      "sha256": "e210242a2a6e248d0c00c005d4eb3500e7204dd485947f6583508805dacc261c",
       "coverage_class": "live",
       "cells": [
         "antigravity-acp"

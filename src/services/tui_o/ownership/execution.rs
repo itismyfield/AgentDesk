@@ -103,7 +103,7 @@ impl OwnerPermit {
 #[derive(Clone, Debug)]
 pub struct View {
     pub permit: Result<Arc<OwnerPermit>, String>,
-    pub candidate: Candidate,
+    pub(crate) channel_candidate: Option<Candidate>,
     pub(crate) retained: Option<Arc<OwnerPermit>>,
     pub(crate) temporary: bool,
     pub(crate) remote_owner: Option<(String, bool)>,
