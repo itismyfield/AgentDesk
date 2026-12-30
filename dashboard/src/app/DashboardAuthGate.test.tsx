@@ -33,7 +33,13 @@ it("waits for a server that is down without asking for a token, and asks only wh
 
   session.mockResolvedValue({ ok: true, authenticated: false, auth_enabled: true, csrf_token: "" });
   await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-  expect(container.querySelector("input[type=password]")).not.toBeNull();
+  const tokenInput = container.querySelector<HTMLInputElement>("input#dashboard-token[type=password]");
+  expect(tokenInput).not.toBeNull();
+  expect(tokenInput!.getAttribute("autocomplete")).toBe("current-password");
+  expect(tokenInput!.getAttribute("autocapitalize")).toBe("none");
+  expect(tokenInput!.getAttribute("autocorrect")).toBe("off");
+  expect(tokenInput!.getAttribute("spellcheck")).toBe("false");
+  expect(tokenInput!.hasAttribute("data-1p-ignore")).toBe(false);
 
   session.mockResolvedValue({ ok: true, authenticated: true, auth_enabled: true, csrf_token: "" });
   await act(async () => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
