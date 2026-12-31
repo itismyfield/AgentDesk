@@ -98,6 +98,7 @@ fn differing_section(expected: &Config, actual: &Config) -> &'static str {
         session_idle,
         session_hosts,
         remote_agents,
+        mobile,
         agy_acp,
         projects,
         workspaces,
