@@ -233,7 +233,7 @@ pub async fn send_channel_message(
 
 pub(super) const RESEND_ID: &str = "a2c:resend:";
 
-fn resend_button(message: u64) -> serenity::CreateButton {
+pub(super) fn resend_button(message: u64) -> serenity::CreateButton {
     serenity::CreateButton::new(format!("{RESEND_ID}{message}")).label("다시 보내기")
 }
 
