@@ -459,6 +459,8 @@ async fn a_live_thread_stays_on_its_core_when_its_parent_moves_and_follows_once_
 #[test]
 fn switching_ai_and_ending_the_relay_preserve_the_original_screen() {
     use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
+    use crate::services::org_catalog::{AuthCatalogSnapshot, OrgSchema};
+    use crate::services::org_schema::configured_launch_profile_for_test;
     use crate::services::session_host::thread_host::saved_mode_for_test;
     use crate::services::tui_o::cutover::test_override::force_channels;
     use ProviderKind::{Claude, Codex};
@@ -468,6 +470,22 @@ fn switching_ai_and_ending_the_relay_preserve_the_original_screen() {
         (12_551_172, ClaudeTui, Codex, Claude),
     ] {
         let _channels = force_channels(&[(channel, kind)]);
+        let org: OrgSchema = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "agents": {"one": {"display_name": "One", "provider": owner.as_str(), "auth_profile": "original"}},
+            "channels": {"by_id": {channel.to_string(): {"agent": "one", "auth_profile": "pinned"}}},
+            "provider_auth_profiles": {
+                "pinned": {"provider": owner.as_str()},
+                "original": {"provider": owner.as_str()},
+                "alternate": {"provider": other.as_str()}
+            },
+            "provider_auth_primary_profiles": {other.as_str(): "alternate"}
+        })).unwrap();
+        let mut catalog = AuthCatalogSnapshot::from(org);
+        let account = |catalog: &AuthCatalogSnapshot, ai: &ProviderKind, id| {
+            configured_launch_profile_for_test(Some(catalog), ai, id, Some("one")).unwrap()
+        };
+        assert_eq!(account(&catalog, &owner, Some(channel)), "pinned");
         saved_mode_for_test(channel, Some(Mode::Stream));
         note_provider_live(
             channel,
@@ -475,6 +493,10 @@ fn switching_ai_and_ending_the_relay_preserve_the_original_screen() {
             Some((HostKind::HerdrCore, Mode::Tui)),
         );
         note_provider_live(channel, other.as_str(), Some((HostKind::Rex, Mode::Stream)));
+        assert_eq!(account(&catalog, &other, Some(channel)), "alternate");
+        assert_eq!(account(&catalog, &other, None), "alternate");
+        catalog.primary_profiles.clear();
+        assert_eq!(account(&catalog, &other, Some(channel)), "default");
         assert_eq!(mode(&other, channel), Ok(Mode::Stream));
         assert_eq!(mode(&owner, channel), Ok(Mode::Tui));
         assert_eq!(
@@ -482,6 +504,8 @@ fn switching_ai_and_ending_the_relay_preserve_the_original_screen() {
             super::super::surface_policy::provider_kind(owner.as_str())
         );
         note_provider_live(channel, other.as_str(), None);
+        assert_eq!(account(&catalog, &owner, Some(channel)), "pinned");
+        assert_eq!(account(&catalog, &owner, None), "original");
         assert_eq!(mode(&owner, channel), Ok(Mode::Tui));
         note_provider_live(channel, owner.as_str(), None);
         assert_eq!(mode(&owner, channel), Ok(Mode::Stream));

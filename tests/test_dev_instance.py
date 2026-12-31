@@ -977,11 +977,11 @@ for name in ('claude-agent-acp', 'codex-acp'):
                 "provider": provider, "home": home, "env": {},
             })
             self.assertEqual(org["provider_auth_primary_profiles"][provider], named)
-            self.assertEqual(org["agents"][provider]["auth_profile"], named)
-            self.assertEqual(org["channels"]["by_id"][channel]["auth_profile"], named)
+            self.assertNotIn("auth_profile", org["agents"][provider])
+            self.assertNotIn("auth_profile", org["channels"]["by_id"][channel])
             agent = next(item for item in config["agents"] if item["provider"] == provider)
-            self.assertEqual(agent["auth_profile"], named)
-            self.assertEqual(agent["channels"][provider]["auth_profile"], named)
+            self.assertNotIn("auth_profile", agent)
+            self.assertNotIn("auth_profile", agent["channels"][provider])
             self.assertEqual(list(Path(home).iterdir()), [], "independent auth remains unprepared")
         self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
 
